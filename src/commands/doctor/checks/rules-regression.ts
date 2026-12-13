@@ -10,7 +10,6 @@ import { doctorVerify } from '../check-fix.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { sourceRecordsRawConfig } from '../../../core/source-rows.ts';
 import { lacksRawSql } from '../../../core/engine-capabilities.ts';
-import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 const NOTE_SCAN = 500;
 const NOTE_SHOWN = 20;
@@ -37,16 +36,9 @@ export async function runRulesRegressionDoctor(ctx: DoctorContext): Promise<Chec
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
   const [{ runRulesCheck }, { listSources }] = await Promise.all([import('../../../core/rules/check.ts'), import('../../../core/sources-ops.ts')]);
-  let sourceIds: string[];
-  try {
-    sourceIds = lacksRawSql(engine)
-      ? (await sourceRecordsRawConfig(engine)).map(source => source.id)
-      : (await listSources(engine)).map(source => source.id);
-  } catch (error) {
-    const warning = doctorCapabilityWarning('rules_regression', error);
-    if (warning) return [warning];
-    throw error;
-  }
+  const sourceIds = lacksRawSql(engine)
+    ? (await sourceRecordsRawConfig(engine)).map(source => source.id)
+    : (await listSources(engine)).map(source => source.id);
   const results = [];
   for (const sourceId of sourceIds) results.push(...(await runRulesCheck(engine, { sourceId })).results);
   const checked = results.length;

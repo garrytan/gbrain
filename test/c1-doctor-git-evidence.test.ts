@@ -12,6 +12,7 @@ import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
 import { gitConvergenceEntry } from '../src/commands/doctor/checks/git-convergence.ts';
 import { gitWriterEntry } from '../src/commands/doctor/checks/git-writer.ts';
+import { runRulesRegressionDoctor } from '../src/commands/doctor/checks/rules-regression.ts';
 import { foreignWritersEntry } from '../src/commands/doctor/checks/foreign-writers.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'gbrain-c1-git-evidence-'));
@@ -54,21 +55,17 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
-test('checkout source refusal does not say zero checkouts', async () => {
-  const checks = await gitWriterEntry.run(doctorCtx(new Proxy(engine, {
+test('served checkout refusal propagates unchanged without new warning routes', async () => {
+  const refusal = capabilityMissing('raw_sql', 'roots_live_ordered', 'unknown');
+  const refusing = new Proxy(engine, {
     get(target, property, receiver) {
       if (property === 'capabilities') return new Set([...target.capabilities].filter(capability => capability !== 'raw_sql'));
-      if (property === 'readDoctorSources') return async () => { throw capabilityMissing('raw_sql', 'roots_live_ordered', 'unknown'); };
+      if (property === 'readDoctorSources') return async () => { throw refusal; };
       const value = Reflect.get(target, property, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     },
-  }) as unknown as BrainEngine)) as Check[];
-  expect(checks.map(check => check.name)).toEqual(gitWriterEntry.emits);
-  for (const check of checks) {
-    expect(check).toMatchObject({ status: 'warn', details: { reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' } });
-    expect(check.message).toContain('engine_capability_missing');
-    expect(check.message).toContain('unknown, not zero');
-  }
+  }) as unknown as BrainEngine;
+  await expect(gitWriterEntry.run(doctorCtx(refusing))).rejects.toBe(refusal);
 });
 
 test('ordinary served-source failures still throw instead of becoming capability warnings', async () => {
@@ -84,6 +81,7 @@ test('ordinary served-source failures still throw instead of becoming capability
 });
 
 test('SQL engine source-root statement remains literal and unchanged', () => {
+  // test-reads-source-ok[raw-bytes]: the source-root SQL is deliberately pinned as a literal contract.
   const source = readFileSync(join(import.meta.dir, '../src/commands/doctor/checks/git-convergence.ts'), 'utf8');
   expect(source).toContain("'SELECT id, local_path, config FROM sources WHERE archived IS NOT TRUE AND local_path IS NOT NULL ORDER BY id'");
 });
@@ -97,4 +95,17 @@ test('git convergence late mirror evidence warns while the independent marker st
 test('foreign writer pending-effect refusal cannot report no foreign writers', async () => {
   const [check] = await foreignWritersEntry.run(doctorCtx(withoutRawSql(engine, true))) as Check[];
   expect(check).toMatchObject({ name: 'foreign_writers', status: 'warn', details: { reason: 'engine_capability_missing', health: 'unknown', count: 'unknown' } });
+});
+
+test('served rule source refusal propagates unchanged without a new warning mask', async () => {
+  const refusal = capabilityMissing('sources', 'listSourceRecords', 'unknown');
+  const refusing = new Proxy(engine, {
+    get(target, property, receiver) {
+      if (property === 'capabilities') return new Set([...target.capabilities].filter(capability => capability !== 'raw_sql'));
+      if (property === 'listSourceRecords') return async () => { throw refusal; };
+      const value = Reflect.get(target, property, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as unknown as BrainEngine;
+  await expect(runRulesRegressionDoctor(doctorCtx(refusing))).rejects.toBe(refusal);
 });

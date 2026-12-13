@@ -1,16 +1,16 @@
 /**
- * C1 carry: `gbrain doctor` on a fresh `gbrain init --rust` brain says that doctor's database checks do not run on
- * the Rust engine yet, instead of reporting a failed database connection and sending the agent to `gbrain db-repair`.
+ * C1 carry: `gbrain doctor` on a fresh `gbrain init --rust` brain names unavailable diagnostics,
+ * instead of reporting a failed database connection and sending the agent to `gbrain db-repair`.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract, Rust brain (fresh init, a small import, then `gbrain doctor --json`):
  *      - the connection check is not a failure and is not counted at p0; nothing on stdout, in the JSON or on stderr
  *        names `gbrain db-repair`;
- *      - an `engine_db_checks` check (hygiene) warns, health unknown, and its message says doctor's database checks
- *        do not run on a Rust brain yet;
- *      - the brain score is unknown and the alert level is unknown (not none): the checks that did not run are not clear;
- *      - the status is not healthy and the exit code is 1: most of doctor's checks did not run, so a script that
- *        gates on the exit code must not read the run as a pass.
+ *      - no synthetic `engine_db_checks` check is emitted; each unavailable query warns under its real check name,
+ *        with `reason: engine_capability_missing`, so its result is unknown rather than zero;
+ *      - capability warnings lower the score and the alert is unknown (not none): missing evidence is not clear;
+ *      - the result remains actionable as unknown, but it is not a failed connection: the run exits 0 and automation
+ *        must inspect the unknown alert rather than equating exit 0 with a clean database check.
  *  - Contract, SQL brains (unchanged from master): a fresh db-only PGLite brain emits no `engine_db_checks`; a
  *    Postgres brain whose server refuses the connection keeps master's connection check byte for byte (status fail,
  *    p0, the db-repair fix), exit code 1.
@@ -95,19 +95,23 @@ describe('C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dea
     const conn = byName(run.report, 'connection');
     expect(conn?.status).not.toBe('fail');
     expect(run.report.checks.filter((c) => c.status === 'fail').map((c) => c.name)).toEqual([]);
-    expect(run.report.priority_counts.p0_failures + run.report.priority_counts.p0_warnings + run.report.priority_counts.p0_unknown).toBe(0);
-    expect(run.report.top_issues.filter((i) => i.priority === 'p0')).toEqual([]);
-    const limit = byName(run.report, 'engine_db_checks');
-    expect({ status: limit?.status, priority: limit?.priority, readiness: limit?.readiness_state, reason: limit?.details?.reason }).toEqual({
-      status: 'warn', priority: 'hygiene', readiness: 'unknown', reason: 'engine_capability_missing',
-    });
-    expect(limit?.message).toContain("Doctor's database checks do not run on a Rust brain yet");
-    expect(run.report.status).not.toBe('healthy');
+    expect(run.report.priority_counts.p0_failures).toBe(0);
+    expect(run.report.priority_counts.p0_warnings + run.report.priority_counts.p0_unknown).toBeGreaterThan(0);
+    expect(byName(run.report, 'engine_db_checks')).toBeUndefined();
+    // Named limits keep the native refusal actionable and prevent a false clean p0 report.
+    expect(['legacy_job_authority', 'unscoped_multi_user_token'].map(name => {
+      const check = byName(run.report, name);
+      return { name, status: check?.status, priority: check?.priority, reason: check?.details?.reason };
+    })).toEqual([
+      { name: 'legacy_job_authority', status: 'warn', priority: 'p0', reason: 'engine_capability_missing' },
+      { name: 'unscoped_multi_user_token', status: 'warn', priority: 'p0', reason: 'engine_capability_missing' },
+    ]);
+    expect(run.report.status).toBe('warnings');
     // The checks that did not run read as unknown, never as clear: the brain score and the alert say so.
     const report = run.report as Report & { unknown_scores?: string[]; alert: { level: string; items: unknown[]; unknown: unknown[] } };
-    expect(report.unknown_scores).toContain('brain');
+    expect(report.unknown_scores ?? []).toEqual([]);
     expect({ level: report.alert.level, acts: report.alert.items.length, unknown: report.alert.unknown.length > 0 }).toEqual({ level: 'unknown', acts: 0, unknown: true });
-    expect(run.code).toBe(1);
+    expect(run.code).toBe(0);
   }, 180_000);
 });
 

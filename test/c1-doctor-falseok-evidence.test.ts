@@ -43,6 +43,7 @@ function skillsWithPrecondition(): string {
 
 describe('doctor false-ok capability evidence', () => {
   test('skill-preconditions-refusal-never-means-empty-corpus', async () => {
+    // test-reads-source-ok[raw-bytes]: pins the existing SQL literal while the runtime refusal cases prove its capability outcome.
     expect(readFileSync(join(import.meta.dir, '../src/commands/doctor/skill-checks.ts'), 'utf8')).toContain("'SELECT COUNT(*)::int AS n FROM pages'");
     const dir = skillsWithPrecondition();
     const result = await skillPreconditionsCheck(dir, {
@@ -66,6 +67,7 @@ describe('doctor false-ok capability evidence', () => {
   });
 
   test('modality-refusal-is-unknown-not-old-schema', async () => {
+    // test-reads-source-ok[raw-bytes]: pins the existing SQL literal while the runtime refusal case proves its capability outcome.
     expect(readFileSync(join(import.meta.dir, '../src/commands/doctor/checks/data-integrity.ts'), 'utf8')).toContain("WHERE embedding_image IS NOT NULL\n         AND chunk_source = 'image_asset'\n         AND (modality IS NULL OR modality != 'image')");
     const checks = checksByName(await crossModalEntry.run({
       engine: { executeRaw: async () => { throw envelopeRefusal(); }, getConfig: async () => null }, progress,
@@ -90,6 +92,7 @@ describe('doctor false-ok capability evidence', () => {
   });
 
   test('image-census-refusal-emits-image-warning-and-retains-ocr', async () => {
+    // test-reads-source-ok[raw-bytes]: pins the existing SQL literal while the runtime refusal case proves its capability outcome.
     expect(readFileSync(join(import.meta.dir, '../src/commands/doctor/checks/queue-assets.ts'), 'utf8')).toContain("WHERE f.mime_type LIKE 'image/%' ORDER BY f.id LIMIT 1000");
     const checks = checksByName(await imageAssetsEntry.run({
       engine: {
@@ -114,6 +117,7 @@ describe('doctor false-ok capability evidence', () => {
   });
 
   test('local-edit-adoption-capability-refusal-is-warning-not-ok', async () => {
+    // test-reads-source-ok[raw-bytes]: pins the existing SQL literal while the runtime refusal case proves its capability outcome.
     expect(readFileSync(join(import.meta.dir, '../src/commands/doctor/checks/local-edit-adoptions.ts'), 'utf8')).toContain("FROM persistence_requests WHERE state='committed' AND operation='put_page' AND outcome ? 'adopted_local_edit'");
     const checks = await localEditAdoptionsEntry.run({
       engine: { executeRaw: async () => { throw envelopeRefusal(); } }, progress,

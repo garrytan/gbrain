@@ -53,6 +53,7 @@ describe('doctor Route B capability evidence', () => {
   });
 
   test.each(routes)('%s preserves its production SQL bytes', (_label, _entry, file) => {
+    // test-reads-source-ok[raw-bytes]: the route contract intentionally locks every production SQL literal byte.
     const current = readFileSync(`src/commands/doctor/checks/${file}`, 'utf8');
     expect(createHash('sha256').update(JSON.stringify(sqlLiterals(current))).digest('hex')).toBe(baselineSqlHashes[file]);
   });

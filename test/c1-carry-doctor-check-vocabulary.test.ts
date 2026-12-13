@@ -3,9 +3,9 @@
  * master's doctor output byte for byte.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  - Contract, every engine: `engine_db_checks` is reported only by the Rust connection check itself. It is not a
- *    `--only` name (CLI or MCP `run_doctor`), not in the "Valid names" list of an unknown-name refusal, and doctor
- *    never reports it on an entry's behalf (a budget-expired run names no `engine_db_checks`).
+ *  - Contract, every engine: `engine_db_checks` is not a doctor check. It is not a `--only` name (CLI or MCP
+ *    `run_doctor`), not in an unknown-name refusal's "Valid names" list, and no full or budget-limited report
+ *    manufactures it on an entry's behalf.
  *  - Contract, SQL brains (as master): `doctor --only engine_db_checks` refuses as an unknown check, exit 2; an
  *    ops run whose budget expires reports the same checks and exit code 0.
  *  - Regression: listing the note in the connection entry's `emits` (needed so the registry's AST guard matches
@@ -108,11 +108,14 @@ describe('C1 carry: engine_db_checks is not a doctor check name', () => {
     expect({ code: ops.code, note: report.checks.filter((c) => c.name === NOTE) }).toEqual({ code: 0, note: [] });
   }, 120_000);
 
-  withAddon('a Rust brain: --only engine_db_checks refuses the same way; a full run still reports the note', async () => {
+  withAddon('a Rust brain: no full-report entry manufactures engine_db_checks', async () => {
     const home = await freshBrain(['--rust']);
     await expectNotAName(home);
     const full = await cli(home, ['doctor', '--json']);
-    const report = JSON.parse(full.out) as { checks: Array<{ name: string; status: string }> };
-    expect(report.checks.filter((c) => c.name === NOTE).map((c) => c.status)).toEqual(['warn']);
+    const report = JSON.parse(full.out) as { checks: Array<{ name: string; status: string; details?: Record<string, unknown> }> };
+    expect(report.checks.filter((c) => c.name === NOTE)).toEqual([]);
+    // Native capability limits belong to their real checks, never to a synthetic global placeholder.
+    expect(report.checks.filter((c) => c.name === 'unscoped_multi_user_token').map(c => ({ status: c.status, reason: c.details?.reason })))
+      .toEqual([{ status: 'warn', reason: 'engine_capability_missing' }]);
   }, 120_000);
 });

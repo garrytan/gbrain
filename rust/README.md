@@ -337,8 +337,9 @@ configuration checks retain their own results. These warnings do not implement t
 
 Checkout discovery and rule diagnostics use existing classified reads on Rust. Their served output matches the SQL
 engine on the same state; a refused supporting read remains unknown. Every capability warning lowers the legacy
-health score by **5 points**. Unknown evidence makes report completeness **false**; the full doctor check count differs
-from PGLite. Warnings alone do not force ordinary doctor's exit code to 1. Read check details, not only the score or
+health score by **5 points**. Unknown evidence makes report completeness **false**. In the isolated fresh-brain
+comparison, Rust returns **316 checks** and PGLite returns **314 checks**. This is a net difference of two:
+Rust emits `minions_migration`, `sync_failures`, and `transcript_secret_exposure`; PGLite alone emits `pglite_scale`. Warnings alone do not force ordinary doctor's exit code to 1. Read check details, not only the score or
 exit code. Full diagnostic parity remains a follow-up, not a claim of these routes.
 
 The following **99 other caught-refusal registry entries remain unchanged**. They can mix valid findings, warnings
