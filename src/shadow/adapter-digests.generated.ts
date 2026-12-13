@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/part8.ts", "5ea3a03e4570610fb82836617f5879cc72e5747da422ad777ab047ed8e76243b"],
 
-  ["members/persistence.ts", "1aeeca6b1a0315e34f85e6412d4c7386f822c9834574c376fbdbdfc1f142a070"],
+  ["members/persistence.ts", "7ac46cd0eeef8ed43c7b0529e1ae018e6e79bdcbc679d9d9bf4c6cc36c55a78f"],
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
@@ -77,7 +77,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/c1-count.ts", "e7082260ff8808fd77ce7403e333230a5dd1b36597d7da3fcff682c0468c56e2"],
 
-  ["store-members/c1-journal.ts", "abe274cf9bef9fa5cc1375e159c781ce390e56dfb0e5e5f8f3128a32329c6173"],
+  ["store-members/c1-journal.ts", "90b283e6f848219693704c2e1b98f2f05d066c91746caf2a16c552a892897d68"],
 
   ["store-members/c1-privacy.ts", "5944082c1209b2a495a5e57f0894f1b16e2b3c83ac4bad6524f9f8e4e4b66480"],
 

@@ -229,6 +229,10 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // A tracked read's retrieval stamp: the raw statement it replaced (last-retrieved.ts BUMP_LAST_RETRIEVED_SQL) wrote only
   // page_retrievals, a table the follower does not copy, so a read never invalidates the follower's coverage.
   bumpPageRetrievals: { tables: ['page_retrievals'] },
+  // A recovering publication's start stamp: the raw UPDATE it replaced (coordinator.ts publishMutation) invalidated
+  // persistence_requests as a whole relation; this entry does the same (the item is labelled relation_level, not raw_sql,
+  // and the follower never reads the label).
+  startWriteRequestPublication: { tables: ['persistence_requests'] },
 };
 
 /** A schema change: the copied tables may no longer match what the follower expects. */
@@ -290,6 +294,9 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'lockFactRows',
   // The deferred-write expiry's hold lock: selects the hold row FOR NO KEY UPDATE or FOR SHARE and never writes (master sent it as raw SQL, which published nothing).
   'lockOverdueHold',
+  // A publication's recovery recheck and its source and request locks: each selects (FOR UPDATE for the locks) and never
+  // writes (master sent them as raw SQL from coordinator.ts publishMutation, which published nothing).
+  'worktreeRecoveryBlocked', 'lockPublicationSource', 'lockWriteRequestForPublication',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-74-d

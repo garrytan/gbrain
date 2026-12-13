@@ -207,6 +207,14 @@ export interface PersistenceMembers {
   stampWriteClaim(id: string, token: string, leaseMs: number, phaseJson: string): Promise<ClaimedWriteRow | null>;
   /** Request `id` locked FOR UPDATE until the transaction ends, or null. */
   lockWriteRequest(id: string): Promise<WriteRequest | null>;
+  /** Whether worktree `worktreeId` holds a recovery on a request other than `excludeId` or on an effect (coordinator.ts publishMutation's recheck before it publishes). */
+  worktreeRecoveryBlocked(worktreeId: string, excludeId: string): Promise<boolean>;
+  /** Locks source `sourceId` FOR UPDATE until the transaction ends (a source-exclusive publication); a store that runs one write transaction at a time takes no lock. */
+  lockPublicationSource(sourceId: string): Promise<void>;
+  /** Request `id` locked FOR UPDATE until the transaction ends, or null (the row a publication checks before it writes). */
+  lockWriteRequestForPublication(id: string): Promise<WriteRequest | null>;
+  /** Marks request `id` publication_started and returns the stamped row, or null for an unknown id (a recovery's publication). */
+  startWriteRequestPublication(id: string): Promise<WriteRequest | null>;
   /** Records a request's terminal state and releases its counters; null when the result exceeds its reservation. */
   completeWriteRow(completion: WriteCompletion): Promise<CompletedWriteRow | null>;
   /** The requests with these ids, locked FOR UPDATE until the transaction ends, in id order (a purge's cancel of the writes holding a staging). */

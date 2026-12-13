@@ -368,6 +368,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readGenerationActivationState', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readPageSizeRows',
   'listSourceLastCommits', 'listOwnerRecoveryHeads', 'listOverdueHeldWrites', 'readRefreshBarrierMaxWaitMs',
+  'worktreeRecoveryBlocked',
   'readBeliefRedactions',
   'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes',
   'listStagingsHoldingClaim', 'purgeSubjectPageLive', 'listPurgePagesById', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim',
@@ -709,12 +710,13 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // completion, counters, effects and publication store, which reach Store::write.
   'removeTimelineRows', 'sealImportedPage', 'insertFactPurge', 'insertTakePurge', 'lockPersistenceCounters',
   'stampWriteClaim', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'completeEffectRow',
-  'publicationJournalStore',
+  'publicationJournalStore', 'startWriteRequestPublication',
   // C1 carry members that change the engine's own transaction settings.
   'declarePersistence', 'setWriteContext',
   // C1 carry row-lock members: the store reads only, but a caller's FOR UPDATE / FOR SHARE expects to wait for an
   // open writer, as lockAllSourceRows does, so they wait.
   'lockSourceRow', 'lockWriteRequest', 'lockEffectGuard', 'lockLivePagesByKey', 'lockOverdueHold',
+  'lockPublicationSource', 'lockWriteRequestForPublication',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

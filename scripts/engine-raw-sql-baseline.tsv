@@ -693,7 +693,7 @@ src/core/persistence/consumer.ts	execute_raw	5	GST-4230: one pg_locks read of th
 src/core/persistence/content-author-schema.ts	execute_raw	1	GST-4056: verifiedContentAuthor, one read of a page's verified content author at a revision (oversized backfill); moves behind a typed engine method with the pages readers
 src/core/persistence/context.ts	execute_raw	2
 src/core/persistence/control.ts	execute_raw	2
-src/core/persistence/coordinator.ts	execute_raw	9
+src/core/persistence/coordinator.ts	execute_raw	6
 src/core/persistence/core-guard.ts	execute_raw	2
 src/core/persistence/database-write.ts	execute_raw	2
 src/core/persistence/deactivation.ts	execute_raw	21

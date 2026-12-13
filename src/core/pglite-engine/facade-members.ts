@@ -303,6 +303,10 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.r
     readOwnerHostBinding(worktreeId: string) { return persistenceJournalImpl.readOwnerHostBinding(unscopedExecutor(this.engineSql, 'persistence: owner binding read ran unscoped through executeRaw'), worktreeId); }
     stampWriteClaim(id: string, token: string, leaseMs: number, phaseJson: string) { return persistenceJournalImpl.stampWriteClaim(this.engineSql, id, token, leaseMs, phaseJson); }
     lockWriteRequest(id: string) { return persistenceJournalImpl.lockWriteRequest(this.engineSql, id); }
+    worktreeRecoveryBlocked(worktreeId: string, excludeId: string) { return publicationJournalImpl.worktreeRecoveryBlocked(unscopedExecutor(this.engineSql, 'persistence: publication recovery recheck ran unscoped through executeRaw'), worktreeId, excludeId); }
+    lockPublicationSource(sourceId: string) { return publicationJournalImpl.lockPublicationSource(this.engineSql, sourceId); }
+    lockWriteRequestForPublication(id: string) { return persistenceJournalImpl.lockWriteRequest(this.engineSql, id); }
+    startWriteRequestPublication(id: string) { return publicationJournalImpl.startWriteRequestPublication(this.engineSql, id); }
     lockWriteRequestsById(ids: readonly string[]) { return persistenceJournalImpl.lockWriteRequestsById(this.engineSql, ids); }
     compactTerminalIntent(compaction: persistenceJournalImpl.TerminalIntentCompaction) { return persistenceJournalImpl.compactTerminalIntent(this.engineSql, compaction); }
     completeWriteRow(completion: persistenceJournalImpl.WriteCompletion) { return persistenceJournalImpl.completeWriteRow(this.engineSql, completion); }

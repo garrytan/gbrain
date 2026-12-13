@@ -117,6 +117,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'hasRearmableTargets', 'claimNotifierLease', 'holdsNotifierLease', 'releaseNotifierLease', 'listNotifierHostSourceRows', 'listSourceBindingsForMovement', 'readSourceMovementRows', 'readLiveSyncJobId', 'readHeldCoverageRows', 'listReservationsAfter', 'listManagedSyncBacklogHeaders', 'listHostCheckoutBindings',
   // C1 journal: the deferred-write expiry's wait-limit read and hold lock (engine-sql/persistence-owner-scans.ts; test/engine-parity/c1-journal-tick.test.ts).
   'readRefreshBarrierMaxWaitMs', 'lockOverdueHold',
+  // C1 journal: the publication's recovery recheck, source and request locks and its start stamp (engine-sql/publication-journal.ts, engine-sql/persistence-journal.ts; test/engine-parity/c1-journal-publication-locks.test.ts).
+  'worktreeRecoveryBlocked', 'lockPublicationSource', 'lockWriteRequestForPublication', 'startWriteRequestPublication',
   // Cut 8.1: the explain and by-mention rebuild reads (engine-sql/mention-reads.ts; test/engine-parity/mention-reads.test.ts) and the synthesize page reads (engine-sql/dream-cycle.ts; test/engine-parity/dream-cycle-reads.test.ts).
   'readPageRevisionForShare', 'readExplainPage', 'readExplainScanPage', 'countMentionLinksTo', 'readPageNameText', 'listFrontmatterAliasNorms', 'listRejectedDeclarationPages', 'listDreamAtomPages', 'listSynthesisPageBodies',
   // Cut 8.1: the contextual proof's chunk members (engine-sql/projection-rebuild.ts; test/engine-parity/chunk-input-hashes.test.ts) and the by-id version prune (engine-sql/version-prune.ts; test/engine-parity/versions-prune-policy.test.ts).

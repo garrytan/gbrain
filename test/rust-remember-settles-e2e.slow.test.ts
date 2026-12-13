@@ -10,14 +10,11 @@
  *    recalled fact differs from PGLite's, or recall does not find the fact.
  * 3. Existing coverage: test/engine-parity/c1-journal-*.test.ts compare each journal helper on real rows, and stop at
  *    the step each helper owns (admission, replay, progress poll). None runs the CLI end to end, so none shows that a
- *    Rust brain never settles the write: the persistence consumer's effect-worker reads still refuse there.
+ *    Rust brain settles the write.
  * 4. Seams: none. Real CLI, one child process per command, fresh homes, no embedding provider. Slow lane: the
  *    children and the Rust write wait (30 s while it stays queued); it changes no process-wide state. The Postgres arm runs
  *    with DATABASE_URL in a scratch database it drops. The Rust arm runs with GBRAIN_TEST_RUST_ARM=1 and fails the run
  *    without the addon (test/engine-parity/rust-arm.ts).
- *
- * The Rust case is `test.failing` until the effect-worker members are served: today the Rust write stays queued and
- * `remember` exits 10. When the case starts to pass, `test.failing` turns red; make it a plain `test` in that commit.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import postgres from '#postgres';
@@ -111,8 +108,7 @@ describe('a fresh brain: CLI remember settles and recall returns the fact', () =
     rustHome = home;
   }, 120_000);
 
-  // Expected to fail until the effect-worker members are served: the Rust write stays queued and remember exits 10.
-  (RUST ? test.failing : test.skip)('rust equals the reference (expected to fail until the effect-worker members land)', () => {
+  test.skipIf(!RUST)('rust equals the reference', () => {
     expect(reference).toBeDefined();
     expect(rustHome).toBeDefined();
     expect(rememberThenRecall(rustHome!)).toEqual(reference!);

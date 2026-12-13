@@ -1,6 +1,7 @@
 /**
  * The Rust store adapters for the persistence journal a local `remember` reaches before it admits a request (the
- * journal's limit config rows and its counter rows), a `put_pages` batch reads (its child requests), and the release of a claim that never began to publish. Each native store member is in gbrain-store; these adapters
+ * journal's limit config rows and its counter rows), a `put_pages` batch reads (its child requests), the release of a claim that never began to publish, and the checks
+ * and locks a publication takes before it writes. Each native store member is in gbrain-store; these adapters
  * expose them.
  *
  * Export only BrainEngine members from this file, each named after the member it serves: index.ts spreads the whole
@@ -65,4 +66,43 @@ export const releaseUnpublishedClaim: Member<'releaseUnpublishedClaim'> = async 
   const token = release.token === null ? null : uuidText(release.token);
   await storeCall({ member: 'releaseUnpublishedClaim' },
     () => brain.releaseUnpublishedClaim({ id, token, reason: release.reason, charge: release.charge }));
+};
+
+/**
+ * Whether worktree `worktreeId` holds a recovery on a request other than `excludeId` or on an effect, as the
+ * publication's recheck reads it. A NUL byte refuses first (22021), then text `::uuid` rejects (22P02), the worktree
+ * before the excluded id, in bind order.
+ */
+export const worktreeRecoveryBlocked: Member<'worktreeRecoveryBlocked'> = async (brain, worktreeId, excludeId) => {
+  refuseNulText(worktreeId, excludeId);
+  const worktree = uuidText(worktreeId);
+  const exclude = uuidText(excludeId);
+  return await storeCall({ member: 'worktreeRecoveryBlocked' },
+    () => brain.publicationJournalRows({ kind: 'recovery_blocker', worktreeId: worktree, excludeId: exclude })) as boolean;
+};
+
+/** Takes no lock: the store runs one write transaction at a time. A NUL byte still refuses (22021), as the statement does. */
+export const lockPublicationSource: Member<'lockPublicationSource'> = async (_brain, sourceId) => {
+  refuseNulText(sourceId);
+};
+
+/**
+ * Request `id`, or null. FOR UPDATE changes nothing: the store runs one write transaction at a time. A NUL byte
+ * refuses first (22021), then text `::uuid` rejects (22P02).
+ */
+export const lockWriteRequestForPublication: Member<'lockWriteRequestForPublication'> = async (brain, id) => {
+  refuseNulText(id);
+  const key = uuidText(id);
+  return requestRow<WriteRequest>(await storeCall({ member: 'lockWriteRequestForPublication' }, () => brain.readWriteRequestById(key)));
+};
+
+/**
+ * Marks request `id` publication_started and returns the stamped row with its timestamps as Dates (requestRow), as
+ * the SQL arms return it; null for an unknown id. A NUL byte refuses first (22021), then text `::uuid` rejects (22P02).
+ */
+export const startWriteRequestPublication: Member<'startWriteRequestPublication'> = async (brain, id) => {
+  refuseNulText(id);
+  const key = uuidText(id);
+  return requestRow<WriteRequest>(await storeCall({ member: 'startWriteRequestPublication' },
+    () => brain.publicationJournalWrite({ kind: 'publication_started', id: key })));
 };

@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1490/1662
+# covered: 1494/1666
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -247,7 +247,7 @@
 # trust: 6/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 35/45
+# persistence_journal: 39/49
 # facts_recall: 2/2
 # facts_trust: 2/7
 # purge_plan: 1/3
@@ -954,7 +954,7 @@ listWantedPages	wanted_pages_direct	yes	9	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	2	no	yes	yes	serves
 stampEffectClaim	effect_claim_stamp_direct	yes	8	no	yes	yes	serves
-selectClaimableEffect	effect_settle_direct	yes	6	no	yes	yes	serves
+selectClaimableEffect	effect_settle_direct	yes	7	no	yes	yes	serves
 advanceEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryBusyEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
@@ -1270,7 +1270,7 @@ readJournalLimitRows	persistence_journal	yes	5	no	yes	yes	serves
 readSourcePurgeEpoch	persistence_journal	yes	4	no	yes	yes	refuses:pages
 readWriteRequest	persistence_journal	yes	6	no	yes	yes	serves
 readWriteRequestsByRequestIds	persistence_journal	yes	5	no	yes	yes	serves
-readWriteRequestById	persistence_journal	yes	13	no	yes	yes	serves
+readWriteRequestById	persistence_journal	yes	15	no	yes	yes	serves
 readOAuthClientWriteGrant	persistence_journal	no	0	no	-	-	-
 readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
@@ -1279,8 +1279,12 @@ readAdmissionRate	persistence_journal	yes	2	no	yes	yes	serves
 lockPersistenceCounters	persistence_journal	yes	34	no	yes	yes	serves
 insertWriteRequest	persistence_journal	yes	39	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
-stampWriteClaim	persistence_journal	yes	24	no	yes	yes	serves
+stampWriteClaim	persistence_journal	yes	25	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	5	no	yes	yes	serves
+worktreeRecoveryBlocked	persistence_journal	yes	3	no	yes	yes	serves
+lockPublicationSource	persistence_journal	yes	3	no	yes	yes	serves
+lockWriteRequestForPublication	persistence_journal	yes	3	no	yes	yes	serves
+startWriteRequestPublication	persistence_journal	yes	3	no	yes	yes	serves
 completeWriteRow	persistence_journal	yes	13	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
@@ -1383,7 +1387,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	114	no	yes	yes	serves
+transaction	lifecycle	yes	117	no	yes	yes	serves
 transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql

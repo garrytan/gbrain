@@ -1314,7 +1314,6 @@ src/core/persistence/consumer-diagnostics.ts#hostIdentityMismatches<anon@1>	catc
 src/core/persistence/consumer-election.ts#WaiterOnlyConsumer.reportServeOverlap	catch_empty	1
 src/core/persistence/consumer-heartbeat.ts#consumerIdentity	catch_empty	2
 src/core/persistence/coordinator.ts#interruptionCharge	catch_empty	1
-src/core/persistence/coordinator.ts#publishMutation	capability_refusal_swallowed	1
 src/core/persistence/deactivation.ts#gitManagedMarker	catch_empty	1
 src/core/persistence/deactivation.ts#keptSettings	capability_refusal_swallowed	1
 src/core/persistence/diagnostics.ts#readOwnerBackends	capability_refusal_swallowed	1
