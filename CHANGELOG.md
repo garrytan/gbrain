@@ -10,6 +10,23 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.847.0] - 2026-12-13
+
+**Dependency scans for the admin UI no longer carry an expiring picomatch ignore entry.**
+
+**The shared access warning test now keeps its sample pages in a temporary PGLite database.**
+
+**Takes scorecards now skip retired rows, deleted pages and archived sources.**
+
+### Fixed
+- Removed `admin/osv-scanner.toml` after GitHub Advisory Database and OSV withdrew `GHSA-fc5q-39xc-vjpf`, keeping dependency audits clean past 2026-12-17 without altering `admin/package.json` or `admin/bun.lock`.
+- Guarded the empty admin ignore array in `scripts/ci-dependency-audit.sh` so older bash shells with `set -u` run cleanly when no ignore entries exist.
+
+- The test uses the same isolated CLI helper to write and read its two sample chats, even when the test runner sets a database URL.
+
+- The scorecard and calibration curve use the same active non-fact rows as the forecast journal. Restoring a page or source brings its active rows back into the report.
+- `gbrain takes scorecard --source-id` now filters the summary as well as the groups. Grouped reports also respect the summary's holder and page access rules.
+
 ## [0.60.846.0] - 2026-12-13
 
 **Asking to preview skill history cleanup no longer deletes old revisions.**
