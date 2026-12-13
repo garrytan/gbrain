@@ -1,0 +1,5 @@
+gbrain_store::jsonb_exact::tests::part8_r2_nested_reserved_key_beside_serde_spelled_float_keeps_no_text	FAILED	ok
+gbrain_store::jsonb_exact::tests::part8_r2_nested_reserved_key_with_max_float_keeps_no_text	FAILED	ok
+gbrain_store::seed::exact_numbers_tests::part8_r2_seeded_reserved_key_keeps_digits_after_a_max_float_stamp_and_reopen	FAILED	ok
+gbrain_store::seed::number_text_tests::ordinary_wide_float_keeps_its_bits_after_page_record_reopen	MISSING	ok
+gbrain_store::seed::number_text_tests::postgres_maximum_float_text_imports_and_reads_after_reopen	MISSING	ok
