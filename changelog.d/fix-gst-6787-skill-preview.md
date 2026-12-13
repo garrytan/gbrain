@@ -1,3 +1,7 @@
+---
+important: regression
+---
+
 **A dry-run flag on `gbrain call` now stops the command instead of letting a write go through.**
 
 ### Fixed
