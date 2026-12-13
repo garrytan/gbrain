@@ -664,6 +664,51 @@ export function deliveredQuoteText(row: Row, text: string, header = false, untru
   return label === null ? text : fenceTranscriptText(text, label, rowHeader(row, header));
 }
 
+const ISO_DATE_OR_TIMESTAMP_RE = /^\d{4}-\d{2}(?:-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:?\d{2})?)?)?$/;
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const STRICT_NUMBER_RE = /^[+-]?\d+(?:\.\d+)?$/;
+const STRICT_HEX_DIGEST_RE = /^(?:sha256:)?[0-9a-f]{32,64}$/i;
+const STRICT_SEMVER_RE = /^v?\d+(?:\.\d+){0,3}$/;
+
+const CLOSED_FRONTMATTER_ENUMS: ReadonlyMap<string, ReadonlySet<string>> = new Map<string, ReadonlySet<string>>([
+  ['type', new Set([
+    'person', 'company', 'organization', 'org', 'project', 'note', 'meeting', 'conversation',
+    'decision', 'concept', 'event', 'topic', 'document', 'article', 'book', 'email', 'slack',
+    'imessage', 'chat', 'transcript', 'ticket', 'contract', 'skill', 'inbox', 'index', 'reference',
+    'brief', 'report', 'daily', 'weekly', 'log', 'entity', 'team', 'product', 'deal', 'fund',
+    'investor', 'founder', 'customer', 'vendor', 'partner', 'account', 'source', 'research',
+    'spec', 'plan', 'adr', 'rfc', 'runbook', 'guide', 'policy', 'faq', 'glossary', 'template', 'other',
+  ])],
+  ['status', new Set([
+    'active', 'inactive', 'draft', 'published', 'archived', 'open', 'closed', 'pending',
+    'in_progress', 'in-progress', 'done', 'completed', 'cancelled', 'canceled', 'superseded',
+    'deprecated', 'resolved', 'blocked', 'paused', 'todo', 'verified', 'unverified', 'stale',
+  ])],
+  ['visibility', new Set(['world', 'private', 'owner', 'public', 'shared', 'internal', 'restricted'])],
+  ['priority', new Set(['p0', 'p1', 'p2', 'p3', 'urgent', 'high', 'medium', 'normal', 'low'])],
+  ['trust_tier', new Set(['user_confirmed', 'operator_curated', 'tool_observed', 'agent_written', 'unknown', 'external_untrusted'])],
+]);
+
+/**
+ * GST-6435 (GBEV-267): true when a frontmatter string is a non-prose scalar
+ * literal (ISO date/timestamp, UUID, number, boolean, digest, or closed-set
+ * enum value) that cannot carry prompt-injection instructions and should not
+ * emit a 117B excerpt banner. Free-text fields, tags, and out-of-enum values
+ * always return false and stay fenced.
+ */
+export function isUnfencedFrontmatterScalar(value: string, key?: string, slug?: string): boolean {
+  if (!value || /[\r\n]/.test(value)) return false;
+  if (ISO_DATE_OR_TIMESTAMP_RE.test(value) || STRICT_UUID_RE.test(value) || STRICT_NUMBER_RE.test(value) || STRICT_HEX_DIGEST_RE.test(value) || value === 'true' || value === 'false') {
+    return true;
+  }
+  if (!key) return false;
+  const k = key.toLowerCase();
+  if ((k === 'slug' || k === 'canonical_slug') && slug !== undefined && value === slug) return true;
+  if ((k === 'version' || k === 'schema_version') && STRICT_SEMVER_RE.test(value)) return true;
+  const allowed = CLOSED_FRONTMATTER_ENUMS.get(k);
+  return allowed !== undefined && allowed.has(value.toLowerCase());
+}
+
 /**
  * #8384: a row's title as step 2 delivers it to an untrusted reader: fenced with its quoted text (what capEvidenceToBudget
  * counts), and fenced alone when the row carries no text (an evidence-omitted keyword row) but would be quoted with some.

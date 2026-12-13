@@ -145,7 +145,7 @@ export async function forgetFactInFence(
      * again and no other page is invalidated.
      */
     /** `validUntil`: where supersede-interval.ts's rule ends the row; absent (no replacement date) it ends at its own earlier end or now. */
-    supersededBy?: { rowNum: number | null; validUntil?: Date };
+    supersededBy?: { rowNum: number | null; validUntil?: Date; factId?: number };
     /**
      * Retirement, not withdrawal: the source item the fact was extracted from
      * changed or was deleted upstream. Expires and strikes the row with
@@ -162,7 +162,7 @@ export async function forgetFactInFence(
     ? supersededFact(fact, today, supersession.rowNum, supersession.validUntil && formatFenceDate(supersession.validUntil))
     : opts.retired !== undefined ? retiredFact(fact, today, opts.retired) : withdrawnFact(fact, today, reason);
 
-  const rows = await engine.executeRaw<FactDbRow>(
+  const readFact = (db: BrainEngine) => db.executeRaw<FactDbRow>(
     `SELECT id, source_id, entity_slug, row_num, source_markdown_slug, expired_at, visibility
        FROM facts WHERE id = $1`,
     [factId],
@@ -170,19 +170,10 @@ export async function forgetFactInFence(
   // Trust-boundary scope check BEFORE any state inspection: a row outside the
   // caller's source (or private, for remote callers) is reported as not_found,
   // never distinguished from a missing id.
-  if (rows.length === 1) {
-    const r = rows[0];
-    const outOfScope =
-      (opts.sourceId !== undefined && r.source_id !== opts.sourceId) ||
-      (opts.worldOnly === true && r.visibility !== 'world');
-    if (outOfScope) {
-      return { ok: false, path: 'not_found', reason };
-    }
-  }
-  if (rows.length === 0) {
-    return { ok: false, path: 'not_found', reason };
-  }
-  const row = rows[0];
+  const inScope = (r: FactDbRow) => (opts.sourceId === undefined || r.source_id === opts.sourceId)
+    && (opts.worldOnly !== true || r.visibility === 'world');
+  const [row] = await readFact(engine);
+  if (!row || !inScope(row)) return { ok: false, path: 'not_found', reason };
 
   const { assertCoordinatedWrite } = await import('../persistence/context.ts');
   await assertCoordinatedWrite(engine, row.source_id);
@@ -191,18 +182,27 @@ export async function forgetFactInFence(
   // withdrawn claim. Intent commits independently of filesystem availability.
   // A supersession or a retirement only expires the row; a supersession with a date ends it there (supersede-interval.ts).
   if (supersession || opts.retired !== undefined) {
-    await maintenanceTransaction(engine, tx => tx.executeRaw(`UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = now()
-      WHERE id = $1 AND expired_at IS NULL`, [factId, supersession?.validUntil?.toISOString() ?? null]));
+    const outcome = await maintenanceTransaction(engine, async tx => {
+      const updated = await tx.executeRaw(`UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = now()
+        WHERE id = $1 AND source_id = $3 AND ($4::boolean = false OR visibility = 'world') AND expired_at IS NULL RETURNING id`,
+      [factId, supersession?.validUntil?.toISOString() ?? null, opts.sourceId ?? row.source_id, opts.worldOnly === true]);
+      if (updated.length) {
+        if (supersession?.factId !== undefined) await tx.linkSupersededFact(factId, supersession.factId);
+        return 'expired';
+      }
+      const [current] = await readFact(tx);
+      return !current || !inScope(current) ? 'not_found' : 'already_expired';
+    });
+    if (outcome !== 'expired') return { ok: false, path: outcome, reason };
   } else {
     // W1 #6783 §5.1: the withdrawal's ledger publication is marked committed once its transaction commits.
     const publicationId = randomUUID();
     const beliefReport = { appended: 0 };
-    await maintenanceTransaction(engine, tx => recordFactWithdrawal(tx, factId, row.source_id, opts.worldOnly === true, { publicationId, beliefReport }));
+    const commitMeta: { found?: boolean; expiredIds?: number[] } = {};
+    await maintenanceTransaction(engine, tx => recordFactWithdrawal(tx, factId, row.source_id, opts.worldOnly === true, { publicationId, beliefReport, commitMeta }));
     if (beliefReport.appended) await markBeliefCommits(engine, [publicationId]).catch(() => undefined);
-  }
-
-  if (row.expired_at !== null) {
-    return { ok: false, path: 'already_expired', reason };
+    if (!commitMeta.found) return { ok: false, path: 'not_found', reason };
+    if (!(commitMeta.expiredIds ?? []).includes(Number(factId))) return { ok: false, path: 'already_expired', reason };
   }
 
   // Mirror the retraction in the page body. The withdrawal record protects
@@ -251,13 +251,12 @@ export async function forgetFactInFence(
   // holds the same per-page lock the fence writers do (`locked` = the fence
   // tier is calling from inside its own withPageLock).
   const legacyExpire = async (locked = false): Promise<ForgetFactResult> => {
-    const ok = row.expired_at === null; // the expiry already committed above.
-    if (ok && row.source_markdown_slug !== null) {
+    if (row.source_markdown_slug !== null) {
       const slug = row.source_markdown_slug;
       await (locked ? strikeDbBody() : withPageLock(slug, strikeDbBody, { timeoutMs: 5_000 }))
         .catch(err => { if (classifyItemFailure(err).scope === 'run') throw err; });
     }
-    return { ok, path: 'legacy_db', reason, ...(mirrorWarning ? { warning: mirrorWarning } : {}) };
+    return { ok: true, path: 'legacy_db', reason, ...(mirrorWarning ? { warning: mirrorWarning } : {}) };
   };
 
   // Fence path requires: v51 columns set + source.local_path set.
@@ -346,16 +345,6 @@ export async function forgetFactInFence(
         return { ok: true, path: 'fence', reason, ...(mirrorWarning ? { warning: mirrorWarning } : {}) };
       }
       renameSync(tmpPath, filePath);
-
-      // Stamp the DB to match: valid_until = today, expired_at = now().
-      // This keeps DB query patterns (active facts WHERE expired_at IS NULL)
-      // accurate the moment the forget commits, without waiting for the
-      // next extract_facts cycle phase to reconcile.
-      await maintenanceTransaction(engine, tx => tx.executeRaw(
-        `UPDATE facts SET valid_until = $1, expired_at = now()
-         WHERE id = $2 AND expired_at IS NULL`,
-        [today, factId],
-      ));
 
       // #4696: mirror the rewritten file into the DB body, or the reconcile
       // (which reads pages.compiled_truth) resurrects the claim before the
