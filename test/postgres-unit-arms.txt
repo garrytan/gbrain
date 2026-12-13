@@ -215,6 +215,8 @@ test/engine-parity/c1-live-slug-aliases.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
 test/engine-parity/c1-public-effect-receipts.test.ts
 test/engine-parity/c1-receipt-access.test.ts
+test/engine-parity/c1-take-match-deadline.test.ts
+test/engine-parity/c1-take-match.test.ts
 test/engine-parity/c1-timeline-refresh.test.ts
 test/engine-parity/c1-visibility-refusals.test.ts
 test/engine-parity/calibration-profiles.test.ts

@@ -67,4 +67,7 @@ export const deleteCanonicalTimelineRows: Member<'deleteCanonicalTimelineRows'> 
   storeCall({ member: 'deleteCanonicalTimelineRows' }, () => brain.deleteTimelineRows({ pageId, deletions: JSON.parse(json) }));
 
 export const refreshCanonicalTimelineDetails: Member<'refreshCanonicalTimelineDetails'> = (brain, pageId, json) =>
-  storeCall({ member: 'refreshCanonicalTimelineDetails' }, () => brain.updateTimelineDetails(pageId, JSON.parse(json))).then(result => result === null ? [] : result as unknown[]);
+  storeCall({ member: 'refreshCanonicalTimelineDetails' }, () => brain.updateTimelineDetails(pageId, JSON.parse(json)).then((result: unknown) => {
+    if (result !== null) throw Object.assign(new Error('refreshCanonicalTimelineDetails expected a null native answer'), { code: 'store_corrupt' });
+    return [];
+  }));

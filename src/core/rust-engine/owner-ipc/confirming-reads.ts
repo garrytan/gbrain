@@ -811,7 +811,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   replaceDerivedLinksBatch: 'getLinks for each origin page', replaceWantedLinkRows: 'getLinks for the origin page',
   removeLink: links, removeLinksByPagesAndSource: links, rewriteLinks: 'getBacklinks for the old and the new slug',
   addTimelineEntry: timeline, addTimelineEntriesBatch: 'getTimeline for each page the call named',
-  upsertEventProjection: 'getTimeline for the depth page and the event page', removeTimelineRows: timeline,
+  upsertEventProjection: 'getTimeline for the depth page and the event page', removeTimelineRows: timeline, deleteCanonicalTimelineRows: timeline, refreshCanonicalTimelineDetails: timeline,
   updateTimelineDetails: timeline,
   insertFact: 'listFactsByEntity for that entity', insertFacts: 'listFactsByEntity for each entity the call named',
   deleteFactsForPage: 'listFactsByEntity for that page\'s entity', expireFact: 'listFactsByEntity for that fact\'s entity',

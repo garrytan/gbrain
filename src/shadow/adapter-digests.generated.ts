@@ -67,7 +67,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/c1-carry-journal.ts", "81e9a88935749fab1b8ec53c3fedad65711cb4a3f3cd6e30a8e212891e53f0c9"],
 
-  ["store-members/c1-carry-purge.ts", "b14ddff793ec0aaa6890708325baa7dbfc9fe1119a72f116cc2cb05e002f2442"],
+  ["store-members/c1-carry-purge.ts", "09c1cec6a3f0b821f12150641c39a5155cc299763b88746ee9d147acf1ac1f8d"],
 
   ["store-members/c1-carry-reads.ts", "b4b46ac4338f1fc34bc893129bd5f552ada1399adbd42bb03cf41cde342e998b"],
 
