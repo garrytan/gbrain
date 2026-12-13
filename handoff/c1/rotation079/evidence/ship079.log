@@ -1,0 +1,8 @@
+CONTEXT: diff=/var/tmp/c1r3/ship079/diff.patch bytes=16262 files=8 commits=1 log=/var/tmp/c1r3/ship079/commits.txt
+TODOS: bytes=2442 hits=0 file=/var/tmp/c1r3/ship079/todos.md (Steps 8.2 and 14 read this file, never TODOS.md whole)
+COVERAGE_MAP: src/core/rust-engine/member-access.ts changed_tests=0 referencing_tests=15
+COVERAGE_MAP: src/core/rust-engine/store-members/cli-reads-import.ts changed_tests=3 referencing_tests=22
+COVERAGE_MAP: src/shadow/adapter-digests.generated.ts changed_tests=0 referencing_tests=1
+Coverage: 2 of 3 changed runtime files have no changed test naming them (src/core/rust-engine/member-access.ts,src/shadow/adapter-digests.generated.ts); map=/var/tmp/c1r3/ship079/coverage.txt
+Plan completion audit: not run (no plan is bound to this branch and no docs/designs/ file matches). Fix: add "Plan: <path>" to the PR body, or run /autoplan.
+READER: coverage=needed plan=none

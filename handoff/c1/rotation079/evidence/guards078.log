@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-page-trust-seeded.test.ts:
+(pass) readPageTrustRows on a seeded store > a seeded copy refuses by name before it reads a row [0.77ms]
+(pass) readPageTrustRows on a seeded store > the shadow runner's comparison-only copy refuses too: a flag it cannot see would read as a divergence [0.22ms]
+(pass) readPageTrustRows on a seeded store > a native store reads its rows [0.20ms]
+
+test/rust-engine-member-access.test.ts:
+(pass) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.57ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [2.02ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.21ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.05ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.04ms]
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [603.57ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [533.89ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [32.39ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [28.82ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [21.03ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [20.82ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [26.84ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [289.41ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.46ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.14ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.17ms]
+
+ 19 pass
+ 0 fail
+ 4260 expect() calls
+Ran 19 tests across 3 files. [2.34s]

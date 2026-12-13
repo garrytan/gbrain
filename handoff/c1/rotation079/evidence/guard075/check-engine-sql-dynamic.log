@@ -1,0 +1,22 @@
+## Guard command results
+
+### check:engine-sql-dynamic
+$ bun scripts/check-engine-sql-dynamic.ts
+FAIL: src/core/engine-sql/facts-purge.ts:215 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+FAIL: src/core/engine-sql/facts-purge.ts:219 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+FAIL: src/core/engine-sql/facts-purge.ts:231 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+FAIL: src/core/engine-sql/facts-purge.ts:234 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+FAIL: src/core/engine-sql/persistence-idle-probe.ts:28 trustedSql(REFRESH_BARRIER_MAX_WAIT_EXPR_SQL) splices text that is not constant
+      Fix: bind the value through sqlFragment (`${value}`), or splice only a string literal, an `as const` allowlist member, a VETTED_BUILDERS call or a Number.isFinite-checked number
+FAIL: src/core/engine-sql/persistence-owner-scans.ts:56 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+FAIL: src/core/engine-sql/persistence-state.ts:68 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+Why:  engine-sql binds every value as a parameter and splices only constant text; composed $n, expanded IN lists and raw interpolation are how injection and unbounded prepared-statement caches start (CQ3 / EO8).
+See:  docs/ci-guards.md#engine-sql-dynamic-sql
+check-engine-sql-dynamic: 7 violation(s)
+error: script "check:engine-sql-dynamic" exited with code 1

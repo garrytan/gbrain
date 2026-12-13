@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/check-core-world-reads.test.ts:
+(pass) check-core-world-reads.ts: what counts > each metric counts its own construct [7.79ms]
+(pass) check-core-world-reads.ts: what counts > comments, strings and look-alike names never count [1.45ms]
+(pass) check-core-world-reads.ts: the ratchet > a tree at its baseline passes [132.05ms]
+(pass) check-core-world-reads.ts: the ratchet > a count above its row fails and names file, metric, baseline, actual and the docs anchor [131.69ms]
+(pass) check-core-world-reads.ts: the ratchet > a file with no row counts against a baseline of zero [132.13ms]
+(pass) check-core-world-reads.ts: the ratchet > a count below its row is stale, and --prune lowers it without raising anything [404.29ms]
+(pass) check-core-world-reads.ts: the ratchet > duplicate, malformed and unjustified rows fail [135.38ms]
+
+ 7 pass
+ 0 fail
+ 21 expect() calls
+Ran 7 tests across 1 file. [1169.00ms]

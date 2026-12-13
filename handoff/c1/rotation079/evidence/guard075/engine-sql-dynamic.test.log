@@ -1,0 +1,30 @@
+bun test v1.4.5 (a7733435c)
+
+test/scripts/engine-sql-dynamic.test.ts:
+(pass) check-engine-sql-dynamic.ts: rejected forms > raw parameter into trustedSql fails with FAIL/Fix/Why/See [138.79ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > let variable into trustedSql fails with FAIL/Fix/Why/See [133.56ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > module const that is not a literal fails with FAIL/Fix/Why/See [136.75ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > object const without as const fails with FAIL/Fix/Why/See [142.39ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > imported name outside the allowlist fails with FAIL/Fix/Why/See [136.21ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > non-vetted builder call fails with FAIL/Fix/Why/See [133.81ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > unguarded numeric in a template fails with FAIL/Fix/Why/See [137.00ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > Number.isFinite checked after the use fails with FAIL/Fix/Why/See [136.79ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > conditional with one untrusted branch fails with FAIL/Fix/Why/See [137.43ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > vector literal built by join fails with FAIL/Fix/Why/See [136.11ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > $1 in a composed template fails with FAIL/Fix/Why/See [135.36ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > hand-numbered $${n} fails with FAIL/Fix/Why/See [137.58ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > $1 in a sqlFragment template fails with FAIL/Fix/Why/See [134.67ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > $1 in a + concatenation fails with FAIL/Fix/Why/See [135.48ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > IN (${...}) in a fragment fails with FAIL/Fix/Why/See [135.30ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > IN ( + join concatenation fails with FAIL/Fix/Why/See [140.44ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > value concatenated into .query( fails with FAIL/Fix/Why/See [138.56ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > template via const into .unsafe( fails with FAIL/Fix/Why/See [136.17ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > let += into .executeRaw( fails with FAIL/Fix/Why/See [136.42ms]
+(pass) check-engine-sql-dynamic.ts: rejected forms > template as executeRawJsonb second argument fails with FAIL/Fix/Why/See [135.34ms]
+(pass) check-engine-sql-dynamic.ts: allowed forms > constants, allowlists, vetted builders, guarded numbers and bound values pass [143.37ms]
+(pass) check-engine-sql-dynamic.ts: allowed forms > fragment.ts (the renderer) is exempt, every other file is scanned [272.76ms]
+
+ 22 pass
+ 0 fail
+ 105 expect() calls
+Ran 22 tests across 1 file. [3.25s]
