@@ -52,13 +52,18 @@ or count. The policy is part of every statement of a member (the matching and ra
 the fallback arms), so a hidden page never takes a result slot and a limit counts only visible pages:
 
 - `excludePrivate`: the TS member sends the store page policy (`storePagePolicy`), and the page filter drops a page
-  `facts/privacy.rs` `page_hidden` hides (`privatePagesFilterForCaller('p')`). Only `countKeywordPages` serves a caller
-  beyond the no-caller policy: a record of only a reader identity and a private-readable grant (the `callerReaders`
-  opt-in) and a remote caller's plain record on an unrestricted brain (the `callerRecord` opt-in). It refuses a caller
-  record on a restricted brain (`folder_rules_unseeded`) and, under the lineage form, while a global owner-only mark
-  stands (`owner_only_closed`). `searchKeyword` and `searchTitles` refuse any caller whose policy differs (folder
-  grants, lineage, an owner read, a reader identity), and `searchKeywordChunks` and `searchKeywordPages` refuse a truthy
-  `excludePrivate` outright.
+  `facts/privacy.rs` `page_hidden` hides (`privatePagesFilterForCaller('p')`). `countKeywordPages`, `searchKeyword`,
+  `searchTitles` and `searchKeywordPages` serve a caller beyond the no-caller policy. They serve a record of only a
+  reader identity and a private-readable grant (the `callerReaders` opt-in) and a remote caller's record (the
+  `callerRecord` opt-in), such as the no-grant MCP stdio caller. On a seeded copy (a store a shadow seed wrote, not a
+  native store) every read with a page policy refuses (`folder_rules_unseeded`, `refuseSeededCopyRead`), whatever the
+  caller, an unrestricted caller with no grant included, because the copy holds no folder rules. The one exemption is a
+  store stamped comparison-only (the shadow runner's child, whose answers are comparison records): there they refuse a
+  caller record on a restricted brain (`folder_rules_unseeded`), and `searchKeyword`, `searchTitles` and
+  `searchKeywordPages`, which return page rows (the `pageRows` opt-in, as `getPage` and `listPages` take it), also
+  refuse a caller with a private-readable grant (`private_grant`). Under the lineage form all four refuse
+  while a global owner-only mark stands (`owner_only_closed`), and any caller policy the store does not render (lineage,
+  an owner read) still refuses. `searchKeywordChunks` refuses a truthy `excludePrivate` outright.
 - `requireSafeChunks`, which an `excludePrivate` read asks for unless it says otherwise (`requireSafeChunks ??
   excludePrivate`, `requiresSafeChunks`): the page filter drops a page whose `chunker_version` is short of
   `SAFE_FENCE_CHUNKER_VERSION` or not recorded (`safeChunksFilter('p')`).
