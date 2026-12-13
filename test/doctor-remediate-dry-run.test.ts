@@ -78,6 +78,8 @@ describe('doctor startup boundary (#11523)', () => {
     { name: 'remediation plan', args: ['--remediation-plan', '--json'], probeOnly: true, startup: false },
     { name: 'approved remediation', args: ['--remediate', '--yes', '--include-repairs', '--no-embed', '--max-usd', '1', '--json'], probeOnly: true, startup: true },
     { name: 'ordinary doctor', args: ['--json'], probeOnly: false, startup: false },
+    { name: 'preview local fixes', args: ['--dry-run', '--fix'], probeOnly: true, startup: false },
+    { name: 'apply local fixes', args: ['--fix'], probeOnly: false, startup: false },
   ])('$name', async ({ args, probeOnly, startup }) => {
     await withHome(async () => {
       await seedEngine(sharedEngine);
@@ -232,6 +234,57 @@ describe.skipIf(SKIP)('doctor --remediate --dry-run CLI on PGLite (#11523)', () 
     });
     expect(existsSync(marker)).toBe(false);
   }, 300_000);
+});
+
+describe.skipIf(SKIP)('doctor --fix on PGLite (#11592)', () => {
+  let home: DoctorHome;
+  let dataDir: string;
+  let marker: string;
+
+  beforeAll(async () => {
+    home = makeDoctorHome('fix-preview');
+    dataDir = join(home.home, '.gbrain', 'brain.pglite');
+    mkdirSync(dirname(dataDir), { recursive: true });
+    await withEnv({ HOME: home.home, GBRAIN_HOME: home.home, ...NONINTERACTIVE }, async () => {
+      const engine = new PGLiteEngine();
+      try {
+        await engine.connect({ database_path: dataDir });
+        await engine.initSchema();
+        await seedEngine(engine);
+        marker = (await seedFiles(engine, home.home)).marker;
+        await engine.setConfig('version', PENDING);
+        expect(await hasPendingMigrations(engine)).toBe(true);
+      } finally {
+        await engine.disconnect();
+      }
+    });
+  }, 120_000);
+
+  afterAll(() => home?.cleanup());
+
+  test('doctor previews local fixes against the pending schema, then runs startup for --fix', async () => {
+    const invoke = doctor(home, dataDir);
+    const before = await withRawDb(dataDir, pendingState);
+    const preview = await invoke('--fix', '--dry-run');
+    const after = await withRawDb(dataDir, pendingState);
+    expect(preview.json).toMatchObject({ checks: expect.arrayContaining([
+      expect.objectContaining({ name: 'connection', status: 'ok' }),
+      expect.objectContaining({ name: 'schema_version', status: 'warn', message: expect.stringContaining(`Version ${PENDING},`) }),
+    ]) });
+    expect(after.rows).toEqual(before.rows);
+    expect(diffCatalogSnapshots(before.catalog, after.catalog, { compareOrdinals: true })).toEqual([]);
+    expect(existsSync(marker)).toBe(true);
+
+    const applied = await invoke('--fix');
+    expect(applied.json).toMatchObject({ checks: expect.arrayContaining([
+      expect.objectContaining({ name: 'schema_version', status: 'ok' }),
+    ]) });
+    await withRawDb(dataDir, async db => {
+      const { rows } = await db.query("SELECT value FROM config WHERE key = 'version'");
+      expect(rows).toEqual([{ value: String(LATEST_VERSION) }]);
+    });
+    expect(existsSync(marker)).toBe(false);
+  }, 180_000);
 });
 
 async function schema(dataDir: string) {
