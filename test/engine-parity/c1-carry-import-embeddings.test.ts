@@ -173,9 +173,8 @@ parityTest('an embedded import stores the same chunks, vectors, model labels and
  * its operations stop on the next named refusals, which this case pins without chasing them:
  *  - the CLI operations and the remote MCP query read page trust (`readPageTrustRows`, pages capability) to stamp the
  *    results (src/core/eligibility/stamp.ts loadPageTrust), a store member the Rust engine does not serve yet;
- *  - the remote MCP search reads alias canonicals (`aliasCanonicalRefs`, pages capability) under the page policy of
- *    the stdio caller's record, which that member sends without the caller tiers, so the policy check refuses it. Its
- *    whole envelope is pinned below.
+ *  - the remote MCP search now serves alias canonicals for the stdio caller's record and reaches the same
+ *    readPageTrustRows refusal. Its whole envelope is pinned below.
  * The remote MCP query's vector read and the remote MCP search's backlink counts (for the stdio caller's record) are
  * served, as test/engine-parity/c1-carry-caller-vector-search.test.ts and c1-carry-caller-backlink-counts.test.ts pin.
  */
@@ -211,10 +210,10 @@ test('query and search operations: the same envelopes on the SQL arms; the Rust 
     const trust = { code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' };
     expect(stops).toEqual([
       trust, trust,
-      { code: 'engine_capability_missing', member: 'aliasCanonicalRefs', capability: 'pages' }, trust,
+      trust, trust,
     ]);
     // The remote MCP search's refusal, byte for byte.
-    const what = 'aliasCanonicalRefs (excludePrivate for a caller whose member pages, grants or lineage widen the policy)';
+    const what = 'readPageTrustRows';
     expect(JSON.parse(rust.split('\n')[2]!)).toEqual({
       isError: true,
       content: [{ type: 'text', text: JSON.stringify({

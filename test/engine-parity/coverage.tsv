@@ -862,14 +862,14 @@ readTokenLifetimeClampedClients	client_lifetime_direct	yes	1	no	yes	yes	refuses:
 setOauthClientTokenTtl	client_lifetime_direct	yes	2	no	yes	yes	serves
 oauthClientLive	client_lifetime_direct	yes	2	no	yes	yes	serves
 replaceAccessInvalidCoverage	access_policy_mutations_direct	yes	1	no	yes	yes	serves
-finishAccessRestamp	access_policy_mutations_direct	yes	8	no	yes	yes	serves
+finishAccessRestamp	access_policy_mutations_direct	yes	10	no	yes	yes	serves
 restampAccessWindow	access_policy_mutations_direct	yes	1	no	yes	yes	serves
-applyAccessRuleChanges	access_policy_mutations_direct	yes	13	no	yes	yes	serves
+applyAccessRuleChanges	access_policy_mutations_direct	yes	15	no	yes	yes	serves
 approveAccessPolicyRevision	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 markAccessRevisionsApplied	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 insertAccessPolicyRevision	access_policy_revisions_direct	yes	2	no	yes	yes	serves
 lockAccessPolicy	access_policy_state_direct	yes	1	no	yes	yes	serves
-ensureAccessPolicyState	access_policy_state_direct	yes	12	no	yes	yes	serves
+ensureAccessPolicyState	access_policy_state_direct	yes	14	no	yes	yes	serves
 writeAccessStoreConfig	access_policy_state_direct	yes	1	no	yes	yes	serves
 readAccessPolicyMarks	access_policy_reads_direct	yes	1	no	yes	yes	serves
 hasAccessPolicyState	access_policy_reads_direct	yes	2	no	yes	yes	serves
@@ -949,7 +949,7 @@ releasePeoplePromotionLease	people_promotion_receipts	yes	2	no	yes	yes	serves
 listFactQuotedPageMatches	fact_quoted_page_matches	yes	2	no	yes	yes	serves
 deletePurgedPageTrustProposals	purge_trust_proposals_direct	yes	2	no	yes	yes	serves
 insertAccessMember	access_member_insert_direct	yes	18	no	yes	yes	serves
-recordRenameAlias	rename_alias_direct	yes	2	no	yes	yes	serves
+recordRenameAlias	rename_alias_direct	yes	4	no	yes	yes	serves
 readGraduationGateRow	graduation_gate_direct	yes	2	no	yes	yes	refuses:persistence_journal
 readAccessStoreConfig	access_store_config_direct	yes	2	no	yes	yes	serves
 listRekeyLosers	rekey_losers_direct	yes	3	no	yes	yes	serves
@@ -1423,7 +1423,7 @@ getPage	pages	yes	128	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	574	yes	yes	yes	serves
+putPage	pages	yes	576	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1477,7 +1477,7 @@ searchKeywordChunks	search	yes	14	yes	yes	yes	serves
 cosinesByChunkIds	search_reads	yes	3	no	yes	yes	serves
 hasSupersedeEdges	search_reads	yes	3	no	yes	yes	serves
 supersedingPageSlugs	search_reads	yes	10	no	yes	yes	serves
-aliasCanonicalRefs	search_reads	yes	9	no	yes	yes	serves
+aliasCanonicalRefs	search_reads	yes	11	no	yes	yes	serves
 pageCollapseFacts	search_reads	yes	8	no	yes	yes	serves
 readPageTwinCandidates	search_reads	yes	3	no	yes	yes	serves
 readPageTwinMeta	search_reads	yes	4	no	yes	yes	serves

@@ -55,7 +55,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/alias-fanout-reads.ts", "859c8b2368f0d108022b311d13db6d981cbf828161ad42d96694192f2e7261f4"],
 
-  ["store-members/aliases.ts", "78bd52561f4eb81bceff57980684566aae7c4cf36ff7b8a603ccf5201471dbf5"],
+  ["store-members/aliases.ts", "6f0c25f6254a292784443f630367906d34a1c0579bc76d3a914bca9ed64ad319"],
 
   ["store-members/belief-ledger.ts", "f6b0c555fa13df0663756dc700f49605435f3b9d7ef8dafeab82fbcd4534c6e8"],
 

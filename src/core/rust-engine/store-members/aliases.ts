@@ -118,7 +118,8 @@ export const aliasCanonicalRefs: StoreMember<[refs: AliasRef[], policy?: PageRea
       refuseMember('aliasCanonicalRefs', 'an explicit empty sourceIds scope: the store cannot represent it without widening to sourceId or every source', 'empty_source_scope');
     }
     const sourceIds = policy?.sourceIds?.length ? [...policy.sourceIds] : policy?.sourceId ? [policy.sourceId] : null;
-    const excludePrivate = await storePagePolicy(brain, 'aliasCanonicalRefs', policy?.excludePrivate);
+    const excludePrivate = await storePagePolicy(brain, 'aliasCanonicalRefs', policy?.excludePrivate,
+      await callerTiers(brain, policy?.excludePrivate, PAGE_ROWS_CALLER));
     await refuseUnmodelledLineage(brain, 'aliasCanonicalRefs', excludePrivate);
     return storeCall({ member: 'aliasCanonicalRefs' }, () => brain.aliasCanonicalRefs({
       refs: refs.map((r) => ({ slug: r.slug, source_id: r.source_id })),
