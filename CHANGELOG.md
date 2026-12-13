@@ -10,6 +10,15 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.843.0] - 2026-12-13
+
+**A slow duplicate check no longer holds up confirmation for minutes after `remember` saves a fact on Postgres.**
+
+### Fixed
+- `remember` now limits the time Postgres spends checking for copies after a save. If the check times out, the saved fact stays committed and confirmed exact matches still appear. Some near matches may be missing from the notice.
+
+Reported by @andreineacsu and @mmakunas in #11598. Contributed by @Masashi-Ono0611 in #11617.
+
 ## [0.60.842.0] - 2026-12-13
 
 **Prevent concurrent conversation extractions and concurrent fact expirations from overwriting winning facts.**
