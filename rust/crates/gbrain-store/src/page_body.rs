@@ -186,15 +186,15 @@ pub struct ManifestRow {
     pub line_start: i64,
     pub line_count: i64,
     pub cut_kind: String,
-    #[serde(default, deserialize_with = "crate::jsonb::de_value")]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub entry_state: Value,
-    #[serde(default, deserialize_with = "crate::jsonb::de_value")]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub protected_regions: Value,
-    #[serde(default, deserialize_with = "crate::jsonb::de_value")]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub facts_slots: Value,
     pub static_proj_bytes: i64,
     pub static_proj_lines: i64,
-    #[serde(default, deserialize_with = "crate::jsonb::de_value")]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub outline: Value,
     #[serde(default)]
     pub date_min: Option<String>,
@@ -225,7 +225,7 @@ pub(crate) struct BodyState {
     pub(crate) truth_lead: Option<String>,
     #[serde(default)]
     pub(crate) timeline_lead: Option<String>,
-    #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_opt_value")]
     pub(crate) body_flags: Option<Value>,
     #[serde(default)]
     pub(crate) chunker_version: Option<i64>,
@@ -296,9 +296,9 @@ pub struct SegmentDerivationInput {
     pub segment_sha256: String,
     pub context_hash: String,
     pub state: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub output: Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub receipt: Value,
 }
 
@@ -308,9 +308,9 @@ struct DerivationRecord {
     segment_sha256: String,
     context_hash: String,
     state: String,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
+    #[serde(deserialize_with = "crate::jsonb::plain::de_value")]
     output: Value,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
+    #[serde(deserialize_with = "crate::jsonb::plain::de_value")]
     receipt: Value,
     created_at_us: i64,
     updated_at_us: i64,
@@ -323,6 +323,7 @@ pub struct SegmentedPageMeta {
     #[serde(rename = "type")]
     pub page_type: Option<String>,
     pub title: String,
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_opt_map")]
     pub frontmatter: Option<Map<String, Value>>,
     pub page_kind: Option<String>,
     pub effective_date: Option<String>,
@@ -346,7 +347,7 @@ pub struct SegmentedBodyColumns {
     pub segmenter_version: i64,
     pub truth_lead: String,
     pub timeline_lead: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub body_flags: Value,
 }
 

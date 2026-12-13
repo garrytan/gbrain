@@ -138,6 +138,10 @@ pub(crate) struct PageRecord {
     pub compiled_truth: PageText,
     pub timeline: PageText,
     /// Keys in jsonb order once read; Postgres's digits when f64 changed them (`jsonb_exact`).
+    #[serde(
+        deserialize_with = "crate::jsonb::plain::de_page_frontmatter",
+        serialize_with = "crate::jsonb::plain::ser_page_frontmatter"
+    )]
     pub frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
     #[serde(default)]
     pub content_hash: Option<String>,

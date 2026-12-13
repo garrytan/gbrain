@@ -813,9 +813,10 @@ describe('engine parity: a NUL byte in a segmented-body text parameter', () => {
   });
 
   parityTest('a RawValue-named object round trips unchanged in manifest JSON',
-    { methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'readManifest'] }, async (engine) => {
+    { methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'readManifest', 'getPage'] }, async (engine) => {
       const slug = 'notes/plain-rawvalue-key';
-      const { id: pageId } = await engine.createSegmentedPageShell(slug, pageMeta('Plain JSON key'), { sourceId: 'default' });
+      const frontmatter = { data: { '$serde_json::private::RawValue': '0' } };
+      const { id: pageId } = await engine.createSegmentedPageShell(slug, { ...pageMeta('Plain JSON key'), frontmatter }, { sourceId: 'default' });
       const [occurrenceId] = await engine.allocateBodyOccurrenceIds(1);
       const staging = stagingInput({ slug, pageId });
       await engine.openBodyStaging(staging);
@@ -825,7 +826,9 @@ describe('engine parity: a NUL byte in a segmented-body text parameter', () => {
       const rows = await engine.readManifest(pageId, { stagingId: staging.id });
       expect(rows).toHaveLength(1);
       expect(rows[0]!.outline).toEqual(outline);
-      return rows[0]!.outline;
+      const stored = (await engine.getPage(slug, { sourceId: 'default' }))!.frontmatter;
+      expect(stored).toEqual(frontmatter);
+      return { outline: rows[0]!.outline, frontmatter: stored };
     });
 
   // Every spelling JSON.stringify gives a number (ECMAScript Number::toString): the integers napi hands over as integers

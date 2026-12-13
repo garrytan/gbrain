@@ -375,3 +375,14 @@ What differs from the SQL engines: the store has no statement budget, so no batc
 and no record stalls (`readDerivationPurgeState` never answers `stalled`, and `retry` has nothing to clear); it has one writer and no
 scope lock, so no record waits on `scope_lock_busy`. The test seams (`hooks`: after each batch, before an unread delete, and the
 work counters) stay in the SQL engines. The store has no source delete, so the foreign key's cascade has nothing to remove.
+
+
+### Plain JSON object keys
+
+The page-body boundary treats `$serde_json::private::RawValue` as an ordinary JSON key, including inside manifest
+`entryState`, `protectedRegions`, `factsSlots` and `outline`. The shared `jsonb::plain` visitor also handles body flags,
+derivation output and receipt, and segmented page metadata frontmatter. Stored manifest, body-state and derivation reads
+use the same visitor. Stored page frontmatter keeps Exact's original numeric digits while decoding object keys as plain data;
+that page record decoder is shared with inline reads. The manifest counter sees the unchanged object, so its conservative
+accounted batch boundary and error precedence match SQL. Other JSON members remain outside this narrow fix pending the
+separate RawValue-key census and test-first sweep; the `raw_value` feature and Exact's numeric preservation stay enabled.

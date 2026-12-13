@@ -214,7 +214,7 @@ impl<T: JsonbColumn> Exact<T> {
     /// not kept: a stored record written without kept text holds serde's spelling, which is not
     /// Postgres's. So a Postgres number spelled the way serde spells an f64 (`1.0`) prints as the
     /// value does, as it did before this module.
-    fn with_text(value: T, raw: &str) -> Self {
+    pub(crate) fn with_text(value: T, raw: &str) -> Self {
         let text = if may_lose_digits(raw) {
             pg_jsonb::parse(raw)
                 .map(without_serde_numbers)

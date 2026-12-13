@@ -9,6 +9,8 @@
 //!
 //! A take's `write_origin` is ordered by `RowTrust` (trust/row_trust.rs) when it is read.
 
+pub(crate) mod plain;
+
 use std::cmp::Ordering;
 
 use serde::{Deserialize, Deserializer};
