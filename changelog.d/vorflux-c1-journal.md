@@ -11,3 +11,5 @@ Automatic link preparation now reads live renamed-page aliases through typed eng
 Remote page writes now read stored body sizes through typed engine reads, so Rust reaches admission without changing large-page revision or shrink refusals.
 
 Page publication now reads fact-fence retirement candidates through the existing typed engine read, including rows written in the current transaction.
+
+Rust brains now store page timelines through the typed timeline insert, so pages with dated "## Timeline" bullets import instead of failing. PGLite and Postgres send the same SQL and parameters as before.
