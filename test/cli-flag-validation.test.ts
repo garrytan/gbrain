@@ -420,3 +420,13 @@ describe('#5700 subprocess smoke — the reported invocation fails loud', () => 
     expect(r.stdout).toMatch(/--content .*\(required: --content needs a value; omit --content, or put it last, to read stdin\)/);
   });
 });
+
+describe('#11672 inherited Object.prototype keys in flag validation', () => {
+  test('inherited prototype properties like --constructor and --to-string are rejected as unknown flags', () => {
+    const findPages = operationsByName.find_pages;
+    expect(findUnknownOpFlag(findPages, ['acme', '--constructor'])).toBe('--constructor');
+    expect(findUnknownOpFlag(findPages, ['acme', '--constructor', '--unknown-option'])).toBe('--constructor');
+    expect(findUnknownOpFlag(findPages, ['acme', '--to-string'])).toBe('--to-string');
+    expect(findUnknownOpFlag(findPages, ['acme', '--type', 'company'])).toBeNull();
+  });
+});
