@@ -630,10 +630,11 @@ describe('engine parity: a nudge at a take proposal', () => {
 
 // Part 8.6 pin (after part 8.1 is merged): the cycle and command cases that still stop do so in the extract receipt writer's
 // page indexing read (readPageIndexingState) or the journal's topology probe (assertPageRequestIdentity), never in a take
-// proposal member; six cases compare. A case that starts refusing, or stops refusing, fails here. WHICH member each wrapped case stops
+// proposal member; seven cases compare (the seventh is the reserved-key checkpoint document). A case that starts refusing, or stops
+// refusing, fails here. WHICH member each wrapped case stops
 // in, and how it ends, is pinned per case at its stopAtCaughtRefusal call (a different stop or a later failure fails that case).
-test('the Rust arm compares 6 cases and stops on a typed refusal in 6', () => {
+test('the Rust arm compares 7 cases and stops on a typed refusal in 6', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/take-proposals.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 6, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 7, refused: 6, diverged: 0 });
 });
