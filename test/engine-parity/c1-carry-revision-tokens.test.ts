@@ -28,7 +28,7 @@ parityTest('revision tokens preserve equality, stable reads, canonical transitio
   expect(edited.revision).toMatch(UUID4);
   expect(edited.revision).not.toBe(sealed.revision);
   expect(edited.page.text_projection_revision).toBeNull();
-  expect(edited.revision).toBe(edited.page.knowledge_revision);
+  expect(edited.revision).toBe(edited.page.knowledge_revision!);
   await engine.sealChunks(slug, [], { sourceId: 'default', expectedRevision: edited.revision });
   const final = tokens((await read())!);
   for (const token of final) expect(token).toMatch(UUID4);
