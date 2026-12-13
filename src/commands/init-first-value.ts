@@ -31,6 +31,7 @@ import { loadConfig, configPath, type GBrainConfig } from '../core/config.ts';
 import { listRecipes } from '../core/ai/recipes/index.ts';
 import { resolveChildCliInvocation } from '../core/minions/job-isolation.ts';
 import { hostedOptionMuted, writeHostedOption } from '../core/onboard/hosted-option.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { bunSpawn } from '../core/spawn.ts';
 import type { McpSurface } from '../mcp/surface.ts';
 import { takeFreshInstallStamp } from './migrations/fresh-install.ts';
@@ -132,6 +133,7 @@ export async function finishFirstRun(json: boolean): Promise<void> {
   try { o = cli ? applyFreshSetupMigrations(cli) : null; } catch { /* the brain exists; the pending line below names the finishing command */ }
   console.error(setupMigrationsLine('init', stamp.stamped.length, stamp.pending_fresh_install, o));
   const memory: MemoryCheck = cli && (json || shown) ? await memoryCheck(cli) : { status: 'skipped', code: skip ? SKIP_FIRST_RUN_ENV : cli ? 'no_readout' : 'no_cli_for_children' };
+  if (o?.failed) setCliExitVerdict(1); // failed setup is not a complete setup; deferred host-file work (pending) stays exit 0
   const pending = o ? o.left : stamp.pending_fresh_install;
   const migrations = { applied: o?.applied ?? [], pending, ...(o?.failed ? { failed: o.failed } : {}) };
   if (json) return skip ? undefined : setInitJsonResult({ first_value: { setup_migrations: migrations, memory_check: memory } });
