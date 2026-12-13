@@ -4,8 +4,14 @@ import type { MentionStatusRow, MentionRecount } from '../../engine-sql/retrieva
 import type { ReadLogRow } from '../../access/read-log.ts';
 export const readMentionIndexStatus: StoreMember<[string[]], MentionStatusRow[]> = (brain, sourceIds) =>
   storeCall({ member: 'readMentionIndexStatus' }, () => brain.readMentionIndexStatus({ sourceIds }));
-export const recountMentionIndexStatus: StoreMember<[MentionRecount], void> = (brain, q) =>
-  storeCall({ member: 'recountMentionIndexStatus', sourceId: q.sourceId }, () => brain.recountMentionIndexStatus(q));
+export const recountMentionIndexStatus: StoreMember<[MentionRecount], void> = async (brain, q) => {
+  // Native mention-pass writes reserve a five-second overlap. Coverage's SQL recount saves now(),
+  // so compensate that native margin while preserving the clock's microseconds.
+  const clock: string = await storeCall({ member: 'recountMentionIndexStatus' }, () => brain.readDatabaseClock());
+  const fraction = /\.(\d{6})Z$/.exec(clock)?.[1] ?? '000000';
+  const countedAt = new Date(Date.parse(clock) + 5_000).toISOString().replace(/\.\d{3}Z$/, `.${fraction}Z`);
+  return storeCall({ member: 'recountMentionIndexStatus', sourceId: q.sourceId }, () => brain.recountMentionIndexStatus({ ...q, countedAt }));
+};
 export const countMentionDueSince: StoreMember<[string, string, number], number> = (brain, sourceId, since, mentionVersion) =>
   storeCall({ member: 'countMentionDueSince', sourceId }, () => brain.countMentionDueSince({ sourceId, since, mentionVersion }));
 export const countIndexDuePagesTyped: StoreMember<[string, string[], number, number], number> = (brain, sourceId, types, mentionVersion, version) =>
