@@ -40,22 +40,26 @@ parityTest('world slot reads keep private and other-source rows hidden for an an
   expect(local.map(row => row.fact).sort()).toEqual(['Alice Example works at Open Example.', 'Alice Example works at Secret Example.']);
   if (backend === 'rust') {
     expect(await engine.listSlotRows({ ...scope, sourceIds: [] }, slots)).toEqual([]);
-
   }
   return rows.map(row => ({ fact: row.fact, source_id: row.source_id, dimension: row.dimension }));
 });
 
 parityTest('anonymous remote recall returns the same readable claim as CLI recall', {
-  methods: ['insertFacts', 'listSlotRows'],
+  methods: ['insertFacts', 'listSlotRows', 'readRowTrustRows'],
 }, async engine => {
   const claim = 'Alice Example prefers green tea.';
-  await engine.insertFacts([{ fact: claim, entity_slug: ENTITY, visibility: 'world', source: 'manual', row_num: 1, source_markdown_slug: 'notes/example' },
+  await engine.insertFacts([{ fact: claim, entity_slug: ENTITY, visibility: 'world', source: 'manual', valid_from: new Date('2024-01-10T00:00:00Z'), row_num: 1, source_markdown_slug: 'notes/example' },
     { fact: 'Alice Example keeps a private note.', entity_slug: ENTITY, visibility: 'private', source: 'manual', row_num: 2, source_markdown_slug: 'notes/example' }], { source_id: 'default' });
   let output = '';
   const original = process.stdout.write;
   process.stdout.write = ((chunk: unknown) => { output += String(chunk); return true; }) as typeof process.stdout.write;
   try { await runRecall(engine, [ENTITY, '--json', '--source', 'default']); }
   finally { process.stdout.write = original; }
+  const { quoteFacts } = await import('../../src/core/search/transcript-quote.ts');
+  const saved = await engine.listFactsByEntity('default', ENTITY, { visibility: ['world'] });
+  expect(saved).toHaveLength(1);
+  const quoted = await strict(() => quoteFacts(engine, saved.map(row => ({ ...row, trust_tier: 'owner_authored' })), true));
+  expect(quoted[0]!.quoted).toBe('transcript');
   const record = await remoteCallerAccess(engine, undefined, [], 'stdio');
   const op = operations.find(operation => operation.name === 'recall')!;
   const result = await strict(() => withCallerAccess(record, () => op.handler({
