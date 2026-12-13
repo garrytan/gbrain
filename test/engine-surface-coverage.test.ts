@@ -149,6 +149,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'readWithdrawalDiscovery',
   // Carried reads the serve, doctor and worker callers make (engine-sql/health.ts, oauth-clients.ts, jobs.ts, doctor-persistence.ts)
   'pingStore', 'listAdminClientRows', 'readJobDataByIdempotencyKey', 'listRefusalBreakerRows',
+  // Master's caller statements for gbrain access serves and the refusal breaker, in master's order (engine-sql/access-setup.ts, doctor-persistence.ts).
+  'listServesUnboundTokenNames', 'listSuppressedWriteRows',
   // Folder-view reads the CLI's enforced-member path makes (engine-sql/page-mutation-reads.ts; engine-parity/enforced-member-reads.test.ts).
   'readStoredPageLabels', 'readMemberPageReadable', 'readSlugFolderRules', 'readHiddenPageSlugs',
   // Lifecycle

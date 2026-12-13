@@ -9,6 +9,8 @@ export const RECORD_SETUP_READS_SQL = "UPDATE access_tokens SET permissions = CO
 export const KEYS_READING_SOURCE_SQL = "SELECT name, member_id, federated_read FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NOT NULL AND source_grant = 'federated' AND source_id <> $1 AND $1 = ANY(federated_read) ORDER BY name";
 export const COMPANY_PAGE_COUNTS_SQL = "SELECT count(*)::int AS pages, count(*) FILTER (WHERE slug LIKE 'company/calls/%')::int AS calls FROM pages WHERE source_id = $1 AND deleted_at IS NULL";
 export const REVOKE_TOKEN_SQL = 'UPDATE access_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL';
+/** Master's caller statement for `gbrain access serves` (access-serves.ts unboundCredentials): names in the database collation. */
+export const SERVES_UNBOUND_TOKEN_NAMES_SQL = 'SELECT DISTINCT name FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NULL ORDER BY name';
 
 /** A live access token as the member-key setup reads it; `federated_read` is a text[] value, `permissions` JSON. */
 export interface LiveAccessTokenRow {
@@ -25,6 +27,11 @@ export interface MemberKeyReadingRow { name: string; member_id: string; federate
 
 export async function listUnboundTokenNames(exec: AccessSetupExec): Promise<string[]> {
   return (await exec.executeRaw<{ name: string }>(UNBOUND_TOKEN_NAMES_SQL)).map(r => r.name);
+}
+
+/** Live token names bound to no member, in the order master's `gbrain access serves` printed them (the database collation). */
+export async function listServesUnboundTokenNames(exec: AccessSetupExec): Promise<string[]> {
+  return (await exec.executeRaw<{ name: string }>(SERVES_UNBOUND_TOKEN_NAMES_SQL)).map(r => r.name);
 }
 
 /** Live OAuth clients bound to no member, by client id. */

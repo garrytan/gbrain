@@ -66,7 +66,7 @@ export interface SuppressedWrite { source_id: string; slug: string; error_code: 
 export async function listSuppressedWrites(engine: BrainEngine, sourceId: string, limit = 20): Promise<SuppressedWrite[]> {
   const threshold = await readRefusalBreakerThreshold(engine);
   if (threshold <= 0) return [];
-  const rows = await engine.listRefusalBreakerRows(sourceId, REFUSAL_BREAKER_WINDOW_HOURS, threshold, limit);
+  const rows = await engine.listSuppressedWriteRows(sourceId, REFUSAL_BREAKER_WINDOW_HOURS, threshold, limit);
   return rows.map(row => ({ source_id: sourceId, slug: row.slug, error_code: row.error_code, refusals: Number(row.refusals), last_request_id: row.last_request_id, cause: row.cause,
     exit: row.cause === 'canonical_file_missing'
       ? `gbrain sources reconcile ${sourceId} ${row.slug} --brain host --preview (import the deletion or restore the file)`

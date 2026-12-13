@@ -143,7 +143,7 @@ async function planOwner(engine: BrainEngine, requested: string): Promise<NonNul
 
 /** Live tokens and OAuth clients bound to no member, with the rescope command that binds each to `owner`. */
 export async function unboundCredentials(engine: BrainEngine, owner: string): Promise<NonNullable<ServesReceipt['unbound']>> {
-  const tokens = await engine.listUnboundTokenNames();
+  const tokens = await engine.listServesUnboundTokenNames();
   const clients = await engine.listUnboundClientIds();
   return [
     ...tokens.map(name => ({ kind: 'token' as const, name, command: `gbrain auth rescope --token ${name} --member ${owner}` })),

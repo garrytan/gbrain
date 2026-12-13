@@ -1,4 +1,6 @@
-/** Contract: unbound token names are distinct, byte-ordered and exclude revoked or member-bound rows. */
+/** Contract: unbound token names are distinct, byte-ordered and exclude revoked or member-bound rows; `gbrain access serves`'s
+ * read (listServesUnboundTokenNames, master's statement) returns the same names, here with names whose byte and en_US orders agree
+ * (test/engine-parity/text-order-pin.test.ts pins where they differ). */
 import {expect} from 'bun:test';
 import type {BrainEngine} from '../../src/core/engine.ts';
 import type {RustEngine} from '../../src/core/rust-engine.ts';
@@ -19,4 +21,12 @@ parityTest('unbound token names collapse duplicates and omit revoked or bound ro
  await seed(engine,backend,'fixture-revoked','fixture-hash-revoked','2025-01-01T00:00:00Z');
  await seed(engine,backend,'fixture-bound','fixture-hash-bound',null,'fixture-member');
  const names=await engine.listUnboundTokenNames();expect(names).toEqual(['fixture-a','fixture-z']);return names;
+});
+parityTest('the access serves token names collapse duplicates and omit revoked or bound rows',{methods:['listServesUnboundTokenNames']},async(engine,backend)=>{
+ await engine.insertAccessMember({id:'fixture-member',displayName:null,email:null,kind:'person',groups:[],bindTokenId:null});
+ await seed(engine,backend,'fixture-z','fixture-hash-z');await seed(engine,backend,'fixture-a','fixture-hash-a');
+ await seed(engine,backend,'fixture-a','fixture-hash-duplicate');
+ await seed(engine,backend,'fixture-revoked','fixture-hash-revoked','2025-01-01T00:00:00Z');
+ await seed(engine,backend,'fixture-bound','fixture-hash-bound',null,'fixture-member');
+ const names=await engine.listServesUnboundTokenNames();expect(names).toEqual(['fixture-a','fixture-z']);return names;
 });

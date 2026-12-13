@@ -218,6 +218,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readSourceArchivedForShare',
   'readOauthCodeForUpdate',
   'listUnboundTokenNames',
+  'listServesUnboundTokenNames',
   // get_write_attribution's row receipt read: local-only like the other attribution and access reads.
   'readRowAttribution',
   'listUnboundClientIds',
@@ -286,7 +287,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'hasClaimableWrite', 'selectClaimableWrite', 'listHostConsumerRows',
   'readAdmittedWriteRequests', 'readSyncAdmissionEffects',
   'computeFactFingerprints', 'listLivePageTitles',
-  'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters', 'listRefusalBreakerRows',
+  'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters', 'listRefusalBreakerRows', 'listSuppressedWriteRows',
   'pingStore', 'readJobDataByIdempotencyKey', 'listAdminClientRows',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
   'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',

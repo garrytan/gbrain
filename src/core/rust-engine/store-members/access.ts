@@ -57,6 +57,10 @@ export const listAccessPrefixSlugs: StoreMember<[sourceId: string, prefixes: str
 export const listUnboundTokenNames: StoreMember<[], string[]> = (brain) =>
   storeCall({ member: 'listUnboundTokenNames' }, () => brain.listUnboundTokenNames()) as Promise<string[]>;
 
+/** The store answers names in byte order, as listUnboundTokenNames does (RUST_ENGINE_INTERFACES.md "Text order"). */
+export const listServesUnboundTokenNames: StoreMember<[], string[]> = (brain) =>
+  storeCall({ member: 'listServesUnboundTokenNames' }, () => brain.listUnboundTokenNames()) as Promise<string[]>;
+
 export const readAccessTokenMemberGrant:StoreMember<[tokenId:string,opts?:{lock?:boolean}],MemberTokenGrant|undefined>=async(brain,tokenId)=>{const id=uuidText(tokenId);const row=await storeCall({member:'readAccessTokenMemberGrant'},()=>brain.readAccessToken(id)) as Record<string,unknown>|null;if(!row||row.revoked_at!=null)return undefined;return Object.fromEntries(TOKEN_GRANT_ROW_COLUMNS.map(c=>[c,row[c]])) as MemberTokenGrant;};
 
 export const setAccessMemberDisabled: StoreMember<[id: string, disabled: boolean], void> = async (brain, id, disabled) => {

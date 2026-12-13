@@ -10,7 +10,9 @@
  *    job holding an idempotency key whatever its status, and null for a key no job holds; the liveness round trip
  *    answers while the store is open (default lane, direct lane, a live signal) and rejects for an aborted signal or a
  *    closed store; the refusal breaker's read returns the `submit_job` slugs of one source refused at least `threshold`
- *    times with one write and one code inside the window, in byte order of slug, cut by its limit.
+ *    times with one write and one code inside the window, in byte order of slug, cut by its limit; the refusal breaker's own
+ *    read (`listSuppressedWriteRows`, master's statement, ordered by slug only) returns the same rows where byte and en_US
+ *    order agree (test/engine-parity/text-order-pin.test.ts pins where they differ).
  *  - Regression: these callers ran `executeRaw` statements, which the Rust engine refuses with `raw_sql`, so
  *    `gbrain serve --http` could not list clients, answer a legacy ingest key, probe liveness or hold a refusal breaker
  *    on a Rust brain.
@@ -236,10 +238,34 @@ parityTest('listRefusalBreakerRows lists the slugs refused at least the threshol
     return answers;
   });
 
+parityTest('listSuppressedWriteRows lists the same rows as listRefusalBreakerRows, by slug, cut by its limit, when byte and collation order agree',
+  { methods: ['readSourceMembership', 'insertWriteRequest', 'listSuppressedWriteRows', 'listRefusalBreakerRows'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'ab');
+    let n = 0;
+    // Lower-case slugs sort the same in bytes and en_US; test/engine-parity/text-order-pin.test.ts pins where they differ.
+    for (const slug of ['gamma', 'alpha', 'beta']) {
+      for (let attempt = 0; attempt < 3; attempt++) await seedRequest(engine, backend, { source: 'ab', slug, digest: `d-${slug}`, id: requestId(++n) });
+    }
+    for (let attempt = 0; attempt < 2; attempt++) await seedRequest(engine, backend, { source: 'ab', slug: 'two-only', id: requestId(++n) });
+    const answers = {
+      threshold3: await served(() => engine.listSuppressedWriteRows('ab', 24, 3, 20)),
+      threshold2: await served(() => engine.listSuppressedWriteRows('ab', 24, 2, 20)),
+      limited: await served(() => engine.listSuppressedWriteRows('ab', 24, 3, 2)),
+      none: await served(() => engine.listSuppressedWriteRows('absent', 24, 1, 20)),
+    };
+    const slugsOf = (rows: unknown) => (rows as Array<{ slug: string }>).map(r => r.slug);
+    expect(slugsOf(answers.threshold3)).toEqual(['alpha', 'beta', 'gamma']);
+    expect(slugsOf(answers.threshold2)).toEqual(['alpha', 'beta', 'gamma', 'two-only']);
+    expect(slugsOf(answers.limited)).toEqual(['alpha', 'beta']);
+    expect(answers.none).toEqual([]);
+    expect(answers.threshold3).toEqual(await engine.listRefusalBreakerRows('ab', 24, 3, 20));
+    return answers;
+  });
+
 // A plain parity case passes on a typed refusal, so the Rust arm must compare every case here: a refusal is the regression.
 test('the Rust arm compares every carried-jobs-read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/carried-jobs-reads.test.ts');
   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
-    .toEqual({ compared: 5, refused: 0, diverged: 0 });
+    .toEqual({ compared: 6, refused: 0, diverged: 0 });
 });

@@ -858,6 +858,9 @@ Postgres keeps its collation's order, PGLite keeps byte order):
 - the per-source queue counts of source health and the embed-backfill state (`readSourceJobCounts`, `readEmbedBackfillBySource`, `src/core/engine-sql/jobs-status.ts`, `ORDER BY source_id COLLATE "C"`) and the status counts (`countJobsByStatus`, `ORDER BY status COLLATE "C"`); master's statements had no `ORDER BY`, and the callers build maps from the rows.
 - the OAuth clients bound to no member that `gbrain access serves` lists (`listUnboundClientIds`, `src/core/engine-sql/access-setup.ts`, `ORDER BY client_id`, master's text from `src/commands/access-serves.ts`).
 - the member keys that still read a source, which `gbrain sources unfederate` prints (`listKeysReadingSource`, `src/core/engine-sql/access-setup.ts`, `ORDER BY name`, master's text from `src/commands/access-serves.ts`).
+- the token names bound to no member that `gbrain access serves` lists (`listServesUnboundTokenNames`, `src/core/engine-sql/access-setup.ts`, `ORDER BY name`, master's text from `src/commands/access-serves.ts`; the Rust store answers `listUnboundTokenNames`, in byte order).
+- the sources holding a slug that `gbrain quarantine clear` names when the slug is ambiguous (`listSlugHolderSourceIds`, `src/core/engine-sql/part7b-71b.ts`, `ORDER BY source_id`, master's text from `src/commands/quarantine.ts`).
+- the writes the refusal breaker holds back, which doctor's `maintenance_write_drift` lists (`listSuppressedWriteRows`, `src/core/engine-sql/doctor-persistence.ts`, `ORDER BY slug LIMIT $4`, master's text from `src/core/persistence/refusal-breaker.ts`; capped, so a cut list can keep other slugs; the Rust store answers `listRefusalBreakerRows`, in byte order of slug, digest and code).
 
 ### Scores
 

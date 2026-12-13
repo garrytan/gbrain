@@ -279,6 +279,7 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.e
     readIncompleteSyncReceiptRows(spec: checkpointValidationImpl.IncompleteSyncReceiptSpec) { return checkpointValidationImpl.readIncompleteSyncReceiptRows(this, spec); }
     listCapacityCounters() { return doctorPersistenceImpl.listCapacityCounters(this.executeRaw.bind(this)); }
     listRefusalBreakerRows(sourceId: string, windowHours: number, threshold: number, limit: number) { return doctorPersistenceImpl.listRefusalBreakerRows(this.executeRaw.bind(this), sourceId, windowHours, threshold, limit); }
+    listSuppressedWriteRows(sourceId: string, windowHours: number, threshold: number, limit: number) { return doctorPersistenceImpl.listSuppressedWriteRows(this.executeRaw.bind(this), sourceId, windowHours, threshold, limit); }
     readReceiptBudget(retentionKey: string, floorDays: number) { return this.preparationRead(exec => housekeepingImpl.readReceiptBudget(unscopedExecutor(exec, 'persistence: receipt budget read ran unscoped through executeRaw'), retentionKey, floorDays)); }
     listCompactableReceipts<R = Record<string, unknown>>(retentionDays: number) { return this.preparationRead(exec => housekeepingImpl.listCompactableReceipts<R>(unscopedExecutor(exec, 'persistence: compaction listing ran unscoped through executeRaw'), retentionDays)); }
     readAdmittedWriteRequests(principalKind: string, principalId: string, requestIds: readonly string[], committedOnly: boolean) { return syncRunReadsImpl.readAdmittedWriteRequests(this, principalKind, principalId, requestIds, committedOnly); }
@@ -493,6 +494,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     wordLexemes(words: string[]) { return linkReadsImpl.wordLexemes(this.linkRead, words); }
     matchHeadStems(heads: readonly string[], terms: readonly string[]) { return factsTrustImpl.matchHeadStems(this.executeRaw.bind(this), heads, terms); }
     listUnboundTokenNames() { return accessSetupImpl.listUnboundTokenNames(this); }
+    listServesUnboundTokenNames() { return accessSetupImpl.listServesUnboundTokenNames(this); }
     listUnboundClientIds() { return accessSetupImpl.listUnboundClientIds(this); }
     readLiveAccessToken(name: string) { return accessSetupImpl.readLiveAccessToken(this, name); }
     recordTokenSetupReads(name: string, reads: readonly string[]) { return accessSetupImpl.recordTokenSetupReads(this, name, reads); }

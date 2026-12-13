@@ -6,3 +6,7 @@ export const listCapacityCounters: Member<'listCapacityCounters'> = async brain 
 
 export const listRefusalBreakerRows: Member<'listRefusalBreakerRows'> = async (brain, sourceId, windowHours, threshold, limit) =>
   await storeCall({ member: 'listRefusalBreakerRows', sourceId }, () => brain.listRefusalBreakerRows(sourceId, windowHours, threshold, limit)) as Awaited<ReturnType<BrainEngine['listRefusalBreakerRows']>>;
+
+/** The store orders by slug, then digest and code, in byte order; one slug per write keeps master's slug order (RUST_ENGINE_INTERFACES.md "Text order"). */
+export const listSuppressedWriteRows: Member<'listSuppressedWriteRows'> = async (brain, sourceId, windowHours, threshold, limit) =>
+  await storeCall({ member: 'listSuppressedWriteRows', sourceId }, () => brain.listRefusalBreakerRows(sourceId, windowHours, threshold, limit)) as Awaited<ReturnType<BrainEngine['listSuppressedWriteRows']>>;
