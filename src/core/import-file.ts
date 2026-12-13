@@ -20,6 +20,7 @@ import type { BrainEngine, FileSpec } from './engine.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
 import { alignWithStored } from './persistence/align-stored.ts';
 import { CODE_FILE_MAX_BYTES, isLargePageBytes } from './page-size-policy.ts';
+import { markdownByteRefusal } from './markdown-bytes.ts';
 import { importSizeLimit, MAX_FILE_SIZE, screenImportContent, settleContentDisposition, stripGateOwnedMarkers, type ContentRefusal, type FenceScreen } from './import-screen.ts';
 import type { WriteGateAssessment, WriteGateInput } from './write-gate.ts';
 import { applyImportFences } from './fence-repair/import-step.ts';
@@ -1038,8 +1039,6 @@ export async function importFromFile(
       refusal: { code: 'file_too_large', message: `File too large (${stat.size} bytes, max ${maxBytes}).` }, skip_reason: 'file_too_large' };
   }
 
-  let content = readSourceFileSync(filePath, 'utf-8').replace(/^\uFEFF/, ''); // #4798: a BOM is encoding noise, not content
-
   // Defense-in-depth for callers that bypass the sync/import classifiers
   // (direct importFromFile, reindex, capture paths): a malformed filename is
   // never importable. Checked BEFORE the code dispatch and BEFORE any YAML
@@ -1061,13 +1060,14 @@ export async function importFromFile(
     };
   }
 
-  // Route code files through the code import path
-  if (isCodeFilePath(relativePath)) {
-    return importCodeFile(engine, relativePath, content, tagImportOriginUri({
-      noEmbed: opts.noEmbed,
-      sourceId: opts.sourceId, history: opts.history,
-    }, pathToFileURL(realpathOrResolve(filePath)).href));
-  }
+  const bytes = readSourceFileSync(filePath);
+  const code = isCodeFilePath(relativePath);
+  const refusal = code ? null : markdownByteRefusal(relativePath, bytes);
+  if (refusal) return { slug: slugifyPath(relativePath), status: 'skipped', chunks: 0, error: refusal.message, refusal, skip_reason: refusal.code };
+  let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
+  if (code) return importCodeFile(engine, relativePath, content, tagImportOriginUri({
+    noEmbed: opts.noEmbed, sourceId: opts.sourceId, history: opts.history,
+  }, pathToFileURL(realpathOrResolve(filePath)).href));
 
   const preInferenceParsed = parseMarkdown(content, relativePath, { validate: true });
   const storedSlug = preInferenceParsed.slug || slugifyPath(relativePath);

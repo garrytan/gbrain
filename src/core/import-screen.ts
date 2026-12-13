@@ -8,6 +8,7 @@
  * and `importFromContent` (put_page, capture, legacy import) all call it, so a
  * file is held or refused for the same reason everywhere.
  */
+import { markdownByteRefusal } from './markdown-bytes.ts';
 import type { BrainEngine } from './engine.ts';
 import { loadConfig, loadConfigWithEngine } from './config.ts';
 import { isBulkConfigExcludedKey, loadConfigSnapshot } from './config-snapshot.ts';
@@ -40,6 +41,12 @@ import { CODE_FILE_MAX_BYTES, PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { sliceMemo } from './persistence/slice-memo.ts';
 import { noncanonicalPrivateHold } from './persistence/visibility-request.ts';
 import { noncanonicalReadersHold, READERS_FIX_EFFECT } from './persistence/readers-request.ts';
+
+export function checkedPageText(path: string, bytes: Buffer): string {
+  const refusal = markdownByteRefusal(path, bytes);
+  if (refusal) throw opError('source_changed', refusal.message, 'Nothing was written. Check the original file and import a verified UTF-8 copy before editing the page.');
+  return bytes.toString('utf8');
+}
 
 /** Largest Markdown page import admits: the Wave A ceiling (page-size-policy.ts). */
 export const MAX_FILE_SIZE = PAGE_MAX_BYTES;
@@ -352,8 +359,9 @@ export function assessImportSanity(page: Pick<ParsedMarkdown, 'compiled_truth' |
  * with its location-only `fence`.
  */
 export interface ContentRefusal extends Omit<ContentHold, 'code' | 'reason'> {
-  code: ContentHold['code'] | 'content_rejected' | 'invalid_fence' | 'purged_content' | 'write_gate_rejected' | 'visibility_noncanonical' | 'readers_noncanonical';
-  reason?: ContentHold['reason'] | FenceReason;
+  code: ContentHold['code'] | 'content_rejected' | 'invalid_fence' | 'purged_content' | 'write_gate_rejected' | 'visibility_noncanonical' | 'readers_noncanonical'
+    | 'content_null_bytes' | 'file_unreadable';
+  reason?: ContentHold['reason'] | FenceReason | 'not_utf8';
   fence?: FenceMessageLocation;
   /** #6188 (D18): every issue that blocks the write, location and class only. */
   fence_issues?: FenceIssueWire[];

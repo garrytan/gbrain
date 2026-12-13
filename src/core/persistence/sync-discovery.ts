@@ -122,8 +122,11 @@ export async function syncExcludePatterns(engine: Pick<BrainEngine, 'getConfig'>
 }
 /** GST-2331: one managed-sync Git read, under `HARDENED_GIT_ARGS` and `NO_LAZY_FETCH_ENV`: no repository program runs, and a partial clone fetches nothing (a missing object fails the read). */
 export function syncGit(root: string, args: string[]): string {
+  return syncGitBytes(root, args).toString('utf8');
+}
+function syncGitBytes(root: string, args: string[]): Buffer {
   return execFileSync('git', ['-c', 'core.quotepath=false', ...HARDENED_GIT_ARGS, '-C', root, ...args],
-    { env: gitChildEnv(NO_LAZY_FETCH_ENV), encoding: 'utf8', timeout: 30_000, maxBuffer: 32 * 1024 ** 2, stdio: ['ignore', 'pipe', 'pipe'] });
+    { env: gitChildEnv(NO_LAZY_FETCH_ENV), timeout: 30_000, maxBuffer: 32 * 1024 ** 2, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 /** GST-2331: whether the repository at `gitRoot` is a partial clone (`extensions.partialClone`, or a remote marked `promisor`), whose missing objects sync never fetches. */
 export function syncPartialClone(gitRoot: string): boolean {
@@ -600,7 +603,7 @@ export async function discoverManagedSync(engine: BrainEngine, opts: SyncOpts, c
         let bytes: Buffer | null = null;
         try { bytes = readSyncFile(root, path); } catch { changed = true; }
         present = bytes !== null || changed;
-        if (!changed) changed = bytes === null || sha256(bytes.toString('utf8')) !== hold!.upstream_version;
+        if (!changed) changed = bytes === null || sha256(bytes) !== hold!.upstream_version;
       } else if (!changed) {
         // #6278: a held deletion has no bytes to compare; the file reappearing is the change.
         changed = hold!.meta.deleted ? !!blob : !blob || (hold!.meta.blob_oid ? blob.oid !== hold!.meta.blob_oid : sha256(contents.get(blob.oid) ?? '') !== hold!.upstream_version);
@@ -855,6 +858,9 @@ export function ambiguousOriginRefusal(sourceId: string, sourcePath: string, nam
       why: 'Shows one of the pages that claim the origin, to decide which one keeps it.' } });
 }
 export function readSyncContent(discovery: SyncDiscovery, entry: SyncEntry): string {
+  return readSyncBytes(discovery, entry).toString('utf8');
+}
+export function readSyncBytes(discovery: SyncDiscovery, entry: SyncEntry): Buffer {
   if (entry.working) {
     const bytes = readSyncFile(discovery.root, entry.path);
     if (bytes === null) throw opError('source_changed', 'The discovered working-tree file disappeared.',
@@ -864,7 +870,7 @@ export function readSyncContent(discovery: SyncDiscovery, entry: SyncEntry): str
       `${entry.path} changed in the working tree of ${discovery.sourceId} after sync confirmed it keeps the page of its rename, so nothing was imported from it and no identity moved. Run gbrain sync --no-pull --working-tree --source ${discovery.sourceId} to re-check it.`,
       { fix: { ...managedSyncFix(discovery.sourceId, 'A retry rediscovers the tree and re-checks the rename against the file as it is now.'),
         argv: ['gbrain', 'sync', '--no-pull', '--working-tree', '--source', discovery.sourceId] } });
-    return bytes.toString('utf8');
+    return bytes;
   }
-  return syncGit(discovery.gitRoot, ['show', `${discovery.target}:${syncGitPath(discovery, entry.path)}`]);
+  return syncGitBytes(discovery.gitRoot, ['show', `${discovery.target}:${syncGitPath(discovery, entry.path)}`]);
 }

@@ -34,6 +34,7 @@ import { isForeignAbsolutePath, isHostAbsolutePath, isWriteTargetContained, msys
 import { readSlugRootMode, resolveSlugRootMode, type SlugRootMode } from './sync-anchor.ts';
 import { resolveSlugForPath } from './sync.ts';
 import { PUSH_SCAN_MAX_FILE_BYTES } from './page-size-policy.ts';
+import { markdownByteRefusal } from './markdown-bytes.ts';
 import { canonicalFilesystemPath } from './persistence/root-registry.ts';
 import {
   isDurabilityHardened, commitWriteThroughFile, currentBranch, getLastPushOutcome,
@@ -518,13 +519,20 @@ export async function writePageThrough(
       }
     }
 
-    // On Bun + Windows, mkdirSync(dir, { recursive: true }) can still throw
-    // EEXIST when the directory already exists (POSIX no-ops it). That aborts
-    // the put_page / enrich / capture write-through whenever the prefix dir
-    // already exists, silently leaving the DB and the .md file plane out of sync.
-    const fileChanged = () => opts.expectedFileBytes !== undefined
-      && (existsSync(filePath) ? readFileSync(filePath, 'utf-8') : null) !== opts.expectedFileBytes;
-    if (fileChanged()) return { written: false, skipped: 'file_changed' };
+    const original = existsSync(filePath) ? statSync(filePath) : null;
+    if (original && !original.isFile()) return { written: false, skipped: 'file_changed' };
+    if (original && original.size > PUSH_SCAN_MAX_FILE_BYTES) return { written: false, skipped: 'over_push_scan_cap' };
+    const before = original ? readFileSync(filePath) : null;
+    const refusal = before && markdownByteRefusal(sourcePathToBind, before);
+    if (refusal) return { written: false, error: refusal.message };
+    if (opts.expectedFileBytes !== undefined && (before?.toString('utf8') ?? null) !== opts.expectedFileBytes) {
+      return { written: false, skipped: 'file_changed' };
+    }
+    const fileChanged = () => {
+      if (!existsSync(filePath)) return before !== null;
+      const current = statSync(filePath);
+      return !before || !current.isFile() || current.size !== before.length || !before.equals(readFileSync(filePath));
+    };
 
     await engine.transaction(tx => bindOrigin(tx, { sourceId, slug, sourcePath: sourcePathToBind, onlyIfUnset: true, liveOnly: true }));
     assertSourceFilesystemActive();

@@ -21,6 +21,7 @@ import { RECOVERY_VERSION } from '../../core/frontmatter-recovery.ts';
 import { importSizeLimit, contentRefusalFromReceipt, isContentRefusal, type ContentRefusal } from '../../core/import-screen.ts';
 import { slugConflictHoldMessage, type ImportResult } from '../../core/import-file.ts';
 import { classifyImportHold, parseMarkdown } from '../../core/markdown.ts';
+import { markdownByteRefusal } from '../../core/markdown-bytes.ts';
 import { noncanonicalPrivateHold } from '../../core/persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from '../../core/persistence/readers-request.ts';
 import { readSourceFileSync } from '../../core/minions/source-filesystem.ts';
@@ -89,10 +90,12 @@ export async function openLegacyHolds(engine: BrainEngine, sourceId: string | un
 }
 
 /** sha256 of the exact string legacy import reads (BOM stripped), or null when the file is over the size limit. */
-function readImportContent(filePath: string): { content: string; upstreamVersion: string } | null {
+function readImportContent(filePath: string, relPath = filePath) {
   if (lstatSync(filePath).size > importSizeLimit(filePath)) return null;
-  const content = readSourceFileSync(filePath, 'utf-8').replace(/^\uFEFF/, '');
-  return { content, upstreamVersion: createHash('sha256').update(content).digest('hex') };
+  const bytes = readSourceFileSync(filePath);
+  const refusal = isCodeFilePath(relPath) ? null : markdownByteRefusal(relPath, bytes);
+  const content = refusal ? '' : bytes.toString('utf8').replace(/^\uFEFF/, '');
+  return { content, refusal, upstreamVersion: createHash('sha256').update(refusal ? bytes : content).digest('hex') };
 }
 
 function currentVersion(filePath: string): string | null | undefined {
@@ -164,12 +167,13 @@ export function screenLegacyFile(filePath: string, relPath: string, activePack?:
   let read: ReturnType<typeof readImportContent>;
   try {
     if (lstatSync(filePath).isSymbolicLink()) return { refusal: null, upstreamVersion: null };
-    read = readImportContent(filePath);
+    read = readImportContent(filePath, relPath);
   } catch {
     return { refusal: null, upstreamVersion: null };
   }
   if (!read) return { refusal: { code: 'file_too_large', message: `File too large (${lstatSync(filePath).size} bytes, max ${importSizeLimit(filePath)}).` }, upstreamVersion: null };
   if (hasMalformedPathSegment(relPath) || isCodeFilePath(relPath)) return { refusal: null, upstreamVersion: read.upstreamVersion };
+  if (read.refusal) return { refusal: read.refusal, upstreamVersion: read.upstreamVersion };
   const parsed = parseMarkdown(read.content, relPath, { validate: true, ...(activePack ? { activePack } : {}) });
   const refusal = classifyImportHold(parsed, { expectedSlug: slugifyPath(relPath) || null, createsPage: true, slugConflictMessage: (_found, expected) => slugConflictHoldMessage(relPath, expected) })
     ?? noncanonicalPrivateHold(read.content, parsed.frontmatter) ?? noncanonicalReadersHold(read.content, parsed.frontmatter);

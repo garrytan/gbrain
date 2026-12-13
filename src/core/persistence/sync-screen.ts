@@ -19,6 +19,7 @@ import { join, relative, resolve, sep } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { loadImportSanityConfig, screenNormalized, type ContentRefusal, type ImportSanityConfig, type ImportScreenResult } from '../import-screen.ts';
+import { markdownByteRefusal } from '../markdown-bytes.ts';
 import { fencesNormalizeEnabled } from '../fence-repair/config.ts';
 import type { FenceFix } from '../fence-repair/types.ts';
 import { parseMarkdown, RECOVERY_VERSION, RESERVED_FRONTMATTER_KEYS, type IntendedRefusal } from '../markdown.ts';
@@ -35,8 +36,8 @@ import { readPageBodyPolicy, type PageBodyPolicy } from '../page-body/limits.ts'
 import { materializedSnapshot } from './segmented-apply.ts';
 import { readPagePurgeTombstones } from './page-purge.ts';
 import { listTrustAllowRules } from '../trust/allow-rules.ts';
-import { readSyncContent, readSyncFile, syncGitPath, UNREADABLE_SYNC_FILE, type SyncDiscovery, type SyncEntry } from './sync-discovery.ts';
-import { pinnedWindowBlock, readBlobBytes, readBlobContents, readFilterDrivers, readPinnedBlob, readPinnedBytes, readPinnedContent, readTreeBlobs, SYNC_READ_BOUND, type MissingAttributes, type TreeBlob } from './sync-blobs.ts';
+import { readSyncBytes, readSyncFile, syncGitPath, UNREADABLE_SYNC_FILE, type SyncDiscovery, type SyncEntry } from './sync-discovery.ts';
+import { pinnedWindowBlock, readBlobBytes, readBlobContents, readFilterDrivers, readPinnedBlob, readPinnedBytes, readTreeBlobs, SYNC_READ_BOUND, type MissingAttributes, type TreeBlob } from './sync-blobs.ts';
 import { screenSyncImport, type SyncImportScreenInput } from './sync-prepare.ts';
 import { committedContentOrMissing, filterOwnedRefusal, missingAttributesRefusal, nullBytesRefusal } from './sync-entry-fault.ts';
 import type { SyncProcessingOptions } from './sync-authority.ts';
@@ -147,15 +148,32 @@ export async function pageHoldsDriftBaseline(gitRoot: string, entry: Pick<SyncEn
   return false;
 }
 
-/** The frozen import content of one entry (`readSyncContent`); a committed entry's pinned blob is read with the entries after it. */
-export function pinnedContent(cursor: SyncDiscovery & { index: number }, entry: SyncEntry): string {
-  const content = entry.working ? null : readPinnedContent(cursor.gitRoot, cursor.target, syncGitPath(cursor, entry.path), upcomingGitPaths(cursor));
+/** The frozen import content of one entry (`readSyncBytes`); a committed entry's pinned blob is read with the entries after it. */
+export function pinnedContent(cursor: SyncDiscovery & { index: number }, entry: SyncEntry): Buffer {
+  const content = entry.working ? null : readPinnedBytes(cursor.gitRoot, cursor.target, syncGitPath(cursor, entry.path), upcomingGitPaths(cursor));
   if (content !== null) return content;
-  try { return readSyncContent(cursor, entry); } catch (error) {
+  try { return readSyncBytes(cursor, entry); } catch (error) {
     // GBRA-133 S-33: a committed blob the repository lost reads from identical working-tree bytes, or is refused git_object_missing.
     if (entry.working) throw error;
     return committedContentOrMissing(cursor, entry, pinnedBlob(cursor, entry.path), error);
   }
+}
+
+export function encodingHold(cursor: SyncDiscovery, entry: SyncEntry, bytes: Buffer, blob: TreeBlob | null, holdsOn: boolean): HeldEntry | null {
+  if (!/\.mdx?$/i.test(entry.path)) return null;
+  const refusal = markdownByteRefusal(entry.path, bytes);
+  if (!refusal || refusal.code === 'content_null_bytes') return null;
+  const filter = filterOwnedRefusal(entry.path, '', entry.working ? null : pinnedFilterDriver(cursor, entry.path), cursor.sourceId, holdsOn);
+  if (!holdsOn) throw opError(filter?.code ?? refusal.code, filter?.message ?? refusal.message,
+    'Nothing was imported from this file. Check the original, commit a verified UTF-8 copy and sync again.');
+  return { ...heldEntry(entry, entry.slug!, entry.pageId ?? null, filter ?? refusal, null, blob),
+    upstream_version: sha256(bytes) };
+}
+
+export function sameTextIgnoringCRLF(bytes: Buffer | null, content: string | null): boolean {
+  if (!bytes || content === null) return false;
+  const disk = bytes.toString('utf8');
+  return bytes.equals(Buffer.from(disk)) && disk.replace(/\r\n/g, '\n') === content.replace(/\r\n/g, '\n');
 }
 
 /**
@@ -474,7 +492,7 @@ export async function dryRunScreen(engine: BrainEngine, discovery: SyncDiscovery
   const entries = discovery.entries.slice(discovery.index ?? 0).filter(entry => entry.action === 'import' && entry.slug);
   const committed = entries.filter(entry => !entry.working);
   const blobs = readTreeBlobs(discovery.gitRoot, discovery.target, committed.map(entry => syncGitPath(discovery, entry.path)));
-  const contents = readBlobContents(discovery.gitRoot, [...blobs.values()]);
+  const contents = readBlobBytes(discovery.gitRoot, [...blobs.values()]);
   const held: GitHoldItem[] = [];
   const normalized: Array<{ path: string; classes: string[] }> = [];
   const skipped: Array<{ path: string; code: string }> = [];
@@ -498,13 +516,16 @@ export async function dryRunScreen(engine: BrainEngine, discovery: SyncDiscovery
       // Wave B: a Markdown file the real run streams (sync-streamed.ts) is screened only by its owner's preparation.
       if (oversize && /\.mdx?$/i.test(entry.path) && (policy ??= await readPageBodyPolicy(engine)).segmented
         && (oversize.size ?? statSync(join(discovery.root, entry.path)).size) <= policy.maxBytes) { skipped.push({ path: entry.path, code: 'page_body_segmented' }); continue; }
-      const content = oversize ? null : entry.working ? bytes?.toString('utf8') ?? null : blob ? contents.get(blob.oid) ?? null : null;
-      if (!oversize && content === null) { skipped.push({ path: entry.path, code: 'source_changed' }); continue; }
-      const snapshot = await engine.readPageSnapshot(entry.slug!, { sourceId: discovery.sourceId, includeDeleted: true });
-      const lineEndingOnly = bytes !== null && content !== null && bytes.equals(Buffer.from(bytes.toString('utf8'))) && bytes.toString('utf8').replace(/\r\n/g, '\n') === content.replace(/\r\n/g, '\n');
-      const hold = await screenFrozenImport(engine, { cursor: discovery, entry, slug: entry.slug!, pageId: entry.pageId ?? null, snapshot, content,
-        rawHash: bytes === null ? null : sha256(bytes), lineEndingOnly, blob, oversize, retryCommand,
-        onNormalized: fixes => normalized.push({ path: entry.path, classes: [...new Set(fixes.map(fix => fix.class))] }) }, run);
+      const input = oversize ? null : entry.working ? bytes : blob ? contents.get(blob.oid) ?? null : null;
+      if (!oversize && input === null) { skipped.push({ path: entry.path, code: 'source_changed' }); continue; }
+      let hold = input && encodingHold(discovery, entry, input, blob, true);
+      if (!hold) {
+        const content = input?.toString('utf8') ?? null;
+        const snapshot = await engine.readPageSnapshot(entry.slug!, { sourceId: discovery.sourceId, includeDeleted: true });
+        hold = await screenFrozenImport(engine, { cursor: discovery, entry, slug: entry.slug!, pageId: entry.pageId ?? null, snapshot, content,
+          rawHash: bytes === null ? null : sha256(bytes), lineEndingOnly: sameTextIgnoringCRLF(bytes, content), blob, oversize, retryCommand,
+          onNormalized: fixes => normalized.push({ path: entry.path, classes: [...new Set(fixes.map(fix => fix.class))] }) }, run);
+      }
       if (hold) held.push(gitHoldItem({ version: 1, source_id: discovery.sourceId, incarnation: discovery.incarnation, ...hold,
         observed_at: observed, held_at: observed, updated_at: observed, run_id: null, mode: 'managed' }));
     } catch (error) {
