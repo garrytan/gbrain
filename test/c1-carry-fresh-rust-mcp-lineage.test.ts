@@ -75,12 +75,12 @@ describe('C1 carry: a fresh Rust brain\'s MCP caller never reads with lineage', 
     } as Parameters<typeof dispatchToolCall>[3]);
 
   /** Runs every tool on one transport and returns what the recorded page reads saw and the answer text, per tool. */
-  async function run(transport: 'stdio' | 'http'): Promise<Record<string, { calls: Seen[]; text: string }>> {
-    const out: Record<string, { calls: Seen[]; text: string }> = {};
+  async function run(transport: 'stdio' | 'http'): Promise<Record<string, { calls: Seen[]; text: string; result: ToolResult }>> {
+    const out: Record<string, { calls: Seen[]; text: string; result: ToolResult }> = {};
     for (const [tool, params] of TOOLS) {
       seen = [];
       const result = await call(tool, params, transport);
-      out[tool] = { calls: seen, text: result.content.map(c => c.text).join('\n') };
+      out[tool] = { calls: seen, text: result.content.map(c => c.text).join('\n'), result };
     }
     return out;
   }
@@ -137,6 +137,21 @@ describe('C1 carry: a fresh Rust brain\'s MCP caller never reads with lineage', 
   for (const transport of ['stdio', 'http'] as const) {
     withAddon(`search, query and recall over ${transport} read every page with lineage off`, async () => {
       const byTool = await run(transport);
+      // Pin the next stop on the real init --rust brain, not only on the import fixture.
+      expect(byTool.search!.result).toEqual({
+        isError: true,
+        content: [{ type: 'text', text: JSON.stringify({
+          error: 'engine_capability_missing',
+          code: 'engine_capability_missing',
+          message: "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+          suggestion: 'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.',
+          docs: 'https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell',
+          detail: 'member=readPageTrustRows capability=pages outcome=none written=nothing',
+          reason: 'pages',
+          docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
+          class: 'caller', retryable: false, contract_version: 1,
+        }, null, 2) }],
+      });
       for (const [tool] of TOOLS) {
         const { calls, text } = byTool[tool]!;
         // Not vacuous: each tool reaches at least one of the page reads that refuse a lineage caller.
