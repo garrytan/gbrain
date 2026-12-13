@@ -27,7 +27,7 @@ export interface FactsStatementMembers {
   listNearestFacts(q: FactsRecallSql.NearestFactsQuery): Promise<FactsRecallSql.PoolFactRow[]>;
   listCallOffCueFacts(scope: FactsTrustSql.FactPoolScope, pairs: ReadonlyArray<{ source_id: string; entity_slug: string }>): Promise<FactsRecallSql.CueFactRow[]>;
   listPooledFactRows(scope: FactsTrustSql.FactPoolScope, filters: FactsTrustSql.FactPoolFilters | undefined, ids: readonly number[]): Promise<FactsRecallSql.FactRowSqlShape[]>;
-  listPoolUnbackedKeys(scope: FactsTrustSql.FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>>;
+  listPoolUnbackedKeys(scope: FactsTrustSql.FactPoolScope, keys: readonly string[], limit: number, filters?: FactsTrustSql.FactPoolFilters, history?: boolean): Promise<Array<{ source_id: string; entity_slug: string }>>;
   listPoolEntityPairs(scope: FactsTrustSql.FactPoolScope, filters: FactsTrustSql.FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>>;
   readFactsEmbeddingColumn(): Promise<{ type: string; dims: number } | null>;
   releaseStaleOriginParkHolds(op: string): Promise<void>;
@@ -167,6 +167,8 @@ export interface FactsStatementMembers {
   blankPurgeCoreEditNotices(sourceId: string, loweredFact: string): Promise<number>;
   deletePurgedFacts(factIds: number[], sourceId: string): Promise<number>;
   deletePurgedChunks(pageIds: number[]): Promise<number>;
+  /** Deletes every fact row on these probe pages of the source (bootstrap verify's cleanup). */
+  deleteProbePageFacts(sourceId: string, slugs: readonly string[]): Promise<void>;
   /** The live page's stored body, or null for no live page. `lock` takes the row lock (inside a transaction). */
   readLiveStoredBody(sourceId: string, slug: string, lock?: boolean): Promise<FactsCycleSql.StoredBodyRow | null>;
 

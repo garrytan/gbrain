@@ -1,6 +1,7 @@
 import type { PageReadScope } from '../../types.ts';
 import type { PageTypeProbe } from '../../engine-sql/cli-reads-ops.ts';
 import type { LongPageSizeRow } from '../../search/long-page-sizes.ts';
+import type { TitledPage } from '../../engine-sql/link-reads.ts';
 import type { StoreBrain } from '../store.ts';
 import type { StorePrivacyPolicy } from './private-provenance.ts';
 import { storeCall, takeOptions, type StoreMember } from './common.ts';
@@ -45,6 +46,17 @@ export const probePageTypes: StoreMember<[sets: readonly (readonly string[])[], 
     const out: { present: boolean[]; available: string[] | null } = await storeCall({ member: 'probePageTypes' },
       () => brain.probePageTypes({ sets: sets.map(set => [...set]), scope: { ...scopeOf(brain, 'probePageTypes', options, excludePrivate), scoped: true } }));
     return { present: out.present.map(Boolean), available: out.available ?? null };
+  };
+
+/** The entity anchor's named-entity read: the titled pages `scope` reads live, by source id and slug in byte order, at most 50. */
+export const listPagesTitledIn: StoreMember<[queryLower: string, scope: PageReadScope], TitledPage[]> =
+  async (brain, queryLower, scope) => {
+    const options = takeOptions('listPagesTitledIn', scope, READ_SCOPE_KEYS, UNREAD_BY_FILTER);
+    const excludePrivate = await storePagePolicy(brain, 'listPagesTitledIn', options.excludePrivate, CALLER_READERS);
+    await refuseUnmodelledLineage(brain, 'listPagesTitledIn', excludePrivate);
+    const rows: TitledPage[] = await storeCall({ member: 'listPagesTitledIn' },
+      () => brain.listPagesTitledIn({ queryLower, scope: { ...scopeOf(brain, 'listPagesTitledIn', options, excludePrivate), scoped: true } }));
+    return rows.map(r => ({ ...r, id: Number(r.id) }));
   };
 
 /**

@@ -13,8 +13,8 @@ import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claim
 import type { ReceiptBudget, ReservationWindowRow } from '../engine-sql/persistence-housekeeping.ts';
 import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../engine-sql/persistence-journal.ts';
-import type { GitHoldRecordsQuery, GitHoldReportInputs, HeldCoverageRow } from '../engine-sql/sync-hold-reads.ts';
-import type { GitHoldSummaryWeights, SyncConversion, SyncPassRowRead, SyncPassRowWrite, GitHoldListingRow } from '../engine-sql/sync-hold-store.ts';
+import type { GitHoldRecordsQuery, GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
+import type { GitHoldSummaryWeights, SyncConversion, SyncPassRowRead, SyncPassRowWrite, GitHoldListingRow, HeldCoverageRow } from '../engine-sql/sync-hold-store.ts';
 import type { RefreshTiming, WorktreeAdmission, WorktreeAdmissionKey } from '../engine-sql/persistence-admission.ts';
 /**
  * The persistence statements of BrainEngine: the write journal, sync holds, claims, housekeeping, effect worker and connect gate.
@@ -145,7 +145,6 @@ export interface PersistenceMembers {
   revokeLocalWriterRow(id: string): Promise<boolean>;
   readGitHoldRecords<R = Record<string, unknown>>(opts?: GitHoldRecordsQuery): Promise<Array<{ record: R }>>;
   /** The held-file summary rows of unarchived sources' current incarnations with a held file, by source id; null reads every source. */
-  readHeldCoverageRows(sourceIds: string[] | null): Promise<HeldCoverageRow[]>;
   readGitHoldRetryRequest(fingerprint: string): Promise<Array<{ paths?: unknown }> | null>;
   readGitHoldReportInputs(sourceId: string, fingerprint: string): Promise<GitHoldReportInputs>;
   lockGitHoldSummary(sourceId: string, incarnation: string): Promise<number>;
@@ -158,6 +157,8 @@ export interface PersistenceMembers {
   readGitHoldListingRows<R = Record<string, unknown>>(sourceIds: readonly string[], limit: number): Promise<Array<GitHoldListingRow<R>>>;
   readGitHoldCodeCountRows(sourceIds: readonly string[]): Promise<Array<{ source_id: string; code: string | null; n: number }>>;
   readGitImageHoldCountRows(sourceIds: readonly string[]): Promise<Array<{ source_id: string; images: number }>>;
+  /** held-reads.ts readHeldCoverage: the held-file summary counters of each live source with holds (all sources when `sourceIds` is null), by source. */
+  readHeldCoverageRows(sourceIds: readonly string[] | null): Promise<HeldCoverageRow[]>;
   readSyncConversionRows<C = Record<string, unknown>>(sourceIds: readonly string[]): Promise<Array<{ source_id: string; conversions: C[] | null }>>;
   recordSyncConversion(sourceId: string, incarnation: string, conversion: SyncConversion): Promise<void>;
   readSyncPassRow<V = Record<string, unknown>>(sourceId: string, incarnation: string): Promise<SyncPassRowRead<V> | null>;

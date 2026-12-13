@@ -84,8 +84,12 @@ describe('engine parity: 8.3 members are served', () => {
     await engine.putPage('notes/open', note('Open there'), { sourceId: 'files83' });
     const here = await served(backend, 'readPageIdInSource', () => engine.readPageIdInSource('notes/open', 'default'));
     const there = await served(backend, 'readPageIdInSource', () => engine.readPageIdInSource('notes/open', 'files83'));
-    expect(here).not.toBeNull();
-    expect(there).not.toBeNull();
+    // Page ids come from a per-engine sequence, so identity is checked inside each arm: the id is the page getPage returns for that
+    // (slug, source), the two sources' pages differ, and everything below names them by `source:slug`, never by a number.
+    expect(here).toBe((await engine.getPage('notes/open', { sourceId: 'default' }))!.id);
+    expect(there).toBe((await engine.getPage('notes/open', { sourceId: 'files83' }))!.id);
+    expect(here).not.toBe(there);
+    const pageLabel = (id: number | null) => (id === null ? null : id === here ? 'default:notes/open' : id === there ? 'files83:notes/open' : `unknown page ${id}`);
     await served(backend, 'upsertCliFileRow', () => engine.upsertCliFileRow(fileRow('cli/a.txt', { page_slug: 'notes/open' }), { storage: 'local' }));
     await served(backend, 'upsertRawFileRow', () => engine.upsertRawFileRow({ ...fileRow('raw/b.txt'), source_id: 'default' }, { storage: 'git', type: 'txt' }));
     await served(backend, 'upsertSyncFileRow', () => engine.upsertSyncFileRow(fileRow('sync/c.txt'), { storage: 's3' }));
@@ -96,14 +100,15 @@ describe('engine parity: 8.3 members are served', () => {
     const owner = await served(backend, 'readFileOwner', () => engine.readFileOwner('op/d.txt'));
     const elsewhere = await served(backend, 'countFilesRegisteredElsewhere', () => engine.countFilesRegisteredElsewhere({ storage_path: 'op/d.txt', page_slug: 'notes/open', filename: 'd.txt', source_id: 'default', page_id: here }));
     const out = {
-      registered, owner: owner === null ? null : { source_id: owner.source_id, hash: owner.content_hash }, elsewhere,
+      registered, owner: owner === null ? null : { ...owner, page_id: pageLabel(owner.page_id) }, elsewhere,
       hashed: await served(backend, 'hasFileWithHash', () => engine.hasFileWithHash('h-cli/a.txt', 'cli/a.txt')),
       rows: (await served(backend, 'listReadableFileRows', () => engine.listReadableFileRows(undefined, true))).map(fileShape),
       allRows: (await served(backend, 'listReadableFileRows', () => engine.listReadableFileRows(undefined, false))).map(fileShape),
       paths: (await served(backend, 'listReadableFilePaths', () => engine.listReadableFilePaths(undefined, true))).map(r => ({ ...r })),
       url: (await served(backend, 'readReadableFileForUrl', () => engine.readReadableFileForUrl('hidden/e.txt', true)))?.storage_path ?? null,
       urlOpen: (await served(backend, 'readReadableFileForUrl', () => engine.readReadableFileForUrl('cli/a.txt', true)))?.storage_path ?? null,
-      verify: await served(backend, 'readReadableFileForVerify', async () => { const r = await engine.readReadableFileForVerify('cli/a.txt', true); return r === null ? null : { size: Number(r.size_bytes), hash: r.content_hash }; }),
+      // The whole row as returned; only the bigint size is normalised (a bigint column answers a bigint on Postgres and a number elsewhere).
+      verify: await served(backend, 'readReadableFileForVerify', async () => { const r = await engine.readReadableFileForVerify('cli/a.txt', true); return r === null ? null : { ...r, size_bytes: Number(r.size_bytes) }; }),
       pageId: [await served(backend, 'readReadablePageId', () => engine.readReadablePageId('notes/hidden', 'default', true)), (await served(backend, 'readReadablePageId', () => engine.readReadablePageId('notes/open', 'default', true))) === undefined],
       unreadable: await served(backend, 'countUnreadableFilesAt', () => engine.countUnreadableFilesAt('hidden/e.txt', true)),
       verifyList: (await served(backend, 'listFileRowsForVerify', () => engine.listFileRowsForVerify())).map(r => r.storage_path),
@@ -111,6 +116,9 @@ describe('engine parity: 8.3 members are served', () => {
       exists: [await served(backend, 'sourceIdExists', () => engine.sourceIdExists('files83')), await served(backend, 'sourceIdExists', () => engine.sourceIdExists('nowhere'))],
     };
     expect(out).toMatchObject({ registered: true, hashed: true, unreadable: 1, localPath: '/var/brain/files83', exists: [true, false], url: null, urlOpen: 'cli/a.txt' });
+    // claimFilePage moved op/d.txt to the other source's page; the owner row is exactly that, with the hash the row was written with.
+    expect(out.owner).toEqual({ source_id: 'files83', page_id: 'files83:notes/open', content_hash: 'h-op/d.txt' });
+    expect(out.verify).toEqual({ size_bytes: 5, content_hash: 'h-cli/a.txt' });
     return out;
   });
 
@@ -272,11 +280,18 @@ describe('engine parity: 8.3 members are served', () => {
     await engine.putPage('notes/alpha', note('Alpha elsewhere'), { sourceId: 'carry83' });
     await engine.putPage('meetings/2026-01-02-standup', { type: 'meeting' as never, title: 'Standup', compiled_truth: 'notes', timeline: '', frontmatter: { meeting_id: 'm-83' } });
     await engine.putPage('src/run', { type: 'code', page_kind: 'code', title: 'run (typescript)', compiled_truth: 'function run() {}', timeline: '' } as never);
-    const code = [chunk(0, 'function run() {}', { language: 'typescript', symbol_name: 'run', symbol_type: 'function', symbol_name_qualified: 'run' })];
+    const code = [
+      chunk(0, 'function run() {}', { language: 'typescript', symbol_name: 'run', symbol_type: 'function', symbol_name_qualified: 'run' }),
+      chunk(1, 'def other(): pass', { language: 'python', symbol_name: 'other', symbol_type: 'function', symbol_name_qualified: 'other' }),
+    ];
     await installChunks(engine, 'src/run', code);
     const chunkIds = (await engine.getChunks('src/run')).map(c => c.id);
+    expect(chunkIds).toHaveLength(2);
+    // Chunk and page ids come from a per-engine sequence: compare them by their position in the seeded chunk list / by `source:slug`.
+    const chunkPositions = (ids: number[]) => ids.map(id => chunkIds.indexOf(id));
     await engine.insertFacts([{ fact: 'alpha fact', entity_slug: null, visibility: 'world', source: 'test', embedding: null, row_num: 1, source_markdown_slug: 'notes/alpha' }], { source_id: 'default' });
     const pageId = await engine.readPageIdInSource('notes/alpha', 'default');
+    expect(pageId).toBe((await engine.getPage('notes/alpha', { sourceId: 'default' }))!.id);
     const filter = { types: ['note'], per_source: [] };
     const out = {
       datedMeetings: await served(backend, 'countDatedMeetingPages', () => engine.countDatedMeetingPages()),
@@ -290,18 +305,30 @@ describe('engine parity: 8.3 members are served', () => {
       typePairs: (await served(backend, 'listPageTypePairs', () => engine.listPageTypePairs())).map(r => ({ ...r })),
       qualified: [await served(backend, 'listQualifiedSymbolNames', () => engine.listQualifiedSymbolNames('default', 'run', { match: 'exact', limit: 25 })), await served(backend, 'listQualifiedSymbolNames', () => engine.listQualifiedSymbolNames('default', 'ru', { match: 'contains', limit: 5 }))],
       languages: await served(backend, 'listSymbolLanguages', () => engine.listSymbolLanguages('default', 'run')),
-      supported: (await served(backend, 'listSupportedChunkIds', () => engine.listSupportedChunkIds(chunkIds, ['typescript']))).length,
-      unsupported: (await served(backend, 'listSupportedChunkIds', () => engine.listSupportedChunkIds(chunkIds, ['python']))).length,
+      // Which chunks (by position in the seeded list), in id order.
+      supported: chunkPositions(await served(backend, 'listSupportedChunkIds', () => engine.listSupportedChunkIds(chunkIds, ['typescript']))),
+      supportedPython: chunkPositions(await served(backend, 'listSupportedChunkIds', () => engine.listSupportedChunkIds(chunkIds, ['python']))),
+      supportedBoth: chunkPositions(await served(backend, 'listSupportedChunkIds', () => engine.listSupportedChunkIds(chunkIds, ['python', 'typescript']))),
+      unsupported: chunkPositions(await served(backend, 'listSupportedChunkIds', () => engine.listSupportedChunkIds(chunkIds, ['go']))),
       slugSources: await served(backend, 'probeSlugSources', async () => (await engine.probeSlugSources(['notes/alpha', 'notes/missing'], 'carry83')).map(r => ({ ...r }))),
       canonical: await served(backend, 'readCanonicalTwin', async () => (await engine.readCanonicalTwin('default', 'notes/alpha')).map(r => ({ ...r }))),
       seal: await served(backend, 'readImageSealProbe', () => engine.readImageSealProbe('default', 'images/none.png')),
       meeting: await served(backend, 'readMeetingPage', async () => { const r = await engine.readMeetingPage('default', 'm-83'); return r === null ? null : { slug: r.slug, source_path: r.source_path }; }),
-      pageIds: [await served(backend, 'readPageIdInSource', async () => (await engine.readPageIdInSource('notes/alpha', 'default')) !== null), await served(backend, 'readPageIdInSource', () => engine.readPageIdInSource('notes/none', 'default'))],
+      pageIds: [await served(backend, 'readPageIdInSource', async () => (await engine.readPageIdInSource('notes/alpha', 'default')) === pageId), await served(backend, 'readPageIdInSource', () => engine.readPageIdInSource('notes/none', 'default'))],
+      pageIdOtherSource: await served(backend, 'readPageIdInSource', async () => (await engine.readPageIdInSource('notes/alpha', 'carry83')) === (await engine.getPage('notes/alpha', { sourceId: 'carry83' }))!.id && pageId !== (await engine.readPageIdInSource('notes/alpha', 'carry83'))),
       retired: [await served(backend, 'readRetiredChunkVectors', () => engine.readRetiredChunkVectors(pageId!, [], 'embedding')), await served(backend, 'readRetiredChunkVectors', () => engine.readRetiredChunkVectors(pageId!, [1], 'embedding'))],
-      mentions: await served(backend, 'readTextMentionPages', async () => (await engine.readTextMentionPages(['default', 'carry83'], ['notes/alpha'])).map(r => `${r.source_id}/${r.slug}`).sort()),
+      // The read has no set order, so the rows are ordered by (source, slug) here; each row is compared whole. Only `date`
+      // (COALESCE(effective_date, updated_at), the write clock) is normalised, to the fact that it is an instant.
+      mentions: await served(backend, 'readTextMentionPages', async () => (await engine.readTextMentionPages(['default', 'carry83'], ['notes/alpha']))
+        .map(r => ({ ...r, date: r.date !== null && !Number.isNaN(Date.parse(String(r.date))) ? 'instant' : r.date }))
+        .sort((a, b) => (a.source_id < b.source_id ? -1 : a.source_id > b.source_id ? 1 : 0))),
     };
     expect(out.typePairs).toEqual([{ source_id: 'carry83', type: 'note' }, { source_id: 'default', type: 'code' }, { source_id: 'default', type: 'meeting' }, { source_id: 'default', type: 'note' }]);
-    expect(out).toMatchObject({ facts: ['alpha fact'], languages: ['typescript'], supported: 1, unsupported: 0, meeting: { slug: 'meetings/2026-01-02-standup' }, mentions: ['carry83/notes/alpha', 'default/notes/alpha'] });
+    expect(out).toMatchObject({ facts: ['alpha fact'], languages: ['typescript'], supported: [0], supportedPython: [1], supportedBoth: [0, 1], unsupported: [], meeting: { slug: 'meetings/2026-01-02-standup' }, pageIds: [true, null], pageIdOtherSource: true });
+    expect(out.mentions).toEqual([
+      { slug: 'notes/alpha', source_id: 'carry83', title: 'Alpha elsewhere', type: 'note', frontmatter: {}, date: 'instant' },
+      { slug: 'notes/alpha', source_id: 'default', title: 'Alpha', type: 'note', frontmatter: {}, date: 'instant' },
+    ]);
     return out;
   });
 });

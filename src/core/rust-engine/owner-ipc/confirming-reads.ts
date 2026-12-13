@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped',
   'localWriterReceiptGrant', 'listLinkEndpointPages', 'readLiveSlugAliases',
   // Cut 8.1 extraction reads (engine-sql/page-extraction-state.ts, extract-bookkeeping.ts, entity-reads.ts, cli-reads-ops.ts,
   // cli-reads-import.ts, attendance-pages.ts, facts-trust.ts, atom-backlog.ts, doctor-derived.ts): SELECTs and store reads only.
@@ -86,6 +87,14 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'listOpenTwinRows', 'listPageTypePairs', 'listQualifiedSymbolNames', 'listSupportedChunkIds',
   'listSymbolLanguages', 'probeSlugSources', 'readCanonicalTwin', 'readImageSealProbe', 'readMeetingPage',
   'readPageIdInSource', 'readRetiredChunkVectors', 'readTextMentionPages',
+  // part8-82
+  'readRemoteForgetTier', 'readForgetTarget', 'isFactEntityUnbacked', 'readLinkedFactCopies', 'hasHiddenFactCopy', 'ownerReachesFact',
+  'listEvalCandidateQueries',
+  'readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts', 'countSynopsisTierPages', 'countEmbedSkipNullChunks', 'readFalseStampedChunkCounts', 'hasChunkImageVectors',
+  'filterPageIdsByFrontmatter', 'hasEmbeddingSignatureDrift', 'listUnembeddedChunkIndexes', 'sumEmbedBackfillChars', 'readPageProvenanceComplete',
+  'listBudgetLimitedRows', 'readBudgetHoldAge', 'readAdmittedPageRefs', 'readPageSynopses', 'readSeedTitleSlugs',
+  'getFactsByIds', 'findLiveFactsByText', 'listPageIdSlugs', 'hasTable', 'hasColumn', 'listTextBearingColumns', 'scanTextColumns',
+  'readEmbeddingCompletion',
   // part8-87
   'countSharedSkillMembers', 'listSharedMemberMigrationRows', 'listSharedSkillCatalogHeads', 'listSharedSkillEnrollableSources',
   'lockSharedSkillBrainId', 'readLocalWriterMemberGrant', 'readOAuthClientMemberGrant', 'readSharedSkillDeliveryBatch',
@@ -644,6 +653,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   deletePurgeWriteGateReceipts: 'getPage for the affected source and slug; do not repeat an unknown write',
   blankPurgeCoreEditNotices: 'getPage for the affected source and slug; do not repeat an unknown write',
   deletePurgedFacts: 'getPage for the affected source and slug; do not repeat an unknown write',
+  deleteProbePageFacts: 'listFactsForPage for each probe slug in that source; repeating the delete is safe',
   deletePurgedChunks: 'getPage for the affected source and slug; do not repeat an unknown write',
   updatePageBodyForPurge: 'getPage for the affected source and slug; do not repeat an unknown write',
 
@@ -709,6 +719,9 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   lockEffectClaimRow: 'nothing: the lock is released when the call ends, so running it again repeats no write',
   lockEmbeddingSwitch: 'nothing: the lock is released when the call ends, so running it again repeats no write',
   installChunkEmbeddings: 'getChunksWithEmbeddings for that page',
+  // The evals' harness pause (engine-sql/eval-harness-reads.ts): the brain row's enabled flag; mode_epoch never moves.
+  pauseManagedPersistence: 'readWriterAdminState (the brain row: enabled false at the prior mode_epoch)',
+  restoreManagedPersistence: 'readWriterAdminState (the brain row: enabled back at the prior mode_epoch, or the moved epoch kept)',
   insertFactPurge: 'listPurgeEffects for that purge',
   insertTakePurge: 'probePurgeDerivations for that purge',
   upsertPagePurges: 'nothing: the write is an upsert keyed by its source and content hash, so running it again repeats no write',
@@ -860,6 +873,9 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   restoreArchivedSource: 'getSource for that source id',
   writeReasonPurgeTombstones: 'nothing: duplicate source, commit and path rows conflict-do-nothing',
   expireCapturedFacts: 'operator inspection required',
+  recountMentionIndexStatus: 'readMentionIndexStatus',
+  insertAccessReadLogRows: 'operator inspection required',
+  pruneAccessReadLogRows: 'operator inspection required',
   insertImpactLogRow: 'operator inspection required',
   reattributeSessionFacts: 'operator inspection required',
   rehomeEntityFacts: 'operator inspection required',
@@ -935,7 +951,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   deleteTakeGrade: 'readTakeGrade for that key',
   revertWaveTakeResolutions: 'listTakes for the takes of that wave',
   unapplyWaveTakeGrades: 'listWaveAppliedTakeIds for that wave',
-  insertTakeNudge: 'listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, fired since the call began)',
+  insertTakeNudge: 'listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, with the fired_at the call passed, or, when it passed none, fired since the call began)',
   purgeTakeNudgesByWave: 'nothing: it deletes only that wave\'s rows, so running it again deletes nothing more',
   claimTakeProposal: 'readTakeProposal for that proposal',
   releaseTakeProposalClaim: 'readTakeProposal for that proposal',
@@ -971,6 +987,7 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   // part7b-74-c2
   // part7b-74-d
   // part7b-76
+  'insertAccessReadLogRows', 'pruneAccessReadLogRows',
   'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts',
   'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders',
   'rewriteTimelineRow', 'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact',

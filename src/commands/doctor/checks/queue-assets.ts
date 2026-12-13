@@ -12,6 +12,7 @@ import { computeQueueHealthCheck } from './queue-jobs.ts';
 import { checkSubagentCapability } from './search-eval.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
   const { progress } = ctx;
@@ -272,7 +273,9 @@ async function runImageAssets(ctx: DoctorContext): Promise<Check[]> {
             + `${foreignNote.trim()}${foreignNote ? ' ' : ''}Fix: restore missing files from git, or delete the pages whose file is gone.`,
         });
       }
-    } catch {
+    } catch (error) {
+      const capabilityWarning = doctorCapabilityWarning('image_assets', error);
+      if (capabilityWarning) checks.push(capabilityWarning);
       // Pre-v36 brains may not have the files table on PGLite — quiet skip.
     }
 
@@ -312,7 +315,11 @@ async function runImageAssets(ctx: DoctorContext): Promise<Check[]> {
           message: `OCR healthy (${succeeded}/${attempted} succeeded; ${failedNoKey} no-key, ${failedOther} other failures)`,
         });
       }
-    } catch { /* config table missing on a very old brain — skip */ }
+    } catch (error) {
+      const capabilityWarning = doctorCapabilityWarning('ocr_health', error);
+      if (capabilityWarning) checks.push(capabilityWarning);
+      // config table missing on a very old brain — skip
+    }
   }
   return checks;
 }

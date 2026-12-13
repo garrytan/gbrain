@@ -35,8 +35,15 @@ import { readEpochUsage } from './usage.ts';
 
 /** Successful comparisons each operation class used in the epoch needs. An engineering default, not a measured bound. */
 export const MIN_SUCCESSFUL_PER_OP = 100;
-/** Static report context, not an observed mismatch or a comparator exemption. */
-export const KNOWN_COLLATION_ORDER_REPORT = 'Known Rust byte-order differences on non-C sources: scanUnfencedFactRows (entity_slug NULLS FIRST, id).';
+/**
+ * Static report context, not an observed mismatch or a comparator exemption: every list a Rust brain orders by bytes
+ * while a SQL brain orders it by the database collation (rust/README.md "Named limits"), with its sort keys.
+ */
+export const KNOWN_COLLATION_ORDER_REPORT = 'Known Rust byte-order differences on non-C sources: scanUnfencedFactRows (entity_slug NULLS FIRST, id); '
+  + 'listPagesTitledIn (source_id, slug; LIMIT 50); listPoolUnbackedKeys (source_id, entity_slug; LIMIT); readHeldCoverageRows (source id).';
+/** Static report context: the one place a Rust brain prints the same rows with another key order (rust/README.md "Named limits"). */
+export const KNOWN_KEY_ORDER_REPORT = 'Known Rust key-order difference (same rows, other key order): timeline --json prints the fresh-brain column order; '
+  + 'a SQL brain created before v121 lists event_page_id where its table puts it.';
 /** Criterion 1's default duration (policy.ts READINESS_POLICY.shadow_min); callers pass the duration their policy gives. */
 export const DEFAULT_READINESS_DAYS = 14;
 export const RUST_ERROR_RULE = 'every rust_error (error, timeout, addon_unavailable) in the last 7 days of the epoch counts as unresolved; only a new epoch clears it';
@@ -347,6 +354,7 @@ export function renderEvidenceStatus(s: EvidenceStatus): string[] {
   const collation = Object.entries(e.collation_order).map(([op, n]) => `${op} ${n}`);
   if (collation.length) lines.push(`  collation_order (explained and counted as successful: same rows, in the C byte order Rust follows; ICU and glibc hosts sort differently): ${collation.join(', ')}`);
   lines.push(`  ${KNOWN_COLLATION_ORDER_REPORT}`);
+  lines.push(`  ${KNOWN_KEY_ORDER_REPORT}`);
   const arm = (name: string, v: number | undefined): string => `${name} ${v ?? 'no comparisons'}`;
   lines.push(`  search disagreements: ${arm('trigram', s.search?.trigram_exact_disagreements)}; ${arm(`keyword/title (${SHADOW_KEYWORD_RANKER})`, s.search?.keyword_title?.exact_disagreements)}`);
   lines.push(s.child ? `  child: ${e.panics_label} ${s.child.panics}; faults (exits, failed spawns) ${s.child.faults}` : '  child: no fault evidence (the fault history cannot be read)');

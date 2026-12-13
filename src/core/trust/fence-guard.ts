@@ -33,6 +33,8 @@
  *   (trust/held-removals.ts).
  */
 import type { BrainEngine, NewFact } from '../engine.ts';
+import { hasCapability } from '../engine-capabilities.ts';
+import { capabilityMissing } from '../rust-engine/errors.ts';
 import { currentWriteTrust, openedFactRowSql } from '../persistence/context.ts';
 import type { WriteGateConfig } from '../write-gate.ts';
 import { decideFactWrite, recordFlaggedRow, recordWriteGateHold, type GatedRowDecision } from '../write-gate-store.ts';
@@ -205,8 +207,16 @@ const OPEN_CONTEST = (table: HeldTable) => `EXISTS (SELECT 1 FROM trust_proposal
  * declared tier when omitted) and, with `pending`, rows an open contest already holds. A reconcile that restates the
  * page text passes `pending`: the held row is absent from that text by design.
  */
-export async function heldRows(tx: BrainEngine, table: HeldTable, ids: readonly number[], opts: { writer?: TrustTier; pending?: boolean } = {}): Promise<Map<number, TrustTier>> {
+export async function heldRows(tx: BrainEngine, table: HeldTable, pageId: number | null, ids: readonly number[], opts: { writer?: TrustTier; pending?: boolean } = {}): Promise<Map<number, TrustTier>> {
   if (!ids.length) return new Map();
+  // PGLite and Postgres keep the hand-written lock over `ids` whatever their page (test/fence-guard-held-rows-sql-pin.test.ts).
+  // A brain with no raw SQL (the Rust store) reads the typed member, which is keyed by the page. With no page row it
+  // refuses (fail closed): holding nothing would let the write remove a held row.
+  if (!hasCapability(tx, 'raw_sql')) {
+    if (pageId === null) throw capabilityMissing('timeline', 'listHeldRows (held rows need a page)');
+    const rows = await tx.listHeldRows({ table, pageId, ids, ...(opts.writer ? { writer: opts.writer } : {}), ...(opts.pending ? { pending: true } : {}) });
+    return new Map(rows.map(r => [Number(r.id), storedTrustTier(r.trust_tier)]));
+  }
   const writer = opts.writer ? trustRankSql('$2::text') : WRITER_RANK;
   const rows = await tx.executeRaw<{ id: number; trust_tier: string }>(`SELECT x.id, x.trust_tier FROM ${table} x WHERE x.id = ANY($1::bigint[])
       AND (${trustRankSql('x.trust_tier')} > ${writer}${opts.pending ? ` OR ${OPEN_CONTEST(table)}` : ''}) ORDER BY x.id FOR UPDATE`,
@@ -228,18 +238,7 @@ export async function guardFenceTakes(tx: BrainEngine, pageId: number, incoming:
 export async function guardTakeRows(tx: BrainEngine, incoming: ReadonlyArray<{ page_id: number; row_num: number; claim: string; kind: string; holder: string; active: boolean }>,
   gone: ReadonlyArray<{ page_id: number; row_num: number }>, opts: { pending?: boolean } = {}): Promise<Array<HeldRow & { page_id: number; row_num: number }>> {
   if (!incoming.length && !gone.length) return [];
-  const rows = await tx.executeRaw<{ id: number; page_id: number; row_num: number; trust_tier: string; change: HeldChange }>(`SELECT x.id, x.page_id, x.row_num, x.trust_tier,
-      CASE WHEN n.row_num IS NULL THEN 'removed' WHEN (x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) THEN 'replaced'
-        ELSE 'deactivated' END AS change
-    FROM takes x
-    LEFT JOIN jsonb_to_recordset($1::text::jsonb) AS n(page_id integer, row_num integer, claim text, kind text, holder text, active boolean)
-      ON n.page_id = x.page_id AND n.row_num = x.row_num
-    LEFT JOIN jsonb_to_recordset($2::text::jsonb) AS g(page_id integer, row_num integer) ON g.page_id = x.page_id AND g.row_num = x.row_num
-    WHERE x.page_id = ANY($3::integer[]) AND (${trustRankSql('x.trust_tier')} > ${WRITER_RANK}${opts.pending ? ` OR ${OPEN_CONTEST('takes')}` : ''})
-      AND (g.row_num IS NOT NULL OR (n.row_num IS NOT NULL
-        AND ((x.claim, x.kind, x.holder) IS DISTINCT FROM (n.claim, n.kind, n.holder) OR (x.active AND NOT n.active))))
-    ORDER BY x.page_id, x.row_num FOR UPDATE OF x`,
-  [JSON.stringify(incoming), JSON.stringify(gone), [...new Set([...incoming, ...gone].map(r => r.page_id))]]);
+  const rows = await tx.listGuardedTakeRows({ incoming, gone, pending: opts.pending === true });
   return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), row_num: Number(r.row_num), tier: storedTrustTier(r.trust_tier), change: r.change }));
 }
 

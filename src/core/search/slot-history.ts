@@ -1307,7 +1307,10 @@ export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, rea
   if (!slotted.length) return new Map();
   const entities = [...new Map(slotted.map(f => [f.source_id + '\u0000' + f.entity_slug, f])).values()];
   const resolved = await Promise.all(entities.map(f => known && known.source_id === f.source_id && known.slugs.includes(f.entity_slug!)
-    ? known : entityKeys(engine, f.source_id, f.entity_slug!, readScope).catch(() => ({ source_id: f.source_id, canonical: f.entity_slug!, slugs: [f.entity_slug!] }))));
+    ? known : entityKeys(engine, f.source_id, f.entity_slug!, readScope).catch(err => {
+      rethrowCapabilityRefusal(err);
+      return { source_id: f.source_id, canonical: f.entity_slug!, slugs: [f.entity_slug!] };
+    })));
   const canonical = new Map(resolved.flatMap(k => k.slugs.map(s => [k.source_id + '\u0000' + s, k.canonical] as const)));
   const slots = new Map(slotted.flatMap(f => {
     const keys = resolved[entities.findIndex(e => e.source_id === f.source_id && e.entity_slug === f.entity_slug)]!;

@@ -11,6 +11,7 @@ import { cliRenderContext, renderAction } from '../../../core/agent-output.ts';
 import { checkError, infoCheck } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { readUpkeepStatus, type UpkeepStatus } from '../../../core/maintenance/status.ts';
+import { doctorCapabilityWarning, observeDoctorCapabilities } from '../capability-evidence.ts';
 
 const name = 'unattended_maintenance';
 
@@ -27,12 +28,27 @@ function details(s: UpkeepStatus): Record<string, unknown> {
 
 export async function checkUnattendedMaintenance(engine: Parameters<typeof readUpkeepStatus>[0], opts: { nowMs?: number } = {}): Promise<Check> {
   try {
-    const s = await readUpkeepStatus(engine, opts.nowMs);
-    if (s.state === 'never') return infoCheck(name, s.message, 'not_applicable', undefined, details(s));
-    if (s.state === 'overdue' || s.state === 'failing' || s.state === 'parked') return { name, status: 'warn', message: s.message, details: details(s), ...(s.fix ? { fix: s.fix } : {}) };
-    return { name, status: 'ok', message: s.message, details: details(s) };
+    const evidence = observeDoctorCapabilities(engine);
+    const s = await readUpkeepStatus(evidence.engine, opts.nowMs);
+    const warning = evidence.refused() ? doctorCapabilityWarning(name) : null;
+    const withUnknown = (check: Check): Check => warning ? {
+      ...check,
+      status: check.status === 'fail' ? 'fail' : 'warn',
+      message: warning.message,
+      details: {
+        ...warning.details,
+        evidence_reason: 'engine_capability_missing',
+        ...(check.status !== 'ok' ? { known_finding: check.message } : {}),
+      },
+      ...(check.fix ? {} : { fix_unavailable_reason: 'check_errored' }),
+      severity: undefined,
+      readiness_state: undefined,
+    } : check;
+    if (s.state === 'never') return withUnknown(infoCheck(name, s.message, 'not_applicable', undefined, details(s)));
+    if (s.state === 'overdue' || s.state === 'failing' || s.state === 'parked') return withUnknown({ name, status: 'warn', message: s.message, details: details(s), ...(s.fix ? { fix: s.fix } : {}) });
+    return withUnknown({ name, status: 'ok', message: s.message, details: details(s) });
   } catch (error) {
-    return checkError(name, 'read the unattended upkeep record', error);
+    return doctorCapabilityWarning(name, error) ?? checkError(name, 'read the unattended upkeep record', error);
   }
 }
 

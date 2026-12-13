@@ -18,7 +18,7 @@
  * The addon tests need `bun run rust:build` (rust/target/addon) and skip without it, as rust-engine-store.test.ts does.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
@@ -167,7 +167,8 @@ describe('the page, link, timeline and keyword-count reads under excludePrivate 
     const refused: Array<[string, () => Promise<unknown>, string]> = [
       ['getTimeline', () => rust.getTimeline(OPEN, { minTrust: 'unknown' } as never), 'minTrust'],
       ['getTimeline', () => rust.getTimeline(OPEN, { suppressFlagged: true } as never), 'suppressFlagged'],
-      ['getLinks', () => rust.getLinks(HUB, { page: { limit: 1 } } as never), 'page'],
+      ['getLinks', () => rust.getLinks(HUB, { page: { limit: 1, cursor: 'x' } } as never), 'page'],
+      ['getLinks', () => rust.getLinks(HUB, { page: { relationship: { policy: { minTrust: 'unknown' }, keep: 'hidden' } } } as never), 'page'],
       ['getBacklinks', () => rust.getBacklinks(OPEN, { temporal: { mode: 'present' } } as never), 'temporal'],
     ];
     for (const [op, run, option] of refused) {
@@ -175,6 +176,11 @@ describe('the page, link, timeline and keyword-count reads under excludePrivate 
       expect({ op, option, code: got.code, message: got.message })
         .toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining(`option ${option}`) });
     }
+  });
+  withAddon('a supported link page cuts the hub links with the same bytes', async () => {
+    expect((await primary.getLinks(HUB)).length).toBeGreaterThanOrEqual(2);
+    expect(await primary.getLinks(HUB, { page: { limit: 1 } })).toHaveLength(1);
+    expect(bytes(await rust.getLinks(HUB, { page: { limit: 1 } }))).toBe(bytes(await primary.getLinks(HUB, { page: { limit: 1 } })));
   });
 });
 
@@ -1259,4 +1265,13 @@ describe('a seeded copy reads no folder rules: the folder members and reader-onl
     }
     expect(served).toBe(false);
   });
+});
+
+// The Rust link scope refuses a temporal field it does not know; its list must be exactly the fields of EdgeTemporalOpts.
+test('the Rust link scope lists exactly the fields of EdgeTemporalOpts (link-validity.ts)', () => {
+  const read = (path: string) => readFileSync(join(import.meta.dir, '..', path), 'utf8');
+  const fields = [...read('src/core/link-validity.ts').match(/export interface EdgeTemporalOpts \{([\s\S]*?)\n\}/)![1].matchAll(/^ {2}(\w+)\?:/gm)].map(m => m[1]).sort();
+  const listed = [...read('src/core/rust-engine/store-members/links.ts').match(/const TEMPORAL_FIELDS: readonly string\[\] = \[([^\]]*)\]/)![1].matchAll(/'(\w+)'/g)].map(m => m[1]).sort();
+  expect(fields.length).toBeGreaterThan(0);
+  expect(listed).toEqual(fields);
 });

@@ -65,3 +65,19 @@ export function refuseKeyspaceStore(step: string, why: string): never {
 export function rethrowCapabilityMissing(e: unknown): void {
   if (isCapabilityMissing(e)) throw e;
 }
+
+/**
+ * The named refusal of a step that still runs raw SQL (a repair's page or fact write, a privacy scan, a twin fold, the
+ * refresh writer), on an engine without `raw_sql` (the Rust engine). The step calls it before it reads or writes, so
+ * `step` names what did not run. PGLite, Postgres and transaction handles (no capability set) pass, so no SQL engine
+ * path raises it. `capability` names a narrower missing family when there is one; `outcome` says what already ran.
+ */
+export function requireRawSql(engine: object, step: string, opts: { capability?: Capability; outcome?: CapabilityOutcome } = {}): void {
+  if (!reports(engine, 'raw_sql')) throw capabilityMissing(opts.capability ?? 'raw_sql', step, opts.outcome);
+}
+
+/** True unless `engine` carries a capability set without `capability`; an object with no set (a handle, a fake) passes. */
+function reports(engine: object, capability: Capability): boolean {
+  const caps = (engine as { capabilities?: ReadonlySet<Capability> }).capabilities;
+  return typeof caps?.has !== 'function' || caps.has(capability);
+}

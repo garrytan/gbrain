@@ -37,7 +37,7 @@ import type {
 import { mapStoreError, storeErrorCode } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { HYBRID_BAG_KEYS, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import { CALLER_RECORD, callerTiers, HYBRID_BAG_KEYS, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts } from './private-provenance.ts';
 import { ownerWidened } from '../../search/private-visibility.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
 
@@ -85,11 +85,12 @@ function chainTextGate(opts: ChainHopOpts): 'body' | 'takes' | undefined {
  * The scope of a ranking read hybridSearch hands its whole option bag: the source filter, the bag's own keys (ignored,
  * as PGLite reads only the page policy out of the bag) and `excludePrivate` as the page policy `pageReadFilter` adds
  * (private-provenance.ts `storePagePolicy`, which refuses a caller whose policy is wider than the store's). The trust
- * filters still refuse. `scoped` says a policy object was passed at all, which turns on the live filter.
+ * filters still refuse. `scoped` says a policy object was passed at all, which turns on the live filter. `tiers` opts a
+ * member in to the callers it serves (none by default, so a caller record refuses).
  */
-async function rankingScope(brain: StoreBrain, member: string, opts: PageReadPolicy | undefined): Promise<Record<string, unknown>> {
+async function rankingScope(brain: StoreBrain, member: string, opts: PageReadPolicy | undefined, tiers?: PagePolicyOpts): Promise<Record<string, unknown>> {
   const options = takeOptions(member, opts, SCOPE_KEYS, [...UNREAD_BY_FILTER, 'excludePrivate', ...HYBRID_BAG_KEYS]);
-  const excludePrivate = await storePagePolicy(brain, member, opts?.excludePrivate);
+  const excludePrivate = await storePagePolicy(brain, member, opts?.excludePrivate, tiers && await callerTiers(brain, opts?.excludePrivate, tiers));
   await refuseUnmodelledLineage(brain, member, excludePrivate);
   return { ...scopeOf(options), scoped: !!opts, ...(excludePrivate ? { excludePrivate } : {}) };
 }
@@ -141,6 +142,8 @@ function derivedLinkRows(origin: DerivedLinkOrigin, links: LinkBatchInput[], opt
 
 /** One origin as the store reads it: the normalized rows and the options the store checks. `lockTimeoutMs` refuses. */
 function derivedItem(member: string, origin: DerivedLinkOrigin, links: LinkBatchInput[], opts: DerivedLinkReplacementOptions | undefined) {
+  // The SQL engines' page guard refuses an empty sourceId before any statement (src/core/page-state/guards.ts).
+  if (!origin.sourceId) throw new TypeError('A page guard requires an exact sourceId');
   const options = takeOptions(member, opts, ['includeFrontmatter', 'preserveExisting', 'includeLegacyNullProducer', 'expectedEndpoints',
     'wanted', 'lineGrammar', 'temporalBody'], ['semanticsPrimed']) as DerivedLinkReplacementOptions;
   const { producers, rows } = derivedLinkRows(origin, links, opts ?? {});
@@ -295,7 +298,9 @@ export const getBacklinkCounts: StoreMember<[pageIds: number[], opts?: PageReadS
   async (brain, pageIds, opts) => {
     const result = new Map(pageIds.map(id => [id, 0]));
     if (!pageIds.length) return result;
-    const scope = await rankingScope(brain, 'getBacklinkCounts', opts);
+    // The count returns no page rows, so a remote caller's readers, grant and record are served as the link reads
+    // serve them (CALLER_RECORD); a caller reading with lineage still refuses.
+    const scope = await rankingScope(brain, 'getBacklinkCounts', opts, CALLER_RECORD);
     int32Ids('getBacklinkCounts', pageIds);
     const rows: Array<{ page_id: number; cnt: number }> = await storeCall({ member: 'getBacklinkCounts' },
       () => brain.getBacklinkCounts(pageIds, scope));

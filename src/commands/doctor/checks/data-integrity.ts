@@ -20,6 +20,7 @@ import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { checkError, withSkippedSegmented } from '../check-fix.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
+import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 /** Pages `markdown_body_completeness` lists before it reports a floor. */
 const LISTED_PAGE_LIMIT = 100;
@@ -211,14 +212,19 @@ async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
           `Fix: \`gbrain backfill modality\``,
       });
     }
-  } catch {
+  } catch (error) {
+    const capabilityWarning = doctorCapabilityWarning('cross_modal_modality_backfill', error);
+    if (capabilityWarning) {
+      checks.push(capabilityWarning);
+    } else {
     // Engine probably doesn't have the modality column (pre-v0.27.1 brain) —
     // skip silently. Auto-migration will land it on next upgrade.
-    checks.push({
-      name: 'cross_modal_modality_backfill',
-      status: 'ok',
-      message: 'modality column not present (pre-v0.27.1 brain); skipped',
-    });
+      checks.push({
+        name: 'cross_modal_modality_backfill',
+        status: 'ok',
+        message: 'modality column not present (pre-v0.27.1 brain); skipped',
+      });
+    }
   }
 
   // v0.36 Phase 3 — unified_multimodal coverage (D21 source-aware).
@@ -289,13 +295,18 @@ async function runCrossModal(ctx: DoctorContext): Promise<Check[]> {
         });
       }
     }
-  } catch {
+  } catch (error) {
+    const capabilityWarning = doctorCapabilityWarning('unified_multimodal_coverage', error);
+    if (capabilityWarning) {
+      checks.push(capabilityWarning);
+    } else {
     // Column probably not present (pre-v0.36 brain pre-migration); skip silently.
-    checks.push({
-      name: 'unified_multimodal_coverage',
-      status: 'ok',
-      message: 'embedding_multimodal column not present yet; skipped',
-    });
+      checks.push({
+        name: 'unified_multimodal_coverage',
+        status: 'ok',
+        message: 'embedding_multimodal column not present yet; skipped',
+      });
+    }
   }
   return checks;
 }

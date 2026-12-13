@@ -39,6 +39,7 @@ import type { OperationContext } from './contract.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { PageMissingError } from '../engine-errors.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { LINK_READ_CONTEXT_MAX_CHARS, LINK_READ_DEFAULT_LIMIT, LINK_READ_MAX_LIMIT, TRAVERSE_PATH_ROW_CAP, TRAVERSE_WALK_ROW_CAP } from '../engine-constants.ts';
 // #4224: flag-gated cross-source identity union for the link read ops.
 import { unionLinksAcrossIdentity } from '../entity-identity.ts';
@@ -407,7 +408,12 @@ async function hintScopedLinkMiss(
   if (readSources === undefined) return;
   const slug = p.slug as string;
   try {
-    const rows = await ctx.engine.executeRaw<{ source_id: string }>(
+    // The typed reads keep the SQL's live-page test and unarchived-source join.
+    const liveSources = lacksRawSql(ctx.engine) ? new Set((await ctx.engine.listAllSources()).map(s => s.id)) : null;
+    const rows = liveSources
+      ? [...new Set((await ctx.engine.listLiveSlugSourceIds(slug)).filter(id => liveSources.has(id)))].sort()
+        .map(source_id => ({ source_id }))
+      : await ctx.engine.executeRaw<{ source_id: string }>(
       `SELECT DISTINCT p.source_id FROM pages p JOIN sources s ON s.id = p.source_id
        WHERE p.slug = $1 AND p.deleted_at IS NULL AND s.archived IS NOT TRUE
        ORDER BY p.source_id`,

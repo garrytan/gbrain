@@ -5,6 +5,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { listSourceRecords } from '../src/core/engine-sql/cli-reads-import.ts';
+import type { RawQuery } from '../src/core/engine-sql/executor.ts';
 import { getBackupStatus } from '../src/core/backup/coverage.ts';
 import { __setBackupStatusPathForTests, loadBackupStatus, saveBackupStatus } from '../src/core/backup/status-file.ts';
 import { checkBackupCoverage } from '../src/commands/doctor/checks/backup-coverage.ts';
@@ -25,7 +27,9 @@ async function repository(name: string) {
   return root;
 }
 const engine = (roots: string[]) => ({ kind: 'pglite', countBrainLivePages: async () => 1, executeRaw: async (sql: string) => sql.includes('FROM pages') ? [{ n: 1 }]
-  : roots.map((root, i) => ({ id: `fixture-${i}`, name: 'fixture', local_path: root, archived: false, config: {} })) }) as unknown as BrainEngine;
+  : roots.map((root, i) => ({ id: `fixture-${i}`, name: 'fixture', local_path: root, archived: false, config: {} })),
+  // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
+  listSourceRecords(this: RawQuery) { return listSourceRecords(this); } }) as unknown as BrainEngine;
 function spyLsRemote() {
   const run = childProcess.execFile; const commands: string[][] = [];
   const probe = spyOn(childProcess, 'execFile').mockImplementation(((file: string, args: string[], o: unknown, cb: unknown) => { if (args.includes('ls-remote')) commands.push(args); return (run as Function)(file, args, o, cb); }) as typeof childProcess.execFile);

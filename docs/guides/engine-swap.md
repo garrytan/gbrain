@@ -57,6 +57,17 @@ different order. The rows are the same; only the order changes:
 - the v0.22.4 frontmatter audit's source scan (`readDoctorSources('brain_writer_live')`, used by `gbrain doctor` and the
   v0.22.4 migration): sources by id. On `en_US` the ids `a-b`, `ab`, `a-c` come in that order; on the Rust engine
   they come as `a-b`, `a-c`, `ab`.
+- the unbacked name keys that `gbrain query` and `gbrain recall` read (`listPoolUnbackedKeys`): keys by source, then
+  slug. On `en_US` the keys `a-b`, `ab`, `a-c` come in that order; on the Rust engine as `a-b`, `a-c`, `ab`. The read
+  has a LIMIT, so when more keys match than the limit, the keys that come back can differ too.
+- the held-file counts per source that search, query, `gbrain doctor` and `gbrain pages unsearchable` report
+  (`readHeldCoverageRows`): sources by id, the same order as the source scan above.
+
+One more output differs after a swap, in key order, not row order:
+
+- `gbrain timeline <slug> --json`: a Rust brain prints the fresh-brain timeline key order, so `timeline --json` can
+  differ in key order from an upgraded source brain's SQL output after a swap (a brain created before v121 lists
+  `event_page_id` where its table puts it). The keys and values are the same.
 
 <a id="readiness"></a>
 ## Readiness criteria
@@ -176,7 +187,7 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    the lineage port. A caller record on a restricted brain (one with members, a folder rule or pending folder coverage, or a page that names readers) refuses
    every one of these reads (`folder_rules_unseeded`), as the shadow seed copies no folder rules, so MCP reads on such
    a brain stay uncompared. A global owner-only mark refuses them under the lineage form (`owner_only_closed`), and a
-   caller with a private-readable grant refuses `getPage` and `listPages` (`private_grant`). A store seeded before
+   caller with a private-readable grant refuses `getPage` and `listPages` (`private_grant`). A remote member reading with lineage (`access.members_read_lineage` on, or an owner read) refuses `resolveAliases`, `searchKeyword` and `searchTitles`, as the store does not model the lineage form of the page policy. A store seeded before
    this build has no record of the owner-only global marks and held flag the seed dropped, and these reads refuse until you reseed it. This build also moves the shadow adapter version, so it opens a new evidence epoch and counts start again from zero. Status counts each refusal under `reads.uncomparable_by_reason` (`<capability>:<name>`, or the
    capability alone), and criterion 2 prints the counts beside `capability_missing_7d`. A read with no remote policy
    (callerless, or a local `--as` record) records the schema version it was rendered under, so the shadow child and the

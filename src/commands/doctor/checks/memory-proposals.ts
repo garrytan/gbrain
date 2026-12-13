@@ -6,12 +6,21 @@
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { doctorVerify } from '../check-fix.ts';
+import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 export async function runMemoryProposalsDoctor(ctx: DoctorContext): Promise<Check[]> {
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
   const { pendingProposalSummary } = await import('../../../core/persistence/memory-proposals.ts');
-  const { pending, oldest_hours: oldest } = await pendingProposalSummary(engine);
+  let summary: Awaited<ReturnType<typeof pendingProposalSummary>>;
+  try {
+    summary = await pendingProposalSummary(engine);
+  } catch (error) {
+    const warning = doctorCapabilityWarning('memory_proposals_pending', error);
+    if (!warning) throw error;
+    return [warning];
+  }
+  const { pending, oldest_hours: oldest } = summary;
   if (pending === 0) {
     checks.push({ name: 'memory_proposals_pending', status: 'ok', message: 'No memory proposals await the owner.' });
     return checks;

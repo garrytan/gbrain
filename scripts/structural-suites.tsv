@@ -63,6 +63,9 @@ test/budget/no-pricing-registration.test.ts	trust boundary: a remote caller cann
 test/build-llms.test.ts	CLAUDE.md restructure content contracts	10	readFileSync
 test/build-llms.test.ts	INSTALL_FOR_AGENTS.md install-canary markers	2	readFileSync
 test/build-llms.test.ts	build-llms generator	7	readFileSync
+test/c1-doctor-crasher-evidence.test.ts	doctor Route B capability evidence	13	readFileSync
+test/c1-doctor-falseok-evidence.test.ts	doctor false-ok capability evidence	8	readFileSync
+test/c1-doctor-git-evidence.test.ts	(file-level)	6	readFileSync
 test/canonical-writer-inventory.test.ts	(file-level)	4	readFileSync
 test/chat-key-plane.test.ts	#3944 both planner surfaces share the helper (source guard)	2	readFileSync,source-surface-helper
 test/check-bootstrap-guards.test.ts	check-grok-pin.sh	9	readFileSync
@@ -346,6 +349,18 @@ test/resolver.test.ts	Skill example-name validator (D13)	4	readFileSync
 test/retrieval-reflex-recipe-routing.test.ts	retrieval-reflex recipe routing is MECE with the query skill (#4292)	5	readFileSync
 test/run-e2e-seed-env.test.ts	(file-level)	1	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
+test/rust-engine-private-reads.test.ts	a brain with an owner-only source: the child renders the caller\'s owner-only form, never the closed one	0	readFileSync
+test/rust-engine-private-reads.test.ts	a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses	0	readFileSync
+test/rust-engine-private-reads.test.ts	a read with no private-page policy sends the store what it sent before	2	readFileSync
+test/rust-engine-private-reads.test.ts	a remote MCP read on a brain with members: a non-owner caller sees no page it may not read, and the Rust side refuses, never serves	0	readFileSync
+test/rust-engine-private-reads.test.ts	a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon)	7	readFileSync
+test/rust-engine-private-reads.test.ts	a shadow sample of each read by a remote caller on a restricted brain	0	readFileSync
+test/rust-engine-private-reads.test.ts	a shadow sample of each read under excludePrivate	0	readFileSync
+test/rust-engine-private-reads.test.ts	caller records the store cannot judge refuse by name (no addon)	8	readFileSync
+test/rust-engine-private-reads.test.ts	owner-only marks the store does not judge: a private read under the lineage form refuses, never serves	0	readFileSync
+test/rust-engine-private-reads.test.ts	the owner socket a stamped shadow child serves	2	readFileSync
+test/rust-engine-private-reads.test.ts	the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain	0	readFileSync
+test/rust-engine-private-reads.test.ts	the shadow read child stamps its own engine, so a seeded copy of a restricted brain still compares	0	readFileSync
 test/rust-engine-status.test.ts	currentFacts	3	readFileSync
 test/rust-engine-store-boundaries.test.ts	check-store-boundaries.mjs	74	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper

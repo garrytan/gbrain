@@ -495,6 +495,8 @@ export const OPS_CHECK_NAMES: ReadonlySet<string> = new Set([
   'ipc_socket_path',
   // Rust engine shadow mode's addon loads (doctor/checks/rust-engine-addon.ts); not_applicable unless shadow mode is on.
   'rust_engine_addon',
+  // An engine that refuses doctor's database reads (the Rust engine): those checks did not run (doctor/checks/db-connection.ts).
+  'engine_db_checks',
   // db-availability loop: engine-fit + repair-recurrence signals.
   'pglite_scale',
   'db_repair_recurrence',

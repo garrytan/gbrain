@@ -18,6 +18,7 @@ import type { ReadinessState } from '../../../core/readiness.ts';
 import type { Check } from '../../doctor.ts';
 import { doctorVerify, infoCheck } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 export const AUTO_CHRONICLE_DOCS = 'docs/guides/life-chronicle.md';
 
@@ -69,7 +70,16 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
       `auto_chronicle is off by choice. History stays available on request (paid; ask the user first): \`${backfillPreview}\`.`,
       'disabled_by_choice', ENABLE_FIX, { enabled: false, severity: 'info', readiness: 'disabled_by_choice', docs: AUTO_CHRONICLE_DOCS }));
   } else {
-    const stats = await readChronicleLedgerStats(engine);
+    let stats: Awaited<ReturnType<typeof readChronicleLedgerStats>> | null = null;
+    try {
+      stats = await readChronicleLedgerStats(engine);
+    } catch (error) {
+      const warning = doctorCapabilityWarning('auto_chronicle', error);
+      if (!warning) throw error;
+      checks.push(warning);
+      stats = null;
+    }
+    if (stats) {
     const chat = await chatAvailable();
     const activity = stats.available ? describeChronicleActivity(stats, settings.dailyLimit)
       : 'The chronicle ledger is not created yet; run `gbrain apply-migrations --yes --no-autopilot-install`.';
@@ -103,6 +113,7 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
         message: `auto_chronicle is on${raw == null ? ' (default)' : ''}. ${activity}${runNow}${noChat}`,
         details: { ...summary, severity: 'info', readiness, docs: AUTO_CHRONICLE_DOCS } });
     }
+    }
   }
 
   if (settings.invalid.length > 0) {
@@ -118,14 +129,22 @@ async function runAutoChronicle(ctx: DoctorContext): Promise<Check[]> {
     checks.push({ name: 'chronicle_config_invalid', status: 'ok', message: 'chronicle.* settings are valid.' });
   }
 
-  const duplicates = await readChronicleDuplicateEvents(engine);
-  if (duplicates.pages > 0) {
+  let duplicates: Awaited<ReturnType<typeof readChronicleDuplicateEvents>> | null = null;
+  try {
+    duplicates = await readChronicleDuplicateEvents(engine);
+  } catch (error) {
+    const warning = doctorCapabilityWarning('chronicle_duplicate_events', error);
+    if (!warning) throw error;
+    checks.push(warning);
+    duplicates = null;
+  }
+  if (duplicates && duplicates.pages > 0) {
     checks.push(infoCheck('chronicle_duplicate_events',
       `${duplicates.pages} meeting or conversation page(s) hold ${duplicates.surplus} live event(s) from earlier extraction runs that their newest extraction did not produce. ` +
         'Most are reworded copies an earlier release added each time it re-read a long page (#8972); this release no longer adds them. ' +
         'Nothing is changed automatically; a preview-first repair is tracked in https://github.com/garrytan/gbrain/issues/9012.',
       'ok', undefined, { code: 'chronicle_duplicate_events', severity: 'info', pages: duplicates.pages, surplus_events: duplicates.surplus, docs: AUTO_CHRONICLE_DOCS }));
-  } else {
+  } else if (duplicates) {
     checks.push({ name: 'chronicle_duplicate_events', status: 'ok', message: 'No page holds live events from an earlier extraction run beside its newest one.' });
   }
 

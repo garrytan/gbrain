@@ -44,6 +44,7 @@ import { CORPUS_UNINGESTED_RETENTION_FACTOR, CORPUS_UNRESOLVED_STAMP, CORPUS_WIN
 import { listCorpusSourceHolds, readSessionSource, type SessionSourceRecord } from '../../../core/context/corpus-source.ts';
 import { readHarnessReceiptState } from '../../../core/bootstrap/format.ts';
 import { mutedFirstRunDecisionsNotice } from '../../../core/onboard/mcp-onboarding.ts';
+import { doctorCapabilityWarning, observeDoctorCapabilities } from '../capability-evidence.ts';
 import {
   probeAmbientBlock,
   renderAmbientInstructionBlock,
@@ -325,7 +326,26 @@ const CORPUS_RETRY_FIX = {
   verify: { argv: ['gbrain', 'doctor', '--only', MEMORY_WRITEBACK_CHECK_NAME, '--json'] },
 };
 
+function memoryWritebackUnknown(check: Check, refused: boolean): Check {
+  const warning = refused ? doctorCapabilityWarning(MEMORY_WRITEBACK_CHECK_NAME) : null;
+  if (!warning) return check;
+  return {
+    ...check,
+    status: check.status === 'fail' ? 'fail' : 'warn',
+    message: warning.message,
+    details: {
+      ...warning.details,
+      evidence_reason: 'engine_capability_missing',
+      ...(check.status !== 'ok' ? { known_finding: check.message } : {}),
+    },
+    ...(check.fix ? {} : { fix_unavailable_reason: 'check_errored' }),
+    severity: undefined,
+    readiness_state: undefined,
+  };
+}
+
 export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Promise<Check> {
+  const evidence = engine ? observeDoctorCapabilities(engine) : null;
   try {
     const fileCfg = loadConfig();
     if (!engine) {
@@ -342,11 +362,14 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
         details: { mode: fileWb.mode, mode_valid: fileWb.mode_valid, transient_ttl: fileWb.transient_ttl, ttl_valid: fileWb.ttl_valid, plane: 'file-mirror-only' },
       };
     }
-    const wb = await resolveWritebackConfig(engine, fileCfg);
+    const observedEvidence = evidence!;
+    const observedEngine: BrainEngine = observedEvidence.engine;
+    const withUnknown = (check: Check): Check => memoryWritebackUnknown(check, observedEvidence.refused());
+    const wb = await resolveWritebackConfig(engine, fileCfg, { onReadError: observedEvidence.observe });
     const fileWb = resolveWritebackConfigFromFile(fileCfg);
-    const nudgeShown = await engine.getConfig(AUTO_WRITEBACK_NOTICE_KEY).catch(() => null);
-    const audience = await classifyBrainAudience(engine, fileCfg);
-    const backstopVisibility = await resolveDefaultVisibility(engine).catch(() => 'private' as const);
+    const nudgeShown = await observedEngine.getConfig(AUTO_WRITEBACK_NOTICE_KEY).catch(() => null);
+    const audience = await classifyBrainAudience(observedEngine, fileCfg);
+    const backstopVisibility = await resolveDefaultVisibility(observedEngine).catch(() => 'private' as const);
 
     const details: Record<string, unknown> = {
       mode: wb.mode,
@@ -362,7 +385,7 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
       nudge_shown: nudgeShown === 'true',
       ...(wb.read_error ? { read_error: true } : {}),
       ...(wb.plane_drift ? { plane_drift: true } : {}),
-      capture_lanes: captureLaneStates(await resolveWritebackConfig(engine, fileCfg, { gate: true })),
+      capture_lanes: captureLaneStates(await resolveWritebackConfig(engine, fileCfg, { gate: true, onReadError: observedEvidence.observe })),
       counters_note: `local, append-only, loss-tolerant observability over the last ${COUNTER_WINDOW_DAYS}d — never a source of truth`,
     };
 
@@ -391,7 +414,7 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
     // private-for-remote on purpose — no warn there.
     let privateRemoteProblem: string | null = null;
     if (!wb.read_error && wb.visibility_explicit_private && audience.audience !== 'shared') {
-      const readers = await remoteFactReaders(engine);
+      const readers = await remoteFactReaders(observedEngine);
       if (readers.length) {
         details.private_default_remote_readers = readers;
         privateRemoteProblem = `facts.default_visibility is private but this brain is read remotely (${readers.join('; ')}) — ${PRIVATE_DEFAULT_REMOTE_CONSEQUENCE}`;
@@ -426,16 +449,16 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
       if (privateRemoteProblem) offProblems.push(privateRemoteProblem);
       const explicitOff = wb.raw_mode === 'off';
       let cachedSources: Promise<ReadonlySet<string>> | null = null;
-      const sourceIds = () => (cachedSources ??= brainSourceIdSet(engine));
+      const sourceIds = () => (cachedSources ??= brainSourceIdSet(observedEngine));
       // Unset (default) off still extracts SessionEnd and compaction files; explicit off retires them.
-      const offHoldProblem = explicitOff ? null : await corpusSourceHoldProblem(engine, fileCfg, details, sourceIds).catch(() => null);
+      const offHoldProblem = explicitOff ? null : await corpusSourceHoldProblem(observedEngine, fileCfg, details, sourceIds).catch(() => null);
       if (offHoldProblem) offProblems.push(offHoldProblem);
       const offCompactProblem = explicitOff ? null : await openclawCompactionProblem(details).catch(() => null);
       if (offCompactProblem) offProblems.push(offCompactProblem);
-      const offFailureProblem = explicitOff ? null : await corpusFailureProblem(engine, fileCfg, details).catch(() => null);
+      const offFailureProblem = explicitOff ? null : await corpusFailureProblem(observedEngine, fileCfg, details).catch(() => null);
       if (offFailureProblem) offProblems.push(offFailureProblem);
       if (explicitOff) details.restart_after_off = WRITEBACK_RESTART_AFTER_OFF;
-      return {
+      return withUnknown({
         name: MEMORY_WRITEBACK_CHECK_NAME,
         ...(offFailureProblem && !lingering.length ? { fix: CORPUS_RETRY_FIX } : {}),
         status: offProblems.length ? 'warn' : 'ok',
@@ -445,19 +468,19 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
             ? 'ambient writeback off (explicit): every capture lane, SessionEnd transcripts included, retires banked session text. Enforcement is incomplete until workers started on an older gbrain restart (details.restart_after_off). Enable: gbrain config set memory.auto_writeback salient'
             : 'ambient writeback off (default): Stop-hook turn capture is off, but the compaction harvest and SessionEnd transcripts still extract (installing the harness hooks opted into them; stop them: gbrain config set memory.auto_writeback off). Enable: gbrain config set memory.auto_writeback salient',
         details,
-      };
+      });
     }
 
     const problems: string[] = [];
     let cachedSources: Promise<ReadonlySet<string>> | null = null;
-    const sourceIds = () => (cachedSources ??= brainSourceIdSet(engine));
-    const corpusProblem = await corpusBacklogProblem(engine, fileCfg, details, sourceIds).catch(() => null);
+    const sourceIds = () => (cachedSources ??= brainSourceIdSet(observedEngine));
+    const corpusProblem = await corpusBacklogProblem(observedEngine, fileCfg, details, sourceIds).catch(() => null);
     if (corpusProblem) problems.push(corpusProblem);
-    const holdProblem = await corpusSourceHoldProblem(engine, fileCfg, details, sourceIds).catch(() => null);
+    const holdProblem = await corpusSourceHoldProblem(observedEngine, fileCfg, details, sourceIds).catch(() => null);
     if (holdProblem) problems.push(holdProblem);
     const compactProblem = await openclawCompactionProblem(details).catch(() => null);
     if (compactProblem) problems.push(compactProblem);
-    const failureProblem = await corpusFailureProblem(engine, fileCfg, details).catch(() => null);
+    const failureProblem = await corpusFailureProblem(observedEngine, fileCfg, details).catch(() => null);
     if (failureProblem) problems.push(failureProblem);
     if (!wb.ttl_valid) {
       problems.push(`memory.auto_writeback_transient_ttl is invalid — using '${wb.transient_ttl}'`);
@@ -584,9 +607,9 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
       }
     } catch { /* heartbeat unreadable — counters stay absent */ }
 
-    const mutedDecisions = await mutedFirstRunDecisionsNotice(engine).catch(() => null);
+    const mutedDecisions = await mutedFirstRunDecisionsNotice(observedEngine).catch(() => null);
     if (mutedDecisions) details.first_run_decisions_muted = { why: mutedDecisions.why, unmute: mutedDecisions.fix?.argv };
-    return {
+    return withUnknown({
       name: MEMORY_WRITEBACK_CHECK_NAME,
       status: problems.length ? 'warn' : 'ok',
       message: (problems.length
@@ -602,8 +625,10 @@ export async function buildMemoryWritebackCheck(engine: BrainEngine | null): Pro
           verify: { argv: ['gbrain', 'doctor', '--only', MEMORY_WRITEBACK_CHECK_NAME, '--json'] } } }
         : failureProblem ? { fix: CORPUS_RETRY_FIX }
         : problems.length ? { fix_unavailable_reason: 'operator_judgement' as const } : {}),
-    };
+    });
   } catch (e) {
+    const warning = doctorCapabilityWarning(MEMORY_WRITEBACK_CHECK_NAME, e);
+    if (warning) return warning;
     return {
       name: MEMORY_WRITEBACK_CHECK_NAME,
       status: 'warn',

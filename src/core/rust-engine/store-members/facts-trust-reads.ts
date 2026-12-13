@@ -7,10 +7,12 @@
  * `findActiveSingleFact` does (a caller whose labelled-only grant or owner read changes the floor refuses), and refuses an
  * id that PGLite cannot bind as `int[]` (a fraction or a width past int4). Its SQL has no `ORDER BY`; the store answers in
  * id order.
+ * `listFactProvenance` reads stored fact sources by id through listFactRowsByIds.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { storeFloorPolicy } from './private-provenance.ts';
+import { checkPgIntegers } from './pg-integer.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -29,3 +31,15 @@ export const listSingleFactMetadata: Member<'listSingleFactMetadata'> = (brain, 
 export const listRestatedPrivateCopies: Member<'listRestatedPrivateCopies'> = (brain, opts) =>
   storeCall({ member: 'listRestatedPrivateCopies', sourceId: opts.sourceId },
     () => brain.listRestatedPrivateCopies({ sourceId: opts.sourceId, claim: opts.claim, entity: opts.entity, writer: opts.writer }));
+
+/**
+ * `listFactProvenance` (engine-sql/facts-trust.ts): `SELECT id, source FROM facts WHERE source_id = $1 AND id =
+ * ANY($2::bigint[])`, each fact of the source once, whatever the ids repeat or miss. An empty id list reads nothing.
+ */
+export const listFactProvenance: Member<'listFactProvenance'> = async (brain, sourceId, ids) => {
+  checkPgIntegers('int8', ...ids); // `facts.id` is a bigint: the whole error the cast gives, past 2^53 too
+  if (ids.length === 0) return [];
+  const rows: Array<Record<string, unknown>> = await storeCall({ member: 'listFactProvenance', sourceId },
+    () => brain.listFactRowsByIds({ sourceIds: [sourceId], ids: [...ids] }));
+  return rows.map(row => ({ id: row.id as number, source: (row.source as string | null | undefined) ?? null }));
+};

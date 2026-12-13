@@ -28,6 +28,7 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine, CycleLockRow } from '../../src/core/engine.ts';
 import { createSource, parityArms, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -49,6 +50,14 @@ const view = (r: CycleLockRow) => ({
   refreshed: r.last_refreshed_at !== null,
 });
 const views = (rows: CycleLockRow[]) => sorted(rows.map(view), (r) => r.id);
+/** A call's result, or its whole error (SQLSTATE and message) as the engines must agree on it. */
+const outcome = async (run: () => Promise<unknown>) => {
+  const out = await settleRejectionExact(run);
+  return 'value' in out ? { value: out.value } : { code: out.code, message: out.message };
+};
+/** `1e12` minutes is past the interval's microseconds; `153722867280` minutes fits the interval but not now() plus it. */
+const FIELD_OVERFLOW = { code: '22015', message: 'interval field value out of range: "1000000000000 minutes"' };
+const TIMESTAMP_RANGE = { code: '22008', message: 'timestamp out of range' };
 const idsOf = (rows: CycleLockRow[]) => sorted(rows.map((r) => r.id), (id) => id);
 
 /** What `acquireCycleLock` returned, minus the fence text (the database's epoch, different per arm). */
@@ -109,6 +118,48 @@ describe('engine parity: cycle locks', () => {
     expect(stillStale).toEqual(['gbrain-cycle']);
     expect(afterOwn).toEqual([]);
     return { wrongToken, wrongPid, own, missing, stillStale, afterOwn };
+  });
+
+  // These two cases read no lease row (readCycleLocks is not served on Rust), so the Rust arm compares them whole: whether
+  // a refused TTL wrote anything is read back through who can take the lock next.
+  parityTest('a TTL past the interval or timestamp range is refused and acquires nothing', { methods: ['acquireCycleLock'] }, async (engine) => {
+    const field = await outcome(() => engine.acquireCycleLock('gbrain-fs:ttl', lease(451, TOKEN_A, { ttlMinutes: 1_000_000_000_000 })));
+    expect(field).toEqual(FIELD_OVERFLOW);
+    const range = await outcome(() => engine.acquireCycleLock('gbrain-fs:ttl', lease(452, TOKEN_A, { ttlMinutes: 153_722_867_280 })));
+    expect(range).toEqual(TIMESTAMP_RANGE);
+    // String(1e21) is "1e+21", which no interval reads.
+    const syntax = await outcome(() => engine.acquireCycleLock('gbrain-fs:ttl', lease(453, TOKEN_A, { ttlMinutes: 1e21 })));
+    expect(syntax).toEqual({ code: '22007', message: 'invalid input syntax for type interval: "1e+21 minutes"' });
+    // Nothing was written: a taker whose hour of grace would protect a recently refreshed (even expired) lease still wins.
+    const free = acquired(await engine.acquireCycleLock('gbrain-fs:ttl', lease(456, TOKEN_C, { stealGraceSeconds: 3600 })));
+    expect(free).toEqual({ id: 'gbrain-fs:ttl', fenced: true });
+    // A held lock still checks the TTL: the INSERT reads it before the conflict, and the live lease stays.
+    await engine.acquireCycleLock('gbrain-fs:ttl-held', lease(454, TOKEN_B));
+    const onHeld = await outcome(() => engine.acquireCycleLock('gbrain-fs:ttl-held', lease(455, TOKEN_A, { ttlMinutes: 1_000_000_000_000 })));
+    expect(onHeld).toEqual(FIELD_OVERFLOW);
+    const stillHeld = acquired(await engine.acquireCycleLock('gbrain-fs:ttl-held', lease(457, TOKEN_C, { stealGraceSeconds: -1 })));
+    expect(stillHeld).toBeNull();
+    return { field, range, syntax, free, onHeld, stillHeld };
+  });
+
+  parityTest('a refresh TTL past the interval or timestamp range is refused and keeps the lease', { methods: ['acquireCycleLock', 'refreshCycleLock'] }, async (engine) => {
+    await engine.acquireCycleLock('gbrain-cycle:ttl', lease(461, TOKEN_A));
+    const holder = { holderPid: 461, acquisitionToken: TOKEN_A };
+    const field = await outcome(() => engine.refreshCycleLock('gbrain-cycle:ttl', { ...holder, ttlMinutes: 1_000_000_000_000 }));
+    expect(field).toEqual(FIELD_OVERFLOW);
+    const range = await outcome(() => engine.refreshCycleLock('gbrain-cycle:ttl', { ...holder, ttlMinutes: 153_722_867_280 }));
+    expect(range).toEqual(TIMESTAMP_RANGE);
+    // The interval parameter is read even when no row matches; the timestamp only for a row the UPDATE sets.
+    const fieldMissing = await outcome(() => engine.refreshCycleLock('gbrain-no-such-lock', { ...holder, ttlMinutes: 1_000_000_000_000 }));
+    expect(fieldMissing).toEqual(FIELD_OVERFLOW);
+    const rangeMissing = await outcome(() => engine.refreshCycleLock('gbrain-no-such-lock', { ...holder, ttlMinutes: 153_722_867_280 }));
+    expect(rangeMissing).toEqual({ value: false });
+    // The 30-minute lease is still live: a taker past any steal grace is refused, and the holder still renews it.
+    const stolen = acquired(await engine.acquireCycleLock('gbrain-cycle:ttl', lease(462, TOKEN_B, { stealGraceSeconds: -1 })));
+    expect(stolen).toBeNull();
+    const renewed = await engine.refreshCycleLock('gbrain-cycle:ttl', { ...holder, ttlMinutes: 30 });
+    expect(renewed).toBe(true);
+    return { field, range, fieldMissing, rangeMissing, stolen, renewed };
   });
 
   parityTest('release deletes the row only for the holder, and frees the lock', { methods: ['acquireCycleLock', 'releaseCycleLock', 'readCycleLocks'] }, async (engine) => {

@@ -75,6 +75,8 @@ describe('get_status_snapshot handler shape (schema_version 2)', () => {
     const stubEngine: any = {
       kind: 'pglite',
       executeRaw: async () => [],
+      // The sources read is the listSourceRecords member now: no rows, as the executeRaw stub fed it.
+      listSourceRecords: async () => [],
       getConfig: async () => null,
     };
     const result = (await op.handler(makeCtx(stubEngine), {})) as Record<string, unknown>;
@@ -174,6 +176,7 @@ describe('get_status_snapshot handler shape (schema_version 2)', () => {
         }
         return [];
       },
+      listSourceRecords: async () => [],
       getConfig: async () => null,
     };
     const result = (await op.handler(makeCtx(stubEngine), {})) as Record<string, unknown>;

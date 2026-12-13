@@ -169,9 +169,37 @@ parityTest('a caller-read origin snapshot publishes inside the caller\'s transac
   return { written, ...(await readBack(engine)) };
 });
 
+/**
+ * An origin with an empty sourceId names no page: the SQL page guard refuses it before any statement, so no source loses
+ * links. The Rust store once read the empty source as "every source", found the default page with the same slug and
+ * deleted its links.
+ */
+const refusal = (e: unknown) => `${(e as Error).name}: ${(e as Error).message}`;
+
+parityTest('an origin with an empty sourceId is refused and every source keeps its links', { methods: ['replaceDerivedLinks'] },
+  async (engine) => {
+    const f = await fixture(engine, TIMELINE);
+    const written = await engine.replaceDerivedLinks(f.origin, f.links);
+    const before = await readBack(engine);
+    const error = await engine.replaceDerivedLinks({ ...f.origin, sourceId: '' }, []).then(() => 'published', refusal);
+    return { written, error, before, after: await readBack(engine) };
+  });
+
+parityTest('batch: an origin with an empty sourceId refuses the whole batch and every source keeps its links',
+  { methods: ['replaceDerivedLinksBatch'] }, async (engine) => {
+    const f = await fixture(engine, TIMELINE);
+    const written = await engine.replaceDerivedLinks(f.origin, f.links);
+    const before = await readBack(engine);
+    const error = await engine.replaceDerivedLinksBatch([
+      { origin: f.origin, links: f.links },
+      { origin: { ...f.origin, sourceId: '' }, links: [] },
+    ]).then(() => 'published', refusal);
+    return { written, error, before, after: await readBack(engine) };
+  });
+
 // The Rust store serves every option: a typed refusal in any case fails here.
 test('the Rust arm compares every derived-link option case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/derived-link-options.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 12, refused: 0, diverged: 0 });
 });

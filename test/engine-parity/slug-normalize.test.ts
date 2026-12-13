@@ -30,8 +30,8 @@
  *  - delete_page, add_tag, remove_tag, add_timeline_entry, edit_page and append_page by the stored spelling: member `executeRaw`, capability `raw_sql` (Rust
  *    persistence area): each next reads through raw SQL (executeRaw), which the Rust store does not serve, so the op
  *    stops before it writes. When it does, Rust must delete the row it stored, by the spelling it stored.
- *  - get_page: member `readPageSnapshot`, option `resolveAlias` (Rust pages area, store-members/pages.ts):
- *    the Rust store does not serve resolveAlias on master yet, so the op refuses before any slug is read.
+ *  - get_page: member `readPageTrustRows`, capability `pages` (Rust pages area): the alias read is served, so the op reads
+ *    the page's trust rows next, which the Rust store does not serve yet; the op refuses there.
  *  - put refusal beside a composed twin, and the final-review reads (a Unicode-expansion spelling, out-of-scope rows crowding the
  *    candidates): the puts stop at the admission read as above, and the reads store their rows by renaming them, which stops at `executeRaw` / `raw_sql`.
  *  - legacy-spelling put refusal: member `executeRaw`, capability `raw_sql` (Rust persistence area): put_page reads
@@ -71,8 +71,11 @@ const RUST_JOURNAL_STOP =
   "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
 const RUST_RAW_SQL_STOP =
   "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
-const RUST_RESOLVE_ALIAS_STOP =
-  "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
+// get_page resolves the alias (served), then reads the page's trust rows (readPageTrustRows, capability `pages`), which the
+// Rust store does not serve until the master keyword fix lands; the op refuses there instead of labelling the page's trust
+// "unknown".
+const RUST_GET_PAGE_TRUST_STOP =
+  "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.";
 
 /**
  * The Rust store keeps every slug in its normal form (lowercase, then NFC, as `validate_slug` writes it), so it cannot hold
@@ -100,7 +103,7 @@ describe('engine parity: slug normal form', () => {
         const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string; title: string };
         reads.push({ asked, slug: page.slug, title: page.title });
       } catch (e) {
-        if (backend === 'rust') expect((e as Error).message).toBe(RUST_RESOLVE_ALIAS_STOP);
+        if (backend === 'rust') expect((e as Error).message).toBe(RUST_GET_PAGE_TRUST_STOP);
         throw e;
       }
     }
@@ -117,9 +120,9 @@ describe('engine parity: slug normal form', () => {
         const page = await operationsByName.get_page!.handler(ctx(engine), { slug: asked }) as { slug: string; title: string };
         reads.push({ asked, slug: page.slug, title: page.title });
       } catch (e) {
-        // The Rust adapter resolves the alias now, so the arm stops one caller later: the get_page op's first raw-SQL
-        // statement, a typed refusal; it never refuses the read itself.
-        if (backend === 'rust') expect((e as Error).message).toBe(RUST_RESOLVE_ALIAS_STOP);
+        // The Rust adapter resolves the alias, so the arm stops one read later: the get_page op's page trust read
+        // (readPageTrustRows), a typed refusal; it never refuses the read itself.
+        if (backend === 'rust') expect((e as Error).message).toBe(RUST_GET_PAGE_TRUST_STOP);
         throw e;
       }
     }

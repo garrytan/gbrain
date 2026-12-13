@@ -12,10 +12,10 @@
  * the parity tests hold.
  */
 import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../../engine-sql/persistence-journal.ts';
-import { GIT_HOLD_RETRY_OP, type GitHoldRecordsQuery, type GitHoldReportInputs, type GitHoldSummaryRow, type HeldCoverageRow } from '../../engine-sql/sync-hold-reads.ts';
+import { GIT_HOLD_RETRY_OP, type GitHoldRecordsQuery, type GitHoldReportInputs, type GitHoldSummaryRow } from '../../engine-sql/sync-hold-reads.ts';
 import {
   GIT_HOLD_SUMMARY_COUNTERS, MANAGED_SYNC_PASS_OP, SYNC_CONVERSION_KEEP, SYNC_CONVERSION_OP, gitHoldFingerprint, summaryFingerprint,
-  type GitHoldSummaryWeights, type SyncConversion, type SyncPassRowRead, type SyncPassRowWrite,
+  type GitHoldSummaryWeights, type HeldCoverageRow, type SyncConversion, type SyncPassRowRead, type SyncPassRowWrite,
 } from '../../engine-sql/sync-hold-store.ts';
 import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import type { SourceRow } from '../../engine.ts';
@@ -182,28 +182,6 @@ export const writeSyncPassRow: StoreMember<[sourceId: string, incarnation: strin
     return false;
   };
 
-/**
- * The summary rows of unarchived sources' current incarnations with at least one held file, by source id (byte order;
- * the SQL orders by the database collation, which agrees on the ASCII ids sources take). A missing counter is 0.
- */
-export const readHeldCoverageRows: StoreMember<[sourceIds: string[] | null], HeldCoverageRow[]> = async (brain, sourceIds) => {
-  const member = 'readHeldCoverageRows';
-  const sources = await liveSources(brain, member);
-  const wanted = sourceIds ? new Set(sourceIds) : null;
-  const byFingerprint = new Map((await listRows(brain, member, GIT_HOLD_SUMMARY_OP)).map(row => [row.fingerprint, row]));
-  const out: HeldCoverageRow[] = [];
-  for (const source of [...sources.values()].sort((a, b) => byText(a.id, b.id))) {
-    if (source.archived || (wanted && !wanted.has(source.id))) continue;
-    const record = first(byFingerprint.get(summaryFingerprint(source.id, source.incarnation)) ?? null);
-    if (counter(record, 'count') <= 0) continue;
-    out.push({
-      source_id: source.id, count: counter(record, 'count'), stale: counter(record, 'stale'), fences: counter(record, 'fences'),
-      concurrent: counter(record, 'concurrent'), stalled: counter(record, 'stalled'), dirty: counter(record, 'dirty'), drift: counter(record, 'drift'),
-    });
-  }
-  return out;
-};
-
 /** The current-incarnation hold rows naming these page ids, each with its page's revision (any source, deleted too). */
 export const readGitHoldRecords: StoreMember<[opts?: GitHoldRecordsQuery], Array<{ record: never }>> = async (brain, opts = {}) => {
   const member = 'readGitHoldRecords';
@@ -282,6 +260,26 @@ export const readGitImageHoldCountRows: StoreMember<[sourceIds: readonly string[
     if (!source) continue;
     const images = counter(first(await readRow(brain, member, GIT_HOLD_SUMMARY_OP, summaryFingerprint(id, source.incarnation))), 'images');
     if (images > 0) out.push({ source_id: id, images });
+  }
+  return out;
+};
+
+/**
+ * The held-file summary counters of each unarchived source (the listed ones, or all when `sourceIds` is null) whose
+ * current-incarnation summary counts above 0, by source in byte order (the SQL orders by the database collation; a
+ * named limit in rust/README.md).
+ */
+export const readHeldCoverageRows: StoreMember<[sourceIds: readonly string[] | null], HeldCoverageRow[]> = async (brain, sourceIds) => {
+  const member = 'readHeldCoverageRows';
+  const sources = await liveSources(brain, member);
+  const out: HeldCoverageRow[] = [];
+  for (const id of [...new Set(sourceIds ?? sources.keys())].sort(byText)) {
+    const source = sources.get(id);
+    if (!source || source.archived) continue;
+    const summary = first(await readRow(brain, member, GIT_HOLD_SUMMARY_OP, summaryFingerprint(id, source.incarnation)));
+    const count = counter(summary, 'count');
+    if (count > 0) out.push({ source_id: id, count, stale: counter(summary, 'stale'), fences: counter(summary, 'fences'), concurrent: counter(summary, 'concurrent'),
+      stalled: counter(summary, 'stalled'), dirty: counter(summary, 'dirty'), drift: counter(summary, 'drift') });
   }
   return out;
 };

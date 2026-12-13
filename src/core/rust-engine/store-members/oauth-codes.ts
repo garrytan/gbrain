@@ -19,7 +19,8 @@ export const deleteOauthCode: StoreMember<[codeHash: string, clientId: string], 
 
 export const readOauthRefreshTokenForUpdate: StoreMember<[tokenHash: string, clientId: string], OauthTokenRow | null> = async (brain, tokenHash, clientId) => {
   const raw = await storeCall({ member: 'readOauthRefreshTokenForUpdate' }, () => brain.readOauthRefreshTokenForUpdate(tokenHash, clientId)) as Record<string, unknown> | null;
-  return raw ? normalizeOauthTokenRow(raw) : null;
+  // The SQL engines answer every refresh row with its v338 family_id (null for a token with no family); the native store keeps none, so the row says so.
+  return raw ? { ...normalizeOauthTokenRow(raw), family_id: (raw.family_id as string | null | undefined) ?? null } : null;
 };
 
 export const deleteOauthRefreshToken: StoreMember<[tokenHash: string, clientId: string], void> = async (brain, tokenHash, clientId) => {

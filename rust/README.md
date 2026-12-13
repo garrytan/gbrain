@@ -269,3 +269,99 @@ can reach.
 - To go back to the normal gbrain path, `unset GBRAIN_RUST_ENGINE_ADDON`.
 - `GBRAIN_TEST_BACKEND=rust bun test <file>` arrives with the Rust test arm in a later change. It
   does not exist yet.
+
+## Named limits
+
+- Semantic query cache: not stored on Rust; `cache_stats` refuses. Result caching stays disabled on every engine.
+
+Places where a Rust brain prints other bytes than a SQL brain with the same rows. Each is named, not fixed.
+
+- `gbrain embed --stale --yes --json` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`), even when
+  all chunks have vectors. Its archived-work preflight calls `executeRaw` before the zero-stale shortcut. Projection
+  recovery and the content-drift cursor also retain SQL-only callers; their native methods lack TypeScript engine
+  routing. Inline-page import can write vectors but does not replace stale-drain recovery or accounting.
+
+- A Rust brain prints the fresh-brain timeline key order, so `timeline --json` can differ in key order from an upgraded
+  source brain's SQL output after a swap. (A SQL brain created before v121 lists `event_page_id` where its table puts
+  it; `src/core/timeline-columns.ts` holds the fresh order.)
+- `listPoolUnbackedKeys` (the unbacked name keys that `gbrain query` and `gbrain recall` read) sorts its keys in byte
+  order on a Rust brain. A SQL brain sorts them by the database collation, so on a Postgres brain whose collation is
+  not C the order, and with the read's LIMIT which keys come back, can differ (the same class as `listPagesTitledIn`).
+- `readHeldCoverageRows` (the held-file counts per source behind search's `held_files` and `gbrain doctor`) lists
+  sources in byte order on a Rust brain; a SQL brain lists them by the database collation. The rows are the same.
+- After `gbrain access owner set` binds a caller, MCP search, query and recall for that caller refuse on a Rust brain
+  (`engine_capability_missing`) where a SQL brain answers: that caller reads with lineage, and the Rust page reads
+  (`resolveAliases`, `searchKeyword`, `searchTitles`) do not model lineage yet. A fresh brain has no owner, so its
+  callers never read with lineage.
+- `get_backlinks` with `type` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`): type validation and
+  source-pack alias discovery still use SQL reads. A SQL brain filters the referring pages by type.
+- `get_backlinks` with `group: "page"` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`): grouped
+  referrer reads and their record metadata (`readRecordMetadata`) still use SQL reads. Omit `group` for link rows.
+- `add_link` with `valid_from` or `valid_until` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`):
+  manual relationship transitions still use SQL writes. Undated manual links and temporal link reads remain available.
+- An import whose embedding column names a model other than the one the store records refuses on a Rust brain
+  (`engine_capability_missing`, `upsertChunks (option embeddingColumn)`) and writes nothing; a SQL brain writes that
+  column and labels each chunk with that model.
+- An import of a page over 1 MiB (stored as segments) stops on a Rust brain at the source incarnation read
+  (`src/core/page-body/ingest.ts`, raw SQL) before any segment is staged. A SQL brain imports it with no vectors
+  (an embedded import defers vectors for a large page), so the segment chunk member never receives a vector or an
+  embedding column.
+- A fresh `gbrain init --rust` brain is database-only, like `init --pglite --db-only`; its capabilities show no backup
+  entry, sync not_applicable and no write scopes until managed content runs on Rust.
+- A Rust brain runs no automatic facts drain and no job worker yet (a worker's claim reads with raw SQL). Its
+  `facts_drain` readiness entry is not_applicable where PGLite reports the drain, and with waiting jobs its `worker`
+  entry says they wait and offers no fix.
+### Doctor diagnostic evidence on Rust
+
+Doctor distinguishes an unavailable diagnostic from a successful empty read. When the reads below refuse with
+`engine_capability_missing`, the affected check warns that its result is **unknown, not zero**. Successful file and
+configuration checks retain their own results. These warnings do not implement the missing native diagnostics.
+
+| Registry entry | Evidence that can remain unknown |
+|---|---|
+| `legacy_job_authority` | Legacy submission authority and queued-spend census. |
+| `legacy_token_grant_shape` | Grant shape, grant drift and null scope; exact token ordering is not reconstructed from rounded timestamps. |
+| `unscoped_multi_user_token` | Member, credential and source-exposure census, including late federation and local-source reads. |
+| `git_convergence` | Worktree ownership, mirror and pending Git-effect evidence; tracked markers remain independently checked. |
+| `foreign_writers` | Managed writer bindings and pending Git-effect paths. |
+| `memory_proposals_pending` | Pending proposals and their oldest age; no native proposal domain is added. |
+| `auto_chronicle` | Ledger statistics and duplicate-event census, including duplicate evidence when automatic chronicle is off. |
+| `wakeshift` | Pending forgets when disabled, and subscription/cron evidence when enabled. |
+| `write_gate_hold_ambiguous` | Ambiguous hold count and page bindings; native hold records do not supply these bindings. |
+| `skill_conformance` | Database-backed skill preconditions; independent file-based conformance checks retain their results. |
+| `memorable_relay_health` | Database-backed `memory_writeback` audience/backlog evidence; file-based relay checks remain independent. |
+| `cross_modal_modality_backfill` | Chunk modality mismatch and enabled unified multimodal coverage. |
+| `unattended_maintenance` | Maintenance backlog, oldest-page age and refused status configuration evidence. |
+| `image_assets` | Image census; OCR settings/counters retain independent results or warn if their own read refuses. |
+| `local_edit_adoptions` | Adopted-edit counts and paths; a refused read does not prove no adoptions. |
+
+Checkout discovery and rule diagnostics use existing classified reads on Rust. Their served output matches the SQL
+engine on the same state; a refused supporting read remains unknown. Every capability warning lowers the legacy
+health score by **5 points**. Unknown evidence makes report completeness **false**. In the isolated fresh-brain
+comparison, Rust returns **316 checks** and PGLite returns **314 checks**. This is a net difference of two:
+Rust emits `minions_migration`, `sync_failures`, and `transcript_secret_exposure`; PGLite alone emits `pglite_scale`. Warnings alone do not force ordinary doctor's exit code to 1. Read check details, not only the score or
+exit code. Full diagnostic parity remains a follow-up, not a claim of these routes.
+
+The following **99 other caught-refusal registry entries remain unchanged**. They can mix valid findings, warnings
+and unavailable evidence; this list does not label them healthy or complete:
+
+`retrieval_reflex_health`, `connectors`, `stub_guard_24h`, `malformed_path_pages`, `persistence_capacity`,
+`persistence_terminal_failures`, `managed_sync_not_moving`, `managed_sync_blocked`, `sync_admission_restricted`, `persistence_compaction`,
+`serve_build_drift`, `schema_pack_consistency`, `links_extraction_lag`, `pgvector`, `derived_visibility`,
+`git_index_lag`, `db_ahead_of_git`, `strict_facts_outside_git`, `owner_host_stale`, `access_policy_pending`,
+`unlabeled_people_folders`, `open_shared_pages`, `access_raw_only_rules`, `access_labelled_only_members`, `access_pages_read_by_nobody`,
+`access_shared_source_unread`, `attest_read_shared_scope`, `guest_source`, `function_search_path`, `guard_ledger_checks`,
+`database_encoding`, `schema_version`, `schema_function_bodies`, `embedding_column_registry`, `embedding_identity_unqualified`,
+`graph_coverage`, `orphan_ratio`, `stale_mentions`, `segmented_tiling`, `timeline_history`,
+`jsonb_integrity`, `markdown_body_completeness`, `oversized_pages`, `quarantined_pages`, `facts_extraction_health`,
+`effective_date_health`, `salience_health`, `queue_health`, `global_maintenance_timeouts`, `global_maintenance_stalled`,
+`transcript_archive_freshness`, `embed_backfill_stalled`, `connector_account_mismatch`, `grant_new_ops_available`, `image_embedding_coverage`,
+`sync_freshness`, `unlinked_facts`, `planner_stats_stale`, `retrieval_feedback_health`, `transcript_secret_exposure`,
+`revision_backfill`, `trust_tiers`, `provenance_stamp_drift`, `trust_scan`, `trust_sources_unclaimed`,
+`trust_release_unpreviewed_fields`, `write_gate_holds_stranded`, `core_memory`, `two_consumers_on_host`, `runtime_build_skew`,
+`extract_atoms_held_failed`, `model_batches_stuck`, `extraction_input_truncated`, `derivation_unpriced_model`, `ghost_pages`,
+`origin_twins`, `slug_path_mismatch`, `rename_identity_downgrades`, `legacy_slug_spellings`, `purge_parked_pages`,
+`derived_origin_parked`, `purge_mirror`, `derivation_purge_sweeps`, `missing_recorded_files`, `sync_overwritten_db_edits`,
+`sync_rows_behind_checkpoint`, `person_title_duplicates`, `entity_duplicates`, `dedupe_auto_links`, `outside_content_fences`,
+`mcp_request_log_retention`, `storage_manifest`, `facts_undated_lines`, `secret_store`, `owner_identity`,
+`fence_integrity`, `search_mode`, `orphaned_private_queue`, `graph_signals_coverage`.

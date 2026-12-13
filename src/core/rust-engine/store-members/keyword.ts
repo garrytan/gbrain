@@ -33,6 +33,7 @@ import { titleWholeVectorCandidates } from '../../search/title-statement.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import type { FrontmatterWhere } from '../../engine-sql/frontmatter-ids.ts';
 import type { StoreBrain } from '../store.ts';
 import { CALLER_RECORD, PAGE_ROWS_CALLER, callerTiers, refuseSeededCopyRead, refuseUnmodelledLineage, storePagePolicy, type PagePolicyOpts, type StorePrivacyPolicy } from './private-provenance.ts';
 
@@ -70,7 +71,7 @@ const VISIBILITY = ['requireSafeChunks', 'minTrust', 'suppressFlagged'] as const
 /** The members that serve `excludePrivate` (as the page policy of private-provenance.ts, with the safe-chunks rule it turns on). */
 const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles', 'countKeywordPages', 'searchKeywordPages'];
 
-type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 'searchKeywordPages' | 'searchTitles';
+type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 'searchKeywordPages' | 'searchTitles' | 'filterPageIdsByFrontmatter';
 
 /** Checks every option `member` gets, refusing one it cannot answer exactly, and returns the store options. */
 async function keywordOptions(brain: StoreBrain, member: Member, query: string, opts: (SearchOpts & { timeoutMs?: number }) | undefined,
@@ -116,7 +117,8 @@ async function keywordOptions(brain: StoreBrain, member: Member, query: string, 
   if (o.afterDate) out.afterDate = { micros: dateMicros(member, o.afterDate), inclusive: Boolean(o.afterDateInclusive) };
   if (o.beforeDate) out.beforeDate = { micros: dateMicros(member, o.beforeDate), inclusive: Boolean(o.beforeDateInclusive) };
   const sourceIds = o.sourceIds as string[] | undefined;
-  if (sourceIds && sourceIds.length > 0) out.sources = sourceIds.map(String);
+  // The chunk-grain SQL treats an explicit empty list as no source. Page-grain SQL instead falls back to sourceId.
+  if (Array.isArray(sourceIds) && (sourceIds.length > 0 || member === 'searchKeywordChunks')) out.sources = sourceIds.map(String);
   else if (o.sourceId) out.sources = [String(o.sourceId)];
   out.hardExcludes = resolveHardExcludes(o.exclude_slug_prefixes as string[] | undefined, o.include_slug_prefixes as string[] | undefined);
   out.boosts = boostPairs((o.source_boosts as Record<string, number> | undefined) ?? resolveBoostMap(), o.detail);
@@ -214,6 +216,16 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
   return rows.map(rowToSearchResult);
 };
 
+/**
+ * The frontmatter check on finished search rows (keepFrontmatterMatches): the store keeps the ids whose page holds
+ * every `where` key, by the rule the keyword and vector `where` filters use (whereFields; `frontmatter_holds`).
+ */
+export const filterPageIdsByFrontmatter: StoreMember<[ids: number[], where: FrontmatterWhere], number[]> = async (brain, ids, where) => {
+  if (!ids.every(id => Number.isSafeInteger(id) && id > 0)) refuseMember('filterPageIdsByFrontmatter', 'a page id that is not a positive integer');
+  return storeCall({ member: 'filterPageIdsByFrontmatter' },
+    () => brain.filterPageIdsByFrontmatter({ ids, where: whereFields('filterPageIdsByFrontmatter', where) })) as Promise<number[]>;
+};
+
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
   const options = await keywordOptions(brain, 'countKeywordPages', query, opts, () => callerTiers(brain, opts?.excludePrivate, CALLER_RECORD));
   if (query.trim() === '') {
@@ -260,7 +272,7 @@ type Row = Record<string, unknown>;
  * are served as PGLite serves them.
  */
 export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
-  const options = await keywordOptions(brain, 'searchKeyword', query, opts);
+  const options = await keywordOptions(brain, 'searchKeyword', query, opts, () => callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
   await refuseUnmodelledLineage(brain, 'searchKeyword', options.excludePrivate as StorePrivacyPolicy | undefined);
   const cap = searchLimitCap();
   const limit = clampSearchLimit(opts?.limit, 20, cap);
@@ -311,7 +323,7 @@ type TitleAttempt = { text: string; kind: TitleKind; limit: number; offset: numb
 export const searchTitles: StoreMember<[query: string, opts?: SearchOpts], SearchResult[]> = async (brain, query, opts) => {
   // Chunk-grain code filters have no page-grain meaning: the SQL engines answer nothing.
   if (opts?.language || opts?.symbolKind) return [];
-  const options = await keywordOptions(brain, 'searchTitles', query, opts);
+  const options = await keywordOptions(brain, 'searchTitles', query, opts, () => callerTiers(brain, opts?.excludePrivate, PAGE_ROWS_CALLER));
   await refuseUnmodelledLineage(brain, 'searchTitles', options.excludePrivate as StorePrivacyPolicy | undefined);
   const cap = searchLimitCap();
   if (opts?.limit && opts.limit > cap) {
