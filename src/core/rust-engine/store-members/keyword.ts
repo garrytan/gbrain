@@ -24,6 +24,7 @@ import {
   RARE_TERM_CHUNK_CAP, RARITY_MAX_TERMS, rankOrFallbackByRarity, type RareTermPages,
 } from '../../search/keyword-or-rarity.ts';
 import type { KeywordPageWindow } from '../../search/keyword-statement.ts';
+import { stringReadings } from '../../search/frontmatter-where.ts';
 import { resolveBoostMap, resolveHardExcludes } from '../../search/source-boost.ts';
 import {
   boundWebsearchQuery, buildOrFallbackWebsearchQuery, collapseWebsearchDashRuns, orFallbackTokens,
@@ -139,7 +140,7 @@ function boostPairs(map: Record<string, number>, detail: unknown): [string, numb
     .sort((a, b) => b[0].length - a[0].length);
 }
 
-/** `frontmatterWhereSql`'s containment forms per key: the value, and a numeric or boolean reading of a string. */
+/** `frontmatterWhereSql`'s containment forms per key: the value and its `stringReadings` (number, boolean, stored timestamp). */
 function whereFields(member: Member, where: unknown): [string, unknown[]][] {
   if (typeof where !== 'object' || where === null || Array.isArray(where)) refuseMember(member, 'a where that is not an object');
   return Object.entries(where as Record<string, unknown>).map(([key, values]) => {
@@ -151,10 +152,7 @@ function whereFields(member: Member, where: unknown): [string, unknown[]][] {
         refuseMember(member, `where.${key} value that is not a string, number or boolean`);
       }
       forms.push(v);
-      if (typeof v === 'string') {
-        if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(v)) forms.push(Number(v));
-        if (v === 'true' || v === 'false') forms.push(v === 'true');
-      }
+      if (typeof v === 'string') forms.push(...stringReadings(v));
     }
     return [key, forms];
   });
