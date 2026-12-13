@@ -808,8 +808,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
       () => tx.deleteCanonicalTimelineRows(id, deletions)
         .then(rows => { for (const row of rows) if (row.removed) removedDates.push(row.date); return rows; }),
       ...timelineChunks(timeline).map(rows => () => insertCanonicalTimeline(tx, id, rows)),
-      () => tx.executeRaw(`UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
-        WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail`, [id, refreshes]),
+      () => tx.refreshCanonicalTimelineDetails(id, refreshes),
     ];
     const started = Date.now();
     const steps: Array<[string, number]> = [];

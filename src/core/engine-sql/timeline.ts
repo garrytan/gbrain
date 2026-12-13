@@ -282,7 +282,7 @@ export interface TimelineRowRemoval { id: number; date: string; source: string; 
 export interface TimelineDetailRefresh { id: number; detail: string; next: string | undefined }
 
 
-const UPDATE_TIMELINE_DETAILS_SQL = `UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
+export const UPDATE_TIMELINE_DETAILS_SQL = `UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
         WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail`;
 
 /**
@@ -308,4 +308,9 @@ const INSERT_CANONICAL_TIMELINE_SQL = `INSERT INTO timeline_entries (page_id,dat
 
 export async function insertCanonicalTimelineRows(exec: SqlExecutor, pageId: number, rows: readonly CanonicalTimelineRow[]): Promise<void> {
   await exec.executeRaw(INSERT_CANONICAL_TIMELINE_SQL, [pageId, JSON.stringify(rows.map((row, ord) => ({ ord, ...row })))]);
+}
+
+/** Canonical refresh preserves the raw UPDATE result and the caller's serialized preimages. */
+export function refreshCanonicalTimelineDetails(exec: SqlExecutor, pageId: number, json: string): Promise<unknown[]> {
+  return exec.executeRaw(UPDATE_TIMELINE_DETAILS_SQL, [pageId, json]);
 }

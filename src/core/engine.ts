@@ -2382,6 +2382,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
    * still equals the preimage `detail`; any other row stays. Event projections are never touched.
    */
   updateTimelineDetails(pageId: number, rows: readonly TimelineDetailRefresh[]): Promise<void>;
+  refreshCanonicalTimelineDetails(pageId: number, json: string): Promise<unknown[]>;
 
   // v0.42.x — Life Chronicle (#2390) per-entity ontology (rides `facts`).
   /**

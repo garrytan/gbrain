@@ -125,4 +125,5 @@ writeSourceUpstreamObservation: 'sources',
   listStoredTimelineRowsOrdered: 'timeline',
   deleteTimelineRows: 'timeline',
   deleteCanonicalTimelineRows: 'timeline',
+  refreshCanonicalTimelineDetails: 'timeline',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

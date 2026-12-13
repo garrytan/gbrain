@@ -126,7 +126,7 @@ if(process.env.GBRAIN_TEST_RUST_ARM==='1')test('Rust MCP put_page body and links
     expect(write.isError).toBe(true);
     const refused=JSON.parse((write.content[0] as {text:string}).text);expect(refused.code).toBe('engine_capability_missing');
     expect(refused.write_request.state).toBe('failed');expect(refused.write_request.request_id).toBe(id);
-    expect(sites.some(stack=>stack.includes('canonical-projections.ts:818'))).toBe(true);
+    expect(sites.some(stack=>stack.includes('canonical-projections.ts:710'))).toBe(true);
     expect(sites.some(stack=>stack.includes('assertLargePageAdmission'))).toBe(false);
     expect(poll.isError).not.toBe(true);const receipt=JSON.parse((poll.content[0] as {text:string}).text);
     expect(receipt.state).toBe('failed');expect(receipt.diagnosis.code).toBe('engine_capability_missing');expect(receipt.effects).toEqual([]);

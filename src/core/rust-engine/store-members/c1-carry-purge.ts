@@ -65,3 +65,6 @@ export const removeTimelineRows: Member<'removeTimelineRows'> = (brain, pageId, 
 
 export const deleteCanonicalTimelineRows: Member<'deleteCanonicalTimelineRows'> = (brain, pageId, json) =>
   storeCall({ member: 'deleteCanonicalTimelineRows' }, () => brain.deleteTimelineRows({ pageId, deletions: JSON.parse(json) }));
+
+export const refreshCanonicalTimelineDetails: Member<'refreshCanonicalTimelineDetails'> = (brain, pageId, json) =>
+  storeCall({ member: 'refreshCanonicalTimelineDetails' }, () => brain.updateTimelineDetails(pageId, JSON.parse(json))).then(result => result === null ? [] : result as unknown[]);
