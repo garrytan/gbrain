@@ -1,10 +1,12 @@
 /**
  * Part 9: the raw statements part 9 touched print master's row order again. Earlier part 9 commits (0cd6877850,
  * 708ec1e451) added `COLLATE "C"` to these ORDER BY clauses, which master sends without a collation, so a Postgres
- * brain with an en_US collation listed their rows in a different order than master did. Every statement below runs
- * through `engine.executeRaw`, which the Rust engine refuses, so no Rust order applies to them; PGLite sorts bytes
+ * brain with an en_US collation listed their rows in a different order than master did. The caller statements below
+ * run through `engine.executeRaw`, which the Rust engine refuses, so no Rust order applies to them; PGLite sorts bytes
  * either way and Postgres sorts by its database collation, as on master (ruling A1, RUST_ENGINE_INTERFACES.md
- * "Text order").
+ * "Text order"). The two access-setup.ts statements are typed members (d5f4180e29) that carry master's caller
+ * statements from src/commands/access-serves.ts; the Rust engine answers them in byte order, and
+ * test/engine-parity/text-order-pin.test.ts checks each engine against its own order.
  *
  * Each master text below was copied out of origin/master 1cbb948a85, never produced from the callers. Each pin
  * extracts the whole string literal that starts with the anchor from the current file and compares it exactly, so a
@@ -23,7 +25,7 @@ function literalAt(src: string, anchor: string): string {
   expect(start, `anchor not found: ${anchor}`).toBeGreaterThan(-1);
   expect(src.indexOf(anchor, start + 1), `anchor occurs twice: ${anchor}`).toBe(-1);
   const quote = anchor[0]!;
-  expect(["'", '`']).toContain(quote);
+  expect(["'", '`', '"']).toContain(quote);
   const end = src.indexOf(quote, start + 1);
   expect(end).toBeGreaterThan(start);
   return src.slice(start, end + 1);
@@ -81,18 +83,30 @@ const PINS: Pin[] = [
       + "    WHERE p.source_id = $1 AND p.type = $2 AND left(p.slug, length($3)) = $3 AND p.slug <> $3 || 'index'${includeDeleted ? '' : ' AND p.deleted_at IS NULL'}\n"
       + '    ORDER BY p.slug`',
   },
+  {
+    // The typed member's statement is master's caller statement (src/commands/access-serves.ts keysStillReading).
+    file: 'src/core/engine-sql/access-setup.ts',
+    anchor: '"SELECT name, member_id, federated_read FROM access_tokens',
+    master: '"SELECT name, member_id, federated_read FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NOT NULL'
+      + " AND source_grant = 'federated' AND source_id <> $1 AND $1 = ANY(federated_read) ORDER BY name\"",
+  },
+  {
+    file: 'src/core/engine-sql/access-setup.ts',
+    anchor: "'SELECT client_id FROM oauth_clients",
+    master: "'SELECT client_id FROM oauth_clients WHERE deleted_at IS NULL AND member_id IS NULL ORDER BY client_id'",
+  },
 ];
 
 describe('part 9 raw statements keep master text and order', () => {
-  expect(PINS.length).toBe(7);
+  expect(PINS.length).toBe(9);
   for (const pin of PINS) {
     test(`${pin.file}: ${pin.master.slice(1, 48).replace(/\s+/g, ' ')}`, () => {
       expect(literalAt(read(pin.file), pin.anchor)).toBe(pin.master);
     });
   }
 
-  test('no file above sorts by a collation master does not send', () => {
-    for (const file of new Set(PINS.map(p => p.file))) {
+  test('no raw-statement file above sorts by a collation master does not send', () => {
+    for (const file of new Set(PINS.map(p => p.file).filter(f => !f.includes('/engine-sql/')))) {
       expect({ file, collations: read(file).split('COLLATE "C"').length - 1 }).toEqual({ file, collations: 0 });
     }
   });

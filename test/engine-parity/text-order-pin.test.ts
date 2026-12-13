@@ -191,9 +191,21 @@ describe('engine text order: a Postgres brain sorts by its collation, PGLite and
   });
 
   describe('listUnboundClientIds (access-setup.ts, ORDER BY client_id)', () => {
-    textOrderCase('lists the client ids bound to no member', SOURCES, async engine => {
-      for (const id of SOURCES.enUS) await engine.insertOauthClient({ client_id: id, client_name: `Client ${id}` });
+    // Ids that differ only by '-', '.', '_' and a letter: en_US ignores the punctuation first, then breaks the tie on it.
+    const CLIENTS = orders(['a-z', 'a.b', 'a_b', 'ab'], ['a.b', 'a_b', 'ab', 'a-z']);
+    textOrderCase('lists the client ids bound to no member', CLIENTS, async engine => {
+      for (const id of CLIENTS.enUS) await engine.insertOauthClient({ client_id: id, client_name: `Client ${id}` });
       return engine.listUnboundClientIds();
+    });
+  });
+
+  describe('listKeysReadingSource (access-setup.ts, ORDER BY name)', () => {
+    textOrderCase('lists the member keys that still read a source by name', MIXED, async engine => {
+      for (const name of MIXED.enUS) {
+        await engine.insertAccessToken({ name, token_hash: `h-${name}`, scopes: ['read'], permissions: {}, source_grant: 'federated',
+          source_id: 'default', federated_read: ['default', 'b-c'], allowed_operations: null, takes_holders: null, member_id: 'alice-example' });
+      }
+      return (await engine.listKeysReadingSource('b-c')).map(row => row.name);
     });
   });
 
