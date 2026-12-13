@@ -96,18 +96,31 @@ export async function connectorsHealthCheck(engine: BrainEngine): Promise<Check>
   }
 
   // Drift: latest connector receipt reports skipped conversations.
+  let driftUnreadable: string | null = null;
   try {
     // #7145: the newest connector receipt itself, not whichever falls inside the newest rows of every source type.
     const [latest] = await engine.executeRaw<{ summary: string }>("SELECT summary FROM ingest_log WHERE source_type = 'connector' ORDER BY created_at DESC, id DESC LIMIT 1");
     if (latest && /DRIFT/.test(latest.summary)) {
       problems.push('last connector sync reported format drift — the provider API shape may have changed');
     }
-  } catch {
-    // ingest_log read is best-effort
+  } catch (e) {
+    // The drift test never ran: say so instead of reading the silence as no drift.
+    driftUnreadable = e instanceof Error ? e.message : String(e);
   }
 
   if (!anyCredential) {
     return { name, status: 'ok', message: 'No chat connectors configured (optional).' };
+  }
+  if (driftUnreadable !== null) {
+    const known = problems.length;
+    problems.push(`format drift unknown — the latest connector receipt could not be read (${driftUnreadable.slice(0, 200)})`);
+    return {
+      name,
+      status: 'warn',
+      message: problems.join('; '),
+      details: { drift: 'unknown', ...(known === 0 ? { health: 'unknown', exact: false } : {}) },
+      ...(fix ? { fix } : {}),
+    };
   }
   if (problems.length === 0) {
     return { name, status: 'ok', message: 'Chat connectors healthy.' };
