@@ -41,3 +41,6 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 [[example]]
 name = "keyword_scale"
 test = true
+
+[lints]
+workspace = true

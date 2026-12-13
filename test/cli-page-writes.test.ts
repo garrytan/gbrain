@@ -9,7 +9,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { testBackends } from './helpers/test-backends.ts';
@@ -85,6 +85,46 @@ for (const backend of testBackends()) {
       await close?.();
       rmSync(home, { recursive: true, force: true });
     });
+
+    test('call refuses CLI preview flags without writing and preserves JSON previews', async () => {
+      const slug = 'notes/call-preview';
+      const request_id = crypto.randomUUID();
+      const params = { slug, request_id, content: '# Example\n\nThe literal --dry-run is content.\n' };
+      const json = JSON.stringify(params);
+      const preview = JSON.stringify({ ...params, dry_run: true });
+      const commit = JSON.stringify({ ...params, dry_run: false });
+      for (const args of [
+        ['put_page', json, '--dry-run'],
+        ['--dry-run', 'put_page', json],
+        ['put_page', '--dry-run', json],
+        ['put_page', json, '--', '--dry-run'],
+        ['put_page', json, '--dry_run', 'true'],
+        ['put_page', json, '--dry-run=1'],
+        ['put_page', json, '--dry-run', '--source', 'default', 'false'],
+        ['put_page', json, '--dry-run', '--quiet', 'false'],
+        ['put_page', json, '--DRY-RUN'],
+        ['--source=default', 'put_page', commit, '--dry-run=true', '--dry-run=false'],
+        ['put_page', preview, '--dry-run', '--source', 'default'],
+        ['delete_page', JSON.stringify({ slug, request_id }), '--dry-run'],
+      ]) {
+        const result = await cli(['call', ...args]);
+        expect({ exit: result.code, ...JSON.parse(result.stdout) }).toMatchObject({ exit: 2, code: 'invalid_params', message: expect.stringContaining('--dry-run') });
+      }
+      for (const op of ['put_page', 'delete_page']) {
+        const result = await cli(['call', '--source', 'default', op, op === 'put_page' ? preview : JSON.stringify({ slug, dry_run: true })]);
+        expect(result.code, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toMatchObject({ dry_run: true, action: op, slug });
+      }
+      const [state] = await sql<{ root: string | null; pages: number; requests: number }>(`SELECT local_path AS root,
+        (SELECT COUNT(*)::int FROM pages WHERE slug=$1) AS pages,
+        (SELECT COUNT(*)::int FROM persistence_requests WHERE request_id=$2) AS requests
+        FROM sources WHERE id='default'`, [slug, request_id]);
+      expect(state).toMatchObject({ pages: 0, requests: 0 });
+      if (state.root) expect(existsSync(join(state.root, `${slug}.md`))).toBe(false);
+      const real = await cli(['call', 'put_page', commit, '--source=default', '--dry-run=false']);
+      expect(real.code, real.stderr).toBe(0);
+      expect((await page(slug)).compiled_truth).toContain('The literal --dry-run is content.');
+    }, 120_000);
 
     test('put --file reads the page from the file, escape-heavy text intact, without stdin', async () => {
       const body = `# File page\n\n${ESCAPE_HEAVY}\nsecond line`;

@@ -71,7 +71,11 @@ audit() {
 }
 
 audit .
-audit admin "${admin_ignores[@]}"
+if [ "${#admin_ignores[@]}" -gt 0 ]; then
+  audit admin "${admin_ignores[@]}"
+else
+  audit admin
+fi
 if [ -f "packages/openclaw-plugin/bun.lock" ]; then
   audit packages/openclaw-plugin
 elif [ -f "packages/openclaw-plugin/package.json" ]; then

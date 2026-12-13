@@ -21,19 +21,27 @@
  * is a no-op unless --force is passed.
  */
 
+import { writeCliError } from '../cli/cli-error.ts';
+import { opError } from '../core/ops/contract.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
+import { BUDGET_STOP_EXIT_CODE } from '../core/exit-codes.ts';
+import { describeModelRate, previewCap } from '../core/embed-consent.ts';
+import { effectiveEmbeddingRatePerMTok } from '../core/budget/reservation-cost.ts';
+import { formatUsdAmount } from '../core/budget/format-usd.ts';
+import { parseCapFlag, mergeCapFlag, type CapFlag } from '../core/budget/cap-flag.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { reindexCodeProjection } from '../core/persistence/projection-reindex.ts';
 import { projectionConflictLine } from '../core/agent-output.ts';
 import { refreshProjectionStatistics } from '../core/search/projection-statistics.ts';
 import { estimateTokens } from '../core/chunkers/code.ts';
-import { getEmbeddingModelName, estimateEmbeddingCostUsd } from '../core/embedding.ts';
+import { getEmbeddingModelName } from '../core/embedding.ts';
 import { consentGate, engineConsentEnv, tokenmaxUncappedEnv } from '../core/consent-cli.ts';
 import { embeddingsDisabled } from '../core/embedding-disabled.ts';
 import type { CapSource } from '../core/consent.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
-import { BudgetTracker, BudgetExhausted } from '../core/budget/budget-tracker.ts';
-import { withBudgetTracker } from '../core/ai/gateway.ts';
+import { createBudgetTracker, BudgetExhausted, loadPricingOverrides, type PricingOverrides } from '../core/budget/budget-tracker.ts';
+import { getEmbeddingModel, withBudgetTracker } from '../core/ai/gateway.ts';
 // v0.41.15.0 (T11, D9): per-batch parallel workers. BudgetExhausted
 // auto-aborts via the worker-pool's D13 bypass.
 import { runSlidingPool } from '../core/worker-pool.ts';
@@ -59,6 +67,7 @@ export interface ReindexCodeOpts {
   maxCostUsd?: number;
   /** A4: where `maxCostUsd` came from (default `user`); a derived cap warns-and-runs an unpriced model. */
   capSource?: CapSource;
+  pricingOverrides?: PricingOverrides;
   /**
    * v0.41.15.0 (T11, D9): per-batch parallel workers. Default 1.
    * PGLite clamps to 1. Recommended 4-8 for large code corpora.
@@ -70,13 +79,13 @@ export interface ReindexCodeOpts {
 }
 
 export interface ReindexCodeResult {
-  status: 'ok' | 'dry_run' | 'cancelled' | 'source_id_required';
+  status: 'ok' | 'dry_run' | 'cancelled' | 'source_id_required' | 'budget_exhausted';
   codePages: number;
   reindexed: number;
   skipped: number;
   failed: number;
   totalTokens: number;
-  costUsd: number;
+  costUsd: number | null;
   model: string;
   failures?: Array<{ slug: string; error: string }>;
 }
@@ -168,6 +177,13 @@ async function countCodePages(engine: BrainEngine, sourceId: string | undefined)
  * unchanged chunks (the incremental embedding cache in importCodeFile does
  * that; this estimate is the ceiling, not the floor).
  */
+function estimateReindexCodeCost(engine: BrainEngine, tokens: number, rates: PricingOverrides) {
+  const rate = effectiveEmbeddingRatePerMTok(engine, getEmbeddingModel(), rates);
+  return rate === null ? null : tokens * rate / 1_000_000;
+}
+
+const showCost = (usd: number | null) => usd === null ? 'cost unknown' : formatUsdAmount(usd);
+
 async function estimateReindexCost(
   engine: BrainEngine,
   sourceId: string | undefined,
@@ -200,7 +216,8 @@ export async function runReindexCode(
   catch (error) { if (!opts.noEmbed) throw error; model = 'unconfigured'; }
 
   const { totalTokens, totalPages } = await estimateReindexCost(engine, opts.sourceId, batchSize);
-  const costUsd = estimateEmbeddingCostUsd(totalTokens);
+  const pricingOverrides = opts.pricingOverrides ?? await loadPricingOverrides(engine) ?? {};
+  const costUsd = opts.noEmbed ? 0 : estimateReindexCodeCost(engine, totalTokens, pricingOverrides);
 
   // Code-model nudge: fire when there's actual work, the operator hasn't opted
   // out, and JSON-mode isn't active. Lives here (not in runReindexCodeCli) so
@@ -240,6 +257,13 @@ export async function runReindexCode(
       costUsd: 0,
       model,
     };
+  }
+
+  if (!opts.noEmbed && typeof opts.maxCostUsd === 'number' && opts.maxCostUsd > 0 && costUsd !== null && costUsd > opts.maxCostUsd) {
+    const route = describeModelRate(model, pricingOverrides);
+    throw opError('cost_cap_exceeded',
+      `reindex-code: ${totalPages} code page(s), ~${totalTokens.toLocaleString()} tokens, est. ${showCost(costUsd)} on ${route}, cap ${formatUsdAmount(opts.maxCostUsd)}. Projected: ${showCost(costUsd)}, above the ${formatUsdAmount(opts.maxCostUsd)} cap. Nothing ran; spent: $0.00.`,
+      'Ask the user before raising --max-usd or rebuild free with --no-embed.');
   }
 
   // Walk stored code projections without replacing canonical page state.
@@ -333,7 +357,7 @@ export async function runReindexCode(
 
   try {
     if (typeof opts.maxCostUsd === 'number' && opts.maxCostUsd > 0) {
-      const tracker = new BudgetTracker({ maxCostUsd: opts.maxCostUsd, label: 'reindex-code', capSource: opts.capSource });
+      const tracker = await createBudgetTracker(engine, { pricingOverrides, maxCostUsd: opts.maxCostUsd, label: 'reindex-code', capSource: opts.capSource });
       await withBudgetTracker(tracker, reindexBody);
     } else {
       await reindexBody();
@@ -349,11 +373,9 @@ export async function runReindexCode(
   if (reindexed > 0) await refreshProjectionStatistics(engine, reindexed);
   if (budgetExhausted) {
     // Partial-progress result: surfaces what got reindexed before the cap
-    // fired. The CLI wrapper translates this into a clear user-facing
-    // message + non-zero exit; the library result lets agent callers see
-    // what happened without grep'ing stderr.
+    // fired. The CLI wrapper and delegate translate this into BUDGET_STOP_EXIT_CODE.
     return {
-      status: 'ok',
+      status: 'budget_exhausted',
       codePages: totalPages,
       reindexed,
       skipped,
@@ -435,42 +457,33 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
     }
   }
 
-  // F3: --max-cost / --max-cost-usd both accepted for symmetry with brainstorm.
-  // v0.42.42.0 (#2139): `off`/`unlimited`/`none` → no runtime cap AND an explicit
-  // "cost isn't the constraint" decision that proceeds past the confirmation gate
-  // (like --yes). Numeric must be positive; `0`/garbage is rejected.
-  let maxCostUsd: number | undefined;
+  let cap: CapFlag | undefined;
+  try {
+    for (let i = 0; i < args.length; i++) {
+      const match = /^(--max-usd|--max-cost|--max-cost-usd)(?:=(.*))?$/.exec(args[i]!);
+      if (match) cap = mergeCapFlag(cap, parseCapFlag(match[1]!, match[2] ?? args[++i]));
+    }
+  } catch (error) {
+    console.error(`gbrain reindex-code: ${(error as Error).message}`);
+    setCliExitVerdict(2);
+    return;
+  }
+  let maxCostUsd = cap?.usd ?? undefined;
   let capSource: CapSource | undefined;
   let maxCostOff = false;
-  for (const flag of ['--max-cost', '--max-cost-usd']) {
-    const idx = args.indexOf(flag);
-    if (idx >= 0) {
-      const v = args[idx + 1];
-      const t = (v ?? '').trim().toLowerCase();
-      if (['off', 'unlimited', 'none'].includes(t)) {
-        maxCostUsd = undefined; // no runtime cap (reindex skips the tracker when unset)
-        maxCostOff = true;
-        break;
-      }
-      const n = v ? parseFloat(v) : NaN;
-      if (!Number.isFinite(n) || n <= 0) {
-        console.error(`gbrain reindex-code: ${flag} requires a positive number in USD, or off/unlimited (got ${v ?? '(missing)'})`);
-        process.exit(2);
-      }
-      maxCostUsd = n;
-      break;
-    }
-  }
-
+  if (cap?.usd === null) maxCostOff = true;
+  const pricingOverrides = await loadPricingOverrides(engine) ?? {};
+  const route = noEmbed ? 'no embeddings' : describeModelRate(getEmbeddingModel(), pricingOverrides);
+  const consentArgs = args.map(a => a.replace(/^--max-cost-usd(?==|$)/, '--max-usd'));
   if (dryRun) {
-    const result = await runReindexCode(engine, { sourceId, dryRun: true, yes, json, force, noEmbed, maxCostUsd, workers });
+    const result = await runReindexCode(engine, { sourceId, dryRun: true, yes, json, force, noEmbed, maxCostUsd, workers, pricingOverrides });
     if (json) {
-      console.log(JSON.stringify(result));
+      console.log(JSON.stringify({ ...result, route, cap: maxCostOff ? 'off' : previewCap(consentArgs, result.costUsd) }));
     } else {
       console.log(
         `reindex-code preview: ${result.codePages} code page(s), ` +
           `~${result.totalTokens.toLocaleString()} tokens, ` +
-          `est. $${result.costUsd.toFixed(2)} on ${result.model}.`,
+          `est. ${showCost(result.costUsd)} on ${route}, ${maxCostOff ? 'cap off' : previewCap(consentArgs, result.costUsd)}.`,
       );
       console.log('--dry-run: exit without reindexing.');
     }
@@ -480,11 +493,11 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
   // Cost preview + gate, before touching the DB.
   if (!noEmbed) {
     const preview = await estimateReindexCost(engine, sourceId, 100);
-    const costUsd = estimateEmbeddingCostUsd(preview.totalTokens);
+    const costUsd = estimateReindexCodeCost(engine, preview.totalTokens, pricingOverrides);
     const previewMsg =
       `reindex-code: ${preview.totalPages} code page(s), ` +
       `~${preview.totalTokens.toLocaleString()} tokens, ` +
-      `est. $${costUsd.toFixed(2)} on ${getEmbeddingModelName()}.`;
+      `est. ${showCost(costUsd)} on ${route}, ${maxCostOff ? 'cap off' : previewCap(consentArgs, costUsd)}.`;
 
     if (preview.totalPages === 0) {
       if (json) {
@@ -502,7 +515,7 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
       } else {
         console.log(`${previewMsg} --max-cost off: proceeding (informational). docs: docs/operations/spend-controls.md`);
       }
-    } else {
+    } else if (effectiveEmbeddingRatePerMTok(engine, getEmbeddingModel(), pricingOverrides) !== 0) {
       // A4: paid. --yes, --max-cost <usd>, spend.posture=tokenmax or a per-run
       // preapproval authorizes it; without a user cap the run is capped at the
       // estimate x1.5 (printed), except under tokenmax, which keeps its
@@ -511,14 +524,14 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
         command: 'reindex-code',
         effects: ['paid'],
         actor: 'agent',
-        what: `Re-embed ${preview.totalPages} code page(s)`,
-        why: `Rebuilds code chunks and their embeddings (~${preview.totalTokens.toLocaleString()} tokens on ${getEmbeddingModelName()}) so code search uses current chunking.`,
-        risk: `Spends about $${costUsd.toFixed(2)} with the embedding provider. Pages are kept; --no-embed rebuilds the text and symbol metadata for free.`,
-        user_message: `Re-embed ${preview.totalPages} code page(s) for about $${costUsd.toFixed(2)}? (--no-embed does the free text-only rebuild instead.)`,
+        what: previewMsg,
+        why: `Rebuilds code chunks and their embeddings (~${preview.totalTokens.toLocaleString()} tokens on ${route}) so code search uses current chunking.`,
+        risk: `Spends money (${showCost(costUsd)}) with the embedding provider. Pages are kept; --no-embed rebuilds the text and symbol metadata for free.`,
+        user_message: `Re-embed? ${previewMsg} (--no-embed does the free text-only rebuild instead.)`,
         argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y')],
         preview_argv: ['gbrain', 'reindex-code', ...args.filter(a => a !== '--yes' && a !== '-y' && a !== '--json'), '--dry-run', '--json'],
         est_usd: costUsd,
-        args,
+        args: consentArgs,
       }, { json, env: engineConsentEnv(engine, await tokenmaxUncappedEnv(engine, maxCostUsd !== undefined)) });
       if (!auth) return;
       if (auth.via === 'tokenmax' && json) {
@@ -529,16 +542,24 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
         capSource = auth.cap_source ?? undefined;
       }
     }
+    if (maxCostUsd !== undefined && costUsd !== null && costUsd > maxCostUsd) {
+      writeCliError(opError('cost_cap_exceeded',
+        `${previewMsg} Projected: ${showCost(costUsd)}, above the ${formatUsdAmount(maxCostUsd)} cap. Nothing ran; spent: $0.00.`,
+        'Ask the user before raising --max-usd or rebuild free with --no-embed.'), 'reindex-code', { json });
+      setCliExitVerdict(1);
+      return;
+    }
   }
 
-  const result = await runReindexCode(engine, { sourceId, yes, json, force, noEmbed, maxCostUsd, capSource, workers });
+  const result = await runReindexCode(engine, { sourceId, yes, json, force, noEmbed, maxCostUsd, capSource, workers, pricingOverrides });
+  if (result.status === 'budget_exhausted') setCliExitVerdict(BUDGET_STOP_EXIT_CODE);
   if (json) {
     console.log(JSON.stringify(result));
   } else {
     console.log(
       `reindex-code: ${result.reindexed} reindexed, ${result.skipped} skipped, ${result.failed} failed ` +
         `(${result.codePages} total code pages, ~${result.totalTokens.toLocaleString()} tokens, ` +
-        `est. $${result.costUsd.toFixed(2)}).`,
+        `est. ${showCost(result.costUsd)}).`,
     );
     // #3970: an all-skipped pass without --force is usually someone trying to
     // heal missing chunk metadata — point at the flag that actually does it.
