@@ -18,7 +18,8 @@
  *    (src/core/code-reference-links.ts); the SQL engines run the shared statement unchanged.
  *  - Skips (third case): a cited code page that is missing, or that lives only in another source, gets no edge; the
  *    other cited page still gets both. A guide imported into that other source links to the page there.
- *  - Re-import (fourth case): a second import that cites a new line keeps one edge per pair and takes the new context.
+ *  - Soft-deleted code page (fourth case): the statement resolves it, so the typed path reads it too.
+ *  - Re-import (fifth case): a second import that cites a new line keeps one edge per pair and takes the new context.
  *  - Streamed path: c1-carry-code-ref-streamed.slow.test.ts runs the same savepoint through the streamed import.
  *  - Why existing coverage misses it: test/engine-sql-links-code-references.test.ts runs addCodeReferenceLinks on the
  *    SQL engines only, and no parity file imports a page that cites code.
@@ -157,6 +158,20 @@ parityTest('a missing code page and a code page in another source get no edge; t
   return out;
 });
 
+parityTest('a soft-deleted code page in the same source still gets both edges, as the statement resolves it', {
+  methods: ['putPage', 'softDeletePage', 'restorePage', 'transaction', 'getPage', 'getLinks', 'getBacklinks'],
+}, async (raw) => {
+  await fixture(raw);
+  await raw.softDeletePage(CODE, { sourceId: 'default' });
+  const refused: string[] = [];
+  const result = await importFromContent(recordingRefusals(raw, refused), GUIDE, CONTENT, { noEmbed: true });
+  // Link reads hide a soft-deleted endpoint; the restore shows the edges the import wrote while it was deleted.
+  expect(await raw.restorePage(CODE, { sourceId: 'default' })).toBe(true);
+  const rows = await endRows(raw);
+  expect({ status: result.status, refused, codeEdges: codeEdgesOf(rows) }).toEqual({ status: 'imported', refused: [], codeEdges: [...CODE_EDGES].sort() });
+  return { status: result.status, rows };
+});
+
 const REIMPORT = CONTENT.replace('src/core/sync.ts:42', 'src/core/sync.ts:99');
 
 parityTest('a re-import keeps one edge per pair and takes the new context', {
@@ -178,5 +193,5 @@ parityTest('a re-import keeps one edge per pair and takes the new context', {
 test('the Rust arm compares every case of this file', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-code-ref-savepoint.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
 });
