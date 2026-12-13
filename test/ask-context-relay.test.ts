@@ -3917,5 +3917,566 @@ describe('ask-context-relay offline verification suite', () => {
       expect(maskedStatuses.slice(1).every((s) => s === 'unavailable')).toBe(true);
       expect(await pFollower).toEqual(CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult);
     });
+    test('P6 #1 responder lifecycle: short duplicate ask cannot shorten live conflict expiry below longest observed grant', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      let currentNow = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const reqId = 'req-p6-1-short-dup-conflict';
+
+      const longAsk = buildAskEnvelope({ ...baseReq, requestId: reqId, expires: currentNow + 60_000 });
+      const shortDupAsk = buildAskEnvelope({ ...baseReq, requestId: reqId, expires: currentNow + 1_000 });
+      const shortConflictAsk = buildAskEnvelope({
+        ...baseReq,
+        requestId: reqId,
+        question: 'Conflicting short-lived question on the same requestId',
+        expires: currentNow + 1_000,
+      });
+
+      let historyMessages: RelayHistoryMessage[] = [
+        { id: 'long-ask', from: hostPeer, text: JSON.stringify(longAsk), thread_id: null, created_at: null },
+        { id: 'short-dup', from: hostPeer, text: JSON.stringify(shortDupAsk), thread_id: null, created_at: null },
+        { id: 'short-conflict', from: hostPeer, text: JSON.stringify(shortConflictAsk), thread_id: null, created_at: null },
+      ];
+      const sentStatuses: string[] = [];
+
+      const responder = createAskContextResponder({
+        transport: {
+          async relayHistory() {
+            return { messages: [...historyMessages] };
+          },
+          async relaySend({ text }) {
+            const parsed = JSON.parse(text);
+            sentStatuses.push(parsed.status);
+            return { ok: true, id: 'ans-' + sentStatuses.length };
+          },
+        },
+        hostPeer,
+        selfPeer: coordinatorPeer,
+        approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+        now: () => currentNow,
+      });
+
+      // Poll 1 at t=0: observes longAsk (60s), shortDupAsk (1s), and shortConflictAsk (1s) -> answers conflict
+      const p1 = await responder.pollOnce();
+      expect(p1.conflicts).toBe(1);
+      expect(sentStatuses).toEqual(['conflict']);
+
+      // Conflict reply scrolls out; empty poll runs at t=+2s (after 1s copies expired, while 60s grant is STILL live)
+      currentNow = CONTRACT_FIXTURE.nowMs + 2_000;
+      historyMessages = [];
+      await responder.pollOnce();
+
+      // Poll 3 at t=+3s: still-live 60s ask replays -> MUST remain conflict, NEVER answered
+      currentNow = CONTRACT_FIXTURE.nowMs + 3_000;
+      historyMessages = [
+        { id: 'long-ask-replay', from: hostPeer, text: JSON.stringify(longAsk), thread_id: null, created_at: null },
+      ];
+      const p3 = await responder.pollOnce();
+      expect(p3.conflicts).toBe(1);
+      expect(sentStatuses).toEqual(['conflict', 'conflict']);
+
+      // After the 60s grant itself expires (t=+61s) and history is empty, conflict state prunes cleanly
+      currentNow = CONTRACT_FIXTURE.nowMs + 61_000;
+      historyMessages = [];
+      await responder.pollOnce();
+      const postExpiryAsk = buildAskEnvelope({ ...baseReq, requestId: reqId, expires: currentNow + 10_000 });
+      historyMessages = [
+        { id: 'post-expiry', from: hostPeer, text: JSON.stringify(postExpiryAsk), thread_id: null, created_at: null },
+      ];
+      const p5 = await responder.pollOnce();
+      expect(p5.conflicts).toBe(0);
+      expect(p5.answered).toBe(1);
+      expect(sentStatuses).toEqual(['conflict', 'conflict', 'answered']);
+    });
+
+    test('P6 #2 lookup lifecycle: lost send ACK never blocks retries from reading verified answer in history', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const nowMs = CONTRACT_FIXTURE.nowMs;
+      const req: LookupRequest = {
+        ...CONTRACT_FIXTURE.vectors.turn1Answered.request,
+        requestId: 'req-p6-2-lost-ack',
+        expires: nowMs + 60_000,
+      };
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+      const ask = buildAskEnvelope(req);
+      const ans = buildAnswerEnvelope(ask, expected);
+
+      const history: RelayHistoryMessage[] = [];
+      let historyCalls = 0;
+      let sendCalls = 0;
+      const releaseNever = Promise.withResolvers<RelaySendResult>();
+
+      const lookup = createAskContextLookup({
+        transport: {
+          async relayHistory() {
+            historyCalls++;
+            return { messages: [...history] };
+          },
+          async relaySend({ text }) {
+            sendCalls++;
+            // Send commits to broker history, then its ACK promise never settles
+            history.push({ id: 'committed-ask', from: hostPeer, text, thread_id: null, created_at: null });
+            return await releaseNever.promise;
+          },
+        },
+        coordinatorPeer,
+        selfPeer: hostPeer,
+        waitBudgetMs: 40,
+        callTimeoutMs: 1500,
+        initialPollMs: 10,
+        maxPollMs: 15,
+        maxPollsPerCall: 4,
+        now: () => nowMs,
+      });
+
+      // Attempt 1: sends ask (committed to broker, ACK never settles), wait budget (40ms) expires -> pending
+      const r1 = await lookup(req);
+      expect(r1).toEqual({ status: 'pending' });
+      expect(sendCalls).toBe(1);
+      const readsAfterAttempt1 = historyCalls;
+
+      // Coordinator now posts verified answer while send #1 ACK is STILL unsettled
+      history.push({ id: 'posted-ans', from: coordinatorPeer, text: JSON.stringify(ans), thread_id: null, created_at: null });
+
+      // Retries with waitBudgetMs (40ms) < callTimeoutMs (1500ms) MUST read history and return verified answer immediately, without duplicate sends
+      const r2 = await lookup(req);
+      expect(r2).toEqual(expected);
+      expect(sendCalls).toBe(1);
+      expect(historyCalls).toBeGreaterThan(readsAfterAttempt1);
+
+      // Clean up unsettled promise so test exits cleanly
+      releaseNever.resolve({ ok: true, id: 'late-ack' });
+    });
+
+    test('P6 #3 responder lifecycle: unserved asks get a turn even when all earlier replays succeed across lanes', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const nowMs = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const lanes = ['lane-1', 'lane-2', 'lane-3'] as const;
+
+      // 102 distinct asks split evenly across two secondary lanes (51 on lane-2, 51 on lane-3)
+      const asks = Array.from({ length: 102 }, (_, i) =>
+        buildAskEnvelope({
+          ...baseReq,
+          requestId: 'req-p6-3-fair-' + String(i).padStart(3, '0'),
+          expires: nowMs + 60_000 + i * 100,
+        }),
+      );
+      const laneHist = new Map<string, RelayHistoryMessage[]>(lanes.map((l) => [l, []]));
+      for (let i = 0; i < 51; i += 1) {
+        laneHist.get('lane-2')!.push({ id: 'a2-' + i, from: hostPeer, lane: 'lane-2', text: JSON.stringify(asks[i]!), thread_id: null, created_at: null });
+      }
+      for (let i = 51; i < 102; i += 1) {
+        laneHist.get('lane-3')!.push({ id: 'a3-' + i, from: hostPeer, lane: 'lane-3', text: JSON.stringify(asks[i]!), thread_id: null, created_at: null });
+      }
+
+      const servedIds = new Set<string>();
+      let totalSends = 0;
+      const responder = createAskContextResponder({
+        transport: {
+          async relayHistory(args) {
+            return { messages: [...(laneHist.get(args.lane ?? 'lane-1') ?? [])].slice(-100) };
+          },
+          async relaySend({ text, lane }) {
+            totalSends++;
+            const parsed = JSON.parse(text);
+            servedIds.add(parsed.requestId);
+            const target = laneHist.get(lane ?? 'lane-1')!;
+            target.push({ id: 'reply-' + totalSends, from: coordinatorPeer, lane: lane ?? 'lane-1', text, thread_id: null, created_at: null });
+            if (target.length > 100) target.shift(); // evicts oldest reply on lane-1 after 100 replies!
+            return { ok: true, id: 'reply-' + totalSends };
+          },
+        },
+        hostPeer,
+        selfPeer: coordinatorPeer,
+        approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+        laneMode: { kind: 'explicit', lanes: [...lanes] },
+        maxResponsesPerPoll: 1,
+        now: () => nowMs,
+      });
+
+      // Every one of the 102 distinct asks MUST be served within 102 polls (never starved by scrolled-out replays of asks 1..101)
+      for (let poll = 0; poll < 102; poll += 1) {
+        const res = await responder.pollOnce();
+        expect(res.answered).toBe(1);
+        expect(res.errors).toBe(0);
+      }
+      expect(totalSends).toBe(102);
+      expect(servedIds.size).toBe(102);
+      expect(servedIds.has(asks[101]!.requestId)).toBe(true);
+    });
+
+    test('P6 #4 lookup lifecycle: live unsettled sends are never evicted at capacity (backpressure preserves dedup)', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const nowMs = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+      const releaseAll = Promise.withResolvers<void>();
+      const history: RelayHistoryMessage[] = [];
+      const committedIds: string[] = [];
+      let sendStartedCount = 0;
+      const reached256 = Promise.withResolvers<void>();
+
+      const lookup = createAskContextLookup({
+        transport: {
+          async relayHistory() {
+            return { messages: [...history] };
+          },
+          async relaySend({ text }) {
+            sendStartedCount++;
+            if (sendStartedCount === 256) reached256.resolve();
+            const parsed = JSON.parse(text);
+            await releaseAll.promise;
+            committedIds.push(parsed.requestId);
+            return { ok: true, id: 'commit-' + committedIds.length };
+          },
+        },
+        coordinatorPeer,
+        selfPeer: hostPeer,
+        waitBudgetMs: 500,
+        callTimeoutMs: 500,
+        initialPollMs: 5,
+        maxPollMs: 10,
+        maxPollsPerCall: 2,
+        now: () => nowMs,
+      });
+
+      // Fill all 256 unsettled live send slots and cancel their callers while transport is still committing
+      const reqs = Array.from({ length: 257 }, (_, i) => ({
+        ...baseReq,
+        requestId: 'req-p6-4-cap-' + String(i).padStart(3, '0'),
+        expires: nowMs + 60_000,
+      }));
+      const controllers = Array.from({ length: 256 }, () => new AbortController());
+      const first256 = controllers.map((ac, i) => lookup(reqs[i]!, { signal: ac.signal }));
+      await reached256.promise;
+      for (const ac of controllers) ac.abort(new Error('cancel-while-committing'));
+      const settled256 = await Promise.all(first256);
+      expect(settled256.every((r) => 'status' in r && r.status === 'pending')).toBe(true);
+      expect(sendStartedCount).toBe(256);
+
+      // 257th distinct ask hits capacity backpressure: MUST NOT evict ID #0 and MUST NOT emit a 257th send before a slot frees
+      const ac257 = new AbortController();
+      const p257 = lookup(reqs[256]!, { signal: ac257.signal });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(sendStartedCount).toBe(256);
+      ac257.abort(new Error('cancel-backpressured-257'));
+      expect(await p257).toEqual({ status: 'pending' });
+      expect(sendStartedCount).toBe(256);
+
+      // Retrying ID #0 while all 256 are still unsettled MUST stay deduplicated (no duplicate send!)
+      const acRetry0 = new AbortController();
+      const pRetry0 = lookup(reqs[0]!, { signal: acRetry0.signal });
+      await new Promise((r) => setTimeout(r, 20));
+      acRetry0.abort(new Error('cancel-retry-0'));
+      expect(await pRetry0).toEqual({ status: 'pending' });
+      expect(sendStartedCount).toBe(256);
+
+      // Meanwhile, an ask whose verified answer is ALREADY in history remains readable even at 256/256 capacity!
+      const alreadyAnsweredReq: LookupRequest = { ...baseReq, requestId: 'req-p6-4-preanswered', expires: nowMs + 60_000 };
+      const alreadyAnsweredEnv = buildAnswerEnvelope(buildAskEnvelope(alreadyAnsweredReq), expected);
+      history.push({ id: 'pre-ans', from: coordinatorPeer, text: JSON.stringify(alreadyAnsweredEnv), thread_id: null, created_at: null });
+      expect(await lookup(alreadyAnsweredReq)).toEqual(expected);
+
+      // Release transport: exact 256 commits (zero duplicates for ID #0!), then ID #256 immediately admits and commits (257 total)
+      releaseAll.resolve();
+      await new Promise((r) => setTimeout(r, 15));
+      expect(committedIds.length).toBe(256);
+      expect(new Set(committedIds).size).toBe(256);
+
+      const ans257 = buildAnswerEnvelope(buildAskEnvelope(reqs[256]!), expected);
+      const p257Final = lookup(reqs[256]!);
+      await new Promise((r) => setTimeout(r, 15));
+      history.push({ id: 'ans-257', from: coordinatorPeer, text: JSON.stringify(ans257), thread_id: null, created_at: null });
+      expect(await p257Final).toEqual(expected);
+      expect(committedIds.length).toBe(257);
+      expect(new Set(committedIds).size).toBe(257);
+    });
+
+    test('P6 #5 lookup lifecycle: synchronous caller abort during relayHistory startup cancels transport immediately', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const nowMs = CONTRACT_FIXTURE.nowMs;
+      const req: LookupRequest = {
+        ...CONTRACT_FIXTURE.vectors.turn1Answered.request,
+        requestId: 'req-p6-5-sync-abort',
+        expires: nowMs + 60_000,
+      };
+      const callerAc = new AbortController();
+      let transportSignalAborted = false;
+
+      const lookup = createAskContextLookup({
+        transport: {
+          relayHistory(_args, opts) {
+            callerAc.abort(new Error('sync-abort-during-startup'));
+            return new Promise((_resolve, reject) => {
+              if (opts?.signal?.aborted) {
+                transportSignalAborted = true;
+                reject(opts.signal.reason);
+                return;
+              }
+              opts?.signal?.addEventListener('abort', () => {
+                transportSignalAborted = true;
+                reject(opts.signal!.reason);
+              }, { once: true });
+            });
+          },
+          async relaySend() {
+            throw new Error('should not send');
+          },
+        },
+        coordinatorPeer,
+        selfPeer: hostPeer,
+        waitBudgetMs: 1000,
+        callTimeoutMs: 700,
+        now: () => nowMs,
+      });
+
+      const t0 = Date.now();
+      const res = await lookup(req, { signal: callerAc.signal });
+      const elapsed = Date.now() - t0;
+      expect(res).toEqual({ status: 'pending' });
+      expect(transportSignalAborted).toBe(true);
+      expect(elapsed).toBeLessThan(200);
+    });
+
+    test('P6 #6 combined deterministic schedule: expiry transitions, mixed retries, failures, successes, masked fallback delivery, and send capacity backpressure', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      let currentNow = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+      const lanes = ['lane-1', 'lane-2', 'lane-3'] as const;
+
+      // 1) Multi-lane responder history combining:
+      //    - 104 asks across lane-2 (52) & lane-3 (52): 20 failing, 1 masked-excerpt -> compact fallback, 1 short-dup+long-grant conflict, 82 healthy
+      //    - Replies land on lane-1 (100-msg cap) so replies scroll out while asks remain visible on lane-2/lane-3!
+      const laneHist = new Map<string, RelayHistoryMessage[]>(lanes.map((l) => [l, []]));
+      const failingReqs = Array.from({ length: 20 }, (_, i) => ({
+        ...baseReq,
+        requestId: 'req-sched-fail-' + String(i).padStart(2, '0'),
+        expires: currentNow + 60_000 + i * 10,
+      }));
+      const failingWireIds = new Set(failingReqs.map((r) => buildAskEnvelope(r).requestId));
+
+      const maskedReq: LookupRequest = { ...baseReq, requestId: 'req-sched-masked', expires: currentNow + 50_000 };
+      const maskedAsk = buildAskEnvelope(maskedReq);
+
+      const conflictReqLong: LookupRequest = { ...baseReq, requestId: 'req-sched-conflict', expires: currentNow + 60_000 };
+      const conflictAskLong = buildAskEnvelope(conflictReqLong);
+      const conflictAskShortDup = buildAskEnvelope({ ...conflictReqLong, expires: currentNow + 1_000 });
+      const conflictAskShortOther = buildAskEnvelope({ ...conflictReqLong, question: 'Different short conflict question', expires: currentNow + 1_000 });
+
+      const healthyReqs = Array.from({ length: 82 }, (_, i) => ({
+        ...baseReq,
+        requestId: 'req-sched-ok-' + String(i).padStart(3, '0'),
+        expires: currentNow + 65_000 + i * 10,
+      }));
+      const healthyWireIds = new Set(healthyReqs.map((r) => buildAskEnvelope(r).requestId));
+
+      // Place failing + masked + conflict asks on lane-2, healthy asks across lane-2 & lane-3
+      const l2 = laneHist.get('lane-2')!;
+      const l3 = laneHist.get('lane-3')!;
+      l2.push(
+        { id: 'c-long', from: hostPeer, lane: 'lane-2', text: JSON.stringify(conflictAskLong), thread_id: null, created_at: null },
+        { id: 'c-sdup', from: hostPeer, lane: 'lane-2', text: JSON.stringify(conflictAskShortDup), thread_id: null, created_at: null },
+        { id: 'c-soth', from: hostPeer, lane: 'lane-2', text: JSON.stringify(conflictAskShortOther), thread_id: null, created_at: null },
+        { id: 'm-ask', from: hostPeer, lane: 'lane-2', text: JSON.stringify(maskedAsk), thread_id: null, created_at: null },
+      );
+      for (const r of failingReqs) {
+        l2.push({ id: 'f-' + r.requestId, from: hostPeer, lane: 'lane-2', text: JSON.stringify(buildAskEnvelope(r)), thread_id: null, created_at: null });
+      }
+      for (let i = 0; i < 28; i += 1) {
+        l2.push({ id: 'h2-' + i, from: hostPeer, lane: 'lane-2', text: JSON.stringify(buildAskEnvelope(healthyReqs[i]!)), thread_id: null, created_at: null });
+      }
+      for (let i = 28; i < 82; i += 1) {
+        l3.push({ id: 'h3-' + i, from: hostPeer, lane: 'lane-3', text: JSON.stringify(buildAskEnvelope(healthyReqs[i]!)), thread_id: null, created_at: null });
+      }
+
+      let maskedCompactFails = 1;
+      let maskedDelivered = false;
+      const maskedAttemptedStatuses: string[] = [];
+      const conflictStatuses: string[] = [];
+      const servedHealthy = new Set<string>();
+      const responder = createAskContextResponder({
+        transport: {
+          async relayHistory(args) {
+            return { messages: [...(laneHist.get(args.lane ?? 'lane-1') ?? [])].slice(-100) };
+          },
+          async relaySend({ text, lane }) {
+            const parsed = JSON.parse(text);
+            if (failingWireIds.has(parsed.requestId)) return { ok: false };
+            if (parsed.requestId === maskedAsk.requestId) {
+              maskedAttemptedStatuses.push(parsed.status);
+              if (parsed.status === 'answered') return { ok: true, credentials_masked: true };
+              if (maskedCompactFails > 0) {
+                maskedCompactFails--;
+                return { ok: true, credentials_masked: true };
+              }
+              maskedDelivered = true;
+            }
+            if (parsed.requestId === conflictAskLong.requestId) {
+              conflictStatuses.push(parsed.status);
+            }
+            if (healthyWireIds.has(parsed.requestId)) {
+              servedHealthy.add(parsed.requestId);
+            }
+            const target = laneHist.get(lane ?? 'lane-1')!;
+            target.push({ id: 'r-' + target.length + '-' + parsed.requestId, from: coordinatorPeer, lane: lane ?? 'lane-1', text, thread_id: null, created_at: null });
+            if (target.length > 100) target.shift();
+            return { ok: true, id: 'ok-' + parsed.requestId };
+          },
+        },
+        hostPeer,
+        selfPeer: coordinatorPeer,
+        approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+        laneMode: { kind: 'explicit', lanes: [...lanes] },
+        maxResponsesPerPoll: 1,
+        now: () => currentNow,
+      });
+
+      // Poll 1 at t=0 handles conflict (earliest 1s copy), records conflict with 60s max expiry
+      await responder.pollOnce();
+      expect(conflictStatuses).toEqual(['conflict']);
+
+      // Advance clock to t=+2s so 1s conflict copies expire while 60s conflict grant stays live; run 110 polls
+      currentNow = CONTRACT_FIXTURE.nowMs + 2_000;
+      for (let i = 0; i < 110; i += 1) {
+        await responder.pollOnce();
+      }
+      // Every single one of the 82 healthy asks MUST have been served despite 20 failing asks and scrolled-out replies!
+      expect(servedHealthy.size).toBe(82);
+
+      // Run one more round so masked compact fallback succeeds once transient masking clears, and verify delivery in history!
+      for (let i = 0; i < 110 && !maskedDelivered; i += 1) {
+        await responder.pollOnce();
+      }
+      expect(maskedDelivered).toBe(true);
+      expect(maskedAttemptedStatuses[0]).toBe('answered');
+      expect(maskedAttemptedStatuses.slice(1).every((s) => s === 'unavailable')).toBe(true);
+      expect(
+        laneHist.get('lane-1')!.some((m) => {
+          if (m.from !== coordinatorPeer || typeof m.text !== 'string') return false;
+          const env = parseWireEnvelope(m.text);
+          return env?.kind === 'answer' && env.requestId === maskedAsk.requestId && env.status === 'unavailable';
+        }),
+      ).toBe(true);
+
+      // Push enough replies to ensure original conflict answer scrolled out of lane-1, run an empty poll, then replay longAsk -> MUST still return conflict!
+      const savedL2 = [...laneHist.get('lane-2')!];
+      const savedL3 = [...laneHist.get('lane-3')!];
+      laneHist.set('lane-1', []);
+      laneHist.set('lane-2', []);
+      laneHist.set('lane-3', []);
+      currentNow = CONTRACT_FIXTURE.nowMs + 5_000;
+      await responder.pollOnce();
+      laneHist.set('lane-2', [{ id: 'c-long-late', from: hostPeer, lane: 'lane-2', text: JSON.stringify(conflictAskLong), thread_id: null, created_at: null }]);
+      await responder.pollOnce();
+      expect(conflictStatuses).toEqual(['conflict', 'conflict']);
+      expect(savedL2.length + savedL3.length).toBeGreaterThan(100);
+
+      // 2) Lookup side: mix rejected mid-flight send retry + lost-ACK send + 256-slot capacity backpressure -> zero duplicate sends, verified answers read!
+      const lookupHistory: RelayHistoryMessage[] = [];
+      const gateCap = Promise.withResolvers<void>();
+      const gateLostAck = Promise.withResolvers<RelaySendResult>();
+      const gateFailOnce = Promise.withResolvers<RelaySendResult>();
+      const sendCounts = new Map<string, number>();
+      let capStarted = 0;
+      const capFull = Promise.withResolvers<void>();
+
+      const lookupNow = CONTRACT_FIXTURE.nowMs;
+      const lostAckReq: LookupRequest = { ...baseReq, requestId: 'req-sched-lost-ack', expires: lookupNow + 60_000 };
+      const failOnceReq: LookupRequest = { ...baseReq, requestId: 'req-sched-fail-once', expires: lookupNow + 60_000 };
+      const lostAckWire = buildAskEnvelope(lostAckReq).requestId;
+      const failOnceWire = buildAskEnvelope(failOnceReq).requestId;
+      let failOnceAttempts = 0;
+
+      const lookup = createAskContextLookup({
+        transport: {
+          async relayHistory() {
+            return { messages: [...lookupHistory] };
+          },
+          async relaySend({ text }) {
+            const parsed = JSON.parse(text);
+            sendCounts.set(parsed.requestId, (sendCounts.get(parsed.requestId) ?? 0) + 1);
+            if (parsed.requestId === lostAckWire) {
+              lookupHistory.push({ id: 'lost-ask', from: hostPeer, text, thread_id: null, created_at: null });
+              return await gateLostAck.promise;
+            }
+            if (parsed.requestId === failOnceWire) {
+              failOnceAttempts++;
+              if (failOnceAttempts === 1) return await gateFailOnce.promise;
+              lookupHistory.push({
+                id: 'fail-once-ans',
+                from: coordinatorPeer,
+                text: JSON.stringify(buildAnswerEnvelope(buildAskEnvelope(failOnceReq), expected)),
+                thread_id: null,
+                created_at: null,
+              });
+              return { ok: true, id: 'fail-once-ok' };
+            }
+            capStarted++;
+            if (capStarted === 254) capFull.resolve();
+            await gateCap.promise;
+            return { ok: true, id: 'cap-ok' };
+          },
+        },
+        coordinatorPeer,
+        selfPeer: hostPeer,
+        waitBudgetMs: 45,
+        callTimeoutMs: 1500,
+        initialPollMs: 5,
+        maxPollMs: 10,
+        maxPollsPerCall: 8,
+        now: () => lookupNow,
+      });
+
+      // Slot 1: lostAckReq (commits, ACK never settles); Slot 2: failOnceReq (caller cancels, later rejects); Slots 3..256: 254 backpressure fillers -> total 256 live unsettled!
+      expect(await lookup(lostAckReq)).toEqual({ status: 'pending' });
+      const failAc = new AbortController();
+      const pFail1 = lookup(failOnceReq, { signal: failAc.signal });
+      await new Promise((r) => setTimeout(r, 10));
+      failAc.abort(new Error('cancel-fail-once'));
+      expect(await pFail1).toEqual({ status: 'pending' });
+
+      const capAcs = Array.from({ length: 254 }, () => new AbortController());
+      const capReqs = Array.from({ length: 254 }, (_, i) => ({
+        ...baseReq,
+        requestId: 'req-sched-cap-' + String(i).padStart(3, '0'),
+        expires: lookupNow + 60_000,
+      }));
+      const capPromises = capAcs.map((ac, i) => lookup(capReqs[i]!, { signal: ac.signal }));
+      await capFull.promise;
+      for (const ac of capAcs) ac.abort(new Error('cancel-cap'));
+      await Promise.all(capPromises);
+
+      // At 256/256 capacity: 257th ask is backpressured (0 sends), while lostAckReq STILL reads its posted verified answer immediately!
+      const extraReq: LookupRequest = { ...baseReq, requestId: 'req-sched-extra-257', expires: lookupNow + 60_000 };
+      const extraAc = new AbortController();
+      const pExtra = lookup(extraReq, { signal: extraAc.signal });
+      await new Promise((r) => setTimeout(r, 15));
+      extraAc.abort(new Error('cancel-extra'));
+      expect(await pExtra).toEqual({ status: 'pending' });
+      expect(sendCounts.get(buildAskEnvelope(extraReq).requestId) ?? 0).toBe(0);
+
+      lookupHistory.push({
+        id: 'lost-ans',
+        from: coordinatorPeer,
+        text: JSON.stringify(buildAnswerEnvelope(buildAskEnvelope(lostAckReq), expected)),
+        thread_id: null,
+        created_at: null,
+      });
+      expect(await lookup(lostAckReq)).toEqual(expected);
+      expect(sendCounts.get(lostAckWire)).toBe(1);
+
+      // Reject failOnceReq's first send -> frees 1 slot -> retrying failOnceReq cleanly sends attempt #2 and gets verified answer!
+      gateFailOnce.reject(new Error('transient-transport-failure'));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(await lookup(failOnceReq)).toEqual(expected);
+      expect(sendCounts.get(failOnceWire)).toBe(2);
+
+      // Release all remaining pending sends cleanly
+      gateCap.resolve();
+      gateLostAck.resolve({ ok: true, id: 'late-lost-ack' });
+    });
   });
 });
