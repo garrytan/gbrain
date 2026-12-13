@@ -16,7 +16,7 @@ import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { forwardWholeOperation } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { engineSwapFence } from '../src/core/rust-engine/swap-fence-op.ts';
-import { defaultStoreFence } from '../src/commands/engine-swap.ts';
+import { defaultStoreFence, defaultStoreIdentity } from '../src/commands/engine-swap.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
 
@@ -106,6 +106,28 @@ let root: string;
     await engine.disconnect().catch(() => undefined);
     expect(failure).not.toBeNull();
     expect(readdirSync(dir).filter(f => f === 'FORMAT' || f === 'records.redb')).toEqual([]);
+  }, 60_000);
+
+  test('a fence call that names a brain id writes nothing on a store holding another brain, through the owner and without one (MIG-01)', async () => {
+    const dir = join(root, 'bound');
+    const owner: RustEngine = openRustEngine({ addon, databasePath: dir });
+    await owner.connect({ engine: 'pglite', database_path: dir } as never);
+    const fence = defaultStoreFence(dir, { env: ADDON_ENV });
+    const held = (await defaultStoreIdentity(dir, { env: ADDON_ENV })());
+    try {
+      expect(await codeOf(fence('install', 'run-b', 'another-brain'))).toBe('store_replaced');
+      expect(await fence('read', 'run-b')).toBeNull();
+      await owner.putPage('notes/not-fenced', page('not fenced'));
+      expect((await fence('install', 'run-b', held))?.run_id).toBe('run-b');
+      expect(await codeOf(fence('accept', 'run-b', 'another-brain'))).toBe('store_replaced');
+      expect(await fence('read', 'run-b', held)).toMatchObject({ run_id: 'run-b', state: 'fenced' });
+    } finally {
+      await owner.disconnect();
+    }
+    // No owner: the call opens the store itself and checks it the same way.
+    expect(await codeOf(fence('accept', 'run-b', 'another-brain'))).toBe('store_replaced');
+    expect(await fence('read', 'run-b')).toMatchObject({ run_id: 'run-b', state: 'fenced' });
+    expect(await fence('accept', 'run-b', held)).toMatchObject({ run_id: 'run-b', state: 'accepted' });
   }, 60_000);
 
   test('a remote caller is refused in process and over the owner socket, and no fence is put in place', async () => {

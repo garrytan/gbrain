@@ -600,9 +600,14 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     w.deps.onStep = (step) => { if (step === 'store_fenced') swapTo(w, other); };
     await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'verification_incomplete'));
     const back = readSwapRecord(w.deps.recordPath)!;
-    expect({ state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ state: 'verified', code: 'store_replaced', switched: null });
+    expect({ state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ state: 'fenced', code: 'store_replaced', switched: null });
     expect(configEngine(w)).toBe('pglite');
     expect(await primaryFenced(w.primary, back.run_id)).toBe(true);
+    // Nothing was switched, so the run went back to the fenced step: --resume verifies the store at the path and finishes on it.
+    w.deps.onStep = undefined;
+    const done = await inHome(w, async () => runSwapStates(back, w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(done.verify!.store).toEqual({ brain_id: await storeIdentityOf(other) });
   }, 120_000);
 
   test('MIG-01: a store replaced after the destination comparison and before the publish is refused, with nothing switched', async () => {
@@ -613,8 +618,26 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     w.deps.remoteMcpConfigured = () => { if (++calls === 2) swapTo(w, other); return false; };
     await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'verification_incomplete'));
     const back = readSwapRecord(w.deps.recordPath)!;
-    expect({ calls, state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ calls: 2, state: 'verified', code: 'store_replaced', switched: null });
+    expect({ calls, state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ calls: 2, state: 'fenced', code: 'store_replaced', switched: null });
     expect(configEngine(w)).toBe('pglite');
+    const done = await inHome(w, async () => runSwapStates(back, w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(done.verify!.store).toEqual({ brain_id: await storeIdentityOf(other) });
+  }, 120_000);
+
+  test('MIG-01: a store replaced while the run stopped at verified is found before anything is fenced on it, and --resume verifies it again', async () => {
+    const { w, stopped } = await stopAtVerified();
+    const other = await replacementStore(w);
+    swapTo(w, other);
+    await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'verification_incomplete'));
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: back.state, code: back.error?.code, switched: back.switch ?? null }).toEqual({ state: 'fenced', code: 'store_replaced', switched: null });
+    expect(await other.rpc<unknown>('swapFence', { op: 'read' })).toBeNull();
+    expect(configEngine(w)).toBe('pglite');
+    const done = await inHome(w, async () => runSwapStates(back, w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(done.verify!.store).toEqual({ brain_id: await storeIdentityOf(other) });
+    expect(configEngine(w)).toBe('rust');
   }, 120_000);
 
   test('MIG-01: a run recorded switched whose store was replaced is not fenced or accepted on the new store', async () => {
@@ -628,6 +651,30 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     await inHome(w, async () => expectRefused(runSwapStates(stopped, w.deps), 'verification_incomplete'));
     const back = readSwapRecord(w.deps.recordPath)!;
     expect({ state: back.state, code: back.error?.code, unfenced: Boolean(back.unfenced_switch) }).toEqual({ state: 'switched', code: 'store_replaced', unfenced: false });
+    expect(await other.rpc<unknown>('swapFence', { op: 'read' })).toBeNull();
+  }, 120_000);
+
+  test('MIG-01: a switched run whose store is replaced after its identity check is not fenced or accepted: each fence call names the store it expects', async () => {
+    let armed = true;
+    const w = await open({ beforeState: (s) => { if (armed && s === 'switched') { armed = false; throw new Error('killed'); } } });
+    await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, () => null));
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('switched');
+    const other = await replacementStore(w);
+    const verified = await storeIdentityOf(w.rig);
+    // The identity check still sees the verified store; the store at the path is replaced right after it.
+    let checked = false;
+    w.deps.storeIdentity = async () => { checked = true; return verified; };
+    const atPath = (): FollowRig => (checked ? other : w.rig);
+    // The store fence the way the real one answers: a call that names a brain id is refused, with nothing written, on a store holding another.
+    w.deps.storeFence = async (op, runId, expectBrainId?: string) => {
+      const holds = await storeIdentityOf(atPath());
+      if (expectBrainId !== undefined && holds !== expectBrainId) throw Object.assign(new Error(`the store holds brain ${holds}`), { code: 'store_replaced' });
+      return (await atPath().rpc<unknown>('swapFence', { op, runId })) as never;
+    };
+    await inHome(w, async () => expectRefused(runSwapStates(stopped, w.deps), 'verification_incomplete'));
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect({ checked, state: back.state, code: back.error?.code, unfenced: Boolean(back.unfenced_switch) }).toEqual({ checked: true, state: 'switched', code: 'store_replaced', unfenced: false });
     expect(await other.rpc<unknown>('swapFence', { op: 'read' })).toBeNull();
   }, 120_000);
 
