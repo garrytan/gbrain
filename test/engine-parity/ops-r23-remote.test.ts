@@ -12,14 +12,20 @@
  *    proves only the by-id member read, because the whole operation could not run on the served arm.
  *  - Seam: none. The brain is empty; the caller is a legacy token with a default source grant.
  *
+ * Contract 1b: a remote household_due on a brain with one household bill answers that bill on every SQL arm and in process;
+ *  a served Rust route stops on a typed refusal that names the member list read (listActiveAccessMembers), which the brain
+ *  owner does not serve to a second process. That stop is a named residual, not a pass.
+ *
  * Contract 2: a remote ontology_dimensions (which filters private and diary facts) reads raw SQL, which the Rust engine
  * refuses; the refusal that reaches the caller names the operation and the capability, never only the raw statement.
  */
 import { describe, expect } from 'bun:test';
-import { parityArms } from './harness.ts';
+import { MultiuserStopError, parityArms } from './harness.ts';
+import { rustServedRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { handleToolCall } from '../../src/mcp/server.ts';
 import { mintLegacyToken } from '../../src/core/token-mint.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -46,6 +52,10 @@ async function http(engine: BrainEngine, tool: string, params: Record<string, un
   return { ok: true, body };
 }
 
+/** A served Rust route refuses the member list read a non-empty household_due makes for its placement check. */
+const HOUSEHOLD_MEMBERS_SERVED_STOP = { code: 'engine_capability_missing', message: 'listActiveAccessMembers cannot run from a second process',
+  owner: 'multi-user Rust unit B (owner IPC read for listActiveAccessMembers; residual named in EMBER-mu-r23-2 C2)', due: '2027-01-15', served: true } as const;
+
 describe('engine parity: ops r23 remote reads', () => {
   parityTest('a remote household_due on a brain with no household pages answers complete and empty, without reading the member list',
     { methods: ['listPages'] }, async (engine) => {
@@ -54,6 +64,23 @@ describe('engine parity: ops r23 remote reads', () => {
       expect(due.ok).toBe(true);
       expect(due.body.items ?? []).toEqual([]);
       return { ok: due.ok, state: due.body.state, items: due.body.items ?? [], counts: due.body.counts };
+    });
+
+  parityTest('a remote household_due on a brain with one household bill answers that bill, or on a served Rust route stops on a typed refusal at the member list read',
+    { methods: ['listPages'], rustMultiuserStop: HOUSEHOLD_MEMBERS_SERVED_STOP }, async (engine, backend) => {
+      await handleToolCall(engine, 'household_add', { kind: 'bill', title: 'Water bill', due: '2026-11-28', recurs: 'monthly' });
+      const auth = await authFor(engine, 'household-reader');
+      const due = await http(engine, 'household_due', { as_of: '2026-12-01' }, auth, 'return');
+      if (backend === 'rust' && rustServedRequested() && due.code === HOUSEHOLD_MEMBERS_SERVED_STOP.code) {
+        // The placement check reads the member list (listActiveAccessMembers), which the brain owner does not serve to a
+        // second process; the stop is typed and names that read. Serving it is a residual (EMBER-mu-r23-2 C2).
+        expect(String(due.body.detail)).toContain('member=listActiveAccessMembers');
+        throw new MultiuserStopError(String(due.code), String(due.body.message));
+      }
+      expect(due.ok).toBe(true);
+      const items = (due.body.items ?? []).map((i: any) => ({ slug: i.slug, state: i.state, next_due: i.next_due, score: i.score }));
+      expect(items).toEqual([{ slug: 'household/money/bill/water-bill', state: 'overdue', next_due: '2026-11-28', score: 59 }]);
+      return { state: due.body.state, items, counts: due.body.counts };
     });
 
   parityTest('a remote ontology_dimensions on an empty brain answers no dimensions, or on the Rust engine stops with a refusal that names the operation',

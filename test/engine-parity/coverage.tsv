@@ -189,7 +189,7 @@ softDeletePage	pages	yes	414	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	23	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	16	no	yes	yes	serves
-listPages	pages	yes	64	yes	yes	yes	serves
+listPages	pages	yes	65	yes	yes	yes	serves
 findPages	pages	yes	7	no	yes	yes	serves
 listKnownNames	pages	yes	2	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	7	no	yes	yes	serves
