@@ -6,6 +6,7 @@ mod common;
 use common::{TempDir, open};
 use gbrain_store::Store;
 use gbrain_store::cli_reads::entities::MentionDueQuery;
+use gbrain_store::error::StoreError;
 use gbrain_store::links::AddLinkOptions;
 use gbrain_store::mention_state::{EntryKeyRow, MentionStatusPatch, PageRevisionInput};
 use gbrain_store::pages::{PageInput, PutPageOptions};
@@ -251,6 +252,164 @@ fn entries_and_plain_mention_links_are_kept_and_removed_per_source() {
         0
     );
     store.clear_mention_source_index("default").unwrap();
+    assert_eq!(
+        store.list_gazetteer_entry_keys("default").unwrap(),
+        Vec::<EntryKeyRow>::new()
+    );
+}
+
+/// The error Postgres raises for a NUL byte in a text parameter: SQLSTATE 22021 (`invalid_byte_sequence`) and its own
+/// message, with no member name in front.
+fn nul() -> StoreError {
+    StoreError::new(
+        "invalid_byte_sequence",
+        "invalid byte sequence for encoding \"UTF8\": 0x00",
+    )
+}
+
+/// The Rust engine arm serves none of these members, so no TypeScript parity case can run them: the SQL they stand for
+/// (src/core/mentions/pass.ts) binds each text before it runs, and Postgres refuses a NUL byte there before any check
+/// constraint, foreign key or uuid cast.
+#[test]
+fn a_nul_byte_in_a_bound_text_is_refused_as_postgres_refuses_it_before_any_other_error() {
+    let dir = TempDir::new("mention-nul");
+    let store = open(&dir);
+    let (a, rev_a) = put(&store, "notes/a", "note", "Alpha");
+    let page = |id: i64, revision: &str| PageRevisionInput {
+        id,
+        revision: revision.to_owned(),
+    };
+
+    // scrubPurgedGazetteerEntries: the source, then each slug; an empty slug list still binds the source.
+    for (source, slugs) in [
+        ("def\0ault", vec![]),
+        ("def\0ault", vec!["notes/a".to_owned()]),
+        (
+            "default",
+            vec!["notes/a".to_owned(), "notes/b\0".to_owned()],
+        ),
+    ] {
+        assert_eq!(
+            store
+                .scrub_purged_gazetteer_entries(source, &slugs)
+                .unwrap_err(),
+            nul()
+        );
+    }
+
+    // writeMentionIndexStatus: the state, the fingerprint and the error are bound before the state check constraint runs.
+    for (source, state, fingerprint, error) in [
+        ("def\0ault", "ok", None, None),
+        ("default", "ok\0", None, None),
+        ("default", "nonsense\0", None, None),
+        ("default", "ok", Some("fp\0"), None),
+        ("default", "ok", None, Some("boom\0")),
+    ] {
+        let p: MentionStatusPatch = serde_json::from_value(json!({
+            "state": state, "pending": null, "bumpGeneration": false, "fingerprint": fingerprint,
+            "setFingerprint": false, "error": error,
+        }))
+        .unwrap();
+        assert_eq!(
+            store.write_mention_index_status(source, &p).unwrap_err(),
+            nul()
+        );
+    }
+    assert_eq!(
+        store
+            .read_mention_generations(&["default".to_owned()])
+            .unwrap(),
+        Vec::<Value>::new()
+    );
+
+    // upsertPageAliasState and upsertPageMentionState: the source and every revision are bound before a revision is cast
+    // as a uuid, so a NUL in a later revision beats a malformed earlier one.
+    let bad = page(a, "not-a-uuid");
+    let with_nul = page(a, &format!("{rev_a}\0"));
+    for (source, pages) in [
+        ("def\0ault", vec![page(a, &rev_a)]),
+        ("default", vec![with_nul.clone()]),
+        ("default", vec![bad.clone(), with_nul.clone()]),
+    ] {
+        assert_eq!(
+            store
+                .upsert_page_alias_state(source, &pages, 3)
+                .unwrap_err(),
+            nul()
+        );
+        assert_eq!(
+            store
+                .upsert_page_mention_state(source, &pages, 7, "4")
+                .unwrap_err(),
+            nul()
+        );
+    }
+    assert_eq!(due(&store), 1, "a refused upsert recorded nothing");
+
+    // upsertPageMentionState binds the source, the ids, the revisions, the version and then the generation; a revision is cast
+    // as a uuid only when the statement runs. So a NUL in the source or a revision beats a malformed generation, a NUL in the
+    // generation beats a malformed one, a malformed generation beats a malformed revision, and the generation text is never
+    // read before the earlier parameters.
+    let ok = page(a, &rev_a);
+    for (source, pages, generation) in [
+        ("def\0ault", vec![ok.clone()], "bad"),
+        ("default", vec![with_nul.clone()], "bad"),
+        ("default", vec![bad.clone(), with_nul.clone()], "bad"),
+        ("default", vec![ok.clone()], "1\0"),
+        ("default", vec![ok.clone()], "bad\0"),
+        ("default", vec![bad.clone()], "1\0"),
+        ("default", vec![bad.clone()], "bad\0"),
+    ] {
+        assert_eq!(
+            store
+                .upsert_page_mention_state(source, &pages, 7, generation)
+                .unwrap_err(),
+            nul(),
+            "{source:?} {pages:?} {generation:?}"
+        );
+    }
+    let bigint = |e: StoreError| {
+        assert_eq!(e.message, "invalid input syntax for type bigint: \"bad\"");
+    };
+    bigint(
+        store
+            .upsert_page_mention_state("default", std::slice::from_ref(&bad), 7, "bad")
+            .unwrap_err(),
+    );
+    bigint(
+        store
+            .upsert_page_mention_state("default", std::slice::from_ref(&ok), 7, "bad")
+            .unwrap_err(),
+    );
+    assert!(
+        store
+            .upsert_page_mention_state("default", std::slice::from_ref(&bad), 7, "4")
+            .unwrap_err()
+            .message
+            .contains("invalid input syntax for type uuid"),
+        "a malformed revision with a good generation is the uuid cast"
+    );
+    assert_eq!(due(&store), 1, "a refused upsert recorded nothing");
+
+    // applyGazetteerEntryChanges: the source, then each removed and added entry.
+    let entry = |n: &str, t: &str| EntryKeyRow {
+        source_id: "default".into(),
+        name_norm: n.into(),
+        target_slug: t.into(),
+        case_sensitive: false,
+    };
+    for (source, removed, added) in [
+        ("def\0ault", vec![], vec![]),
+        ("default", vec![entry("al\0ice", "notes/a")], vec![]),
+        ("default", vec![], vec![entry("alice", "notes/a\0")]),
+    ] {
+        assert_eq!(
+            store
+                .apply_gazetteer_entry_changes(source, &removed, &added)
+                .unwrap_err(),
+            nul()
+        );
+    }
     assert_eq!(
         store.list_gazetteer_entry_keys("default").unwrap(),
         Vec::<EntryKeyRow>::new()

@@ -28,7 +28,7 @@ use crate::identity_auto::{
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::is_retired;
 use crate::pages::{PageRecord, all_pages, read_page};
-use crate::pg_input::reject_nul;
+use crate::pg_input::{json_holds_nul, reject_nul};
 use crate::sources::read_source;
 use crate::{Store, keys, put_json};
 use serde::{Deserialize, Serialize};
@@ -143,18 +143,6 @@ pub struct ApplyDecisions {
     pub expect_revision: Option<String>,
     /// The company sweep's plan (`identity_auto`); the result carries `auto` only when it is given.
     pub auto: Option<AutoPlan>,
-}
-
-/// Whether a `jsonb` parameter holds a NUL byte in a string or an object key (Postgres cannot store the `\u0000` it becomes).
-fn json_holds_nul(v: &Value) -> bool {
-    match v {
-        Value::String(s) => s.contains('\0'),
-        Value::Array(items) => items.iter().any(json_holds_nul),
-        Value::Object(map) => map
-            .iter()
-            .any(|(k, v)| k.contains('\0') || json_holds_nul(v)),
-        _ => false,
-    }
 }
 
 /// A `decided_at` text that is not a timestamp (the statement's `::timestamptz` conversion).

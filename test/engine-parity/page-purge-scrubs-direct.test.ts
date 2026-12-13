@@ -3,6 +3,7 @@ import { expect } from 'bun:test';
 import type { EvalCandidateInput } from '../../src/core/types.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 const { parityTest } = parityArms(testBackends());
 const candidate = (query: string, source: string): EvalCandidateInput => ({
   tool_name: 'query', query, retrieved_slugs: ['notes/doomed', 'notes/keeper', 'notes/doomed'],
@@ -60,4 +61,23 @@ parityTest('name store scrubs report their real empty state and query-cache clea
     expect(await engine.clearQueryCache()).toBe(0);
   }
   return names;
+});
+
+// A NUL byte in a bound text parameter: Postgres refuses it with 22021 and its own message, with no member name in front.
+const NUL_REFUSAL = { code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' };
+const nulOutcome = async (run: () => Promise<unknown>) => {
+  const out = await settleRejectionExact(run);
+  return 'value' in out ? { value: out.value } : { code: out.code, message: out.message };
+};
+parityTest('deletePurgedNameStoreRows refuses a NUL source or slug with 22021, also for an empty slug list', {
+  methods: ['deletePurgedNameStoreRows'],
+}, async (engine) => {
+  const view = {
+    sourceNoSlugs: await nulOutcome(() => engine.deletePurgedNameStoreRows('def\u0000ault', [])),
+    sourceOneSlug: await nulOutcome(() => engine.deletePurgedNameStoreRows('def\u0000ault', ['notes/a'])),
+    slug: await nulOutcome(() => engine.deletePurgedNameStoreRows('default', ['notes/a\u0000'])),
+    laterSlug: await nulOutcome(() => engine.deletePurgedNameStoreRows('default', ['notes/a', 'notes/b\u0000'])),
+  };
+  expect(view).toEqual({ sourceNoSlugs: NUL_REFUSAL, sourceOneSlug: NUL_REFUSAL, slug: NUL_REFUSAL, laterSlug: NUL_REFUSAL });
+  return view;
 });

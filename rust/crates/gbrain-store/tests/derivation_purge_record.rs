@@ -416,3 +416,53 @@ fn a_sweep_refuses_a_batch_of_no_rows_and_a_request_id_that_is_no_uuid() {
     );
     assert!(store.continue_derivation_sweep(&retry).is_err());
 }
+
+/// The statement binds the retry id, the source, then the first id; each is read (a NUL refused as Postgres refuses it,
+/// 22021, or a uuid cast) before the next, so the first refusal in that order is the one answered.
+#[test]
+fn a_nul_byte_in_a_sweep_text_is_refused_as_postgres_refuses_it_in_bind_order() {
+    let (_dir, store) = brain("derivation-sweep-nul");
+    let nul = StoreError::new(
+        "invalid_byte_sequence",
+        "invalid byte sequence for encoding \"UTF8\": 0x00",
+    );
+    let sweep = |source: &str, first: Option<&str>, retry: Option<&str>, total_ms: i64| {
+        store.continue_derivation_sweep(&args::<DerivationSweepArgs>(json!({
+            "sourceId": source, "first": first, "retry": retry, "inline": false,
+            "batchRows": 2, "totalMs": total_ms, "inlineMs": 5000,
+        })))
+    };
+    let req_nul = format!("{REQ}\0");
+    assert_eq!(sweep("def\0ault", None, None, 5000).unwrap_err(), nul);
+    assert_eq!(sweep("def\0ault", None, None, 0).unwrap_err(), nul);
+    assert_eq!(
+        sweep("default", Some(&req_nul), None, 5000).unwrap_err(),
+        nul
+    );
+    assert_eq!(
+        sweep("default", None, Some(&req_nul), 5000).unwrap_err(),
+        nul
+    );
+    assert_eq!(
+        sweep("def\0ault", None, Some(&req_nul), 5000).unwrap_err(),
+        nul
+    );
+    assert_eq!(sweep("def\0ault", Some("zz"), None, 5000).unwrap_err(), nul);
+    assert_eq!(
+        sweep("default", Some("zz"), Some(&req_nul), 5000).unwrap_err(),
+        nul
+    );
+    // A malformed retry id is the first refusal, before a NUL in the source or the first id.
+    for e in [
+        sweep("def\0ault", None, Some("zz"), 5000).unwrap_err(),
+        sweep("default", Some(&req_nul), Some("zz"), 5000).unwrap_err(),
+    ] {
+        assert_eq!(
+            e,
+            StoreError::new(
+                INVALID_TEXT_REPRESENTATION,
+                "invalid input syntax for type uuid: \"zz\""
+            )
+        );
+    }
+}

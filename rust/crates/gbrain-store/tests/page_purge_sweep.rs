@@ -998,3 +998,71 @@ fn the_slug_store_scrub_counts_each_store_and_leaves_other_slugs_and_sources() {
         INVALID_ARGUMENT
     );
 }
+
+/// The error Postgres raises for a NUL byte in a text parameter: SQLSTATE 22021 (`invalid_byte_sequence`) and its own
+/// message, with no member name in front.
+fn nul() -> StoreError {
+    StoreError::new(
+        "invalid_byte_sequence",
+        "invalid byte sequence for encoding \"UTF8\": 0x00",
+    )
+}
+
+#[test]
+fn a_nul_byte_in_a_sweep_text_is_refused_as_postgres_refuses_it() {
+    let (_dir, store) = brain("sweep-nul");
+    assert_eq!(
+        store.list_page_segment_shas("d\0", SLUG, 1).unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        store
+            .list_page_segment_shas("default", "s\0", 1)
+            .unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        store.delete_page_stagings("d\0", SLUG, 1).unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        store.delete_page_stagings("default", "s\0", 1).unwrap_err(),
+        nul()
+    );
+
+    // sweepPageTextsForClaims binds the source, the cursor and each form; a NUL beats a cursor that is not hex.
+    let forms = |list: &[&str]| -> Vec<String> { list.iter().map(|f| f.to_string()).collect() };
+    for (source, cursor, list) in [
+        ("d\0", "", vec!["x"]),
+        ("default", "0\0", vec!["x"]),
+        ("default", "zz", vec!["x\0"]),
+        ("default", "", vec!["x", "y\0"]),
+        ("d\0", "0\0", vec!["x"]),
+    ] {
+        assert_eq!(
+            store
+                .sweep_page_texts_for_claims(source, cursor, &forms(&list), 100)
+                .unwrap_err(),
+            nul()
+        );
+    }
+    assert_eq!(
+        store
+            .sweep_page_texts_for_claims("default", "", &[], 100)
+            .unwrap(),
+        json!({ "last": null, "deleted": [] })
+    );
+
+    // deletePageSegmentTexts is no BrainEngine member and has no SQL of its own; it binds the source and the digests, and
+    // a NUL in either is refused before a digest is read as hex.
+    assert_eq!(
+        store.delete_page_segment_texts("d\0", &[]).unwrap_err(),
+        nul()
+    );
+    assert_eq!(
+        store
+            .delete_page_segment_texts("default", &["not hex".to_string(), "ab\0".to_string()])
+            .unwrap_err(),
+        nul()
+    );
+}

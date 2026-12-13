@@ -260,9 +260,33 @@ Writes refuse `constraint_violation` where a PGLite table refuses: a missing sou
 text (foreign keys), a repeated key (primary and unique keys, the live `seq` of a page), an enum
 outside its CHECK (kind, mode, region, cut kind, derivation kind and state), a sha256 or hash that is
 not 32 bytes, an empty or over 1 MiB segment, a negative count, and `refreshPageBody` over a segmented
-page. Malformed input (a bad uuid, a NUL in text, a number outside int4, a negative `lastN`) refuses
+page. Malformed input (a bad uuid, a number outside int4, a negative `lastN`) refuses
 `invalid_argument`. The parity cases compare only that these calls throw: PGLite's codes are the
 database's own.
+
+A NUL byte in a text parameter is not `invalid_argument`: it is `invalid_byte_sequence` (22021, `invalid byte sequence for encoding
+"UTF8": 0x00`, no member name), as Postgres refuses it, and the parity cases in `test/engine-parity/segmented-body.test.ts`,
+`page-purge-sweep-direct.test.ts`, `page-purge-scrubs-direct.test.ts` and `derivation-sweep-direct.test.ts` compare the code and the
+message. Postgres reads the parameters of a statement in bind order, a NUL refused or a uuid cast before the next one, so the first
+refusal in that order wins: `stageSegmentTexts` reads the staging id, then the source (and binds nothing for an empty list);
+`readSegmentTexts` the source (nothing for an empty list); `openBodyStaging` id, kind, principal kind, principal id, client request id,
+source, source incarnation, slug, page id, mode, then base revision; `refreshPageBody` slug, source, compiled truth, timeline, content hash, also
+for a page that is not there; `continueDerivationSweep` the retry id, the source, then the first id. `sweepPageTextsForClaims` refuses a
+NUL in the source, the cursor or any form before it reads the cursor as hex. `listPurgeVersionBodies` (`purge_version_bodies.rs`)
+reads the source, the needle and the escaped claim in that order before it reads a row, also for a source no page belongs to, and the
+parity case in `test/engine-parity/version-purge-reads-direct.test.ts` compares it. `listSegmentedVersionsForPurge` (source, needle) and
+`deleteUnreferencedPurgedTexts` (source, every replaced digest, claim, fence form) and `deletePageSegmentTexts` (source, digests) are
+not served by the Rust engine arm, so `tests/page_body.rs` and `tests/page_purge_sweep.rs` pin them. `stageManifestRows` is the one
+exception to 22021: the rows reach Postgres as one JSON text read as `jsonb`, which refuses a NUL in any string of any row as
+`unsupported_unicode_escape` (22P05, `unsupported Unicode escape sequence`) before it reads a row's integers, dates or uuid, so the
+store checks every string and JSON value of every row first. The statement carries at most 500 rows and 4 MiB of its own JSON
+(`jsonRowBatches`, `src/core/batch-rows.ts`), so the store splits the rows the same way and reads one batch at a time: a NUL
+anywhere in a batch is refused before that batch's integers, dates or uuid, and a cast or table error in an earlier batch comes before
+a NUL in a later one. A uuid parameter of `openBodyStaging` is read as Postgres reads one (braces, no hyphens, a
+hyphen after any four digits, either case), and a text that is not one refuses `invalid_text_representation` (22P02, `invalid input
+syntax for type uuid: \"<text>\"`). `openBodyStaging`'s page id is bound as an integer before the mode, so one outside 32 bits refuses
+`value_out_of_range` (22003, `value \"<n>\" is out of range for type integer`) ahead of a NUL or a bad mode, and `stageManifestRows`
+reads the `int` columns (page id, seq, byte length, line count, projected lines) the same way, in column order.
 
 Deleting a page for good removes its manifest rows, derivations, body state and stagings; its texts
 stay, as in PGLite, for the sweep. The retention purge (`purgeDeletedPages`) differs, as PGLite's
@@ -287,6 +311,15 @@ foreign key to the texts has no cascade).
   "The fact purge's derivation sweep record"); the store has no sweep that walks a record and ends it.
 - The sweep has no upload parts to delete and no upload byte reservations to release when it expires
   an upload staging: the store keeps neither.
+- `stageManifestRows` refuses a NUL per statement batch as PGLite's statements do, but it writes atomically: when a later batch
+  is refused, no earlier batch is stored. On PGLite outside a transaction an earlier batch's rows stay stored.
+- The SQL arms' unsupported-Unicode error (22P05) also carries the detail `\\u0000 cannot be converted to text.` and the JSON text up to
+  the escape as its `where`; the store's errors carry a code and a message only, so the Rust arm answers neither. The parity case
+  asserts each arm's own fields.
+- `openBodyStaging`'s page id of -2^31-1 or 2^40 reaches the store as a floating-point number the input decoder does not read as an
+  integer, so it refuses `invalid_argument` where Postgres says 22003 (observed for those two values; 2^31 is read and refused 22003).
+  The store-level pin in `tests/page_body.rs` passes them as integers.
+- A uuid parameter of another staging member (`staging_id_arg`) still reads the canonical hyphenated form only.
 - PGLite's text delete skips a text another writer has locked (`FOR UPDATE SKIP LOCKED`); the store
   serializes writes, so no text is ever skipped for that reason.
 

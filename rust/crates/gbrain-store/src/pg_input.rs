@@ -35,6 +35,20 @@ pub(crate) fn reject_nul<'a>(items: impl IntoIterator<Item = &'a str>) -> Result
     items.into_iter().try_for_each(|item| no_nul_pg(&[item]))
 }
 
+/// Whether a `jsonb` parameter holds a NUL byte in a string or an object key (Postgres cannot store the `\u0000` it becomes,
+/// SQLSTATE 22P05).
+pub(crate) fn json_holds_nul(v: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(items) => items.iter().any(json_holds_nul),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| k.contains('\0') || json_holds_nul(v)),
+        _ => false,
+    }
+}
+
 /// The white space Postgres skips around a date or time field (`isspace` in the C locale: bytes 9 to 13 and 32). U+0085
 /// and the other Unicode spaces are not.
 fn is_c_space(c: char) -> bool {

@@ -31,9 +31,10 @@ use super::purge_record::{
 };
 use super::{DERIVATION, DerivationRecord, derivation_key, derivation_prefix, kind_key};
 use crate::Store;
+use crate::error::INVALID_TEXT_REPRESENTATION;
 use crate::kv::{KvRead, KvWrite, for_each_prefix_paged_from};
-use crate::links::no_nul;
 use crate::pages::{PageRecord, read_page_by_id};
+use crate::pg_input::no_nul_pg;
 use crate::{Result, StoreError, put_json};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -244,10 +245,15 @@ impl Store {
     /// `continueDerivationSweep`: see the module comment.
     pub fn continue_derivation_sweep(&self, q: &DerivationSweepArgs) -> Result<Value> {
         const OP: &str = "continueDerivationSweep";
-        no_nul(OP, &[("sourceId", &q.source_id)])?;
-        let first = q.first.as_deref().map(request_uuid).transpose()?;
+        // The statement binds the retry id, the source, then the first id; each is read (a NUL refused, a uuid cast) before the next.
         // A stalled record is the only thing a retry clears, and this store stalls none: the id is read as a uuid, as the SQL binds it.
-        q.retry.as_deref().map(request_uuid).transpose()?;
+        let uuid_param = |text: &str| -> Result<String> {
+            no_nul_pg(&[text])?;
+            request_uuid(text).map_err(|e| StoreError::new(INVALID_TEXT_REPRESENTATION, e.message))
+        };
+        q.retry.as_deref().map(uuid_param).transpose()?;
+        no_nul_pg(&[&q.source_id])?;
+        let first = q.first.as_deref().map(uuid_param).transpose()?;
         let rows = usize::try_from(q.batch_rows)
             .ok()
             .filter(|n| *n > 0)

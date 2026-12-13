@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **680 module pairs** with
-**8,922 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,912 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -108,7 +108,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 189 | 1,878 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 189 | 1,868 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -431,7 +431,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `list_reads` | `link_queries` | 4 | `link_queries::all_links` | facade (call moves up) |
 | `meeting_pages` | `links` | 4 | `links::no_nul` | facade (call moves up) |
 | `moved_page_reads` | `links` | 6 | `links::no_nul` | facade (call moves up) |
-| `page_body` | `links` | 18 | `links::no_nul` | facade (call moves up) |
+| `page_body` | `links` | 8 | `links::no_nul` | facade (call moves up) |
 | `page_ops` | `links` | 10 | `links::in_links`, `links::no_nul` | facade (call moves up) |
 | `page_ops` | `mention_state` | 1 | `mention_state::scrub_purged_entries` | facade (call moves up) |
 | `pages` | `links` | 5 | `links::no_nul`, `links::remove_page_links` | facade (call moves up) |

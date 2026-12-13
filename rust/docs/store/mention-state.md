@@ -28,6 +28,18 @@ entries whose target is a purged slug in its source (`scrub_purged_entries`, `sc
 them. A purge verification probe of `mention_gazetteer_entries` searches the saved entries (`purge_probe_rows`), and a page purge receipt's `slug_key` probe counts the entries targeting the slug (`count_for_target`). A status write refuses a state outside
 `complete|pending|disabled|failed` and a missing source with the constraint errors Postgres raises.
 
+Text that holds a NUL byte is `invalid_byte_sequence` (22021, `invalid byte sequence for encoding "UTF8": 0x00`, no member
+name) in every member that binds it, as Postgres refuses a NUL in a text parameter, and before any constraint, foreign key or
+uuid error. `writeMentionIndexStatus` checks the source, the state, the fingerprint and the error (the fingerprint whether or not
+`setFingerprint` is set), then the state constraint. `upsertPageMentionState` and `upsertPageAliasState` check the source and every
+revision before they read a revision as a uuid; `upsertPageMentionState` then checks the generation text (bound after the version)
+for a NUL and reads it as a bigint, so a NUL in the source or a revision beats a malformed generation, and a malformed generation
+beats a malformed revision (the SQL casts a revision only when the statement runs). It refuses a malformed generation as
+`invalid_argument` where Postgres says 22P02, and does not check the page ids against `integer[]`. `applyGazetteerEntryChanges` checks the source and each removed and added name and
+slug. `scrubPurgedGazetteerEntries` checks the source, then each slug, also for an empty slug list. The Rust engine arm serves none of
+these members (the SQL is in `src/core/mentions/pass.ts`), so `tests/mention_state.rs` pins them, not a parity case; the
+`deletePurgedNameStoreRows` route that reaches the scrub is compared by `test/engine-parity/page-purge-scrubs-direct.test.ts`.
+
 ## Semantics
 
 - Due: a page with no state, or whose `mention_revision` is not its `knowledge_revision`, or whose `mention_version` is

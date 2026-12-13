@@ -15,6 +15,7 @@
 import { describe, expect } from 'bun:test';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { hexOf, publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
@@ -194,5 +195,42 @@ describe('engine parity: page purge sweep members, called directly', () => {
     expect(out.swept.deleted).toEqual(['loose']);
     expect(after.other).toBe(1);
     return { out, after };
+  });
+});
+
+// A NUL byte in a bound text parameter: Postgres refuses it with 22021 and its own message, with no member name in front.
+const N = '\u0000';
+const NUL_REFUSAL = { code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' };
+const outcome = async (run: () => Promise<unknown>) => {
+  const out = await settleRejectionExact(run);
+  return 'value' in out ? { value: out.value } : { code: out.code, message: out.message };
+};
+
+describe('engine parity: a NUL byte in a page purge sweep text parameter', () => {
+  parityTest('listPageSegmentShas and deletePageStagings refuse a NUL source or slug with 22021', { methods: ['listPageSegmentShas', 'deletePageStagings'] }, async (engine) => {
+    const view = {
+      listSource: await outcome(() => engine.listPageSegmentShas(SRC + N, 's', 1)),
+      listSlug: await outcome(() => engine.listPageSegmentShas(SRC, 's' + N, 1)),
+      deleteSource: await outcome(() => engine.deletePageStagings(SRC + N, 's', 1)),
+      deleteSlug: await outcome(() => engine.deletePageStagings(SRC, 's' + N, 1)),
+    };
+    expect(view).toEqual({ listSource: NUL_REFUSAL, listSlug: NUL_REFUSAL, deleteSource: NUL_REFUSAL, deleteSlug: NUL_REFUSAL });
+    return view;
+  });
+
+  parityTest('sweepPageTextsForClaims refuses a NUL source, cursor or form with 22021, and binds no form of an empty list', { methods: ['sweepPageTextsForClaims'] }, async (engine) => {
+    const view = {
+      source: await outcome(() => engine.sweepPageTextsForClaims(SRC + N, '', ['x'], 100)),
+      cursor: await outcome(() => engine.sweepPageTextsForClaims(SRC, '0' + N, ['x'], 100)),
+      form: await outcome(() => engine.sweepPageTextsForClaims(SRC, '', ['x' + N], 100)),
+      laterForm: await outcome(() => engine.sweepPageTextsForClaims(SRC, '', ['x', 'y' + N], 100)),
+      sourceAndCursor: await outcome(() => engine.sweepPageTextsForClaims(SRC + N, '0' + N, ['x'], 100)),
+      noForms: await outcome(() => engine.sweepPageTextsForClaims(SRC, '', [], 100)),
+    };
+    expect(view).toEqual({
+      source: NUL_REFUSAL, cursor: NUL_REFUSAL, form: NUL_REFUSAL, laterForm: NUL_REFUSAL, sourceAndCursor: NUL_REFUSAL,
+      noForms: { value: { last: null, deleted: [] } },
+    });
+    return view;
   });
 });

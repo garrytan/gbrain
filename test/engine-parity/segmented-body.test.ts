@@ -24,6 +24,7 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { ManifestRow, SegmentTextInput } from '../../src/core/page-body/types.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 import { chunk, flipInput, hexOf, manifestRow, pageMeta, segmentText, sha256, stagingInput } from '../helpers/page-body-fixtures.ts';
 import { parityArms, sorted } from './harness.ts';
 
@@ -682,4 +683,169 @@ describe('engine parity: segmented page bodies, one call at a time', () => {
       };
     },
   );
+});
+
+// A NUL byte in a bound text parameter: Postgres refuses it with 22021 and its own message (no member name), reading the
+// parameters in bind order, so an earlier parameter's cast error beats a later parameter's NUL and a NUL beats a later cast.
+const N = '\u0000';
+const NUL_REFUSAL = { code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' };
+const OVER_INT = { code: '22003', message: 'value "2147483648" is out of range for type integer' };
+const NUL_JSON_REFUSAL = { code: '22P05', message: 'unsupported Unicode escape sequence' };
+const badUuid = (text: string) => ({ code: '22P02', message: `invalid input syntax for type uuid: "${text}"` });
+const outcome = async (run: () => Promise<unknown>) => {
+  const out = await settleRejectionExact(run);
+  return 'value' in out ? { value: out.value } : { code: out.code, message: out.message };
+};
+const rejectionFields = async (run: () => Promise<unknown>) => {
+  try { await run(); } catch (error) { const e = error as { detail?: unknown; where?: unknown }; return { detail: e.detail ?? null, where: e.where ?? null }; }
+  return 'resolved';
+};
+const UUID_A = '11111111-1111-4111-8111-111111111111';
+
+describe('engine parity: a NUL byte in a segmented-body text parameter', () => {
+  parityTest('stageSegmentTexts and readSegmentTexts refuse a NUL source or staging id, staging id first, and bind nothing for an empty list', { methods: ['stageSegmentTexts', 'readSegmentTexts'] }, async (engine) => {
+    const view = {
+      stageEmptyNulSource: await outcome(() => engine.stageSegmentTexts('def' + N, [])),
+      stageEmptyNulStaging: await outcome(() => engine.stageSegmentTexts('default', [], { stagingId: UUID_A + N })),
+      stageNulSource: await outcome(() => engine.stageSegmentTexts('def' + N, [ONE])),
+      stageNulStaging: await outcome(() => engine.stageSegmentTexts('default', [ONE], { stagingId: UUID_A + N })),
+      stageNulBoth: await outcome(() => engine.stageSegmentTexts('def' + N, [ONE], { stagingId: UUID_A + N })),
+      stageBadStagingNulSource: await outcome(() => engine.stageSegmentTexts('def' + N, [ONE], { stagingId: 'nope' })),
+      readEmptyNulSource: await outcome(() => engine.readSegmentTexts('def' + N, [])),
+      readNulSource: await outcome(() => engine.readSegmentTexts('def' + N, [ONE.sha256])),
+    };
+    expect(view).toEqual({
+      stageEmptyNulSource: { value: { inserted: 0 } }, stageEmptyNulStaging: { value: { inserted: 0 } },
+      stageNulSource: NUL_REFUSAL, stageNulStaging: NUL_REFUSAL, stageNulBoth: NUL_REFUSAL,
+      stageBadStagingNulSource: badUuid('nope'),
+      readEmptyNulSource: { value: new Map() }, readNulSource: NUL_REFUSAL,
+    });
+    return view;
+  });
+
+  parityTest('stageManifestRows refuses a NUL in any string of any row as unsupported Unicode (22P05), before a later cast error', { methods: ['stageManifestRows'] }, async (engine, backend) => {
+    const row = (over: Record<string, unknown> = {}) => ({ ...manifestRow({ pageId: 1, occurrenceId: 1, genFrom: 1, seq: 0, text: ONE, byteStart: 0, stagingId: null }), ...over });
+    // Named difference: the SQL arms' 22P05 also carries detail "\\u0000 cannot be converted to text." and the JSON text up to the
+    // escape as its where; the native error path carries a code and a message only, so the Rust arm answers neither. The view
+    // below (compared across arms) holds code and message; this holds each arm's real extra fields.
+    const extra = await rejectionFields(() => engine.stageManifestRows([row({ sourceId: 'def' + N })]));
+    expect(extra).toEqual(backend === 'rust'
+      ? { detail: null, where: null }
+      : { detail: '\\u0000 cannot be converted to text.', where: expect.stringMatching(/^JSON data, line 1: .*\\u0000/s) });
+    const view = {
+      empty: await outcome(() => engine.stageManifestRows([])),
+      nulSource: await outcome(() => engine.stageManifestRows([row({ sourceId: 'def' + N })])),
+      nulCutKind: await outcome(() => engine.stageManifestRows([row({ cutKind: 'heading' + N })])),
+      nulEntryState: await outcome(() => engine.stageManifestRows([row({ entryState: { fence: null, depth: 0, heading: ['In' + N] } })])),
+      nulSourceBeforeBadSeq: await outcome(() => engine.stageManifestRows([row({ sourceId: 'def' + N, seq: 2 ** 31 })])),
+      nulInLaterRow: await outcome(() => engine.stageManifestRows([row({ seq: 2 ** 31 }), row({ sourceId: 'def' + N })])),
+    };
+    expect(view).toEqual({
+      empty: { value: undefined }, nulSource: NUL_JSON_REFUSAL, nulCutKind: NUL_JSON_REFUSAL, nulEntryState: NUL_JSON_REFUSAL,
+      nulSourceBeforeBadSeq: NUL_JSON_REFUSAL, nulInLaterRow: NUL_JSON_REFUSAL,
+    });
+    return view;
+  });
+
+  // The statement carries at most 500 rows and 4 MiB of its own JSON, so rows past either limit are another statement: a NUL
+  // in a later batch is read after the earlier batches' casts and writes, a NUL in the same batch before them.
+  parityTest('stageManifestRows reads a NUL per statement batch: one in a later batch comes after an earlier batch\'s cast error', { methods: ['stageManifestRows'] }, async (engine) => {
+    const row = (over: Record<string, unknown> = {}) => ({ ...manifestRow({ pageId: 1, occurrenceId: 1, genFrom: 1, seq: 0, text: ONE, byteStart: 0, stagingId: null }), ...over });
+    const rows = (count: number, at: Record<number, Record<string, unknown>>) => Array.from({ length: count }, (_, i) => row({ seq: i, ...at[i] }));
+    const big = 'x'.repeat(1_450_000);
+    const view = {
+      sameBatchNulFirst: await outcome(() => engine.stageManifestRows(rows(500, { 0: { seq: 2 ** 31 }, 499: { sourceId: 'def' + N } }))),
+      laterBatchNul: await outcome(() => engine.stageManifestRows(rows(501, { 0: { seq: 2 ** 31 }, 500: { sourceId: 'def' + N } }))),
+      sameByteBatchNulFirst: await outcome(() => engine.stageManifestRows(rows(2, { 0: { seq: 2 ** 31, outline: big }, 1: { outline: big, sourceId: 'def' + N } }))),
+      laterByteBatchNul: await outcome(() => engine.stageManifestRows(rows(3, { 0: { seq: 2 ** 31, outline: big }, 1: { outline: big }, 2: { outline: big, sourceId: 'def' + N } }))),
+    };
+    expect(view).toEqual({
+      sameBatchNulFirst: NUL_JSON_REFUSAL,
+      laterBatchNul: OVER_INT,
+      sameByteBatchNulFirst: NUL_JSON_REFUSAL,
+      laterByteBatchNul: OVER_INT,
+    });
+    return view;
+  });
+
+  parityTest('refreshPageBody refuses a NUL in any text with 22021, also for a page that is not there', { methods: ['putPage', 'refreshPageBody'] }, async (engine) => {
+    await engine.putPage('notes/a', { type: 'note', title: 'A', compiled_truth: 'x', frontmatter: {} });
+    const view = {
+      slug: await outcome(() => engine.refreshPageBody('notes/a' + N, 'default', 'a', 'b', 'c')),
+      source: await outcome(() => engine.refreshPageBody('notes/a', 'def' + N, 'a', 'b', 'c')),
+      compiledTruth: await outcome(() => engine.refreshPageBody('notes/a', 'default', 'a' + N, 'b', 'c')),
+      timeline: await outcome(() => engine.refreshPageBody('notes/a', 'default', 'a', 'b' + N, 'c')),
+      contentHash: await outcome(() => engine.refreshPageBody('notes/a', 'default', 'a', 'b', 'c' + N)),
+      missingPage: await outcome(() => engine.refreshPageBody('notes/zzz', 'default', 'a' + N, 'b', 'c')),
+    };
+    expect(view).toEqual({
+      slug: NUL_REFUSAL, source: NUL_REFUSAL, compiledTruth: NUL_REFUSAL, timeline: NUL_REFUSAL, contentHash: NUL_REFUSAL, missingPage: NUL_REFUSAL,
+    });
+    return view;
+  });
+
+  parityTest('openBodyStaging refuses a NUL in any text, in bind order against a malformed uuid', { methods: ['openBodyStaging'] }, async (engine) => {
+    const open = (over: Record<string, unknown>) => outcome(() => engine.openBodyStaging(stagingInput({ slug: 's', ...over }) as never));
+    const view = {
+      kind: await open({ kind: 'put' + N }),
+      principalKind: await open({ principalKind: 'l' + N }),
+      principalId: await open({ principalId: 'l' + N }),
+      sourceId: await open({ sourceId: 'd' + N }),
+      slug: await open({ slug: 's' + N }),
+      mode: await open({ mode: 'create' + N }),
+      id: await open({ id: UUID_A + N }),
+      clientRequestId: await open({ clientRequestId: UUID_A + N }),
+      sourceIncarnation: await open({ sourceIncarnation: UUID_A + N }),
+      baseRevision: await open({ baseRevision: UUID_A + N }),
+      badIdNulSource: await open({ id: 'zz', sourceId: 'd' + N }),
+      badClientRequestNulSource: await open({ clientRequestId: 'zz', sourceId: 'd' + N }),
+      badIncarnationNulSlug: await open({ sourceIncarnation: 'zz', slug: 's' + N }),
+      nulSlugBadBaseRevision: await open({ slug: 's' + N, baseRevision: 'zz' }),
+      nulPrincipalIdBadId: await open({ principalId: 'a' + N, id: 'zz' }),
+    };
+    expect(view).toEqual({
+      kind: NUL_REFUSAL, principalKind: NUL_REFUSAL, principalId: NUL_REFUSAL, sourceId: NUL_REFUSAL, slug: NUL_REFUSAL, mode: NUL_REFUSAL,
+      id: NUL_REFUSAL, clientRequestId: NUL_REFUSAL, sourceIncarnation: NUL_REFUSAL, baseRevision: NUL_REFUSAL,
+      badIdNulSource: badUuid('zz'), badClientRequestNulSource: badUuid('zz'), badIncarnationNulSlug: badUuid('zz'),
+      nulSlugBadBaseRevision: NUL_REFUSAL, nulPrincipalIdBadId: badUuid('zz'),
+    });
+    return view;
+  });
+
+  parityTest('openBodyStaging reads every spelling of a uuid Postgres accepts, and the page id (22003) before the mode', { methods: ['openBodyStaging'] }, async (engine) => {
+    const open = (over: Record<string, unknown>) => outcome(() => engine.openBodyStaging(stagingInput({ slug: 's', ...over }) as never));
+    const braced = `{${UUID_A}}`;
+    const bare = UUID_A.replaceAll('-', '').toUpperCase();
+    const grouped = '2222-2222-2222-4222-8222-2222-2222-2222';
+    const overInt = { code: '22003', message: 'value "2147483648" is out of range for type integer' };
+    const view = {
+      bracedIdOk: await open({ id: braced }),
+      bareClientRequestOk: await open({ clientRequestId: bare }),
+      groupedIncarnationOk: await open({ sourceIncarnation: grouped }),
+      bracedBaseRevisionOk: await open({ baseRevision: braced }),
+      bracedIdNulSource: await open({ id: braced, sourceId: 'd' + N }),
+      bareIdNulSource: await open({ id: bare, sourceId: 'd' + N }),
+      groupedIdNulKind: await open({ id: grouped, kind: 'put' + N }),
+      bracedClientRequestNulSource: await open({ clientRequestId: braced, sourceId: 'd' + N }),
+      bareIncarnationNulSlug: await open({ sourceIncarnation: bare, slug: 's' + N }),
+      bracedBaseRevisionNulMode: await open({ baseRevision: braced, mode: 'create' + N }),
+      bracedIdBadClientRequest: await open({ id: braced, clientRequestId: 'zz' }),
+      pageIdOver: await open({ pageId: 2 ** 31 }),
+      pageIdOverNulMode: await open({ pageId: 2 ** 31, mode: 'replace' + N }),
+      pageIdOverBadMode: await open({ pageId: 2 ** 31, mode: 'bogus' }),
+      pageIdOverBadBaseRevision: await open({ pageId: 2 ** 31, baseRevision: 'zz' }),
+      nulSlugPageIdOver: await open({ pageId: 2 ** 31, slug: 's' + N }),
+      pageIdInRangeNulMode: await open({ pageId: 1, mode: 'replace' + N }),
+    };
+    expect(view).toEqual({
+      bracedIdOk: { value: undefined }, bareClientRequestOk: { value: undefined }, groupedIncarnationOk: { value: undefined },
+      bracedBaseRevisionOk: { value: undefined },
+      bracedIdNulSource: NUL_REFUSAL, bareIdNulSource: NUL_REFUSAL, groupedIdNulKind: NUL_REFUSAL, bracedClientRequestNulSource: NUL_REFUSAL,
+      bareIncarnationNulSlug: NUL_REFUSAL, bracedBaseRevisionNulMode: NUL_REFUSAL, bracedIdBadClientRequest: badUuid('zz'),
+      pageIdOver: overInt,
+      pageIdOverNulMode: overInt, pageIdOverBadMode: overInt, pageIdOverBadBaseRevision: overInt,
+      nulSlugPageIdOver: NUL_REFUSAL, pageIdInRangeNulMode: NUL_REFUSAL,
+    });
+    return view;
+  });
 });

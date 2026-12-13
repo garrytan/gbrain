@@ -37,12 +37,16 @@
 //! `page_body:<json>`; `store-members/page-body.ts` rebuilds the PGLite error from the JSON.
 
 use crate::env::{is_uuid, parse_iso};
-use crate::error::{CONSTRAINT_VIOLATION, INVALID_STATE, REVISION_CONFLICT};
+use crate::error::{
+    CONSTRAINT_VIOLATION, INVALID_STATE, INVALID_TEXT_REPRESENTATION, REVISION_CONFLICT,
+    UNSUPPORTED_UNICODE_ESCAPE, VALUE_OUT_OF_RANGE,
+};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::page_columns::PageColumns;
 use crate::pages::{
     PageRecord, PageText, clean, next_id, read_page, read_page_by_id, validate_slug, write_page,
 };
+use crate::pg_input::{json_holds_nul, no_nul_pg, reject_nul};
 use crate::{Result, Store, StoreError, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -551,11 +555,22 @@ fn uuid_bytes(normalized: &str) -> [u8; 16] {
     out
 }
 
-fn no_nul(text: &str, what: &str) -> Result<()> {
-    if text.contains('\0') {
-        return Err(StoreError::invalid(format!(
-            "{what}: a text value cannot contain a NUL byte"
-        )));
+/// A uuid-typed parameter of a statement, read as Postgres reads it: a NUL is refused as in any text parameter (22021),
+/// other malformed text as the cast does (22P02, `invalid input syntax for type uuid`, the text included). Every spelling
+/// `uuid_in` accepts (braces, no hyphens, a hyphen after any four digits, either case) answers its canonical lowercase form.
+fn uuid_param(text: &str) -> Result<String> {
+    no_nul_pg(&[text])?;
+    purge_record::request_uuid(text)
+        .map_err(|e| StoreError::new(INVALID_TEXT_REPRESENTATION, e.message))
+}
+
+/// An INTEGER parameter (`$n::int`): Postgres refuses a value outside 32 bits (22003) with the text of its own cast.
+fn int4_param(value: i64) -> Result<()> {
+    if i32::try_from(value).is_err() {
+        return Err(StoreError::new(
+            VALUE_OUT_OF_RANGE,
+            format!("value \"{value}\" is out of range for type integer"),
+        ));
     }
     Ok(())
 }
@@ -1191,12 +1206,9 @@ impl Store {
         if texts.is_empty() {
             return Ok(json!({ "inserted": 0 }));
         }
-        no_nul(source_id, "stageSegmentTexts sourceId")?;
-        let staging = options
-            .staging_id
-            .as_deref()
-            .map(staging_id_arg)
-            .transpose()?;
+        // The statement binds the staging id before the source.
+        let staging = options.staging_id.as_deref().map(uuid_param).transpose()?;
+        no_nul_pg(&[source_id])?;
         let mut seen = HashSet::new();
         let mut batch = Vec::new();
         for text in texts {
@@ -1282,7 +1294,7 @@ impl Store {
         if sha256s.is_empty() {
             return Ok(Vec::new());
         }
-        no_nul(source_id, "readSegmentTexts sourceId")?;
+        no_nul_pg(&[source_id])?;
         let read = self.read()?;
         let mut seen = HashSet::new();
         let mut out = Vec::new();
@@ -1303,57 +1315,26 @@ impl Store {
     /// (page, occurrence, gen_from, staging) is taken, or that would publish a second live row at
     /// one seq.
     pub fn stage_manifest_rows(&self, rows: &[ManifestRow]) -> Result<()> {
-        let mut prepared = Vec::with_capacity(rows.len());
-        for row in rows {
-            prepared.push(prepare_manifest_row(row)?);
-        }
-        if prepared.is_empty() {
+        let batches = manifest_batches(rows);
+        if batches.is_empty() {
             return Ok(());
         }
         self.write(|tx| {
             let mut live_seqs: HashMap<u64, HashSet<i64>> = HashMap::new();
-            for (row, staging) in &prepared {
-                let Some(page_id) = page_u64(row.page_id).filter(|id| {
-                    matches!(read_page_by_id(&*tx, *id), Ok(Some(_)))
-                }) else {
-                    return Err(violation(format!(
-                        "insert into \"page_body_manifest\" violates foreign key: page {} does not exist",
-                        row.page_id
-                    )));
-                };
-                let sha = from_hex(&row.sha256, "manifest sha256")?;
-                if tx.get(&text_key(&row.source_id, &sha))?.is_none() {
-                    return Err(violation(format!(
-                        "insert into \"page_body_manifest\" violates foreign key: no segment text {} in source \"{}\"",
-                        row.sha256, row.source_id
-                    )));
+            // One statement per batch, in order: a batch is read whole (a NUL anywhere in it is refused before a row's
+            // integers, dates or uuid are cast), cast, and inserted before the next batch is looked at.
+            for &batch in &batches {
+                if batch.iter().any(manifest_row_holds_nul) {
+                    return Err(StoreError::new(
+                        UNSUPPORTED_UNICODE_ESCAPE,
+                        "unsupported Unicode escape sequence",
+                    ));
                 }
-                let key = manifest_key(page_id, row.occurrence_id, row.gen_from, staging);
-                if tx.get(&key)?.is_some() {
-                    return Err(violation(format!(
-                        "duplicate key value violates unique constraint \"page_body_manifest_pkey\" (page {}, occurrence {}, gen_from {})",
-                        row.page_id, row.occurrence_id, row.gen_from
-                    )));
+                let mut prepared = Vec::with_capacity(batch.len());
+                for row in batch {
+                    prepared.push(prepare_manifest_row(row)?);
                 }
-                if row.staging_id.is_none() {
-                    let seqs = match live_seqs.entry(page_id) {
-                        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(e) => e.insert(
-                            manifest_rows(&*tx, page_id)?
-                                .into_iter()
-                                .filter(|(_, r)| live_published(r))
-                                .map(|(_, r)| r.seq)
-                                .collect(),
-                        ),
-                    };
-                    if !seqs.insert(row.seq) {
-                        return Err(violation(format!(
-                            "duplicate key value violates unique constraint \"page_body_manifest_live_seq\" (page {}, seq {})",
-                            row.page_id, row.seq
-                        )));
-                    }
-                }
-                put_json(tx, &key, row)?;
+                insert_manifest_batch(tx, &prepared, &mut live_seqs)?;
             }
             Ok(())
         })
@@ -1877,31 +1858,21 @@ impl Store {
     /// request (principal kind, principal id, client request id), an unknown source or page, an
     /// unknown kind or mode, and negative declared bytes.
     pub fn open_body_staging(&self, input: &BodyStagingInput) -> Result<()> {
-        let id = norm_uuid(&input.id, "openBodyStaging id")?;
-        let client_request_id =
-            norm_uuid(&input.client_request_id, "openBodyStaging clientRequestId")?;
-        let source_incarnation = norm_uuid(
-            &input.source_incarnation,
-            "openBodyStaging sourceIncarnation",
-        )?;
-        let base_revision = input
-            .base_revision
-            .as_deref()
-            .map(|r| norm_uuid(r, "openBodyStaging baseRevision"))
-            .transpose()?;
+        // The statement binds its parameters in this order, and each one is read (a NUL refused, a uuid cast) before the next.
+        let id = uuid_param(&input.id)?;
+        no_nul_pg(&[&input.kind, &input.principal_kind, &input.principal_id])?;
+        let client_request_id = uuid_param(&input.client_request_id)?;
+        no_nul_pg(&[&input.source_id])?;
+        let source_incarnation = uuid_param(&input.source_incarnation)?;
+        no_nul_pg(&[&input.slug])?;
+        input.page_id.map(int4_param).transpose()?;
+        no_nul_pg(&[&input.mode])?;
+        let base_revision = input.base_revision.as_deref().map(uuid_param).transpose()?;
         let declared_sha256 = input
             .declared_sha256
             .as_deref()
             .map(|s| from_hex(s, "openBodyStaging declaredSha256").map(|b| to_hex(&b)))
             .transpose()?;
-        for (text, what) in [
-            (&input.principal_kind, "principalKind"),
-            (&input.principal_id, "principalId"),
-            (&input.source_id, "sourceId"),
-            (&input.slug, "slug"),
-        ] {
-            no_nul(text, what)?;
-        }
         let idle = parse_time(&input.idle_expires_at, "openBodyStaging idleExpiresAt")?;
         let hard = parse_time(&input.hard_expires_at, "openBodyStaging hardExpiresAt")?;
         if !STAGING_KINDS.contains(&input.kind.as_str()) {
@@ -2290,7 +2261,7 @@ impl Store {
     /// timeline and content hash of a live inline page and leaves everything else (chunks, tags,
     /// frontmatter) as it is. A missing or soft-deleted page is a no-op; a segmented page refuses
     /// (Postgres's `pages_body_storage_chk`). The text is stored as given: Postgres refuses a NUL
-    /// byte, and so does this (`invalid_argument`).
+    /// byte, and so does this (`invalid_byte_sequence`, with Postgres's message).
     pub fn refresh_page_body(
         &self,
         slug: &str,
@@ -2299,15 +2270,7 @@ impl Store {
         timeline: &str,
         content_hash: &str,
     ) -> Result<()> {
-        for (text, what) in [
-            (slug, "slug"),
-            (source_id, "sourceId"),
-            (compiled_truth, "compiledTruth"),
-            (timeline, "timeline"),
-            (content_hash, "contentHash"),
-        ] {
-            no_nul(text, &format!("refreshPageBody {what}"))?;
-        }
+        no_nul_pg(&[slug, source_id, compiled_truth, timeline, content_hash])?;
         let now = self.env.now_micros();
         self.write(|tx| {
             let Some(mut page) = read_page(&*tx, source_id, slug)? else {
@@ -2336,21 +2299,193 @@ impl Store {
     }
 }
 
+/// The rows one `INSERT ... jsonb_to_recordset` statement carries (`jsonRowBatches`, `src/core/batch-rows.ts`): at most
+/// `MANIFEST_BATCH_ROWS` rows and `MANIFEST_BATCH_BYTES` bytes of the batch's own JSON document (a larger row goes alone).
+const MANIFEST_BATCH_ROWS: usize = 500;
+const MANIFEST_BATCH_BYTES: usize = 4 * 1024 * 1024;
+
+/// A manifest row as the statement's JSON document spells it (`stageManifestRows`' row encoder), for its length only.
+#[derive(Serialize)]
+struct ManifestWireRow<'a> {
+    page_id: i64,
+    occurrence_id: i64,
+    gen_from: i64,
+    seq: i64,
+    region: &'a str,
+    source_id: &'a str,
+    sha256: &'a str,
+    byte_start: i64,
+    byte_len: i64,
+    line_start: i64,
+    line_count: i64,
+    cut_kind: &'a str,
+    entry_state: &'a Value,
+    protected_regions: &'a Value,
+    facts_slots: &'a Value,
+    static_proj_bytes: i64,
+    static_proj_lines: i64,
+    outline: &'a Value,
+    date_min: Option<&'a str>,
+    date_max: Option<&'a str>,
+    hash_state: &'a str,
+    staging_id: Option<&'a str>,
+}
+
+/// Counts the bytes written to it.
+struct ByteCount(usize);
+
+impl std::io::Write for ByteCount {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The bytes of the row's JSON text in a batch document, and the comma after it.
+fn manifest_wire_len(row: &ManifestRow) -> usize {
+    let wire = ManifestWireRow {
+        page_id: row.page_id,
+        occurrence_id: row.occurrence_id,
+        gen_from: row.gen_from,
+        seq: row.seq,
+        region: &row.region,
+        source_id: &row.source_id,
+        sha256: &row.sha256,
+        byte_start: row.byte_start,
+        byte_len: row.byte_len,
+        line_start: row.line_start,
+        line_count: row.line_count,
+        cut_kind: &row.cut_kind,
+        entry_state: &row.entry_state,
+        protected_regions: &row.protected_regions,
+        facts_slots: &row.facts_slots,
+        static_proj_bytes: row.static_proj_bytes,
+        static_proj_lines: row.static_proj_lines,
+        outline: &row.outline,
+        date_min: row.date_min.as_deref(),
+        date_max: row.date_max.as_deref(),
+        hash_state: &row.hash_state,
+        staging_id: row.staging_id.as_deref(),
+    };
+    let mut count = ByteCount(0);
+    // Counting cannot fail, and a row that cannot be written as JSON has no size to count.
+    let _ = serde_json::to_writer(&mut count, &wire);
+    count.0 + 1
+}
+
+/// The rows split into the statements' batches, in order.
+fn manifest_batches(rows: &[ManifestRow]) -> Vec<&[ManifestRow]> {
+    let mut batches = Vec::new();
+    let (mut start, mut bytes) = (0, 2);
+    for (at, row) in rows.iter().enumerate() {
+        let size = manifest_wire_len(row);
+        if at > start && (at - start == MANIFEST_BATCH_ROWS || bytes + size > MANIFEST_BATCH_BYTES)
+        {
+            batches.push(&rows[start..at]);
+            (start, bytes) = (at, 2);
+        }
+        bytes += size;
+    }
+    if start < rows.len() {
+        batches.push(&rows[start..]);
+    }
+    batches
+}
+
+/// Inserts one batch of prepared manifest rows, refusing as the statement does on a missing page or text, a taken key or a
+/// second live row at one seq. `live_seqs` holds each page's live seqs, read once and kept across batches.
+fn insert_manifest_batch(
+    tx: &mut dyn KvWrite,
+    prepared: &[(ManifestRow, [u8; 16])],
+    live_seqs: &mut HashMap<u64, HashSet<i64>>,
+) -> Result<()> {
+    for (row, staging) in prepared {
+        let Some(page_id) =
+            page_u64(row.page_id).filter(|id| matches!(read_page_by_id(&*tx, *id), Ok(Some(_))))
+        else {
+            return Err(violation(format!(
+                "insert into \"page_body_manifest\" violates foreign key: page {} does not exist",
+                row.page_id
+            )));
+        };
+        let sha = from_hex(&row.sha256, "manifest sha256")?;
+        if tx.get(&text_key(&row.source_id, &sha))?.is_none() {
+            return Err(violation(format!(
+                "insert into \"page_body_manifest\" violates foreign key: no segment text {} in source \"{}\"",
+                row.sha256, row.source_id
+            )));
+        }
+        let key = manifest_key(page_id, row.occurrence_id, row.gen_from, staging);
+        if tx.get(&key)?.is_some() {
+            return Err(violation(format!(
+                "duplicate key value violates unique constraint \"page_body_manifest_pkey\" (page {}, occurrence {}, gen_from {})",
+                row.page_id, row.occurrence_id, row.gen_from
+            )));
+        }
+        if row.staging_id.is_none() {
+            let seqs = match live_seqs.entry(page_id) {
+                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e) => e.insert(
+                    manifest_rows(&*tx, page_id)?
+                        .into_iter()
+                        .filter(|(_, r)| live_published(r))
+                        .map(|(_, r)| r.seq)
+                        .collect(),
+                ),
+            };
+            if !seqs.insert(row.seq) {
+                return Err(violation(format!(
+                    "duplicate key value violates unique constraint \"page_body_manifest_live_seq\" (page {}, seq {})",
+                    row.page_id, row.seq
+                )));
+            }
+        }
+        put_json(tx, &key, row)?;
+    }
+    Ok(())
+}
+
+/// Whether a manifest row holds a NUL byte in a string the statement reads as JSON text.
+fn manifest_row_holds_nul(row: &ManifestRow) -> bool {
+    let has = |text: &str| text.contains('\0');
+    let opt = |text: &Option<String>| text.as_deref().is_some_and(has);
+    has(&row.region)
+        || has(&row.source_id)
+        || has(&row.sha256)
+        || has(&row.cut_kind)
+        || has(&row.hash_state)
+        || opt(&row.date_min)
+        || opt(&row.date_max)
+        || opt(&row.staging_id)
+        || [
+            &row.entry_state,
+            &row.protected_regions,
+            &row.facts_slots,
+            &row.outline,
+        ]
+        .into_iter()
+        .any(json_holds_nul)
+}
+
 /// Checks one manifest row against what Postgres checks before touching a table (types, CHECKs
 /// and NOT NULLs) and returns it normalized (lowercase hex and uuid, `YYYY-MM-DD` dates, open).
 fn prepare_manifest_row(row: &ManifestRow) -> Result<(ManifestRow, [u8; 16])> {
     let mut out = row.clone();
     out.gen_to = None;
-    for (value, what) in [
-        (row.seq, "seq"),
-        (row.byte_len, "byteLen"),
-        (row.line_count, "lineCount"),
-        (row.static_proj_lines, "staticProjLines"),
-        (row.page_id, "pageId"),
+    // The statement reads each `int` column as Postgres does, in column order: 22003 with the value in the message.
+    for value in [
+        row.page_id,
+        row.seq,
+        row.byte_len,
+        row.line_count,
+        row.static_proj_lines,
     ] {
-        int4(value, &format!("stageManifestRows {what}"))?;
+        int4_param(value)?;
     }
-    no_nul(&row.source_id, "stageManifestRows sourceId")?;
     out.sha256 = to_hex(&from_hex(&row.sha256, "stageManifestRows sha256")?);
     out.hash_state = to_hex(&from_hex(&row.hash_state, "stageManifestRows hashState")?);
     out.date_min = row
@@ -4288,8 +4423,7 @@ impl Store {
         &self,
         q: &SegmentedVersionsQuery,
     ) -> Result<Vec<Value>> {
-        no_nul(&q.source_id, "listSegmentedVersionsForPurge sourceId")?;
-        no_nul(&q.needle, "listSegmentedVersionsForPurge needle")?;
+        no_nul_pg(&[&q.source_id, &q.needle])?;
         let named: std::collections::BTreeSet<i64> = q.page_ids.iter().copied().collect();
         let read = self.read()?;
         let mut versions: Vec<_> = crate::trust::tier_reads::all_versions(&*read)?
@@ -4369,7 +4503,9 @@ impl Store {
     /// `deleteUnreferencedPurgedTexts`: deletes the source's segment texts that no manifest row references and whose
     /// digest is in `replaced` or whose lowered text contains `claim` or `fenced`; how many.
     pub fn delete_unreferenced_purged_texts(&self, a: &UnreferencedTextsArgs) -> Result<u64> {
-        no_nul(&a.source_id, "deleteUnreferencedPurgedTexts sourceId")?;
+        no_nul_pg(&[&a.source_id])?;
+        reject_nul(a.replaced.iter().map(String::as_str))?;
+        no_nul_pg(&[&a.claim, &a.fenced])?;
         let replaced: std::collections::BTreeSet<Vec<u8>> = a
             .replaced
             .iter()
