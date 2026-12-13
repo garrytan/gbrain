@@ -1,0 +1,49 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-canonical-timeline.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) lane-only timeline delete preserves raw follower effects and sampled-write family [18.75ms]
+(pass) canonical timeline pglite: full preimage, event and held protections in existing write transaction [226.81ms]
+(pass) canonical timeline postgres: full preimage, event and held protections in existing write transaction [122.25ms]
+(pass) canonical timeline rust: full preimage, event and held protections in existing write transaction [40.33ms]
+(pass) timeline pipeline pglite: synchronous submission preserves delete insert refresh order [82.07ms]
+(pass) timeline pipeline postgres: synchronous submission preserves delete insert refresh order [31.23ms]
+(pass) timeline pipeline rust: synchronous submission preserves delete insert refresh order [33.99ms]
+[pglite arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-canonical-timeline.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-live-slug-aliases.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) live aliases pglite: live canonical, deleted canonical, shadowed alias and foreign isolation [215.01ms]
+(pass) alias shadow pglite: master raw SELECT has the same follower effect [51.79ms]
+(pass) live aliases postgres: live canonical, deleted canonical, shadowed alias and foreign isolation [142.41ms]
+(pass) alias shadow postgres: master raw SELECT has the same follower effect [15.41ms]
+(pass) live aliases rust: live canonical, deleted canonical, shadowed alias and foreign isolation [69.73ms]
+(pass) alias shadow rust: master raw SELECT has the same follower effect [25.31ms]
+(pass) alias caller pglite: dedup, empty shortcut, missing-table-only fallback and loud errors [100.39ms]
+(pass) qualified alias preparation pglite: foreign target resolves through the real preparer [86.92ms]
+(pass) alias caller postgres: dedup, empty shortcut, missing-table-only fallback and loud errors [56.47ms]
+(pass) qualified alias preparation postgres: foreign target resolves through the real preparer [58.45ms]
+(pass) alias caller rust: dedup, empty shortcut, missing-table-only fallback and loud errors [42.95ms]
+(pass) qualified alias preparation rust: foreign target resolves through the real preparer [42.82ms]
+(pass) lane-only alias read has an explicit SELECT-only follower declaration [0.10ms]
+(pass) alias SQL pglite: actual facade preserves exact text and caller dedup parameters [50.80ms]
+(pass) alias SQL postgres: actual facade preserves exact text and caller dedup parameters [16.32ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." request_id=c0480000-0000-4000-8000-000000000299 operation=put_page source=default slug=notes/alias-body principal=local_stdio elapsed_ms=72; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(pass) Rust MCP put_page body and links poll names the next publication blocker [181.88ms]
+[pglite arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 23 pass
+ 0 fail
+ 106 expect() calls
+Ran 23 tests across 2 files. [9.35s]
+rc=0

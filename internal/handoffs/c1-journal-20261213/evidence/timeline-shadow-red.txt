@@ -1,0 +1,22 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-canonical-timeline.test.ts:
+13 |  for(const name of ['executeRaw','deleteCanonicalTimelineRows']){
+14 |   const batches:any[]=[],lines:any[]=[];const writes=createWriteSampler({rate:1,active:()=>true,send(line){lines.push(JSON.parse(line));return true;}});
+15 |   const engine={executeRaw:async()=>[],deleteCanonicalTimelineRows:async()=>[]};
+16 |   const wrapped=wrapShadowEngine(engine as never,{counters:newMirrorCounters(),offer(){},active:()=>true}as never,{sampleRate:0,writes,follow:{sink:{publish:b=>batches.push(b)}}});
+17 |   const args=name==='executeRaw'?[SQL,[1,'[]']]:[1,'[]'];await(wrapped as any)[name](...args);await new Promise(r=>setImmediate(r));
+18 |   expect(writeFamily(name,name==='executeRaw'?[SQL]:undefined,args)).toBe('timeline_entries');
+                                                                          ^
+error: expect(received).toBe(expected)
+
+Expected: "timeline_entries"
+Received: "unmapped:deleteCanonicalTimelineRows"
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-canonical-timeline.test.ts:18:70)
+(fail) lane-only timeline delete preserves raw follower effects and sampled-write family [3.39ms]
+
+ 0 pass
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [243.00ms]

@@ -1,0 +1,78 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-take-match.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) take match pglite: rows order limit null fields and page/source isolation in caller transaction [143.52ms]
+26 |   const{parseMarkdown}=await import('../../src/core/markdown.ts');const{prepareCanonicalProjections}=await import('../../src/core/persistence/canonical-projections.ts');
+27 |   const page=parseMarkdown('---\ntype: note\ntitle: New\n---\nNew page.','notes/new');const project=await prepareCanonicalProjections(engine,page,'notes/new','default',null,'editing');
+28 |   await engine.transaction(async tx=>{
+29 |    await tx.putPage('notes/new',page);const id=(await tx.readPageSnapshot('notes/new',{sourceId:'default'}))!.page.id;let called=false;
+30 |    const real=tx.matchTakeRows;tx.matchTakeRows=(function(this:BrainEngine,pageId,rows,limit){expect(viewedEngine(this)).toBe(this);expect(this).toBe(tx);expect(pageId).toBe(id);expect(rows).toEqual([]);expect(limit).toBe(20);called=true;return Promise.reject(new Error('typed collision first'));})as typeof real;
+31 |    try{await expect(project(tx,id)).rejects.toThrow('typed collision first');expect(called).toBe(true);}finally{tx.matchTakeRows=real;}
+                                                 ^
+error: expect(received).rejects.toThrow(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-take-match.test.ts:31:45)
+      at async endWhenDone (/code/garrytan/gbrain/src/core/page-state/transactions.ts:203:22)
+      at async <anonymous> (/code/garrytan/gbrain/src/core/pglite-engine.ts:1360:20)
+      at async <anonymous> (/code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/chunk-HDIMFN25.js:8:1746)
+(fail) canonical transaction pglite: typed collision read is first synchronous pipeline statement [67.50ms]
+(pass) take match postgres: rows order limit null fields and page/source isolation in caller transaction [81.06ms]
+26 |   const{parseMarkdown}=await import('../../src/core/markdown.ts');const{prepareCanonicalProjections}=await import('../../src/core/persistence/canonical-projections.ts');
+27 |   const page=parseMarkdown('---\ntype: note\ntitle: New\n---\nNew page.','notes/new');const project=await prepareCanonicalProjections(engine,page,'notes/new','default',null,'editing');
+28 |   await engine.transaction(async tx=>{
+29 |    await tx.putPage('notes/new',page);const id=(await tx.readPageSnapshot('notes/new',{sourceId:'default'}))!.page.id;let called=false;
+30 |    const real=tx.matchTakeRows;tx.matchTakeRows=(function(this:BrainEngine,pageId,rows,limit){expect(viewedEngine(this)).toBe(this);expect(this).toBe(tx);expect(pageId).toBe(id);expect(rows).toEqual([]);expect(limit).toBe(20);called=true;return Promise.reject(new Error('typed collision first'));})as typeof real;
+31 |    try{await expect(project(tx,id)).rejects.toThrow('typed collision first');expect(called).toBe(true);}finally{tx.matchTakeRows=real;}
+                                                 ^
+error: expect(received).rejects.toThrow(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-take-match.test.ts:31:45)
+      at async endWhenDone (/code/garrytan/gbrain/src/core/page-state/transactions.ts:203:22)
+      at async <anonymous> (/code/garrytan/gbrain/src/core/postgres-engine.ts:1080:22)
+(fail) canonical transaction postgres: typed collision read is first synchronous pipeline statement [21.64ms]
+(pass) take match rust: rows order limit null fields and page/source isolation in caller transaction [43.60ms]
+26 |   const{parseMarkdown}=await import('../../src/core/markdown.ts');const{prepareCanonicalProjections}=await import('../../src/core/persistence/canonical-projections.ts');
+27 |   const page=parseMarkdown('---\ntype: note\ntitle: New\n---\nNew page.','notes/new');const project=await prepareCanonicalProjections(engine,page,'notes/new','default',null,'editing');
+28 |   await engine.transaction(async tx=>{
+29 |    await tx.putPage('notes/new',page);const id=(await tx.readPageSnapshot('notes/new',{sourceId:'default'}))!.page.id;let called=false;
+30 |    const real=tx.matchTakeRows;tx.matchTakeRows=(function(this:BrainEngine,pageId,rows,limit){expect(viewedEngine(this)).toBe(this);expect(this).toBe(tx);expect(pageId).toBe(id);expect(rows).toEqual([]);expect(limit).toBe(20);called=true;return Promise.reject(new Error('typed collision first'));})as typeof real;
+31 |    try{await expect(project(tx,id)).rejects.toThrow('typed collision first');expect(called).toBe(true);}finally{tx.matchTakeRows=real;}
+                                                 ^
+error: expect(received).toThrow(expected)
+
+Expected substring: "typed collision first"
+Received message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-take-match.test.ts:31:45)
+      at async withHeldPageKeys (/code/garrytan/gbrain/src/core/page-state/guards.ts:123:24)
+      at async _openGatedTransaction (/code/garrytan/gbrain/src/core/rust-engine.ts:727:31)
+      at async _openTransaction (/code/garrytan/gbrain/src/core/rust-engine.ts:665:25)
+(fail) canonical transaction rust: typed collision read is first synchronous pipeline statement [29.90ms]
+(pass) refresh adapter rejects a non-null native unit answer through existing store_corrupt mapping [0.33ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[{"name":"PostgresError","code":"55P03","message":"canceling statement due to lock timeout","sqlstate":null},{"name":"PostgresError","code":"55P03","message":"canceling statement due to lock timeout","sqlstate":null}]
+(pass) Postgres transaction lock_timeout raw and typed errors stay byte-identical [4433.13ms]
+(pass) SQL capture pglite: transaction-bound match sends first exact statement without checkout [70.22ms]
+(pass) SQL capture postgres: transaction-bound match sends first exact statement without checkout [42.79ms]
+(pass) take match shadow read has the same empty follower effect as the inline SELECT [17.50ms]
+(pass) clean collision pglite: raw and typed canonical refusal envelopes are identical [98.59ms]
+(pass) clean collision postgres: raw and typed canonical refusal envelopes are identical [37.35ms]
+[pglite arm] test/engine-parity/c1-take-match.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-take-match.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-take-match.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 10 pass
+ 3 fail
+ 51 expect() calls
+Ran 13 tests across 1 file. [9.22s]
+rc=1

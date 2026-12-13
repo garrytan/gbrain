@@ -1,0 +1,134 @@
+151052374527	macos-scope	success
+151052374809	gitleaks	success
+151052374833	changes	success
+151052374837	typecheck	success
+151052374932	verify	success
+151052374954	dependency-audit	success
+151052376194	race-hunt	skipped
+151052515859	slow-brainbench-e2e	success
+151052515902	brainbench	success
+151052515946	slow-entity-resolve-perf	success
+151052516027	shared-skills-compatibility	success
+151052516079	admin-browser	success
+151052516209	serial-tests (1)	success
+151052516248	serial-tests (3)	success
+151052516282	serial-tests (2)	success
+151052516336	serial-tests (4)	success
+151052516427	persistence-validation / prepare-pg-arms-weights	success
+151052516445	persistence-validation / Reconciliation crashes / postgres / Bun 1.4.4	success
+151052516454	persistence-validation / Read latency / postgres / Bun 1.4.4	success
+151052516456	persistence-validation / PgBouncer, RLS and pool capacity / Bun 1.4.4	success
+151052516465	persistence-validation / postgres / Bun 1.4.4	success
+151052516478	persistence-validation / Read latency / pglite / Bun 1.4.4	success
+151052516486	persistence-validation / pglite / Bun 1.4.4	success
+151052516490	persistence-validation / Reconciliation crashes / pglite / Bun 1.4.4	success
+151052516597	test (3, 4)	success
+151052516607	test (17, 18)	success
+151052516615	test (7, 8)	success
+151052516616	test (1, 2)	success
+151052516638	test (27, 28)	success
+151052516650	test (29, 30)	success
+151052516652	test (25, 26)	success
+151052516654	test (9, 10)	success
+151052516662	test (23, 24)	success
+151052516668	test (15, 16)	success
+151052516670	test (11, 12)	success
+151052516679	test (13, 14)	success
+151052516682	test (33, 34)	success
+151052516691	test (39, 40)	success
+151052516699	test (5, 6)	success
+151052516704	test (31, 32)	success
+151052516712	test (19, 20)	success
+151052516713	test (21, 22)	success
+151052516714	test (53, 54)	success
+151052516715	test (49, 50)	success
+151052516722	test (35, 36)	success
+151052516725	test (47, 48)	success
+151052516745	test (41, 42)	success
+151052516786	test (43, 44)	success
+151052516789	security-regressions (macos-26, 1.4.4)	success
+151052516792	test (57, 58)	success
+151052516802	test (59, 60)	success
+151052516809	test (63, 64)	success
+151052516813	test (61, 62)	success
+151052516814	test (37, 38)	success
+151052516817	test (51, 52)	success
+151052516830	test (55, 56)	success
+151052516844	security-regressions (ubuntu-latest, 1.4.4)	success
+151052516867	security-regressions (windows-latest, 1.4.4)	success
+151052516868	stress-changed-tests / Stress plan	success
+151052516874	test (45, 46)	success
+151052516906	native-locks / linux-x64-musl / Bun 1.4.4	success
+151052516909	native-locks / Windows PowerShell console probe / windows-2022 / Bun 1.4.4	success
+151052516921	native-locks / Windows ACL API probe / windows-2022 / Bun 1.4.4	success
+151052516922	native-locks / Windows ACL API probe / windows-11-arm / Bun 1.4.4	success
+151052516924	native-locks / linux-arm64-musl / Bun 1.4.4	success
+151052516947	native-locks / Windows PowerShell console probe / windows-11-arm / Bun 1.4.4	success
+151052516951	native-locks / OpenClaw 2026.9.4 native context-engine startup	success
+151052516956	native-locks / win32-x64 / Bun 1.4.4	success
+151052516967	native-locks / linux-arm64-glibc / Bun 1.4.4	success
+151052516981	native-locks / darwin-arm64 / Bun 1.4.4	success
+151052516983	native-locks / linux-x64-glibc / Bun 1.4.4	success
+151052516987	native-locks / darwin-x64 / Bun 1.4.4	success
+151052517001	native-locks / win32-arm64 / Bun 1.4.4	success
+151052517020	persistence-validation / Managed-sync convergence (a,b,c) / Bun 1.4.4	success
+151052517067	persistence-validation / Crash robot / pglite / Bun 1.4.4	success
+151052517071	persistence-validation / Crash robot / postgres / Bun 1.4.4	success
+151052517073	persistence-validation / Managed-sync convergence (knock-on,f,g,d) / Bun 1.4.4	success
+151052517078	persistence-validation / Managed-sync convergence (lease,systemic,e,c-db) / Bun 1.4.4	success
+151052517439	reused-full-suite	skipped
+151052517807	persistence-validation / dynamic-ci	skipped
+151052517881	dynamic-ci	skipped
+151052517965	enumeration and census tests (${{ matrix.shard }}/2)	skipped
+151052650820	persistence-validation / Unit-lane PostgreSQL arms 10/40 / Bun 1.4.4	success
+151052650831	persistence-validation / Unit-lane PostgreSQL arms 2/40 / Bun 1.4.4	success
+151052650832	persistence-validation / Unit-lane PostgreSQL arms 7/40 / Bun 1.4.4	success
+151052650847	persistence-validation / Unit-lane PostgreSQL arms 9/40 / Bun 1.4.4	success
+151052650860	persistence-validation / Unit-lane PostgreSQL arms 14/40 / Bun 1.4.4	success
+151052650862	persistence-validation / Unit-lane PostgreSQL arms 3/40 / Bun 1.4.4	success
+151052650863	persistence-validation / Unit-lane PostgreSQL arms 8/40 / Bun 1.4.4	success
+151052650864	persistence-validation / Unit-lane PostgreSQL arms 20/40 / Bun 1.4.4	success
+151052650866	persistence-validation / Unit-lane PostgreSQL arms 4/40 / Bun 1.4.4	success
+151052650871	persistence-validation / Unit-lane PostgreSQL arms 13/40 / Bun 1.4.4	success
+151052650874	persistence-validation / Unit-lane PostgreSQL arms 11/40 / Bun 1.4.4	success
+151052650875	persistence-validation / Unit-lane PostgreSQL arms 1/40 / Bun 1.4.4	success
+151052650877	persistence-validation / Unit-lane PostgreSQL arms 5/40 / Bun 1.4.4	success
+151052650878	persistence-validation / Unit-lane PostgreSQL arms 19/40 / Bun 1.4.4	success
+151052650889	persistence-validation / Unit-lane PostgreSQL arms 16/40 / Bun 1.4.4	success
+151052650893	persistence-validation / Unit-lane PostgreSQL arms 6/40 / Bun 1.4.4	success
+151052650894	persistence-validation / Unit-lane PostgreSQL arms 12/40 / Bun 1.4.4	success
+151052650895	persistence-validation / Unit-lane PostgreSQL arms 36/40 / Bun 1.4.4	success
+151052650900	persistence-validation / Unit-lane PostgreSQL arms 25/40 / Bun 1.4.4	success
+151052650902	persistence-validation / Unit-lane PostgreSQL arms 26/40 / Bun 1.4.4	success
+151052650903	persistence-validation / Unit-lane PostgreSQL arms 18/40 / Bun 1.4.4	success
+151052650904	persistence-validation / Unit-lane PostgreSQL arms 17/40 / Bun 1.4.4	success
+151052650911	persistence-validation / Unit-lane PostgreSQL arms 37/40 / Bun 1.4.4	success
+151052650913	persistence-validation / Unit-lane PostgreSQL arms 24/40 / Bun 1.4.4	success
+151052650917	persistence-validation / Unit-lane PostgreSQL arms 15/40 / Bun 1.4.4	success
+151052650919	persistence-validation / Unit-lane PostgreSQL arms 38/40 / Bun 1.4.4	success
+151052650921	persistence-validation / Unit-lane PostgreSQL arms 34/40 / Bun 1.4.4	success
+151052650923	persistence-validation / Unit-lane PostgreSQL arms 22/40 / Bun 1.4.4	success
+151052650924	persistence-validation / Unit-lane PostgreSQL arms 23/40 / Bun 1.4.4	success
+151052650928	persistence-validation / Unit-lane PostgreSQL arms 31/40 / Bun 1.4.4	success
+151052650930	persistence-validation / Unit-lane PostgreSQL arms 21/40 / Bun 1.4.4	success
+151052650945	persistence-validation / Unit-lane PostgreSQL arms 29/40 / Bun 1.4.4	success
+151052650950	persistence-validation / Unit-lane PostgreSQL arms 33/40 / Bun 1.4.4	success
+151052650960	persistence-validation / Unit-lane PostgreSQL arms 27/40 / Bun 1.4.4	success
+151052650968	persistence-validation / Unit-lane PostgreSQL arms 30/40 / Bun 1.4.4	success
+151052650976	persistence-validation / Unit-lane PostgreSQL arms 40/40 / Bun 1.4.4	success
+151052650990	persistence-validation / Unit-lane PostgreSQL arms 39/40 / Bun 1.4.4	success
+151052650996	persistence-validation / Unit-lane PostgreSQL arms 32/40 / Bun 1.4.4	success
+151052651011	persistence-validation / Unit-lane PostgreSQL arms 28/40 / Bun 1.4.4	success
+151052651027	persistence-validation / Unit-lane PostgreSQL arms 35/40 / Bun 1.4.4	success
+151053586346	stress-changed-tests / stress-changed-tests result	success
+151053587319	stress-changed-tests / ${{ (((inputs.mode == 'gate') && 'Stress shard') || 'Race hunt shard') }} ${{ matrix.shard }}	skipped
+151055069855	native-locks / darwin-x64 heartbeat finalize	success
+151055239533	Native-only result (full CI not run)	skipped
+151055493190	persistence-validation / save-pg-arms-weights	skipped
+151055617177	cheap-tier (full suite not run)	skipped
+151057188762	executed-receipts	success
+151057188766	coverage-report	success
+151057188778	test-status	success
+151057188792	unit-suite-gate	success
+151057190718	save-shard-weights	skipped
+151057377330	full-suite	success

@@ -1,0 +1,1 @@
+postgres-lane-coverage: 1813 test files with a DATABASE_URL-gated arm; 1812 run in a Postgres lane, 1 allowlisted.

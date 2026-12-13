@@ -1,0 +1,55 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-take-match.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) take match pglite: rows order limit null fields and page/source isolation in caller transaction [140.72ms]
+(pass) canonical transaction pglite: typed collision read is first synchronous pipeline statement [67.91ms]
+(pass) take match postgres: rows order limit null fields and page/source isolation in caller transaction [82.05ms]
+(pass) canonical transaction postgres: typed collision read is first synchronous pipeline statement [29.93ms]
+(pass) take match rust: rows order limit null fields and page/source isolation in caller transaction [41.39ms]
+(pass) canonical transaction rust: typed collision read is first synchronous pipeline statement [27.99ms]
+(pass) refresh adapter rejects a non-null native unit answer through existing store_corrupt mapping [0.37ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[{"name":"PostgresError","code":"55P03","message":"canceling statement due to lock timeout","sqlstate":null},{"name":"PostgresError","code":"55P03","message":"canceling statement due to lock timeout","sqlstate":null}]
+(pass) Postgres transaction lock_timeout raw and typed errors stay byte-identical [4331.35ms]
+(pass) SQL capture pglite: transaction-bound match sends first exact statement without checkout [77.13ms]
+(pass) SQL capture postgres: transaction-bound match sends first exact statement without checkout [44.42ms]
+(pass) take match shadow read has the same empty follower effect as the inline SELECT [17.58ms]
+63 |  const project=await prepareCanonicalProjections(engine,page,'notes/takes','default',null,'editing');const envelopes=[];
+64 |  for(const raw of [true,false]){
+65 |   const error=await engine.transaction(async tx=>{const{id}=await seed(tx);const original=tx.matchTakeRows;if(raw)tx.matchTakeRows=(id,rows,limit)=>legacyTakeCollisions(tx,id,[...rows],limit);
+66 |    try{return await project(tx,id);}finally{tx.matchTakeRows=original;}
+67 |   }).then(()=>null,e=>e);
+68 |   expect(error).not.toBeNull();envelopes.push({name:error?.constructor.name,code:error?.code,message:error?.message,sqlstate:error?.sqlstate??null,wire:error?.toJSON?.()});
+                         ^
+error: expect(received).not.toBeNull()
+
+Received: null
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-take-match.test.ts:68:21)
+(fail) clean collision pglite: raw and typed canonical refusal envelopes are identical [81.74ms]
+63 |  const project=await prepareCanonicalProjections(engine,page,'notes/takes','default',null,'editing');const envelopes=[];
+64 |  for(const raw of [true,false]){
+65 |   const error=await engine.transaction(async tx=>{const{id}=await seed(tx);const original=tx.matchTakeRows;if(raw)tx.matchTakeRows=(id,rows,limit)=>legacyTakeCollisions(tx,id,[...rows],limit);
+66 |    try{return await project(tx,id);}finally{tx.matchTakeRows=original;}
+67 |   }).then(()=>null,e=>e);
+68 |   expect(error).not.toBeNull();envelopes.push({name:error?.constructor.name,code:error?.code,message:error?.message,sqlstate:error?.sqlstate??null,wire:error?.toJSON?.()});
+                         ^
+error: expect(received).not.toBeNull()
+
+Received: null
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-take-match.test.ts:68:21)
+(fail) clean collision postgres: raw and typed canonical refusal envelopes are identical [29.07ms]
+[pglite arm] test/engine-parity/c1-take-match.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-take-match.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-take-match.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 2 fail
+ 65 expect() calls
+Ran 13 tests across 1 file. [9.02s]
+rc=1

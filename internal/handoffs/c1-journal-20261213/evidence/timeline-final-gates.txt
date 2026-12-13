@@ -1,0 +1,8 @@
+$ bash scripts/check-module-size.sh
+OK: module sizes within committed ceilings (scripts/module-size-limits.tsv; new-file cap 1500).
+$ bun scripts/check-silent-read-catches.ts
+check-silent-read-catches: ok (2252 sites in 1732 files: catch_empty 1239, promise_catch_empty 443, capability_refusal_swallowed 570)
+$ bun scripts/check-engine-raw-sql-ratchet.ts
+check-engine-raw-sql-ratchet: ok (4994 sites in 1116 files: execute_raw 4786, sql_template 187, driver_call 21)
+$ bun scripts/check-engine-sql-ratchet.ts
+check-engine-sql-ratchet: ok (54 baseline methods, 15 migrated domains)

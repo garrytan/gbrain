@@ -1,0 +1,114 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-fence-guard.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) fence guard pglite: transaction read-own-writes and kept filter preserve guard outcome [119.38ms]
+(pass) guard rows pglite: full ordered inline/member JSON over rank, extractor, open and source cases [81.97ms]
+(pass) fence guard postgres: transaction read-own-writes and kept filter preserve guard outcome [71.21ms]
+(pass) guard rows postgres: full ordered inline/member JSON over rank, extractor, open and source cases [28.83ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:13)
+      at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:907:29)
+      at guardFenceRows (/code/garrytan/gbrain/src/core/trust/fence-guard.ts:73:29)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-fence-guard.test.ts:23:23)
+      at async withHeldPageKeys (/code/garrytan/gbrain/src/core/page-state/guards.ts:123:24)
+      at async _openGatedTransaction (/code/garrytan/gbrain/src/core/rust-engine.ts:727:31)
+      at async _openTransaction (/code/garrytan/gbrain/src/core/rust-engine.ts:665:25)
+(fail) fence guard rust: transaction read-own-writes and kept filter preserve guard outcome [35.81ms]
+(pass) guard rows rust: full ordered inline/member JSON over rank, extractor, open and source cases [35.45ms]
+(pass) held proposals pglite: pending rejected undone guard widening but accepted does not [69.23ms]
+(pass) guard transaction capture pglite: real transaction handle, no checkout and no timeout [52.74ms]
+(pass) guard shadow pglite: raw and typed SELECT have equal follower effects and loud store failure [59.66ms]
+(pass) held proposals postgres: pending rejected undone guard widening but accepted does not [25.93ms]
+(pass) guard transaction capture postgres: real transaction handle, no checkout and no timeout [19.17ms]
+(pass) guard shadow postgres: raw and typed SELECT have equal follower effects and loud store failure [12.79ms]
+(pass) held proposals rust: pending rejected undone guard widening but accepted does not [30.22ms]
+(pass) guard transaction capture rust: real transaction handle, no checkout and no timeout [30.25ms]
+(pass) guard shadow rust: raw and typed SELECT have equal follower effects and loud store failure [25.43ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Postgres inline and typed fence SELECT lock exactly the selected facts, not proposal or unselected rows [4135.26ms]
+[pglite arm] test/engine-parity/c1-fence-guard.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-fence-guard.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-fence-guard.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-live-slug-aliases.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) live aliases pglite: live canonical, deleted canonical, shadowed alias and foreign isolation [208.55ms]
+(pass) alias shadow pglite: master raw SELECT has the same follower effect [52.37ms]
+(pass) live aliases postgres: live canonical, deleted canonical, shadowed alias and foreign isolation [149.97ms]
+(pass) alias shadow postgres: master raw SELECT has the same follower effect [14.17ms]
+(pass) live aliases rust: live canonical, deleted canonical, shadowed alias and foreign isolation [69.97ms]
+(pass) alias shadow rust: master raw SELECT has the same follower effect [25.88ms]
+(pass) alias caller pglite: dedup, empty shortcut, missing-table-only fallback and loud errors [103.71ms]
+(pass) qualified alias preparation pglite: foreign target resolves through the real preparer [85.87ms]
+(pass) alias caller postgres: dedup, empty shortcut, missing-table-only fallback and loud errors [51.67ms]
+(pass) qualified alias preparation postgres: foreign target resolves through the real preparer [63.08ms]
+(pass) alias caller rust: dedup, empty shortcut, missing-table-only fallback and loud errors [38.74ms]
+(pass) qualified alias preparation rust: foreign target resolves through the real preparer [42.61ms]
+(pass) lane-only alias read has an explicit SELECT-only follower declaration [0.11ms]
+(pass) alias SQL pglite: actual facade preserves exact text and caller dedup parameters [45.52ms]
+(pass) alias SQL postgres: actual facade preserves exact text and caller dedup parameters [32.80ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." request_id=c0480000-0000-4000-8000-000000000299 operation=put_page source=default slug=notes/alias-body principal=local_stdio elapsed_ms=72; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+123 |     const write=await dispatchToolCall(engine,'put_page',{request_id:id,slug:'notes/alias-body',content:'---\ntype: note\ntitle: Alias body\n---\nSee [[notes/target]].'},opts);
+124 |     const poll=await dispatchToolCall(engine,'get_write_request',{request_id:id},opts);
+125 |     expect(write.isError).toBe(true);
+126 |     const refused=JSON.parse((write.content[0] as {text:string}).text);expect(refused.code).toBe('engine_capability_missing');
+127 |     expect(refused.write_request.state).toBe('failed');expect(refused.write_request.request_id).toBe(id);
+128 |     expect(sites.some(stack=>stack.includes('canonical-projections.ts:808'))).toBe(true);
+                                                                                    ^
+error: expect(received).toBe(expected)
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-live-slug-aliases.test.ts:128:79)
+(fail) Rust MCP put_page body and links poll names the next publication blocker [258.32ms]
+[pglite arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+2 tests failed:
+(fail) fence guard rust: transaction read-own-writes and kept filter preserve guard outcome [35.81ms]
+(fail) Rust MCP put_page body and links poll names the next publication blocker [258.32ms]
+
+ 30 pass
+ 2 fail
+ 170 expect() calls
+Ran 32 tests across 2 files. [13.52s]
+rc=1

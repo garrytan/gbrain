@@ -1,0 +1,71 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-fence-guard.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) fence guard pglite: transaction read-own-writes and kept filter preserve guard outcome [135.65ms]
+(pass) guard rows pglite: full ordered inline/member JSON over rank, extractor, open and source cases [79.96ms]
+(pass) fence guard postgres: transaction read-own-writes and kept filter preserve guard outcome [70.35ms]
+30 |    const ids=await seed(tx);
+31 |    for(const tier of ['agent_written','tool_observed','user_confirmed']as const){
+32 |     await withWriteTrust(tx,{tier,origin:null},async()=>{
+33 |      for(const cells of [[],[{row_num:1,fact:'Ordinary',visibility:'private'}],[{row_num:2,fact:'New extractor',visibility:'private'}],[{row_num:1,fact:'Ordinary',visibility:'world'}]]){
+34 |       const target={sourceId:'default',slug,incoming:JSON.stringify(cells)};const rows=await tx.listFenceFactRows(target);
+35 |       if(backend!=='rust')expect(JSON.stringify(rows)).toBe(JSON.stringify(await legacyGuardRows(tx,target)));
+                                           ^
+TypeError: JSON.stringify cannot serialize BigInt.
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-fence-guard.test.ts:35:39)
+      at async withTransactionSettings (/code/garrytan/gbrain/src/core/persistence/context.ts:38:22)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-fence-guard.test.ts:32:11)
+      at async endWhenDone (/code/garrytan/gbrain/src/core/page-state/transactions.ts:203:22)
+      at async <anonymous> (/code/garrytan/gbrain/src/core/postgres-engine.ts:1080:22)
+(fail) guard rows postgres: full ordered inline/member JSON over rank, extractor, open and source cases [21.94ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:13)
+      at refuse (/code/garrytan/gbrain/src/core/rust-engine.ts:907:29)
+      at guardFenceRows (/code/garrytan/gbrain/src/core/trust/fence-guard.ts:73:29)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-fence-guard.test.ts:22:23)
+      at async withHeldPageKeys (/code/garrytan/gbrain/src/core/page-state/guards.ts:123:24)
+      at async _openGatedTransaction (/code/garrytan/gbrain/src/core/rust-engine.ts:727:31)
+      at async _openTransaction (/code/garrytan/gbrain/src/core/rust-engine.ts:665:25)
+(fail) fence guard rust: transaction read-own-writes and kept filter preserve guard outcome [36.25ms]
+(pass) guard rows rust: full ordered inline/member JSON over rank, extractor, open and source cases [35.02ms]
+[pglite arm] test/engine-parity/c1-fence-guard.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-fence-guard.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-fence-guard.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 2 fail
+ 33 expect() calls
+Ran 6 tests across 1 file. [4.54s]
+rc=1

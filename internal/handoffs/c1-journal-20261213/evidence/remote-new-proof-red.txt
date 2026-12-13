@@ -1,0 +1,35 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-remote-new-proof.test.ts:
+  Setting up brain schema (v350)...
+Minion worker stopped.
+157 |     } finally { await worker.stop(); await run; }
+158 | 
+159 |     expect(seen.jobIsRemote).toBe(false);
+160 |     expect(seen.tool).toBe('engine_capability_missing');
+161 |     const toolWrites = seen.toolWrites as Array<{ member: string; remote: boolean; outcome: string }>;
+162 |     expect(seen.earlyAsked).toEqual([{ member: 'readStoredBodyBytes', remote: true, outcome: 'engine_capability_missing' }]);
+                                  ^
+error: expect(received).toEqual(expected)
+
+  [
+    {
+-     "member": "readStoredBodyBytes",
++     "member": "executeRaw",
+      "outcome": "engine_capability_missing",
+      "remote": true,
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/c1/registry-252ea5add3/test/zz-remote-new-proof.test.ts:162:29)
+      at async withEnv (/var/tmp/c1/registry-252ea5add3/test/helpers/with-env.ts:73:18)
+(fail) a locally queued job: the model-chosen write is remote, the job's own write is not > a subagent put_page tool call is refused before any write reaches the owner; the job's own putPage still reaches it [146.40ms]
+
+ 0 pass
+ 9 filtered out
+ 1 fail
+ 4 expect() calls
+Ran 1 test across 1 file. [3.03s]

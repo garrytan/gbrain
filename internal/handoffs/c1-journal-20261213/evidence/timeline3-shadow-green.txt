@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-timeline-refresh.test.ts:
+(pass) lane-only timeline refresh preserves raw follower effects and sampled-write family [32.88ms]
+
+ 1 pass
+ 0 fail
+ 20 expect() calls
+Ran 1 test across 1 file. [583.00ms]

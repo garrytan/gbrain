@@ -1,0 +1,54 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-fence-guard.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+60 |     for(const status of ['pending','rejected','undone','accepted']){
+61 |      if(native){if(status!=='pending')expect(await native.transitionTrustProposal(p.id,status==='rejected'?'pending':status==='undone'?'rejected':'undone',status,null,null)).toBe(true);}
+62 |      else await tx.executeRaw('UPDATE trust_proposals SET status=$2 WHERE id=$1',[p.id,status]);
+63 |      const target={sourceId:'default',slug,incoming:JSON.stringify([{row_num:1,fact:'Ordinary',visibility:'world'}])};const rows=await tx.listFenceFactRows(target);
+64 |      expect(rows.map(r=>({id:Number(r.id),above:r.above,opened:r.opened}))).toEqual(status==='accepted'?[]:[{id:ids[0],above:false,opened:false}]);
+65 |      if(!native)expect(fullJSON(rows)).toBe(fullJSON(await legacyGuardRows(tx,target)));
+                                            ^
+error: expect(received).toBe(expected)
+
+Expected: "[]"
+Received: "[{"id":1,"row_num":1,"fact":"Ordinary","visibility":"private","trust_tier":"tool_observed","above":false,"opened":false}]"
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-fence-guard.test.ts:65:40)
+      at async withTransactionSettings (/code/garrytan/gbrain/src/core/persistence/context.ts:38:22)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-fence-guard.test.ts:59:10)
+      at async endWhenDone (/code/garrytan/gbrain/src/core/page-state/transactions.ts:203:22)
+      at async <anonymous> (/code/garrytan/gbrain/src/core/pglite-engine.ts:1360:20)
+      at async <anonymous> (/code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/chunk-HDIMFN25.js:8:1746)
+(fail) held proposals pglite: pending rejected undone guard widening but accepted does not [122.92ms]
+60 |     for(const status of ['pending','rejected','undone','accepted']){
+61 |      if(native){if(status!=='pending')expect(await native.transitionTrustProposal(p.id,status==='rejected'?'pending':status==='undone'?'rejected':'undone',status,null,null)).toBe(true);}
+62 |      else await tx.executeRaw('UPDATE trust_proposals SET status=$2 WHERE id=$1',[p.id,status]);
+63 |      const target={sourceId:'default',slug,incoming:JSON.stringify([{row_num:1,fact:'Ordinary',visibility:'world'}])};const rows=await tx.listFenceFactRows(target);
+64 |      expect(rows.map(r=>({id:Number(r.id),above:r.above,opened:r.opened}))).toEqual(status==='accepted'?[]:[{id:ids[0],above:false,opened:false}]);
+65 |      if(!native)expect(fullJSON(rows)).toBe(fullJSON(await legacyGuardRows(tx,target)));
+                                            ^
+error: expect(received).toBe(expected)
+
+Expected: "[]"
+Received: "[{"id":{"__bigint":"1"},"row_num":1,"fact":"Ordinary","visibility":"private","trust_tier":"tool_observed","above":false,"opened":false}]"
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-fence-guard.test.ts:65:40)
+      at async withTransactionSettings (/code/garrytan/gbrain/src/core/persistence/context.ts:38:22)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-fence-guard.test.ts:59:10)
+      at async endWhenDone (/code/garrytan/gbrain/src/core/page-state/transactions.ts:203:22)
+      at async <anonymous> (/code/garrytan/gbrain/src/core/postgres-engine.ts:1080:22)
+(fail) held proposals postgres: pending rejected undone guard widening but accepted does not [75.02ms]
+(pass) held proposals rust: pending rejected undone guard widening but accepted does not [36.91ms]
+[pglite arm] test/engine-parity/c1-fence-guard.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-fence-guard.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-fence-guard.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 13 filtered out
+ 2 fail
+ 11 expect() calls
+Ran 3 tests across 1 file. [4.35s]
+rc=1

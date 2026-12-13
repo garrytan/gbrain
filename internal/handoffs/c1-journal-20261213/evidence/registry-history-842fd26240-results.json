@@ -1,0 +1,322 @@
+[
+  {
+    "file": "test/e2e/shadow-journal-bookkeeping-delegates.test.ts",
+    "rc": 0,
+    "tail": "  345 migration(s) applied\n(pass) PostgresEngine.onCheckout on a connected engine > registers a listener, sends no statement, and the unsubscribe removes the listener [2507.99ms]\n\n 11 pass\n 0 fail\n 182 expect() calls\nRan 11 tests across 1 file. [9.46s]"
+  },
+  {
+    "file": "test/e2e/typed-preparation-reads-deadline-postgres.test.ts",
+    "rc": 0,
+    "tail": "(pass) typed preparation reads keep the preparation deadline (Postgres) > page/maintenance preparer: an expired budget refuses the busy-rows read before it is sent [0.18ms]\n(pass) typed preparation reads keep the preparation deadline (Postgres) > page/maintenance preparer: a lock-blocked busy-rows read ends at the budget and leaves nothing on the server [518.98ms]\n\n 9 pass\n 0 fail\n 28 expect() calls\nRan 9 tests across 1 file. [4.27s]"
+  },
+  {
+    "file": "test/e2e/typed-preparation-reads-guard-postgres.test.ts",
+    "rc": 0,
+    "tail": "(pass) typed preparation reads guard (Postgres) > every engine method a preparer called through its bounded view is a typed preparation read or allowed [42.76ms]\n(pass) typed preparation reads guard (Postgres) > every allowed name is still unbounded [41.05ms]\n\n 48 pass\n 0 fail\n 321 expect() calls\nRan 48 tests across 1 file. [44.56s]"
+  },
+  {
+    "file": "test/engine-parity/c1-canonical-timeline.test.ts",
+    "rc": "missing"
+  },
+  {
+    "file": "test/engine-parity/c1-carry-journal.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-carry-journal.test.ts: 4 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-carry-journal.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 4 pass\n 0 fail\n 40 expect() calls\nRan 4 tests across 1 file. [4.75s]"
+  },
+  {
+    "file": "test/engine-parity/c1-carry-migrations.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-carry-migrations.test.ts: 1 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-carry-migrations.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 3 pass\n 0 fail\n 22 expect() calls\nRan 3 tests across 1 file. [4.30s]"
+  },
+  {
+    "file": "test/engine-parity/c1-carry-purge.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-carry-purge.test.ts: 4 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-carry-purge.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 4 pass\n 0 fail\n 40 expect() calls\nRan 4 tests across 1 file. [4.88s]"
+  },
+  {
+    "file": "test/engine-parity/c1-carry-reads.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-carry-reads.test.ts: 7 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-carry-reads.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 7 pass\n 0 fail\n 88 expect() calls\nRan 7 tests across 1 file. [5.09s]"
+  },
+  {
+    "file": "test/engine-parity/c1-carry-reads2.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-carry-reads2.test.ts: 9 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-carry-reads2.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 9 pass\n 0 fail\n 159 expect() calls\nRan 9 tests across 1 file. [5.91s]"
+  },
+  {
+    "file": "test/engine-parity/c1-carry-resolve.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-carry-resolve.test.ts: 2 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-carry-resolve.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 3 pass\n 0 fail\n 21 expect() calls\nRan 3 tests across 1 file. [4.71s]"
+  },
+  {
+    "file": "test/engine-parity/c1-carry-trust-reads.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-carry-trust-reads.test.ts: 2 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-carry-trust-reads.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 3 pass\n 0 fail\n 21 expect() calls\nRan 3 tests across 1 file. [4.61s]"
+  },
+  {
+    "file": "test/engine-parity/c1-count-bindings.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-count-bindings.test.ts: 1 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-count-bindings.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 1 pass\n 0 fail\n 10 expect() calls\nRan 1 test across 1 file. [4.19s]"
+  },
+  {
+    "file": "test/engine-parity/c1-fact-projection.test.ts",
+    "rc": "missing"
+  },
+  {
+    "file": "test/engine-parity/c1-fence-guard.test.ts",
+    "rc": "missing"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-claim.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-claim.test.ts: 4 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-claim.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 5 pass\n 0 fail\n 47 expect() calls\nRan 5 tests across 1 file. [4.89s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-consumer.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-consumer.test.ts: 1 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-consumer.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 2 pass\n 0 fail\n 11 expect() calls\nRan 2 tests across 1 file. [4.32s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-effects.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-effects.test.ts: 2 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-effects.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 3 pass\n 0 fail\n 36 expect() calls\nRan 3 tests across 1 file. [4.78s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-held.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-held.test.ts: 1 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-held.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 3 pass\n 0 fail\n 15 expect() calls\nRan 3 tests across 1 file. [4.26s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-housekeeping.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-housekeeping.test.ts: 4 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-housekeeping.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 5 pass\n 0 fail\n 56 expect() calls\nRan 5 tests across 1 file. [4.71s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-movement.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-movement.test.ts: 6 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-movement.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 13 pass\n 0 fail\n 77 expect() calls\nRan 13 tests across 1 file. [5.22s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-notifier.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-notifier.test.ts: 5 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-notifier.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 6 pass\n 0 fail\n 57 expect() calls\nRan 6 tests across 1 file. [4.95s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-publication-locks.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-publication-locks.test.ts: 3 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-publication-locks.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 5 pass\n 0 fail\n 60 expect() calls\nRan 5 tests across 1 file. [4.70s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-put-pages.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-put-pages.test.ts: 10 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-put-pages.test.ts: 10 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 11 pass\n 0 fail\n 164 expect() calls\nRan 11 tests across 1 file. [5.38s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-receipts.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-receipts.test.ts: 5 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-receipts.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 7 pass\n 0 fail\n 52 expect() calls\nRan 7 tests across 1 file. [6.53s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-release.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-release.test.ts: 3 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-release.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 4 pass\n 0 fail\n 46 expect() calls\nRan 4 tests across 1 file. [4.61s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-remember.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-remember.test.ts: 21 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-remember.test.ts: 21 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 27 pass\n 0 fail\n 295 expect() calls\nRan 27 tests across 1 file. [23.92s]"
+  },
+  {
+    "file": "test/engine-parity/c1-journal-tick.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-journal-tick.test.ts: 4 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-journal-tick.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 6 pass\n 0 fail\n 142 expect() calls\nRan 6 tests across 1 file. [23.05s]"
+  },
+  {
+    "file": "test/engine-parity/c1-large-page-admission.test.ts",
+    "rc": "missing"
+  },
+  {
+    "file": "test/engine-parity/c1-link-endpoints.test.ts",
+    "rc": "missing"
+  },
+  {
+    "file": "test/engine-parity/c1-live-slug-aliases.test.ts",
+    "rc": "missing"
+  },
+  {
+    "file": "test/engine-parity/c1-privacy-bindings.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-privacy-bindings.test.ts: 2 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-privacy-bindings.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 2 pass\n 0 fail\n 29 expect() calls\nRan 2 tests across 1 file. [4.57s]"
+  },
+  {
+    "file": "test/engine-parity/c1-public-effect-receipts.test.ts",
+    "rc": "missing"
+  },
+  {
+    "file": "test/engine-parity/c1-receipt-access.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-receipt-access.test.ts: 0 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-receipt-access.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 13 pass\n 0 fail\n 155 expect() calls\nRan 13 tests across 1 file. [4.68s]"
+  },
+  {
+    "file": "test/engine-parity/c1-take-match-deadline.test.ts",
+    "rc": "missing"
+  },
+  {
+    "file": "test/engine-parity/c1-take-match.test.ts",
+    "rc": "missing"
+  },
+  {
+    "file": "test/engine-parity/c1-timeline-refresh.test.ts",
+    "rc": "missing"
+  },
+  {
+    "file": "test/engine-parity/c1-visibility-refusals.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/c1-visibility-refusals.test.ts: 0 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/c1-visibility-refusals.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences\n\n 9 pass\n 0 fail\n 12 expect() calls\nRan 9 tests across 1 file. [4.85s]"
+  },
+  {
+    "file": "test/engine-parity/raw-sql.test.ts",
+    "rc": 0,
+    "tail": "[postgres arm] test/engine-parity/raw-sql.test.ts: 5 served, 0 typed refusals, 0 capability exclusions\n[rust arm] test/engine-parity/raw-sql.test.ts: 0 equal to PGLite, 5 stopped on a typed refusal, 0 expected divergences\n\n 6 pass\n 0 fail\n 35 expect() calls\nRan 6 tests across 1 file. [5.08s]"
+  },
+  {
+    "file": "test/engine-swap-cli.test.ts",
+    "rc": 0,
+    "tail": "(pass) A1: the swap check waits a bounded 60 s for a moment when every sample is settled > a brain with a lull passes on its first settled read: it stops waiting at once and reads criterion 5 from that read [0.91ms]\n(pass) A1: the swap check waits a bounded 60 s for a moment when every sample is settled > a settled status, or no shadow at all, is read once and never waits [1.51ms]\n\n 48 pass\n 0 fail\n 306 expect() calls\nRan 48 tests across 1 file. [5.42s]"
+  },
+  {
+    "file": "test/n3-typed-read-guards.test.ts",
+    "rc": 0,
+    "tail": "(pass) listForcedCutSeqs stalled on its connection ends at the preparation clock's abort and discards the connection [21.17ms]\n(pass) readSegmentedVersionBodyBytes stalled on its connection ends at the preparation clock's abort and discards the connection [20.28ms]\n\n 24 pass\n 0 fail\n 82 expect() calls\nRan 24 tests across 1 file. [248.00ms]"
+  },
+  {
+    "file": "test/part7-track2-member-registration.test.ts",
+    "rc": 0,
+    "tail": "(pass) rewriteTimelineRow > PostgresEngine has a concrete installed descriptor [0.01ms]\n(pass) rewriteTimelineRow > Rust explicitly classifies and dispatches a concrete store adapter [0.01ms]\n\n 100 pass\n 0 fail\n 200 expect() calls\nRan 100 tests across 1 file. [449.00ms]"
+  },
+  {
+    "file": "test/part7-track2-write-classification.test.ts",
+    "rc": 0,
+    "tail": "test/part7-track2-write-classification.test.ts:\n(pass) all 33 converted members retain explicit read or fail-closed write classification [0.41ms]\n\n 1 pass\n 0 fail\n 68 expect() calls\nRan 1 test across 1 file. [99.00ms]"
+  },
+  {
+    "file": "test/persistence-bounded-reads.test.ts",
+    "rc": 0,
+    "tail": "(pass) a group's shared read answers a bounded read once, with the member's bound and signal dropped [0.35ms]\n(pass) a typed preparation read runs under the clock's deadline in every preparer view and names itself on the claim stamp; other members stay the engine's [0.45ms]\n\n 6 pass\n 0 fail\n 37 expect() calls\nRan 6 tests across 1 file. [394.00ms]"
+  },
+  {
+    "file": "test/rust-engine-capability-classes.test.ts",
+    "rc": 0,
+    "tail": "(pass) the Rust engine capability floor > a reported capability has every member served, so `contradictions` reports once its set closes [3.53ms]\n(pass) the Rust engine capability floor > every part 7b member names the capability it belongs to, so a refusal from its adapter names a real capability [0.76ms]\n\n 5 pass\n 0 fail\n 2754 expect() calls\nRan 5 tests across 1 file. [410.00ms]"
+  },
+  {
+    "file": "test/rust-engine-member-access.test.ts",
+    "rc": 0,
+    "tail": "(pass) Rust engine member access > a member in neither set counts as a write [0.07ms]\n(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.06ms]\n\n 5 pass\n 0 fail\n 9 expect() calls\nRan 5 tests across 1 file. [224.00ms]"
+  },
+  {
+    "file": "test/rust-engine-member-families-unique.test.ts",
+    "rc": 0,
+    "tail": "test/rust-engine-member-families-unique.test.ts:\n(pass) Rust engine member families > each member is classified in exactly one family file, and the composed map keeps each family class [1.47ms]\n\n 1 pass\n 0 fail\n 3 expect() calls\nRan 1 test across 1 file. [100.00ms]"
+  },
+  {
+    "file": "test/rust-engine-shell.test.ts",
+    "rc": 0,
+    "tail": "(pass) Rust kind on SQL-only paths > engine_capability_missing is registered with every engine capability as a reason [0.13ms]\n(pass) Rust kind on SQL-only paths > sqlEngineKind and stageBatchBytes refuse a Rust brain instead of treating it as Postgres [0.26ms]\n\n 18 pass\n 0 fail\n 3107 expect() calls\nRan 18 tests across 1 file. [832.00ms]"
+  },
+  {
+    "file": "test/rust-engine-status.test.ts",
+    "rc": 0,
+    "tail": "(pass) currentFacts > throws when a required member is missing from the prototype [1.22ms]\n(pass) currentFacts > lists only members BrainEngine declares optional [0.32ms]\n\n 16 pass\n 0 fail\n 1699 expect() calls\nRan 16 tests across 1 file. [415.00ms]"
+  },
+  {
+    "file": "test/rust-engine-store.test.ts",
+    "rc": 0,
+    "tail": "(pass) Rust store version codec > inline versions keep content_hash null on createVersion and omit it on getVersions [0.10ms]\n\n 6 pass\n 16 skip\n 0 fail\n 1870 expect() calls\nRan 22 tests across 1 file. [406.00ms]"
+  },
+  {
+    "file": "test/rust-owner-ipc-codec.test.ts",
+    "rc": 0,
+    "tail": "(pass) the domain errors a served method throws keep their class across the owner socket > RetryAbortError decodes as its own class with its properties and message [0.03ms]\n(pass) the domain errors a served method throws keep their class across the owner socket > keeps the inheritance the recovery code relies on [0.17ms]\n\n 16 pass\n 0 fail\n 92 expect() calls\nRan 16 tests across 1 file. [111.00ms]"
+  },
+  {
+    "file": "test/rust-owner-ipc-confirming-reads.test.ts",
+    "rc": 0,
+    "tail": "(pass) the owner errors render a read-only fix and redact host details over HTTP > each error renders gbrain doctor --json as its fix, appended to the suggestion [1.04ms]\n(pass) the owner errors render a read-only fix and redact host details over HTTP > over HTTP the socket path and the owner pid are redacted [0.57ms]\n\n 17 pass\n 0 fail\n 1311 expect() calls\nRan 17 tests across 1 file. [118.00ms]"
+  },
+  {
+    "file": "test/rust-owner-ipc-facts-remote.test.ts",
+    "rc": 0,
+    "tail": "(pass) the facts-absorb job a write queues > a local write queues its job with no remote_write key [168.03ms]\n(pass) the facts-absorb handler > runs a job with remote_write true as a remote caller, and any other job as a local one [1.05ms]\n\n 3 pass\n 0 fail\n 20 expect() calls\nRan 3 tests across 1 file. [2.63s]"
+  },
+  {
+    "file": "test/rust-owner-ipc-frames.test.ts",
+    "rc": 0,
+    "tail": "(pass) deadlines over 2^31-1 ms > a cleared timer never fires, even mid-step [151.24ms]\n(pass) owner_ipc_protocol is registered with every reason the owner socket gives [0.16ms]\n\n 21 pass\n 0 fail\n 62 expect() calls\nRan 21 tests across 1 file. [1130.00ms]"
+  },
+  {
+    "file": "test/rust-owner-ipc-limits.test.ts",
+    "rc": 0,
+    "tail": "(pass) a peer refused for its hello version > holds no connection slot and is cut off after the drain period, so a right-version client still connects [1603.26ms]\n(pass) owner_busy is registered, retryable, with every reason the owner gives [0.17ms]\n\n 14 pass\n 0 fail\n 92 expect() calls\nRan 14 tests across 1 file. [6.30s]"
+  },
+  {
+    "file": "test/rust-owner-ipc-orphans.test.ts",
+    "rc": 0,
+    "tail": "(pass) operator-inspection writes still hold back the read that sees their rows > membersWaitingFor names the read each of these writes held on master [0.20ms]\n(pass) operator-inspection writes still hold back the read that sees their rows > a held read that times out behind one of these writes gives the operator advice, the same on every engine kind [3063.11ms]\n\n 15 pass\n 0 fail\n 95 expect() calls\nRan 15 tests across 1 file. [5.64s]"
+  },
+  {
+    "file": "test/rust-owner-ipc-peer.test.ts",
+    "rc": 0,
+    "tail": "(pass) with the platform reader, an owner and a client of the same user talk [0.79ms]\n(pass) owner_ipc_peer_refused is registered, not retryable, with every reason [0.07ms]\n\n 10 pass\n 0 fail\n 31 expect() calls\nRan 10 tests across 1 file. [357.00ms]"
+  },
+  {
+    "file": "test/rust-owner-ipc-remote-mark-tools.test.ts",
+    "rc": 0,
+    "tail": "(pass) a local caller's own writes on a Rust brain still reach the owner > bootstrap verify: every check calls the owner as a local caller; the roundtrip stops on the transactions refusal, not the remote one [79.53ms]\n(pass) a local caller's own writes on a Rust brain still reach the owner > Apple Contacts person facts: remember is called as a local caller and stops on the transactions refusal, not the remote one [49.74ms]\n\n 10 pass\n 0 fail\n 53 expect() calls\nRan 10 tests across 1 file. [3.09s]"
+  },
+  {
+    "file": "test/rust-owner-ipc-remote-scope.test.ts",
+    "rc": 0,
+    "tail": "Minion worker stopped.\n(pass) a job a remote call queued is a remote caller when the worker runs it > a subagent job queued by a remote submit_agent runs as a remote caller and its owner-socket write is refused [126.64ms]\n\n 6 pass\n 0 fail\n 27 expect() calls\nRan 6 tests across 1 file. [2.87s]"
+  },
+  {
+    "file": "test/rust-owner-ipc-remote.test.ts",
+    "rc": 0,
+    "tail": "  Setting up brain schema (v350)...\n(pass) the MCP dispatch marks its handler remote or local > engine members a remote get_page calls see a remote caller, and a local one does not [78.83ms]\n\n 12 pass\n 0 fail\n 124 expect() calls\nRan 12 tests across 1 file. [2.39s]"
+  },
+  {
+    "file": "test/rust-owner-ipc.test.ts",
+    "rc": 0,
+    "tail": "(skip) gbrain CLI in a second process on a Rust brain > with a serve owner that reports persistence_journal > (unnamed)\n\n 50 pass\n 6 skip\n 0 fail\n 257 expect() calls\nRan 56 tests across 1 file. [60.58s]"
+  },
+  {
+    "file": "test/shadow-follow-producer.test.ts",
+    "rc": 0,
+    "tail": "(pass) write map coverage > every mapped, ignored, raw, schema and read-named-write entry names a real engine member (of PGLite or Postgres) [42.17ms]\n(pass) write map coverage > a mapped member is never also ignored, and a map entry with no plan says which tables it writes [39.90ms]\n\n 91 pass\n 0 fail\n 1196 expect() calls\nRan 91 tests across 1 file. [8.15s]"
+  },
+  {
+    "file": "test/shadow-journal-bookkeeping-delegates.test.ts",
+    "rc": 0,
+    "tail": "(pass) PGLite delegates of the journal bookkeeping members > the recorder sees a statement a delegate adds, and the census check rejects it [2.73ms]\n(pass) PostgresEngine.onCheckout > sends no statement and touches no connection; the listener is registered and the unsubscribe removes it [68.46ms]\n\n 11 pass\n 0 fail\n 183 expect() calls\nRan 11 tests across 1 file. [2.16s]"
+  },
+  {
+    "file": "test/shadow-replay-read-members.test.ts",
+    "rc": 0,
+    "tail": "(pass) the read-back sweep skips every member the capture calls a read > every engine member the capture classifies as a read is skipped [0.80ms]\n(pass) the read-back sweep skips every member the capture calls a read > a page write is still read back [0.04ms]\n\n 3 pass\n 0 fail\n 3 expect() calls\nRan 3 tests across 1 file. [105.00ms]"
+  },
+  {
+    "file": "test/shadow-writer-eligibility.test.ts",
+    "rc": 0,
+    "tail": "(pass) start plan > declares the observation write and no longer says it never writes the brain database [39.32ms]\n(pass) status --json > never opens the database: it exits 0 with team_brain and preview_target and no writer fields [44.03ms]\n\n 28 pass\n 0 fail\n 110 expect() calls\nRan 28 tests across 1 file. [3.48s]"
+  },
+  {
+    "file": "test/typed-preparation-read-abort.test.ts",
+    "rc": 0,
+    "tail": "(pass) a typed preparation read stalled on its connection ends at the clock's abort and discards the connection [22.18ms]\n(pass) a group's shared source read goes out once for every member, without a member's deadline or signal [0.54ms]\n\n 2 pass\n 0 fail\n 6 expect() calls\nRan 2 tests across 1 file. [444.00ms]"
+  },
+  {
+    "file": "test/typed-preparation-read-members.test.ts",
+    "rc": 0,
+    "tail": "(pass) listSourceRecords stalled on its connection ends at the preparation clock's abort and discards the connection [20.60ms]\n(pass) readRetiredChunkVectors stalled on its connection ends at the preparation clock's abort and discards the connection [20.38ms]\n\n 35 pass\n 0 fail\n 138 expect() calls\nRan 35 tests across 1 file. [882.00ms]"
+  }
+]

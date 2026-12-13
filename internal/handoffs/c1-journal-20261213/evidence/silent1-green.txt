@@ -1,0 +1,34 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-live-slug-aliases.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) live aliases pglite: live canonical, deleted canonical, shadowed alias and foreign isolation [261.06ms]
+(pass) alias shadow pglite: master raw SELECT has the same follower effect [51.34ms]
+(pass) live aliases postgres: live canonical, deleted canonical, shadowed alias and foreign isolation [148.09ms]
+(pass) alias shadow postgres: master raw SELECT has the same follower effect [16.31ms]
+(pass) live aliases rust: live canonical, deleted canonical, shadowed alias and foreign isolation [71.85ms]
+(pass) alias shadow rust: master raw SELECT has the same follower effect [26.45ms]
+(pass) alias caller pglite: dedup, empty shortcut, missing-table-only fallback and loud errors [102.56ms]
+(pass) qualified alias preparation pglite: foreign target resolves through the real preparer [84.20ms]
+(pass) alias caller postgres: dedup, empty shortcut, missing-table-only fallback and loud errors [62.14ms]
+(pass) qualified alias preparation postgres: foreign target resolves through the real preparer [57.25ms]
+(pass) alias caller rust: dedup, empty shortcut, missing-table-only fallback and loud errors [40.33ms]
+(pass) qualified alias preparation rust: foreign target resolves through the real preparer [43.78ms]
+(pass) lane-only alias read has an explicit SELECT-only follower declaration [0.13ms]
+(pass) alias SQL pglite: actual facade preserves exact text and caller dedup parameters [44.85ms]
+(pass) alias SQL postgres: actual facade preserves exact text and caller dedup parameters [35.56ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=publication reason=engine_capability_missing message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." request_id=c0480000-0000-4000-8000-000000000299 operation=put_page source=default slug=notes/alias-body principal=local_stdio elapsed_ms=71; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(pass) Rust MCP put_page body and links poll names the next publication blocker [263.43ms]
+[pglite arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-live-slug-aliases.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 16 pass
+ 0 fail
+ 65 expect() calls
+Ran 16 tests across 1 file. [5.58s]
+rc=0

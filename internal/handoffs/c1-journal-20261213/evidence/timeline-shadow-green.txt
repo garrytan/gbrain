@@ -1,0 +1,9 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-canonical-timeline.test.ts:
+(pass) lane-only timeline delete preserves raw follower effects and sampled-write family [3.37ms]
+
+ 1 pass
+ 0 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [240.00ms]

@@ -1,0 +1,27 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-remote-cause.test.ts:
+  Setting up brain schema (v350)...
+C1_REMOTE_PROBE {"message":"readStoredBodyBytes cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.","detail":"member=readStoredBodyBytes capability=pages outcome=none written=nothing via=owner_ipc","stack":"OperationError: readStoredBodyBytes cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.\n    at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:17)\n    at request (/code/garrytan/gbrain/src/core/rust-engine/owner-ipc/client.ts:321:31)","asked":[{"member":"readStoredBodyBytes","remote":true}]}
+Minion worker stopped.
+151 |     } finally { await worker.stop(); await run; }
+152 | 
+153 |     expect(seen.jobIsRemote).toBe(false);
+154 |     expect(seen.tool).toBe('engine_capability_missing');
+155 |     const toolWrites = seen.toolWrites as Array<{ member: string; remote: boolean; outcome: string }>;
+156 |     expect(toolWrites.length).toBeGreaterThan(0);
+                                    ^
+error: expect(received).toBeGreaterThan(expected)
+
+Expected: > 0
+Received: 0
+
+      at <anonymous> (/code/garrytan/gbrain/test/zz-remote-cause.test.ts:156:31)
+      at async withEnv (/code/garrytan/gbrain/test/helpers/with-env.ts:73:18)
+(fail) a locally queued job: the model-chosen write is remote, the job's own write is not > a subagent put_page tool call is refused before any write reaches the owner; the job's own putPage still reaches it [142.44ms]
+
+ 0 pass
+ 9 filtered out
+ 1 fail
+ 4 expect() calls
+Ran 1 test across 1 file. [2.60s]

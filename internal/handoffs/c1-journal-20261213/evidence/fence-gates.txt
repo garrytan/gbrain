@@ -1,0 +1,10 @@
+$ bun scripts/check-engine-raw-sql-ratchet.ts
+check-engine-raw-sql-ratchet: ok (4995 sites in 1116 files: execute_raw 4787, sql_template 187, driver_call 21)
+$ bun scripts/check-engine-sql-ratchet.ts
+check-engine-sql-ratchet: ok (54 baseline methods, 15 migrated domains)
+$ bun scripts/check-engine-kind-branches.ts
+check-engine-kind-branches: ok (384 sites in 222 files: kind_compare 384, kind_case 0)
+$ bash scripts/check-module-size.sh
+OK: module sizes within committed ceilings (scripts/module-size-limits.tsv; new-file cap 1500).
+$ bun scripts/check-function-size.ts
+OK: function sizes within scripts/function-size-baseline.tsv (48 over-limit function(s) baselined, 0 raise(s), base: merge-base with origin/master, 4.1s)
