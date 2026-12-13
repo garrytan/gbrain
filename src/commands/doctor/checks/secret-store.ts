@@ -6,7 +6,7 @@
  * not here usually means another host sharing the database sealed with its own key: secret_store_key_forked); whether
  * the current key's escrow copy was ever exported (without it, a lost key loses every original); originals still in
  * this host's spool; sealed originals no page or commit references any more; and, on the trusted local path only, held-back publish commits and local refs that still hold
- * commits from before a redaction rebuild. Read-only; never prints a value. A brain with no entries reports ok.
+ * commits from before a redaction rebuild. Read-only; never prints a value. An empty store still reports checkout findings.
  */
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
@@ -90,7 +90,7 @@ async function inspectSecretStore(ctx: DoctorContext): Promise<Check> {
     backup: { backend, ...backup, carried_by: backend ? 'storage_backend_and_database_backup' : 'database_backup' },
     ...(ctx.remote ? {} : { checkouts }),
   };
-  if (entries === 0 && spooled === 0 && missing.length === 0) {
+  if (entries === 0 && spooled === 0 && missing.length === 0 && !held && !sideRefs) {
     return { name: NAME, status: 'ok', details, message: 'The secret store holds no entries.' };
   }
   const problems: string[] = [];
