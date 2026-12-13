@@ -10,9 +10,12 @@
  *    write queued behind it on the same root is not claimed. `hasClaimableWrite` is true exactly while a claimable row
  *    is queued. A short-lived consumer (this test process) does not claim a sync row while
  *    another live process holds the source's drain lease, and does claim it once the holder is a dead process on this
- *    host; a claimed sync row returns the newest request sequence as `seen_sequence`.
+ *    host; a claimed sync row returns the newest request sequence as `seen_sequence`. The consumer's publisher bound
+ *    (`publicationConcurrency`) is 1 on an embedded store (PGLite, the Rust store) and 1 or 2 from the pool on Postgres,
+ *    so a queued write reads as waiting on every engine.
  *  - Regression: on a Rust brain the FIFO head read, the lease read and the claim update went through `executeRaw`,
- *    which the Rust engine never serves, so a consumer could not claim the write a `remember` admitted.
+ *    which the Rust engine never serves, so a consumer could not claim the write a `remember` admitted. The publisher
+ *    bound read a Postgres pool off the engine, which a Rust engine has not, and threw.
  *  - Why existing coverage misses it: claim-lifecycle-direct.test.ts covers `selectClaimableWrite` and
  *    c1-carry-journal.test.ts covers `stampWriteClaim` as members, not `claimNextWrite`, which sent its own statements.
  *  - Seam: none. Real engines; the claim runs as the consumer calls it. Generated ids, tokens and times are left out.
@@ -24,6 +27,7 @@ import { describe, expect, test } from 'bun:test';
 import { hostname } from 'node:os';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { claimNextWrite, hasClaimableWrite } from '../../src/core/persistence/journal.ts';
+import { publicationConcurrency } from '../../src/core/persistence/pool-capacity.ts';
 import { syncLockId } from '../../src/core/db-lock.ts';
 import { createSource, parityArms, rustArmTally, type ParityBackend } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
@@ -101,6 +105,20 @@ describe('engine parity: C1 journal write claim', () => {
     return answers;
   });
 
+  parityTest('the consumer sizes its publishers and reads a queued write as waiting: one publisher on an embedded store, the pool bound on Postgres', {
+    methods: ['readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'hasClaimableWrite'],
+  }, async (engine, backend) => {
+    // The resident projection pass asks this before it sizes its batch (consumer.ts runResidentProjectionInvocation).
+    const waiting = () => strictly(async () => publicationConcurrency(engine) > 0 && await hasClaimableWrite(engine, HOST));
+    const empty = await waiting();
+    await admit(engine, FIRST);
+    const publishers = publicationConcurrency(engine);
+    // Postgres takes 1 or 2 from its pool's long-hold capacity; the arms compare whether each engine is in its bound.
+    const answers = { inBound: backend === 'postgres' ? publishers === 1 || publishers === 2 : publishers === 1, empty, queued: await waiting() };
+    expect(answers).toEqual({ inBound: true, empty: false, queued: true });
+    return answers;
+  });
+
   parityTest('a short-lived consumer leaves a sync row to a live drain lease holder and claims it from a dead one', {
     methods: ['readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'acquireCycleLock', 'transactionDirect'],
   }, async (engine, backend) => {
@@ -141,5 +159,5 @@ async function syncLeaseCase(engine: BrainEngine, backend: ParityBackend) {
 test('the Rust arm compares every C1 journal claim case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-claim.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
 });
