@@ -12,8 +12,8 @@
  *    rule reads the ruled page on every arm.
  *  - Named limit: a member reading with lineage (`CallerAccess.lineage`, on only under access.members_read_lineage or
  *    for an owner read) renders the lineage form of the page policy, which the store does not model. The Rust arm
- *    must end that read on the typed refusal (fail closed, nothing read); the SQL arms pin the pages it may read. One
- *    case per read, so no read can start answering it unnoticed.
+ *    must end that read on the typed refusal with its exact code, capability and detail (fail closed, nothing read);
+ *    the SQL arms pin the pages it may read. One case per read, so no read can start answering it unnoticed.
  *  - Regression: the Rust store members sent these reads without the caller tiers, so the policy check refused every
  *    caller with a reader identity ("excludePrivate for a caller whose member pages, grants or lineage widen the
  *    policy"), and an MCP search, query or recall topic on a Rust brain stopped on that refusal.
@@ -32,6 +32,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
 import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -148,12 +149,25 @@ describe('C1 carry: page reads for a remote caller with readers', () => {
 });
 
 /**
- * The named limit: one lineage read of `member` on one arm. On Rust it ends on the typed refusal; on the SQL arms it
- * reads the member's pages and no other.
+ * The capability each member's lineage refusal names (src/core/rust-engine/members.ts).
+ */
+const LINEAGE_CAPABILITY = { resolveAliases: 'pages', searchKeyword: 'keyword_search', searchTitles: 'keyword_search' } as const;
+
+/** The parts of a refusal that pin it: its code, its capability, its detail line and its named refusal (none). */
+function refusalShape(error: unknown): Record<string, unknown> {
+  if (!(error instanceof Error)) return { thrown: error };
+  const e = error as Error & { code?: unknown; reason?: unknown; detail?: unknown };
+  return { code: e.code, reason: e.reason, detail: e.detail, named: namedRefusalOf(error) ?? null };
+}
+
+/**
+ * The named limit: one lineage read of `member` on one arm. On Rust it must end on the typed refusal, with its exact
+ * code, capability and detail (the page policy check, store-members/private-provenance.ts storePageTextPolicy), and
+ * the error is rethrown so the harness counts it as refused. On the SQL arms it reads the member's pages and no other.
  */
 async function lineageRead(engine: BrainEngine, backend: ParityBackend, member: (typeof MEMBERS)[number]): Promise<string[]> {
   await fixture(engine, backend);
-  const rows = await withCallerAccess({ identity: ALICE, hidePrivate: true, lineage: true }, async () => {
+  const read = () => withCallerAccess({ identity: ALICE, hidePrivate: true, lineage: true }, async () => {
     if (member === 'resolveAliases') {
       const refs = (await engine.resolveAliases(['zephyr'], { sourceIds: ['default', RULED], excludePrivate: true } as never)).get('zephyr') ?? [];
       return sorted(refs.map(r => `${r.source_id}:${r.slug}`));
@@ -161,6 +175,19 @@ async function lineageRead(engine: BrainEngine, backend: ParityBackend, member: 
     const found = await engine[member]('zephyr', { limit: 20, excludePrivate: true });
     return sorted(found.map(r => `${r.source_id}:${r.slug}`));
   });
+  if (backend === 'rust') {
+    const outcome = await read().then(rows => ({ served: rows }), (error: unknown) => ({ error }));
+    const capability = LINEAGE_CAPABILITY[member];
+    const what = `${member} (excludePrivate for a caller whose member pages, grants or lineage widen the policy)`;
+    expect('error' in outcome ? refusalShape(outcome.error) : outcome).toEqual({
+      code: 'engine_capability_missing',
+      reason: capability,
+      detail: `member=${what} capability=${capability} outcome=none written=nothing`,
+      named: null,
+    });
+    throw (outcome as { error: unknown }).error;
+  }
+  const rows = await read();
   expect(rows).toEqual(['default:notes/kept-alice', 'default:notes/open']);
   return rows;
 }
