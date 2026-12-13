@@ -768,6 +768,26 @@ describe('engine parity: a NUL byte in a segmented-body text parameter', () => {
     return view;
   });
 
+  // Outside a transaction each statement batch commits on its own, so a refusal in a later batch leaves the earlier batches
+  // staged (master's SQL behavior); the staging is then aborted and swept like any other.
+  parityTest('stageManifestRows outside a transaction keeps the earlier batches when a later batch is refused', {
+    methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'readManifest'],
+  }, async (engine) => {
+    const { id: pageId } = await engine.createSegmentedPageShell('notes/kept-batches', pageMeta('Kept batches'), { sourceId: 'default' });
+    const occurrences = await engine.allocateBodyOccurrenceIds(501);
+    const staging = stagingInput({ slug: 'notes/kept-batches', pageId, mode: 'create' });
+    await engine.openBodyStaging(staging);
+    await engine.stageSegmentTexts('default', [ONE], { stagingId: staging.id });
+    const rows = occurrences.map((occurrenceId, seq) =>
+      manifestRow({ pageId, occurrenceId, genFrom: 1, seq, text: ONE, byteStart: seq * ONE.body.byteLength, stagingId: staging.id }));
+    rows[500] = { ...rows[500]!, sourceId: 'def' + N };
+    const refused = await outcome(() => engine.stageManifestRows(rows));
+    const kept = (await engine.readManifest(pageId, { stagingId: staging.id })).map(row => Number(row.seq));
+    const view = { refused, kept: kept.length, first: kept[0] ?? null, last: kept[kept.length - 1] ?? null };
+    expect(view).toEqual({ refused: NUL_JSON_REFUSAL, kept: 500, first: 0, last: 499 });
+    return view;
+  });
+
   parityTest('refreshPageBody refuses a NUL in any text with 22021, also for a page that is not there', { methods: ['putPage', 'refreshPageBody'] }, async (engine) => {
     await engine.putPage('notes/a', { type: 'note', title: 'A', compiled_truth: 'x', frontmatter: {} });
     const view = {
