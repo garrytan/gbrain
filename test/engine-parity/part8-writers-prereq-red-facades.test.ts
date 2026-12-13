@@ -2,10 +2,13 @@
  * Engine parity: the named store facades and `putPage` keep what they are given when it holds serde_json's reserved RawValue name or JS-trimmable whitespace.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
- *  1. Contract: the checkpoint writers of groupPublishStore and runSyncStatement, rearmEffect and recordSkippedTarget of
- *     persistenceUpkeepStore, requeueParkedEffect of gitDurabilityStore and a second putPage over an existing page store
- *     the JSON or text they are given as PGLite and Postgres store it, and a compare-and-delete removes a row only when
- *     the stored value equals the given one; a reopen reads the same.
+ *  1. Contract: the checkpoint writers of groupPublishStore and runSyncStatement (with the managed connector's state and
+ *     hold retry writers), claimFollowers, recordRecoveries and completeGroup of groupPublishStore, rearmEffect and
+ *     recordSkippedTarget of persistenceUpkeepStore, requeueParkedEffect of gitDurabilityStore and a second putPage over an
+ *     existing page store the JSON or text they are given as PGLite and Postgres store it, and a compare-and-delete
+ *     (deleteImportCheckpoints, tail_clear, checkpoint_delete_if_first, clearRecoveries) removes a row only when the stored
+ *     value equals the given one; a reopen reads the same. Every setup step runs on a member the Rust store serves, so a
+ *     case reaches the writer it tests instead of stopping on a typed refusal before it.
  *  2. Regression: a Rust decoder that reads the incoming JSON through serde_json's generic Value visitor treats an object
  *     whose first key is `$serde_json::private::RawValue` as a raw JSON value: `"0"` is re-parsed to the number 0 (a silent
  *     rewrite, and a compare-and-delete then matches a row it must keep), `"not JSON"` and an object value are refused.
@@ -22,7 +25,8 @@ import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { attempt, judge, mirrorData, PLACEMENTS, type Placement, type Probe, same, seedEffect, seedRequest, text, tokenUuid, VALUES, withReopenStore } from './part8-writers-prereq-fixtures.ts';
+import type { WriteRequest } from '../../src/core/persistence/model.ts';
+import { attempt, judge, LONG, mirrorData, PLACEMENTS, type Placement, type Probe, requestUuid, same, seedEffect, seedRequest, seedWorktree, text, VALUES, withReopenStore, worktreeUuid } from './part8-writers-prereq-fixtures.ts';
 import { parityArms, type ParityBackend } from './harness.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -104,36 +108,92 @@ for (const p of PLACEMENTS) {
   }));
 }
 
-// ---- groupPublishStore: recordRecoveries (the record is a JSON object) and completeGroup (the outcome is JSON text) on a claimed request ----
+// ---- groupPublishStore: claimFollowers (the owner is a JSON value), recordRecoveries (the record is a JSON object),
+// completeGroup (the outcome is JSON text) and clearRecoveries (a compare-and-clear) on a request claimFollowers claimed ----
 
-/** One claimed (running) request per value variant; `write` runs on it; `field` reads back what the request row stored. */
-async function requestProbes(engine: BrainEngine, backend: ParityBackend, p: Placement, field: 'recovery' | 'outcome',
-  write: (id: string, token: string, key: string, patch: Record<string, unknown>) => Promise<unknown>): Promise<Probe[]> {
+const GROUP = 'p8wb';
+/** Each request sits alone in its own worktree, so `claimFollowers` from sequence 0 claims exactly that request. */
+interface Running { id: string; requestId: string; token: string; key: string; worktreeId: string }
+
+/** One queued request in a fresh worktree, claimed through `claimFollowers` with `owner`; what the claim returned. */
+async function claimOne(engine: BrainEngine, backend: ParityBackend, n: number, extraKeys: readonly string[], owner: unknown): Promise<Running> {
+  const worktreeId = worktreeUuid(n);
+  await seedWorktree(engine, backend, worktreeId);
+  const id = await seedRequest(engine, backend, n, extraKeys, { worktreeId, group: GROUP });
+  const claimed = await (await engine.groupPublishStore()).claimFollowers({ worktree_id: worktreeId, sequence: 0 }, `sync:${GROUP}`, 1, 60_000, owner);
+  const row = claimed.find((r) => r.id === id);
+  if (!row?.execution_token) throw new Error(`fixture: claimFollowers did not claim request ${id}: ${JSON.stringify(claimed.map((r) => r.id))}`);
+  return { id, requestId: requestUuid(n), token: row.execution_token, key: `p8wb-effect-${n}`, worktreeId };
+}
+
+/** A field of the request row, read through the served `readWriteRequest` by its client request id (the fixture's principal id is that id too). */
+async function requestField(engine: BrainEngine, requestId: string, pick: (r: WriteRequest) => unknown): Promise<string> {
+  return stored(async () => { const r = await engine.readWriteRequest('local_cli', requestId, requestId); return r ? pick(r) ?? '' : ''; });
+}
+
+/**
+ * One claimed (running) request per value variant; `write` runs on it; `pick` reads back what the request row stored.
+ * Every request is claimed before the first write, so a record one write leaves behind cannot stop the next variant's setup.
+ */
+async function requestProbes(engine: BrainEngine, backend: ParityBackend, p: Placement, extraKeys: readonly string[], pick: (r: WriteRequest) => unknown,
+  write: (r: Running, patch: Record<string, unknown>) => Promise<unknown>): Promise<Probe[]> {
+  const running: Running[] = [];
+  for (let n = 1; n <= VALUES.length; n++) running.push(await claimOne(engine, backend, 100 + n, extraKeys, {}));
   const rows: Array<{ label: string; id: string; outcome: string; stored: string }> = [];
-  const read = async (id: string): Promise<string> => stored(async () => (await engine.readWriteRequestById(id))?.[field] ?? '');
-  let n = 0;
-  for (const [label, value] of VALUES) {
-    n++;
-    const id = await seedRequest(engine, backend, 100 + n, field === 'outcome' ? ['brain'] : []);
-    const token = tokenUuid(100 + n);
-    await engine.stampWriteClaim(id, token, 60_000, '{}');
-    const outcome = await attempt(() => write(id, token, `p8wb-effect-${100 + n}`, p.make(value)));
-    rows.push({ label, id, outcome, stored: await read(id) });
+  for (const [i, [label, value]] of VALUES.entries()) {
+    const r = running[i]!;
+    rows.push({ label, id: r.requestId, outcome: await attempt(() => write(r, p.make(value))), stored: '' });
   }
+  for (const r of rows) r.stored = await requestField(engine, r.id, pick);
   await engine.reconnect();
   const probes: Probe[] = [];
-  for (const r of rows) probes.push({ label: r.label, outcome: r.outcome, stored: r.stored, reopened: await read(r.id) });
+  for (const r of rows) probes.push({ label: r.label, outcome: r.outcome, stored: r.stored, reopened: await requestField(engine, r.id, pick) });
   return probes;
 }
 
+const claimOwner = (r: WriteRequest) => (r.claim_phase as { owner?: unknown } | null)?.owner;
+/**
+ * Per placement, the record `p.make('0')` becomes when a decoder reads its reserved-key object as a raw value: the object
+ * holding the reserved key is replaced by the number 0. beside-longer-key has no such object (its first key is not the
+ * reserved name), so it gets the record without the reserved key. None of them holds the reserved key, so each can be seeded
+ * on every engine, and none equals `p.make(value)` for any variant.
+ */
+const MISMATCH: Readonly<Record<string, unknown>> = { first: 0, 'beside-longer-key': { [LONG]: 1 }, nested: { outer: 0 }, 'nested-deep': { outer: { deeper: 0 } } };
+
 for (const p of PLACEMENTS) {
-  parityTest(`recordRecoveries keeps a reserved key (${p.name}) in the stored recovery record, and after a reopen`, {
-    methods: ['groupPublishStore', 'insertWriteRequestGroup', 'stampWriteClaim', 'readWriteRequestById', 'reconnect', 'connect', 'disconnect'],
+  parityTest(`claimFollowers keeps a reserved key (${p.name}) in the stored claim owner, and after a reopen`, {
+    methods: ['groupPublishStore', 'insertWriteRequestGroup', 'readWriteRequest', 'reconnect', 'connect', 'disconnect'],
     timeout: 120000,
   }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
     lift(engine, backend);
-    const probes = await requestProbes(engine, backend, p, 'recovery', async (id, token, key, patch) => {
-      const done = await (await engine.groupPublishStore()).recordRecoveries([{ id, token, record: patch, bytes: 7 }], 7, [key]);
+    // Every request is queued in its own worktree before the first claim.
+    for (let n = 1; n <= VALUES.length; n++) {
+      await seedWorktree(engine, backend, worktreeUuid(150 + n));
+      await seedRequest(engine, backend, 150 + n, [], { worktreeId: worktreeUuid(150 + n), group: GROUP });
+    }
+    const rows: Array<{ label: string; id: string; outcome: string; stored: string }> = [];
+    for (const [i, [label, value]] of VALUES.entries()) {
+      const outcome = await attempt(async () => {
+        const claimed = await (await engine.groupPublishStore()).claimFollowers({ worktree_id: worktreeUuid(151 + i), sequence: 0 }, `sync:${GROUP}`, 1, 60_000, p.make(value));
+        if (claimed.length !== 1) throw new Error(`claimFollowers claimed ${claimed.length} of 1 request`);
+      });
+      rows.push({ label, id: requestUuid(151 + i), outcome, stored: '' });
+    }
+    for (const r of rows) r.stored = await requestField(engine, r.id, claimOwner);
+    await engine.reconnect();
+    const probes: Probe[] = [];
+    for (const r of rows) probes.push({ label: r.label, outcome: r.outcome, stored: r.stored, reopened: await requestField(engine, r.id, claimOwner) });
+    expect(judge(probes, (label) => patchOf(p, label))).toEqual([]);
+    return probes;
+  }));
+
+  parityTest(`recordRecoveries keeps a reserved key (${p.name}) in the stored recovery record, and after a reopen`, {
+    methods: ['groupPublishStore', 'insertWriteRequestGroup', 'readWriteRequest', 'reconnect', 'connect', 'disconnect'],
+    timeout: 120000,
+  }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+    lift(engine, backend);
+    const probes = await requestProbes(engine, backend, p, [], (r) => r.recovery, async (r, patch) => {
+      const done = await (await engine.groupPublishStore()).recordRecoveries([{ id: r.id, token: r.token, record: patch, bytes: 7 }], 7, [r.key]);
       if (done.length !== 1) throw new Error(`recordRecoveries recorded ${done.length} of 1 member`);
     });
     expect(judge(probes, (label) => patchOf(p, label))).toEqual([]);
@@ -141,16 +201,60 @@ for (const p of PLACEMENTS) {
   }));
 
   parityTest(`completeGroup keeps a reserved key (${p.name}) in the stored outcome, and after a reopen`, {
-    methods: ['groupPublishStore', 'insertWriteRequestGroup', 'stampWriteClaim', 'readWriteRequestById', 'reconnect', 'connect', 'disconnect'],
+    methods: ['groupPublishStore', 'insertWriteRequestGroup', 'readWriteRequest', 'reconnect', 'connect', 'disconnect'],
     timeout: 120000,
   }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
     lift(engine, backend);
-    const probes = await requestProbes(engine, backend, p, 'outcome', async (id, token, key, patch) => {
-      const done = await (await engine.groupPublishStore()).completeGroup([{ id, token, outcome: JSON.stringify(patch), need: 0, principalKey: key, retained: 0 }], ['brain', key], 'p8wb', null);
+    const probes = await requestProbes(engine, backend, p, ['brain'], (r) => r.outcome, async (r, patch) => {
+      const done = await (await engine.groupPublishStore()).completeGroup([{ id: r.id, token: r.token, outcome: JSON.stringify(patch), need: 0, principalKey: r.key, retained: 0 }], ['brain', r.key], 'p8wb', null);
       if (done.length !== 1) throw new Error(`completeGroup completed ${done.length} of 1 member`);
     });
     expect(judge(probes, (label) => patchOf(p, label))).toEqual([]);
     return probes;
+  }));
+
+  // Clear only when equal. A finished request whose recovery holds the record the reserved-key value turns into if it is
+  // read as a raw value (no reserved key left, see MISMATCH) must keep it when the clear is asked with the reserved-key value,
+  // which is not that record; one whose recovery holds the value itself must clear.
+  parityTest(`clearRecoveries keeps a recovery the reserved-key record (${p.name}) does not equal and clears the one it does, and after a reopen`, {
+    methods: ['groupPublishStore', 'insertWriteRequestGroup', 'readWriteRequest', 'reconnect', 'connect', 'disconnect'],
+    timeout: 120000,
+  }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+    lift(engine, backend);
+    const store = () => engine.groupPublishStore();
+    const recovery = (id: string) => requestField(engine, id, (r) => r.recovery === null ? 'null' : 'kept');
+    const plan = VALUES.flatMap(([label, value]) => [
+      { label: `${label} (mismatch kept)`, value, seed: MISMATCH[p.name]!, want: 'kept' },
+      { label: `${label} (equal cleared)`, value, seed: p.make(value) as unknown, want: 'null' },
+    ]);
+    // Every request is claimed before the first write, so a record one write leaves behind cannot stop the next setup.
+    const running: Running[] = [];
+    for (let n = 1; n <= plan.length; n++) running.push(await claimOne(engine, backend, 200 + n, ['brain'], {}));
+    const probes: Array<Probe & { id: string; want: string }> = [];
+    for (const [i, { label, value, seed, want }] of plan.entries()) {
+      {
+        const r = running[i]!;
+        const seeded = await attempt(async () => {
+          const recorded = await (await store()).recordRecoveries([{ id: r.id, token: r.token, record: seed, bytes: 7 }], 7, [r.key]);
+          if (recorded.length !== 1) throw new Error(`recordRecoveries recorded ${recorded.length} of 1 member`);
+          const done = await (await store()).completeGroup([{ id: r.id, token: r.token, outcome: '{}', need: 0, principalKey: r.key, retained: 0 }], ['brain', r.key], 'p8wb', null);
+          if (done.length !== 1) throw new Error(`completeGroup completed ${done.length} of 1 member`);
+        });
+        const cleared = seeded === 'ok' ? await attempt(() => store().then((s) => s.clearRecoveries([{ id: r.id, record: p.make(value) }], [r.key], r.worktreeId))) : `seed ${seeded}`;
+        probes.push({ label, id: r.requestId, want, outcome: cleared, stored: '', reopened: '' });
+      }
+    }
+    for (const pr of probes) pr.stored = await recovery(pr.id);
+    await engine.reconnect();
+    for (const pr of probes) pr.reopened = await recovery(pr.id);
+    const problems: string[] = [];
+    for (const pr of probes) {
+      if (pr.outcome !== 'ok') problems.push(`${pr.label}: call ${pr.outcome}`);
+      if (pr.stored !== pr.want) problems.push(`${pr.label}: recovery ${pr.stored}, expected ${pr.want}`);
+      if (pr.reopened !== pr.want) problems.push(`${pr.label}: after reopen recovery ${pr.reopened}, expected ${pr.want}`);
+    }
+    expect(problems).toEqual([]);
+    return probes.map(({ id: _id, ...rest }) => rest);
   }));
 }
 
@@ -165,17 +269,25 @@ async function claimed(engine: BrainEngine, backend: ParityBackend, n: number): 
   return seeded;
 }
 
-/** One effect per value variant is written by `write`, then every mirror's data is read before and after a reopen. */
+/**
+ * One claimed effect per value variant, each run through `prepare` before the first write; then `write` runs on each, and
+ * every mirror's data is read before and after a reopen. Seeding scans the claimable effects, so it all happens before any
+ * write: a record one write leaves behind cannot stop the next variant's setup.
+ */
 async function effectProbes(engine: BrainEngine, backend: ParityBackend, p: Placement, prepare: (c: Claimed) => Promise<void>,
   write: (c: Claimed, patch: Record<string, unknown>) => Promise<unknown>): Promise<Probe[]> {
-  const rows: Array<{ label: string; request: string; outcome: string; stored: string }> = [];
-  let n = 0;
-  for (const [label, value] of VALUES) {
-    const c = await claimed(engine, backend, ++n);
+  const effects: Claimed[] = [];
+  for (let n = 1; n <= VALUES.length; n++) {
+    const c = await claimed(engine, backend, n);
     await prepare(c);
-    const outcome = await attempt(() => write(c, p.make(value)));
-    rows.push({ label, request: c.request, outcome, stored: await mirrorData(engine, c.request) });
+    effects.push(c);
   }
+  const rows: Array<{ label: string; request: string; outcome: string; stored: string }> = [];
+  for (const [i, [label, value]] of VALUES.entries()) {
+    const c = effects[i]!;
+    rows.push({ label, request: c.request, outcome: await attempt(() => write(c, p.make(value))), stored: '' });
+  }
+  for (const r of rows) r.stored = await mirrorData(engine, r.request);
   await engine.reconnect();
   const probes: Probe[] = [];
   for (const r of rows) probes.push({ label: r.label, outcome: r.outcome, stored: r.stored, reopened: await mirrorData(engine, r.request) });
@@ -185,11 +297,12 @@ const patchOf = (p: Placement, label: string): Record<string, unknown> => p.make
 
 for (const p of PLACEMENTS) {
   parityTest(`rearmEffect keeps a reserved key (${p.name}) as the queued effect's data, and after a reopen`, {
-    methods: ['persistenceUpkeepStore', 'insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'readMirrorGateRows', 'reconnect', 'connect', 'disconnect'],
+    methods: ['persistenceUpkeepStore', 'insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'parkEffectRow', 'readMirrorGateRows', 'reconnect', 'connect', 'disconnect'],
     timeout: 120000,
   }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
     lift(engine, backend);
-    const probes = await effectProbes(engine, backend, p, async (c) => { await engine.failEffectRow({ id: c.effect, token: c.token, reason: 'p8wb_fail' }); },
+    // rearmEffect takes an effect nobody holds: parking releases the claim.
+    const probes = await effectProbes(engine, backend, p, async (c) => { await engine.parkEffectRow({ id: c.effect, token: c.token, dataJson: JSON.stringify(BASE) }); },
       async (c, patch) => (await engine.persistenceUpkeepStore()).rearmEffect(c.effect, JSON.stringify(patch)));
     expect(judge(probes, (label) => patchOf(p, label))).toEqual([]);
     return probes;
@@ -207,12 +320,16 @@ for (const p of PLACEMENTS) {
   }));
 
   parityTest(`requeueParkedEffect keeps a reserved key (${p.name}) as the requeued effect's data, and after a reopen`, {
-    methods: ['gitDurabilityStore', 'insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'failEffectRow', 'readMirrorGateRows', 'reconnect', 'connect', 'disconnect'],
+    methods: ['gitDurabilityStore', 'insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim', 'parkEffectRow', 'readMirrorGateRows', 'reconnect', 'connect', 'disconnect'],
     timeout: 120000,
   }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
     lift(engine, backend);
-    const probes = await effectProbes(engine, backend, p, async (c) => { await engine.failEffectRow({ id: c.effect, token: c.token, reason: 'p8wb_fail' }); },
-      async (c, patch) => (await engine.gitDurabilityStore()).requeueParkedEffect(c.effect, patch, 'p8wb_fail'));
+    // Parked: failed with targets_parked and no claim left, which is what requeueParkedEffect requeues.
+    const probes = await effectProbes(engine, backend, p, async (c) => { await engine.parkEffectRow({ id: c.effect, token: c.token, dataJson: JSON.stringify(BASE) }); },
+      async (c, patch) => {
+        const row = await (await engine.gitDurabilityStore()).requeueParkedEffect(c.effect, patch, 'targets_parked');
+        if (row?.state !== 'queued') throw new Error(`requeueParkedEffect requeued nothing: ${JSON.stringify(row)}`);
+      });
     expect(judge(probes, (label) => patchOf(p, label))).toEqual([]);
     return probes;
   }));
@@ -237,6 +354,11 @@ const SYNC_CASES: readonly SyncCase[] = [
   { name: 'cursor_swap', op: OP, wrap: 'array', seedFirst: true, write: (e, fp, r) => put(e, 'cursor_swap', [OP, fp, JSON.stringify([{ seed: 1 }]), JSON.stringify([r])]) },
   { name: 'failure_record', op: 'managed-sync-failure', wrap: 'array', write: (e, fp, r) => put(e, 'failure_record', [fp, JSON.stringify([{ observation_id: 'o1', target: 't1', path: 'p', code: 'c', message: 'm' }].map(x => ({ ...r, ...x }))) ]),
     want: (r) => ({ observation_id: 'o1', target: 't1', path: 'p', code: 'c', message: 'm', ...r }) },
+  // The connector state upsert with no lease given: it always writes.
+  { name: 'connector_state_put', op: OP, wrap: 'array', write: (e, fp, r) => put(e, 'connector_state_put', [OP, fp, JSON.stringify([r]), null, null, null]) },
+  // A new hold retry request stores the keys it is given inside its one entry; the read returns those keys.
+  { name: 'hold_retry_request', op: OP, wrap: 'array', write: (e, fp, r) => put(e, 'hold_retry_request', [OP, fp, 'default', JSON.stringify([r])]),
+    read: (e, fp) => stored(async () => { const [row] = await e.runSyncStatement<{ completed_keys: Array<{ keys?: unknown }> }>('checkpoint_keys', [OP, fp]); return row ? row.completed_keys[0]?.keys ?? '' : ''; }) },
 ];
 
 for (const p of PLACEMENTS) {

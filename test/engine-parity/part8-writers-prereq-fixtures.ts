@@ -75,8 +75,19 @@ export const HOST = 'c1000000-0000-4000-8000-000000000001';
 export function requestUuid(n: number): string { return `a8000000-0000-4000-8000-${String(n).padStart(12, '0')}`; }
 export function tokenUuid(n: number): string { return `b8000000-0000-4000-8000-${String(n).padStart(12, '0')}`; }
 
+export function worktreeUuid(n: number): string { return `d8000000-0000-4000-8000-${String(n).padStart(12, '0')}`; }
+
+/** A persistence worktree row (setup only: no engine member writes one), so a request can carry a worktree id. */
+export async function seedWorktree(engine: BrainEngine, backend: ParityBackend, id: string): Promise<void> {
+  if (backend === 'rust') await (engine as unknown as RustEngine).openStore('insertWriteRequestGroup').brain.insertWorktree({ id, ownerHostId: HOST });
+  else await engine.executeRaw('INSERT INTO persistence_worktrees(id,owner_host_id) VALUES ($1::uuid,$2::uuid)', [id, HOST]);
+}
+
+/** Where a seeded request sits: a worktree and a sync group name make it a follower `claimFollowers` can claim. */
+export interface RequestPlace { worktreeId: string; group: string }
+
 /** One queued write request (no effects yet); its id. */
-export async function seedRequest(engine: BrainEngine, backend: ParityBackend, n: number, extraKeys: readonly string[] = []): Promise<string> {
+export async function seedRequest(engine: BrainEngine, backend: ParityBackend, n: number, extraKeys: readonly string[] = [], place?: RequestPlace): Promise<string> {
   const key = `p8wb-effect-${n}`;
   let incarnation: string;
   if (backend === 'rust') {
@@ -89,9 +100,9 @@ export async function seedRequest(engine: BrainEngine, backend: ParityBackend, n
   }
   const requestId = requestUuid(n);
   const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: requestId, operation: 'put', sourceId: 'default',
-    sourceIncarnation: incarnation, worktreeId: null, topologyGeneration: null, authority: { attestedOp: 'fixture' },
+    sourceIncarnation: incarnation, worktreeId: place?.worktreeId ?? null, topologyGeneration: null, authority: { attestedOp: 'fixture' },
     admitterVersion: 'fixture', admitterHostId: null, counterKeys: [key, ...extraKeys], items: [{
-      requestId, pageId: null, slug: `notes/p8wb-${n}`, digest: 'fixture', intent: { kind: 'put' }, intentBytes: 10,
+      requestId, pageId: null, slug: `notes/p8wb-${n}`, digest: 'fixture', intent: place ? { kind: 'put', group: place.group } : { kind: 'put' }, intentBytes: 10,
       terminalReservation: 1000, clientRequestId: null }] };
   const [row] = await engine.insertWriteRequestGroup(group);
   return row!.id;
