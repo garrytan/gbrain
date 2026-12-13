@@ -1,0 +1,480 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+AUDIT config first pglite {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"hello"}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"hello"}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config first postgres {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"hello"}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"hello"}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config first rust {"update":{"ok":true},"listLocalPathSources":{"error":"The Rust store could not complete listLocalPathSources: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"listSourceRecords":{"error":"The Rust store could not complete listSourceRecords: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readPlainSyncSource":{"error":"The Rust store could not complete readPlainSyncSource: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readGitGapSourceRow":{"error":"The Rust store could not complete readGitGapSourceRow: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readGitGapSourceRows":{"error":"The Rust store could not complete readGitGapSourceRows: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"}}
+94 |           readPlainSyncSource: await settle(async () => (await engine.readPlainSyncSource(id))?.config),
+95 |           readGitGapSourceRow: await settle(async () => (await engine.readGitGapSourceRow(id))?.local_path),
+96 |           readGitGapSourceRows: await settle(async () => JSON.parse(JSON.stringify(await engine.readGitGapSourceRows(id, ['frontmatter'], 'sync-hold')))),
+97 |         };
+98 |         report('config', name, backend, out);
+99 |         expect(out).toEqual({
+                         ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listLocalPathSources": {
+-     "ok": [
+-       "/var/brain/audit-cfg",
+-     ],
++     "error": "The Rust store could not complete listLocalPathSources: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "listSourceRecords": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "hello",
+-     },
++     "error": "The Rust store could not complete listSourceRecords: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readGitGapSourceRow": {
+-     "ok": "/var/brain/audit-cfg",
++     "error": "The Rust store could not complete readGitGapSourceRow: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readGitGapSourceRows": {
+-     "ok": {
+-       "fencePageMissing": 0,
+-       "holds": [],
+-       "links": [],
+-       "parked": [],
+-       "unfenced": 0,
+-     },
++     "error": "The Rust store could not complete readGitGapSourceRows: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readPlainSyncSource": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "hello",
+-     },
++     "error": "The Rust store could not complete readPlainSyncSource: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "update": {
+      "ok": true,
+    },
+  }
+
+- Expected  - 17
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:99:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a source config holding the reserved key (first) is read by the served source callers [201.07ms]
+AUDIT write_origin first pglite {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin first postgres {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin first rust {"write":{"error":"gbrain.write_origin is not JSON: expected value at line 1 column 1"},"readSourcesNotReadable":{"ok":false}}
+125 |         if (backend !== 'rust') {
+126 |           const [row] = await engine.executeRaw<{ write_origin: unknown }>('SELECT write_origin FROM pages WHERE slug = $1', [slug]);
+127 |           const stored = typeof row?.write_origin === 'string' ? JSON.parse(row.write_origin) : row?.write_origin;
+128 |           expect(stored).toEqual(shape);
+129 |         }
+130 |         expect(out).toEqual({ write: { ok: true }, readSourcesNotReadable: { ok: true } });
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "readSourcesNotReadable": {
+-     "ok": true,
++     "ok": false,
+    },
+    "write": {
+-     "ok": true,
++     "error": "gbrain.write_origin is not JSON: expected value at line 1 column 1",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:130:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a page write origin holding the reserved key (first) is read by readSourcesNotReadable [122.94ms]
+AUDIT frontmatter first pglite {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+AUDIT frontmatter first postgres {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+AUDIT frontmatter first rust {"write":{"ok":true},"listSourcePathPages":{"error":"The Rust store could not complete listSourcePathPages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"getPage":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+140 |           write: await settle(async () => { await engine.putPage('notes/audit-fm', { type: 'note', title: 'Audit fm', compiled_truth: 'fm', timeline: '', frontmatter: shape, source_path: 'notes/audit-fm.md' } as never, { sourceId: 'audit-fm' }); return true; }),
+141 |           listSourcePathPages: await settle(async () => (await engine.listSourcePathPages('audit-fm')).map((r) => ({ ...r }))),
+142 |           getPage: await settle(async () => (await engine.getPage('notes/audit-fm', { sourceId: 'audit-fm' }))?.frontmatter),
+143 |         };
+144 |         report('frontmatter', name, backend, out);
+145 |         expect(out).toEqual({
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "getPage": {
+      "ok": {
+        "$serde_json::private::RawValue": "hello",
+      },
+    },
+    "listSourcePathPages": {
+-     "ok": [
+-       {
+-         "slug": "notes/audit-fm",
+-         "source_path": "notes/audit-fm.md",
+-       },
+-     ],
++     "error": "The Rust store could not complete listSourcePathPages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "write": {
+      "ok": true,
+    },
+  }
+
+- Expected  - 6
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:145:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a page frontmatter holding the reserved key (first) is read by listSourcePathPages [111.14ms]
+AUDIT config zero pglite {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"0"}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"0"}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config zero postgres {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"0"}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"0"}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config zero rust {"update":{"ok":true},"listLocalPathSources":{"error":"The Rust store could not complete listLocalPathSources: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"listSourceRecords":{"error":"The Rust store could not complete listSourceRecords: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readPlainSyncSource":{"error":"The Rust store could not complete readPlainSyncSource: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readGitGapSourceRow":{"error":"The Rust store could not complete readGitGapSourceRow: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readGitGapSourceRows":{"error":"The Rust store could not complete readGitGapSourceRows: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"}}
+94 |           readPlainSyncSource: await settle(async () => (await engine.readPlainSyncSource(id))?.config),
+95 |           readGitGapSourceRow: await settle(async () => (await engine.readGitGapSourceRow(id))?.local_path),
+96 |           readGitGapSourceRows: await settle(async () => JSON.parse(JSON.stringify(await engine.readGitGapSourceRows(id, ['frontmatter'], 'sync-hold')))),
+97 |         };
+98 |         report('config', name, backend, out);
+99 |         expect(out).toEqual({
+                         ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listLocalPathSources": {
+-     "ok": [
+-       "/var/brain/audit-cfg",
+-     ],
++     "error": "The Rust store could not complete listLocalPathSources: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "listSourceRecords": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "0",
+-     },
++     "error": "The Rust store could not complete listSourceRecords: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readGitGapSourceRow": {
+-     "ok": "/var/brain/audit-cfg",
++     "error": "The Rust store could not complete readGitGapSourceRow: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readGitGapSourceRows": {
+-     "ok": {
+-       "fencePageMissing": 0,
+-       "holds": [],
+-       "links": [],
+-       "parked": [],
+-       "unfenced": 0,
+-     },
++     "error": "The Rust store could not complete readGitGapSourceRows: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readPlainSyncSource": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "0",
+-     },
++     "error": "The Rust store could not complete readPlainSyncSource: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "update": {
+      "ok": true,
+    },
+  }
+
+- Expected  - 17
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:99:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a source config holding the reserved key (zero) is read by the served source callers [91.44ms]
+AUDIT write_origin zero pglite {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin zero postgres {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin zero rust {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+(pass) engine parity: part 8 reserved-key audit gaps > audit gap: a page write origin holding the reserved key (zero) is read by readSourcesNotReadable [93.52ms]
+AUDIT frontmatter zero pglite {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"0"}}}
+AUDIT frontmatter zero postgres {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"0"}}}
+AUDIT frontmatter zero rust {"write":{"ok":true},"listSourcePathPages":{"error":"The Rust store could not complete listSourcePathPages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"getPage":{"ok":{"$serde_json::private::RawValue":"0"}}}
+140 |           write: await settle(async () => { await engine.putPage('notes/audit-fm', { type: 'note', title: 'Audit fm', compiled_truth: 'fm', timeline: '', frontmatter: shape, source_path: 'notes/audit-fm.md' } as never, { sourceId: 'audit-fm' }); return true; }),
+141 |           listSourcePathPages: await settle(async () => (await engine.listSourcePathPages('audit-fm')).map((r) => ({ ...r }))),
+142 |           getPage: await settle(async () => (await engine.getPage('notes/audit-fm', { sourceId: 'audit-fm' }))?.frontmatter),
+143 |         };
+144 |         report('frontmatter', name, backend, out);
+145 |         expect(out).toEqual({
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "getPage": {
+      "ok": {
+        "$serde_json::private::RawValue": "0",
+      },
+    },
+    "listSourcePathPages": {
+-     "ok": [
+-       {
+-         "slug": "notes/audit-fm",
+-         "source_path": "notes/audit-fm.md",
+-       },
+-     ],
++     "error": "The Rust store could not complete listSourcePathPages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "write": {
+      "ok": true,
+    },
+  }
+
+- Expected  - 6
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:145:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a page frontmatter holding the reserved key (zero) is read by listSourcePathPages [93.16ms]
+AUDIT config nested pglite {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}},"readPlainSyncSource":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config nested postgres {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}},"readPlainSyncSource":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config nested rust {"update":{"error":"updateSourceConfig patch: expected value at line 1 column 1"},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{}},"readPlainSyncSource":{"ok":{}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+94 |           readPlainSyncSource: await settle(async () => (await engine.readPlainSyncSource(id))?.config),
+95 |           readGitGapSourceRow: await settle(async () => (await engine.readGitGapSourceRow(id))?.local_path),
+96 |           readGitGapSourceRows: await settle(async () => JSON.parse(JSON.stringify(await engine.readGitGapSourceRows(id, ['frontmatter'], 'sync-hold')))),
+97 |         };
+98 |         report('config', name, backend, out);
+99 |         expect(out).toEqual({
+                         ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listLocalPathSources": {
+      "ok": [
+        "/var/brain/audit-cfg",
+      ],
+    },
+    "listSourceRecords": {
+-     "ok": {
+-       "data": {
+-         "$serde_json::private::RawValue": "hello",
+-       },
+-     },
++     "ok": {},
+    },
+    "readGitGapSourceRow": {
+      "ok": "/var/brain/audit-cfg",
+    },
+    "readGitGapSourceRows": {
+      "ok": {
+        "fencePageMissing": 0,
+        "holds": [],
+        "links": [],
+        "parked": [],
+        "unfenced": 0,
+      },
+    },
+    "readPlainSyncSource": {
+-     "ok": {
+-       "data": {
+-         "$serde_json::private::RawValue": "hello",
+-       },
+-     },
++     "ok": {},
+    },
+    "update": {
+-     "ok": true,
++     "error": "updateSourceConfig patch: expected value at line 1 column 1",
+    },
+  }
+
+- Expected  - 11
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:99:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a source config holding the reserved key (nested) is read by the served source callers [80.15ms]
+AUDIT write_origin nested pglite {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin nested postgres {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin nested rust {"write":{"error":"gbrain.write_origin is not JSON: expected value at line 1 column 1"},"readSourcesNotReadable":{"ok":false}}
+125 |         if (backend !== 'rust') {
+126 |           const [row] = await engine.executeRaw<{ write_origin: unknown }>('SELECT write_origin FROM pages WHERE slug = $1', [slug]);
+127 |           const stored = typeof row?.write_origin === 'string' ? JSON.parse(row.write_origin) : row?.write_origin;
+128 |           expect(stored).toEqual(shape);
+129 |         }
+130 |         expect(out).toEqual({ write: { ok: true }, readSourcesNotReadable: { ok: true } });
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "readSourcesNotReadable": {
+-     "ok": true,
++     "ok": false,
+    },
+    "write": {
+-     "ok": true,
++     "error": "gbrain.write_origin is not JSON: expected value at line 1 column 1",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:130:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a page write origin holding the reserved key (nested) is read by readSourcesNotReadable [92.03ms]
+AUDIT frontmatter nested pglite {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}}}
+AUDIT frontmatter nested postgres {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}}}
+AUDIT frontmatter nested rust {"write":{"error":"putPage page: expected value at line 1 column 1"},"listSourcePathPages":{"ok":[]},"getPage":{}}
+140 |           write: await settle(async () => { await engine.putPage('notes/audit-fm', { type: 'note', title: 'Audit fm', compiled_truth: 'fm', timeline: '', frontmatter: shape, source_path: 'notes/audit-fm.md' } as never, { sourceId: 'audit-fm' }); return true; }),
+141 |           listSourcePathPages: await settle(async () => (await engine.listSourcePathPages('audit-fm')).map((r) => ({ ...r }))),
+142 |           getPage: await settle(async () => (await engine.getPage('notes/audit-fm', { sourceId: 'audit-fm' }))?.frontmatter),
+143 |         };
+144 |         report('frontmatter', name, backend, out);
+145 |         expect(out).toEqual({
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "getPage": {
+-     "ok": {
+-       "data": {
+-         "$serde_json::private::RawValue": "hello",
+-       },
+-     },
++     "ok": undefined,
+    },
+    "listSourcePathPages": {
+-     "ok": [
+-       {
+-         "slug": "notes/audit-fm",
+-         "source_path": "notes/audit-fm.md",
+-       },
+-     ],
++     "ok": [],
+    },
+    "write": {
+-     "ok": true,
++     "error": "putPage page: expected value at line 1 column 1",
+    },
+  }
+
+- Expected  - 12
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:145:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a page frontmatter holding the reserved key (nested) is read by listSourcePathPages [93.52ms]
+AUDIT config beside pglite {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config beside postgres {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config beside rust {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+(pass) engine parity: part 8 reserved-key audit gaps > audit gap: a source config holding the reserved key (beside) is read by the served source callers [85.08ms]
+AUDIT write_origin beside pglite {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin beside postgres {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin beside rust {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+(pass) engine parity: part 8 reserved-key audit gaps > audit gap: a page write origin holding the reserved key (beside) is read by readSourcesNotReadable [85.59ms]
+AUDIT frontmatter beside pglite {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+AUDIT frontmatter beside postgres {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+AUDIT frontmatter beside rust {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+(pass) engine parity: part 8 reserved-key audit gaps > audit gap: a page frontmatter holding the reserved key (beside) is read by listSourcePathPages [105.47ms]
+AUDIT seeded config {"pglite":{"error":"seed refused: sources row 0: seed sources.config: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""},"postgres":{"error":"seed refused: sources row 0: seed sources.config: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""}}
+202 |           rmSync(dir, { recursive: true, force: true });
+203 |         }
+204 |       }
+205 |       console.log(`AUDIT seeded ${field} ${JSON.stringify(seededFrom)}`);
+206 |       // Every primary is seeded before the check, so a red run names each one.
+207 |       expect(seededFrom).toEqual(expected);
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "pglite": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "hello",
+-       "a-key-that-is-longer-than-the-reserved-name": 1,
+-     },
++     "error": "seed refused: sources row 0: seed sources.config: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+    "postgres": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "hello",
+-       "a-key-that-is-longer-than-the-reserved-name": 1,
+-     },
++     "error": "seed refused: sources row 0: seed sources.config: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+  }
+
+- Expected  - 8
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:207:26)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a Rust store seeded from each SQL primary reads a config whose reserved key is first only after jsonb ordering [1181.33ms]
+AUDIT seeded write_origin {"pglite":{"error":"seed refused: pages row 0: seed pages.write_origin: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""},"postgres":{"error":"seed refused: pages row 0: seed pages.write_origin: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""}}
+202 |           rmSync(dir, { recursive: true, force: true });
+203 |         }
+204 |       }
+205 |       console.log(`AUDIT seeded ${field} ${JSON.stringify(seededFrom)}`);
+206 |       // Every primary is seeded before the check, so a red run names each one.
+207 |       expect(seededFrom).toEqual(expected);
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "pglite": {
+-     "ok": true,
++     "error": "seed refused: pages row 0: seed pages.write_origin: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+    "postgres": {
+-     "ok": true,
++     "error": "seed refused: pages row 0: seed pages.write_origin: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:207:26)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a Rust store seeded from each SQL primary reads a write_origin whose reserved key is first only after jsonb ordering [1182.92ms]
+AUDIT seeded frontmatter {"pglite":{"error":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""},"postgres":{"error":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""}}
+202 |           rmSync(dir, { recursive: true, force: true });
+203 |         }
+204 |       }
+205 |       console.log(`AUDIT seeded ${field} ${JSON.stringify(seededFrom)}`);
+206 |       // Every primary is seeded before the check, so a red run names each one.
+207 |       expect(seededFrom).toEqual(expected);
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "pglite": {
+-     "ok": [
+-       {
+-         "slug": "notes/audit-seed",
+-         "source_path": "notes/audit-seed.md",
+-       },
+-     ],
++     "error": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+    "postgres": {
+-     "ok": [
+-       {
+-         "slug": "notes/audit-seed",
+-         "source_path": "notes/audit-seed.md",
+-       },
+-     ],
++     "error": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+  }
+
+- Expected  - 12
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:207:26)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a Rust store seeded from each SQL primary reads a frontmatter whose reserved key is first only after jsonb ordering [1245.04ms]
+[pglite arm] test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 11 fail
+ 105 expect() calls
+Ran 15 tests across 1 file. [8.46s]
+=== TOTAL: 4 pass, 11 fail, rc=1 (1 shared + 0 serial processes)

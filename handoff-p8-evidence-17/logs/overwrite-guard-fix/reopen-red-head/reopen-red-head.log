@@ -1,0 +1,119 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/empty-overwrite-guard.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+38 |     // Only whether the original body survived: PGLite returns a stored leading U+FEFF without it while Postgres
+39 |     // keeps it, a separate storage difference this guard case does not judge.
+40 |     const stored = page?.compiled_truth === ORIGINAL ? 'original' : 'replaced';
+41 |     // isBlankBody's rule: refused exactly when JavaScript's trim() leaves nothing, and then the page keeps its body.
+42 |     const blank = body.trim() === '';
+43 |     expect(outcome).toBe(blank ? 'refused' : 'written');
+                         ^
+error: [rust] expect(received).toBe(expected)
+
+Expected: "refused"
+Received: "written"
+
+      at <anonymous> (/var/tmp/p8/wt-ogf/test/engine-parity/empty-overwrite-guard.test.ts:43:21)
+      at async checkRustArm (/var/tmp/p8/wt-ogf/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-ogf/test/engine-parity/harness.ts:426:19)
+(fail) putPage over a non-empty page with a byte order mark keeps or refuses as SQL does [303.94ms]
+38 |     // Only whether the original body survived: PGLite returns a stored leading U+FEFF without it while Postgres
+39 |     // keeps it, a separate storage difference this guard case does not judge.
+40 |     const stored = page?.compiled_truth === ORIGINAL ? 'original' : 'replaced';
+41 |     // isBlankBody's rule: refused exactly when JavaScript's trim() leaves nothing, and then the page keeps its body.
+42 |     const blank = body.trim() === '';
+43 |     expect(outcome).toBe(blank ? 'refused' : 'written');
+                         ^
+error: [rust] expect(received).toBe(expected)
+
+Expected: "written"
+Received: "refused"
+
+      at <anonymous> (/var/tmp/p8/wt-ogf/test/engine-parity/empty-overwrite-guard.test.ts:43:21)
+      at async checkRustArm (/var/tmp/p8/wt-ogf/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-ogf/test/engine-parity/harness.ts:426:19)
+(fail) putPage over a non-empty page with a next-line control keeps or refuses as SQL does [121.44ms]
+(pass) putPage over a non-empty page with a byte order mark, a next-line control and a space keeps or refuses as SQL does [122.56ms]
+(pass) putPage over a non-empty page with the empty string (control) keeps or refuses as SQL does [111.05ms]
+(pass) putPage over a non-empty page with one space (control) keeps or refuses as SQL does [110.57ms]
+  Setting up brain schema (v350)...
+101 |     await engine.reconnect();
+102 |     const after = await pageState(engine, slug);
+103 |     const blank = body.trim() === '';
+104 |     expect(before.body).toBe(ORIGINAL);
+105 |     expect(before.history.length).toBeGreaterThan(0);
+106 |     expect(outcome).toBe(blank ? 'refused' : 'written');
+                          ^
+error: [rust] expect(received).toBe(expected)
+
+Expected: "refused"
+Received: "written"
+
+      at <anonymous> (/var/tmp/p8/wt-ogf/test/engine-parity/empty-overwrite-guard.test.ts:106:21)
+      at async withReopenStore (/var/tmp/p8/wt-ogf/test/engine-parity/empty-overwrite-guard.test.ts:59:18)
+(fail) putPage over a non-empty page with a byte order mark keeps or refuses as SQL does, and the page reads the same after a reopen [2191.31ms]
+  Setting up brain schema (v350)...
+101 |     await engine.reconnect();
+102 |     const after = await pageState(engine, slug);
+103 |     const blank = body.trim() === '';
+104 |     expect(before.body).toBe(ORIGINAL);
+105 |     expect(before.history.length).toBeGreaterThan(0);
+106 |     expect(outcome).toBe(blank ? 'refused' : 'written');
+                          ^
+error: [rust] expect(received).toBe(expected)
+
+Expected: "refused"
+Received: "written"
+
+      at <anonymous> (/var/tmp/p8/wt-ogf/test/engine-parity/empty-overwrite-guard.test.ts:106:21)
+      at async withReopenStore (/var/tmp/p8/wt-ogf/test/engine-parity/empty-overwrite-guard.test.ts:59:18)
+(fail) putPage over a non-empty page with a byte order mark and a space keeps or refuses as SQL does, and the page reads the same after a reopen [2167.01ms]
+  Setting up brain schema (v350)...
+101 |     await engine.reconnect();
+102 |     const after = await pageState(engine, slug);
+103 |     const blank = body.trim() === '';
+104 |     expect(before.body).toBe(ORIGINAL);
+105 |     expect(before.history.length).toBeGreaterThan(0);
+106 |     expect(outcome).toBe(blank ? 'refused' : 'written');
+                          ^
+error: [rust] expect(received).toBe(expected)
+
+Expected: "refused"
+Received: "written"
+
+      at <anonymous> (/var/tmp/p8/wt-ogf/test/engine-parity/empty-overwrite-guard.test.ts:106:21)
+      at async withReopenStore (/var/tmp/p8/wt-ogf/test/engine-parity/empty-overwrite-guard.test.ts:59:18)
+(fail) putPage over a non-empty page with a no-break space, an ideographic space and a byte order mark keeps or refuses as SQL does, and the page reads the same after a reopen [2157.41ms]
+  Setting up brain schema (v350)...
+101 |     await engine.reconnect();
+102 |     const after = await pageState(engine, slug);
+103 |     const blank = body.trim() === '';
+104 |     expect(before.body).toBe(ORIGINAL);
+105 |     expect(before.history.length).toBeGreaterThan(0);
+106 |     expect(outcome).toBe(blank ? 'refused' : 'written');
+                          ^
+error: [rust] expect(received).toBe(expected)
+
+Expected: "written"
+Received: "refused"
+
+      at <anonymous> (/var/tmp/p8/wt-ogf/test/engine-parity/empty-overwrite-guard.test.ts:106:21)
+      at async withReopenStore (/var/tmp/p8/wt-ogf/test/engine-parity/empty-overwrite-guard.test.ts:59:18)
+(fail) putPage over a non-empty page with a next-line control keeps or refuses as SQL does, and the page reads the same after a reopen [2157.98ms]
+  Setting up brain schema (v350)...
+(pass) putPage over a non-empty page with text then a next-line control keeps or refuses as SQL does, and the page reads the same after a reopen [2185.10ms]
+  Setting up brain schema (v350)...
+(pass) putPage over a non-empty page with the empty string (control) keeps or refuses as SQL does, and the page reads the same after a reopen [2125.26ms]
+[pglite arm] test/engine-parity/empty-overwrite-guard.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/empty-overwrite-guard.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/empty-overwrite-guard.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 6 fail
+ 149 expect() calls
+Ran 11 tests across 1 file. [17.31s]
+=== TOTAL: 5 pass, 6 fail, rc=1 (1 shared + 0 serial processes)

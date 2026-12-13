@@ -1,0 +1,79 @@
+master 1cbb948a859aa3be1b278fef97e79e5251b34557
+?? rust/target
+?? test/engine-parity/empty-overwrite-guard.test.ts
+master build rc=0
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-m1cb/rust/crates/gbrain-napi)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-m1cb/rust/crates/gbrain-store)
+9c991c87d5836bb41884f488980c44f9599280364919dff2be3b1bffaeffd30c  /var/tmp/p8/addons/p8-m1cb.node
+master parity rc=1
+(fail) putPage over a non-empty page with a byte order mark keeps or refuses as SQL does [195.67ms]
+(fail) putPage over a non-empty page with a next-line control keeps or refuses as SQL does [98.96ms]
+(fail) putPage over a non-empty page with a byte order mark keeps or refuses as SQL does, and the page reads the same after a reopen [2121.00ms]
+(fail) putPage over a non-empty page with a byte order mark and a space keeps or refuses as SQL does, and the page reads the same after a reopen [2171.22ms]
+(fail) putPage over a non-empty page with a no-break space, an ideographic space and a byte order mark keeps or refuses as SQL does, and the page reads the same after a reopen [2141.89ms]
+(fail) putPage over a non-empty page with a next-line control keeps or refuses as SQL does, and the page reads the same after a reopen [2127.74ms]
+[rust arm] test/engine-parity/empty-overwrite-guard.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 5 pass, 6 fail, rc=1 (1 shared + 0 serial processes)
+head ed60c9dda6 (fix uncommitted)
+ rust/crates/gbrain-store/src/link_queries.rs | 22 +---------------------
+ rust/crates/gbrain-store/src/pages.rs        |  3 ++-
+ rust/crates/gbrain-store/src/pg_input.rs     | 22 ++++++++++++++++++++++
+ 3 files changed, 25 insertions(+), 22 deletions(-)
+native-green pages rc=0
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 1765 filtered out; finished in 0.08s
+js_trim rc=0
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+test link_queries::tests::js_trim_removes_exactly_the_javascript_whitespace_set ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1796 filtered out; finished in 0.00s
+link_queries rc=0
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 1784 filtered out; finished in 0.02s
+it pages rc=0
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+build rc=0
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-napi)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+parity-green rc=0
+[rust arm] test/engine-parity/empty-overwrite-guard.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 11 pass, 0 fail, rc=0 (1 shared + 0 serial processes)
+revert:
+ rust/crates/gbrain-store/src/link_queries.rs | 22 +---------------------
+ rust/crates/gbrain-store/src/pages.rs        |  1 +
+ rust/crates/gbrain-store/src/pg_input.rs     | 22 ++++++++++++++++++++++
+ 3 files changed, 24 insertions(+), 21 deletions(-)
+native-revert rc=101
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+thread 'pages::tests::the_empty_overwrite_guard_trims_like_javascript' (1915838) panicked at crates/gbrain-store/src/pages.rs:2848:13:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1796 filtered out; finished in 0.00s
+build-rev rc=0
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-napi)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+restored:
+ rust/crates/gbrain-store/src/link_queries.rs | 22 +---------------------
+ rust/crates/gbrain-store/src/pages.rs        |  3 ++-
+ rust/crates/gbrain-store/src/pg_input.rs     | 22 ++++++++++++++++++++++
+ 3 files changed, 25 insertions(+), 22 deletions(-)
+parity-revert rc=1
+(fail) putPage over a non-empty page with a byte order mark keeps or refuses as SQL does [223.29ms]
+(fail) putPage over a non-empty page with a next-line control keeps or refuses as SQL does [116.34ms]
+(fail) putPage over a non-empty page with a byte order mark keeps or refuses as SQL does, and the page reads the same after a reopen [2175.78ms]
+(fail) putPage over a non-empty page with a byte order mark and a space keeps or refuses as SQL does, and the page reads the same after a reopen [2195.53ms]
+(fail) putPage over a non-empty page with a no-break space, an ideographic space and a byte order mark keeps or refuses as SQL does, and the page reads the same after a reopen [2169.05ms]
+(fail) putPage over a non-empty page with a next-line control keeps or refuses as SQL does, and the page reads the same after a reopen [2158.43ms]
+[rust arm] test/engine-parity/empty-overwrite-guard.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 5 pass, 6 fail, rc=1 (1 shared + 0 serial processes)
+fmt rc=0
+clippy rc=0
+store-boundaries rc=0
+ok: 556 files, 8912 cross-domain imports, all on the allowlist
+store-boundary tests rc=0
+ 281 pass
+ 0 fail
+regen rc=0
+tsc rc=0
+ M rust/crates/gbrain-store/src/link_queries.rs
+ M rust/crates/gbrain-store/src/pages.rs
+ M rust/crates/gbrain-store/src/pg_input.rs
+?? rust/target

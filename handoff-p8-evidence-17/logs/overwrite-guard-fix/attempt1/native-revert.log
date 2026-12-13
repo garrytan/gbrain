@@ -1,0 +1,23 @@
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-sim)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 01s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 1 test
+test pages::tests::the_empty_overwrite_guard_trims_like_javascript ... FAILED
+
+failures:
+
+---- pages::tests::the_empty_overwrite_guard_trims_like_javascript stdout ----
+
+thread 'pages::tests::the_empty_overwrite_guard_trims_like_javascript' (1864349) panicked at crates/gbrain-store/src/pages.rs:2848:13:
+"\u{feff}" is blank in JavaScript
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    pages::tests::the_empty_overwrite_guard_trims_like_javascript
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1796 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

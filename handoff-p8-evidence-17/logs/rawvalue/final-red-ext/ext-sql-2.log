@@ -1,0 +1,90 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-rawvalue-final-red-ext.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+EDGE ext1a first, string value pglite {"created":{"ok":{"$serde_json::private::RawValue":"hello"}},"listed":{"ok":[{"$serde_json::private::RawValue":"hello"}]}}
+EDGE ext1a first, string value postgres {"created":{"ok":{"$serde_json::private::RawValue":"hello"}},"listed":{"ok":[{"$serde_json::private::RawValue":"hello"}]}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 1a: a segmented page version keeps a reserved key (first, string value) in its frontmatter (createVersion, getVersions) [256.67ms]
+EDGE ext1b first, string value pglite {"ok":[{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}}]}
+EDGE ext1b first, string value postgres {"ok":[{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}}]}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 1b: a segmented page version keeps a reserved key (first, string value) for the purge listing (updateSlug, listSegmentedVersionsForPurge) [159.67ms]
+EDGE ext3 first, string value pglite {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+EDGE ext3 first, string value postgres {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 3: an inline putPage keeps a reserved key (first, string value) in its frontmatter [84.49ms]
+EDGE ext1a first, object value pglite {"created":{"ok":{"$serde_json::private::RawValue":{"inner":1}}},"listed":{"ok":[{"$serde_json::private::RawValue":{"inner":1}}]}}
+EDGE ext1a first, object value postgres {"created":{"ok":{"$serde_json::private::RawValue":{"inner":1}}},"listed":{"ok":[{"$serde_json::private::RawValue":{"inner":1}}]}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 1a: a segmented page version keeps a reserved key (first, object value) in its frontmatter (createVersion, getVersions) [112.54ms]
+EDGE ext1b first, object value pglite {"ok":[{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}}]}
+EDGE ext1b first, object value postgres {"ok":[{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}}]}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 1b: a segmented page version keeps a reserved key (first, object value) for the purge listing (updateSlug, listSegmentedVersionsForPurge) [147.34ms]
+EDGE ext3 first, object value pglite {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":{"inner":1}}}}
+EDGE ext3 first, object value postgres {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":{"inner":1}}}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 3: an inline putPage keeps a reserved key (first, object value) in its frontmatter [79.27ms]
+  Setting up brain schema (v350)...
+EDGE ext5 pglite {"sealed":{"ok":"{\"data\":{\"$serde_json::private::RawValue\":\"x\",\"a-key-that-is-longer-than-the-reserved-name\":5.838770264591312e+71}}"},"reopened":{"ok":{"data":{"$serde_json::private::RawValue":"x","a-key-that-is-longer-than-the-reserved-name":5.838770264591312e+71}}}}
+EDGE ext5 postgres {"sealed":{"ok":"{\"data\":{\"$serde_json::private::RawValue\":\"x\",\"a-key-that-is-longer-than-the-reserved-name\":5.838770264591312e+71}}"},"reopened":{"ok":{"data":{"$serde_json::private::RawValue":"x","a-key-that-is-longer-than-the-reserved-name":5.838770264591312e+71}}}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 5: a nested reserved key beside a float survives sealing a segmented shell and a store reopen [1960.64ms]
+EDGE ext2 top level only {}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 2: a Rust store seeded from each SQL primary keeps a frontmatter with the reserved key (top level only) [87.25ms]
+EDGE ext2 nested only {}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 2: a Rust store seeded from each SQL primary keeps a frontmatter with the reserved key (nested only) [87.36ms]
+EDGE ext4a pglite {"id":100000000000000.12,"idBits":"42d6bcc41e900008","identityBits":"42d6bcc41e900008"}
+EDGE ext4a postgres {"id":100000000000000.12,"idBits":"42d6bcc41e900008","identityBits":"42d6bcc41e900008"}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 4a: a frontmatter number reads back as the same double [78.93ms]
+EDGE ext4b pglite [{"slug":"people/ext-number-a","identity":"100000000000000.12"},{"slug":"people/ext-number-b","identity":"100000000000000.13"}]
+EDGE ext4b postgres [{"slug":"people/ext-number-a","identity":"100000000000000.12"},{"slug":"people/ext-number-b","identity":"100000000000000.13"}]
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 4b: the identity-sibling read projects each frontmatter value as the text jsonb prints [78.25ms]
+EDGE ext4c pglite {"byNumber":"people/ext-number-a","byNeighbour":"people/ext-number-b"}
+EDGE ext4c postgres {"byNumber":"people/ext-number-a","byNeighbour":"people/ext-number-b"}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 4c: the duplicate lookup by frontmatter id returns the page that holds that id, not its neighbour [73.80ms]
+EDGE put NaN pglite {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put NaN postgres {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through putPage and getPage [68.29ms]
+  Setting up brain schema (v350)...
+EDGE shell NaN pglite {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell NaN postgres {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through a segmented shell, seal and reopen [1887.53ms]
+EDGE put Infinity pglite {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put Infinity postgres {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through putPage and getPage [82.33ms]
+  Setting up brain schema (v350)...
+EDGE shell Infinity pglite {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell Infinity postgres {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through a segmented shell, seal and reopen [1896.01ms]
+EDGE put -Infinity pglite {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put -Infinity postgres {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through putPage and getPage [91.35ms]
+  Setting up brain schema (v350)...
+EDGE shell -Infinity pglite {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell -Infinity postgres {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through a segmented shell, seal and reopen [1927.91ms]
+EDGE put undefined property pglite {"written":{"ok":true},"read":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE put undefined property postgres {"written":{"ok":true},"read":{"ok":"{\"v\":{\"b\":1}}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined property) through putPage and getPage [77.04ms]
+  Setting up brain schema (v350)...
+EDGE shell undefined property pglite {"sealed":{},"before":{"ok":"{\"v\":{\"b\":1}}"},"after":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE shell undefined property postgres {"sealed":{},"before":{"ok":"{\"v\":{\"b\":1}}"},"after":{"ok":"{\"v\":{\"b\":1}}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined property) through a segmented shell, seal and reopen [1876.24ms]
+EDGE put undefined array item pglite {"written":{"ok":true},"read":{"ok":"{\"v\":[1,null,2]}"}}
+EDGE put undefined array item postgres {"written":{"ok":true},"read":{"ok":"{\"v\":[1,null,2]}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through putPage and getPage [76.85ms]
+  Setting up brain schema (v350)...
+EDGE shell undefined array item pglite {"sealed":{},"before":{"ok":"{\"v\":[1,null,2]}"},"after":{"ok":"{\"v\":[1,null,2]}"}}
+EDGE shell undefined array item postgres {"sealed":{},"before":{"ok":"{\"v\":[1,null,2]}"},"after":{"ok":"{\"v\":[1,null,2]}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through a segmented shell, seal and reopen [1873.01ms]
+EDGE put lone surrogate pglite {"written":{"error":"invalid input syntax for type json"},"read":{"ok":"null"}}
+EDGE put lone surrogate postgres {"written":{"error":"invalid input syntax for type json"},"read":{"ok":"null"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through putPage and getPage [78.19ms]
+  Setting up brain schema (v350)...
+EDGE shell lone surrogate pglite {"error":"invalid input syntax for type json"}
+EDGE shell lone surrogate postgres {"error":"invalid input syntax for type json"}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through a segmented shell, seal and reopen [1686.91ms]
+[pglite arm] test/engine-parity/part8-rawvalue-final-red-ext.test.ts: 22 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-rawvalue-final-red-ext.test.ts: 22 served, 0 typed refusals, 0 capability exclusions
+
+ 24 pass
+ 0 fail
+ 140 expect() calls
+Ran 24 tests across 1 file. [18.30s]

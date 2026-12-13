@@ -1,0 +1,40 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-sim)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 56.82s
+     Running tests/pages.rs (target/debug/build/gbrain-store/b6932d23d816b223/out/pages-b6932d23d816b223)
+
+running 31 tests
+test a_decomposed_slug_is_stored_composed_and_read_by_its_composed_spelling ... ok
+test a_page_written_under_a_decomposed_spelling_reads_by_that_spelling_and_by_its_composed_one ... ok
+test a_put_page_reads_back_with_the_page_shape ... ok
+test a_missing_source_is_refused_and_slugs_are_unique_per_source ... ok
+test a_hard_delete_removes_the_page_and_its_versions ... ok
+test a_blank_body_over_a_page_with_content_is_refused ... ok
+test a_soft_deleted_page_is_hidden_until_restored ... ok
+test an_empty_brain_has_no_pages_and_a_missing_slug_is_null ... ok
+test a_trust_restore_lowers_freely_and_raises_only_under_a_promotion ... ok
+test an_update_keeps_the_id_and_bumps_the_revision_only_when_content_changes ... ok
+test bad_slugs_are_refused ... ok
+test an_alias_read_follows_a_rename_alias_and_an_exact_slug_wins ... ok
+test a_hidden_page_at_an_aliased_slug_fails_closed ... ok
+test change_reasons_stamp_the_versions_after_a_mark ... ok
+test an_unscoped_soft_delete_and_restore_cover_every_source_and_a_hard_delete_only_the_default ... ok
+test lock_page_keys_checks_the_keys ... ok
+test exclude_private_hides_a_private_page_from_every_page_read ... ok
+test expected_revision_has_three_states_and_force_skips_it ... ok
+test provenance_and_dates_are_kept_when_a_later_put_leaves_them_out ... ok
+test no_version_prune_touches_an_agent_policy_page ... ok
+test pages_survive_a_reopen_and_ids_keep_counting ... ok
+test list_sorts_filters_and_pages ... ok
+test prune_inline_versions_by_id_never_touches_an_agent_policy_page ... ok
+test put_page_writes_the_contextual_retrieval_stamp_it_is_given_and_none_keeps_the_stored_one ... ok
+test resolve_slugs_answers_the_exact_live_slug_then_the_fuzzy_half ... ok
+test resolve_alias_follows_a_rename_alias_and_require_unambiguous_refuses_two_candidates ... ok
+test prune_inline_versions_by_id_deletes_exactly_the_named_inline_versions_of_the_live_page ... ok
+test the_content_hash_is_the_callers_or_sha256_of_the_canonical_envelope ... ok
+test tags_are_added_removed_and_change_the_revision ... ok
+test versions_are_snapshots_listed_newest_first ... ok
+test the_holding_prune_keeps_the_newest_five_versions_and_marks_the_gap ... ok
+
+test result: ok. 31 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+

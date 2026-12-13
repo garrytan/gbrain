@@ -1,0 +1,22 @@
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-sim)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 03s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 13 tests
+test link_queries::link_temporal::tests::dates_are_checked ... ok
+test link_queries::edge_filter::tests::ranges_answer_contains_and_overlaps ... ok
+test link_queries::link_temporal::tests::containment_is_half_open ... ok
+test link_queries::link_temporal::tests::a_malformed_multirange_is_refused_never_a_panic ... ok
+test link_queries::retrieval_coverage::tests::a_word_matches_only_as_a_whole_token ... ok
+test link_queries::link_temporal::tests::multiranges_are_canonical ... ok
+test link_queries::relationship_refresh::tests::reference_types_and_mentions_have_no_state ... ok
+test link_queries::tests::js_trim_removes_exactly_the_javascript_whitespace_set ... ok
+test link_queries::tests::attendance_origin_trims_and_lowercases_like_javascript ... ok
+test link_queries::tests::scope_follows_page_read_filter ... ok
+test link_queries::relationship_refresh::tests::invalid_or_caller_widened_context_refuses ... ok
+test link_queries::tests::remove_source_rows_deletes_only_that_source ... ok
+test link_queries::relationship_refresh::tests::builder_matches_typescript_bytes_for_state_event_and_scope_matrix ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 1784 filtered out; finished in 0.02s
+

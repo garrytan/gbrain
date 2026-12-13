@@ -1,0 +1,10 @@
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-sim)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 01s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 1 test
+test link_queries::tests::js_trim_removes_exactly_the_javascript_whitespace_set ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1796 filtered out; finished in 0.00s
+

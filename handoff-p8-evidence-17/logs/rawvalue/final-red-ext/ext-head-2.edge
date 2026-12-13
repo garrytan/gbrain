@@ -1,0 +1,20 @@
+EDGE ext1a first, object value rust {"created":{"error":"The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"listed":{"ok":[]}}
+EDGE ext1a first, string value rust {"created":{"error":"The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"listed":{"ok":[]}}
+EDGE ext3 first, object value rust {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":{"inner":1}}}}
+EDGE ext3 first, string value rust {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+EDGE ext4a rust {"id":100000000000000.12,"idBits":"42d6bcc41e900008","identityBits":"42d6bcc41e900008"}
+EDGE ext4b rust [{"slug":"people/ext-number-a","identity":"100000000000000.13"},{"slug":"people/ext-number-b","identity":"100000000000000.13"}]
+EDGE ext4c rust {"byNumber":null,"byNeighbour":"people/ext-number-a"}
+EDGE ext5 rust {"sealed":{"ok":"{\"data\":{\"$serde_json::private::RawValue\":\"x\",\"a-key-that-is-longer-than-the-reserved-name\":5.838770264591312e+71}}"},"reopened":{"ok":{"data":{"$serde_json::private::RawValue":"x","a-key-that-is-longer-than-the-reserved-name":5.838770264591312e+71}}}}
+EDGE put -Infinity rust {"written":{"error":"Failed to convert js number to serde_json::Number"},"read":{"ok":"null"}}
+EDGE put Infinity rust {"written":{"error":"Failed to convert js number to serde_json::Number"},"read":{"ok":"null"}}
+EDGE put NaN rust {"written":{"error":"Failed to convert js number to serde_json::Number"},"read":{"ok":"null"}}
+EDGE put lone surrogate rust {"written":{"ok":true},"read":{"ok":"{\"v\":\"�\"}"}}
+EDGE put undefined array item rust {"written":{"error":"undefined cannot be represented as a serde_json::Value"},"read":{"ok":"null"}}
+EDGE put undefined property rust {"written":{"ok":true},"read":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE shell -Infinity rust {"error":"Failed to convert js number to serde_json::Number"}
+EDGE shell Infinity rust {"error":"Failed to convert js number to serde_json::Number"}
+EDGE shell NaN rust {"error":"Failed to convert js number to serde_json::Number"}
+EDGE shell lone surrogate rust {"sealed":{},"before":{"ok":"{\"v\":\"�\"}"},"after":{"ok":"{\"v\":\"�\"}"}}
+EDGE shell undefined array item rust {"error":"undefined cannot be represented as a serde_json::Value"}
+EDGE shell undefined property rust {"sealed":{},"before":{"ok":"{\"v\":{\"b\":1}}"},"after":{"ok":"{\"v\":{\"b\":1}}"}}

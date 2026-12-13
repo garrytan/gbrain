@@ -1,0 +1,156 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/zz-probe.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+CFG first pglite {"update":{"ok":true},"records":{"ok":[{"$serde_json::private::RawValue":"hello"}]},"plain":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+CFG first postgres {"update":{"ok":true},"records":{"ok":[{"$serde_json::private::RawValue":"hello"}]},"plain":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+CFG first rust {"update":{"ok":true},"records":{"error":"The Rust store could not complete listSourceRecords: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"plain":{"error":"The Rust store could not complete readPlainSyncSource: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"}}
+(pass) probe > probe config first [249.80ms]
+ORIGIN first pglite {"write":{},"trust":{"ok":[{"id":1,"source_id":"default","slug":"notes/o","trust_tier":"agent_written","write_origin":{"$serde_json::private::RawValue":"hello"},"flagged":false,"guest":false,"precedence":"curated","byId":false}]},"read":{"ok":true}}
+ORIGIN first postgres {"write":{},"trust":{"ok":[{"id":1,"source_id":"default","slug":"notes/o","trust_tier":"agent_written","write_origin":{"$serde_json::private::RawValue":"hello"},"flagged":false,"guest":false,"precedence":"curated","byId":false}]},"read":{"ok":true}}
+ORIGIN first rust {"write":{"error":"gbrain.write_origin is not JSON: expected value at line 1 column 1"},"trust":{"error":"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran."},"read":{"ok":false}}
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "probe origin first",
+-   "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "caughtRefusals": 1,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) probe > probe origin first [199.00ms]
+FM first pglite {"write":{},"pages":{"ok":[{"slug":"notes/f","source_path":"notes/f.md"}]},"get":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+FM first postgres {"write":{},"pages":{"ok":[{"slug":"notes/f","source_path":"notes/f.md"}]},"get":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+FM first rust {"write":{},"pages":{"error":"The Rust store could not complete listSourcePathPages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"get":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+(pass) probe > probe fm first [178.97ms]
+CFG firstzero pglite {"update":{"ok":true},"records":{"ok":[{"$serde_json::private::RawValue":"0"}]},"plain":{"ok":{"$serde_json::private::RawValue":"0"}}}
+CFG firstzero postgres {"update":{"ok":true},"records":{"ok":[{"$serde_json::private::RawValue":"0"}]},"plain":{"ok":{"$serde_json::private::RawValue":"0"}}}
+CFG firstzero rust {"update":{"ok":true},"records":{"error":"The Rust store could not complete listSourceRecords: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"plain":{"error":"The Rust store could not complete readPlainSyncSource: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"}}
+(pass) probe > probe config firstzero [131.37ms]
+ORIGIN firstzero pglite {"write":{},"trust":{"ok":[{"id":1,"source_id":"default","slug":"notes/o","trust_tier":"agent_written","write_origin":{"$serde_json::private::RawValue":"0"},"flagged":false,"guest":false,"precedence":"curated","byId":false}]},"read":{"ok":true}}
+ORIGIN firstzero postgres {"write":{},"trust":{"ok":[{"id":3,"source_id":"default","slug":"notes/o","trust_tier":"agent_written","write_origin":{"$serde_json::private::RawValue":"0"},"flagged":false,"guest":false,"precedence":"curated","byId":false}]},"read":{"ok":true}}
+ORIGIN firstzero rust {"write":{},"trust":{"error":"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran."},"read":{"ok":true}}
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "probe origin firstzero",
+-   "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "caughtRefusals": 1,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) probe > probe origin firstzero [157.14ms]
+FM firstzero pglite {"write":{},"pages":{"ok":[{"slug":"notes/f","source_path":"notes/f.md"}]},"get":{"ok":{"$serde_json::private::RawValue":"0"}}}
+FM firstzero postgres {"write":{},"pages":{"ok":[{"slug":"notes/f","source_path":"notes/f.md"}]},"get":{"ok":{"$serde_json::private::RawValue":"0"}}}
+FM firstzero rust {"write":{},"pages":{"error":"The Rust store could not complete listSourcePathPages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"get":{"ok":{"$serde_json::private::RawValue":"0"}}}
+(pass) probe > probe fm firstzero [167.62ms]
+CFG nested pglite {"update":{"ok":true},"records":{"ok":[{"data":{"$serde_json::private::RawValue":"hello"}}]},"plain":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}}}
+CFG nested postgres {"update":{"ok":true},"records":{"ok":[{"data":{"$serde_json::private::RawValue":"hello"}}]},"plain":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}}}
+CFG nested rust {"update":{"error":"updateSourceConfig patch: expected value at line 1 column 1"},"records":{"ok":[{}]},"plain":{"ok":{}}}
+(pass) probe > probe config nested [140.31ms]
+ORIGIN nested pglite {"write":{},"trust":{"ok":[{"id":1,"source_id":"default","slug":"notes/o","trust_tier":"agent_written","write_origin":{"data":{"$serde_json::private::RawValue":"hello"}},"flagged":false,"guest":false,"precedence":"curated","byId":false}]},"read":{"ok":true}}
+ORIGIN nested postgres {"write":{},"trust":{"ok":[{"id":5,"source_id":"default","slug":"notes/o","trust_tier":"agent_written","write_origin":{"data":{"$serde_json::private::RawValue":"hello"}},"flagged":false,"guest":false,"precedence":"curated","byId":false}]},"read":{"ok":true}}
+ORIGIN nested rust {"write":{"error":"gbrain.write_origin is not JSON: expected value at line 1 column 1"},"trust":{"error":"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran."},"read":{"ok":false}}
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "probe origin nested",
+-   "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "caughtRefusals": 1,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) probe > probe origin nested [184.75ms]
+FM nested pglite {"write":{},"pages":{"ok":[{"slug":"notes/f","source_path":"notes/f.md"}]},"get":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}}}
+FM nested postgres {"write":{},"pages":{"ok":[{"slug":"notes/f","source_path":"notes/f.md"}]},"get":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}}}
+FM nested rust {"write":{"error":"putPage page: expected value at line 1 column 1"},"pages":{"ok":[]},"get":{}}
+(pass) probe > probe fm nested [153.58ms]
+CFG beside pglite {"update":{"ok":true},"records":{"ok":[{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}]},"plain":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+CFG beside postgres {"update":{"ok":true},"records":{"ok":[{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}]},"plain":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+CFG beside rust {"update":{"ok":true},"records":{"ok":[{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}]},"plain":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+(pass) probe > probe config beside [152.24ms]
+ORIGIN beside pglite {"write":{},"trust":{"ok":[{"id":1,"source_id":"default","slug":"notes/o","trust_tier":"agent_written","write_origin":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1},"flagged":false,"guest":false,"precedence":"curated","byId":false}]},"read":{"ok":true}}
+ORIGIN beside postgres {"write":{},"trust":{"ok":[{"id":7,"source_id":"default","slug":"notes/o","trust_tier":"agent_written","write_origin":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1},"flagged":false,"guest":false,"precedence":"curated","byId":false}]},"read":{"ok":true}}
+ORIGIN beside rust {"write":{},"trust":{"error":"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran."},"read":{"ok":true}}
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "probe origin beside",
+-   "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "caughtRefusals": 1,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) probe > probe origin beside [184.18ms]
+FM beside pglite {"write":{},"pages":{"ok":[{"slug":"notes/f","source_path":"notes/f.md"}]},"get":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+FM beside postgres {"write":{},"pages":{"ok":[{"slug":"notes/f","source_path":"notes/f.md"}]},"get":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+FM beside rust {"write":{},"pages":{"ok":[{"slug":"notes/f","source_path":"notes/f.md"}]},"get":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+(pass) probe > probe fm beside [190.16ms]
+[pglite arm] test/engine-parity/zz-probe.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-probe.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-probe.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 4 fail
+ 72 expect() calls
+Ran 12 tests across 1 file. [5.79s]
+=== TOTAL: 8 pass, 4 fail, rc=1 (1 shared + 0 serial processes)

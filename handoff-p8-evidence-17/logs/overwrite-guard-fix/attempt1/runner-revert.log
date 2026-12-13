@@ -1,0 +1,5 @@
+rc=1
+(fail) putPage over a non-empty page with a byte order mark keeps or refuses as SQL does [240.86ms]
+(fail) putPage over a non-empty page with a next-line control keeps or refuses as SQL does [116.85ms]
+[rust arm] test/engine-parity/empty-overwrite-guard.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 3 pass, 2 fail, rc=1 (1 shared + 0 serial processes)

@@ -1,0 +1,624 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-rawvalue-final-red-ext.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+EDGE ext1a first, string value pglite {"created":{"ok":{"$serde_json::private::RawValue":"hello"}},"listed":{"ok":[{"$serde_json::private::RawValue":"hello"}]}}
+EDGE ext1a first, string value postgres {"created":{"ok":{"$serde_json::private::RawValue":"hello"}},"listed":{"ok":[{"$serde_json::private::RawValue":"hello"}]}}
+EDGE ext1a first, string value rust {"created":{"error":"The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"listed":{"ok":[]}}
+130 |         const slug = 'notes/ext-version';
+131 |         await publishSegmented(engine, slug, frontmatter);
+132 |         const created = await settle(async () => (await engine.createVersion(slug)).frontmatter);
+133 |         const listed = await settle(async () => (await engine.getVersions(slug, { includeBody: false })).map((v) => v.frontmatter));
+134 |         console.log(`EDGE ext1a ${label} ${backend} ${JSON.stringify({ created, listed })}`);
+135 |         expect({ created, listed }).toEqual({ created: { ok: frontmatter }, listed: { ok: [frontmatter] } });
+                                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "created": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "hello",
+-     },
++     "error": "The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "listed": {
+-     "ok": [
+-       {
+-         "$serde_json::private::RawValue": "hello",
+-       },
+-     ],
++     "ok": [],
+    },
+  }
+
+- Expected  - 8
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:135:37)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 1a: a segmented page version keeps a reserved key (first, string value) in its frontmatter (createVersion, getVersions) [285.64ms]
+EDGE ext1b first, string value pglite {"ok":[{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}}]}
+EDGE ext1b first, string value postgres {"ok":[{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}}]}
+EDGE ext1b first, string value rust {"error":"This brain's engine does not support listSegmentedVersionsForPurge yet (it needs the pages capability), so nothing ran."}
+143 |         await settle(() => engine.createVersion('notes/ext-purge-renamed'));
+144 |         const rows = await settle(async () => (await engine.listSegmentedVersionsForPurge('default', 'no-such-claim-text', [pageId], 0))
+145 |           .map((r) => ({ slug: r.slug, frontmatter: r.frontmatter })));
+146 |         console.log(`EDGE ext1b ${label} ${backend} ${JSON.stringify(rows)}`);
+147 |         // updateSlug takes one snapshot on SQL and createVersion the other.
+148 |         expect(rows).toEqual({ ok: [{ slug: 'notes/ext-purge-renamed', frontmatter }, { slug: 'notes/ext-purge-renamed', frontmatter }] });
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "ok": [
+-     {
+-       "frontmatter": {
+-         "$serde_json::private::RawValue": "hello",
+-       },
+-       "slug": "notes/ext-purge-renamed",
+-     },
+-     {
+-       "frontmatter": {
+-         "$serde_json::private::RawValue": "hello",
+-       },
+-       "slug": "notes/ext-purge-renamed",
+-     },
+-   ],
++   "error": "This brain's engine does not support listSegmentedVersionsForPurge yet (it needs the pages capability), so nothing ran.",
+  }
+
+- Expected  - 14
++ Received  + 1
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:148:22)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 1b: a segmented page version keeps a reserved key (first, string value) for the purge listing (updateSlug, listSegmentedVersionsForPurge) [188.65ms]
+EDGE ext3 first, string value pglite {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+EDGE ext3 first, string value postgres {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+EDGE ext3 first, string value rust {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 3: an inline putPage keeps a reserved key (first, string value) in its frontmatter [111.70ms]
+EDGE ext1a first, object value pglite {"created":{"ok":{"$serde_json::private::RawValue":{"inner":1}}},"listed":{"ok":[{"$serde_json::private::RawValue":{"inner":1}}]}}
+EDGE ext1a first, object value postgres {"created":{"ok":{"$serde_json::private::RawValue":{"inner":1}}},"listed":{"ok":[{"$serde_json::private::RawValue":{"inner":1}}]}}
+EDGE ext1a first, object value rust {"created":{"error":"The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"listed":{"ok":[]}}
+130 |         const slug = 'notes/ext-version';
+131 |         await publishSegmented(engine, slug, frontmatter);
+132 |         const created = await settle(async () => (await engine.createVersion(slug)).frontmatter);
+133 |         const listed = await settle(async () => (await engine.getVersions(slug, { includeBody: false })).map((v) => v.frontmatter));
+134 |         console.log(`EDGE ext1a ${label} ${backend} ${JSON.stringify({ created, listed })}`);
+135 |         expect({ created, listed }).toEqual({ created: { ok: frontmatter }, listed: { ok: [frontmatter] } });
+                                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "created": {
+-     "ok": {
+-       "$serde_json::private::RawValue": {
+-         "inner": 1,
+-       },
+-     },
++     "error": "The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "listed": {
+-     "ok": [
+-       {
+-         "$serde_json::private::RawValue": {
+-           "inner": 1,
+-         },
+-       },
+-     ],
++     "ok": [],
+    },
+  }
+
+- Expected  - 12
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:135:37)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 1a: a segmented page version keeps a reserved key (first, object value) in its frontmatter (createVersion, getVersions) [142.90ms]
+EDGE ext1b first, object value pglite {"ok":[{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}}]}
+EDGE ext1b first, object value postgres {"ok":[{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}}]}
+EDGE ext1b first, object value rust {"error":"This brain's engine does not support listSegmentedVersionsForPurge yet (it needs the pages capability), so nothing ran."}
+143 |         await settle(() => engine.createVersion('notes/ext-purge-renamed'));
+144 |         const rows = await settle(async () => (await engine.listSegmentedVersionsForPurge('default', 'no-such-claim-text', [pageId], 0))
+145 |           .map((r) => ({ slug: r.slug, frontmatter: r.frontmatter })));
+146 |         console.log(`EDGE ext1b ${label} ${backend} ${JSON.stringify(rows)}`);
+147 |         // updateSlug takes one snapshot on SQL and createVersion the other.
+148 |         expect(rows).toEqual({ ok: [{ slug: 'notes/ext-purge-renamed', frontmatter }, { slug: 'notes/ext-purge-renamed', frontmatter }] });
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "ok": [
+-     {
+-       "frontmatter": {
+-         "$serde_json::private::RawValue": {
+-           "inner": 1,
+-         },
+-       },
+-       "slug": "notes/ext-purge-renamed",
+-     },
+-     {
+-       "frontmatter": {
+-         "$serde_json::private::RawValue": {
+-           "inner": 1,
+-         },
+-       },
+-       "slug": "notes/ext-purge-renamed",
+-     },
+-   ],
++   "error": "This brain's engine does not support listSegmentedVersionsForPurge yet (it needs the pages capability), so nothing ran.",
+  }
+
+- Expected  - 18
++ Received  + 1
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:148:22)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 1b: a segmented page version keeps a reserved key (first, object value) for the purge listing (updateSlug, listSegmentedVersionsForPurge) [167.66ms]
+EDGE ext3 first, object value pglite {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":{"inner":1}}}}
+EDGE ext3 first, object value postgres {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":{"inner":1}}}}
+EDGE ext3 first, object value rust {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":{"inner":1}}}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 3: an inline putPage keeps a reserved key (first, object value) in its frontmatter [111.85ms]
+  Setting up brain schema (v350)...
+EDGE ext5 pglite {"sealed":{"ok":"{\"data\":{\"$serde_json::private::RawValue\":\"x\",\"a-key-that-is-longer-than-the-reserved-name\":5.838770264591312e+71}}"},"reopened":{"ok":{"data":{"$serde_json::private::RawValue":"x","a-key-that-is-longer-than-the-reserved-name":5.838770264591312e+71}}}}
+EDGE ext5 postgres {"sealed":{"ok":"{\"data\":{\"$serde_json::private::RawValue\":\"x\",\"a-key-that-is-longer-than-the-reserved-name\":5.838770264591312e+71}}"},"reopened":{"ok":{"data":{"$serde_json::private::RawValue":"x","a-key-that-is-longer-than-the-reserved-name":5.838770264591312e+71}}}}
+EDGE ext5 rust {"sealed":{"ok":"{\"data\":{\"$serde_json::private::RawValue\":\"x\",\"a-key-that-is-longer-than-the-reserved-name\":5.838770264591312e+71}}"},"reopened":{"ok":{"data":{"$serde_json::private::RawValue":"x","a-key-that-is-longer-than-the-reserved-name":5.838770264591312e+71}}}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 5: a nested reserved key beside a float survives sealing a segmented shell and a store reopen [2029.95ms]
+EDGE ext2 top level only {"pglite":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\"}\"","postgres":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\"}\""}
+182 |   };
+183 |   for (const [label, frontmatter] of Object.entries(SEEDS)) {
+184 |     test(`ext 2: a Rust store seeded from each SQL primary keeps a frontmatter with the reserved key (${label})`, async () => {
+185 |       const { seededFrom, expected } = await seededRead('notes/ext-seed', frontmatter);
+186 |       console.log(`EDGE ext2 ${label} ${JSON.stringify(seededFrom)}`);
+187 |       expect(seededFrom).toEqual(expected);
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "pglite": {
+-     "$serde_json::private::RawValue": "hello",
+-   },
+-   "postgres": {
+-     "$serde_json::private::RawValue": "hello",
+-   },
++   "pglite": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"$serde_json::private::RawValue\": \"hello\"}"",
++   "postgres": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"$serde_json::private::RawValue\": \"hello\"}"",
+  }
+
+- Expected  - 6
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:187:26)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 2: a Rust store seeded from each SQL primary keeps a frontmatter with the reserved key (top level only) [1258.82ms]
+EDGE ext2 nested only {"pglite":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"data\\\": {\\\"$serde_json::private::RawValue\\\": \\\"hello\\\"}}\"","postgres":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"data\\\": {\\\"$serde_json::private::RawValue\\\": \\\"hello\\\"}}\""}
+182 |   };
+183 |   for (const [label, frontmatter] of Object.entries(SEEDS)) {
+184 |     test(`ext 2: a Rust store seeded from each SQL primary keeps a frontmatter with the reserved key (${label})`, async () => {
+185 |       const { seededFrom, expected } = await seededRead('notes/ext-seed', frontmatter);
+186 |       console.log(`EDGE ext2 ${label} ${JSON.stringify(seededFrom)}`);
+187 |       expect(seededFrom).toEqual(expected);
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "pglite": {
+-     "data": {
+-       "$serde_json::private::RawValue": "hello",
+-     },
+-   },
+-   "postgres": {
+-     "data": {
+-       "$serde_json::private::RawValue": "hello",
+-     },
+-   },
++   "pglite": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"data\": {\"$serde_json::private::RawValue\": \"hello\"}}"",
++   "postgres": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"data\": {\"$serde_json::private::RawValue\": \"hello\"}}"",
+  }
+
+- Expected  - 10
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:187:26)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 2: a Rust store seeded from each SQL primary keeps a frontmatter with the reserved key (nested only) [1193.43ms]
+EDGE ext4a pglite {"id":100000000000000.12,"idBits":"42d6bcc41e900008","identityBits":"42d6bcc41e900008"}
+EDGE ext4a postgres {"id":100000000000000.12,"idBits":"42d6bcc41e900008","identityBits":"42d6bcc41e900008"}
+EDGE ext4a rust {"id":100000000000000.12,"idBits":"42d6bcc41e900008","identityBits":"42d6bcc41e900008"}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 4a: a frontmatter number reads back as the same double [120.68ms]
+EDGE ext4b pglite [{"slug":"people/ext-number-a","identity":"100000000000000.12"},{"slug":"people/ext-number-b","identity":"100000000000000.13"}]
+EDGE ext4b postgres [{"slug":"people/ext-number-a","identity":"100000000000000.12"},{"slug":"people/ext-number-b","identity":"100000000000000.13"}]
+EDGE ext4b rust [{"slug":"people/ext-number-a","identity":"100000000000000.13"},{"slug":"people/ext-number-b","identity":"100000000000000.13"}]
+209 |     { methods: ['putPage', 'readIdentitySiblingCandidates'] }, async (engine, backend) => {
+210 |       await putNumberPages(engine);
+211 |       const rows = await engine.readIdentitySiblingCandidates('default', { types: ['person'], subject: 'number fixture', limit: 5 });
+212 |       const out = rows.map((r) => ({ slug: r.slug, identity: r.identity }));
+213 |       console.log(`EDGE ext4b ${backend} ${JSON.stringify(out)}`);
+214 |       expect(out).toEqual([{ slug: 'people/ext-number-a', identity: '100000000000000.12' }, { slug: 'people/ext-number-b', identity: NEIGHBOUR }]);
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  [
+    {
+-     "identity": "100000000000000.12",
++     "identity": "100000000000000.13",
+      "slug": "people/ext-number-a",
+    },
+    {
+      "identity": "100000000000000.13",
+      "slug": "people/ext-number-b",
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:214:19)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 4b: the identity-sibling read projects each frontmatter value as the text jsonb prints [112.02ms]
+EDGE ext4c pglite {"byNumber":"people/ext-number-a","byNeighbour":"people/ext-number-b"}
+EDGE ext4c postgres {"byNumber":"people/ext-number-a","byNeighbour":"people/ext-number-b"}
+EDGE ext4c rust {"byNumber":null,"byNeighbour":"people/ext-number-a"}
+220 |       const byNumber = (await engine.findDuplicatePage!('default', { hash: 'no-such-hash', frontmatterId: '100000000000000.12' }))?.slug ?? null;
+221 |       const byNeighbour = (await engine.findDuplicatePage!('default', { hash: 'no-such-hash', frontmatterId: NEIGHBOUR }))?.slug ?? null;
+222 |       const out = { byNumber, byNeighbour };
+223 |       console.log(`EDGE ext4c ${backend} ${JSON.stringify(out)}`);
+224 |       // The neighbour's text is held by page B as a string; page A (written first) holds the number whose text is .12.
+225 |       expect(out).toEqual({ byNumber: 'people/ext-number-a', byNeighbour: 'people/ext-number-b' });
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "byNeighbour": "people/ext-number-b",
+-   "byNumber": "people/ext-number-a",
++   "byNeighbour": "people/ext-number-a",
++   "byNumber": null,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:225:19)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 4c: the duplicate lookup by frontmatter id returns the page that holds that id, not its neighbour [112.72ms]
+EDGE put NaN pglite {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put NaN postgres {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put NaN rust {"written":{"error":"Failed to convert js number to serde_json::Number"},"read":{"ok":"null"}}
+261 |       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+262 |         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
+263 |         const read = await settle(async () => JSON.stringify((await engine.getPage('notes/ext-edge'))?.frontmatter ?? null));
+264 |         console.log(`EDGE put ${label} ${backend} ${JSON.stringify({ written, read })}`);
+265 |         const out = { written: plain(written), read: plain(read) };
+266 |         expect(out).toEqual(EDGE_PUT[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "read": {
+-     "ok": "{"v":null}",
++     "ok": "null",
+    },
+    "written": {
+-     "ok": true,
++     "refused": true,
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:266:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through putPage and getPage [99.15ms]
+  Setting up brain schema (v350)...
+EDGE shell NaN pglite {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell NaN postgres {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell NaN rust {"error":"Failed to convert js number to serde_json::Number"}
+274 |         const slug = 'notes/ext-edge-shell';
+275 |         const shell = await settle(() => engine.createSegmentedPageShell(slug, { ...pageMeta('Edge shell'), frontmatter: { v: value } }, { sourceId: 'default' }));
+276 |         if ('error' in shell) {
+277 |           console.log(`EDGE shell ${label} ${backend} ${JSON.stringify(shell)}`);
+278 |           const refused = { shell: 'refused' };
+279 |           expect(refused).toEqual(EDGE_SHELL[label] as never);
+                                ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "after": {
+-     "ok": "{"v":null}",
+-   },
+-   "before": {
+-     "ok": "{"v":null}",
+-   },
+-   "sealed": {
+-     "ok": undefined,
+-   },
+-   "shell": "ok",
++   "shell": "refused",
+  }
+
+- Expected  - 10
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:279:27)
+      at async withReopenStore (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:59:18)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through a segmented shell, seal and reopen [2081.36ms]
+EDGE put Infinity pglite {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put Infinity postgres {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put Infinity rust {"written":{"error":"Failed to convert js number to serde_json::Number"},"read":{"ok":"null"}}
+261 |       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+262 |         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
+263 |         const read = await settle(async () => JSON.stringify((await engine.getPage('notes/ext-edge'))?.frontmatter ?? null));
+264 |         console.log(`EDGE put ${label} ${backend} ${JSON.stringify({ written, read })}`);
+265 |         const out = { written: plain(written), read: plain(read) };
+266 |         expect(out).toEqual(EDGE_PUT[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "read": {
+-     "ok": "{"v":null}",
++     "ok": "null",
+    },
+    "written": {
+-     "ok": true,
++     "refused": true,
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:266:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through putPage and getPage [109.03ms]
+  Setting up brain schema (v350)...
+EDGE shell Infinity pglite {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell Infinity postgres {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell Infinity rust {"error":"Failed to convert js number to serde_json::Number"}
+274 |         const slug = 'notes/ext-edge-shell';
+275 |         const shell = await settle(() => engine.createSegmentedPageShell(slug, { ...pageMeta('Edge shell'), frontmatter: { v: value } }, { sourceId: 'default' }));
+276 |         if ('error' in shell) {
+277 |           console.log(`EDGE shell ${label} ${backend} ${JSON.stringify(shell)}`);
+278 |           const refused = { shell: 'refused' };
+279 |           expect(refused).toEqual(EDGE_SHELL[label] as never);
+                                ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "after": {
+-     "ok": "{"v":null}",
+-   },
+-   "before": {
+-     "ok": "{"v":null}",
+-   },
+-   "sealed": {
+-     "ok": undefined,
+-   },
+-   "shell": "ok",
++   "shell": "refused",
+  }
+
+- Expected  - 10
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:279:27)
+      at async withReopenStore (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:59:18)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through a segmented shell, seal and reopen [1959.78ms]
+EDGE put -Infinity pglite {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put -Infinity postgres {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put -Infinity rust {"written":{"error":"Failed to convert js number to serde_json::Number"},"read":{"ok":"null"}}
+261 |       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+262 |         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
+263 |         const read = await settle(async () => JSON.stringify((await engine.getPage('notes/ext-edge'))?.frontmatter ?? null));
+264 |         console.log(`EDGE put ${label} ${backend} ${JSON.stringify({ written, read })}`);
+265 |         const out = { written: plain(written), read: plain(read) };
+266 |         expect(out).toEqual(EDGE_PUT[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "read": {
+-     "ok": "{"v":null}",
++     "ok": "null",
+    },
+    "written": {
+-     "ok": true,
++     "refused": true,
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:266:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through putPage and getPage [105.19ms]
+  Setting up brain schema (v350)...
+EDGE shell -Infinity pglite {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell -Infinity postgres {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell -Infinity rust {"error":"Failed to convert js number to serde_json::Number"}
+274 |         const slug = 'notes/ext-edge-shell';
+275 |         const shell = await settle(() => engine.createSegmentedPageShell(slug, { ...pageMeta('Edge shell'), frontmatter: { v: value } }, { sourceId: 'default' }));
+276 |         if ('error' in shell) {
+277 |           console.log(`EDGE shell ${label} ${backend} ${JSON.stringify(shell)}`);
+278 |           const refused = { shell: 'refused' };
+279 |           expect(refused).toEqual(EDGE_SHELL[label] as never);
+                                ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "after": {
+-     "ok": "{"v":null}",
+-   },
+-   "before": {
+-     "ok": "{"v":null}",
+-   },
+-   "sealed": {
+-     "ok": undefined,
+-   },
+-   "shell": "ok",
++   "shell": "refused",
+  }
+
+- Expected  - 10
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:279:27)
+      at async withReopenStore (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:59:18)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through a segmented shell, seal and reopen [2084.37ms]
+EDGE put undefined property pglite {"written":{"ok":true},"read":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE put undefined property postgres {"written":{"ok":true},"read":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE put undefined property rust {"written":{"ok":true},"read":{"ok":"{\"v\":{\"b\":1}}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined property) through putPage and getPage [147.28ms]
+  Setting up brain schema (v350)...
+EDGE shell undefined property pglite {"sealed":{},"before":{"ok":"{\"v\":{\"b\":1}}"},"after":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE shell undefined property postgres {"sealed":{},"before":{"ok":"{\"v\":{\"b\":1}}"},"after":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE shell undefined property rust {"sealed":{},"before":{"ok":"{\"v\":{\"b\":1}}"},"after":{"ok":"{\"v\":{\"b\":1}}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined property) through a segmented shell, seal and reopen [2066.93ms]
+EDGE put undefined array item pglite {"written":{"ok":true},"read":{"ok":"{\"v\":[1,null,2]}"}}
+EDGE put undefined array item postgres {"written":{"ok":true},"read":{"ok":"{\"v\":[1,null,2]}"}}
+EDGE put undefined array item rust {"written":{"error":"undefined cannot be represented as a serde_json::Value"},"read":{"ok":"null"}}
+261 |       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+262 |         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
+263 |         const read = await settle(async () => JSON.stringify((await engine.getPage('notes/ext-edge'))?.frontmatter ?? null));
+264 |         console.log(`EDGE put ${label} ${backend} ${JSON.stringify({ written, read })}`);
+265 |         const out = { written: plain(written), read: plain(read) };
+266 |         expect(out).toEqual(EDGE_PUT[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "read": {
+-     "ok": "{"v":[1,null,2]}",
++     "ok": "null",
+    },
+    "written": {
+-     "ok": true,
++     "refused": true,
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:266:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through putPage and getPage [128.40ms]
+  Setting up brain schema (v350)...
+EDGE shell undefined array item pglite {"sealed":{},"before":{"ok":"{\"v\":[1,null,2]}"},"after":{"ok":"{\"v\":[1,null,2]}"}}
+EDGE shell undefined array item postgres {"sealed":{},"before":{"ok":"{\"v\":[1,null,2]}"},"after":{"ok":"{\"v\":[1,null,2]}"}}
+EDGE shell undefined array item rust {"error":"undefined cannot be represented as a serde_json::Value"}
+274 |         const slug = 'notes/ext-edge-shell';
+275 |         const shell = await settle(() => engine.createSegmentedPageShell(slug, { ...pageMeta('Edge shell'), frontmatter: { v: value } }, { sourceId: 'default' }));
+276 |         if ('error' in shell) {
+277 |           console.log(`EDGE shell ${label} ${backend} ${JSON.stringify(shell)}`);
+278 |           const refused = { shell: 'refused' };
+279 |           expect(refused).toEqual(EDGE_SHELL[label] as never);
+                                ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "after": {
+-     "ok": "{"v":[1,null,2]}",
+-   },
+-   "before": {
+-     "ok": "{"v":[1,null,2]}",
+-   },
+-   "sealed": {
+-     "ok": undefined,
+-   },
+-   "shell": "ok",
++   "shell": "refused",
+  }
+
+- Expected  - 10
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:279:27)
+      at async withReopenStore (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:59:18)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through a segmented shell, seal and reopen [2508.79ms]
+EDGE put lone surrogate pglite {"written":{"error":"invalid input syntax for type json"},"read":{"ok":"null"}}
+EDGE put lone surrogate postgres {"written":{"error":"invalid input syntax for type json"},"read":{"ok":"null"}}
+EDGE put lone surrogate rust {"written":{"ok":true},"read":{"ok":"{\"v\":\"�\"}"}}
+261 |       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+262 |         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
+263 |         const read = await settle(async () => JSON.stringify((await engine.getPage('notes/ext-edge'))?.frontmatter ?? null));
+264 |         console.log(`EDGE put ${label} ${backend} ${JSON.stringify({ written, read })}`);
+265 |         const out = { written: plain(written), read: plain(read) };
+266 |         expect(out).toEqual(EDGE_PUT[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "read": {
+-     "ok": "null",
++     "ok": "{"v":"�"}",
+    },
+    "written": {
+-     "refused": true,
++     "ok": true,
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:266:21)
+      at async checkRustArm (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through putPage and getPage [155.61ms]
+  Setting up brain schema (v350)...
+EDGE shell lone surrogate pglite {"error":"invalid input syntax for type json"}
+EDGE shell lone surrogate postgres {"error":"invalid input syntax for type json"}
+EDGE shell lone surrogate rust {"sealed":{},"before":{"ok":"{\"v\":\"�\"}"},"after":{"ok":"{\"v\":\"�\"}"}}
+283 |         const before = await settle(async () => JSON.stringify((await engine.getPage(slug))?.frontmatter ?? null));
+284 |         await engine.reconnect();
+285 |         const after = await settle(async () => JSON.stringify((await engine.getPage(slug))?.frontmatter ?? null));
+286 |         console.log(`EDGE shell ${label} ${backend} ${JSON.stringify({ sealed, before, after })}`);
+287 |         const out = { shell: 'ok', sealed: plain(sealed), before: plain(before), after: plain(after) };
+288 |         expect(out).toEqual(EDGE_SHELL[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "shell": "refused",
++   "after": {
++     "ok": "{"v":"�"}",
++   },
++   "before": {
++     "ok": "{"v":"�"}",
++   },
++   "sealed": {
++     "ok": undefined,
++   },
++   "shell": "ok",
+  }
+
+- Expected  - 1
++ Received  + 10
+
+      at <anonymous> (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:288:21)
+      at async withReopenStore (/var/tmp/p8/wt-fred/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:59:18)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through a segmented shell, seal and reopen [2760.84ms]
+[pglite arm] test/engine-parity/part8-rawvalue-final-red-ext.test.ts: 22 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-rawvalue-final-red-ext.test.ts: 22 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-rawvalue-final-red-ext.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 18 fail
+ 165 expect() calls
+Ran 24 tests across 1 file. [23.53s]
+=== TOTAL: 6 pass, 18 fail, rc=1 (1 shared + 0 serial processes)

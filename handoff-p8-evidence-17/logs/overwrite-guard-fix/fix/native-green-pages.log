@@ -1,0 +1,41 @@
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-sim)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-ogf/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 02s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 32 tests
+test cli_reads::search_reads_pages::tests::dream_generated_is_a_json_true_or_the_text_true_at_the_top_level ... ok
+test cli_reads::search_reads_pages::tests::ids_outside_int4_are_an_error_and_non_positive_ids_name_no_page ... ok
+test pages::tests::a_page_record_written_before_nullable_fields_reads_and_writes_back_unchanged ... ok
+test pages::tests::a_renamed_page_keeps_one_origin_key ... ok
+test pages::tests::a_segmented_shell_page_reads_back_with_null_body_and_content_hash ... ok
+test pages::tests::a_guarded_delete_removes_a_page_only_while_it_holds_the_revision_read ... ok
+test pages::tests::a_decomposed_page_beside_its_composed_twin_reads_by_its_own_spelling ... ok
+test pages::tests::a_remote_reader_gets_the_reason_only_when_the_successor_is_visible ... ok
+test pages::tests::a_body_write_over_a_shell_is_refused_by_the_body_check_and_stores_nothing ... ok
+test pages::tests::an_empty_write_over_a_shell_is_refused ... ok
+test pages::tests::an_impossible_effective_date_is_refused_and_writes_nothing ... ok
+test pages::tests::page_text_reads_null_as_empty_text_but_never_equals_it ... ok
+test pages::tests::a_second_live_page_cannot_record_a_page_origin ... ok
+test pages::tests::create_version_stamps_the_git_reason_and_marks_a_history_gap ... ok
+test pages::tests::a_soft_deleted_page_frees_its_origin_and_cannot_take_it_back ... ok
+test pages::tests::put_page_keeps_the_stored_chunker_version ... ok
+test pages::tests::status_words_need_word_boundaries ... ok
+test pages::tests::get_versions_withholds_the_reason_before_an_unreadable_successor ... ok
+test pages::tests::the_empty_overwrite_guard_trims_like_javascript ... ok
+test pages::tests::read_latest_version_id_at_tier_answers_the_newest_version_stamped_with_the_tier ... ok
+test pages::tests::rename_page_moves_the_page_and_keeps_its_id ... ok
+test pages::tests::rename_page_refuses_a_taken_or_bad_slug_and_keeps_nothing ... ok
+test pages::tests::rename_page_to_the_same_slug_keeps_the_revision ... ok
+test persistence::sync_pass_pages::tests::a_keyset_page_size_of_zero_or_past_the_safe_integer_range_is_refused ... ok
+test persistence::sync_pass_pages::tests::a_record_that_repeats_the_page_folds_to_flags_and_parsers_compare_as_jsonb ... ok
+test persistence::sync_pass_pages::tests::a_window_reads_named_pages_of_the_source_with_an_origin_in_id_order ... ok
+test persistence::sync_pass_pages::tests::a_deleted_page_is_a_sync_deletion_only_with_its_tombstone_or_an_uncompacted_receipt ... ok
+test pages::tests::update_slug_refuses_a_null_body_with_no_segmented_generation_and_moves_nothing ... ok
+test persistence::sync_pass_pages::tests::an_older_uncommitted_or_other_kind_receipt_does_not_prove_a_sync_deletion ... ok
+test pages::tests::put_page_writes_the_chunker_version_pglite_writes ... ok
+test pages::tests::a_seal_keeps_the_search_timeline_and_a_title_or_timeline_write_forgets_it ... ok
+test persistence::sync_pass_pages::tests::derived_current_is_true_only_when_every_projection_term_is_current ... ok
+
+test result: ok. 32 passed; 0 failed; 0 ignored; 0 measured; 1765 filtered out; finished in 0.08s
+

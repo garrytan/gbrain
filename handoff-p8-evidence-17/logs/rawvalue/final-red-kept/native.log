@@ -1,0 +1,25 @@
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-fred/rust/crates/gbrain-sim)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-fred/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 04s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/1cda7bc532d1ff59/out/gbrain_store-1cda7bc532d1ff59)
+
+running 16 tests
+test jsonb_exact::tests::a_kept_integer_survives_a_reopen_that_reads_serde_text_one_bit_off ... ok
+test jsonb_exact::tests::a_number_spelled_as_serde_spells_an_f64_is_not_kept ... ok
+test jsonb_exact::tests::a_value_that_loses_nothing_keeps_no_text_and_stores_as_before ... ok
+test jsonb_exact::tests::a_change_in_place_keeps_the_digits_of_every_number_it_did_not_touch ... ok
+test jsonb_exact::tests::a_stored_record_keeps_the_digits_across_a_reopen ... ok
+test jsonb_exact::tests::an_adjacent_integer_replaces_the_kept_one_and_survives_a_reopen ... ok
+test jsonb_exact::tests::a_kept_scale_equals_the_integer_it_reads_as ... ok
+test jsonb_exact::tests::part8_r2_nested_reserved_key_with_max_float_keeps_no_text ... ok
+test jsonb_exact::tests::part8_r2_nested_reserved_key_beside_serde_spelled_float_keeps_no_text ... ok
+test jsonb_exact::tests::equality_counts_kept_digits_but_not_scale ... ok
+test jsonb_exact::tests::the_scan_flags_only_numbers_outside_strings_that_print_other_digits ... ok
+test jsonb_exact::tests::equality_is_by_value_and_a_new_value_keeps_no_text ... ok
+test jsonb_exact::tests::postgres_text_with_lost_digits_is_kept_and_printed ... ok
+test jsonb_exact::tests::part8_reserved_key_beside_lost_digits_keeps_text_directly ... ok
+test jsonb_exact::tests::set_gives_the_key_the_new_digits_and_keeps_every_other_key ... ok
+test jsonb_exact::tests::field_text_is_the_arrow_text_with_postgres_digits ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 1791 filtered out; finished in 0.00s
+

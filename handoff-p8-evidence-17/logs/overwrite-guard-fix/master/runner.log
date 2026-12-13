@@ -1,0 +1,9 @@
+rc=1
+(fail) putPage over a non-empty page with a byte order mark keeps or refuses as SQL does [195.67ms]
+(fail) putPage over a non-empty page with a next-line control keeps or refuses as SQL does [98.96ms]
+(fail) putPage over a non-empty page with a byte order mark keeps or refuses as SQL does, and the page reads the same after a reopen [2121.00ms]
+(fail) putPage over a non-empty page with a byte order mark and a space keeps or refuses as SQL does, and the page reads the same after a reopen [2171.22ms]
+(fail) putPage over a non-empty page with a no-break space, an ideographic space and a byte order mark keeps or refuses as SQL does, and the page reads the same after a reopen [2141.89ms]
+(fail) putPage over a non-empty page with a next-line control keeps or refuses as SQL does, and the page reads the same after a reopen [2127.74ms]
+[rust arm] test/engine-parity/empty-overwrite-guard.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 5 pass, 6 fail, rc=1 (1 shared + 0 serial processes)

@@ -1,0 +1,57 @@
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-paths2/rust/crates/gbrain-sim)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-paths2/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 05s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 13 tests
+test persistence::op_checkpoint::tests::a_checkpoint_path_key_never_falls_in_the_effect_key_range ... ok
+test persistence::op_checkpoint::tests::a_checkpoint_part_with_nul_is_refused ... ok
+test persistence::op_checkpoint::tests::part8_atom_generation_bump_reads_checkpoints_with_a_reserved_key ... FAILED
+test persistence::op_checkpoint::tests::a_record_reads_back_with_its_stamp_and_freshness_and_a_null_write_deletes_it ... ok
+test persistence::op_checkpoint::tests::a_record_that_is_not_an_array_or_holds_nul_is_refused ... ok
+test persistence::op_checkpoint::tests::a_checkpoint_document_reads_back_and_keeps_the_paths ... ok
+test persistence::op_checkpoint::tests::a_record_write_replaces_the_parent_keeps_the_paths_and_reads_back_its_first_key ... ok
+test persistence::op_checkpoint::tests::part8_checkpoint_reserved_records_list_and_feed_git_gap ... FAILED
+test persistence::op_checkpoint::tests::a_stopped_op_reads_back_its_paths_and_keys_and_a_clear_leaves_nothing ... ok
+test persistence::op_checkpoint::tests::part8_checkpoint_reserved_document_round_trips ... FAILED
+test persistence::op_checkpoint::tests::part8_purge_deletes_stale_checkpoints_with_a_reserved_key ... FAILED
+test persistence::op_checkpoint::tests::the_purge_deletes_a_stale_checkpoint_and_its_paths_and_keeps_fresh_and_exempt_ones ... ok
+test persistence::op_checkpoint::tests::the_purge_keeps_a_sync_delete_tombstone_while_its_page_has_the_recorded_deleted_at ... ok
+
+failures:
+
+---- persistence::op_checkpoint::tests::part8_atom_generation_bump_reads_checkpoints_with_a_reserved_key stdout ----
+
+thread 'persistence::op_checkpoint::tests::part8_atom_generation_bump_reads_checkpoints_with_a_reserved_key' (1854332) panicked at crates/gbrain-store/src/persistence/op_checkpoint.rs:1461:10:
+called `Result::unwrap()` on an `Err` value: StoreError { code: "store_corrupt", message: "an op checkpoint row is not readable" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- persistence::op_checkpoint::tests::part8_checkpoint_reserved_records_list_and_feed_git_gap stdout ----
+
+thread 'persistence::op_checkpoint::tests::part8_checkpoint_reserved_records_list_and_feed_git_gap' (1854334) panicked at crates/gbrain-store/src/persistence/op_checkpoint.rs:1384:55:
+called `Result::unwrap()` on an `Err` value: StoreError { code: "store_corrupt", message: "an op checkpoint row is not readable" }
+
+---- persistence::op_checkpoint::tests::part8_checkpoint_reserved_document_round_trips stdout ----
+
+thread 'persistence::op_checkpoint::tests::part8_checkpoint_reserved_document_round_trips' (1854333) panicked at crates/gbrain-store/src/persistence/op_checkpoint.rs:1400:13:
+assertion `left == right` failed
+  left: Object {"data": Array [Number(0)]}
+ right: Object {"data": Array [Object {"$serde_json::private::RawValue": String("0")}]}
+
+---- persistence::op_checkpoint::tests::part8_purge_deletes_stale_checkpoints_with_a_reserved_key stdout ----
+
+thread 'persistence::op_checkpoint::tests::part8_purge_deletes_stale_checkpoints_with_a_reserved_key' (1854335) panicked at crates/gbrain-store/src/persistence/op_checkpoint.rs:1430:9:
+assertion `left == right` failed
+  left: 0
+ right: 2
+
+
+failures:
+    persistence::op_checkpoint::tests::part8_atom_generation_bump_reads_checkpoints_with_a_reserved_key
+    persistence::op_checkpoint::tests::part8_checkpoint_reserved_document_round_trips
+    persistence::op_checkpoint::tests::part8_checkpoint_reserved_records_list_and_feed_git_gap
+    persistence::op_checkpoint::tests::part8_purge_deletes_stale_checkpoints_with_a_reserved_key
+
+test result: FAILED. 9 passed; 4 failed; 0 ignored; 0 measured; 1808 filtered out; finished in 0.07s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

@@ -1,0 +1,95 @@
+head c5df818e3f
+ M rust/crates/gbrain-store/src/persistence.rs
+?? rust/target
+== fix patch
+diff --git a/rust/crates/gbrain-store/src/persistence.rs b/rust/crates/gbrain-store/src/persistence.rs
+index eb58d60929..382898c82a 100644
+--- a/rust/crates/gbrain-store/src/persistence.rs
++++ b/rust/crates/gbrain-store/src/persistence.rs
+@@ -398,7 +398,7 @@ fn optional_uuid(text: &Option<String>, what: &str) -> Result<Value> {
+ fn jsonb_param(text: &Option<String>, what: &str) -> Result<Option<Value>> {
+     match text {
+         None => Ok(None),
+-        Some(t) => serde_json::from_str(t)
++        Some(t) => crate::jsonb::plain::from_slice(t.as_bytes())
+             .map(Some)
+             .map_err(|_| StoreError::invalid(format!("{what} is not JSON"))),
+     }
+addon fix rc=0
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-paths2/rust/crates/gbrain-store)
+rc=0
+[rust arm] test/engine-parity/page-purge-journal-direct.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/lane-claim-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/persistence.test.ts: 11 equal to PGLite, 27 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/claim-lifecycle-direct.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 48 pass, 0 fail, rc=0 (4 shared + 0 serial processes)
+parity fix rc=0
+rc=1
+(fail) addon-struct insertWriteRequestGroup intent, reserved key first: reads back as written after a reopen [2056.55ms]
+(fail) addon-struct insertWriteRequestGroup authority, reserved key first: reads back as written after a reopen [1937.22ms]
+(fail) addon-struct insertWriteRequestGroup intent, reserved key first and refused as JSON: reads back as written after a reopen [1918.04ms]
+(fail) addon-struct insertWriteRequestGroup authority, reserved key first and refused as JSON: reads back as written after a reopen [1963.38ms]
+(fail) addon-struct insertWriteRequestGroup intent, reserved key nested in an array: reads back as written after a reopen [1867.77ms]
+(fail) addon-struct insertWriteRequestGroup authority, reserved key nested in an array: reads back as written after a reopen [1878.17ms]
+(fail) addon-struct insertWriteRequest intent, reserved key first: reads back as written after a reopen [1847.88ms]
+(fail) addon-struct insertWriteRequest authority, reserved key first: reads back as written after a reopen [1815.68ms]
+(fail) addon-struct insertWriteRequest intent, reserved key first and refused as JSON: reads back as written after a reopen [1841.65ms]
+(fail) addon-struct insertWriteRequest authority, reserved key first and refused as JSON: reads back as written after a reopen [1859.55ms]
+(fail) addon-struct insertWriteRequest intent, reserved key nested in an array: reads back as written after a reopen [1852.09ms]
+(fail) addon-struct insertWriteRequest authority, reserved key nested in an array: reads back as written after a reopen [1870.99ms]
+(fail) addon-struct cancelWriteRow outcome, reserved key first: reads back as written after a reopen [1866.47ms]
+(fail) addon-struct cancelWriteRow errorDetail, reserved key first: reads back as written after a reopen [1945.24ms]
+(fail) addon-struct cancelWriteRow outcome, reserved key first and refused as JSON: reads back as written after a reopen [1900.24ms]
+(fail) addon-struct cancelWriteRow errorDetail, reserved key first and refused as JSON: reads back as written after a reopen [1869.49ms]
+(fail) addon-struct cancelWriteRow outcome, reserved key nested in an array: reads back as written after a reopen [2742.93ms]
+(fail) addon-struct cancelWriteRow errorDetail, reserved key nested in an array: reads back as written after a reopen [2993.96ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key first: the claim owner reads back as written [3013.11ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key first and refused as JSON: the claim owner reads back as written [3034.94ms]
+(fail) json-text stampEffectClaim ownerJson, reserved key nested in an array: the claim owner reads back as written [3030.06ms]
+(fail) addon-struct insertRemirrorEffects data (the whole object, beside a parked flag), reserved key first: reads back as written after a reopen [3036.94ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first: reads back as written after a reopen [2955.00ms]
+(fail) addon-struct insertRemirrorEffects data (the whole object, beside a parked flag), reserved key first and refused as JSON: reads back as written after a reopen [2926.94ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key first and refused as JSON: reads back as written after a reopen [3023.99ms]
+(fail) addon-struct insertRemirrorEffects data (the whole object, beside a parked flag), reserved key nested in an array: reads back as written after a reopen [2156.62ms]
+(fail) addon-struct insertRemirrorEffects data.skipped, reserved key nested in an array: reads back as written after a reopen [2283.83ms]
+(fail) addon-struct admitJob data, reserved key first: reads back as written after a reopen [1924.61ms]
+(fail) addon-struct admitJob quiet_hours, reserved key first: reads back as written after a reopen [1860.17ms]
+(fail) addon-struct admitJob submission_authority, reserved key first: reads back as written after a reopen [1862.82ms]
+(fail) json-text admitJob spend_authorization, reserved key first: reads back as written after a reopen [1890.04ms]
+(fail) addon-struct admitJob data, reserved key first and refused as JSON: reads back as written after a reopen [1870.93ms]
+(fail) addon-struct admitJob quiet_hours, reserved key first and refused as JSON: reads back as written after a reopen [1882.60ms]
+(fail) addon-struct admitJob submission_authority, reserved key first and refused as JSON: reads back as written after a reopen [1874.06ms]
+(fail) json-text admitJob spend_authorization, reserved key first and refused as JSON: reads back as written after a reopen [1861.35ms]
+(fail) addon-struct admitJob data, reserved key nested in an array: reads back as written after a reopen [1881.22ms]
+(fail) addon-struct admitJob quiet_hours, reserved key nested in an array: reads back as written after a reopen [1866.96ms]
+(fail) addon-struct admitJob submission_authority, reserved key nested in an array: reads back as written after a reopen [1857.91ms]
+(fail) json-text admitJob spend_authorization, reserved key nested in an array: reads back as written after a reopen [1905.20ms]
+[rust arm] test/engine-parity/part8-addon-key.test.ts: 33 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+addon-key with jp rc=1
+reverted dirty=0
+addon rev rc=0
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-paths2/rust/crates/gbrain-store)
+fix restored
+rc=1
+(fail) Part8 a reserved key in a redacted outcome and error detail reads back as written: top-level [100.26ms]
+(fail) Part8 a reserved key in a redacted outcome and error detail reads back as written: nested [94.79ms]
+[rust arm] test/engine-parity/page-purge-journal-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 2 pass, 2 fail, rc=1 (1 shared + 0 serial processes)
+parity revert rc=1
+store-all rc=101
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-paths2/rust/crates/gbrain-store)
+test the_scan_sees_the_kinds_it_exists_to_tell_apart ... FAILED
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+store total passed=3622 failed=1
+fmt rc=0
+clippy rc=101
+      1 error: could not compile `gbrain-store` (lib test) due to 1 previous error
+      1 error: could not compile `gbrain-store` (lib) due to 1 previous error
+      1 error: this `if` statement can be collapsed
+      1 warning: build failed, waiting for other jobs to finish...
+    --> crates/gbrain-store/src/jobs.rs:1981:5
+tsc rc=0
+regen rc=0
+ M rust/crates/gbrain-store/src/persistence.rs
+?? rust/target
+ALL-DONE
