@@ -16,6 +16,7 @@ test/engine-parity/alias-trust.test.ts	served
 test/engine-parity/as-preview-grep-own-entity-timeline.test.ts	served
 test/engine-parity/as-preview-takes-holders-questions.test.ts	served
 test/engine-parity/attest-rights.test.ts	served
+test/engine-parity/backfill-order.test.ts	served
 test/engine-parity/belief-ledger.test.ts	served
 test/engine-parity/belief-purge-probes.test.ts	served
 test/engine-parity/bench-save-repro.test.ts	served
@@ -24,6 +25,7 @@ test/engine-parity/chronicle-backfill-done.test.ts	served
 test/engine-parity/chronicle-decision.test.ts	served
 test/engine-parity/chronicle-executor.test.ts	served
 test/engine-parity/chronicle-publish-parity.test.ts	served
+test/engine-parity/cli-reads-exact-rank.test.ts	served
 test/engine-parity/cli-reads-export.test.ts	served
 test/engine-parity/cli-reads-import.test.ts	served
 test/engine-parity/collate-belief-cycle-walks.test.ts	served
@@ -132,6 +134,7 @@ test/engine-parity/hot-memory-meta.test.ts	served
 test/engine-parity/import-folder-stamp.test.ts	served
 test/engine-parity/import-path.test.ts	served
 test/engine-parity/import-writes.test.ts	served
+test/engine-parity/integer-range-refusals.test.ts	served
 test/engine-parity/jobs.test.ts	served
 test/engine-parity/journal-purge-terminal.test.ts	served
 test/engine-parity/journal-typed-sites.test.ts	served
@@ -147,14 +150,19 @@ test/engine-parity/member-writes-on-hidden-pages.test.ts	served
 test/engine-parity/memory-mutation-reads.test.ts	served
 test/engine-parity/mention-pass.test.ts	served
 test/engine-parity/multi-writer-conformance.test.ts	served
+test/engine-parity/nested-opening-members.test.ts	served
+test/engine-parity/nested-transaction-handles.test.ts	served
 test/engine-parity/nonowner-remote-writes.test.ts	served
 test/engine-parity/oauth-clients.test.ts	served
 test/engine-parity/oauth-dcr.test.ts	served
 test/engine-parity/oauth-http.test.ts	served
 test/engine-parity/oauth-lifecycle.test.ts	served
 test/engine-parity/oauth-revocation.test.ts	served
+test/engine-parity/ontology-merge-ms.test.ts	served
 test/engine-parity/ontology-propose.test.ts	served
 test/engine-parity/open-pages.test.ts	served
+test/engine-parity/ops-r23-reads.test.ts	served
+test/engine-parity/ops-r23-remote.test.ts	served
 test/engine-parity/owner-holder-aliases.test.ts	served
 test/engine-parity/owner-recovery-scans.test.ts	served
 test/engine-parity/owner-write-privacy.test.ts	served
@@ -304,6 +312,7 @@ test/engine-parity/source-federate-writes.test.ts	served
 test/engine-parity/source-resolver-reads.test.ts	served
 test/engine-parity/source-scope-reads.test.ts	served
 test/engine-parity/spend-log.test.ts	served
+test/engine-parity/store-returning-order.test.ts	served
 test/engine-parity/sweep-reads.test.ts	served
 test/engine-parity/sync-admission-effects.test.ts	served
 test/engine-parity/sync-admission.test.ts	served
@@ -326,6 +335,8 @@ test/engine-parity/takes.test.ts	served
 test/engine-parity/think-as-preview.test.ts	served
 test/engine-parity/tie-purge-files-links-facts.test.ts	served
 test/engine-parity/timeline-add.test.ts	served
+test/engine-parity/timeline-date-aborts-transaction.test.ts	served
+test/engine-parity/timeline-extreme-values.test.ts	served
 test/engine-parity/timeline-held-rows.test.ts	served
 test/engine-parity/timeline.test.ts	served
 test/engine-parity/topology-named-stop.test.ts	served
