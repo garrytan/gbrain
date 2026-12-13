@@ -1,3 +1,5 @@
+import type { WorktreeRefreshState } from './worktree-refresh-schema.ts';
+
 /** Public mutation receipts contain outcomes, never queued content or execution credentials. */
 export const WRITE_REQUEST_STATES = [
   'queued', 'running', 'recovering', 'committed', 'conflict', 'failed', 'cancelled',
@@ -64,7 +66,7 @@ export interface WriteReceipt {
   updated_at?: string;
   diagnostic?: WriteDiagnostic;
   /** PR B: the write waits behind this worktree refresh and publishes after it (docs/guides/write-refusals.md#deferred-writes). */
-  deferred?: { refresh_id?: string; pending_import?: boolean };
+  deferred?: { refresh_id?: string; refresh_state?: WorktreeRefreshState; refresh_released?: boolean; refresh_resumed?: boolean; pending_import?: boolean };
   /** #7248: a remember's target page and the entity slug its fact is keyed under (set on its own replies, never read back from the journal). */
   target?: { slug: string | null; entity_slug: string | null };
 }
@@ -171,6 +173,9 @@ export function publicWriteReceipt(receipt: WriteReceipt): WriteReceipt {
     ...(receipt.target !== undefined ? { target: receipt.target } : {}),
     ...(receipt.deferred !== undefined && !isTerminalWriteState(receipt.state) ? { deferred: {
       ...(receipt.deferred.refresh_id !== undefined ? { refresh_id: receipt.deferred.refresh_id } : {}),
+      ...(receipt.deferred.refresh_state !== undefined ? { refresh_state: receipt.deferred.refresh_state } : {}),
+      ...(receipt.deferred.refresh_released !== undefined ? { refresh_released: receipt.deferred.refresh_released } : {}),
+      ...(receipt.deferred.refresh_resumed === true ? { refresh_resumed: true } : {}),
       ...(receipt.deferred.pending_import === true ? { pending_import: true } : {}) } } : {}),
     ...(!isTerminalWriteState(receipt.state) && isWriteDiagnostic(receipt.diagnostic) ? { diagnostic: {
       age_ms: receipt.diagnostic.age_ms, assessment: receipt.diagnostic.assessment,

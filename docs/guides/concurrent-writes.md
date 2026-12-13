@@ -376,6 +376,16 @@ Request age starts at durable acceptance; lease renewals do not reset it.
 identifies another caller's request. Recovery, owner binding, native capability
 and pool-capacity reasons can require inspection without granting repair authority.
 
+For a `queued` receipt with `deferred.refresh_id`, poll the original request.
+When the linked refresh can be read, `deferred.refresh_state` shows its phase
+and `deferred.refresh_released` says whether that barrier has lifted.
+`deferred.refresh_resumed: true` means a resume attempt was recorded, even
+if the phase stayed `syncing`. It does not guarantee success. An
+unreleased refresh can report `blocked` / `writer_busy` even after two minutes.
+That means the worktree is reserved, not that the process is alive. Compare
+phases across polls; an unchanged phase alone does not prove a stall. Release
+is not a commit, and missing refresh details do not prove release.
+
 **Say to your agent:** *“Keep the original request ID. Tell me whether this write
 is committed or needs the existing owner's inspection; don't submit a duplicate.”*
 

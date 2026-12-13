@@ -1,5 +1,6 @@
 import { isTerminalWriteState, WRITE_HEALTH_REASONS, type WriteDiagnostic, type WriteReceipt, type WriteRequestState } from './types.ts';
 import type { OwnerActivity } from './owner-activity.ts';
+import type { WorktreeRefreshState } from './worktree-refresh-schema.ts';
 
 export interface WriteHealthFacts {
   observed_at?: string;
@@ -7,6 +8,7 @@ export interface WriteHealthFacts {
   recovery_required?: boolean;
   owner_unavailable?: boolean;
   inspect_owner?: boolean;
+  refresh?: { state: WorktreeRefreshState; released: boolean; resumed: boolean };
   /** GBRA-248: the worktree owner's liveness and last activity (owner-activity.ts). */
   owner?: OwnerActivity;
 }
@@ -24,11 +26,13 @@ export function writeHealth(row: { state: WriteRequestState; created_at: Date | 
     ? 'recovery_required' : facts.owner_unavailable || facts.owner?.stale ? 'owner_unavailable' : facts.earlier_write ? 'waiting_on_earlier_write'
     : raw ? (WRITE_HEALTH_REASONS as readonly string[]).includes(raw) ? raw as WriteDiagnostic['reason'] : 'cause_unknown' : 'pending';
   const aged = age >= 120_000;
+  const refreshWait = reason === 'pending' && facts.refresh?.released === false;
+  if (refreshWait) reason = 'writer_busy';
   const unknown = reason === 'pending' || reason === 'cause_unknown';
   if (aged && unknown) reason = 'cause_unknown';
   const inspect = aged || unexpected || facts.inspect_owner || ['writer_pool_capacity', 'owner_unavailable', 'writer_lock_unavailable'].includes(reason);
   const owner = facts.owner?.stale ? { last_active: facts.owner.last_active } : undefined;
-  return { retry_after_ms: inspect ? INSPECT_OWNER_RETRY_MS : !unknown || age >= 30_000 ? 5000 : 1000,
+  return { retry_after_ms: inspect ? INSPECT_OWNER_RETRY_MS : (unknown || refreshWait) && age < 30_000 ? 1000 : 5000,
     diagnostic: { age_ms: age, assessment: unknown ? aged ? 'stalled' : 'pending' : 'blocked', reason,
       next_action: inspect ? 'inspect_owner' : 'poll', ...(facts.observed_at ? { observed_at: facts.observed_at } : {}), ...(owner ? { owner } : {}) } };
 }

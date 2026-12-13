@@ -27,7 +27,7 @@ import { classifyHolderLiveness, syncLockId } from '../db-lock.ts';
 import { publicFailureDetail } from './publication-failure.ts';
 import { ownerWidened } from '../search/private-visibility.ts';
 import { catalogueError } from '../error-catalogue.ts';
-import { ACTIVE_REFRESH_STATES_SQL, refreshFenceClear, RELEASED_DEFERRED } from './worktree-refresh-schema.ts';
+import { ACTIVE_REFRESH_STATES_SQL, refreshFenceClear, RELEASED_DEFERRED, type WorktreeRefreshState } from './worktree-refresh-schema.ts';
 import { refreshProgress, refreshRetryHint, seconds } from './refresh-retry-hint.ts';
 import { assertMutationProtocol, assertSharedSkillPersistence, canonicalSkillOperation, declareDurablePersistence, declarePersistenceProtocol, isPersistenceDeclaration, isSkillGitOperation, PERSISTENCE_PROTOCOL_PREDICATE, SKILL_BUNDLE_GIT_CAPABILITY } from './protocol.ts';
 import { assertGraduationAdmission } from './graduation-custody.ts';
@@ -1413,6 +1413,8 @@ export function receiptFor(stored: WriteRequest, facts?: WriteHealthFacts, now =
     ...(outcome ? { outcome } : {}),
     request_id: row.request_id, ...(row.client_request_id ? { client_request_id: row.client_request_id } : {}), state,
     ...(stored.state === 'deferred' ? { deferred: { ...(stored.deferred_refresh_id ? { refresh_id: stored.deferred_refresh_id } : {}),
+      ...(facts?.refresh ? { refresh_state: facts.refresh.state, refresh_released: facts.refresh.released } : {}),
+      ...(facts?.refresh?.resumed ? { refresh_resumed: true } : {}),
       ...(stored.deferred_import_from != null ? { pending_import: true } : {}) } } : {}),
     ...writeHealth(row, facts, now),
     ...(row.error_code ? { write_error: row.error_code } : {}),
@@ -1443,11 +1445,15 @@ export async function writeHealthFacts(engine: BrainEngine, rows: WriteRequest[]
   const result = new Map<string, WriteHealthFacts>();
   if (!pending.length || healthQueries.has(engine)) return result;
   const roots = [...new Set(pending.map(row => row.worktree_id ?? `db:${row.source_incarnation}`))];
+  const refreshIds = pending.flatMap(row => row.state === 'deferred' && row.deferred_refresh_id ? [row.deferred_refresh_id] : []);
   const abort = new AbortController();
   const observed_at = new Date().toISOString();
-  const query = engine.executeRaw<{ root: string; sequence: string | null; started_sequence: string | null; started_unlaned: string | null; recovery_required: boolean; owner_unavailable: boolean; inspect_owner: boolean }>(`
+  const query = engine.executeRaw<{ root: string; sequence: string | null; started_sequence: string | null; started_unlaned: string | null; recovery_required: boolean; owner_unavailable: boolean; inspect_owner: boolean;
+    refresh_id: string | null; refresh_state: WorktreeRefreshState | null; refresh_released: boolean; refresh_resumed: boolean }>(`
     WITH roots AS (SELECT unnest($1::text[]) AS root)
     SELECT roots.root,head.sequence::text,head.started_sequence::text,head.started_unlaned::text,COALESCE(head.inspect_owner,false) AS inspect_owner,
+      linked.id AS refresh_id,linked.state AS refresh_state,linked.released_at IS NOT NULL AS refresh_released,
+      linked.outcome ? 'previous_holder' AS refresh_resumed,
       COALESCE(head.recovering,false) OR EXISTS (SELECT 1 FROM persistence_effects e
         WHERE e.worktree_id=w.id AND e.recovery IS NOT NULL)
         OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes f WHERE f.worktree_id=w.id AND f.state='recovery_required') AS recovery_required,
@@ -1470,7 +1476,9 @@ export async function writeHealthFacts(engine: BrainEngine, rows: WriteRequest[]
         r.blocked_reason IN ('unexpected_file_bytes','unexpected_staging_bytes') AS inspect_owner FROM persistence_requests r
         WHERE r.worktree_id IS NULL AND r.source_incarnation=CASE WHEN roots.root LIKE 'db:%' THEN substring(roots.root FROM 4)::uuid END
         AND r.state IN ('queued','running','recovering') ORDER BY r.sequence LIMIT 1)
-    ) head ON true`, [roots], { signal: engine.kind === 'postgres' ? abort.signal : undefined })
+    ) head ON true
+    LEFT JOIN persistence_worktree_refreshes linked ON linked.worktree_id=w.id AND linked.id=ANY($2::uuid[])`,
+  [roots, refreshIds], { signal: engine.kind === 'postgres' ? abort.signal : undefined })
     .catch(() => null).finally(() => { if (healthQueries.get(engine) === query) healthQueries.delete(engine); });
   healthQueries.set(engine, query);
   // GBRA-248: owner facts read beside the head facts, inside the same 500 ms budget.
@@ -1483,16 +1491,19 @@ export async function writeHealthFacts(engine: BrainEngine, rows: WriteRequest[]
   const owners = await settleOwners(facts ? OWNER_READ_BUDGET_MS - (performance.now() - ownerReadStarted) : 0) ?? new Map();
   if (!facts) return result;
   const byRoot = new Map(facts.map(fact => [fact.root, fact]));
+  const byRefresh = new Map(facts.map(fact => [fact.refresh_id, fact]));
   for (const row of pending) {
     const fact = byRoot.get(row.worktree_id ?? `db:${row.source_incarnation}`);
     if (!fact) continue;
     // #5984 Phase 4.5: a foreground write publishing beside running lane groups (claimed sync jobs) is not waiting on them.
     const head = row.state === 'queued' ? fact.sequence : row.worktree_id && row.operation !== 'submit_job' ? fact.started_unlaned : fact.started_sequence;
     const owner = row.worktree_id ? owners.get(row.worktree_id) : undefined;
+    const linked = row.state === 'deferred' && row.deferred_refresh_id ? byRefresh.get(row.deferred_refresh_id) : undefined;
     result.set(row.id, { observed_at, recovery_required: fact.recovery_required,
       owner_unavailable: fact.owner_unavailable,
       inspect_owner: fact.inspect_owner,
       earlier_write: head != null && BigInt(head) < BigInt(row.sequence),
+      ...(linked?.refresh_state && linked.root === row.worktree_id ? { refresh: { state: linked.refresh_state, released: linked.refresh_released, resumed: linked.refresh_resumed } } : {}),
       ...(owner ? { owner } : {}) });
   }
   return result;

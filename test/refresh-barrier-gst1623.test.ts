@@ -22,7 +22,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { disposePersistenceConsumer, waitForWrite } from '../src/core/persistence/service.ts';
 import { settleTopologyRequests, topologyPrincipal } from '../src/core/persistence/topology-locks.ts';
-import { getWriteRequestById, writeHealthFacts } from '../src/core/persistence/journal.ts';
+import { getWriteRequestById, receiptFor, writeHealthFacts } from '../src/core/persistence/journal.ts';
+import { publicWriteReceipt } from '../src/core/persistence/types.ts';
 import { resetWriteSwitches } from '../src/core/persistence/switches.ts';
 import { _setRefreshFenceWaitForTests } from '../src/core/persistence/admission-retry.ts';
 import { _resetRefreshBarrierCacheForTests, deferredReplayRefusal, expireDeferredWrites } from '../src/core/persistence/refresh-barrier.ts';
@@ -127,6 +128,68 @@ test('items 3 and 15: writes held deferred count toward their source\'s fair sha
   } finally {
     await f.engine.executeRaw("DELETE FROM config WHERE key='persistence.limits.principal_outstanding'");
   }
+}), 180_000);
+
+test('polls follow the original deferred write across refresh phases and do not attribute a wait after release', () => each(async f => {
+  let deferred!: WriteRequest;
+  const poll = async () => (await call(f, 'get_write_request', { request_id: deferred.request_id })).body;
+  const refresh = await duringRefresh(f, async () => {
+    const out = await call(f, 'put_page', { slug: 'notes/progress', content: page('Progress', 'One write.') });
+    deferred = await requestRow(f, out.body.request_id);
+    expect(deferred.state).toBe('deferred');
+    expect(await poll()).toMatchObject({
+      state: 'queued', request_id: deferred.request_id, effects: [],
+      deferred: { refresh_id: deferred.deferred_refresh_id, refresh_state: 'draining', refresh_released: false },
+      diagnostic: { assessment: 'blocked', reason: 'writer_busy' },
+    });
+    const unrelated = { ...deferred, id: randomUUID(), deferred_refresh_id: randomUUID() };
+    const facts = await writeHealthFacts(f.engine, [deferred, unrelated]);
+    const created = new Date(deferred.created_at).getTime();
+    expect(receiptFor(deferred, facts.get(deferred.id), created + 1000))
+      .toMatchObject({ retry_after_ms: 1000, diagnostic: { assessment: 'blocked', reason: 'writer_busy', next_action: 'poll' } });
+    expect(receiptFor(deferred, facts.get(deferred.id), created + 330_000))
+      .toMatchObject({ retry_after_ms: 30_000, diagnostic: { assessment: 'blocked', reason: 'writer_busy', next_action: 'inspect_owner' } });
+    const list = await call(f, 'list_write_requests', { limit: 10 });
+    expect(list.body.requests.find((r: WriteRequest) => r.request_id === deferred.request_id)?.deferred)
+      .toEqual({ refresh_id: deferred.deferred_refresh_id, refresh_state: 'draining', refresh_released: false });
+    expect(receiptFor(unrelated, facts.get(unrelated.id), created + 330_000).diagnostic?.reason).toBe('cause_unknown');
+    expect(receiptFor(deferred, undefined, created + 330_000).diagnostic?.reason).toBe('cause_unknown');
+    await disposePersistenceConsumer(f.engine);
+  }, undefined, async point => {
+    if (point !== 'fenced' && point !== 'syncing') return;
+    const receipt = await poll();
+    expect(receipt.deferred).toEqual({ refresh_id: deferred.deferred_refresh_id, refresh_state: point, refresh_released: false });
+    expect(receipt.diagnostic.assessment).toBe('blocked');
+  });
+  expect(refresh.status).toBe('completed');
+  expect(await poll()).toMatchObject({
+    state: 'queued', deferred: { refresh_state: 'completed', refresh_released: true },
+    diagnostic: { assessment: 'pending', reason: 'pending' },
+  });
+  expect((await requestRow(f, deferred.request_id)).state).toBe('deferred');
+  expect((await settle(f, deferred)).state).toBe('committed');
+  const done = await poll();
+  expect(done).toMatchObject({ request_id: deferred.request_id, state: 'committed', retry_after_ms: null });
+  expect(done.deferred).toBeUndefined();
+  expect(done.diagnostic).toBeUndefined();
+}), 180_000);
+
+test('a poll spanning a refresh takeover sees the resume marker but no holder details', () => each(async f => {
+  let row!: WriteRequest;
+  await expect(duringRefresh(f, async () => {
+    const out = await call(f, 'put_page', { slug: 'notes/adoption', content: page('Adoption', 'One write.') });
+    row = await requestRow(f, out.body.request_id);
+  }, undefined, async point => {
+    if (point === 'syncing') throw new Error('interrupted during sync');
+  })).rejects.toThrow('interrupted during sync');
+  const refresh_id = row.deferred_refresh_id;
+  if (!refresh_id) throw new Error('Expected a linked refresh');
+  const snapshot = async () => publicWriteReceipt(receiptFor(row, (await writeHealthFacts(f.engine, [row])).get(row.id)));
+  expect((await snapshot()).deferred).toEqual({ refresh_id, refresh_state: 'syncing', refresh_released: false });
+  const successor = await refreshWorktree(f.engine, f.alpha);
+  expect(successor.recovered).toMatchObject({ refresh_id, status: 'completed' });
+  expect((await snapshot()).deferred).toEqual({ refresh_id, refresh_state: 'completed', refresh_released: true, refresh_resumed: true });
+  expect((await settle(f, row)).state).toBe('committed');
 }), 180_000);
 
 test('item 3: a released deferred write is the earlier write a later queued write waits on in receipt health', () => each(async f => {
