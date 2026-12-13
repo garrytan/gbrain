@@ -624,3 +624,4 @@ test/rust-host-member-entity-stubs.serial.test.ts	R1	R1: clears and then sets GB
 test/as-preview-write-receipts.serial.test.ts	R1	R1: points GBRAIN_HOME in process.env at a scratch directory that holds the local writer key and the compiled-views registry the --as write receipts read
 test/owner-ipc-reindex-callbacks.serial.test.ts	R1	R1: sets GBRAIN_FTS_LANGUAGE in process.env so the owner-ipc reindex the case drives rebuilds the keyword index under a language other than the default, then restores it
 test/rust-served-delta-session-claims.serial.test.ts	R1	R1: sets GBRAIN_RUST_MULTIUSER in process.env so the in-process owner opens its on-disk Rust brain in multi-user mode, then restores it
+test/rust-engine-doomed-run-rerun.serial.test.ts	R1	R1: sets GBRAIN_RUST_MULTIUSER in process.env (restored after the file) so each on-disk Rust brain it opens runs in multi-user mode while a doomed transaction run is retried
