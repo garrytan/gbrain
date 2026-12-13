@@ -401,6 +401,21 @@ fn kept_damaged_store() -> StoreError {
     )
 }
 
+/// For a plain open: a `FORMAT` file (`on_disk`) beside a record file with no format record (`what` says how). A store
+/// gets its format record before `FORMAT` is written, so this is a damaged store or a partial restore; the open refuses
+/// it before it opens the record file for writing, instead of setting the records up as a new brain that `FORMAT` then
+/// names wrongly.
+fn format_without_record(on_disk: &format::FormatRecord, what: &str) -> StoreError {
+    StoreError::new(
+        error::STORE_CORRUPT,
+        format!(
+            "FORMAT names brain {}, but the records have no format record ({what}); a store gets its format record \
+             before FORMAT, so the store is damaged or partly restored, and nothing was changed",
+            on_disk.brain_id
+        ),
+    )
+}
+
 /// For an open that keeps the format number: a record file that is not one (redb does not read it, or it holds tables a
 /// record file never has) is damaged.
 fn kept_unreadable_store(why: &str) -> StoreError {
@@ -748,9 +763,31 @@ impl Store {
         if !options.keep_seed_format {
             match redb_kv::look(&dir.join(format::RECORDS_FILE))? {
                 None => return Ok(None),
+                Some(redb_kv::RecordsLook::Missing) if let Some(on_disk) = &existing => {
+                    return Err(format_without_record(on_disk, "there is no record file"));
+                }
+                Some(redb_kv::RecordsLook::NoBytes(_)) if let Some(on_disk) = &existing => {
+                    return Err(format_without_record(on_disk, "the record file is empty"));
+                }
                 Some(redb_kv::RecordsLook::Read(snapshot)) => {
+                    if snapshot.records().is_none()
+                        && let Some(on_disk) = &existing
+                    {
+                        return Err(format_without_record(
+                            on_disk,
+                            "the record file holds no record",
+                        ));
+                    }
                     if let Some(read) = snapshot.records() {
                         withdrawal_context::context(read)?;
+                        if let Some(on_disk) = &existing
+                            && read.get(&keys::meta("format"))?.is_none()
+                        {
+                            return Err(format_without_record(
+                                on_disk,
+                                "the record file holds records but not that one",
+                            ));
+                        }
                         if read.get(&keys::meta(seed::MANIFEST))?.is_some()
                             && existing
                                 .as_ref()
