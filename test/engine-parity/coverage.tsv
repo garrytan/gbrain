@@ -574,7 +574,7 @@ findLiveFactsByText	facts_p8_82	yes	2	no	yes	yes	serves
 hasTable	eval_harness_reads_p8_82	yes	1	no	yes	yes	serves
 hasColumn	eval_harness_reads_p8_82	yes	2	no	yes	yes	serves
 listTextBearingColumns	eval_harness_reads_p8_82	yes	1	no	yes	yes	serves
-scanTextColumns	eval_harness_reads_p8_82	yes	16	no	yes	yes	serves
+scanTextColumns	eval_harness_reads_p8_82	yes	17	no	yes	yes	serves
 pauseManagedPersistence	persistence_pause_p8_82	yes	1	no	yes	yes	serves
 restoreManagedPersistence	persistence_pause_p8_82	no	0	no	-	-	-
 withManagedPersistencePaused	persistence_pause_p8_82	yes	10	no	yes	yes	serves
@@ -635,8 +635,8 @@ listGitGapNewestPages	write_misc_p8_83	yes	2	no	yes	yes	serves
 markTransactionReadOnly	write_misc_p8_83	yes	1	no	yes	yes	serves
 readGitGapPageBatch	write_misc_p8_83	yes	2	no	yes	yes	serves
 readGitGapSourceRow	write_misc_p8_83	yes	1	no	yes	yes	serves
-readGitGapSourceRows	write_misc_p8_83	yes	2	no	yes	yes	serves
-writeOpCheckpointRecord	write_misc_p8_83	yes	1	no	yes	yes	serves
+readGitGapSourceRows	write_misc_p8_83	yes	3	no	yes	yes	serves
+writeOpCheckpointRecord	write_misc_p8_83	yes	2	no	yes	yes	serves
 listSymbolChunkIds	chunks_p8_84	yes	1	no	yes	yes	serves
 listWalkChunkRows	chunks_p8_84	yes	1	no	yes	yes	serves
 hasFactWithdrawalForSubject	facts_p8_84	yes	1	no	yes	yes	serves
@@ -822,7 +822,7 @@ endWakeWatches	wake_watch_state_direct	yes	1	no	yes	yes	serves
 settleWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
 claimWakeForgets	wake_forgets_direct	yes	4	no	yes	yes	serves
 queueWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
-readOpCheckpointDoc	source_checkpoint_reads_direct	yes	8	no	yes	yes	serves
+readOpCheckpointDoc	source_checkpoint_reads_direct	yes	9	no	yes	yes	serves
 listSourceIds	source_checkpoint_reads_direct	yes	1	no	yes	yes	serves
 insertCanonicalTimelineRows	timeline_stored_direct	yes	2	no	yes	yes	serves
 listStoredTimelineRows	timeline_stored_direct	yes	3	no	yes	yes	serves
@@ -1307,7 +1307,7 @@ completeWriteRow	persistence_journal	yes	8	no	yes	yes	refuses:persistence_journa
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	22	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	23	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	2	no	yes	yes	refuses:persistence_journal
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
@@ -1640,7 +1640,7 @@ insertTakeProposal	takes	yes	12	no	yes	yes	serves
 listTakeProposalTombstones	takes	yes	2	no	yes	yes	serves
 deleteTakeProposalTombstones	takes	yes	5	no	yes	yes	serves
 listProposeTakesCandidatePages	takes	yes	3	no	yes	yes	serves
-writeOpCheckpointDoc	takes	yes	3	no	yes	yes	serves
+writeOpCheckpointDoc	takes	yes	4	no	yes	yes	serves
 listWriteRequestsByRequestId	takes	yes	3	no	yes	yes	serves
 countMcpResolvedTakes	takes	yes	1	no	yes	yes	serves
 readTakePreimages	takes	yes	2	no	yes	yes	serves
@@ -1676,7 +1676,7 @@ stageManifestRows	segmented_body	yes	32	no	yes	yes	serves
 readManifest	segmented_body	yes	8	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	no	0	no	-	-	-
 stageSegmentChunks	segmented_body	yes	9	no	yes	yes	serves
-createSegmentedPageShell	segmented_body	yes	32	no	yes	yes	serves
+createSegmentedPageShell	segmented_body	yes	33	no	yes	yes	serves
 flipBodyGeneration	segmented_body	yes	36	no	yes	yes	serves
 sealSegmentedPage	segmented_body	yes	7	no	yes	yes	serves
 openBodyStaging	segmented_body	yes	29	no	yes	yes	serves
