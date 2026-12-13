@@ -155,6 +155,7 @@ test/engine-parity/oauth-lifecycle.test.ts	served
 test/engine-parity/oauth-revocation.test.ts	served
 test/engine-parity/ontology-propose.test.ts	served
 test/engine-parity/open-pages.test.ts	served
+test/engine-parity/owner-holder-aliases.test.ts	served
 test/engine-parity/owner-recovery-scans.test.ts	served
 test/engine-parity/owner-write-privacy.test.ts	served
 test/engine-parity/page-fence-writes.test.ts	served

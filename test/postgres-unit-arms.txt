@@ -602,6 +602,7 @@ test/engine-parity/ops-r23-remote.test.ts
 test/engine-parity/orphan-lifetimes.test.ts
 test/engine-parity/owner-captured-record.test.ts
 test/engine-parity/owner-fact-reads.test.ts
+test/engine-parity/owner-holder-aliases.test.ts
 test/engine-parity/owner-lineage-plain-fact-forms.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/owner-only-reads.test.ts
