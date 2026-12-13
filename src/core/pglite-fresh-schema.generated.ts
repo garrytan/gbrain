@@ -2937,6 +2937,15 @@ ALTER TABLE public."episode_evidence" ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON TABLE public."episode_evidence" FROM PUBLIC;
 
+CREATE TABLE public."episode_replay_seals" (
+  epoch text NOT NULL,
+  locator bytea NOT NULL
+);
+
+ALTER TABLE public."episode_replay_seals" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."episode_replay_seals" FROM PUBLIC;
+
 CREATE TABLE public."episode_source_cleanup_claims" (
   source_incarnation uuid NOT NULL,
   claim_id uuid NOT NULL,
@@ -5603,6 +5612,8 @@ ALTER TABLE public.episode_enrollments ADD CONSTRAINT episode_enrollments_pkey P
 
 ALTER TABLE public.episode_evidence ADD CONSTRAINT episode_evidence_pkey PRIMARY KEY (epoch, event_id, variant_hash);
 
+ALTER TABLE public.episode_replay_seals ADD CONSTRAINT episode_replay_seals_pkey PRIMARY KEY (epoch, locator);
+
 ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_check CHECK ((expires_at > claimed_at));
 
 ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_operation_check CHECK ((operation = ANY (ARRAY['remove'::text, 'purge'::text, 'expired_purge'::text])));
@@ -7170,6 +7181,8 @@ ALTER TABLE public.entity_identities ADD CONSTRAINT entity_identities_page_id_fk
 ALTER TABLE public.episode_enrollments ADD CONSTRAINT episode_enrollments_source_incarnation_fkey FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE RESTRICT;
 
 ALTER TABLE public.episode_evidence ADD CONSTRAINT episode_evidence_epoch_fkey FOREIGN KEY (epoch) REFERENCES episode_enrollments(epoch) ON DELETE CASCADE;
+
+ALTER TABLE public.episode_replay_seals ADD CONSTRAINT episode_replay_seals_epoch_fkey FOREIGN KEY (epoch) REFERENCES episode_enrollments(epoch) ON DELETE CASCADE;
 
 ALTER TABLE public.episode_source_cleanup_claims ADD CONSTRAINT episode_source_cleanup_claims_source_incarnation_fkey FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE;
 

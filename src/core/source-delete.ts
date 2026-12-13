@@ -3,6 +3,14 @@ import { opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
 import { scrubCapturedSource } from './persistence/capture-scrub.ts';
 import { rehomeNeedsRederiveSql } from './facts/purge-schema.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { inspectSourceEpisodeEnrollments } from './engine-sql/episode-removal.ts';
+import {
+  assertSourceCleanupClaimInTx,
+  episodeEnrolledError,
+  isEpisodeEnrollmentFkViolation,
+  type ActiveCleanupClaimRef,
+} from './episodes/removal-guard.ts';
 
 /**
  * An archived source is purge-eligible only when both archive timestamps are real
@@ -50,13 +58,16 @@ const PAGES_CASCADE_SQL = `EXISTS (
 export async function deleteSourceRow(
   engine: Pick<BrainEngine, 'executeRaw'>,
   id: string,
-  opts: { expiredArchiveOnly?: boolean } = {},
+  opts: { expiredArchiveOnly?: boolean; claim?: ActiveCleanupClaimRef | null } = {},
 ): Promise<boolean> {
+  await assertSourceCleanupClaimInTx(engine, id, opts.claim);
   const expired = opts.expiredArchiveOnly
     ? `AND ${EXPIRED_ARCHIVE_SQL}`
     : '';
-  const rows = await engine.executeRaw<{ id: string | null; stranded: number }>(
-    `WITH rehomed AS (${rehomeNeedsRederiveSql('$1')}),
+  let rows: Array<{ id: string | null; stranded: number }>;
+  try {
+    rows = await engine.executeRaw<{ id: string | null; stranded: number }>(
+      `WITH rehomed AS (${rehomeNeedsRederiveSql('$1')}),
        stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND NOT ${PAGES_CASCADE_SQL}),
        gone AS (DELETE FROM sources WHERE id = $1 ${expired} AND (SELECT n FROM stranded) = 0 RETURNING id, incarnation),
        unbound AS (DELETE FROM persistence_source_bindings b USING gone
@@ -66,8 +77,16 @@ export async function deleteSourceRow(
        ${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')}
      SELECT id, 0 AS stranded FROM gone
      UNION ALL SELECT NULL, n FROM stranded WHERE n > 0 AND EXISTS (SELECT 1 FROM sources WHERE id = $1 ${expired})`,
-    [id],
-  );
+      [id],
+    );
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    if (isEpisodeEnrollmentFkViolation(err)) {
+      const enrollments = await inspectSourceEpisodeEnrollments(engine, id).catch(() => []);
+      throw episodeEnrolledError(id, enrollments);
+    }
+    throw err;
+  }
   const stranded = rows.find(row => row.id === null);
   if (stranded) throw sourcePagesRemain(id, Number(stranded.stranded));
   if (!rows.length) return false;

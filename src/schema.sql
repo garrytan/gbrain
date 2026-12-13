@@ -3924,6 +3924,11 @@ CREATE TABLE IF NOT EXISTS episode_enrollments (
   mode TEXT NOT NULL DEFAULT 'enabled' CHECK (mode IN ('enabled','disabled','revoked')),
   state JSONB NOT NULL DEFAULT '{}'::jsonb
 );
+CREATE TABLE IF NOT EXISTS episode_replay_seals (
+  epoch TEXT NOT NULL REFERENCES episode_enrollments(epoch) ON DELETE CASCADE,
+  locator BYTEA NOT NULL,
+  PRIMARY KEY (epoch, locator)
+);
 CREATE TABLE IF NOT EXISTS episode_evidence (
   epoch TEXT NOT NULL REFERENCES episode_enrollments(epoch) ON DELETE CASCADE,
   event_id TEXT NOT NULL,
@@ -3941,10 +3946,12 @@ CREATE INDEX IF NOT EXISTS episode_evidence_test ON episode_evidence(epoch, (dat
 CREATE INDEX IF NOT EXISTS episode_evidence_tool ON episode_evidence(epoch, (data->>'tool'), (data->>'status'));
 CREATE INDEX IF NOT EXISTS episode_evidence_skill ON episode_evidence(epoch, (data->>'skill_id'), (data->>'revision'));
 REVOKE ALL ON episode_enrollments FROM PUBLIC;
+REVOKE ALL ON episode_replay_seals FROM PUBLIC;
 REVOKE ALL ON episode_evidence FROM PUBLIC;
 DO $rls$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
     ALTER TABLE episode_enrollments ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE episode_replay_seals ENABLE ROW LEVEL SECURITY;
     ALTER TABLE episode_evidence ENABLE ROW LEVEL SECURITY;
   END IF;
 END $rls$;

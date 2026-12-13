@@ -2,6 +2,9 @@ import type { BrainEngine } from '../engine.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { digest, failure } from '../episodes/validate.ts';
 import type { EpisodeObservation, EpisodeScope } from '../episodes/types.ts';
+import { managedPersistenceEnabled } from '../persistence/ownership.ts';
+import { topologyPrincipal, lockTopologyPrincipal } from '../persistence/topology-locks.ts';
+import { assertNoSourceCleanupClaimForEnableInTx } from './episode-removal.ts';
 
 export interface EpisodeProgress {
   cursor: Record<string, unknown>;
@@ -19,8 +22,11 @@ export interface EpisodeState {
   daily: { day: string; bytes: number; events: number };
   inputs: Record<string, EpisodeProgress>;
   next: number;
+  sealed?: number;
   manifest?: string;
+  asOf?: string;
   finished?: boolean;
+  historical?: { fingerprint: string; next: number; cursor: Record<string, unknown>; done: boolean; page: number };
 }
 
 export interface EpisodeEnrollment extends EpisodeScope {
@@ -40,10 +46,15 @@ export class EpisodeStore {
   }
 
   async source(source: string) {
-    const [row] = await this.db.executeRaw<{incarnation: string; archived: boolean}>(
-      'SELECT incarnation,archived FROM sources WHERE id=$1 FOR UPDATE', [source]);
-    if (!row || row.archived) throw failure('episodes_unavailable');
-    return row.incarnation;
+    const gate = await assertNoSourceCleanupClaimForEnableInTx(this.db, { sourceId: source });
+    if (!gate.ok) throw failure(gate.reason === 'cleanup_claimed' ? 'episodes_busy' : 'episodes_unavailable');
+    return gate.sourceIncarnation;
+  }
+
+  async list() {
+    return this.db.executeRaw<{ source_id: string; project: string; mode: string }>(
+      `SELECT s.id AS source_id,e.project,e.mode FROM episode_enrollments e
+       JOIN sources s ON s.incarnation=e.source_incarnation ORDER BY s.id LIMIT 100`);
   }
 
   async enrollment(source: string, lock: 'read' | 'write' | 'purge' = 'read'): Promise<EpisodeEnrollment | null> {
@@ -73,6 +84,7 @@ export class EpisodeStore {
 
   async append(e: EpisodeEnrollment, rows: EpisodeObservation[]) {
     if (!rows.length) return { inserted: 0, conflicts: 0, bytes: 0 };
+    if ((e.state.sealed ?? 0) >= 1000000) throw failure('episodes_limit');
     const records = rows.map(row => {
       const { first_available_at: _, ...stable } = row;
       return { event_id: row.event_id, variant_hash: digest(JSON.stringify(stable)), data: row };
@@ -81,6 +93,10 @@ export class EpisodeStore {
       `INSERT INTO episode_evidence (epoch,event_id,variant_hash,revision,data,expires_at)
        SELECT $1,event_id,variant_hash,$2,data,$3::timestamptz + $4::int * interval '1 day'
        FROM jsonb_to_recordset($5::text::jsonb) AS x(event_id text,variant_hash text,data jsonb)
+       WHERE NOT EXISTS (SELECT 1 FROM episode_replay_seals r
+         WHERE r.epoch=$1 AND r.locator=sha256(convert_to($1::text || ':' || x.event_id,'UTF8')))
+       AND NOT EXISTS (SELECT 1 FROM episode_evidence expired
+         WHERE expired.epoch=$1 AND expired.event_id=x.event_id AND expired.expires_at <= $3::timestamptz)
        ON CONFLICT DO NOTHING RETURNING event_id,octet_length(data::text) AS size`,
       [e.epoch, e.revision + 1, e.clock, e.state.retention, JSON.stringify(records)]);
     const conflicts = result.length ? await this.db.executeRaw(
@@ -105,12 +121,21 @@ export class EpisodeStore {
   }
 
   async prune(e: EpisodeEnrollment) {
-    const removed = await this.db.executeRaw(
-      `DELETE FROM episode_evidence WHERE ctid IN
-       (SELECT ctid FROM episode_evidence WHERE epoch=$1 AND expires_at <= $2::timestamptz LIMIT 500)
-       RETURNING event_id`, [e.epoch, e.clock]);
-    if (removed.length) e.removal_epoch++;
-    return removed.length;
+    const [result] = await this.db.executeRaw<{removed: number; sealed: number}>(
+      `WITH expired AS (
+         DELETE FROM episode_evidence WHERE epoch=$1 AND ctid IN
+           (SELECT ctid FROM episode_evidence WHERE epoch=$1 AND expires_at <= $2::timestamptz LIMIT 500)
+         RETURNING event_id
+       ), seals AS (
+         INSERT INTO episode_replay_seals(epoch,locator)
+         SELECT $1, sha256(convert_to($1::text || ':' || event_id,'UTF8')) FROM expired
+         ON CONFLICT DO NOTHING RETURNING 1
+       ) SELECT (SELECT count(*)::int FROM expired) AS removed, (SELECT count(*)::int FROM seals) AS sealed`, [e.epoch, e.clock]);
+    if (result.removed) {
+      e.removal_epoch++;
+      e.state.sealed = (e.state.sealed ?? 0) + result.sealed;
+    }
+    return result.removed;
   }
 
   async purge(e: EpisodeEnrollment) {
@@ -121,4 +146,25 @@ export class EpisodeStore {
 export function episodeTransaction<T>(engine: BrainEngine, run: (store: EpisodeStore) => Promise<T>) {
   if (lacksRawSql(engine)) throw failure('episodes_unsupported');
   return engine.transaction(tx => run(new EpisodeStore(tx)));
+}
+
+export async function episodeOwner(engine: BrainEngine) {
+  if (lacksRawSql(engine)) throw failure('episodes_unsupported');
+  if (!await managedPersistenceEnabled(engine)) return;
+  try {
+    const id = await topologyPrincipal(engine);
+    const grant = (await engine.readLocalWriterRow(id))?.grant_ceiling;
+    if (!grant || !grant.sourceIds.includes('*') || grant.operations !== null || grant.slugPrefixes !== null ||
+      !grant.scopes.includes('read') || !grant.scopes.includes('write')) throw failure('episodes_owner_required');
+    return id;
+  } catch { throw failure('episodes_owner_required'); }
+}
+
+export async function episodeWriter<T>(engine: BrainEngine, run: (store: EpisodeStore) => Promise<T>) {
+  const principal = await episodeOwner(engine);
+  return engine.transaction(async tx => {
+    if (principal) await lockTopologyPrincipal(tx, principal);
+    else if (await managedPersistenceEnabled(tx)) throw failure('episodes_owner_required');
+    return run(new EpisodeStore(tx));
+  });
 }
