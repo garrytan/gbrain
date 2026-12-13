@@ -805,6 +805,29 @@ describe('engine parity: a NUL byte in a segmented-body text parameter', () => {
   };
   const EDGE_VIEW = { atTheEdgeOneStatement: NUL_JSON_REFUSAL, onePastTheEdgeTwoStatements: OVER_INT };
 
+  // The accounting limit includes the helper's conservative final comma byte, as on SQL.
+  parityTest('a RawValue-named object keeps the accounted edge and one-byte-over error precedence', { methods: ['stageManifestRows'] }, async (engine) => {
+    const view = await edgeView(engine, { outline: [{ '$serde_json::private::RawValue': '0' }] });
+    expect(view).toEqual(EDGE_VIEW);
+    return view;
+  });
+
+  parityTest('a RawValue-named object round trips unchanged in manifest JSON',
+    { methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'readManifest'] }, async (engine) => {
+      const slug = 'notes/plain-rawvalue-key';
+      const { id: pageId } = await engine.createSegmentedPageShell(slug, pageMeta('Plain JSON key'), { sourceId: 'default' });
+      const [occurrenceId] = await engine.allocateBodyOccurrenceIds(1);
+      const staging = stagingInput({ slug, pageId });
+      await engine.openBodyStaging(staging);
+      await engine.stageSegmentTexts('default', [ONE], { stagingId: staging.id });
+      const outline = [{ '$serde_json::private::RawValue': '0' }];
+      await engine.stageManifestRows([{ ...manifestRow({ pageId, occurrenceId: occurrenceId!, genFrom: 1, seq: 0, text: ONE, byteStart: 0, stagingId: staging.id }), outline }]);
+      const rows = await engine.readManifest(pageId, { stagingId: staging.id });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.outline).toEqual(outline);
+      return rows[0]!.outline;
+    });
+
   // Every spelling JSON.stringify gives a number (ECMAScript Number::toString): the integers napi hands over as integers
   // (u32, i32) and the ones it hands over as floats, fractions, exponent forms, and the two zeros.
   const NUMBER_SPELLINGS: Array<[value: number, text: string]> = [
