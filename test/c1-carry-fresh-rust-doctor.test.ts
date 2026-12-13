@@ -8,6 +8,7 @@
  *        names `gbrain db-repair`;
  *      - an `engine_db_checks` check (hygiene) warns, health unknown, and its message says doctor's database checks
  *        do not run on a Rust brain yet;
+ *      - the brain score is unknown and the alert level is unknown (not none): the checks that did not run are not clear;
  *      - the status is not healthy and the exit code is 1: most of doctor's checks did not run, so a script that
  *        gates on the exit code must not read the run as a pass.
  *  - Contract, SQL brains (unchanged from master): a fresh db-only PGLite brain emits no `engine_db_checks`; a
@@ -102,6 +103,10 @@ describe('C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dea
     });
     expect(limit?.message).toContain("Doctor's database checks do not run on a Rust brain yet");
     expect(run.report.status).not.toBe('healthy');
+    // The checks that did not run read as unknown, never as clear: the brain score and the alert say so.
+    const report = run.report as Report & { unknown_scores?: string[]; alert: { level: string; items: unknown[]; unknown: unknown[] } };
+    expect(report.unknown_scores).toContain('brain');
+    expect({ level: report.alert.level, acts: report.alert.items.length, unknown: report.alert.unknown.length > 0 }).toEqual({ level: 'unknown', acts: 0, unknown: true });
     expect(run.code).toBe(1);
   }, 180_000);
 });
