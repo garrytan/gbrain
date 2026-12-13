@@ -360,6 +360,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "around_chunk_id": {
         "type": "number",
         "minimum": 1,
+        "maximum": 2147483647,
         "description": "Window around a search hit chunk_id.",
         "fullSurfaceOnly": true
       },
@@ -2056,6 +2057,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "after": {
         "type": "number",
+        "maximum": 2147483647,
         "description": "Resume a bounded scan: the resume_after of the previous call."
       },
       "max_seconds": {
@@ -2555,7 +2557,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "required": true
       },
       "depth": {
-        "type": "number",
+        "type": "integer",
         "description": "Max depth (cap 10)."
       },
       "link_type": {
@@ -3098,11 +3100,13 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "take": {
         "type": "number",
+        "maximum": 2147483647,
         "minimum": 1,
         "description": "Attribute the take at this row number of the page's takes table."
       },
       "timeline": {
         "type": "number",
+        "maximum": 2147483647,
         "minimum": 1,
         "description": "Attribute this timeline entry id of the page."
       },
@@ -4013,6 +4017,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "from_index": {
         "type": "number",
+        "maximum": 2147483647,
         "description": "Return chunks from this chunk_index on (a non-negative integer). Default 0."
       },
       "limit": {
@@ -5301,7 +5306,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Get job status and details by ID. Remote callers see only the jobs they submitted, unless bound to the brain owner.",
     "params": {
       "id": {
-        "type": "number",
+        "type": "integer",
+        "maximum": 2147483647,
         "required": true,
         "description": "Job ID"
       }
@@ -5322,7 +5328,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Wait until a job is completed, failed, dead or cancelled (at most 55 s per call), then return it like get_job plus terminal. terminal: false means it is still running: call again. Remote callers wait only on the jobs they submitted, unless bound to the brain owner.",
     "params": {
       "id": {
-        "type": "number",
+        "type": "integer",
+        "maximum": 2147483647,
         "required": true,
         "description": "Job ID"
       },
@@ -5393,7 +5400,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Cancel a waiting, active or delayed job you may manage (admin).",
     "params": {
       "id": {
-        "type": "number",
+        "type": "integer",
+        "maximum": 2147483647,
         "description": "ID.",
         "required": true
       }
@@ -5414,7 +5422,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Re-queue a failed or dead background job. Use when the cause of the failure is fixed. Needs admin scope. On not_found: list job ids with list_jobs.",
     "params": {
       "id": {
-        "type": "number",
+        "type": "integer",
+        "maximum": 2147483647,
         "required": true,
         "description": "Job ID"
       }
@@ -5435,7 +5444,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Get structured progress for a running job. Remote callers see only the jobs they submitted, unless bound to the brain owner.",
     "params": {
       "id": {
-        "type": "number",
+        "type": "integer",
+        "maximum": 2147483647,
         "required": true,
         "description": "Job ID"
       }
@@ -5455,7 +5465,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Pause a waiting, active or delayed background job. Use when a job must stop without being cancelled. Needs admin scope. On not_found: list job ids with list_jobs.",
     "params": {
       "id": {
-        "type": "number",
+        "type": "integer",
+        "maximum": 2147483647,
         "required": true,
         "description": "Job ID"
       }
@@ -5475,7 +5486,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Resume a paused background job (back to waiting). Use after pause_job once the job may continue. Needs admin scope. On not_found: list job ids with list_jobs.",
     "params": {
       "id": {
-        "type": "number",
+        "type": "integer",
+        "maximum": 2147483647,
         "required": true,
         "description": "Job ID"
       }
@@ -5495,7 +5507,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Replay a completed/failed/dead job, optionally with modified data",
     "params": {
       "id": {
-        "type": "number",
+        "type": "integer",
+        "maximum": 2147483647,
         "required": true,
         "description": "Source job ID to replay"
       },
@@ -6787,6 +6800,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "days": {
         "type": "number",
+        "maximum": 100000,
         "description": "Default 14."
       },
       "limit": {
@@ -6830,6 +6844,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "lookback_days": {
         "type": "number",
+        "maximum": 100000,
         "description": "Baseline days (default 30).",
         "fullSurfaceOnly": true
       },
@@ -7215,6 +7230,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {
       "days": {
         "type": "number",
+        "maximum": 100000,
         "description": "Recent-timeline lookback in days (default 7)."
       },
       "entities": {
@@ -7222,7 +7238,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Comma-separated entity slugs to resolve ontology for."
       },
       "limit": {
-        "type": "number",
+        "type": "integer",
         "description": "Max timeline rows (default 50)."
       }
     },

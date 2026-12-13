@@ -396,9 +396,9 @@ const volunteer_chronicle: Operation = {
     'CLI: `gbrain orient [--days 7] [--entities people/a,people/b]`.',
   scope: 'read',
   params: {
-    days: { type: 'number', description: 'Recent-timeline lookback in days (default 7).' },
+    days: { type: 'number', maximum: 100_000, description: 'Recent-timeline lookback in days (default 7).' },
     entities: { type: 'string', description: 'Comma-separated entity slugs to resolve ontology for.' },
-    limit: { type: 'number', description: 'Max timeline rows (default 50).' },
+    limit: { type: 'integer', description: 'Max timeline rows (default 50).' },
   },
   handler: async (ctx, p) => {
     const { loadChronicleContext } = await import('../context/chronicle-context.ts');

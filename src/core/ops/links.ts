@@ -631,7 +631,7 @@ const traverse_graph: Operation = {
   description: `Walk the link graph from a page. Remote default: both directions, depth ${REMOTE_BIDIRECTIONAL_DEFAULT_DEPTH}.`,
   params: {
     slug: { type: 'string', description: 'Start page slug.', required: true },
-    depth: { type: 'number', description: `Max depth (cap ${TRAVERSE_DEPTH_CAP}).` },
+    depth: { type: 'integer', description: `Max depth (cap ${TRAVERSE_DEPTH_CAP}).` },
     link_type: { type: 'string', description: 'Only this link type.' },
     direction: { type: 'string', description: 'Remote default both.', enum: ['in', 'out', 'both'] },
     hops: {

@@ -657,7 +657,7 @@ const get_job: Operation = {
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
   description: 'Get job status and details by ID. Remote callers see only the jobs they submitted, unless bound to the brain owner.',
   params: {
-    id: { type: 'number', required: true, description: 'Job ID' },
+    id: { type: 'integer', maximum: 2_147_483_647, required: true, description: 'Job ID' },
   },
   scope: 'admin',
   agentCallable: true,
@@ -684,7 +684,7 @@ const wait_job: Operation = {
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
   description: `Wait until a job is completed, failed, dead or cancelled (at most ${WAIT_JOB_MAX_S} s per call), then return it like get_job plus terminal. terminal: false means it is still running: call again. Remote callers wait only on the jobs they submitted, unless bound to the brain owner.`,
   params: {
-    id: { type: 'number', required: true, description: 'Job ID' },
+    id: { type: 'integer', maximum: 2_147_483_647, required: true, description: 'Job ID' },
     timeout_s: { type: 'number', description: `Seconds to wait (default 30, at most ${WAIT_JOB_MAX_S}).` },
   },
   scope: 'admin',
@@ -778,7 +778,7 @@ const cancel_job: Operation = {
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
   description: 'Cancel a waiting, active or delayed job you may manage (admin).',
   params: {
-    id: { type: 'number', description: 'ID.', required: true },
+    id: { type: 'integer', maximum: 2_147_483_647, description: 'ID.', required: true },
   },
   mutating: true,
   scope: 'admin',
@@ -805,7 +805,7 @@ const retry_job: Operation = {
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
   description: 'Re-queue a failed or dead background job. Use when the cause of the failure is fixed. Needs admin scope. On not_found: list job ids with list_jobs.',
   params: {
-    id: { type: 'number', required: true, description: 'Job ID' },
+    id: { type: 'integer', maximum: 2_147_483_647, required: true, description: 'Job ID' },
   },
   mutating: true,
   scope: 'admin',
@@ -833,7 +833,7 @@ const get_job_progress: Operation = {
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
   description: 'Get structured progress for a running job. Remote callers see only the jobs they submitted, unless bound to the brain owner.',
   params: {
-    id: { type: 'number', required: true, description: 'Job ID' },
+    id: { type: 'integer', maximum: 2_147_483_647, required: true, description: 'Job ID' },
   },
   scope: 'admin',
   agentCallable: true,
@@ -854,7 +854,7 @@ const pause_job: Operation = {
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
   description: 'Pause a waiting, active or delayed background job. Use when a job must stop without being cancelled. Needs admin scope. On not_found: list job ids with list_jobs.',
   params: {
-    id: { type: 'number', required: true, description: 'Job ID' },
+    id: { type: 'integer', maximum: 2_147_483_647, required: true, description: 'Job ID' },
   },
   mutating: true,
   scope: 'admin',
@@ -876,7 +876,7 @@ const resume_job: Operation = {
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
   description: 'Resume a paused background job (back to waiting). Use after pause_job once the job may continue. Needs admin scope. On not_found: list job ids with list_jobs.',
   params: {
-    id: { type: 'number', required: true, description: 'Job ID' },
+    id: { type: 'integer', maximum: 2_147_483_647, required: true, description: 'Job ID' },
   },
   mutating: true,
   scope: 'admin',
@@ -901,7 +901,7 @@ const replay_job: Operation = {
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
   description: 'Replay a completed/failed/dead job, optionally with modified data',
   params: {
-    id: { type: 'number', required: true, description: 'Source job ID to replay' },
+    id: { type: 'integer', maximum: 2_147_483_647, required: true, description: 'Source job ID to replay' },
     data_overrides: { type: 'object', required: false, description: 'Data fields to override (merged with original)' },
   },
   scope: 'admin',

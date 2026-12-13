@@ -108,7 +108,7 @@ const search_exact: Operation = {
     types: { type: 'array', minItems: 1, items: { type: 'string' }, description: "Only these page types, e.g. ['meeting']." },
     slug_prefix: { type: 'string', description: "Only slugs starting with this, e.g. 'meetings/'." },
     limit: { type: 'number', minimum: 1, description: 'Matching pages to return (default ' + EXACT_DEFAULT_LIMIT + ', max ' + EXACT_MAX_LIMIT + ').' },
-    after: { type: 'number', description: 'Resume a bounded scan: the resume_after of the previous call.' },
+    after: { type: 'number', maximum: 2_147_483_647, description: 'Resume a bounded scan: the resume_after of the previous call.' },
     max_seconds: { type: 'number', exclusiveMinimum: 0, description: 'Scan budget in seconds (default ' + EXACT_DEFAULT_SECONDS + ', max ' + EXACT_MAX_SECONDS + ').' },
     min_trust: MIN_TRUST_PARAM,
   },

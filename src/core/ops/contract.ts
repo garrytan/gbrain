@@ -271,6 +271,8 @@ export interface ParamDef {
    */
   minimum?: number;
   exclusiveMinimum?: number;
+  /** Largest magnitude the operation can take (number / integer); validate-params refuses beyond it. Not in tools/list. */
+  maximum?: number;
   /** GST-927: on an optional array param, `[]` reads as omitted when this is at least 1. Not in tools/list. */
   minItems?: number;
   /** GST-927: a flag that acts only when true, so an optional `false` reads as omitted. Not in tools/list. */
