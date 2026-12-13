@@ -384,12 +384,12 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
   if (!opts.replay && ctx.emitNotice && !response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
     const savedEntity = typeof response.entity_slug === 'string' ? response.entity_slug : null;
     const signal = AbortSignal.timeout(DUPLICATE_LOOKUP_MS + CANCEL_GRACE_MS);
-    const lookup = boundedReads(ctx.engine, startClaimPhase(Date.now(), signal, DUPLICATE_LOOKUP_MS));
-    const eligibility = await lookup.getConfig(READ_POLICY_KEY)
+    const clock = startClaimPhase(Date.now(), signal, DUPLICATE_LOOKUP_MS);
+    const eligibility = await boundedReads(ctx.engine, clock).getConfig(READ_POLICY_KEY)
       .then(raw => resolveReadEligibility(ctx, { config: { mode: raw?.trim().toLowerCase() === 'filter' ? 'filter' : 'label', activation: 'allow' } }))
       // silent-read-ok: fail closed (skip advisory lookup) if trust read policy cannot be read strictly so filter mode and caller trust floor are never dropped
       .catch(() => null);
-    const dupes = eligibility === null ? [] : await findCrossEntityDuplicates(lookup, {
+    const dupes = eligibility === null ? [] : await findCrossEntityDuplicates(ctx.engine, {
       sourceId: row.source_id,
       savedId,
       fact: intent.fact,
@@ -399,7 +399,7 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
       memberPageSlug: intent.member_page === true ? row.slug : null,
       slugPrefixes: ctx.auth?.boundSlugPrefixes ?? row.authority.slugPrefixes ?? null,
       eligibility,
-    });
+    }, clock);
     if (dupes.length > 0) {
       ctx.emitNotice(crossEntityDuplicateNotice({
         sourceId: row.source_id,

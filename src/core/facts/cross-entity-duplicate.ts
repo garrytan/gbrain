@@ -23,6 +23,9 @@ import { factWithdrawalSubjectSql, memberFactAdmitSql, onOwnedMemoryPageSql, wit
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { normalizeSlugPrefix, slugUnderBoundPrefixes } from '../ops/context.ts';
+import { boundedReads } from '../persistence/bounded-reads.ts';
+import type { ClaimPhaseClock } from '../persistence/claim-phase.ts';
+import { withReadDeadline } from '../read-deadline.ts';
 import {
   privateEntityFilterForCaller,
   privateFactFilterForReader,
@@ -156,14 +159,19 @@ const SAVED_ROW_ACTIVE_SQL = `EXISTS (
 )`;
 
 export async function findCrossEntityDuplicates(
-  engine: BrainEngine,
+  sourceEngine: BrainEngine,
   opts: CrossEntityDuplicateLookupOpts,
+  clock?: ClaimPhaseClock,
 ): Promise<CrossEntityDuplicateMatch[]> {
   const trimmed = opts.fact.trim();
   if (!trimmed) return [];
 
   try {
-    const excludePrivate = opts.remote ? await resolveExcludePrivatePages(engine, true) : false;
+    const engine = boundedReads(sourceEngine, clock);
+    const privacy = () => resolveExcludePrivatePages(sourceEngine, true);
+    const excludePrivate = !opts.remote ? false : engine === sourceEngine
+      ? await privacy()
+      : await withReadDeadline(clock?.deadlineAt, privacy, clock?.signal);
     const memberPageSlug = opts.memberPageSlug ?? null;
     const visExact = buildVisibilityClause({
       remote: opts.remote,
@@ -218,7 +226,7 @@ export async function findCrossEntityDuplicates(
       && !(vetoMode && claimsDivergeWithVeto(trimmed, row.fact, { mode: vetoMode })),
     );
     const exactCurrent = exactFiltered.length > 0
-      ? await applySlotEnds(engine, slotScope, exactFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true })
+      ? await applySlotEnds(engine, slotScope, exactFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true, requireComplete: true })
       : [];
     for (const row of exactCurrent) {
       if (matches.length >= MAX_MATCHES) break;
@@ -309,7 +317,7 @@ export async function findCrossEntityDuplicates(
       return true;
     });
     const semanticCurrent = semanticFiltered.length > 0
-      ? await applySlotEnds(engine, slotScope, semanticFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true })
+      ? await applySlotEnds(engine, slotScope, semanticFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true, requireComplete: true })
       : [];
     for (const row of semanticCurrent) {
       if (matches.length >= MAX_MATCHES) break;

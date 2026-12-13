@@ -30,7 +30,9 @@ import { buildAmbientWritebackSection } from '../src/core/facts/writeback-instru
 import { buildMcpInstructions } from '../src/mcp/instructions.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
-import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { REMOTE_PRIVATE_PAGES_KEY, resolveExcludePrivatePages, withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { readDeadline } from '../src/core/read-deadline.ts';
+import { READ_POLICY_KEY } from '../src/core/eligibility/policy.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { linkMember } from '../src/core/access/actor.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
@@ -153,9 +155,23 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
       const raw = engine.executeRaw;
       let checks = 0;
       let cancelled = false;
+      await resolveExcludePrivatePages(engine, true);
+      let privacyReads = 0;
+      let policyDeadline: number | undefined;
+      let semanticBudget: number | undefined;
+      const getConfig = engine.getConfig;
+      engine.getConfig = async function(this: BrainEngine, key, opts) {
+        if (key === REMOTE_PRIVATE_PAGES_KEY) privacyReads++;
+        if (key === READ_POLICY_KEY && readDeadline()) {
+          policyDeadline = readDeadline();
+          await Bun.sleep(100);
+        }
+        return getConfig.call(this, key, opts);
+      };
       engine.executeRaw = async function<T>(this: BrainEngine, sql: string, params?: unknown[], opts?: Parameters<BrainEngine['executeRaw']>[2]) {
         if (sql.includes('f.embedding <=>') && sql.includes('withdrawal_covers_survivor')) {
           checks++;
+          semanticBudget = opts?.timeoutMs;
           try {
             return await raw.call(this, `WITH stall AS (SELECT 0 FROM pg_sleep(5)) ${sql} OFFSET (SELECT * FROM stall)`, params, opts) as T[];
           } catch (err) {
@@ -166,7 +182,7 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
         return raw.call(this, sql, params, opts) as Promise<T[]>;
       };
       const args = { fact, entity: 'projects/second-example', visibility: 'world', provenance: 'second session', request_id: randomUUID() };
-      const { ctx: caller, notices } = withNotices(ctx);
+      const { ctx: caller, notices } = withNotices(ctx, { remote: true });
       const saved = await callOp(caller, 'remember', args);
       expect(saved.status).toBe('inserted');
       expect(saved.id).not.toBe(earlier.id);
@@ -174,6 +190,10 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
       expect((await callOp(caller, 'remember', args)).id).toBe(saved.id);
       expect(checks).toBe(1);
       expect(cancelled).toBe(true);
+      expect(privacyReads).toBe(0);
+      expect(policyDeadline).toBeDefined();
+      expect(semanticBudget!).toBeGreaterThan(0);
+      expect(semanticBudget!).toBeLessThanOrEqual(1_950);
       expect(await engine.executeRaw(`SELECT id FROM facts WHERE fact = $1`, [fact])).toHaveLength(2);
       expect(await engine.executeRaw(`SELECT pid FROM pg_stat_activity WHERE datname = current_database()
         AND pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%pg_sleep%'`)).toHaveLength(0);
@@ -643,6 +663,24 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
       });
       expect(rSlotEnd.status).toBe('inserted');
       expect(slotEndCheck.notices.filter(n => n.code === 'cross_entity_duplicate')).toEqual([]);
+
+      const raw = ctx.engine.executeRaw;
+      let slotReadFailed = false;
+      ctx.engine.executeRaw = async function<T>(this: BrainEngine, sql: string, params?: unknown[], opts?: Parameters<BrainEngine['executeRaw']>[2]) {
+        if (sql.includes('WITH cand AS MATERIALIZED') && sql.includes('f.dimension IS NOT NULL')) {
+          slotReadFailed = true;
+          throw Object.assign(new Error('slot read timed out'), { code: '57014' });
+        }
+        return raw.call(this, sql, params, opts) as Promise<T[]>;
+      };
+      try {
+        const matches = await findCrossEntityDuplicates(ctx.engine, {
+          sourceId: 'default', savedId: Number(rSlotEnd.id), fact: oldEmployerFact, entitySlug: 'people/other-slot-example',
+          visibility: 'world', remote: false,
+        });
+        expect(slotReadFailed).toBe(true);
+        expect(matches).toEqual([]);
+      } finally { ctx.engine.executeRaw = raw; }
 
       // Five newer same-fingerprint rows with opposite operator (>) must NOT shadow an older exact (<) match.
       const rOldLt = await callOp(ctx, 'remember', {
