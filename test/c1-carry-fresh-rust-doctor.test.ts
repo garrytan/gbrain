@@ -41,7 +41,7 @@ const withAddon = test.skipIf(!HAVE_ADDON);
 
 const CLI = resolve(import.meta.dir, '../src/cli.ts');
 
-type Check = { name: string; status: string; message: string; priority?: string; readiness_state?: string; details?: Record<string, unknown>; fix?: unknown };
+type Check = { name: string; status: string; message: string; category?: string; priority?: string; readiness_state?: string; details?: Record<string, unknown>; fix?: unknown };
 type Report = { status: string; checks: Check[]; top_issues: Array<Record<string, unknown>>; priority_counts: Record<string, number> };
 type Run = { code: number; out: string; err: string; report: Report };
 
