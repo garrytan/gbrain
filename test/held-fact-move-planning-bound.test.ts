@@ -96,14 +96,18 @@ describe('the held-move planning view bounds each typed member the planner calls
     await expect(holdingPageFor(planningView(engine, Date.now() + BUDGET), 'src', 'people/a')).rejects.toBeInstanceOf(PreparationDeadlineError);
   });
 
-  test('readHeldPageLocation passes the caller\'s timeout to its statement (master\'s `reads`), readHeldVersionsEdited passes none', async () => {
+  test('readHeldPageLocation runs under the caller\'s timeout through the engine\'s own bounded executeRaw (master\'s `reads`), readHeldVersionsEdited passes none', async () => {
     const seen: Array<{ text: string; opts: unknown }> = [];
+    const viaExecutor: Array<{ text: string; opts: unknown }> = [];
     const engine = new PostgresEngine();
-    const executor = { executeRaw: async (text: string, _p?: unknown[], opts?: unknown) => { seen.push({ text, opts }); return []; } };
+    const executor = { executeRaw: async (text: string, _p?: unknown[], opts?: unknown) => { viaExecutor.push({ text, opts }); return []; } };
     Object.defineProperty(engine, 'engineSql', { get: () => executor });
     Object.defineProperty(engine, 'autocommitSql', { get: () => executor });
+    Object.defineProperty(engine, 'executeRaw', { value: async (text: string, _p?: unknown[], opts?: unknown) => { seen.push({ text, opts }); return []; } });
     expect(await engine.readHeldPageLocation('src', 'people/a', { timeoutMs: 1234 })).toBeNull();
+    expect(await engine.readHeldPageLocation('src', 'people/a')).toBeNull();
     expect(await engine.readHeldVersionsEdited('00000000-0000-0000-0000-000000000000')).toBe(0);
-    expect(seen.map(s => [s.text.slice(0, 22), s.opts])).toEqual([['SELECT source_path, so', { timeoutMs: 1234 }], ['SELECT (outcome->\'held', undefined]]);
+    expect(seen.map(s => [s.text.slice(0, 22), s.opts])).toEqual([['SELECT source_path, so', { timeoutMs: 1234 }]]);
+    expect(viaExecutor.map(s => [s.text.slice(0, 22), s.opts])).toEqual([['SELECT source_path, so', undefined], ['SELECT (outcome->\'held', undefined]]);
   });
 });

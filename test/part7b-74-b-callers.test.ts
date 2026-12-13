@@ -50,7 +50,7 @@ test('conversation-labels apply locks, expires and numbers the outcome row on th
     { fact: 'Date said the review is on Monday', kind: 'fact', entity_slug: null, visibility: 'private', notability: 'medium', confidence: 1, source: SEGMENT, source_session: `${SEGMENT}:${PROSE}`,
       context: `from ${PROSE} ${EPOCH_SEGMENT_MARKER}T00:00:00Z..1970-01-01T00:00:00Z`, row_num: 1, source_markdown_slug: PROSE },
     { fact: 'EXTRACTION_COMPLETE', kind: 'fact', entity_slug: null, visibility: 'private', notability: 'low', confidence: 1, source: TERMINAL_AUDIT_SOURCE,
-      source_session: `${TERMINAL_AUDIT_SOURCE}:${PROSE}:page-old`, row_num: 2, source_markdown_slug: PROSE },
+      row_num: 2, source_session: `${TERMINAL_AUDIT_SOURCE}:${PROSE}:page-old`, source_markdown_slug: PROSE },
   ] as never, { source_id: 'default' });
   const log: string[] = [];
   const watched = spied(engine, log, 'root');
@@ -96,7 +96,7 @@ for (const [name, args] of Object.entries(INVOCATIONS) as Array<[keyof typeof ad
   });
 }
 
-test('the adapters hand the store the payload shapes it reads, and lockFactRows makes no store call', async () => {
+test('the adapters hand the store the payload shapes it reads, and lockFactRows makes only the write-path round trip', async () => {
   const calls: unknown[][] = [];
   const brain = recording(calls);
   expect(await adapters.countLabelFacts(brain, ['src'], 2, { ...SOURCES, contextLike: '%segment 1970-01-01%', labelLine: LABEL_LINE })).toEqual({ count: 2, capped: true });
@@ -110,6 +110,8 @@ test('the adapters hand the store the payload shapes it reads, and lockFactRows 
     ['listLabelFactCandidates', [{ sourceIds: ['src'], slug: 'notes/a', segmentSource: SEGMENT, labels: ['date', 'time'], terminalSource: 'terminal', nonExtractableSource: 'outcome' }]],
     ['listSegmentedLabelPages', [{ sourceIds: ['src'], segmentSource: SEGMENT, terminalSource: 'terminal', nonExtractableSource: 'outcome' }]],
     ['hasActiveAuditMarker', [{ sourceId: 'src', slug: 'notes/a', sources: ['one', 'two'] }]],
+    // lockFactRows reads and locks no row (the store's write transaction holds them); its one call is the write-path round trip that refuses a closed store or a read-only transaction as SELECT FOR UPDATE does.
+    ['pingStoreWith', [['src'], true]],
     ['expirePageFactsBySource', [{ sourceId: 'src', slug: 'notes/a', sources: ['one'] }]],
   ]);
 });
@@ -120,8 +122,14 @@ test('a label line or context pattern the store cannot read as literals, a non-i
   expect(await refuse(() => adapters.listLabelFactCandidates(brain, ['src'], null, { ...SOURCES, labelLine: '(^|\\n)\\*\\*(da.+)[[:space:]]*:\\*\\*' }))).toBe('engine_capability_missing');
   expect(await refuse(() => adapters.countLabelFacts(brain, ['src'], 1, { ...SOURCES, contextLike: '%a_b%', labelLine: LABEL_LINE }))).toBe('engine_capability_missing');
   expect(await refuse(() => adapters.countLabelFacts(brain, ['src'], -2, { ...SOURCES, contextLike: '%a%', labelLine: LABEL_LINE }))).toBe('engine_capability_missing');
-  expect(await refuse(() => adapters.lockFactRows(brain, 'src', [1.5]))).toBe('engine_capability_missing');
-  expect(await refuse(() => adapters.listUnexpiredFactIds(brain, [Number.MAX_SAFE_INTEGER + 2]))).toBe('engine_capability_missing');
+  // A fact id binds as bigint, as on the SQL engines (test/engine-parity/part7b-74-b.test.ts pins the same answers on every arm):
+  // a fraction fails the cast with Postgres's own code and message, and a number past 2^53 is the integer its digits spell
+  // (2^53 + 1 is 9007199254740992 in JavaScript), which the store gets as that bigint.
+  const failure = (run: () => Promise<unknown>) => run().then(() => null, error => ({ code: (error as { code?: string }).code, message: (error as Error).message }));
+  expect(await failure(() => adapters.lockFactRows(brain, 'src', [1.5]))).toEqual({ code: '22P02', message: 'invalid input syntax for type bigint: "1.5"' });
+  const calls: unknown[][] = [];
+  expect(await adapters.listUnexpiredFactIds(recording(calls), [Number.MAX_SAFE_INTEGER + 2])).toEqual([]);
+  expect(calls).toEqual([['listUnexpiredFactIds', [{ ids: [9007199254740992n] }]]]);
 });
 
 test('under a request signal every SQL member runs while it is live and refuses before its statement once it fires', async () => {

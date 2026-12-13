@@ -9,6 +9,7 @@ import { scanLostFenceRows } from '../../src/core/repair/lost-fence-rows.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { rejectionOf } from '../helpers/parity-rejections.ts';
+import { seedPageLifetime } from '../helpers/part7b-7375-seed.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -60,6 +61,39 @@ parityTest('readReplayedPage casts every recorded lifetime to a uuid whatever th
   return { ...out, byHash: slugOf(out.byHash), byHashWithLedger: slugOf(out.byHashWithLedger) };
 });
 
+parityTest('readReplayedPage reads a lifetime in every spelling the uuid input takes (braces, no hyphens, capitals, a hyphen after any four digits) and refuses the rest with the SQL message', { methods: ['readReplayedPage', 'putPage'] }, async (e, b) => {
+  const stored = await e.putPage('notes/spelled', note('Spelled'));
+  const lifetime = await seedPageLifetime(e, b, 'default', 'notes/spelled', Number(stored.id));
+  const bare = lifetime.replace(/-/g, '');
+  const quads = bare.match(/.{4}/g)!;
+  const ask = (lifetimes: string[], ledger: boolean) => settle(b, 'readReplayedPage', () => e.readReplayedPage({ source_id: 'default', content_hashes: [], lifetimes, slug: 'notes/spelled' }, ledger));
+  const slugOf = (answer: unknown) => ('value' in (answer as object) ? (answer as { value: { slug: string } | null }).value?.slug ?? null : answer);
+  const accepted: Record<string, string[]> = {
+    hyphenated: [lifetime], capitals: [lifetime.toUpperCase()], braced: [`{${lifetime}}`], bare: [bare], 'bare capitals': [bare.toUpperCase()], 'braced bare': [`{${bare}}`],
+    'a hyphen after every four digits': [quads.join('-')], 'a hyphen after two groups': [`${quads[0]}${quads[1]}-${quads.slice(2).join('')}`], 'two spellings': [lifetime.toUpperCase(), `{${bare}}`],
+  };
+  const found: Record<string, unknown> = {};
+  for (const [label, lifetimes] of Object.entries(accepted)) {
+    found[`${label} (ledger)`] = slugOf(await ask(lifetimes, true));
+    found[`${label} (no ledger)`] = slugOf(await ask(lifetimes, false));
+  }
+  expect(Object.fromEntries(Object.entries(found).filter(([label]) => label.endsWith('(ledger)')))).toEqual(Object.fromEntries(Object.keys(accepted).map(label => [`${label} (ledger)`, 'notes/spelled'])));
+  expect(Object.fromEntries(Object.entries(found).filter(([label]) => label.endsWith('(no ledger)')))).toEqual(Object.fromEntries(Object.keys(accepted).map(label => [`${label} (no ledger)`, null])));
+  const refusedSpellings: Record<string, string> = {
+    'an opening brace only': `{${lifetime}`, 'a closing brace only': `${lifetime}}`, 'a leading space': ` ${lifetime}`, 'a trailing space': `${lifetime} `, 'two pairs of braces': `{{${lifetime}}}`,
+    'a thirty-third digit': `${lifetime}0`, 'thirty-one digits': bare.slice(1), 'a hyphen after five digits': `${bare.slice(0, 5)}-${bare.slice(5)}`, 'a doubled hyphen': `${lifetime.slice(0, 8)}--${lifetime.slice(9)}`,
+    'a leading hyphen': `-${bare}`, 'empty braces': '{}', 'an empty text': '', 'a character that is no hex digit': bare.replace(/.$/, 'g'),
+  };
+  // The lifetime differs on every engine, so the answer keeps the message with the spelled text taken out.
+  const refused: Record<string, unknown> = {};
+  for (const [label, text] of Object.entries(refusedSpellings)) {
+    const answer = await ask([text], true);
+    expect(answer, label).toEqual({ code: '22P02', message: `invalid input syntax for type uuid: "${text}"` });
+    refused[label] = { code: (answer as { code: string }).code, message: (answer as { message: string }).message.split(text).join('<text>') };
+  }
+  return { found, refused };
+});
+
 parityTest('listHeldFactRows casts the days text only for a row it produces, so a source with no held row answers an empty list whatever the text', { methods: ['listHeldFactRows', 'putPage', 'insertFacts'] }, async (e, b) => {
   const ask = (days: string) => settle(b, 'listHeldFactRows', () => e.listHeldFactRows('default', days));
   // No held row: the cast and the subtraction never run, whatever the text.
@@ -73,6 +107,25 @@ parityTest('listHeldFactRows casts the days text only for a row it produces, so 
   expect(held.word).toMatchObject({ code: '22007' });
   expect((held.plain as { value: Array<{ old: boolean }> }).value.map(r => r.old)).toEqual([false]);
   return { empty, held: { ...held, plain: (held.plain as { value: unknown[] }).value.length, wide: (held.wide as { value: unknown[] }).value?.length ?? held.wide } };
+});
+
+parityTest('listHeldFactRows reads the days text as the interval cast does: a sign, spaces around the number, a bare fraction and a trailing point are days, and a text with no day number is refused', { methods: ['listHeldFactRows', 'putPage', 'insertFacts'] }, async (e, b) => {
+  await e.putPage('memory/unattributed', note('Held'));
+  await e.insertFacts([{ fact: 'held', row_num: 1, source_markdown_slug: 'memory/unattributed', entity_slug: 'people/live', kind: 'fact', visibility: 'world', source: 'fence', embedding: null }] as never, { source_id: 'default' });
+  const olds = async (days: string) => {
+    const got = await settle(b, 'listHeldFactRows', () => e.listHeldFactRows('default', days));
+    return 'value' in got ? { old: got.value.map(r => r.old) } : got;
+  };
+  const spellings = ['30', '+30', '+0.5', ' 30 ', '\t30\n', '.5', '30.', '-30.', '- 3', '+ 30', '-1', '- 1', '-0.5', '.', '0.0', '1000000'];
+  const accepted = Object.fromEntries(await Promise.all(spellings.map(async days => [days, await olds(days)])));
+  for (const days of spellings) expect(accepted[days], JSON.stringify(days)).toHaveProperty('old');
+  // A day count with a sign and no digit before the point, two bare numbers, an exponent, a word and a non-breaking space are not intervals.
+  const refused = ['+.5', '-.5', '3 4', '1 2 3', '1e+21', '1.5e-7', 'Infinity', '-Infinity', '', ' ', '+', '30\u00a0', '\u00a030', 'hour', 'ago', '++3', '-+3', '+-3'];
+  const errors = Object.fromEntries(await Promise.all(refused.map(async days => [days, await olds(days)])));
+  for (const days of refused) expect(errors[days], JSON.stringify(days)).toMatchObject({ code: '22007' });
+  expect(accepted['+30'], 'a plus sign reads as the same days').toEqual(accepted['30']);
+  expect(accepted['-1'], 'a negative day count moves the cutoff into the future').toEqual({ old: [true] });
+  return { accepted, errors };
 });
 
 /** The four members the Rust adapters answered without touching the store. */

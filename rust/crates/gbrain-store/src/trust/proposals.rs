@@ -1051,6 +1051,7 @@ mod tests {
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct AcceptedTakeQuery {
     pub source_ids: Vec<String>,
+    #[serde(deserialize_with = "crate::pg_input::de_opt_bigint")]
     pub proposal_id: Option<i64>,
 }
 

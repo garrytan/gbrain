@@ -1195,6 +1195,19 @@ impl Store {
     /// named sources (all when none), of any listed holder, whose page slug starts with `about`, and whose
     /// `since_date` lies in [since, until] (text order), by (source, slug) in byte order then row.
     pub fn read_forecast_predictions(&self, q: &PredictionQuery) -> Result<Vec<PredictionRow>> {
+        let texts: Vec<&str> = [&q.source_ids, &q.holders]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(String::as_str)
+            .chain(
+                [&q.about, &q.since, &q.until]
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            )
+            .collect();
+        crate::pg_input::no_nul_pg(&texts)?;
         let read = self.read()?;
         let pages: HashMap<u64, PageRecord> = all_pages(&*read)?
             .into_iter()

@@ -117,11 +117,17 @@ pub(crate) fn named_tombstones(read: &dyn KvRead) -> Result<Vec<serde_json::Valu
     let mut failure = None;
     let prefix = [keys::FACT, ROW];
     scan_prefix(read, &prefix, false, &mut |k, v| {
-        let parts: Vec<&[u8]> = k[prefix.len()..].split(|b| *b == 0).collect();
-        let [source_id, content_hash, ..] = parts.as_slice() else {
+        let parts = match super::purge_ledger::tombstone_parts("page purges", k, prefix.len(), 2) {
+            Ok(parts) => parts,
+            Err(e) => {
+                failure = Some(e);
+                return false;
+            }
+        };
+        let [source_id, content_hash] = parts[..] else {
             return true;
         };
-        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let text = |s: &str| s.to_string();
         match serde_json::from_slice::<PagePurgeRecord>(v) {
             Ok(PagePurgeRecord {
                 slug,

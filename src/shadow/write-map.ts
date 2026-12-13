@@ -228,6 +228,15 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // A tracked read's retrieval stamp: the raw statement it replaced (last-retrieved.ts BUMP_LAST_RETRIEVED_SQL) wrote only
   // page_retrievals, a table the follower does not copy, so a read never invalidates the follower's coverage.
   bumpPageRetrievals: { tables: ['page_retrievals'] },
+  // The writes the part-7b move took off raw statements. Master sent each through executeRaw, so the report counted it under the
+  // table it wrote (the raw write family) and the follower got that table's relation item; a mapped member is the same count.
+  // The repair cursor is a process bookkeeping row (op_checkpoints), the relink attempt memo a row of fact_relink_attempts, and
+  // the orphaned hold a row of derived_generations (src/core/engine-sql/fence-holds.ts, called through tx.executeRaw on master).
+  writeRepairCursor: { tables: ['op_checkpoints'] },
+  deleteRepairCursor: { tables: ['op_checkpoints'] },
+  upsertFactRelinkAttempt: { tables: ['fact_relink_attempts'] },
+  deleteFactRelinkMemos: { tables: ['fact_relink_attempts'] },
+  deleteOrphanedFenceHoldRow: { tables: ['derived_generations'] },
 };
 
 /** A schema change: the copied tables may no longer match what the follower expects. */
@@ -289,6 +298,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-b
   // Selects the named rows FOR UPDATE and never commits a write.
   'lockFactRows',
+  // A share lock on the three embedding settings (master's raw `SELECT key FROM config ... FOR SHARE`, src/core/embed-facts.ts:193): it writes no row.
+  'lockFactEmbeddingConfig',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-74-d
@@ -363,21 +374,14 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'pauseManagedPersistence', 'restoreManagedPersistence',
   // Cut 8.1 extraction writes: no relation plan yet, so they invalidate like the rest of the list.
   'commitPageExtraction', 'clearPageExtractionState', 'writePageExtractionReceipt', 'upsertExtractRollupDay',
-  // part7b-71a
-  'upsertFactRelinkAttempt', 'deleteFactRelinkMemos',
-  // part7b-71b
-  'lockFactEmbeddingConfig',
-  // part7b-72
-  // part7b-7375
-  'writeRepairCursor', 'deleteRepairCursor',
+  // part7b-71a, 71b, 72, 7375: none left (the writes they moved are mapped in WRITE_MAP above).
   // part7b-74
   // part7b-74-a1
   // part7b-74-a2
   // part7b-74-b
   // part7b-74-c1
   // part7b-74-c2
-  // part7b-74-d
-  'deleteOrphanedFenceHoldRow',
+  // part7b-74-d: none left.
   // part7b-76
   // part8-83
   'advanceSourcePurgeEpoch', 'claimFilePage', 'insertReasonPurgeTombstones', 'registerFileRow', 'upsertCliFileRow',

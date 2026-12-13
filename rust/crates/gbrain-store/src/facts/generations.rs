@@ -89,7 +89,10 @@ impl Store {
                 {
                     continue;
                 }
-                let text = field(pre, "id").unwrap_or_default();
+                // A null id casts to NULL in SQL and joins no fact: skip it, as the SQL rows do.
+                let Some(text) = field(pre, "id") else {
+                    continue;
+                };
                 let fact_id = pg_int(&text, 64, "bigint")?;
                 // DISTINCT ON (fact id) ORDER BY g.id DESC: the newest generation wins.
                 if retired.get(&fact_id).is_none_or(|r| r.generation.id < g.id) {
@@ -182,9 +185,10 @@ impl Store {
                     "page_id": page.as_ref().map(|p| p.id),
                     // `p.deleted_at IS NOT NULL` over the LEFT JOIN: false with no page row.
                     "page_deleted": page.as_ref().is_some_and(|p| p.deleted_at_us.is_some()),
-                    // No member sets `version_history_gap_at` on Rust (page-state/versions.ts
-                    // writes it with raw SQL and refuses), so no page has a gap.
-                    "history_gap": false,
+                    // `p.version_history_gap_at IS NOT NULL` over the LEFT JOIN: set by a version
+                    // prune, a history gap a page write reports and a database import; false
+                    // with no page row.
+                    "history_gap": page.as_ref().is_some_and(|p| p.version_history_gap_at_us.is_some()),
                     "withdrawn": withdrawn,
                     "active_duplicate": active_duplicate,
                 }),

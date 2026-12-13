@@ -95,6 +95,7 @@ test/claude-cli-output-cap.test.ts
 test/cli-page-writes.test.ts
 test/code-edges-parity.test.ts
 test/colon-slug-windows-5032.test.ts
+test/comm-feat-1211-f1-source-boosts-post-rerank.test.ts
 test/company-brain-policy.test.ts
 test/company-brain-runtime.test.ts
 test/company-two-member-first-use.test.ts
@@ -104,6 +105,7 @@ test/concept-rebuild-holds-unmanaged-9653.test.ts
 test/concept-rebuild-purge-9653.test.ts
 test/concept-rebuild-races-9653.test.ts
 test/concept-rename-history-gst2687.test.ts
+test/concurrent-facts-consistency.test.ts
 test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
@@ -126,6 +128,7 @@ test/db-only-labels-gst2519.test.ts
 test/db-only-reimport-takes-fence-11182.test.ts
 test/db-wins-unimported-gst2579.test.ts
 test/decide-sql-move-parity.test.ts
+test/decide/conflict-conversation-facts.test.ts
 test/decide/conflict-proposals-managed.test.ts
 test/declared-lineage-visibility.test.ts
 test/dedupe-collapse.test.ts
@@ -421,6 +424,10 @@ test/engine-parity/part7b-74-c2.test.ts
 test/engine-parity/part7b-74-d.test.ts
 test/engine-parity/part7b-76.test.ts
 test/engine-parity/part7b-integer-binds.test.ts
+test/engine-parity/part7b-large-id-lists.test.ts
+test/engine-parity/part7b-review-a-nul-belief-facts.test.ts
+test/engine-parity/part7b-review-a-nul-holds.test.ts
+test/engine-parity/part7b-review-a-nul-reads.test.ts
 test/engine-parity/part7b-review-a-pages.test.ts
 test/engine-parity/part7b-review-a-reads.test.ts
 test/engine-parity/part8-83-served.test.ts
@@ -639,6 +646,7 @@ test/frontmatter-reserved-keys-6454.test.ts
 test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
+test/gbev267-fixes-gst6435.test.ts
 test/get-chunks-paging.test.ts
 test/get-page-timeline-privacy.test.ts
 test/get-versions-alias-10586.test.ts
@@ -952,6 +960,7 @@ test/part7b-7375-f-bounded-scan.test.ts
 test/part7b-7375-s-bounded-count.test.ts
 test/part7b-7375-s-sql-scans.test.ts
 test/part7b-74-a2-doctor-deadline.test.ts
+test/part7b-doctor-fact-reads-deadline.test.ts
 test/pathological/a-36-facts-batch-partial-refusal.test.ts
 test/pathological/a-42-atom-dot-led-slug.test.ts
 test/pathological/a-51-conversation-batch-booking.test.ts
@@ -1209,6 +1218,7 @@ test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
 test/rust-init-db-only.serial.test.ts
 test/rust-init-embedding-width.serial.test.ts
+test/rust-engine-live-relation-names.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts

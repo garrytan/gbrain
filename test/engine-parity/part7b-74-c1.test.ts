@@ -13,6 +13,7 @@ import { decideCoalesce } from '../../src/core/minions/idempotency-coalesce.ts';
 import { APPLICATION_AUTHORITY } from '../../src/core/minions/submission-authority.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { rejectionOf } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -131,6 +132,41 @@ parityTest('a held proposal reads while the row is held and not once it is gone 
   };
   expect(out).toEqual({ held: { proposal: [{ key: 'notes/c', content: 'c body' }], hold_id: 'hold-c' }, noProposal: { proposal: null, hold_id: 'hold-d' }, live: null, missing: null });
   return out;
+}));
+
+/** A value, or the rejection as `{ code, message }`: the SQL arms bind `String(n)` and Postgres reads those digits as the bigint. */
+async function settled<T>(run: () => Promise<T>): Promise<{ value: T } | { code: string | null; message: string }> {
+  try { return { value: await run() }; }
+  catch (error) { return { ...rejectionOf(error), message: error instanceof Error ? error.message : String(error) }; }
+}
+
+parityTest('a bigint bind reads the digits JavaScript prints: 2**62 is held, -(2**63) and 1e20 are out of range, a fraction is not a bigint', {
+  methods: ['recordHeldGenerationRow', 'readGenerationItemsByIds'],
+}, async (engine, backend) => strict(backend, ['readGenerationItemsByIds'], async () => {
+  const held = (owner: string, inputSize: number) => settled(() => engine.recordHeldGenerationRow({ sourceId: 'default', kind: KIND, ownerKey: owner },
+    { holdId: `hold-${owner}`, runId: null, inputPin: null, inputSize, setHash: 'hs', reason: 'shrunk', context: '{}', proposal: null, proposalBytes: 0 }));
+  const items = (ids: number[]) => settled(() => engine.readGenerationItemsByIds(ids));
+  const out = {
+    heldLarge: await held('int8-large', 2 ** 62),
+    heldMin: await held('int8-min', -(2 ** 63)),
+    heldHuge: await held('int8-huge', 1e20),
+    heldFraction: await held('int8-fraction', 1.5),
+    itemsLarge: await items([2 ** 62]),
+    itemsMin: await items([1, -(2 ** 63)]),
+    itemsFraction: await items([0.5]),
+  };
+  expect(out).toEqual({
+    heldLarge: { value: undefined },
+    heldMin: { code: '22003', message: 'value "-9223372036854776000" is out of range for type bigint' },
+    heldHuge: { code: '22003', message: 'value "100000000000000000000" is out of range for type bigint' },
+    heldFraction: { code: '22P02', message: 'invalid input syntax for type bigint: "1.5"' },
+    itemsLarge: { value: [] },
+    itemsMin: { code: '22003', message: 'value "-9223372036854776000" is out of range for type bigint' },
+    itemsFraction: { code: '22P02', message: 'invalid input syntax for type bigint: "0.5"' },
+  });
+  const owners = (await engine.listHeldGenerationRows(['default'], KIND, {})).map(row => row.owner_key).sort();
+  expect(owners).toEqual(['int8-large']);
+  return { out, owners };
 }));
 
 const hold = (code: string, sourceId: string, heldAt: string | null) => [{ code, source_id: sourceId, ...(heldAt ? { held_at: heldAt } : {}) }];

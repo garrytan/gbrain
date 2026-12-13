@@ -28,10 +28,13 @@ const relinkRequest = {
   intent: { page: 'meetings/caller-output', rows: [{ id: 8, fact: 'Alice Example signed the lease renewal', entity_slug: 'people/alice-example', context: 'synthetic context — entity relinked from mention' }] },
 };
 
-function relinkAuthorizationRecorder() {
+/** `reads` records, in order, each typed member call that master sent as raw SQL (the memo table check and the memo write). */
+function relinkAuthorizationRecorder(reads: unknown[][] = []) {
   return {
     readLocalWriterRow: async () => ({ lane: 'cli', revoked_at: null, grant_ceiling: { sourceIds: ['*'], scopes: ['write'], operations: null, slugPrefixes: null } }),
-    executeRaw: async (text: string) => text.includes("to_regclass('fact_relink_attempts')") ? [{ t: 'fact_relink_attempts' }] : [],
+    executeRaw: async () => [],
+    factRelinkAttemptsTableExists: async (...args: unknown[]) => { reads.push(['factRelinkAttemptsTableExists', ...args]); return true; },
+    upsertFactRelinkAttempt: async (...args: unknown[]) => { reads.push(['upsertFactRelinkAttempt', ...args]); },
   };
 }
 
@@ -40,13 +43,12 @@ const deletedFactsRequest = {
   intent: { kind: 'managed_maintenance_deleted_page_facts_expire', page_id: 7, deleted_page: true },
 } as never;
 
-function deletedFactsExpiryRecorder(typed?: unknown[]) {
+/** `reads` records, in order, the typed reads master sent as raw SQL (the expirable fact ids and the deleted page body). */
+function deletedFactsExpiryRecorder(typed?: unknown[], reads: unknown[][] = []) {
   return {
     readLocalWriterRow: async () => ({ lane: 'cli', revoked_at: null, grant_ceiling: { sourceIds: ['*'], scopes: ['write'], operations: null, slugPrefixes: null } }),
     readPageSnapshot: async () => ({ revision: 'synthetic-deleted-revision', page: { id: 7, deleted_at: '2026-01-02T03:04:05.000Z' } }),
     executeRaw: async (text: string) => {
-      if (text.startsWith('SELECT f.id FROM facts f')) return [{ id: 17 }];
-      if (text.startsWith('SELECT compiled_truth, timeline, body_storage')) return [];
       if (text.startsWith('SELECT ') && text.includes(' AS preimage FROM facts f')) return [{ preimage: { id: 17, row_num: 1, fact: 'synthetic retired fact', visibility: 'world' } }];
       if (text.startsWith('SELECT pg_advisory_xact_lock')) return [];
       if (text.startsWith('SELECT id, generation, input_pin')) return [{ id: 2, generation: 1, input_pin: null, input_size: null, locator: null }];
@@ -61,6 +63,8 @@ function deletedFactsExpiryRecorder(typed?: unknown[]) {
       return [];
     },
     lockGenerationKey: async () => {}, readFenceOriginGone: async () => true,
+    listExpirableFactIdsOfDeletedPage: async (...args: unknown[]) => { reads.push(['listExpirableFactIdsOfDeletedPage', ...args]); return [{ id: 17 }]; },
+    readDeletedPageBody: async (...args: unknown[]) => { reads.push(['readDeletedPageBody', ...args]); return null; },
     ...(typed ? { expireFactsByIds: async (...args: unknown[]) => { typed.push(args); return [{ id: 17 }]; } } : {}),
   } as never;
 }
@@ -150,7 +154,8 @@ test('setRowTier freezes the immutable-master same-tier result and reaches setRo
 
 test('prepareConversationRelink.apply freezes immutable-master output and reaches linkConversationFact', async () => {
   const typed: unknown[][] = [];
-  const engine = { ...relinkAuthorizationRecorder(), linkConversationFact: async (...args: unknown[]) => { typed.push(args); return true; } } as never;
+  const memo: unknown[][] = [];
+  const engine = { ...relinkAuthorizationRecorder(memo), linkConversationFact: async (...args: unknown[]) => { typed.push(args); return true; } } as never;
   const output = await (await conversationRelink.prepareConversationRelink(engine, relinkRequest as never)).apply(engine);
   expect(output).toEqual({ status: 'completed', page: 'meetings/caller-output', linked: [8] });
   expect(hash(output)).toBe('8c427fff68f5b6a78aeeb6c46d2a9c2eaf460ba763ad5a4824b8fa592bda301d');
@@ -158,14 +163,20 @@ test('prepareConversationRelink.apply freezes immutable-master output and reache
     factId: 8, pageSlug: 'meetings/caller-output', fact: 'Alice Example signed the lease renewal',
     entitySlug: 'people/alice-example', context: 'synthetic context — entity relinked from mention', from: null,
   }]]);
+  // The memo check and write are the typed members now: one table check, then one 'linked' memo for the linked row (tier 'mention': no re-key source).
+  expect(memo).toEqual([['factRelinkAttemptsTableExists'], ['upsertFactRelinkAttempt', 'synthetic-source',
+    { factId: 8, outcome: 'linked', reason: null, tier: 'mention', model: null, targetSlug: 'people/alice-example', runId: null }]]);
 });
 
 test('prepareDeletedPageFactsExpiry.apply freezes immutable-master output and reaches expireFactsByIds', async () => {
   const typed: unknown[][] = [];
-  const output = await (await extractFacts.prepareDeletedPageFactsExpiry(deletedFactsExpiryRecorder(typed), deletedFactsRequest)).apply(deletedFactsExpiryRecorder(typed));
+  const reads: unknown[][] = [];
+  const output = await (await extractFacts.prepareDeletedPageFactsExpiry(deletedFactsExpiryRecorder(typed, reads), deletedFactsRequest)).apply(deletedFactsExpiryRecorder(typed, reads));
   expect(output).toEqual({ status: 'completed', expired: [17] });
   expect(hash(output)).toBe('914a0a42406e03c1b7511ed2700fe0edb3b699838f6a21eb34f9a0455205a832');
   expect(typed).toEqual([['synthetic-source', [17]]]);
+  // Master read both through executeRaw; they are typed reads on the transaction engine now, with the page id as a number.
+  expect(reads).toEqual([['listExpirableFactIdsOfDeletedPage', 'synthetic-source', 'notes/deleted-caller-output', 7], ['readDeletedPageBody', 'synthetic-source', 'notes/deleted-caller-output']]);
 });
 
 test('prepareConversationFactsPublication.apply freezes immutable-master blocked output and reaches maxConversationRowNum', async () => {

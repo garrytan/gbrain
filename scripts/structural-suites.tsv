@@ -364,6 +364,7 @@ test/rust-engine-private-reads.test.ts	the page, link, timeline and keyword-coun
 test/rust-engine-private-reads.test.ts	the shadow read child stamps its own engine, so a seeded copy of a restricted brain still compares	0	readFileSync
 test/rust-engine-status.test.ts	currentFacts	3	readFileSync
 test/rust-engine-store-boundaries.test.ts	check-store-boundaries.mjs	74	readFileSync
+test/rust-engine-store-boundaries.test.ts	render-store-boundaries-doc.mjs	2	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper
 test/schema-pack-unify-types-handler.test.ts	#1575 unify-types worker dry-run default	1	source-surface-helper
 test/schema-pack/suggest.test.ts	runSuggest — source-text contract (structural)	1	readFileSync

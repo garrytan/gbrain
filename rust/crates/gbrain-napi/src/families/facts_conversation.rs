@@ -334,7 +334,7 @@ impl Brain {
         })
     }
 
-    /// `listPurgeTombstoneMatches`: resolves `{ ord }` rows.
+    /// `listPurgeTombstoneMatches`: resolves `{ ord, is_purged, is_superseded }` rows.
     #[napi]
     pub fn list_purge_tombstone_matches<'env>(
         &self,

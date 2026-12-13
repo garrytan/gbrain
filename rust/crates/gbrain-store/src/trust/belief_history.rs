@@ -136,6 +136,11 @@ pub(super) fn load_event(
     get_json::<EventRecord>(read, &event_key_of(source, inc, id))?.ok_or_else(|| corrupt(op))
 }
 
+/// The prefix of the subject index entries of every subject key of `kind`.
+pub(super) fn subject_kind_prefix(source: &str, kind: &str) -> Vec<u8> {
+    part_key(&[keys::TRUST, EVENTS, SUBJECT], &[source, kind], None)
+}
+
 pub(super) fn subject_prefix(source: &str, kind: &str, key: &str) -> Vec<u8> {
     part_key(&[keys::TRUST, EVENTS, SUBJECT], &[source, kind, key], None)
 }

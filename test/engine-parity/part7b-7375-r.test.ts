@@ -10,11 +10,12 @@ import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { PRINCIPAL, journalRequest, seedRequests } from '../helpers/part7b-7375-journal.ts';
 import { createSource } from './harness.ts';
+import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 import { decideCoalesce } from '../../src/core/minions/idempotency-coalesce.ts';
 import { APPLICATION_AUTHORITY } from '../../src/core/minions/submission-authority.ts';
 import type { AdmitJobSpec } from '../../src/core/engine-sql/jobs.ts';
 import { AUDIT_ROW_SOURCES } from '../../src/core/facts/audit-sources.ts';
-import { compactRequest, coverageRestored, seedBeliefEvent, seedFactPurge, seedPageLifetime, seedPagePurge, seedTakePurge, stampShape } from '../helpers/part7b-7375-seed.ts';
+import { compactRequest, coverageRestored, seedBeliefEvent, seedFact, seedFactPurge, seedPartialPage, seedPageLifetime, seedPagePurge, seedTakePurge, stampShape } from '../helpers/part7b-7375-seed.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { WriteRequest } from '../../src/core/persistence/model.ts';
@@ -409,6 +410,77 @@ parityTest('the purge tombstone reads list what names a request, and hasPurgeTom
   return { facts, takes, pages, has, incarnations };
 });
 
+/** Every spelling the `uuid` input reads (case, no hyphens, braces, hyphens after any group of four digits), and the ones it refuses. */
+function uuidSpellings(id: string): Record<string, string> {
+  const bare = id.replace(/-/g, '');
+  return {
+    canonical: id, upper: id.toUpperCase(), bare, bareUpper: bare.toUpperCase(), braced: `{${id}}`, bracedBare: `{${bare}}`, bracedUpper: `{${id.toUpperCase()}}`,
+    grouped: `${bare.slice(0, 4)}-${bare.slice(4, 8)}-${bare.slice(8, 12)}-${bare.slice(12, 16)}-${bare.slice(16, 20)}-${bare.slice(20, 24)}-${bare.slice(24, 28)}-${bare.slice(28)}`,
+    notHex: `${bare.slice(0, 31)}g`, short: bare.slice(1), unclosedBrace: `{${id}`, padded: ` ${id}`, empty: '', words: 'not-a-uuid',
+  };
+}
+const REFUSED_SPELLINGS = ['notHex', 'short', 'unclosedBrace', 'padded', 'empty', 'words'];
+
+parityTest('hasPurgeTombstoneForRequest reads a request id spelled in any form the uuid input takes, and refuses the rest with the SQL error', {
+  methods: ['hasPurgeTombstoneForRequest'],
+}, async (e, b) => {
+  const request = uuid(41);
+  await seedFactPurge(e, b, { sourceId: 'default', visibility: 'world', subject: 'people/x', factHash: 'fact-hash-41', requestId: request, actor: 'operator', reason: 'asked' });
+  const ask = async (spelled: string) => settleRejectionExact(() => strict(b, 'hasPurgeTombstoneForRequest', () => e.hasPurgeTombstoneForRequest(spelled)));
+  const out: Record<string, unknown> = {};
+  for (const [name, spelled] of Object.entries(uuidSpellings(request))) out[name] = await ask(spelled);
+  const other = uuidSpellings(uuid(49));
+  for (const name of ['upper', 'bare', 'braced']) out[`unknown ${name}`] = await ask(other[name]!);
+  for (const [name, answer] of Object.entries(out)) {
+    if (REFUSED_SPELLINGS.includes(name)) expect(answer, name).toMatchObject({ rejected: true, code: '22P02', message: `invalid input syntax for type uuid: "${uuidSpellings(request)[name]}"` });
+    else expect(answer, name).toEqual({ value: !name.startsWith('unknown') });
+  }
+  return out;
+});
+
+parityTest('listLaterRequestCounts and listSupersedingRequests read request ids spelled in any form the uuid input takes, answer the stored spelling, and refuse the rest with the SQL error', {
+  methods: ['listLaterRequestCounts', 'listSupersedingRequests'],
+}, async (e, b) => {
+  await createSource(e, b, 'work');
+  const labels = new Labels();
+  const guard = { state: 'failed' as const, errorCode: 'writer_coordinator_required', errorMessage: 'held' };
+  const committed = { state: 'committed' as const, outcome: { status: 'created_or_updated' } };
+  const r = (digest: string, done: Parameters<typeof journalRequest>[2]['done']) => ({ operation: 'put_page', sourceId: 'work', slug: 'notes/spelled', digest, done });
+  const refused = await seed(e, b, labels, 'refused', 1, r(sha('a'), guard));
+  await seed(e, b, labels, 'later', 2, r(sha('b'), committed));
+  const spellings = uuidSpellings(refused.id);
+  const later = (ids: string[]) => settleRejectionExact(() => strict(b, 'listLaterRequestCounts', () => e.listLaterRequestCounts(ids)));
+  const superseding = (ids: string[]) => settleRejectionExact(() => strict(b, 'listSupersedingRequests', () => e.listSupersedingRequests(ids)));
+  const view = (answer: Awaited<ReturnType<typeof superseding>>) => 'value' in answer ? answer.value.map(s => ({ ...s, id: labels.id(s.id) })) : answer;
+  const out: Record<string, unknown> = {};
+  for (const [name, spelled] of Object.entries(spellings)) {
+    out[`later ${name}`] = await later([spelled]);
+    out[`superseding ${name}`] = view(await superseding([spelled]));
+  }
+  out['later mixed'] = await later([spellings.canonical!, spellings.bracedBare!, spellings.upper!]);
+  out['superseding mixed'] = view(await superseding([spellings.canonical!, spellings.bracedBare!, spellings.upper!]));
+  out['later accepted then refused'] = await later([spellings.canonical!, spellings.words!]);
+  out['superseding accepted then refused'] = view(await superseding([spellings.canonical!, spellings.words!]));
+  const wantLater = { value: [{ source_id: 'work', slug: 'notes/spelled', later: 1 }] };
+  const wantSuperseding = [{ id: 'refused', state: 'committed', operation: 'put_page', same_intent: false }];
+  for (const name of Object.keys(spellings)) {
+    const refusedText = { rejected: true, code: '22P02', message: `invalid input syntax for type uuid: "${spellings[name]}"` };
+    expect(out[`later ${name}`], `later ${name}`).toMatchObject(REFUSED_SPELLINGS.includes(name) ? refusedText : wantLater);
+    expect(out[`superseding ${name}`], `superseding ${name}`).toMatchObject(REFUSED_SPELLINGS.includes(name) ? refusedText : wantSuperseding);
+  }
+  expect(out['later mixed']).toMatchObject(wantLater);
+  expect(out['superseding mixed']).toEqual(wantSuperseding);
+  expect(out['later accepted then refused']).toMatchObject({ rejected: true, code: '22P02', message: 'invalid input syntax for type uuid: "not-a-uuid"' });
+  // The refused spellings quote a request id each engine minted for itself: compare them with the id masked.
+  for (const name of REFUSED_SPELLINGS) {
+    for (const kind of ['later', 'superseding']) {
+      const answer = out[`${kind} ${name}`] as { message: string };
+      out[`${kind} ${name}`] = { ...answer, message: answer.message.split(`"${spellings[name]}"`).join(`"<${name}>"`) };
+    }
+  }
+  return out;
+});
+
 parityTest('the restore coverage reads list the newest restored event of each source and tell whether an incarnation has coverage', {
   methods: ['listRestoreCoverageEvents', 'hasCoverageBeliefEvent', 'readKnownFactBeliefKey'],
 }, async (e, b) => {
@@ -530,4 +602,115 @@ parityTest('the purge replay reads find the page, facts, takes and pages an inte
   expect(listed.otherSource).toEqual([]);
   expect(JSON.parse(settings.within ?? 'null')).toEqual(['work', 'second']);
   return { pages, facts, takesOut, listed, settings: { before: settings.before, within: JSON.parse(settings.within ?? 'null'), after } };
+});
+
+parityTest('fillProvenAttribution reports a row that holds only a principal id as filled and leaves its attribution as it was', {
+  methods: ['countUnfilledAttribution', 'listProvenAttributionBatch', 'fillProvenAttribution'],
+}, async (e, b) => {
+  const labels = new Labels();
+  // The Rust arm imports its fixtures, which a store takes only before its first other write.
+  await seedPartialPage(e, b, { sourceId: 'default', slug: 'notes/partial-page', title: 'partial page' });
+  const partialFact = await seedFact(e, b, { sourceId: 'default', text: 'partial fact', partial: true });
+  const bareFact = await seedFact(e, b, { sourceId: 'default', text: 'bare fact', id: '900000003' });
+  await e.putPage('notes/bare-page', note('bare'), { sourceId: 'default' });
+  const revision = async (slug: string) => (await e.readLivePageRevisionText('default', slug))!;
+  await seed(e, b, labels, 'page-partial', 1, { operation: 'put_page', sourceId: 'default', slug: 'notes/partial-page', done: committedPut(await revision('notes/partial-page')) });
+  await seed(e, b, labels, 'page-bare', 2, { operation: 'put_page', sourceId: 'default', slug: 'notes/bare-page', done: committedPut(await revision('notes/bare-page')) });
+  const pageNames = new Map<number, string>();
+  for (const slug of ['notes/partial-page', 'notes/bare-page']) pageNames.set(Number((await e.readLivePageIdText('default', slug))!), slug);
+  await seed(e, b, labels, 'fact-partial', 3, { operation: 'remember', sourceId: 'default', slug: 'facts/partial', done: { state: 'committed', outcome: { status: 'inserted', id: partialFact } } });
+  await seed(e, b, labels, 'fact-bare', 4, { operation: 'remember', sourceId: 'default', slug: 'facts/bare', done: { state: 'committed', outcome: { status: 'inserted', id: bareFact } } });
+  const factNames = new Map<number, string>([[Number(partialFact), 'partial'], [Number(bareFact), 'bare']]);
+  const unfilled = (table: 'pages' | 'facts') => strict(b, 'countUnfilledAttribution', () => e.countUnfilledAttribution(table, ['default']));
+  const listed = async (table: 'pages' | 'facts') => (await strict(b, 'listProvenAttributionBatch', () => e.listProvenAttributionBatch(table, ['default'], 1, 1_000_000_000))).map(r => r.slug).sort();
+  const fill = async (table: 'pages' | 'facts', names: Map<number, string>) =>
+    (await strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution(table, ['default'], 1, 1_000_000_000))).map(id => names.get(Number(id)) ?? `unknown-id:${id}`).sort();
+  const out = {
+    pages: { unfilled: await unfilled('pages'), listed: await listed('pages'), filled: await fill('pages', pageNames), after: await unfilled('pages'), listedAfter: await listed('pages'), again: await fill('pages', pageNames) },
+    facts: { unfilled: await unfilled('facts'), listed: await listed('facts'), filled: await fill('facts', factNames), after: await unfilled('facts'), listedAfter: await listed('facts'), again: await fill('facts', factNames) },
+  };
+  // The statement's trigger keeps a row's whole old triple while any field of it is set: both rows come back as filled, only the bare one is.
+  expect(out).toMatchObject({ pages: { unfilled: 2, filled: ['notes/bare-page', 'notes/partial-page'], after: 1 }, facts: { unfilled: 2, filled: ['bare', 'partial'], after: 1 } });
+  return out;
+});
+
+parityTest('fillProvenAttribution refuses a list with a NUL byte in any source id as a whole, fills no row of the other sources, and fills them once the list is clean', {
+  methods: ['countUnfilledAttribution', 'listProvenAttributionBatch', 'fillProvenAttribution'],
+}, async (e, b) => {
+  const NUL = '\u0000';
+  const labels = new Labels();
+  await e.putPage('notes/nul-fill', note('nul fill'), { sourceId: 'default' });
+  await seed(e, b, labels, 'put', 1, { operation: 'put_page', sourceId: 'default', slug: 'notes/nul-fill', done: committedPut((await e.readLivePageRevisionText('default', 'notes/nul-fill'))!) });
+  const unfilled = () => strict(b, 'countUnfilledAttribution', () => e.countUnfilledAttribution('pages', ['default']));
+  const fill = (sources: string[]) => settleRejectionExact(() => strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution('pages', sources, 1, 1_000_000_000)));
+  const list = (sources: string[]) => settleRejectionExact(() => strict(b, 'listProvenAttributionBatch', () => e.listProvenAttributionBatch('pages', sources, 1, 1_000_000_000)));
+  const out = {
+    before: await unfilled(),
+    listedMixed: await list(['default', 'de' + NUL + 'fault']),
+    mixed: await fill(['default', 'de' + NUL + 'fault']),
+    afterMixed: await unfilled(),
+    reversed: await fill(['x' + NUL, 'default']),
+    afterReversed: await unfilled(),
+    onlyNul: await fill(['de' + NUL + 'fault']),
+    afterOnlyNul: await unfilled(),
+    clean: await fill(['default']),
+    afterClean: await unfilled(),
+  };
+  const refused = { rejected: true, code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' };
+  expect(out).toMatchObject({ before: 1, listedMixed: refused, mixed: refused, afterMixed: 1, reversed: refused, afterReversed: 1, onlyNul: refused, afterOnlyNul: 1, afterClean: 0 });
+  expect('value' in out.clean && out.clean.value.length).toBe(1);
+  return { ...out, clean: 'value' in out.clean ? out.clean.value.length : out.clean };
+});
+
+parityTest('listProvenAttributionBatch and fillProvenAttribution read an id bound past 2^53 as the digits JavaScript prints for it', {
+  methods: ['countUnfilledAttribution', 'listProvenAttributionBatch', 'fillProvenAttribution'],
+}, async (e, b) => {
+  const labels = new Labels();
+  const id = await seedFact(e, b, { sourceId: 'default', text: 'a fact far up the id range', id: '288230376151711742' });
+  await seed(e, b, labels, 'remember', 1, { operation: 'remember', sourceId: 'default', slug: 'facts/far', done: { state: 'committed', outcome: { status: 'inserted', id } } });
+  // 2**58 prints as 288230376151711740, two below the fact, though the double holds ...744.
+  const [first, last] = [2 ** 58, 2 ** 59];
+  const unfilled = () => strict(b, 'countUnfilledAttribution', () => e.countUnfilledAttribution('facts', ['default']));
+  const out = {
+    unfilled: await unfilled(),
+    listed: (await strict(b, 'listProvenAttributionBatch', () => e.listProvenAttributionBatch('facts', ['default'], first, last))).map(r => r.slug),
+    below: (await strict(b, 'listProvenAttributionBatch', () => e.listProvenAttributionBatch('facts', ['default'], 2 ** 55, 2 ** 56))).map(r => r.slug),
+    filled: (await strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution('facts', ['default'], first, last))).length,
+    after: await unfilled(),
+  };
+  expect(out).toEqual({ unfilled: 1, listed: ['facts/far'], below: [], filled: 1, after: 0 });
+  return out;
+});
+
+parityTest('the restore coverage reads count a coverage event under any subject key, and pick the newest restored event of the source by id', {
+  methods: ['listRestoreCoverageEvents', 'hasCoverageBeliefEvent'],
+}, async (e, b) => {
+  await createSource(e, b, 'alt');
+  await createSource(e, b, 'mixed');
+  await createSource(e, b, 'plain');
+  const otherKey = '["coverage","other"]';
+  // `alt` holds coverage events only under a key other than the plain coverage key.
+  await seedBeliefEvent(e, b, 'alt', { eventType: 'coverage.partial', subjectKind: 'coverage', subjectKey: otherKey, cause: { restore: 'alt-partial' } });
+  await seedBeliefEvent(e, b, 'alt', { eventType: 'coverage.restored', subjectKind: 'coverage', subjectKey: otherKey, cause: { restore: 'alt-restored' } });
+  // `mixed` records its newest restored event under another key: the newest by id wins, whichever key it sits under.
+  await seedBeliefEvent(e, b, 'mixed', coverageRestored({ restore: 'mixed-older' }));
+  await seedBeliefEvent(e, b, 'mixed', { eventType: 'coverage.restored', subjectKind: 'coverage', subjectKey: otherKey, cause: { restore: 'mixed-newest' } });
+  await seedBeliefEvent(e, b, 'mixed', { eventType: 'coverage.partial', subjectKind: 'coverage', subjectKey: otherKey, cause: { restore: 'mixed-not-restored' } });
+  // `plain` holds a restored event under the plain key only, as before.
+  await seedBeliefEvent(e, b, 'plain', coverageRestored({ restore: 'plain-restored' }));
+  const incarnation = async (id: string) => (await e.readSourceMembership(id))!.incarnation;
+  const events = (await strict(b, 'listRestoreCoverageEvents', () => e.listRestoreCoverageEvents())).map(r => ({ source_id: r.source_id, cause: r.cause }));
+  const covered = {
+    alt: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('alt', await incarnation('alt'))),
+    mixed: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('mixed', await incarnation('mixed'))),
+    plain: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('plain', await incarnation('plain'))),
+    default: await strict(b, 'hasCoverageBeliefEvent', async () => e.hasCoverageBeliefEvent('default', await incarnation('default'))),
+  };
+  expect(events).toEqual([
+    { source_id: 'alt', cause: { restore: 'alt-restored' } },
+    { source_id: 'mixed', cause: { restore: 'mixed-newest' } },
+    { source_id: 'plain', cause: { restore: 'plain-restored' } },
+  ]);
+  expect(covered).toEqual({ alt: true, mixed: true, plain: true, default: false });
+  return { events, covered };
 });

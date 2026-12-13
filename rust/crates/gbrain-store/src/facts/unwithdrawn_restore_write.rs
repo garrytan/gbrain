@@ -54,6 +54,8 @@ fn instant(what: &str, text: &Option<String>) -> Result<Option<i64>> {
 /// underscores may separate (not before the first decimal digit, never last). A value past the type's range is out of
 /// range as soon as the digits read so far pass it, before any trailing text is looked at.
 pub(crate) fn pg_int(text: &str, bits: u32, type_name: &str) -> Result<i64> {
+    // A NUL byte is refused when the text is read from the message, before the cast sees it.
+    no_nul_pg(&[text])?;
     let invalid = || {
         StoreError::new(
             INVALID_TEXT_REPRESENTATION,
@@ -156,25 +158,24 @@ impl Store {
     /// the page, expired rows counted. True when it changed the row.
     pub fn restore_unwithdrawn_fact(&self, a: &UnwithdrawnRestoreArgs) -> Result<bool> {
         const OP: &str = "restoreUnwithdrawnFact";
-        no_nul_pg(&[
-            a.source_id.as_str(),
-            a.slug.as_str(),
-            a.retired_at.as_str(),
-            a.preimage.fact.as_str(),
-        ])?;
         let p = &a.preimage;
         // Bind order of the SQL statement: expired_at, valid_until, superseded_by, consolidated_at, consolidated_into,
-        // slug, row_num (twice), slug, sourceId, id. The first value a cast refuses is the error.
+        // slug, row_num (twice), slug, sourceId, id, fact, retiredAt. Postgres reads each text as it takes it from
+        // the message (a NUL byte is 22021, then the cast of its column type), so the first value that is refused is
+        // the error, whatever the later ones hold.
         let expired_at = instant("expired_at", &p.expired_at)?;
         let valid_until = instant("valid_until", &p.valid_until)?;
         let superseded_by = int8(&p.superseded_by)?;
         let consolidated_at = instant("consolidated_at", &p.consolidated_at)?;
         let consolidated_into = int8(&p.consolidated_into)?;
+        no_nul_pg(&[a.slug.as_str()])?;
         let wanted_row = int4(&p.row_num)?;
+        no_nul_pg(&[a.source_id.as_str()])?;
         // A null id matches no row (`f.id = NULL`), as an id no fact can have does.
         let id = int8(&a.id)?
             .and_then(|id| u64::try_from(id).ok())
             .filter(|id| *id >= 1);
+        no_nul_pg(&[p.fact.as_str(), a.retired_at.as_str()])?;
         let Some(id) = id else {
             return Ok(false);
         };
@@ -238,7 +239,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::pg_int;
+    use super::{UnwithdrawnRestoreArgs, pg_int};
+    use serde_json::{Value, json};
 
     fn read(text: &str, bits: u32) -> std::result::Result<i64, (String, String)> {
         let name = if bits == 64 { "bigint" } else { "integer" };
@@ -303,5 +305,154 @@ mod tests {
         assert_eq!(read("2147483648", 32), range("2147483648", "integer"));
         assert_eq!(read("-2147483649", 32), range("-2147483649", "integer"));
         assert_eq!(read("2.0", 32), syntax("2.0", "integer"));
+    }
+
+    const NUL_REFUSAL: (&str, &str) =
+        ("22021", "invalid byte sequence for encoding \"UTF8\": 0x00");
+
+    #[test]
+    fn a_nul_byte_in_an_integer_text_is_refused_before_the_cast_reads_it() {
+        for (text, bits, name) in [
+            ("1\0", 64, "bigint"),
+            ("\0", 32, "integer"),
+            ("4\u{0}2", 64, "bigint"),
+        ] {
+            let (code, message) = read(text, bits).expect_err("a NUL byte");
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                ("invalid_byte_sequence", NUL_REFUSAL.1),
+                "{name}"
+            );
+        }
+    }
+
+    /// The call with one text changed, and the `(code, message)` it is refused with.
+    fn refused(change: impl FnOnce(&mut Value)) -> (String, String) {
+        let mut args = json!({ "sourceId": "default", "slug": "notes/a", "id": "1", "retiredAt": "2026-01-01T00:00:00.000000Z",
+            "preimage": { "fact": "claim", "row_num": "1", "expired_at": null, "valid_until": null, "superseded_by": null,
+                "consolidated_at": null, "consolidated_into": null } });
+        change(&mut args);
+        let args: UnwithdrawnRestoreArgs = serde_json::from_value(args).unwrap();
+        let e = crate::test_support::store()
+            .restore_unwithdrawn_fact(&args)
+            .unwrap_err();
+        (e.code.to_string(), e.message)
+    }
+
+    const NOT_A_DATE: &str =
+        "invalid input syntax for type timestamp with time zone: \"not-a-date\"";
+
+    #[test]
+    fn the_first_bound_text_that_is_refused_decides_the_error() {
+        let nul = (
+            "invalid_byte_sequence".to_string(),
+            NUL_REFUSAL.1.to_string(),
+        );
+        // Each text of the statement, bound in order: expired_at, valid_until, superseded_by, consolidated_at,
+        // consolidated_into, slug, row_num, source id, id, claim, retirement instant.
+        for (field, at_preimage) in [
+            ("expired_at", true),
+            ("valid_until", true),
+            ("superseded_by", true),
+            ("consolidated_at", true),
+            ("consolidated_into", true),
+            ("row_num", true),
+            ("fact", true),
+            ("id", false),
+            ("slug", false),
+            ("sourceId", false),
+            ("retiredAt", false),
+        ] {
+            let bad = if matches!(field, "expired_at" | "valid_until" | "consolidated_at") {
+                "2026-01-01T00:00:00Z\0"
+            } else {
+                "1\0"
+            };
+            let got = refused(|a| {
+                let at = if at_preimage { &mut a["preimage"] } else { a };
+                at[field] = json!(bad);
+            });
+            assert_eq!(got, nul, "a NUL byte in {field}");
+        }
+        // A NUL byte after a refused cast, and a refused cast after a NUL byte.
+        let invalid = |t: &str, name: &str| {
+            (
+                "invalid_text_representation".to_string(),
+                format!("invalid input syntax for type {name}: \"{t}\""),
+            )
+        };
+        assert_eq!(
+            refused(|a| {
+                a["slug"] = json!("n\0");
+                a["preimage"]["expired_at"] = json!("not-a-date");
+            })
+            .1,
+            NOT_A_DATE
+        );
+        assert_eq!(
+            refused(|a| {
+                a["preimage"]["expired_at"] = json!("not-a-date");
+                a["preimage"]["fact"] = json!("c\0");
+            })
+            .1,
+            NOT_A_DATE
+        );
+        assert_eq!(
+            refused(|a| {
+                a["preimage"]["expired_at"] = json!("2026-01-01T00:00:00Z\0");
+                a["preimage"]["superseded_by"] = json!("abc");
+            }),
+            nul
+        );
+        assert_eq!(
+            refused(|a| {
+                a["preimage"]["superseded_by"] = json!("abc");
+                a["preimage"]["consolidated_at"] = json!("2026-01-01T00:00:00Z\0");
+            }),
+            invalid("abc", "bigint")
+        );
+        assert_eq!(
+            refused(|a| {
+                a["preimage"]["superseded_by"] = json!("1\0");
+                a["preimage"]["consolidated_into"] = json!("abc");
+            }),
+            nul
+        );
+        assert_eq!(
+            refused(|a| {
+                a["preimage"]["row_num"] = json!("1\0");
+                a["id"] = json!("abc");
+            }),
+            nul
+        );
+        assert_eq!(
+            refused(|a| {
+                a["preimage"]["row_num"] = json!("abc");
+                a["id"] = json!("1\0");
+            }),
+            invalid("abc", "integer")
+        );
+        assert_eq!(
+            refused(|a| {
+                a["sourceId"] = json!("d\0");
+                a["id"] = json!("abc");
+            }),
+            nul
+        );
+        assert_eq!(
+            refused(|a| {
+                a["id"] = json!("abc");
+                a["preimage"]["fact"] = json!("c\0");
+            }),
+            invalid("abc", "bigint")
+        );
+        // A missing id matches no row, but the texts after it are still read.
+        assert_eq!(
+            refused(|a| {
+                a["id"] = Value::Null;
+                a["preimage"]["fact"] = json!("c\0");
+            }),
+            nul
+        );
     }
 }

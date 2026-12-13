@@ -22,7 +22,7 @@
 use super::{FactRecord, purge};
 use crate::Store;
 use crate::env::is_uuid;
-use crate::error::{Result, StoreError};
+use crate::error::{Result, STORE_CORRUPT, StoreError};
 use crate::keys;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::no_nul;
@@ -412,6 +412,31 @@ pub(crate) fn source_purges(read: &dyn KvRead, source_id: &str) -> Result<Vec<So
     }
 }
 
+/// The `count` text parts of a tombstone key under `prefix_len` bytes of prefix, each closed by a NUL byte. A key of
+/// any other shape (a part too few or too many, bytes that are not UTF-8) is not one a writer builds: it is a corrupt
+/// record, never one to skip or to read in part.
+pub(crate) fn tombstone_parts<'a>(
+    kind: &str,
+    key: &'a [u8],
+    prefix_len: usize,
+    count: usize,
+) -> Result<Vec<&'a str>> {
+    let corrupt = || {
+        StoreError::new(
+            STORE_CORRUPT,
+            format!("{kind}: corrupt key {}", key.escape_ascii()),
+        )
+    };
+    let mut parts: Vec<&[u8]> = key[prefix_len..].split(|b| *b == 0).collect();
+    if parts.len() != count + 1 || parts.pop().is_none_or(|rest| !rest.is_empty()) {
+        return Err(corrupt());
+    }
+    parts
+        .into_iter()
+        .map(|part| std::str::from_utf8(part).map_err(|_| corrupt()))
+        .collect()
+}
+
 /// Every fact tombstone that names a request, over all sources, in key order: `{ request, source_id, visibility,
 /// subject, fact_hash, at }` with `at` as `purged_at::text` (`purgeLinesFromDatabase`).
 pub(crate) fn named_tombstones(read: &dyn KvRead) -> Result<Vec<serde_json::Value>> {
@@ -419,11 +444,17 @@ pub(crate) fn named_tombstones(read: &dyn KvRead) -> Result<Vec<serde_json::Valu
     let mut failure = None;
     let prefix = [keys::FACT, PURGE];
     scan_prefix(read, &prefix, false, &mut |k, v| {
-        let parts: Vec<&[u8]> = k[prefix.len()..].split(|b| *b == 0).collect();
-        let [source_id, visibility, subject, fact_hash, ..] = parts.as_slice() else {
+        let parts = match tombstone_parts("fact purges", k, prefix.len(), 4) {
+            Ok(parts) => parts,
+            Err(e) => {
+                failure = Some(e);
+                return false;
+            }
+        };
+        let [source_id, visibility, subject, fact_hash] = parts[..] else {
             return true;
         };
-        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let text = |s: &str| s.to_string();
         match serde_json::from_slice::<PurgeRecord>(v) {
             Ok(PurgeRecord {
                 request_id: Some(request),

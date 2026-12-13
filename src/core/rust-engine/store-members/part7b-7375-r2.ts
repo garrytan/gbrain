@@ -10,7 +10,7 @@ import type { StoreBrain } from '../store.ts';
 import { storeCall, type StoreMember } from './common.ts';
 import { applyTransactionSettings, readTransactionSettings } from './transactions.ts';
 import { WRITE_SOURCES } from './write-scope.ts';
-import { checkPgIntegers } from './pg-integer.ts';
+import { checkPgIntegerList, checkPgIntegers } from './pg-integer.ts';
 import { attributionPhase } from '../../engine-sql/part7b-7375-s.ts';
 
 type Member<K extends keyof Part7b7375RepairMembers> = Part7b7375RepairMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -124,7 +124,7 @@ export const listTakesByFingerprint: Member<'listTakesByFingerprint'> = (brain, 
 
 export const listPagesBySlugsOrIds: Member<'listPagesBySlugsOrIds'> = (brain, sourceId, slugs, pageIds) => {
   throwIfRequestAborted();
-  checkPgIntegers('int4', ...pageIds); // the statement binds `$3::int[]`
+  checkPgIntegerList('int4', pageIds); // the statement binds `$3::int[]`
   return storeCall({ member: 'listPagesBySlugsOrIds' }, () => brain.listPagesBySlugsOrIds(sourceId, [...slugs], [...pageIds])) as ReturnType<Member<'listPagesBySlugsOrIds'>>;
 };
 

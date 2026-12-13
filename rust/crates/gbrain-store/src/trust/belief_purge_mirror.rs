@@ -7,14 +7,14 @@
 //! order here (id, or key order for the tombstones); the callers sort or take one row.
 
 use super::belief_events::{CLAIMS, part_key};
-use super::belief_history::{COVERAGE_KEY, id_range, index_entries, load_event, subject_prefix};
+use super::belief_history::{id_range, index_entries, load_event, subject_kind_prefix};
 use super::belief_lifetimes::{LifetimeRecord, canonical_uuid, record_key};
-use crate::env::{is_uuid, iso};
+use crate::env::iso;
 use crate::error::{Result, StoreError};
 use crate::facts::purge::outcome_marker;
 use crate::facts::source_rows;
 use crate::jsonb::ordered;
-use crate::links::no_nul;
+use crate::kv::{KvRead, prefix_end, scan_prefix};
 use crate::pages::all_pages;
 use crate::pg_input::no_nul_pg;
 use crate::sources::all_sources;
@@ -30,15 +30,41 @@ fn iso_millis(micros: i64) -> String {
     format!("{}Z", &full[..full.len() - 4])
 }
 
-/// `text::uuid` of a request id, lower-cased as Postgres stores it.
-fn request_uuid(op: &str, text: &str) -> Result<String> {
-    if is_uuid(text) {
-        Ok(text.to_lowercase())
-    } else {
-        Err(StoreError::invalid(format!(
-            "{op}: invalid input syntax for type uuid: \"{text}\""
-        )))
+/// The `(incarnation, id)` of every coverage event of the source, under every subject key, by id (newest first when
+/// `newest_first`): the statements filter by subject kind, and an event writer takes any subject key of that kind.
+fn coverage_entries(
+    read: &dyn KvRead,
+    source_id: &str,
+    newest_first: bool,
+) -> Result<Vec<(String, u64)>> {
+    let start = subject_kind_prefix(source_id, "coverage");
+    let end = prefix_end(&start).unwrap_or_else(|| start.clone());
+    let mut entries = index_entries(read, (start, end), false)?;
+    entries.sort_by_key(|(_, id)| *id);
+    if newest_first {
+        entries.reverse();
     }
+    Ok(entries)
+}
+
+/// Whether a tombstone of the purge ledger `F <ledger>` carries `request`. The replay asks once per candidate request,
+/// so this reads only each record's request id and stops at the first match, instead of building every row of the
+/// ledger as the listing does.
+fn ledger_names_request(read: &dyn KvRead, ledger: u8, request: &str) -> Result<bool> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        request_id: Option<String>,
+    }
+    let mut found = false;
+    let mut failure = None;
+    scan_prefix(read, &[keys::FACT, ledger], false, &mut |_, v| {
+        match serde_json::from_slice::<Named>(v) {
+            Ok(record) => found = record.request_id.as_deref() == Some(request),
+            Err(e) => failure = Some(StoreError::from(e)),
+        }
+        !found && failure.is_none()
+    })?;
+    failure.map_or(Ok(found), Err)
 }
 
 impl Store {
@@ -107,15 +133,7 @@ impl Store {
         visibility: &str,
         subject: &str,
     ) -> Result<Value> {
-        no_nul(
-            "listFactsByFingerprint",
-            &[
-                ("sourceId", source_id),
-                ("factHash", fact_hash),
-                ("visibility", visibility),
-                ("subject", subject),
-            ],
-        )?;
+        no_nul_pg(&[source_id, fact_hash, visibility, subject])?;
         let read = self.read()?;
         let matcher = WithdrawalMatcher::load(&*read)?;
         let mut rows: Vec<_> = source_rows(&*read, source_id)?
@@ -143,14 +161,7 @@ impl Store {
         claim_hash: &str,
         subject: &str,
     ) -> Result<Value> {
-        no_nul(
-            "listTakesByFingerprint",
-            &[
-                ("sourceId", source_id),
-                ("claimHash", claim_hash),
-                ("subject", subject),
-            ],
-        )?;
+        no_nul_pg(&[source_id, claim_hash, subject])?;
         let read = self.read()?;
         let matcher = WithdrawalMatcher::load(&*read)?;
         let mut rows = Vec::new();
@@ -180,7 +191,10 @@ impl Store {
         slugs: &[String],
         page_ids: &[i64],
     ) -> Result<Value> {
-        no_nul("listPagesBySlugsOrIds", &[("sourceId", source_id)])?;
+        let texts: Vec<&str> = std::iter::once(source_id)
+            .chain(slugs.iter().map(String::as_str))
+            .collect();
+        no_nul_pg(&texts)?;
         let read = self.read()?;
         let slugs: BTreeSet<&str> = slugs.iter().map(String::as_str).collect();
         let ids: BTreeSet<i64> = page_ids.iter().copied().collect();
@@ -206,14 +220,13 @@ impl Store {
     /// event of the source with the claim fingerprint (any incarnation), or null.
     pub fn read_known_fact_belief_key(&self, source_id: &str, claim_fp: &str) -> Result<Value> {
         const OP: &str = "readKnownFactBeliefKey";
-        no_nul(OP, &[("sourceId", source_id), ("claimFp", claim_fp)])?;
+        no_nul_pg(&[source_id, claim_fp])?;
         let read = self.read()?;
         let prefix = part_key(&[keys::TRUST, CLAIMS], &[source_id, claim_fp], None);
         for (incarnation, id) in index_entries(&*read, id_range(&prefix, 0, None), true)? {
             let e = load_event(&*read, OP, source_id, &incarnation, id)?;
             if e.subject_kind == "fact" {
-                return Ok(json!({
-                    "subject_key": e.subject_key,
+                return Ok(json!({ "subject_key": e.subject_key,
                     "slug": e.slug,
                     "page_lifetime": e.page_lifetime,
                 }));
@@ -224,21 +237,25 @@ impl Store {
 
     /// `hasPurgeTombstoneForRequest(requestId)`: whether a fact, take or page purge tombstone carries the request.
     pub fn has_purge_tombstone_for_request(&self, request_id: &str) -> Result<bool> {
-        let request = request_uuid("hasPurgeTombstoneForRequest", request_id)?;
+        no_nul_pg(&[request_id])?;
+        let request = canonical_uuid(request_id)?;
         let read = self.read()?;
-        let named = |rows: Vec<Value>| rows.iter().any(|r| r["request"] == request.as_str());
-        Ok(named(crate::facts::purge_ledger::named_tombstones(&*read)?)
-            || named(crate::facts::take_purges::named_tombstones(&*read)?)
-            || named(crate::facts::page_purges::named_tombstones(&*read)?))
+        // The fact purge ledger (`F 0x0F`), the take purge ledger (`F 0x10`) and the page purge ledger (`F 0x0C`).
+        for ledger in [0x0F, 0x10, 0x0C] {
+            if ledger_names_request(&*read, ledger, &request)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// `hasCoverageBeliefEvent(sourceId, incarnation)`: whether the source incarnation has a coverage belief event.
     pub fn has_coverage_belief_event(&self, source_id: &str, incarnation: &str) -> Result<bool> {
-        no_nul("hasCoverageBeliefEvent", &[("sourceId", source_id)])?;
+        no_nul_pg(&[source_id, incarnation])?;
         let incarnation = canonical_uuid(incarnation)?;
         let read = self.read()?;
-        let prefix = subject_prefix(source_id, "coverage", COVERAGE_KEY);
-        Ok(index_entries(&*read, id_range(&prefix, 0, None), false)?
+        // The statement filters by subject kind alone: a coverage event under any subject key counts.
+        Ok(coverage_entries(&*read, source_id, false)?
             .iter()
             .any(|(inc, _)| *inc == incarnation))
     }
@@ -252,8 +269,7 @@ impl Store {
         sources.sort_by(|a, b| a.id.cmp(&b.id));
         let mut rows = Vec::new();
         for source in sources {
-            let prefix = subject_prefix(&source.id, "coverage", COVERAGE_KEY);
-            for (inc, id) in index_entries(&*read, id_range(&prefix, 0, None), true)? {
+            for (inc, id) in coverage_entries(&*read, &source.id, true)? {
                 if inc != source.incarnation {
                     continue;
                 }

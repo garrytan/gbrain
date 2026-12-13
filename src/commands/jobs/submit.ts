@@ -106,7 +106,7 @@ export async function runJobsSubmit({ args, engine, queue }: JobsCommandContext)
     try {
       const auth = await requireEmbedBackfillConsent(engine, {
         command: 'jobs submit', argv, preview_argv: [...argv, '--dry-run'], args,
-        scope: { all: data.all === true, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs) },
+        scope: { all: data.all === true, ...(typeof data.sourceId === 'string' ? { sourceId: data.sourceId } : {}), unestimated: Array.isArray(data.slugs), noImages: true },
       });
       if (auth?.cap_source === 'user' && Number.isFinite(auth.cap_usd)) spendAuthorization = jobSpendAuthorization(auth, { command: `jobs submit ${name}`, of: 1, argv });
     } catch (e) {

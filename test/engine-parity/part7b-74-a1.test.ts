@@ -7,6 +7,7 @@ import { afterAll, expect } from 'bun:test';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine, NewFact } from '../../src/core/engine.ts';
+import { rejectionOf } from '../helpers/parity-rejections.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -147,27 +148,33 @@ parityTest('listFenceRewriteRows and listExpiredFactIds read the claim and row n
     return { rows: rows.map(r => [r.fact, r.row_num]), expired: expired.length };
   }));
 
-parityTest('listAgentSessionTakeCandidates lists the open self fact takes with their consolidated facts, and listInactiveTakeIds the retired ones', { methods: ['insertFact', 'putPage', 'addTakesBatch', 'listTakes', 'consolidateFact', 'listAgentSessionTakeCandidates', 'listInactiveTakeIds'] },
+parityTest('listAgentSessionTakeCandidates lists the open self fact takes with their consolidated facts, and listInactiveTakeIds the retired ones', { methods: ['insertFact', 'putPage', 'transaction', 'addTakesBatch', 'listTakes', 'consolidateFact', 'listAgentSessionTakeCandidates', 'listInactiveTakeIds'] },
   async (e, b) => strict(b, ['listAgentSessionTakeCandidates', 'listInactiveTakeIds'], async () => {
     const page = await e.putPage('notes/a1-takes', { type: 'note', title: 'a1 takes', compiled_truth: 'body', timeline: '' });
-    await e.addTakesBatch([
-      { page_id: Number(page.id), row_num: 1, claim: 'noted take', kind: 'fact', holder: 'self' },
-      { page_id: Number(page.id), row_num: 2, claim: 'user take', kind: 'fact', holder: 'self' },
-      { page_id: Number(page.id), row_num: 3, claim: 'someone else', kind: 'fact', holder: 'people/a1' }, // control: not a self take
-      { page_id: Number(page.id), row_num: 4, claim: 'retired take', kind: 'fact', holder: 'self', active: false }, // control for candidates; the inactive read answers it
-    ]);
-    const takes = [...await e.listTakes({ page_id: Number(page.id) }), ...await e.listTakes({ page_id: Number(page.id), active: false })];
-    const take = (rowNum: number) => takes.find(t => t.row_num === rowNum)!.id;
     const ids = await seed(e, {
       noted: factRow('A1 noted fact', { attributed_to: 'other', context: 'speaker: a1 MARK' }),
       user: factRow('A1 user take fact'),
       userTwo: factRow('A1 second user fact'),
       stray: factRow('A1 stray fact', { attributed_to: 'other' }),
     });
-    await e.consolidateFact(ids.noted!, take(1));
-    await e.consolidateFact(ids.user!, take(2));
-    await e.consolidateFact(ids.userTwo!, take(2));
-    await e.consolidateFact(ids.stray!, take(3));
+    // The read leaves out a take created more than one second before its first consolidation (master's rule). One
+    // transaction gives the takes and their consolidations the same now() on every arm, so a slow runner cannot drop one.
+    const takes = await e.transaction(async tx => {
+      await tx.addTakesBatch([
+        { page_id: Number(page.id), row_num: 1, claim: 'noted take', kind: 'fact', holder: 'self' },
+        { page_id: Number(page.id), row_num: 2, claim: 'user take', kind: 'fact', holder: 'self' },
+        { page_id: Number(page.id), row_num: 3, claim: 'someone else', kind: 'fact', holder: 'people/a1' }, // control: not a self take
+        { page_id: Number(page.id), row_num: 4, claim: 'retired take', kind: 'fact', holder: 'self', active: false }, // control for candidates; the inactive read answers it
+      ]);
+      const rows = [...await tx.listTakes({ page_id: Number(page.id) }), ...await tx.listTakes({ page_id: Number(page.id), active: false })];
+      const id = (rowNum: number) => rows.find(t => t.row_num === rowNum)!.id;
+      await tx.consolidateFact(ids.noted!, id(1));
+      await tx.consolidateFact(ids.user!, id(2));
+      await tx.consolidateFact(ids.userTwo!, id(2));
+      await tx.consolidateFact(ids.stray!, id(3));
+      return rows;
+    });
+    const take = (rowNum: number) => takes.find(t => t.row_num === rowNum)!.id;
     const name = labelOf(ids);
     const all = await e.listAgentSessionTakeCandidates([SRC], null, 'MARK');
     const named = await e.listAgentSessionTakeCandidates([SRC], [take(2)], 'MARK');
@@ -184,6 +191,31 @@ parityTest('listAgentSessionTakeCandidates lists the open self fact takes with t
     expect(await e.listInactiveTakeIds([])).toEqual([]);
     return { all: all.map(shape), named: named.map(shape), unmarked: unmarked.map(shape), inactive: inactive.length };
   }));
+
+// Master's rule (src/core/repair/agent-session-facts.ts): a take created more than one second before its first
+// consolidation is not a candidate. The times are set exactly through executeRaw, so no case waits on the clock. The
+// Rust arm has no SQL dialect and stops on the raw_sql refusal; its store tests pin the same rule on a set clock
+// (rust/crates/gbrain-store/src/facts/session_take_window_tests.rs).
+parityTest('listAgentSessionTakeCandidates leaves out a take created more than one second before its first consolidation', { methods: ['insertFact', 'putPage', 'addTakesBatch', 'listTakes', 'consolidateFact', 'executeRaw', 'listAgentSessionTakeCandidates'], requires: 'raw_sql' },
+  async (e) => {
+    const page = await e.putPage('notes/a1-window', { type: 'note', title: 'a1 window', compiled_truth: 'body', timeline: '' });
+    const claims = ['same instant', 'one second later', 'one microsecond too late', 'first in time, second much later'];
+    await e.addTakesBatch(claims.map((claim, i) => ({ page_id: Number(page.id), row_num: i + 1, claim, kind: 'fact', holder: 'self' })));
+    const takes = await e.listTakes({ page_id: Number(page.id) });
+    const take = (rowNum: number) => takes.find(t => t.row_num === rowNum)!.id;
+    // Each fact consolidates into a take this long after the take was created.
+    const after: Array<[string, number, string]> = [['A1 window same', 1, '0'], ['A1 window second', 2, '1 second'],
+      ['A1 window late', 3, '1.000001 seconds'], ['A1 window first', 4, '1 second'], ['A1 window later', 4, '60 seconds']];
+    await e.executeRaw("UPDATE takes SET created_at = '2026-01-01 00:00:00+00'::timestamptz WHERE page_id = $1", [Number(page.id)]);
+    for (const [text, rowNum, gap] of after) {
+      const { id } = await e.insertFact(factRow(text), { source_id: SRC });
+      await e.consolidateFact(id, take(rowNum));
+      await e.executeRaw("UPDATE facts SET consolidated_at = '2026-01-01 00:00:00+00'::timestamptz + $1::interval WHERE id = $2", [gap, id]);
+    }
+    const rows = await e.listAgentSessionTakeCandidates([SRC], null, 'MARK');
+    expect(rows.map(r => [Number(r.row_num), r.claim])).toEqual([[1, 'same instant'], [2, 'one second later'], [4, 'first in time, second much later']]);
+    return rows.map(r => [Number(r.row_num), r.claim, r.user_fact_ids.length]);
+  });
 
 parityTest('listPagelessEntityFacts groups the facts no live page answers for, and readEntityRehomeState reads both pages and the movable ids', { methods: ['insertFact', 'insertFacts', 'putPage', 'listPagelessEntityFacts', 'readEntityRehomeState', 'transaction'] },
   async (e, b) => strict(b, ['listPagelessEntityFacts', 'readEntityRehomeState'], async () => {
@@ -229,4 +261,38 @@ parityTest('readRepairBrainId answers the brain id the preview hash binds, the s
     expect(id).not.toBe('');
     expect(await e.readRepairBrainId()).toBe(id);
     return { present: id !== null };
+  }));
+
+/** A value, or the rejection as `{ code, message }`: the SQL arms bind `String(n)` to a `bigint[]` and Postgres reads those digits. */
+async function settled<T>(run: () => Promise<T>): Promise<{ value: T } | { code: string | null; message: string }> {
+  try { return { value: await run() }; }
+  catch (error) { return { ...rejectionOf(error), message: error instanceof Error ? error.message : String(error) }; }
+}
+
+const BIGINT_RANGE = (text: string) => ({ code: '22003', message: `value "${text}" is out of range for type bigint` });
+const BIGINT_SYNTAX = (text: string) => ({ code: '22P02', message: `invalid input syntax for type bigint: "${text}"` });
+
+parityTest('a fact or take id list binds as bigint[]: 2**53 and 2**62 read as ids that match nothing, a fraction and a value past int8 fail as the SQL cast does',
+  { methods: ['listSessionFactsForClassification', 'listSessionFactTwins', 'listAgentSessionTakeCandidates', 'listSettledSessionFacts', 'listFenceRewriteRows', 'listOtherAttributedFactIds', 'listInactiveTakeIds', 'listExpiredFactIds', 'listCapturedFactsForClassification'] },
+  async (e, b) => strict(b, ['listSessionFactsForClassification', 'listSessionFactTwins', 'listAgentSessionTakeCandidates', 'listSettledSessionFacts', 'listFenceRewriteRows', 'listOtherAttributedFactIds', 'listInactiveTakeIds', 'listExpiredFactIds', 'listCapturedFactsForClassification'], async () => {
+    const reads = (ids: number[]) => ({
+      session: () => e.listSessionFactsForClassification([SRC], LANES, ids),
+      twins: () => e.listSessionFactTwins(ids, LANES),
+      takes: () => e.listAgentSessionTakeCandidates([SRC], ids, 'MARK'),
+      settled: () => e.listSettledSessionFacts(SRC, ids),
+      rewrite: () => e.listFenceRewriteRows(SRC, ids),
+      other: () => e.listOtherAttributedFactIds(SRC, ids),
+      inactive: () => e.listInactiveTakeIds(ids),
+      expired: () => e.listExpiredFactIds(SRC, ids),
+      captured: () => e.listCapturedFactsForClassification([SRC], LANES, ids),
+    });
+    const names = Object.keys(reads([]));
+    const answers = async (ids: number[]): Promise<Record<string, unknown>> => Object.fromEntries(await Promise.all(Object.entries(reads(ids)).map(async ([name, run]) => [name, await settled(run)] as const)));
+    const out = { edge: await answers([2 ** 53]), large: await answers([2 ** 62]), fraction: await answers([1.5]), past: await answers([2 ** 64]) };
+    const all = (answer: unknown) => Object.fromEntries(names.map(name => [name, answer]));
+    expect(out.edge).toEqual(all({ value: [] }));
+    expect(out.large).toEqual(all({ value: [] }));
+    expect(out.fraction).toEqual(all(BIGINT_SYNTAX('1.5')));
+    expect(out.past).toEqual(all(BIGINT_RANGE('18446744073709552000')));
+    return out;
   }));

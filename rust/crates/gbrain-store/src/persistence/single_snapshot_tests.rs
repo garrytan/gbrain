@@ -1,7 +1,9 @@
 //! Each read below answers from one snapshot: the test counts the snapshots a call opens (`BEFORE_SNAPSHOT`), so a
 //! read that checks its arguments, lists its rows or looks up what it joins under a second snapshot fails here.
 
+use crate::error::INVALID_BYTE_SEQUENCE;
 use crate::facts::generations::UnwithdrawnArgs;
+use crate::facts::held_moves::HeldAgeArgs;
 use crate::facts::repair_previews::{DuplicateRowsArgs, SourcesArgs};
 use crate::facts::{ExpireFactArgs, InsertFactsArgs};
 use crate::generations::{ActivationInput, GenerationKey, LedgerItemInput, RepairFilter};
@@ -76,6 +78,26 @@ fn retired(fact_id: u64) -> LedgerItemInput {
     }
 }
 
+/// What Postgres answers for a text with a NUL byte: the server's own error, not a store-specific argument error.
+const NUL: (&str, &str) = (
+    INVALID_BYTE_SEQUENCE,
+    "invalid byte sequence for encoding \"UTF8\": 0x00",
+);
+
+#[test]
+fn the_held_fact_list_refuses_a_nul_byte_in_its_source_or_days_as_the_server_does() {
+    let store = crate::test_support::store();
+    for (source, days) in [("bad\0src", "30"), ("default", "3\0")] {
+        let err = store
+            .list_held_fact_rows(&HeldAgeArgs {
+                source_id: source.into(),
+                days: days.into(),
+            })
+            .unwrap_err();
+        assert_eq!((err.code, err.message.as_str()), NUL, "{source:?} {days:?}");
+    }
+}
+
 #[test]
 fn the_orphaned_hold_list_refuses_a_bad_argument_before_it_reads_even_with_no_kinds() {
     let store = crate::test_support::store();
@@ -85,12 +107,12 @@ fn the_orphaned_hold_list_refuses_a_bad_argument_before_it_reads_even_with_no_ki
         let err = store
             .list_orphaned_fence_hold_rows(&bad, &kinds, &filter)
             .unwrap_err();
-        assert!(err.message.contains("listOrphanedFenceHoldRows"), "{err:?}");
+        assert_eq!((err.code, err.message.as_str()), NUL, "{err:?}");
     }
     let err = store
         .list_orphaned_fence_hold_rows(&strings(&["default"]), &strings(&["bad\0kind"]), &filter)
         .unwrap_err();
-    assert!(err.message.contains("listOrphanedFenceHoldRows"), "{err:?}");
+    assert_eq!((err.code, err.message.as_str()), NUL, "{err:?}");
     let ok = one_snapshot("listOrphanedFenceHoldRows", || {
         store.list_orphaned_fence_hold_rows(
             &strings(&["default", "other"]),
@@ -313,4 +335,128 @@ fn the_content_receipt_binding_joins_what_the_store_keeps_in_one_snapshot() {
     assert_eq!(row["relative_path"], json!("notes"));
     assert_eq!(row["manifest"], Value::Null);
     assert!(row["brain_id"].as_str().is_some_and(|id| !id.is_empty()));
+}
+
+#[test]
+fn the_fence_hold_file_list_looks_every_page_up_in_one_snapshot() {
+    let store = crate::test_support::store();
+    put(&store, "notes/a");
+    put(&store, "notes/b");
+    let rows = one_snapshot("readFenceHoldFiles", || {
+        store.read_fence_hold_files(
+            &strings(&["default", "other"]),
+            &strings(&["notes/a", "notes/b", "notes/missing"]),
+        )
+    })
+    .unwrap();
+    let slugs: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["slug"].as_str().unwrap())
+        .collect();
+    assert_eq!(slugs, ["notes/a", "notes/b"]);
+    one_snapshot("readFenceHoldFiles with no keys", || {
+        store.read_fence_hold_files(&[], &[])
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_forecast_prediction_read_checks_its_texts_and_lists_in_one_snapshot() {
+    let store = crate::test_support::store();
+    put(&store, "notes/a");
+    let filtered = json!({
+        "sourceIds": ["default"], "holders": ["alice"], "about": "notes/",
+        "since": "2026-01-01", "until": "2026-12-31",
+    });
+    for (what, query) in [("no filter", json!({})), ("every filter", filtered)] {
+        let rows = one_snapshot(&format!("readForecastPredictions with {what}"), || {
+            store.read_forecast_predictions(&serde_json::from_value(query.clone()).unwrap())
+        })
+        .unwrap();
+        assert!(rows.is_empty(), "{what}: the page holds no take");
+    }
+}
+
+/// What a restore's identity rotation leaves between its commit and the handle's own id update: the committed format
+/// record names `id` while the open handle still reports the id it had.
+fn rotate_committed_brain_id(store: &Store, id: &str) {
+    store
+        .write(|tx| {
+            let mut format: crate::StoredFormat =
+                crate::get_json(&*tx, &crate::keys::meta("format"))?
+                    .expect("the store has a format record");
+            format.rotated_from = Some(std::mem::replace(&mut format.brain_id, id.to_owned()));
+            crate::put_json(tx, &crate::keys::meta("format"), &format)
+        })
+        .unwrap();
+}
+
+#[test]
+fn the_receipt_and_topology_reads_name_the_brain_id_their_own_snapshot_holds() {
+    const WORKTREE: &str = "f0000000-0000-4000-8000-0000000000d1";
+    const HOST: &str = "f0000000-0000-4000-8000-0000000000d2";
+    let store = crate::test_support::store();
+    let worktree = serde_json::from_value(json!({ "id": WORKTREE, "ownerHostId": HOST })).unwrap();
+    store.insert_worktree(&worktree).unwrap();
+    let host = serde_json::from_value(json!({
+        "worktreeId": WORKTREE, "hostId": HOST, "localPath": "/srv/brain", "coordinationPath": "/srv/coord",
+    }))
+    .unwrap();
+    store.insert_host_binding(&host).unwrap();
+    let incarnation = store.read_source_membership("default").unwrap().unwrap()["incarnation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let binding = serde_json::from_value(json!({
+        "sourceId": "default", "incarnation": incarnation, "worktreeId": WORKTREE, "relativePath": "notes",
+    }))
+    .unwrap();
+    store.insert_source_binding(&binding).unwrap();
+    store
+        .set_config(
+            &format!("shared_skills.content.v1.default.{incarnation}"),
+            "receipt",
+        )
+        .unwrap();
+    let before = store.brain_id();
+    let rotated = "f0000000-0000-4000-8000-0000000000d3";
+    assert_ne!(before, rotated);
+    rotate_committed_brain_id(&store, rotated);
+    assert_eq!(
+        store.brain_id(),
+        before,
+        "the handle has not yet taken the committed id"
+    );
+    let receipt = store
+        .read_content_receipt_binding("default")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        receipt["brain_id"],
+        json!(rotated),
+        "readContentReceiptBinding joined an old brain id to the new snapshot"
+    );
+    let rows = store
+        .content_receipt_rows(&[WORKTREE.to_owned()], HOST, None)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0]["brain_id"],
+        json!(rotated),
+        "the receipt rows joined an old brain id to the new snapshot"
+    );
+    let topology = store
+        .topology_rows(&crate::persistence::topology_store::TopologyRead::BrainId {})
+        .unwrap();
+    assert_eq!(
+        topology,
+        json!(rotated),
+        "the topology read named an old brain id"
+    );
+    assert!(
+        store.writer_admin_state_text().unwrap().contains(rotated),
+        "the writer state named an old brain id"
+    );
 }

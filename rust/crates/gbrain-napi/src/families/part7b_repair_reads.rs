@@ -9,7 +9,21 @@ use napi::Env;
 use napi::bindgen_prelude::Object;
 use napi_derive::napi;
 
+use super::takes::bigint;
 use crate::store_binding::Brain;
+
+/// The id bounds of a batch as the SQL engines bind them: a JavaScript number is sent as the text `String(n)` and Postgres reads
+/// that text as a bigint, so a bound past 2^53 means the decimal digits JavaScript prints, not the exact value the double holds.
+fn id_range(
+    member: &str,
+    first: f64,
+    last: f64,
+) -> Result<(i64, i64), gbrain_store::error::StoreError> {
+    Ok((
+        bigint(first, &format!("{member} first"))?,
+        bigint(last, &format!("{member} last"))?,
+    ))
+}
 
 #[napi]
 impl Brain {
@@ -118,10 +132,11 @@ impl Brain {
         env: &'env Env,
         table: String,
         source_ids: Vec<String>,
-        first: i64,
-        last: i64,
+        first: f64,
+        last: f64,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
+            let (first, last) = id_range("listProvenAttributionBatch", first, last)?;
             s.list_proven_attribution_batch(&table, &source_ids, first, last)
         })
     }
@@ -133,10 +148,11 @@ impl Brain {
         env: &'env Env,
         table: String,
         source_ids: Vec<String>,
-        first: i64,
-        last: i64,
+        first: f64,
+        last: f64,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
+            let (first, last) = id_range("fillProvenAttribution", first, last)?;
             s.fill_proven_attribution(&table, &source_ids, first, last)
         })
     }

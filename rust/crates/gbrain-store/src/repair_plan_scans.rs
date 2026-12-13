@@ -174,6 +174,7 @@ impl Store {
     /// `listSegmentedPageSlugs(sourceId)`: the slugs of the live pages of `source_id` stored in
     /// segments, file-backed or not, in byte order.
     pub fn list_segmented_page_slugs(&self, source_id: &str) -> Result<Vec<String>> {
+        crate::pg_input::no_nul_pg(&[source_id])?;
         let read = self.read()?;
         let mut slugs = Vec::new();
         for page in all_pages(&*read)? {
@@ -191,6 +192,11 @@ impl Store {
         &self,
         pairs: &[(String, String)],
     ) -> Result<Vec<(String, String)>> {
+        let texts: Vec<&str> = pairs
+            .iter()
+            .flat_map(|(source, slug)| [source.as_str(), slug.as_str()])
+            .collect();
+        crate::pg_input::no_nul_pg(&texts)?;
         let read = self.read()?;
         let wanted: BTreeSet<(&str, &str)> = pairs
             .iter()

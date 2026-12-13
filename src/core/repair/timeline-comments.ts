@@ -50,12 +50,34 @@ async function cleanRows(engine: BrainEngine, page: { id: number; slug: string; 
   const run = async (tx: BrainEngine) => {
     await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
     let fixed = 0;
-    for (const row of await tx.listTimelineMarkupRows({ pageId: page.id })) {
+    const markup = await tx.listTimelineMarkupRows({ pageId: page.id });
+    // The page's own rows, read once under the page lock and counted by `(date, source, summary)`, kept current as each row is
+    // deleted or rewritten, so the twin test sees what a fresh lookup would without reading the whole timeline per row.
+    const tupleOf = (date: string, source: string, summary: string) => JSON.stringify([date, source, summary]);
+    const tuples = new Map<number, string>();
+    const counts = new Map<string, number>();
+    const count = (tuple: string, by: number) => counts.set(tuple, (counts.get(tuple) ?? 0) + by);
+    if (markup.length) {
+      for (const r of await tx.listStoredTimelineRowsOrdered(page.id)) {
+        const tuple = tupleOf(r.date, r.source, r.summary);
+        tuples.set(Number(r.id), tuple);
+        count(tuple, 1);
+      }
+    }
+    for (const row of markup) {
       const next = { source: clean(row.source), summary: clean(row.summary), detail: clean(row.detail ?? '') };
-      const twin = next.summary && (await tx.listStoredTimelineRowsOrdered(page.id))
-        .some(other => other.id !== row.id && other.date === row.date && other.source === next.source && other.summary === next.summary);
-      if (!next.summary || twin) await tx.removeTimelineRows(page.id, [{ id: row.id, date: row.date, source: row.source, summary: row.summary, detail: row.detail, removed: false }]);
-      else await tx.rewriteTimelineRow({ id: row.id, source: next.source, summary: next.summary, detail: next.detail });
+      const id = Number(row.id);
+      const own = tuples.get(id);
+      const nextTuple = tupleOf(row.date, next.source, next.summary);
+      // A twin is another row of the same tuple: the tuple's count without this row's own.
+      const twin = next.summary && (counts.get(nextTuple) ?? 0) - (own === nextTuple ? 1 : 0) > 0;
+      if (!next.summary || twin) {
+        await tx.removeTimelineRows(page.id, [{ id: row.id, date: row.date, source: row.source, summary: row.summary, detail: row.detail, removed: false }]);
+        if (own !== undefined) { count(own, -1); tuples.delete(id); }
+      } else {
+        await tx.rewriteTimelineRow({ id: row.id, source: next.source, summary: next.summary, detail: next.detail });
+        if (own !== undefined) { count(own, -1); count(nextTuple, 1); tuples.set(id, nextTuple); }
+      }
       fixed++;
     }
     return fixed;

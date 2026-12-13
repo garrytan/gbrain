@@ -23,5 +23,28 @@ export function checkPgInteger(type: PgIntegerType, value: number): void {
 
 /** Each value in order, as Postgres reads the bound parameters (the first failing one answers). */
 export function checkPgIntegers(type: PgIntegerType, ...values: readonly number[]): void {
+  checkPgIntegerList(type, values);
+}
+
+/**
+ * Each element of a list bound as one array parameter, in order (the first failing one answers). Takes the list itself:
+ * spreading a long list into a call's arguments throws a RangeError, and the SQL engines take a list of any length.
+ */
+export function checkPgIntegerList(type: PgIntegerType, values: readonly number[]): void {
   for (const value of values) checkPgInteger(type, value);
+}
+
+/** A `LIMIT` operand: a `bigint` that must not be negative (22P02 / 22003 as above; a negative one is 2201W `LIMIT must not be negative`). */
+export function checkPgLimit(value: number): void {
+  checkPgInteger('int8', value);
+  if (value < 0) throw Object.assign(new Error('LIMIT must not be negative'), { code: '2201W' });
+}
+
+/**
+ * A list bound as `bigint[]`, checked as above and sent to the store as `bigint`s of the digits the SQL arms bind (`String(n)`): the
+ * store reads a JavaScript number past 2^31 as a float and refuses it, and a `bigint` crosses as the integer it is.
+ */
+export function pgBigintList(values: readonly number[]): bigint[] {
+  checkPgIntegerList('int8', values);
+  return values.map(value => BigInt(String(value)));
 }

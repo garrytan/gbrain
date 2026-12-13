@@ -458,17 +458,18 @@ fn delete_row(tx: &mut dyn KvWrite, record: &GenerationRecord) -> Result<()> {
     tx.delete(&record_key(record.id))
 }
 
-/// A JavaScript number bound to a `BIGINT` column: an integer, or refused.
+/// A JavaScript number bound to a `BIGINT` column, read as Postgres reads the text the SQL engines bind for it
+/// (`String(n)`): a whole number takes the digits JavaScript prints, so a number past 2^53 is the bigint those digits
+/// spell (`2**62` is `4611686018427388000`), and one whose digits pass the range is refused (`-(2**63)` prints
+/// `-9223372036854776000`). A fraction or a value that is not finite is refused too. The adapters check each bind first
+/// and answer Postgres's own 22P02 / 22003, so this refusal is the store's last guard.
 fn int8(op: &str, column: &str, value: f64) -> Result<i64> {
-    // Every whole number a BIGINT holds: -2^63 up to, not including, 2^63 (both exact doubles).
-    let in_range = (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value);
-    if value.fract() != 0.0 || !value.is_finite() || !in_range {
-        return Err(StoreError::new(
+    crate::pg_input::js_bigint(value).ok_or_else(|| {
+        StoreError::new(
             INVALID_ARGUMENT,
             format!("{op}: invalid input syntax for type bigint: \"{value}\" ({column})"),
-        ));
-    }
-    Ok(value as i64)
+        )
+    })
 }
 
 /// `column::text` of JSON text bound to a `::text::jsonb` cast that `jsonb_text` took. `jsonb_text`
@@ -1818,20 +1819,23 @@ mod tests {
             (0.0, 0_i64),
             (-0.0, 0),
             (9_007_199_254_740_992.0, 9_007_199_254_740_992),
-            (4_611_686_018_427_387_904.0, 4_611_686_018_427_387_904),
-            (-9_223_372_036_854_775_808.0, i64::MIN),
+            // The digits JavaScript prints for 2^62, not the exact value the double holds.
+            (4_611_686_018_427_387_904.0, 4_611_686_018_427_388_000),
         ] {
             assert_eq!(int8("op", "id", value).unwrap(), want, "{value}");
         }
+        // -2^63 prints as -9223372036854776000, which is past the range, as Postgres reads it.
         for value in [
             1.5,
             f64::NAN,
             f64::INFINITY,
+            -9_223_372_036_854_775_808.0,
             9_223_372_036_854_775_808.0,
             1e20,
             -1e20,
         ] {
-            assert!(int8("op", "id", value).is_err(), "{value}");
+            let refusal = int8("op", "id", value).unwrap_err();
+            assert_eq!(refusal.code, INVALID_ARGUMENT, "{value}");
         }
     }
 

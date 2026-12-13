@@ -108,7 +108,13 @@ parityTest('listRetainedVersionBodies lists a page\'s inline version bodies newe
     expect(await e.listRetainedVersionBodies(Number(first.id), 0)).toEqual([]);
     expect(view(await e.listRetainedVersionBodies(Number(other.id), 50))).toEqual(['unknown:other body']);
     expect(await e.listRetainedVersionBodies(999_999, 50)).toEqual([]);
-    return { all: view(all), limited: view(await e.listRetainedVersionBodies(Number(first.id), 1)) };
+    // A limit past every number a store holds reads the same rows as 50 does: past 2^31, 2^32 - 1, 2^32, 2^53, 2^53 + 2 and 2^62.
+    const huge: Record<string, string[]> = {};
+    for (const limit of [2147483648, 4294967295, 4294967296, 2 ** 53, 2 ** 53 + 2, 2 ** 62]) {
+      huge[String(limit)] = view(await e.listRetainedVersionBodies(Number(first.id), limit));
+      expect(huge[String(limit)], String(limit)).toEqual(view(all));
+    }
+    return { all: view(all), limited: view(await e.listRetainedVersionBodies(Number(first.id), 1)), huge };
   }));
 
 /** The SQLSTATE a rejected call carries, or null when it answered; a panic-derived `internal_error` is a failure, not an answer. */
@@ -285,6 +291,39 @@ parityTest('restoreUnwithdrawnFact fails with the integer overflow error, and ch
 /** An ordinary rejection as its SQLSTATE and the exact message the SQL engines give (the strict F13 oracle refuses a panic or a refusal). */
 const rejectionText = (error: unknown) => ({ ...rejectionOf(error), message: error instanceof Error ? error.message : String(error) });
 
+parityTest('listLivePageIdsBySlugs and listLiveSlugSources refuse a NUL byte in a source id or a slug with the error the SQL engines give, even when no page matches', { methods: ['listLivePageIdsBySlugs', 'listLiveSlugSources', 'putPage'] }, async (e, b) =>
+  strict(b, ['listLivePageIdsBySlugs', 'listLiveSlugSources'], async () => {
+    const NUL = '\u0000';
+    await page(e, 'notes/d-nul-live');
+    const settle = async <T>(run: () => Promise<T>): Promise<{ value: T } | { code: string | null; message: string }> => {
+      try { return { value: await run() }; } catch (error) { return rejectionText(error); }
+    };
+    const ids = (sources: string[], slugs: string[]) => settle(() => e.listLivePageIdsBySlugs(sources, slugs));
+    const sourcesOf = (slug: string, sources: string[]) => settle(() => e.listLiveSlugSources(slug, sources));
+    const out = {
+      idsClean: await ids(['default'], ['notes/d-nul-live']),
+      idsMissing: await ids(['default'], ['notes/d-nul-never']),
+      idsNulSource: await ids(['de' + NUL + 'fault'], ['notes/d-nul-live']),
+      idsNulSlug: await ids(['default'], ['notes/d-nul-live' + NUL]),
+      idsNulSourceNoSlugs: await ids(['de' + NUL + 'fault'], []),
+      idsNulSlugNoSources: await ids([], ['notes/d-nul' + NUL]),
+      idsNulAfterClean: await ids(['default', 'x' + NUL], ['notes/d-nul-live']),
+      sourcesClean: await sourcesOf('notes/d-nul-live', ['default']),
+      sourcesMissing: await sourcesOf('notes/d-nul-never', ['default']),
+      sourcesNulSource: await sourcesOf('notes/d-nul-live', ['de' + NUL + 'fault']),
+      sourcesNulSlug: await sourcesOf('notes/d-nul-live' + NUL, ['default']),
+      sourcesNulSlugNoSources: await sourcesOf('notes/d-nul' + NUL, []),
+      sourcesNulAfterClean: await sourcesOf('notes/d-nul-live', ['default', 'x' + NUL]),
+    };
+    const NUL_ERROR = { code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' };
+    expect(out.idsMissing).toEqual({ value: [] });
+    expect(out.sourcesClean).toEqual({ value: ['default'] });
+    expect(out.sourcesMissing).toEqual({ value: [] });
+    expect('value' in out.idsClean && out.idsClean.value.map(r => `${r.source_id}:${r.slug}`)).toEqual(['default:notes/d-nul-live']);
+    for (const key of Object.keys(out).filter(k => k.includes('Nul'))) expect(out[key as keyof typeof out], key).toEqual(NUL_ERROR);
+    return { ...out, idsClean: 'value' in out.idsClean ? out.idsClean.value.map(r => `${r.source_id}:${r.slug}`) : out.idsClean };
+  }));
+
 parityTest('restoreUnwithdrawnFact reads each recorded lifecycle id from its text as the SQL casts do, and a spelling the casts refuse changes nothing', { methods: ['restoreUnwithdrawnFact', 'listUnwithdrawnFacts', 'listFactRowsByIds', 'insertFacts', 'expireAndDetachFact', 'putPage', 'transaction'] }, async (e, b) =>
   strict(b, ['restoreUnwithdrawnFact'], async () => {
     const slug = 'notes/d-spelling';
@@ -408,6 +447,48 @@ parityTest('restoreUnwithdrawnFact refuses a superseding id that names no fact a
     return out;
   }));
 
+parityTest('restoreUnwithdrawnFact reads its thirteen bound texts in bind order, so the first one a NUL byte or a cast refuses decides the error', { methods: ['restoreUnwithdrawnFact', 'insertFacts', 'putPage', 'transaction'] }, async (e, b) =>
+  strict(b, ['restoreUnwithdrawnFact'], async () => {
+    const slug = 'notes/d-order';
+    await page(e, slug);
+    const [id] = (await e.insertFacts([fact('Order claim', { row_num: 1, source_markdown_slug: slug })] as never, { source_id: 'default' })).ids.map(Number) as [number];
+    const NUL = '\u0000';
+    const retiredAt = '2026-01-01T00:00:00.000000Z';
+    const call = { sourceId: 'default', slug, id, retiredAt };
+    const preimage = { fact: 'Order claim', row_num: 1, expired_at: null, valid_until: null, superseded_by: null, consolidated_at: null, consolidated_into: null };
+    // The instants are left out: postgres.js turns an instant text into a `Date` before it is sent, so a NUL byte or a refused
+    // instant is a client-side RangeError there and never reaches the server; the Rust store's unit tests pin the order for them.
+    // [label, what the call overrides: a field of the call itself, or of the preimage under `preimage`]
+    const CASES: Array<[string, { call?: Record<string, unknown>; preimage?: Record<string, unknown> }]> = [
+      ['no bad text', {}],
+      ['a NUL byte in superseded_by', { preimage: { superseded_by: `1${NUL}` } }],
+      ['a NUL byte in consolidated_into', { preimage: { consolidated_into: `1${NUL}` } }],
+      ['a NUL byte in the row number', { preimage: { row_num: `1${NUL}` } }],
+      ['a NUL byte in the fact id', { call: { id: `${id}${NUL}` } }],
+      ['a NUL byte in the slug', { call: { slug: `notes/d-order${NUL}` } }],
+      ['a NUL byte in the source id', { call: { sourceId: `de${NUL}fault` } }],
+      ['a NUL byte in the claim', { preimage: { fact: `Order claim${NUL}` } }],
+      ['a NUL byte in the retirement instant', { call: { retiredAt: `2026-01-01T00:00:00.000000${NUL}Z` } }],
+      ['a NUL byte in superseded_by and a refused consolidated_into', { preimage: { superseded_by: `1${NUL}`, consolidated_into: 'abc' } }],
+      ['a NUL byte in the row number and a refused fact id', { call: { id: 'abc' }, preimage: { row_num: `1${NUL}` } }],
+      ['a refused row number and a NUL byte in the fact id', { call: { id: `${id}${NUL}` }, preimage: { row_num: 'abc' } }],
+      ['a NUL byte in the source id and a refused fact id', { call: { sourceId: `de${NUL}fault`, id: 'abc' } }],
+      ['a refused fact id and a NUL byte in the claim', { call: { id: 'abc' }, preimage: { fact: `Order claim${NUL}` } }],
+      ['a NUL byte in the claim and in the retirement instant', { call: { retiredAt: `2026-01-01T00:00:00.000000${NUL}Z` }, preimage: { fact: `Order claim${NUL}` } }],
+    ];
+    const out: Record<string, unknown> = {};
+    for (const [label, over] of CASES) {
+      out[label] = await e.transaction(tx => tx.restoreUnwithdrawnFact({ ...call, ...over.call, preimage: { ...preimage, ...over.preimage } } as never)).then(changed => ({ changed }), rejectionText);
+    }
+    expect(out['no bad text']).toEqual({ changed: false });
+    for (const label of CASES.map(([l]) => l).filter(l => l.startsWith('a NUL byte') && !l.includes(' and '))) expect(out[label], label).toMatchObject({ code: '22021' });
+    // Two bad texts: the earlier bound one decides, whether it is the NUL byte or the refused cast.
+    for (const label of ['a NUL byte in superseded_by and a refused consolidated_into', 'a NUL byte in the row number and a refused fact id', 'a NUL byte in the source id and a refused fact id', 'a NUL byte in the claim and in the retirement instant']) expect(out[label], label).toMatchObject({ code: '22021' });
+    expect(out['a refused row number and a NUL byte in the fact id']).toEqual({ code: '22P02', message: 'invalid input syntax for type integer: "abc"' });
+    expect(out['a refused fact id and a NUL byte in the claim']).toEqual({ code: '22P02', message: 'invalid input syntax for type bigint: "abc"' });
+    return out;
+  }));
+
 const hold = (e: BrainEngine, kind: string, owner: string, holdId: string, sourceId = 'default') =>
   e.recordHeldGenerationRow({ sourceId, kind, ownerKey: owner }, { holdId, runId: 'run-d', inputPin: null, inputSize: null, setHash: `set-${holdId}`, reason: 'fence_absent',
     context: JSON.stringify({ read: 'absent', rows: 2, writer: 'w' }), proposal: null, proposalBytes: 0 });
@@ -455,4 +536,33 @@ parityTest('deleteOrphanedFenceHoldRow deletes exactly the named orphaned hold a
     const after = { fact: await holdsOf(e, 'fact_fence'), take: await holdsOf(e, 'take_fence') };
     expect(after).toEqual({ fact: ['h-kept', 'h-live-facts', 'h-not-page', 'h-second', 'h-soft'], take: [] });
     return after;
+  }));
+
+parityTest('restoreUnwithdrawnFact does not look at the page a fact now sits on: after a rename and a reused slug it answers as the SQL statement does', { methods: ['restoreUnwithdrawnFact', 'listUnwithdrawnFacts', 'listFactRowsByIds', 'insertFacts', 'expireAndDetachFact', 'putPage', 'updateSlug', 'transaction'] }, async (e, b) =>
+  strict(b, ['restoreUnwithdrawnFact'], async () => {
+    const original = 'notes/d-renamed-away', moved = 'notes/d-renamed-to';
+    await page(e, original);
+    const [first, second] = (await e.insertFacts([
+      fact('Retired before the rename', { row_num: 1, source_markdown_slug: original }), fact('Kept on the renamed page', { row_num: 2, source_markdown_slug: original }),
+    ] as never, { source_id: 'default' })).ids.map(Number) as [number, number];
+    const preimage = { id: first, row_num: 1, fact: 'Retired before the rename', visibility: 'world', expired_at: null, valid_until: null, superseded_by: null, consolidated_at: null,
+      consolidated_into: null, entity_slug: 'people/d', attributed_to: 'user' };
+    await seedRetirement(e, b, original, [preimage]);
+    await e.expireAndDetachFact('default', first);
+    const beforeRename = await e.listUnwithdrawnFacts(['default'], original, 'fact_fence');
+    expect(beforeRename.map(r => Number(r.id))).toEqual([first]);
+    // The page is renamed and an unrelated page takes the original slug.
+    expect(await e.updateSlug(original, moved, { sourceId: 'default' })).toBe(1);
+    await page(e, original, 'a different page under the reused slug');
+    const slugOf = async (id: number) => ((await e.listFactRowsByIds(['default'], [id]))[0] as unknown as { source_markdown_slug: string | null }).source_markdown_slug;
+    const afterRename = { first: await slugOf(first), second: await slugOf(second) };
+    const listedUnderOriginal = (await e.listUnwithdrawnFacts(['default'], original, 'fact_fence')).map(r => Number(r.id) === first ? 'first' : `unexpected:${r.id}`);
+    const listedUnderMoved = (await e.listUnwithdrawnFacts(['default'], moved, 'fact_fence')).map(r => Number(r.id) === first ? 'first' : `unexpected:${r.id}`);
+    const restored = await e.transaction(tx => tx.restoreUnwithdrawnFact({ sourceId: 'default', slug: original, id: first, retiredAt: beforeRename[0]!.expired_at, preimage: beforeRename[0]!.preimage } as never));
+    const row = (await e.listFactRowsByIds(['default'], [first]))[0] as unknown as { row_num: number | null; expired_at: unknown; source_markdown_slug: string | null };
+    const out = { afterRename: { first: afterRename.first, second: afterRename.second }, listedUnderOriginal, listedUnderMoved, restored, restoredRow: { row_num: row.row_num, expired: row.expired_at !== null, slug: row.source_markdown_slug } };
+    // Master's statement and its candidate listing never look at the page a fact now sits on: the fact moved with the rename, is still listed under the
+    // fence's slug and is restored there, on every engine.
+    expect(out).toEqual({ afterRename: { first: moved, second: moved }, listedUnderOriginal: ['first'], listedUnderMoved: [], restored: true, restoredRow: { row_num: 1, expired: false, slug: moved } });
+    return out;
   }));

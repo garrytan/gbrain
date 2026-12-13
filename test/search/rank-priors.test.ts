@@ -214,3 +214,50 @@ describe('pins and feedback order survive the priors (review)', () => {
     expect(out.map(x => x.score)).toEqual([0.9, 0.9, 0.7]);
   });
 });
+
+describe('post-rerank source_boosts demotions (#11049)', () => {
+  const query = 'harbor deployment schedule';
+  const boosts = { 'archive/': 0.4, 'archive/keep/': 1.0, 'daily/': 0.8, 'extracts/': 0.3, 'originals/': 1.5 };
+
+  test('re-applies <1.0 demotions to reranked rows while leaving >1.0 boosts SQL-only', () => {
+    const archived = r('archive/old-plan', 'note', { rerank_score: 0.85 });
+    const canonical = r('notes/plan', 'note', { rerank_score: 0.6 });
+    const out = applyRankPriors([archived, canonical], query, { sourceBoosts: boosts });
+    expect(out.map(x => x.slug)).toEqual(['notes/plan', 'archive/old-plan']);
+    expect(out[1]).toMatchObject({ rank_prior: 0.4, rank_score: 0.85 * 0.4 });
+
+    const orig = r('originals/essay', 'note', { rerank_score: 0.6 });
+    const other = r('notes/spec', 'note', { rerank_score: 0.8 });
+    const boosted = applyRankPriors([other, orig], query, { sourceBoosts: boosts });
+    expect(boosted.map(x => x.slug)).toEqual(['notes/spec', 'originals/essay']);
+    expect(boosted[1]!.rank_prior).toBeUndefined();
+  });
+
+  test('longest-prefix match wins, different <1.0 tiers order relative to each other, and uniform demotions stay untouched', () => {
+    const kept = r('archive/keep/canonical', 'note', { rerank_score: 0.8 });
+    const note = r('notes/other', 'note', { rerank_score: 0.7 });
+    expect(applyRankPriors([kept, note], query, { sourceBoosts: boosts }).map(x => x.slug)).toEqual(['archive/keep/canonical', 'notes/other']);
+
+    const extract = r('extracts/run-1', 'note', { rerank_score: 0.85 });
+    const daily = r('daily/2026-12-01', 'note', { rerank_score: 0.7 });
+    expect(applyRankPriors([extract, daily], query, { sourceBoosts: boosts }).map(x => x.slug)).toEqual(['daily/2026-12-01', 'extracts/run-1']);
+
+    const a1 = r('archive/one', 'note', { rerank_score: 0.9 });
+    const a2 = r('archive/two', 'note', { rerank_score: 0.7 });
+    const same = applyRankPriors([a1, a2], query, { sourceBoosts: boosts });
+    expect(same.map(x => x.slug)).toEqual(['archive/one', 'archive/two']);
+    expect(same[0]!.rank_prior).toBeUndefined();
+  });
+
+  test('unreranked lists, exact-slug hits, and relational pins are not re-penalized', () => {
+    const unreranked = [r('archive/old-plan', 'note', { score: 0.8 }), r('notes/plan', 'note', { score: 0.6 })];
+    expect(applyRankPriors(unreranked, query, { sourceBoosts: boosts }).map(x => x.slug)).toEqual(['archive/old-plan', 'notes/plan']);
+
+    const exact = r('archive/old-plan', 'note', { rerank_score: 0.8, exact_lookup: 'slug' });
+    const canonical = r('notes/plan', 'note', { rerank_score: 0.6 });
+    expect(applyRankPriors([exact, canonical], 'archive/old-plan', { sourceBoosts: boosts })[0]!.slug).toBe('archive/old-plan');
+
+    const pinned = r('archive/old-plan', 'note', { rerank_score: 0.8, relational_pinned: true });
+    expect(applyRankPriors([pinned, canonical], query, { sourceBoosts: boosts })[0]!.slug).toBe('archive/old-plan');
+  });
+});

@@ -40,11 +40,13 @@
 //! - `readConversationSlotValueHash(sourceId, entitySlug, dimension, validFrom)`: the value hash of
 //!   the slot's newest live, unsuperseded conversation row valid at or before `validFrom` (ties:
 //!   the larger id), `{ value_hash }`; null for none.
-//! - `listPurgeTombstoneMatches(sourceId, claims)`: the 1-based positions of the claims (the four
-//!   arrays read side by side, a shorter one padded with NULL) that a `fact_purges` tombstone of
-//!   the claim's visibility and fingerprint covers, under `*`, under the claim's entity, or under
-//!   any subject for an unbacked name key; an outcome marker of an audit (or NULL) source never
-//!   matches.
+//! - `listPurgeTombstoneMatches(sourceId, slug, claims)`: one `{ ord, is_purged, is_superseded }`
+//!   per 1-based position of the claims (the five arrays read side by side, a shorter one padded
+//!   with NULL; an outcome marker of an audit (or NULL) source is not answered). `is_purged`: a
+//!   `fact_purges` tombstone of the claim's visibility and fingerprint covers it, under `*`, under
+//!   the claim's entity, or under any subject for an unbacked name key. `is_superseded`: the page
+//!   `slug` holds a superseded conversation row (source `cli:extract-conversation-facts%`) with the
+//!   claim's fingerprint, entity and valid-from (NULL equals NULL), whatever its visibility.
 //! - `findSameClaimFenceRow(sourceId, slug, fact, source)`: the oldest unexpired fence row of the
 //!   page with the claim `fact` and the source `source`, `{ id, visibility }`.
 //! - `findOntologyTwin(sourceId, slug, factId)`: a row of the page on entity `slug` with fact
@@ -81,9 +83,9 @@ use crate::error::{Result, StoreError};
 use crate::journal::RequestRecord;
 use crate::jsonb::order as jsonb_order;
 use crate::kv::{KvRead, scan_prefix};
-use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::persistence::read_counter;
+use crate::pg_input::{js_bigint, no_nul_pg, parse_timestamptz};
 use crate::sources::read_source;
 use crate::timeline_queries::jsonb_field_text;
 use crate::trust::fingerprint::WithdrawalMatcher;
@@ -92,6 +94,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
+/// `CONVERSATION_FACTS_SOURCE_PREFIX`.
+const CONVERSATION_SOURCE_PREFIX: &str = "cli:extract-conversation-facts";
 /// `TERMINAL_AUDIT_SOURCE`.
 const TERMINAL_SOURCE: &str = "cli:extract-conversation-facts:terminal:v2";
 /// `NON_EXTRACTABLE_AUDIT_SOURCE`.
@@ -220,12 +224,14 @@ pub struct TombstoneClaims {
     pub visibilities: Vec<Option<String>>,
     pub entity_slugs: Vec<Option<String>>,
     pub sources: Vec<Option<String>>,
+    pub valid_froms: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct TombstoneMatchArgs {
     pub source_id: String,
+    pub slug: String,
     pub claims: TombstoneClaims,
 }
 
@@ -670,8 +676,7 @@ impl Store {
             .max_by_key(|f| f.id);
         Ok(newest.map_or(Value::Null, |f| {
             json!({
-                "id": f.id,
-                "source_session": f.source_session,
+                "id": f.id, "source_session": f.source_session,
                 "hash": page.content_hash.unwrap_or_default(),
                 "effective_date": page.effective_date_us.map(iso),
             })
@@ -681,14 +686,11 @@ impl Store {
     /// `readConversationSlotValueHash(sourceId, entitySlug, dimension, validFrom)`.
     pub fn read_conversation_slot_value_hash(&self, a: &SlotValueArgs) -> Result<Value> {
         const OP: &str = "readConversationSlotValueHash";
-        no_nul(
-            OP,
-            &[
-                ("sourceId", &a.source_id),
-                ("entitySlug", &a.entity_slug),
-                ("dimension", &a.dimension),
-            ],
-        )?;
+        no_nul_pg(&[
+            a.source_id.as_str(),
+            a.entity_slug.as_str(),
+            a.dimension.as_str(),
+        ])?;
         let at = parse_iso(&a.valid_from).ok_or_else(|| {
             StoreError::invalid(format!(
                 "{OP}: invalid input syntax for type timestamp with time zone: \"{}\"",
@@ -710,7 +712,7 @@ impl Store {
         Ok(best.map_or(Value::Null, |f| json!({ "value_hash": f.value_hash })))
     }
 
-    /// `listPurgeTombstoneMatches(sourceId, claims)`.
+    /// `listPurgeTombstoneMatches(sourceId, slug, claims)`.
     pub fn list_purge_tombstone_matches(&self, a: &TombstoneMatchArgs) -> Result<Vec<Value>> {
         let c = &a.claims;
         let len = c
@@ -718,50 +720,90 @@ impl Store {
             .len()
             .max(c.visibilities.len())
             .max(c.entity_slugs.len())
-            .max(c.sources.len());
-        if a.source_id.contains('\0') {
-            return Ok(Vec::new());
+            .max(c.sources.len())
+            .max(c.valid_froms.len());
+        // Postgres refuses a NUL byte in any text parameter, whatever the claims hold, and the claim
+        // arrays are text parameters too: a NUL in any element is refused before a timestamp is cast.
+        no_nul_pg(&[a.source_id.as_str(), a.slug.as_str()])?;
+        for list in [
+            &c.facts,
+            &c.visibilities,
+            &c.entity_slugs,
+            &c.sources,
+            &c.valid_froms,
+        ] {
+            let texts: Vec<&str> = list.iter().flatten().map(String::as_str).collect();
+            no_nul_pg(&texts)?;
         }
         let at = |v: &[Option<String>], i: usize| v.get(i).cloned().flatten();
+        // `$7::timestamptz[]`: every element is parsed before any row is answered, as the array cast does.
+        let valid_froms = (0..len)
+            .map(|i| {
+                at(&c.valid_froms, i)
+                    .map(|t| parse_timestamptz(&t))
+                    .transpose()
+            })
+            .collect::<Result<Vec<Option<i64>>>>()?;
         let read = self.read()?;
         let matcher = WithdrawalMatcher::load(&*read)?;
+        let page = page_rows(&*read, &a.source_id, &a.slug)?;
+        let superseded: Vec<&FactRecord> = page
+            .iter()
+            .filter(|f| {
+                f.superseded_by.is_some() && f.source.starts_with(CONVERSATION_SOURCE_PREFIX)
+            })
+            .collect();
         let mut out = Vec::new();
-        for i in 0..len {
-            let (Some(fact), Some(visibility)) = (at(&c.facts, i), at(&c.visibilities, i)) else {
-                continue;
-            };
+        for (i, valid_from) in valid_froms.iter().copied().enumerate() {
+            let fact = at(&c.facts, i);
+            let visibility = at(&c.visibilities, i);
             let source = at(&c.sources, i);
-            // `NOT (source IN (...) AND fact IN (...))`: a NULL source makes a marker's test NULL,
-            // which drops the claim as a true test does.
-            if OUTCOME_MARKERS.contains(&fact.as_str())
-                && source
+            // `NOT (source IN (...) AND fact IN (...))` keeps a claim only when the test is true:
+            // the source is known to be outside the audit sources, or the claim is known not to be
+            // an outcome marker. A NULL on the other side makes the test NULL, which drops the claim.
+            let keep = source
+                .as_deref()
+                .is_some_and(|s| !AUDIT_ROW_SOURCES.contains(&s))
+                || fact
                     .as_deref()
-                    .is_none_or(|s| AUDIT_ROW_SOURCES.contains(&s))
-            {
+                    .is_some_and(|f| !OUTCOME_MARKERS.contains(&f));
+            if !keep {
                 continue;
             }
-            let hash = matcher.current(&fact);
             let entity = at(&c.entity_slugs, i);
-            let hit = match entity.as_deref() {
-                Some(e) if !e.contains('/') && !live_page(&*read, &a.source_id, e)? => {
-                    purge_hash_under(&*read, &a.source_id, &visibility, None, &hash)?
-                }
-                Some(e) => purge_hash_under(&*read, &a.source_id, &visibility, Some(e), &hash)?,
-                None => purge_hash_under(&*read, &a.source_id, &visibility, Some("*"), &hash)?,
+            let hash = fact.as_deref().map(|f| matcher.current(f));
+            let is_purged = match (&hash, visibility.as_deref()) {
+                (Some(hash), Some(visibility)) => match entity.as_deref() {
+                    Some(e) if !e.contains('/') && !live_page(&*read, &a.source_id, e)? => {
+                        purge_hash_under(&*read, &a.source_id, visibility, None, hash)?
+                    }
+                    Some(e) => purge_hash_under(&*read, &a.source_id, visibility, Some(e), hash)?,
+                    None => purge_hash_under(&*read, &a.source_id, visibility, Some("*"), hash)?,
+                },
+                _ => false,
             };
-            if hit {
-                out.push(json!({ "ord": i + 1 }));
-            }
+            let is_superseded = hash.as_ref().is_some_and(|hash| {
+                superseded.iter().any(|f| {
+                    f.entity_slug == entity
+                        && f.valid_from() == valid_from
+                        && matcher.current(&f.fact) == *hash
+                })
+            });
+            out.push(
+                json!({ "ord": i + 1, "is_purged": is_purged, "is_superseded": is_superseded }),
+            );
         }
         Ok(out)
     }
 
     /// `findSameClaimFenceRow(sourceId, slug, fact, source)`.
     pub fn find_same_claim_fence_row(&self, a: &SameClaimArgs) -> Result<Value> {
-        no_nul(
-            "findSameClaimFenceRow",
-            &[("sourceId", &a.source_id), ("slug", &a.slug)],
-        )?;
+        no_nul_pg(&[
+            a.source_id.as_str(),
+            a.slug.as_str(),
+            a.fact.as_str(),
+            a.source.as_deref().unwrap_or(""),
+        ])?;
         let Some(source) = a.source.as_deref() else {
             return Ok(Value::Null);
         };
@@ -783,7 +825,7 @@ impl Store {
     /// `findOntologyTwin(sourceId, slug, factId)`.
     pub fn find_ontology_twin(&self, a: &OntologyTwinArgs) -> Result<Value> {
         const OP: &str = "findOntologyTwin";
-        no_nul(OP, &[("sourceId", &a.source_id), ("slug", &a.slug)])?;
+        no_nul_pg(&[a.source_id.as_str(), a.slug.as_str()])?;
         let read = self.read()?;
         let Some(m) = fact_by_number(&*read, OP, "factId", a.fact_id)? else {
             return Ok(Value::Null);
@@ -881,7 +923,14 @@ impl Store {
 
     /// `readFactContext(sourceId, id)`: `{ context }` of the fact `id` of the source, null for none.
     pub fn read_fact_context(&self, a: &FactContextArgs) -> Result<Value> {
-        let id = super::bigint("readFactContext", "id", a.id)?;
+        no_nul_pg(&[a.source_id.as_str()])?;
+        // The id binds as the digits JavaScript prints for it, so one past 2^53 is the bigint those digits spell.
+        let id = js_bigint(a.id).ok_or_else(|| {
+            StoreError::invalid(format!(
+                "readFactContext: invalid input syntax for type bigint: \"{}\" (id)",
+                a.id
+            ))
+        })?;
         let read = self.read()?;
         let Ok(id) = u64::try_from(id) else {
             return Ok(Value::Null);
@@ -1315,5 +1364,53 @@ mod tests {
         assert_eq!(read("default", id), json!({ "context": "a context" }));
         assert_eq!(read("other", id), Value::Null);
         assert_eq!(read("default", id + 1000.0), Value::Null);
+    }
+
+    #[test]
+    fn a_fact_context_reads_an_id_past_2_pow_53_by_its_printed_digits() {
+        let store = store();
+        store
+            .configure_seed_fingerprint_context("high-id", "en-us-v1")
+            .unwrap();
+        store
+            .import_relation("high-id", "sources", Vec::new())
+            .unwrap();
+        // 2**62 prints as 4611686018427388000, so that is the id a JavaScript caller means.
+        let row: std::collections::BTreeMap<String, Option<String>> = [
+            ("id", "4611686018427388000"),
+            ("source_id", "default"),
+            ("fact", "a high claim"),
+            ("source", "fixture"),
+            ("visibility", "world"),
+            ("entity_slug", "people/x"),
+            ("context", "ctx high id"),
+            ("created_at", "2026-01-01 00:00:00+00"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), Some(v.to_string())))
+        .collect();
+        store
+            .import_relation("high-id", "facts", vec![row])
+            .unwrap();
+        let read = |source_id: &str, id: f64| {
+            store
+                .read_fact_context(&FactContextArgs {
+                    source_id: source_id.into(),
+                    id,
+                })
+                .unwrap()
+        };
+        let high = 4_611_686_018_427_387_904_f64;
+        assert_eq!(read("default", high), json!({ "context": "ctx high id" }));
+        assert_eq!(read("other", high), Value::Null);
+        assert_eq!(read("default", high - 1024.0), Value::Null);
+        assert!(
+            store
+                .read_fact_context(&FactContextArgs {
+                    source_id: "default".into(),
+                    id: 0.5,
+                })
+                .is_err()
+        );
     }
 }

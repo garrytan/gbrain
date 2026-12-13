@@ -11,6 +11,9 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { MARKDOWN_CHUNKER_VERSION } from '../../src/core/chunkers/recursive.ts';
 import { loadRepairBusySet, repairBusy } from '../../src/core/persistence/repair-busy.ts';
 import { settleRejectionExact } from '../helpers/parity-rejections.ts';
+import { requireReindexConsent } from '../../src/core/reindex-consent.ts';
+import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
+import { OperationError } from '../../src/core/ops/contract.ts';
 
 const { parityTest, selected } = parityArms(testBackends());
 const reached = new Set<string>();
@@ -168,4 +171,52 @@ parityTest('listFactRowsByIds returns whole rows with the SQL fence columns and 
   expect(other.map(r => Number(r.id))).toEqual([elsewhere]);
   const stable = rows.map(row => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, GENERATED_IDS.has(k) ? (v == null ? v : '<id>') : v instanceof Date ? '<date>' : v])));
   return { stable, other: other.length };
+});
+
+/** The consent text a reindex shows (the refusal JSON with its model and cost lines), or the run's plan when it would not ask. */
+async function reindexQuote(e: BrainEngine, backend: string, args: string[], type: string | null, target: number): Promise<unknown> {
+  try {
+    const granted = await requireReindexConsent(e, { args, type, target, interactive: false });
+    return { granted: granted === null ? null : { plan: granted.plan, cap_usd: granted.auth.cap_usd, via: granted.auth.via } };
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`requireReindexConsent: typed refusal is a parity failure on ${backend}`);
+    if (!(error instanceof OperationError)) throw error;
+    return { refused: error.toJSON(), consent: (error as { consent?: unknown }).consent ?? null };
+  }
+}
+
+parityTest('the reindex consent text names the same pages, model, cost and cap on every arm', { methods: ['readReindexSpendInputs'] }, async (e, backend) => {
+  const page = (compiled_truth: string, type = 'note') => ({ type, title: 'T', compiled_truth, timeline: '' } as never);
+  await strict(backend, 'setup', async () => {
+    await e.putPage('notes/rq-one', page('Body of the first note, long enough to cost a little.'));
+    await e.putPage('notes/rq-two', page('A second note with héllo wörld ✓ in it.'));
+    await e.putPage('people/rq-person', page('A person page.', 'person'));
+  });
+  configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'sk-fake-reindex-parity' } });
+  try {
+    // Each quote runs readReindexSpendInputs; `reached` records it once a quote returns or refuses as a consent ask.
+    const quote = async (args: string[], type: string | null, target: number) => {
+      const out = await reindexQuote(e, backend, args, type, target);
+      reached.add(`${backend}:readReindexSpendInputs`);
+      return out;
+    };
+    const ask = await quote(['--markdown'], null, 3);
+    const people = await quote(['--markdown', '--type', 'person'], 'person', 1);
+    const limited = await quote(['--markdown', '--limit', '2'], null, 2);
+    const capped = await quote(['--markdown', '--max-usd', '0.0000000001'], null, 3);
+    await strict(backend, 'setup', () => e.setConfig('pricing.overrides', JSON.stringify({ 'openai:text-embedding-3-small': 0.5 })));
+    const custom = await quote(['--markdown'], null, 3);
+    const approved = await quote(['--markdown', '--yes'], null, 3);
+    for (const [label, value] of Object.entries({ ask, people, limited, custom })) {
+      expect((value as { refused?: { code?: string } }).refused?.code, label).toBe('confirmation_required');
+    }
+    expect((capped as { refused?: { code?: string } }).refused?.code).toBe('cost_cap_exceeded');
+    expect(JSON.stringify(custom)).toContain('custom rate $0.50');
+    // `--yes` is granted outright: a refusal would carry `refused`, not `granted`, and must not pass for approval.
+    expect(approved).toMatchObject({ granted: { via: 'yes', plan: { pages: 3 } } });
+    expect((approved as { refused?: unknown }).refused).toBeUndefined();
+    return { ask, people, limited, capped, custom, approved };
+  } finally {
+    resetGateway();
+  }
 });

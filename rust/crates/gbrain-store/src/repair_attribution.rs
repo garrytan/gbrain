@@ -16,10 +16,10 @@ use crate::error::{Result, StoreError};
 use crate::facts::{read_fact, source_rows, store_fact_attribution};
 use crate::journal::RequestRecord;
 use crate::kv::KvRead;
-use crate::pages::{PageRecord, all_pages, proven_revision_actor, read_page_by_id};
+use crate::pages::{PageRecord, VersionRecord, all_pages, proven_revision_actor, read_page_by_id};
 use crate::persistence::all_requests;
 use crate::trust::tier_reads::all_versions;
-use crate::{keys, put_json};
+use crate::{get_json, keys, put_json};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -111,6 +111,8 @@ impl Proof {
 /// committed requests that prove it.
 struct Entry {
     id: u64,
+    /// The page a version row belongs to, so the fill reads its record by key; none for a page or fact row.
+    version_page: Option<u64>,
     source_id: String,
     slug: String,
     proofs: Vec<Proof>,
@@ -147,6 +149,7 @@ fn unfilled_entries(read: &dyn KvRead, table: &str, source_ids: &[String]) -> Re
                         .unwrap_or_default();
                     out.push(Entry {
                         id: f.id,
+                        version_page: None,
                         source_id: f.source_id.clone(),
                         slug: String::new(),
                         proofs,
@@ -183,6 +186,7 @@ fn unfilled_entries(read: &dyn KvRead, table: &str, source_ids: &[String]) -> Re
             if receipt.request_id.is_none() && receipt.principal_kind.is_none() {
                 out.push(Entry {
                     id: p.id,
+                    version_page: None,
                     source_id: p.source_id.clone(),
                     slug: p.slug.clone(),
                     proofs: proven(&p.source_id, &p.knowledge_revision),
@@ -204,6 +208,7 @@ fn unfilled_entries(read: &dyn KvRead, table: &str, source_ids: &[String]) -> Re
         if written.request_id.is_none() && written.principal_kind.is_none() {
             out.push(Entry {
                 id: v.id,
+                version_page: Some(v.page_id),
                 source_id: page.source_id.clone(),
                 slug: page.slug.clone(),
                 proofs: proven(&page.source_id, &v.knowledge_revision),
@@ -283,6 +288,8 @@ impl Store {
         last: i64,
     ) -> Result<Value> {
         let table = checked_table(table)?;
+        let source_texts: Vec<&str> = source_ids.iter().map(String::as_str).collect();
+        crate::pg_input::no_nul_pg(&source_texts)?;
         let read = self.read()?;
         let rows = proven_in_range(&*read, table, source_ids, first, last)?;
         Ok(Value::Array(
@@ -309,6 +316,9 @@ impl Store {
         last: i64,
     ) -> Result<Value> {
         let table = checked_table(table)?;
+        // Refuse the whole list before the first write, as the one statement does: no source is filled.
+        let source_texts: Vec<&str> = source_ids.iter().map(String::as_str).collect();
+        crate::pg_input::no_nul_pg(&source_texts)?;
         self.write(|tx| {
             let rows = proven_in_range(&*tx, table, source_ids, first, last)?;
             let mut filled = Vec::new();
@@ -317,16 +327,28 @@ impl Store {
                 let stored = match table {
                     "pages" => match read_page_by_id(&*tx, entry.id)? {
                         Some(mut page) => {
-                            page.revision_receipt = actor;
+                            // `gbrain_stamp_revision_attribution` keeps the whole old triple while any of its
+                            // fields is set (a row imported with only a principal id): the row is still
+                            // returned as filled, and still unfilled.
+                            let old = &page.revision_receipt;
+                            if old.request_id.is_none()
+                                && old.principal_kind.is_none()
+                                && old.principal_id.is_none()
+                            {
+                                page.revision_receipt = actor;
+                            }
                             put_json(tx, &keys::page(&page.source_id, &page.slug), &page)?;
                             true
                         }
                         None => false,
                     },
-                    "page_versions" => match all_versions(&*tx)?
-                        .into_iter()
-                        .find(|v| v.id == entry.id)
-                    {
+                    "page_versions" => match match entry.version_page {
+                        Some(page_id) => {
+                            get_json::<VersionRecord>(&*tx, &keys::version(page_id, entry.id))?
+                                .filter(|v| v.id == entry.id && v.page_id == page_id)
+                        }
+                        None => None,
+                    } {
                         Some(mut version) => {
                             version.receipt.written = actor;
                             put_json(tx, &keys::version(version.page_id, version.id), &version)?;
@@ -336,9 +358,18 @@ impl Store {
                     },
                     _ => match read_fact(&*tx, entry.id)? {
                         Some(mut fact) => {
-                            fact.receipt.write_request_id = actor.request_id;
-                            fact.receipt.write_principal_kind = actor.principal_kind;
-                            fact.receipt.write_principal_id = actor.principal_id;
+                            // `gbrain_stamp_write_attribution` keeps the whole old triple while any of its
+                            // fields is set (a row imported with only a principal id): the row is still
+                            // returned as filled, and still unfilled.
+                            let receipt = &mut fact.receipt;
+                            if receipt.write_request_id.is_none()
+                                && receipt.write_principal_kind.is_none()
+                                && receipt.write_principal_id.is_none()
+                            {
+                                receipt.write_request_id = actor.request_id;
+                                receipt.write_principal_kind = actor.principal_kind;
+                                receipt.write_principal_id = actor.principal_id;
+                            }
                             store_fact_attribution(tx, &fact)?;
                             true
                         }
@@ -353,3 +384,6 @@ impl Store {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

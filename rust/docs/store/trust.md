@@ -472,10 +472,15 @@ The store serves the purge statements of src/core/engine-sql/belief-purge.ts
   id after the cursor; a NaN cursor, or one past the last id, answers none. The member serves one statement of
   engine-sql/facts-purge.ts, so it keeps the `facts` refusal class there; its case is in `belief-purge-probes.test.ts`.
 - `readPurgeReplaySchema` reads nothing of its own (its only store call is the `pingStoreWith` liveness round trip): the
-  store always has the live schema, so every probed table and column is present, and a listed store is kept when it
-  names a table or view both SQL engines have, spelled as `to_regclass` resolves it (an unquoted identifier in any case,
-  bare or `public.`-qualified). Any other name (an index, a sequence, a partition, another schema, a quoted spelling, a
-  table one SQL engine lacks) refuses, since the SQL probe resolves it against a catalog the store does not model.
+  store always has the live schema, so every probed table and column is present. A listed store is kept, in the order
+  and spelling given, when `to_regclass` would find it: the adapter reads the name as Postgres does (double-quoted
+  parts with `""` for a quote, unquoted parts folded to lower case, an optional `public.` qualifier, spaces around the
+  parts, parts cut to 63 bytes) and looks it up among the tables, views, indexes and sequences of the public schema. A
+  name that is no relation (text that is not a name, another schema, an unknown name) is dropped, and a name of four or
+  more parts raises Postgres's `42601` error. A name that resolves to something the store does not model refuses with
+  `engine_capability_missing`, naming it: a system catalog relation (`pg_catalog`, `information_schema`, `pg_toast`, or a
+  bare name starting `pg_`), a three-part name, a relation only one SQL engine has (`planner_stats_state`), and a name
+  with a vertical tab that PGLite's Postgres 17 and Postgres 16 read differently.
 - Pinned by `test/engine-parity/belief-purge-probes.test.ts` on every arm and by the unit tests in each module.
 
 ## The belief-ledger half of a purge (`trust::belief_purge_ledger`)

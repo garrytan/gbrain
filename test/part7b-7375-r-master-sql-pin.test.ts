@@ -74,6 +74,9 @@ test('failed-writes.ts plain reads are master\'s text and binds', async () => {
   ]);
 });
 
+/** repair/failed-writes.ts dispositions' supersession read at master, with supersessionSql('r', 'c') and supersessionOrderSql('r', 'c') rendered. */
+const SUPERSEDING = "SELECT r.id::text, c.state, c.operation, c.same_intent FROM persistence_requests r CROSS JOIN LATERAL (SELECT c.state, c.operation, c.digest=r.digest AS same_intent\n        FROM persistence_requests c WHERE (c.source_id=r.source_id AND c.slug=r.slug AND c.sequence>r.sequence AND (\n    (c.digest=r.digest AND c.state IN ('committed','failed','queued','running','recovering'))\n    OR (c.state IN ('committed','queued','running','recovering') AND (c.operation IN ('delete_page','purge_page') OR r.operation='put_page'))\n    OR (r.slug='__managed_sync_checkpoint__' AND r.operation='submit_job' AND c.state='committed' AND c.operation='submit_job'\n      AND COALESCE((SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=r.id),'managed_sync_checkpoint')='managed_sync_checkpoint'\n      AND COALESCE(c.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint')\n    OR (r.operation='put_page' AND c.state='failed' AND c.operation='put_page' AND COALESCE(NOT (c.intent ? 'kind'), false))\n    OR (r.operation='submit_job' AND c.state='committed'\n      AND (c.operation IN ('put_page','edit_page','append_page','delete_page','purge_page') OR (c.operation='submit_job' AND c.worktree_id IS NOT NULL\n        AND (r.slug<>'__managed_sync_checkpoint__' OR c.intent->>'kind' IN ('managed_sync_import','managed_sync_delete'))))\n      AND (SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=r.id) IN ('managed_sync_import','managed_sync_delete'))\n    OR (r.operation='submit_job' AND c.operation='submit_job' AND c.state='committed' AND COALESCE(c.intent ? 'retryOf', false)\n      AND EXISTS (SELECT 1 FROM persistence_requests k, persistence_requests cc WHERE k.id=r.id AND cc.sequence=c.sequence\n        AND k.intent->>'kind' IN ('connector_v2_import','connector_v2_delete','connector_v2_checkpoint')\n        AND cc.intent->>'kind'=k.intent->>'kind' AND cc.principal_kind=k.principal_kind AND cc.principal_id=k.principal_id\n        AND cc.source_incarnation=k.source_incarnation\n        AND EXISTS (WITH RECURSIVE lineage(request_id, sequence, intent, depth) AS (\n            SELECT cc.request_id, cc.sequence, cc.intent, 0\n            UNION ALL\n            SELECT p.request_id, p.sequence, p.intent, l.depth+1 FROM lineage l JOIN persistence_requests p\n              ON p.principal_kind=k.principal_kind AND p.principal_id=k.principal_id\n              AND p.request_id=CASE WHEN l.intent->>'retryOf' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN (l.intent->>'retryOf')::uuid END\n            WHERE l.depth<32 AND p.sequence<l.sequence AND p.source_id=k.source_id\n              AND p.source_incarnation=k.source_incarnation AND p.operation=k.operation AND p.slug=k.slug AND p.intent->>'kind'=k.intent->>'kind')\n          SELECT 1 FROM lineage WHERE request_id=k.request_id))))) ORDER BY (c.digest=r.digest AND c.state='committed') DESC, (c.digest=r.digest) DESC, c.sequence LIMIT 1) c WHERE r.id = ANY($1::uuid[])";
+
 test('failed-writes.ts later-request counts, admitted ids and supersession are master\'s text and binds', async () => {
   const { exec, calls } = recorder([[], [], []]);
   await r.listLaterRequestCounts(exec as never, ['u']);
@@ -85,8 +88,12 @@ test('failed-writes.ts later-request counts, admitted ids and supersession are m
     { text: 'SELECT request_id::text AS request_id FROM persistence_requests WHERE request_id=ANY($1::uuid[])', params: [['i']] },
   ]);
   expect(calls[2]!.params).toEqual([['u']]);
-  expect(calls[2]!.text).toContain('CROSS JOIN LATERAL');
+  sameStatements([calls[2]!], [{ text: SUPERSEDING, params: [['u']] }]);
 });
+
+/** repair/failed-writes.ts lostCallerWrites' two reads at master, with GUARD_REFUSAL_SQL('r') and DRIFT_REFUSAL_SQL('r') rendered. */
+const LOST_CALLER_WRITES = "SELECT r.id::text, r.request_id::text, r.source_id, r.slug, r.operation, r.digest, r.sequence::text,\n        CASE WHEN r.state='conflict' THEN 'source_changed' ELSE 'writer_guard' END AS reason,\n        (r.operation='remember' AND jsonb_typeof(r.intent->'entity_slug') IS DISTINCT FROM 'string') AS unpinned,\n        (r.operation='put_page' AND jsonb_typeof(r.intent->'expected_revision')='string' AND r.intent->>'expected_revision' IS DISTINCT FROM\n          (SELECT p.knowledge_revision::text FROM pages p WHERE p.source_id=r.source_id AND p.slug=r.slug AND p.deleted_at IS NULL)) AS stale_revision\n      FROM persistence_requests r\n      WHERE r.source_id = ANY($1::text[]) AND NOT r.compacted AND r.intent IS NOT NULL AND ((r.state='failed' AND (r.error_code='writer_coordinator_required'\n  OR (r.error_code='storage_error' AND r.error_message LIKE 'Publication failed (P0001)%'))) OR (r.state='conflict' AND r.error_code='source_changed')) AND r.operation = ANY($2::text[]) AND NOT (r.operation='put_page' AND r.intent ? 'kind')\n      ORDER BY r.sequence";
+const COMPACTED_CALLER_REFUSALS = "SELECT count(*)::int AS count FROM persistence_requests r\n      WHERE r.source_id = ANY($1::text[]) AND r.compacted AND ((r.state='failed' AND (r.error_code='writer_coordinator_required'\n  OR (r.error_code='storage_error' AND r.error_message LIKE 'Publication failed (P0001)%'))) OR (r.state='conflict' AND r.error_code='source_changed')) AND r.operation = ANY($2::text[])";
 
 test('failed-writes.ts refused-write censuses bind the source ids and operations in master\'s order', async () => {
   const { exec, calls } = recorder([[], [{ count: 3 }]]);
@@ -96,6 +103,10 @@ test('failed-writes.ts refused-write censuses bind the source ids and operations
   expect(calls[1]!.params).toEqual([['s'], ['put_page']]);
   expect(calls[0]!.text).toContain("jsonb_typeof(r.intent->'entity_slug') IS DISTINCT FROM 'string'");
   expect(calls[0]!.text).toContain('ORDER BY r.sequence');
+  sameStatements(calls, [
+    { text: LOST_CALLER_WRITES, params: [['s'], ['put_page']] },
+    { text: COMPACTED_CALLER_REFUSALS, params: [['s'], ['put_page']] },
+  ]);
 });
 
 // ---- attribution-backfill.ts (text from `git show 509054b0be:src/core/repair/attribution-backfill.ts`; the proof joins are pinned in part7b-7375-s-master-sql-pin.test.ts) ----

@@ -9,7 +9,7 @@ import type { PageKind } from '../../types.ts';
 import type { StoreBrain } from '../store.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { storeCall, type StoreMember } from './common.ts';
-import { checkPgIntegers } from './pg-integer.ts';
+import { checkPgInteger, checkPgIntegers, checkPgLimit } from './pg-integer.ts';
 import { withDates } from '../store-codec.ts';
 import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
 import { storePageTextPolicy } from './private-provenance.ts';
@@ -160,8 +160,12 @@ export const readFenceHoldFiles: Member<'readFenceHoldFiles'> = (brain, sourceId
 export const listRecordedFenceItemKeys: Member<'listRecordedFenceItemKeys'> = (brain, key, itemKeys) =>
   call('listRecordedFenceItemKeys', () => brain.listRecordedFenceItemKeys(key, [...itemKeys]), { sourceId: key.sourceId });
 export const hasBodylessPageVersion: Member<'hasBodylessPageVersion'> = (brain, sourceId, slug) => call('hasBodylessPageVersion', () => brain.hasBodylessPageVersion(sourceId, slug), { sourceId });
-export const listFenceVersionBodies: Member<'listFenceVersionBodies'> = (brain, sourceId, slug, before, limit) =>
-  call('listFenceVersionBodies', () => brain.listFenceVersionBodies(sourceId, slug, before, limit), { sourceId });
+/** `$3::bigint` and `LIMIT $4`, read in that order, as Postgres reads the text bound for each. */
+export const listFenceVersionBodies: Member<'listFenceVersionBodies'> = async (brain, sourceId, slug, before, limit) => {
+  if (before != null) checkPgInteger('int8', before);
+  checkPgLimit(limit);
+  return call('listFenceVersionBodies', () => brain.listFenceVersionBodies(sourceId, slug, before, limit), { sourceId });
+};
 
 /** The store answers the whole `page_versions` row; `snapshot_at` reads as the Date a SQL engine returns. */
 export const readPageVersion: Member<'readPageVersion'> = async (brain, versionId, pageId) => {

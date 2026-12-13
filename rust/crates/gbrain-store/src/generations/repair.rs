@@ -18,7 +18,6 @@ use super::{
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::page_rows;
 use crate::kv::{KvRead, collect_prefix};
-use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::pg_input::{no_nul_pg, parse_timestamptz};
 use crate::{Store, keys};
@@ -100,7 +99,7 @@ fn check_selection<'a>(
         .map(String::as_str)
         .chain(kinds.iter().copied())
     {
-        no_nul(op, &[("argument", text)])?;
+        no_nul_pg(&[text])?;
     }
     filter.check(op)
 }
@@ -368,7 +367,7 @@ impl Store {
     pub fn delete_orphaned_fence_hold_row(&self, key: &OrphanedHoldKey) -> Result<bool> {
         const OP: &str = "deleteOrphanedFenceHoldRow";
         for text in [&key.source_id, &key.kind, &key.owner_key, &key.hold_id] {
-            no_nul(OP, &[("argument", text)])?;
+            no_nul_pg(&[text])?;
         }
         let id = int8(OP, "id", key.id)?;
         let Ok(id) = u64::try_from(id) else {

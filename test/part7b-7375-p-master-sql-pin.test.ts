@@ -144,13 +144,16 @@ test('readSourceDeleteImpact runs the master statements in order, reads files on
   expect(await purge.readSourceDeleteImpact(missingFacts, 's')).toEqual({ id: 's', name: 'S', pages: 0, chunks: 0, embeddings: 0, files: 0, facts: 0 });
 });
 
+/** uncommitted-deletions.ts scanUncommittedDeletions' tombstone read at master; master sent `LIMIT ${window + 1}`. */
+const TOMBSTONES = (limit: number): string => "SELECT p.id, p.slug, p.source_path, p.source_uri, p.deleted_at, p.knowledge_revision::text AS revision, (EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op = 'sync-delete-tombstone'\n      AND sdt.fingerprint = p.id::text AND p.deleted_at = (sdt.completed_keys->0->>'deleted_at')::timestamptz)\n    OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE sdr.source_id = p.source_id AND sdr.slug = p.slug AND sdr.page_id = p.id\n      AND sdr.intent IS NOT NULL AND NOT sdr.compacted AND sdr.state = 'committed' AND sdr.intent->>'kind' = 'managed_sync_delete'\n      AND sdr.completed_at >= p.deleted_at)) AS by_sync\n    FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NOT NULL AND NULLIF(btrim(p.source_path), '') IS NOT NULL AND ($2::bigint IS NULL OR p.id < $2::bigint)\n    ORDER BY p.id DESC LIMIT " + limit;
+
 test('listFileTombstones keeps the master statement, its limit and its cursor bind, and reads each row as the caller did', async () => {
   const { raw, calls } = recorder([{ id: '9', slug: 'notes/a', source_path: 'a.md', source_uri: undefined, deleted_at: new Date('2026-01-02T03:04:05.678Z'), revision: 'r', by_sync: true }]);
   expect(await purge.listFileTombstones(raw, 'src', { before: 10, limit: 5 })).toEqual([
     { id: 9, slug: 'notes/a', source_path: 'a.md', source_uri: null, deleted_at: '2026-01-02T03:04:05.678Z', revision: 'r', by_sync: true }]);
-  sameStatements(calls, [{ text: "SELECT p.id, p.slug, p.source_path, p.source_uri, p.deleted_at, p.knowledge_revision::text AS revision, (EXISTS (SELECT 1 FROM op_checkpoints sdt WHERE sdt.op = 'sync-delete-tombstone'\n      AND sdt.fingerprint = p.id::text AND p.deleted_at = (sdt.completed_keys->0->>'deleted_at')::timestamptz)\n    OR EXISTS (SELECT 1 FROM persistence_requests sdr WHERE sdr.source_id = p.source_id AND sdr.slug = p.slug AND sdr.page_id = p.id\n      AND sdr.intent IS NOT NULL AND NOT sdr.compacted AND sdr.state = 'committed' AND sdr.intent->>'kind' = 'managed_sync_delete'\n      AND sdr.completed_at >= p.deleted_at)) AS by_sync\n    FROM pages p WHERE p.source_id=$1 AND p.deleted_at IS NOT NULL AND NULLIF(btrim(p.source_path), '') IS NOT NULL AND ($2::bigint IS NULL OR p.id < $2::bigint)\n    ORDER BY p.id DESC LIMIT 5", params: ['src', 10] }]);
+  sameStatements(calls, [{ text: TOMBSTONES(5), params: ['src', 10] }]);
   const first = recorder();
   await purge.listFileTombstones(first.raw, 'src', { before: null, limit: 0 });
-  sameStatements(first.calls, [{ text: first.calls[0]!.text.replace(/LIMIT \$\d+/, 'LIMIT 1'), params: ['src', null, null, 1] }]);
+  sameStatements(first.calls, [{ text: TOMBSTONES(1), params: ['src', null] }]);
   expect(first.calls[0]!.params).toEqual(['src', null, null, 1]);
 });
