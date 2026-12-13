@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1488/1689
+# covered: 1490/1691
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -140,7 +140,7 @@
 # connector_attempt_direct: 1/1
 # source_share_direct: 1/1
 # oauth_codes_direct: 3/3
-# unbound_tokens_direct: 1/1
+# unbound_tokens_direct: 2/2
 # access_setup_members: 6/6
 # lexical_reads_direct: 2/2
 # access_prefix_direct: 1/1
@@ -216,7 +216,7 @@
 # page_purge_scrubs_direct: 3/3
 # sync_admission_direct: 3/3
 # fact_write_reads_direct: 2/2
-# receipt_diagnostics_direct: 4/4
+# receipt_diagnostics_direct: 5/5
 # checkpoint_validation_direct: 3/3
 # generation_reads_direct: 4/4
 # generation_ledger_members: 18/18
@@ -925,6 +925,7 @@ deleteOauthCode	oauth_codes_direct	yes	2	no	yes	yes	serves
 readOauthCodeForUpdate	oauth_codes_direct	yes	2	no	yes	yes	serves
 insertOauthCode	oauth_codes_direct	yes	4	no	yes	yes	serves
 listUnboundTokenNames	unbound_tokens_direct	yes	3	no	yes	yes	serves
+listServesUnboundTokenNames	unbound_tokens_direct	yes	1	no	yes	yes	serves
 listUnboundClientIds	access_setup_members	yes	2	no	yes	yes	serves
 readLiveAccessToken	access_setup_members	yes	2	no	yes	yes	serves
 recordTokenSetupReads	access_setup_members	yes	2	no	yes	yes	serves
@@ -1075,7 +1076,8 @@ computeFactFingerprints	fact_write_reads_direct	yes	5	no	yes	yes	serves
 readReceiptBudget	receipt_diagnostics_direct	yes	2	no	yes	yes	serves
 listCompactableReceipts	receipt_diagnostics_direct	yes	2	no	yes	yes	serves
 listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
-listRefusalBreakerRows	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
+listRefusalBreakerRows	receipt_diagnostics_direct	yes	2	no	yes	yes	serves
+listSuppressedWriteRows	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 readIncompleteSyncReceipt	checkpoint_validation_direct	yes	3	no	yes	yes	serves
 readOpenPassWork	checkpoint_validation_direct	yes	3	no	yes	yes	serves
 readIncompleteSyncReceiptRows	checkpoint_validation_direct	yes	3	no	yes	yes	serves
@@ -1309,7 +1311,7 @@ shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 readAdmissionRate	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 lockPersistenceCounters	persistence_journal	yes	14	no	yes	yes	refuses:persistence_journal
-insertWriteRequest	persistence_journal	yes	15	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	16	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	yes	13	no	yes	yes	refuses:persistence_journal
 lockWriteRequest	persistence_journal	yes	3	no	yes	yes	refuses:persistence_journal
@@ -1317,7 +1319,7 @@ completeWriteRow	persistence_journal	yes	8	no	yes	yes	refuses:persistence_journa
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	25	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	26	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	2	no	yes	yes	refuses:persistence_journal
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal

@@ -94,6 +94,19 @@ describe('the collation_order_differs report', () => {
     expect(r.sites.reordered.map(s => s.command)).toContain(command);
   });
 
+  // The three callers that print master's order again (test/engine-parity/text-order-pin.test.ts): the Rust engine keeps byte order.
+  for (const [command, key, cls, site] of [
+    ['gbrain access serves several --owner (unbound tokens)', 'name', 'reordered', 'src/core/engine-sql/access-setup.ts:13'],
+    ['gbrain quarantine clear (sources holding the slug)', 'source_id', 'reordered', 'src/core/engine-sql/part7b-71b.ts:378'],
+    ['gbrain doctor maintenance_write_drift (writes the refusal breaker holds back)', 'slug (LIMIT 20)', 'capped', 'src/core/engine-sql/doctor-persistence.ts:159'],
+  ] as const) {
+    test(`${command} is a listed ${cls} site: master sorts by the database collation`, () => {
+      expect(COLLATION_SITES.find(s => s.command === command)).toMatchObject({ key, class: cls, site });
+      const r = collationReport('postgres', probe('en_US.UTF-8', 'c'));
+      expect(r.sites[cls].map(s => s.command)).toContain(command);
+    });
+  }
+
   test('every site names its command, its sort and one class; the unchanged sites are counted, not listed', () => {
     for (const s of COLLATION_SITES) {
       expect(s.command.length).toBeGreaterThan(3);

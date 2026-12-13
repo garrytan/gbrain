@@ -82,6 +82,8 @@ export interface LedgerMembers {
   readOauthCodeForUpdate(codeHash: string, clientId: string): Promise<OauthCodeRow | null>;
   insertOauthCode(row: OauthCodeInsert): Promise<void>;
   listUnboundTokenNames(): Promise<string[]>;
+  /** listUnboundTokenNames in the order master's `gbrain access serves` printed (the database collation; byte order on PGLite and Rust). */
+  listServesUnboundTokenNames(): Promise<string[]>;
   listUnboundClientIds(): Promise<string[]>;
   readLiveAccessToken(name: string): Promise<LiveAccessTokenRow | null>;
   recordTokenSetupReads(name: string, reads: readonly string[]): Promise<void>;

@@ -24,7 +24,7 @@ import type { WriteRequest } from '../persistence/model.ts';
 /** Every member of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw (BOUNDED_TYPED_READS). */
 export const DOCTOR_PERSISTENCE_MEMBERS: readonly string[] = [
   'listCapacityCounters', 'listOutstandingHolders', 'countPersistenceRequestRows', 'listLifetimeCounters', 'readAdmissionSample',
-  'listRunningRequestStalls', 'readLiveConsumerSummary', 'readCounterDrift', 'readMaxRequestSequence', 'listRefusalBreakerRows',
+  'listRunningRequestStalls', 'readLiveConsumerSummary', 'readCounterDrift', 'readMaxRequestSequence', 'listRefusalBreakerRows', 'listSuppressedWriteRows',
   'listRecentDriftReceiptSlugs', 'listOlderDriftReceiptSlugs', 'readPublicationRefusals', 'countParkedEffects', 'listParkedEffects',
   'listGitPushHoldRows', 'listStalledCatchupRows', 'listParkedGroupRows', 'readStaleEmbeddingCounts', 'listStaleEmbeddingEffects',
   'listOrphanBindingRows', 'readPersistenceBrainIdText', 'listWorktreeIds', 'listManagedRoots', 'listUnboundSourcePages',
@@ -149,6 +149,17 @@ const REFUSAL_BREAKER_SQL = `SELECT slug,error_code,
 /** Maintenance submit_job slugs refused `threshold` times or more with the same write and code inside `windowHours`. */
 export async function listRefusalBreakerRows(raw: EngineRawRead, sourceId: string, windowHours: number, threshold: number, limit: number): Promise<RefusalBreakerRow[]> {
   return raw<RefusalBreakerRow>(REFUSAL_BREAKER_SQL, [sourceId, windowHours, threshold, limit]);
+}
+
+/** Master's caller statement for the refusal breaker's held-back list (refusal-breaker.ts listSuppressedWrites): slugs in the database collation. */
+const SUPPRESSED_WRITES_SQL = `SELECT slug,error_code,
+      count(*)::text AS refusals,(array_agg(request_id::text ORDER BY sequence DESC))[1] AS last_request_id,(array_agg(error_detail->>'origin' ORDER BY sequence DESC))[1] AS cause
+    FROM persistence_requests WHERE source_id=$1 AND intent IS NOT NULL AND NOT compacted AND operation='submit_job' AND state IN ('failed','conflict')
+      AND error_code IS NOT NULL AND completed_at > now()-($2::double precision*interval '1 hour')
+    GROUP BY slug,digest,error_code HAVING count(*) >= $3 ORDER BY slug LIMIT $4`;
+/** The rows of listRefusalBreakerRows in the order master's doctor printed them (slug in the database collation), cut by `limit`. */
+export async function listSuppressedWriteRows(raw: EngineRawRead, sourceId: string, windowHours: number, threshold: number, limit: number): Promise<RefusalBreakerRow[]> {
+  return raw<RefusalBreakerRow>(SUPPRESSED_WRITES_SQL, [sourceId, windowHours, threshold, limit]);
 }
 
 const RECENT_DRIFT_SLUGS_SQL = `SELECT slug, count(*) OVER ()::int AS total FROM (

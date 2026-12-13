@@ -35,6 +35,7 @@ export const ACCESS_MEMBERS = {
   countPeopleFolderPages: 'access_control',
   filterUnarchivedSourceIds: 'access_control',
   listUnboundTokenNames: 'access_control',
+  listServesUnboundTokenNames: 'access_control',
   listUnboundClientIds: 'access_control',
   readLiveAccessToken: 'access_control',
   recordTokenSetupReads: 'access_control',

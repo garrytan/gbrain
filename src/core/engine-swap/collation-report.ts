@@ -46,6 +46,12 @@ export const COLLATION_SITES: readonly CollationSite[] = [
     note: 'OAuth client ids bound to no member that differ in case or punctuation change order' },
   { command: 'gbrain sources unfederate (member keys still reading the source)', site: 'src/core/engine-sql/access-setup.ts:9', key: 'name', class: 'reordered',
     note: 'member key names that differ in case or punctuation change order' },
+  { command: 'gbrain access serves several --owner (unbound tokens)', site: 'src/core/engine-sql/access-setup.ts:13', key: 'name', class: 'reordered',
+    note: 'token names bound to no member that differ in case or punctuation change order' },
+  { command: 'gbrain quarantine clear (sources holding the slug)', site: 'src/core/engine-sql/part7b-71b.ts:378', key: 'source_id', class: 'reordered',
+    note: 'source ids that differ in case or punctuation change order in the ambiguous-slug error' },
+  { command: 'gbrain doctor maintenance_write_drift (writes the refusal breaker holds back)', site: 'src/core/engine-sql/doctor-persistence.ts:159', key: 'slug (LIMIT 20)', class: 'capped',
+    note: 'slugs that differ in case or punctuation change order, and a list cut at its limit can keep other slugs' },
   { command: 'decide review lane (internal queue)', site: 'src/core/engine-sql/decide-proposals.ts:272', key: 'next_attempt_at, created_at, a_ref, b_ref', class: 'untraced',
     note: 'internal review queue; ties on time break on text refs' },
 ];
