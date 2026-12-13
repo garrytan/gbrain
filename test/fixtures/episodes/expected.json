@@ -1,0 +1,3005 @@
+{
+  "schema_version": "engineering-expected/v1",
+  "scope": {
+    "source_id": "build",
+    "tenant": "lab",
+    "project": "demo",
+    "room": "dev"
+  },
+  "external_policy": {
+    "scope": {
+      "source_id": "build",
+      "tenant": "lab",
+      "project": "demo",
+      "room": "dev"
+    },
+    "streams": {
+      "main": {
+        "id": "main",
+        "origin": "portable",
+        "producer": "prod-main",
+        "principal": "p-main",
+        "verifier": false
+      },
+      "check": {
+        "id": "check",
+        "origin": "portable",
+        "producer": "prod-check",
+        "principal": "p-check",
+        "verifier": true
+      }
+    },
+    "dictionary": [
+      "alt-no-cache",
+      "cond-cache-enabled",
+      "cond-linux-x64",
+      "ctrl-baseline",
+      "exit-nonzero",
+      "hyp-alt-index",
+      "hyp-cache-warm",
+      "hyp-pool-bound",
+      "metric-regression",
+      "model-sim-a",
+      "ms",
+      "obj-reduce-latency",
+      "reason-high-latency",
+      "reason-pool-bounded",
+      "runtime-bun",
+      "setup-isolated",
+      "skill-cache-fix",
+      "suite-core-alpha",
+      "suite-core-beta",
+      "test-runner",
+      "var-cache-size",
+      "var-index-mode",
+      "var-pool-limit",
+      "variant-default"
+    ],
+    "retention_days": 30
+  },
+  "scenarios": {
+    "before_contradiction": {
+      "description": "Before independent contradiction arrives: e8 agent claim active, e7 claimed not disputed, no recurrence.",
+      "input": {
+        "available_through": "2026-01-01T10:00:00Z",
+        "as_of": "2026-01-01T10:00:00Z",
+        "tree_runs": [
+          "r1"
+        ],
+        "recurrence_anchors": [
+          "e2"
+        ]
+      },
+      "expected": {
+        "available_through": "2026-01-01T10:00:00Z",
+        "as_of": "2026-01-01T10:00:00Z",
+        "timeline": {
+          "event_ids": [
+            "e1",
+            "e3",
+            "e4",
+            "e2",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9"
+          ],
+          "counts": {
+            "total_input": 21,
+            "visible": 9,
+            "suppressed_derived": 0,
+            "expired_retention": 0,
+            "unreleased": 12,
+            "removed": 0,
+            "out_of_scope": 0,
+            "dropped_links": 0
+          },
+          "incomplete": false
+        },
+        "trees": {
+          "r1": {
+            "run_id": "r1",
+            "roots": [
+              "e1"
+            ],
+            "nodes": [
+              {
+                "event_id": "e1",
+                "parent_event_id": null,
+                "depth": 0,
+                "kind": "run",
+                "status": "running",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e3"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e3",
+                "parent_event_id": "e1",
+                "depth": 1,
+                "kind": "delegation",
+                "status": "completed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e4"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e4",
+                "parent_event_id": "e3",
+                "depth": 2,
+                "kind": "tool_call",
+                "status": "pending",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e2"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e2",
+                "parent_event_id": "e4",
+                "depth": 3,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e5",
+                  "e6"
+                ],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e5",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e6",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "experiment_attempt",
+                "status": "discarded",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e7"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e7",
+                "parent_event_id": "e6",
+                "depth": 5,
+                "kind": "correction",
+                "status": "passed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e8"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": true
+              },
+              {
+                "event_id": "e8",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "agent_reported",
+                "producer_stream": "main",
+                "children": [
+                  "e9"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e9",
+                "parent_event_id": "e8",
+                "depth": 7,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "derived",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              }
+            ],
+            "child_run_ids": [],
+            "visited": 9,
+            "gaps": 0,
+            "cycle": false,
+            "partial": false,
+            "continuation": null
+          }
+        },
+        "conclusions": {
+          "experiments": [
+            {
+              "experiment_id": "x1",
+              "attempts": [
+                {
+                  "event_id": "e6",
+                  "kind": "experiment_attempt",
+                  "status": "discarded",
+                  "attempt": 1,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-cache-warm",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-cache-size",
+                  "measurement": 280,
+                  "unit": "ms",
+                  "reason": "reason-high-latency",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": false,
+                  "before_commit": null,
+                  "after_commit": null,
+                  "pr_number": null,
+                  "artifact_ref": null,
+                  "artifact_hash": null,
+                  "cited_event_ids": [
+                    "e2"
+                  ]
+                },
+                {
+                  "event_id": "e7",
+                  "kind": "correction",
+                  "status": "passed",
+                  "attempt": 2,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-pool-bound",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-pool-limit",
+                  "measurement": 95,
+                  "unit": "ms",
+                  "reason": "reason-pool-bounded",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": true,
+                  "before_commit": "fb1fdb0b903da89a27fa015b7fc7107dfd010921",
+                  "after_commit": "8a7a43ce2867aea3c9efbebe59cdd3a1867eb330",
+                  "pr_number": 42,
+                  "artifact_ref": "a1",
+                  "artifact_hash": "634226ccd641ee4ea515e105af2ae78321b1bd2126b44d5e265f5481579b4d54",
+                  "cited_event_ids": [
+                    "e2",
+                    "e6"
+                  ]
+                }
+              ],
+              "verification_ids": [
+                "e8",
+                "e9"
+              ]
+            }
+          ],
+          "targets": [
+            {
+              "target_id": "e7",
+              "original_status": "passed",
+              "state": "claimed",
+              "disputed": false,
+              "independent_verified": false,
+              "independent_contradicted": false,
+              "supporting_citations": [
+                "e7",
+                "e8",
+                "e9"
+              ],
+              "contradicting_citations": [],
+              "verifiers": [
+                {
+                  "event_id": "e8",
+                  "verifier_id": "w2",
+                  "enrolled_principal": "p-main",
+                  "independent": false,
+                  "trust_level": "agent_claim",
+                  "verdict": "supports"
+                },
+                {
+                  "event_id": "e9",
+                  "verifier_id": null,
+                  "enrolled_principal": "p-main",
+                  "independent": false,
+                  "trust_level": "derived_claim",
+                  "verdict": "supports"
+                }
+              ]
+            }
+          ],
+          "claims": [
+            {
+              "event_id": "e8",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "supports",
+              "provenance": "agent_reported",
+              "independent": false,
+              "trust_level": "agent_claim",
+              "verifier_id": "w2",
+              "enrolled_principal": "p-main",
+              "claim_state": "claimed",
+              "supporting_citations": [
+                "e7",
+                "e8"
+              ],
+              "contradicting_citations": [],
+              "applicability": "cond-linux-x64",
+              "valid_until": "2026-01-02T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T03:00:05Z"
+            },
+            {
+              "event_id": "e9",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "supports",
+              "provenance": "derived",
+              "independent": false,
+              "trust_level": "derived_claim",
+              "verifier_id": null,
+              "enrolled_principal": "p-main",
+              "claim_state": "claimed",
+              "supporting_citations": [
+                "e7",
+                "e8",
+                "e9"
+              ],
+              "contradicting_citations": [],
+              "applicability": "cond-cache-enabled",
+              "valid_until": "2026-03-01T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T03:05:05Z"
+            }
+          ],
+          "incomplete": false
+        },
+        "skills": {
+          "applied": [],
+          "not_applied": []
+        },
+        "recurrence": {
+          "e2": {
+            "anchor_event_id": "e2",
+            "found": true,
+            "status": "ok",
+            "tuple": {
+              "key_kind": "test",
+              "key": "suite-core-alpha",
+              "variant": "variant-default",
+              "tool": "test-runner",
+              "error_code": "exit-nonzero",
+              "unit": null
+            },
+            "recurrence_count": 0,
+            "prior": [],
+            "later": [],
+            "unordered": [],
+            "excluded": [
+              {
+                "event_id": "e5",
+                "run_id": "r1",
+                "reason": "same_run_retry"
+              }
+            ],
+            "incomplete": false
+          }
+        }
+      }
+    },
+    "before_contradiction_applicability_expired": {
+      "description": "Pre-contradiction snapshot evaluated after e8 valid_until: e8 applicability expired while evidence stays visible.",
+      "input": {
+        "available_through": "2026-01-01T10:00:00Z",
+        "as_of": "2026-01-02T06:00:00Z",
+        "tree_runs": [
+          "r1"
+        ],
+        "recurrence_anchors": [
+          "e2"
+        ]
+      },
+      "expected": {
+        "available_through": "2026-01-01T10:00:00Z",
+        "as_of": "2026-01-02T06:00:00Z",
+        "timeline": {
+          "event_ids": [
+            "e1",
+            "e3",
+            "e4",
+            "e2",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9"
+          ],
+          "counts": {
+            "total_input": 21,
+            "visible": 9,
+            "suppressed_derived": 0,
+            "expired_retention": 0,
+            "unreleased": 12,
+            "removed": 0,
+            "out_of_scope": 0,
+            "dropped_links": 0
+          },
+          "incomplete": false
+        },
+        "trees": {
+          "r1": {
+            "run_id": "r1",
+            "roots": [
+              "e1"
+            ],
+            "nodes": [
+              {
+                "event_id": "e1",
+                "parent_event_id": null,
+                "depth": 0,
+                "kind": "run",
+                "status": "running",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e3"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e3",
+                "parent_event_id": "e1",
+                "depth": 1,
+                "kind": "delegation",
+                "status": "completed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e4"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e4",
+                "parent_event_id": "e3",
+                "depth": 2,
+                "kind": "tool_call",
+                "status": "pending",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e2"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e2",
+                "parent_event_id": "e4",
+                "depth": 3,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e5",
+                  "e6"
+                ],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e5",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e6",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "experiment_attempt",
+                "status": "discarded",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e7"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e7",
+                "parent_event_id": "e6",
+                "depth": 5,
+                "kind": "correction",
+                "status": "passed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e8"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": true
+              },
+              {
+                "event_id": "e8",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "agent_reported",
+                "producer_stream": "main",
+                "children": [
+                  "e9"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e9",
+                "parent_event_id": "e8",
+                "depth": 7,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "derived",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              }
+            ],
+            "child_run_ids": [],
+            "visited": 9,
+            "gaps": 0,
+            "cycle": false,
+            "partial": false,
+            "continuation": null
+          }
+        },
+        "conclusions": {
+          "experiments": [
+            {
+              "experiment_id": "x1",
+              "attempts": [
+                {
+                  "event_id": "e6",
+                  "kind": "experiment_attempt",
+                  "status": "discarded",
+                  "attempt": 1,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-cache-warm",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-cache-size",
+                  "measurement": 280,
+                  "unit": "ms",
+                  "reason": "reason-high-latency",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": false,
+                  "before_commit": null,
+                  "after_commit": null,
+                  "pr_number": null,
+                  "artifact_ref": null,
+                  "artifact_hash": null,
+                  "cited_event_ids": [
+                    "e2"
+                  ]
+                },
+                {
+                  "event_id": "e7",
+                  "kind": "correction",
+                  "status": "passed",
+                  "attempt": 2,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-pool-bound",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-pool-limit",
+                  "measurement": 95,
+                  "unit": "ms",
+                  "reason": "reason-pool-bounded",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": true,
+                  "before_commit": "fb1fdb0b903da89a27fa015b7fc7107dfd010921",
+                  "after_commit": "8a7a43ce2867aea3c9efbebe59cdd3a1867eb330",
+                  "pr_number": 42,
+                  "artifact_ref": "a1",
+                  "artifact_hash": "634226ccd641ee4ea515e105af2ae78321b1bd2126b44d5e265f5481579b4d54",
+                  "cited_event_ids": [
+                    "e2",
+                    "e6"
+                  ]
+                }
+              ],
+              "verification_ids": [
+                "e8",
+                "e9"
+              ]
+            }
+          ],
+          "targets": [
+            {
+              "target_id": "e7",
+              "original_status": "passed",
+              "state": "claimed",
+              "disputed": false,
+              "independent_verified": false,
+              "independent_contradicted": false,
+              "supporting_citations": [
+                "e7",
+                "e8",
+                "e9"
+              ],
+              "contradicting_citations": [],
+              "verifiers": [
+                {
+                  "event_id": "e8",
+                  "verifier_id": "w2",
+                  "enrolled_principal": "p-main",
+                  "independent": false,
+                  "trust_level": "agent_claim",
+                  "verdict": "supports"
+                },
+                {
+                  "event_id": "e9",
+                  "verifier_id": null,
+                  "enrolled_principal": "p-main",
+                  "independent": false,
+                  "trust_level": "derived_claim",
+                  "verdict": "supports"
+                }
+              ]
+            }
+          ],
+          "claims": [
+            {
+              "event_id": "e8",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "supports",
+              "provenance": "agent_reported",
+              "independent": false,
+              "trust_level": "agent_claim",
+              "verifier_id": "w2",
+              "enrolled_principal": "p-main",
+              "claim_state": "claimed",
+              "supporting_citations": [
+                "e7",
+                "e8"
+              ],
+              "contradicting_citations": [],
+              "applicability": "cond-linux-x64",
+              "valid_until": "2026-01-02T00:00:00Z",
+              "applicability_status": "expired",
+              "storage_expires_at": "2026-01-31T03:00:05Z"
+            },
+            {
+              "event_id": "e9",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "supports",
+              "provenance": "derived",
+              "independent": false,
+              "trust_level": "derived_claim",
+              "verifier_id": null,
+              "enrolled_principal": "p-main",
+              "claim_state": "claimed",
+              "supporting_citations": [
+                "e7",
+                "e8",
+                "e9"
+              ],
+              "contradicting_citations": [],
+              "applicability": "cond-cache-enabled",
+              "valid_until": "2026-03-01T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T03:05:05Z"
+            }
+          ],
+          "incomplete": false
+        },
+        "skills": {
+          "applied": [],
+          "not_applied": []
+        },
+        "recurrence": {
+          "e2": {
+            "anchor_event_id": "e2",
+            "found": true,
+            "status": "ok",
+            "tuple": {
+              "key_kind": "test",
+              "key": "suite-core-alpha",
+              "variant": "variant-default",
+              "tool": "test-runner",
+              "error_code": "exit-nonzero",
+              "unit": null
+            },
+            "recurrence_count": 0,
+            "prior": [],
+            "later": [],
+            "unordered": [],
+            "excluded": [
+              {
+                "event_id": "e5",
+                "run_id": "r1",
+                "reason": "same_run_retry"
+              }
+            ],
+            "incomplete": false
+          }
+        }
+      }
+    },
+    "after_contradiction_before_recurrence": {
+      "description": "After independent verifier on check stream contradicts e7: e7 stays passed intact, e7/e8/e9 disputed citing both sides, skill read vs applied separated.",
+      "input": {
+        "available_through": "2026-01-01T18:00:00Z",
+        "as_of": "2026-01-01T18:00:00Z",
+        "tree_runs": [
+          "r1"
+        ],
+        "recurrence_anchors": [
+          "e2"
+        ]
+      },
+      "expected": {
+        "available_through": "2026-01-01T18:00:00Z",
+        "as_of": "2026-01-01T18:00:00Z",
+        "timeline": {
+          "event_ids": [
+            "e1",
+            "e3",
+            "e4",
+            "e2",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9",
+            "e10",
+            "e12",
+            "e11",
+            "e13",
+            "e14"
+          ],
+          "counts": {
+            "total_input": 21,
+            "visible": 14,
+            "suppressed_derived": 0,
+            "expired_retention": 0,
+            "unreleased": 7,
+            "removed": 0,
+            "out_of_scope": 0,
+            "dropped_links": 0
+          },
+          "incomplete": false
+        },
+        "trees": {
+          "r1": {
+            "run_id": "r1",
+            "roots": [
+              "e1"
+            ],
+            "nodes": [
+              {
+                "event_id": "e1",
+                "parent_event_id": null,
+                "depth": 0,
+                "kind": "run",
+                "status": "running",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e3"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e3",
+                "parent_event_id": "e1",
+                "depth": 1,
+                "kind": "delegation",
+                "status": "completed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e4"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e4",
+                "parent_event_id": "e3",
+                "depth": 2,
+                "kind": "tool_call",
+                "status": "pending",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e2"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e2",
+                "parent_event_id": "e4",
+                "depth": 3,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e5",
+                  "e6"
+                ],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e5",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e6",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "experiment_attempt",
+                "status": "discarded",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e7"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e7",
+                "parent_event_id": "e6",
+                "depth": 5,
+                "kind": "correction",
+                "status": "passed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e8",
+                  "e10",
+                  "e12"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": true
+              },
+              {
+                "event_id": "e8",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "agent_reported",
+                "producer_stream": "main",
+                "children": [
+                  "e9"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e9",
+                "parent_event_id": "e8",
+                "depth": 7,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "derived",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e10",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "verification",
+                "status": "failed",
+                "provenance": "observed",
+                "producer_stream": "check",
+                "children": [
+                  "e11"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e11",
+                "parent_event_id": "e10",
+                "depth": 7,
+                "kind": "regression_link",
+                "status": "failed",
+                "provenance": "derived",
+                "producer_stream": "check",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e12",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "skill_event",
+                "status": "ok",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e13"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e13",
+                "parent_event_id": "e12",
+                "depth": 7,
+                "kind": "skill_event",
+                "status": "completed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e14"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e14",
+                "parent_event_id": "e13",
+                "depth": 8,
+                "kind": "experiment_attempt",
+                "status": "abandoned",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              }
+            ],
+            "child_run_ids": [],
+            "visited": 14,
+            "gaps": 0,
+            "cycle": false,
+            "partial": false,
+            "continuation": null
+          }
+        },
+        "conclusions": {
+          "experiments": [
+            {
+              "experiment_id": "x1",
+              "attempts": [
+                {
+                  "event_id": "e6",
+                  "kind": "experiment_attempt",
+                  "status": "discarded",
+                  "attempt": 1,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-cache-warm",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-cache-size",
+                  "measurement": 280,
+                  "unit": "ms",
+                  "reason": "reason-high-latency",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": false,
+                  "before_commit": null,
+                  "after_commit": null,
+                  "pr_number": null,
+                  "artifact_ref": null,
+                  "artifact_hash": null,
+                  "cited_event_ids": [
+                    "e2"
+                  ]
+                },
+                {
+                  "event_id": "e7",
+                  "kind": "correction",
+                  "status": "passed",
+                  "attempt": 2,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-pool-bound",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-pool-limit",
+                  "measurement": 95,
+                  "unit": "ms",
+                  "reason": "reason-pool-bounded",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": true,
+                  "before_commit": "fb1fdb0b903da89a27fa015b7fc7107dfd010921",
+                  "after_commit": "8a7a43ce2867aea3c9efbebe59cdd3a1867eb330",
+                  "pr_number": 42,
+                  "artifact_ref": "a1",
+                  "artifact_hash": "634226ccd641ee4ea515e105af2ae78321b1bd2126b44d5e265f5481579b4d54",
+                  "cited_event_ids": [
+                    "e2",
+                    "e6"
+                  ]
+                }
+              ],
+              "verification_ids": [
+                "e8",
+                "e9",
+                "e10"
+              ]
+            },
+            {
+              "experiment_id": "x2",
+              "attempts": [
+                {
+                  "event_id": "e14",
+                  "kind": "experiment_attempt",
+                  "status": "abandoned",
+                  "attempt": 1,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-alt-index",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-index-mode",
+                  "measurement": null,
+                  "unit": null,
+                  "reason": null,
+                  "tool_exit_ok": null,
+                  "task_verified_ok": null,
+                  "before_commit": null,
+                  "after_commit": null,
+                  "pr_number": null,
+                  "artifact_ref": null,
+                  "artifact_hash": null,
+                  "cited_event_ids": [
+                    "e10"
+                  ]
+                }
+              ],
+              "verification_ids": []
+            }
+          ],
+          "targets": [
+            {
+              "target_id": "e7",
+              "original_status": "passed",
+              "state": "disputed",
+              "disputed": true,
+              "independent_verified": false,
+              "independent_contradicted": true,
+              "supporting_citations": [
+                "e7",
+                "e8",
+                "e9"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "verifiers": [
+                {
+                  "event_id": "e8",
+                  "verifier_id": "w2",
+                  "enrolled_principal": "p-main",
+                  "independent": false,
+                  "trust_level": "agent_claim",
+                  "verdict": "supports"
+                },
+                {
+                  "event_id": "e9",
+                  "verifier_id": null,
+                  "enrolled_principal": "p-main",
+                  "independent": false,
+                  "trust_level": "derived_claim",
+                  "verdict": "supports"
+                },
+                {
+                  "event_id": "e10",
+                  "verifier_id": "v1",
+                  "enrolled_principal": "p-check",
+                  "independent": true,
+                  "trust_level": "independent_verified",
+                  "verdict": "contradicts"
+                }
+              ]
+            }
+          ],
+          "claims": [
+            {
+              "event_id": "e8",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "supports",
+              "provenance": "agent_reported",
+              "independent": false,
+              "trust_level": "agent_claim",
+              "verifier_id": "w2",
+              "enrolled_principal": "p-main",
+              "claim_state": "disputed",
+              "supporting_citations": [
+                "e7",
+                "e8"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "applicability": "cond-linux-x64",
+              "valid_until": "2026-01-02T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T03:00:05Z"
+            },
+            {
+              "event_id": "e9",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "supports",
+              "provenance": "derived",
+              "independent": false,
+              "trust_level": "derived_claim",
+              "verifier_id": null,
+              "enrolled_principal": "p-main",
+              "claim_state": "disputed",
+              "supporting_citations": [
+                "e7",
+                "e8",
+                "e9"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "applicability": "cond-cache-enabled",
+              "valid_until": "2026-03-01T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T03:05:05Z"
+            },
+            {
+              "event_id": "e10",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "contradicts",
+              "provenance": "observed",
+              "independent": true,
+              "trust_level": "independent_verified",
+              "verifier_id": "v1",
+              "enrolled_principal": "p-check",
+              "claim_state": "contradicts",
+              "supporting_citations": [
+                "e7"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "applicability": "cond-linux-x64",
+              "valid_until": "2026-01-05T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T12:00:05Z"
+            }
+          ],
+          "incomplete": false
+        },
+        "skills": {
+          "applied": [
+            {
+              "event_id": "e13",
+              "run_id": "r1",
+              "skill_id": "skill-cache-fix",
+              "revision": "5e3f393e98113718dd30870d48ba4ad67177d839e3178b27d67e44e340788579",
+              "stage": "applied",
+              "step_id": "st1",
+              "applied": true
+            }
+          ],
+          "not_applied": [
+            {
+              "event_id": "e12",
+              "run_id": "r1",
+              "skill_id": "skill-cache-fix",
+              "revision": "99d51528422ac1d2419fc58eab91c1eee76e32e2708e48a4060329c35cf10f58",
+              "stage": "read",
+              "step_id": null,
+              "applied": false
+            }
+          ]
+        },
+        "recurrence": {
+          "e2": {
+            "anchor_event_id": "e2",
+            "found": true,
+            "status": "ok",
+            "tuple": {
+              "key_kind": "test",
+              "key": "suite-core-alpha",
+              "variant": "variant-default",
+              "tool": "test-runner",
+              "error_code": "exit-nonzero",
+              "unit": null
+            },
+            "recurrence_count": 0,
+            "prior": [],
+            "later": [],
+            "unordered": [],
+            "excluded": [
+              {
+                "event_id": "e5",
+                "run_id": "r1",
+                "reason": "same_run_retry"
+              }
+            ],
+            "incomplete": false
+          }
+        }
+      }
+    },
+    "published_cutoff_jan3": {
+      "description": "Published quickstart cutoff 2026-01-03T00:00:00Z: excludes late-released e21, includes unrelated r2, recurrence e18 in r3, and unordered null-time e20 in r4.",
+      "input": {
+        "available_through": "2026-01-03T00:00:00Z",
+        "as_of": "2026-01-03T00:00:00Z",
+        "tree_runs": [
+          "r1"
+        ],
+        "recurrence_anchors": [
+          "e2"
+        ]
+      },
+      "expected": {
+        "available_through": "2026-01-03T00:00:00Z",
+        "as_of": "2026-01-03T00:00:00Z",
+        "timeline": {
+          "event_ids": [
+            "e1",
+            "e3",
+            "e4",
+            "e2",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9",
+            "e10",
+            "e12",
+            "e11",
+            "e13",
+            "e14",
+            "e15",
+            "e16",
+            "e17",
+            "e18",
+            "e19",
+            "e20"
+          ],
+          "counts": {
+            "total_input": 21,
+            "visible": 20,
+            "suppressed_derived": 0,
+            "expired_retention": 0,
+            "unreleased": 1,
+            "removed": 0,
+            "out_of_scope": 0,
+            "dropped_links": 0
+          },
+          "incomplete": false
+        },
+        "trees": {
+          "r1": {
+            "run_id": "r1",
+            "roots": [
+              "e1"
+            ],
+            "nodes": [
+              {
+                "event_id": "e1",
+                "parent_event_id": null,
+                "depth": 0,
+                "kind": "run",
+                "status": "running",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e3"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e3",
+                "parent_event_id": "e1",
+                "depth": 1,
+                "kind": "delegation",
+                "status": "completed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e4"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e4",
+                "parent_event_id": "e3",
+                "depth": 2,
+                "kind": "tool_call",
+                "status": "pending",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e2"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e2",
+                "parent_event_id": "e4",
+                "depth": 3,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e5",
+                  "e6"
+                ],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e5",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e6",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "experiment_attempt",
+                "status": "discarded",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e7"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e7",
+                "parent_event_id": "e6",
+                "depth": 5,
+                "kind": "correction",
+                "status": "passed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e8",
+                  "e10",
+                  "e12"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": true
+              },
+              {
+                "event_id": "e8",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "agent_reported",
+                "producer_stream": "main",
+                "children": [
+                  "e9"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e9",
+                "parent_event_id": "e8",
+                "depth": 7,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "derived",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e10",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "verification",
+                "status": "failed",
+                "provenance": "observed",
+                "producer_stream": "check",
+                "children": [
+                  "e11"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e11",
+                "parent_event_id": "e10",
+                "depth": 7,
+                "kind": "regression_link",
+                "status": "failed",
+                "provenance": "derived",
+                "producer_stream": "check",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e12",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "skill_event",
+                "status": "ok",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e13"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e13",
+                "parent_event_id": "e12",
+                "depth": 7,
+                "kind": "skill_event",
+                "status": "completed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e14"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e14",
+                "parent_event_id": "e13",
+                "depth": 8,
+                "kind": "experiment_attempt",
+                "status": "abandoned",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              }
+            ],
+            "child_run_ids": [
+              "r3"
+            ],
+            "visited": 14,
+            "gaps": 0,
+            "cycle": false,
+            "partial": false,
+            "continuation": null
+          }
+        },
+        "conclusions": {
+          "experiments": [
+            {
+              "experiment_id": "x1",
+              "attempts": [
+                {
+                  "event_id": "e6",
+                  "kind": "experiment_attempt",
+                  "status": "discarded",
+                  "attempt": 1,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-cache-warm",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-cache-size",
+                  "measurement": 280,
+                  "unit": "ms",
+                  "reason": "reason-high-latency",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": false,
+                  "before_commit": null,
+                  "after_commit": null,
+                  "pr_number": null,
+                  "artifact_ref": null,
+                  "artifact_hash": null,
+                  "cited_event_ids": [
+                    "e2"
+                  ]
+                },
+                {
+                  "event_id": "e7",
+                  "kind": "correction",
+                  "status": "passed",
+                  "attempt": 2,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-pool-bound",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-pool-limit",
+                  "measurement": 95,
+                  "unit": "ms",
+                  "reason": "reason-pool-bounded",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": true,
+                  "before_commit": "fb1fdb0b903da89a27fa015b7fc7107dfd010921",
+                  "after_commit": "8a7a43ce2867aea3c9efbebe59cdd3a1867eb330",
+                  "pr_number": 42,
+                  "artifact_ref": "a1",
+                  "artifact_hash": "634226ccd641ee4ea515e105af2ae78321b1bd2126b44d5e265f5481579b4d54",
+                  "cited_event_ids": [
+                    "e2",
+                    "e6"
+                  ]
+                }
+              ],
+              "verification_ids": [
+                "e8",
+                "e9",
+                "e10"
+              ]
+            },
+            {
+              "experiment_id": "x2",
+              "attempts": [
+                {
+                  "event_id": "e14",
+                  "kind": "experiment_attempt",
+                  "status": "abandoned",
+                  "attempt": 1,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-alt-index",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-index-mode",
+                  "measurement": null,
+                  "unit": null,
+                  "reason": null,
+                  "tool_exit_ok": null,
+                  "task_verified_ok": null,
+                  "before_commit": null,
+                  "after_commit": null,
+                  "pr_number": null,
+                  "artifact_ref": null,
+                  "artifact_hash": null,
+                  "cited_event_ids": [
+                    "e10"
+                  ]
+                }
+              ],
+              "verification_ids": []
+            }
+          ],
+          "targets": [
+            {
+              "target_id": "e7",
+              "original_status": "passed",
+              "state": "disputed",
+              "disputed": true,
+              "independent_verified": false,
+              "independent_contradicted": true,
+              "supporting_citations": [
+                "e7",
+                "e8",
+                "e9"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "verifiers": [
+                {
+                  "event_id": "e8",
+                  "verifier_id": "w2",
+                  "enrolled_principal": "p-main",
+                  "independent": false,
+                  "trust_level": "agent_claim",
+                  "verdict": "supports"
+                },
+                {
+                  "event_id": "e9",
+                  "verifier_id": null,
+                  "enrolled_principal": "p-main",
+                  "independent": false,
+                  "trust_level": "derived_claim",
+                  "verdict": "supports"
+                },
+                {
+                  "event_id": "e10",
+                  "verifier_id": "v1",
+                  "enrolled_principal": "p-check",
+                  "independent": true,
+                  "trust_level": "independent_verified",
+                  "verdict": "contradicts"
+                }
+              ]
+            }
+          ],
+          "claims": [
+            {
+              "event_id": "e8",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "supports",
+              "provenance": "agent_reported",
+              "independent": false,
+              "trust_level": "agent_claim",
+              "verifier_id": "w2",
+              "enrolled_principal": "p-main",
+              "claim_state": "disputed",
+              "supporting_citations": [
+                "e7",
+                "e8"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "applicability": "cond-linux-x64",
+              "valid_until": "2026-01-02T00:00:00Z",
+              "applicability_status": "expired",
+              "storage_expires_at": "2026-01-31T03:00:05Z"
+            },
+            {
+              "event_id": "e9",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "supports",
+              "provenance": "derived",
+              "independent": false,
+              "trust_level": "derived_claim",
+              "verifier_id": null,
+              "enrolled_principal": "p-main",
+              "claim_state": "disputed",
+              "supporting_citations": [
+                "e7",
+                "e8",
+                "e9"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "applicability": "cond-cache-enabled",
+              "valid_until": "2026-03-01T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T03:05:05Z"
+            },
+            {
+              "event_id": "e10",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "contradicts",
+              "provenance": "observed",
+              "independent": true,
+              "trust_level": "independent_verified",
+              "verifier_id": "v1",
+              "enrolled_principal": "p-check",
+              "claim_state": "contradicts",
+              "supporting_citations": [
+                "e7"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "applicability": "cond-linux-x64",
+              "valid_until": "2026-01-05T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T12:00:05Z"
+            }
+          ],
+          "incomplete": false
+        },
+        "skills": {
+          "applied": [
+            {
+              "event_id": "e13",
+              "run_id": "r1",
+              "skill_id": "skill-cache-fix",
+              "revision": "5e3f393e98113718dd30870d48ba4ad67177d839e3178b27d67e44e340788579",
+              "stage": "applied",
+              "step_id": "st1",
+              "applied": true
+            }
+          ],
+          "not_applied": [
+            {
+              "event_id": "e12",
+              "run_id": "r1",
+              "skill_id": "skill-cache-fix",
+              "revision": "99d51528422ac1d2419fc58eab91c1eee76e32e2708e48a4060329c35cf10f58",
+              "stage": "read",
+              "step_id": null,
+              "applied": false
+            }
+          ]
+        },
+        "recurrence": {
+          "e2": {
+            "anchor_event_id": "e2",
+            "found": true,
+            "status": "ok",
+            "tuple": {
+              "key_kind": "test",
+              "key": "suite-core-alpha",
+              "variant": "variant-default",
+              "tool": "test-runner",
+              "error_code": "exit-nonzero",
+              "unit": null
+            },
+            "recurrence_count": 1,
+            "prior": [],
+            "later": [
+              {
+                "event_id": "e18",
+                "run_id": "r3",
+                "occurred_at": "2026-01-02T08:05:00Z",
+                "order_basis": "run_and_commit_ancestry",
+                "match_basis": "exact_and_explicit_edge",
+                "intermediate_fixes": [
+                  "e7"
+                ],
+                "explicit_edges": [
+                  "e19"
+                ],
+                "citations": [
+                  "e2",
+                  "e7",
+                  "e18",
+                  "e19"
+                ],
+                "skill_context": {
+                  "skill_id": "skill-cache-fix",
+                  "revision": "5e3f393e98113718dd30870d48ba4ad67177d839e3178b27d67e44e340788579"
+                }
+              }
+            ],
+            "unordered": [
+              {
+                "event_id": "e20",
+                "run_id": "r4",
+                "occurred_at": null,
+                "order_basis": "unproved_order",
+                "match_basis": "exact_tuple",
+                "intermediate_fixes": [],
+                "explicit_edges": [],
+                "citations": [
+                  "e2",
+                  "e20"
+                ],
+                "skill_context": {
+                  "skill_id": null,
+                  "revision": null
+                }
+              }
+            ],
+            "excluded": [
+              {
+                "event_id": "e5",
+                "run_id": "r1",
+                "reason": "same_run_retry"
+              }
+            ],
+            "incomplete": false
+          }
+        }
+      }
+    },
+    "after_late_release_jan5": {
+      "description": "After Jan 4 late release of older e21: e21 sorts before e2 by occurred_at and lands in prior group; reverse query on e18 places e21 and e2 in prior.",
+      "input": {
+        "available_through": "2026-01-05T00:00:00Z",
+        "as_of": "2026-01-05T00:00:00Z",
+        "tree_runs": [
+          "r1"
+        ],
+        "recurrence_anchors": [
+          "e2",
+          "e18"
+        ]
+      },
+      "expected": {
+        "available_through": "2026-01-05T00:00:00Z",
+        "as_of": "2026-01-05T00:00:00Z",
+        "timeline": {
+          "event_ids": [
+            "e1",
+            "e21",
+            "e3",
+            "e4",
+            "e2",
+            "e5",
+            "e6",
+            "e7",
+            "e8",
+            "e9",
+            "e10",
+            "e12",
+            "e11",
+            "e13",
+            "e14",
+            "e15",
+            "e16",
+            "e17",
+            "e18",
+            "e19",
+            "e20"
+          ],
+          "counts": {
+            "total_input": 21,
+            "visible": 21,
+            "suppressed_derived": 0,
+            "expired_retention": 0,
+            "unreleased": 0,
+            "removed": 0,
+            "out_of_scope": 0,
+            "dropped_links": 0
+          },
+          "incomplete": false
+        },
+        "trees": {
+          "r1": {
+            "run_id": "r1",
+            "roots": [
+              "e1"
+            ],
+            "nodes": [
+              {
+                "event_id": "e1",
+                "parent_event_id": null,
+                "depth": 0,
+                "kind": "run",
+                "status": "running",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e3"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e3",
+                "parent_event_id": "e1",
+                "depth": 1,
+                "kind": "delegation",
+                "status": "completed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e4"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e4",
+                "parent_event_id": "e3",
+                "depth": 2,
+                "kind": "tool_call",
+                "status": "pending",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e2"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e2",
+                "parent_event_id": "e4",
+                "depth": 3,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e5",
+                  "e6"
+                ],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e5",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e6",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "experiment_attempt",
+                "status": "discarded",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e7"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e7",
+                "parent_event_id": "e6",
+                "depth": 5,
+                "kind": "correction",
+                "status": "passed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e8",
+                  "e10",
+                  "e12"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": true
+              },
+              {
+                "event_id": "e8",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "agent_reported",
+                "producer_stream": "main",
+                "children": [
+                  "e9"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e9",
+                "parent_event_id": "e8",
+                "depth": 7,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "derived",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e10",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "verification",
+                "status": "failed",
+                "provenance": "observed",
+                "producer_stream": "check",
+                "children": [
+                  "e11"
+                ],
+                "tool_exit_ok": true,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e11",
+                "parent_event_id": "e10",
+                "depth": 7,
+                "kind": "regression_link",
+                "status": "failed",
+                "provenance": "derived",
+                "producer_stream": "check",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e12",
+                "parent_event_id": "e7",
+                "depth": 6,
+                "kind": "skill_event",
+                "status": "ok",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e13"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e13",
+                "parent_event_id": "e12",
+                "depth": 7,
+                "kind": "skill_event",
+                "status": "completed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e14"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e14",
+                "parent_event_id": "e13",
+                "depth": 8,
+                "kind": "experiment_attempt",
+                "status": "abandoned",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              }
+            ],
+            "child_run_ids": [
+              "r3"
+            ],
+            "visited": 14,
+            "gaps": 0,
+            "cycle": false,
+            "partial": false,
+            "continuation": null
+          }
+        },
+        "conclusions": {
+          "experiments": [
+            {
+              "experiment_id": "x1",
+              "attempts": [
+                {
+                  "event_id": "e6",
+                  "kind": "experiment_attempt",
+                  "status": "discarded",
+                  "attempt": 1,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-cache-warm",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-cache-size",
+                  "measurement": 280,
+                  "unit": "ms",
+                  "reason": "reason-high-latency",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": false,
+                  "before_commit": null,
+                  "after_commit": null,
+                  "pr_number": null,
+                  "artifact_ref": null,
+                  "artifact_hash": null,
+                  "cited_event_ids": [
+                    "e2"
+                  ]
+                },
+                {
+                  "event_id": "e7",
+                  "kind": "correction",
+                  "status": "passed",
+                  "attempt": 2,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-pool-bound",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-pool-limit",
+                  "measurement": 95,
+                  "unit": "ms",
+                  "reason": "reason-pool-bounded",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": true,
+                  "before_commit": "fb1fdb0b903da89a27fa015b7fc7107dfd010921",
+                  "after_commit": "8a7a43ce2867aea3c9efbebe59cdd3a1867eb330",
+                  "pr_number": 42,
+                  "artifact_ref": "a1",
+                  "artifact_hash": "634226ccd641ee4ea515e105af2ae78321b1bd2126b44d5e265f5481579b4d54",
+                  "cited_event_ids": [
+                    "e2",
+                    "e6"
+                  ]
+                }
+              ],
+              "verification_ids": [
+                "e8",
+                "e9",
+                "e10"
+              ]
+            },
+            {
+              "experiment_id": "x2",
+              "attempts": [
+                {
+                  "event_id": "e14",
+                  "kind": "experiment_attempt",
+                  "status": "abandoned",
+                  "attempt": 1,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-alt-index",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-index-mode",
+                  "measurement": null,
+                  "unit": null,
+                  "reason": null,
+                  "tool_exit_ok": null,
+                  "task_verified_ok": null,
+                  "before_commit": null,
+                  "after_commit": null,
+                  "pr_number": null,
+                  "artifact_ref": null,
+                  "artifact_hash": null,
+                  "cited_event_ids": [
+                    "e10"
+                  ]
+                }
+              ],
+              "verification_ids": []
+            }
+          ],
+          "targets": [
+            {
+              "target_id": "e7",
+              "original_status": "passed",
+              "state": "disputed",
+              "disputed": true,
+              "independent_verified": false,
+              "independent_contradicted": true,
+              "supporting_citations": [
+                "e7",
+                "e8",
+                "e9"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "verifiers": [
+                {
+                  "event_id": "e8",
+                  "verifier_id": "w2",
+                  "enrolled_principal": "p-main",
+                  "independent": false,
+                  "trust_level": "agent_claim",
+                  "verdict": "supports"
+                },
+                {
+                  "event_id": "e9",
+                  "verifier_id": null,
+                  "enrolled_principal": "p-main",
+                  "independent": false,
+                  "trust_level": "derived_claim",
+                  "verdict": "supports"
+                },
+                {
+                  "event_id": "e10",
+                  "verifier_id": "v1",
+                  "enrolled_principal": "p-check",
+                  "independent": true,
+                  "trust_level": "independent_verified",
+                  "verdict": "contradicts"
+                }
+              ]
+            }
+          ],
+          "claims": [
+            {
+              "event_id": "e8",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "supports",
+              "provenance": "agent_reported",
+              "independent": false,
+              "trust_level": "agent_claim",
+              "verifier_id": "w2",
+              "enrolled_principal": "p-main",
+              "claim_state": "disputed",
+              "supporting_citations": [
+                "e7",
+                "e8"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "applicability": "cond-linux-x64",
+              "valid_until": "2026-01-02T00:00:00Z",
+              "applicability_status": "expired",
+              "storage_expires_at": "2026-01-31T03:00:05Z"
+            },
+            {
+              "event_id": "e9",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "supports",
+              "provenance": "derived",
+              "independent": false,
+              "trust_level": "derived_claim",
+              "verifier_id": null,
+              "enrolled_principal": "p-main",
+              "claim_state": "disputed",
+              "supporting_citations": [
+                "e7",
+                "e8",
+                "e9"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "applicability": "cond-cache-enabled",
+              "valid_until": "2026-03-01T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T03:05:05Z"
+            },
+            {
+              "event_id": "e10",
+              "target_id": "e7",
+              "missing_target": false,
+              "verdict": "contradicts",
+              "provenance": "observed",
+              "independent": true,
+              "trust_level": "independent_verified",
+              "verifier_id": "v1",
+              "enrolled_principal": "p-check",
+              "claim_state": "contradicts",
+              "supporting_citations": [
+                "e7"
+              ],
+              "contradicting_citations": [
+                "e10"
+              ],
+              "applicability": "cond-linux-x64",
+              "valid_until": "2026-01-05T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T12:00:05Z"
+            }
+          ],
+          "incomplete": false
+        },
+        "skills": {
+          "applied": [
+            {
+              "event_id": "e13",
+              "run_id": "r1",
+              "skill_id": "skill-cache-fix",
+              "revision": "5e3f393e98113718dd30870d48ba4ad67177d839e3178b27d67e44e340788579",
+              "stage": "applied",
+              "step_id": "st1",
+              "applied": true
+            }
+          ],
+          "not_applied": [
+            {
+              "event_id": "e12",
+              "run_id": "r1",
+              "skill_id": "skill-cache-fix",
+              "revision": "99d51528422ac1d2419fc58eab91c1eee76e32e2708e48a4060329c35cf10f58",
+              "stage": "read",
+              "step_id": null,
+              "applied": false
+            }
+          ]
+        },
+        "recurrence": {
+          "e2": {
+            "anchor_event_id": "e2",
+            "found": true,
+            "status": "ok",
+            "tuple": {
+              "key_kind": "test",
+              "key": "suite-core-alpha",
+              "variant": "variant-default",
+              "tool": "test-runner",
+              "error_code": "exit-nonzero",
+              "unit": null
+            },
+            "recurrence_count": 1,
+            "prior": [
+              {
+                "event_id": "e21",
+                "run_id": "r0",
+                "occurred_at": "2026-01-01T00:00:30Z",
+                "order_basis": "commit_ancestry",
+                "match_basis": "exact_tuple",
+                "intermediate_fixes": [],
+                "explicit_edges": [],
+                "citations": [
+                  "e21",
+                  "e2"
+                ],
+                "skill_context": {
+                  "skill_id": null,
+                  "revision": null
+                }
+              }
+            ],
+            "later": [
+              {
+                "event_id": "e18",
+                "run_id": "r3",
+                "occurred_at": "2026-01-02T08:05:00Z",
+                "order_basis": "run_and_commit_ancestry",
+                "match_basis": "exact_and_explicit_edge",
+                "intermediate_fixes": [
+                  "e7"
+                ],
+                "explicit_edges": [
+                  "e19"
+                ],
+                "citations": [
+                  "e2",
+                  "e7",
+                  "e18",
+                  "e19"
+                ],
+                "skill_context": {
+                  "skill_id": "skill-cache-fix",
+                  "revision": "5e3f393e98113718dd30870d48ba4ad67177d839e3178b27d67e44e340788579"
+                }
+              }
+            ],
+            "unordered": [
+              {
+                "event_id": "e20",
+                "run_id": "r4",
+                "occurred_at": null,
+                "order_basis": "unproved_order",
+                "match_basis": "exact_tuple",
+                "intermediate_fixes": [],
+                "explicit_edges": [],
+                "citations": [
+                  "e2",
+                  "e20"
+                ],
+                "skill_context": {
+                  "skill_id": null,
+                  "revision": null
+                }
+              }
+            ],
+            "excluded": [
+              {
+                "event_id": "e5",
+                "run_id": "r1",
+                "reason": "same_run_retry"
+              }
+            ],
+            "incomplete": false
+          },
+          "e18": {
+            "anchor_event_id": "e18",
+            "found": true,
+            "status": "ok",
+            "tuple": {
+              "key_kind": "test",
+              "key": "suite-core-alpha",
+              "variant": "variant-default",
+              "tool": "test-runner",
+              "error_code": "exit-nonzero",
+              "unit": null
+            },
+            "recurrence_count": 0,
+            "prior": [
+              {
+                "event_id": "e21",
+                "run_id": "r0",
+                "occurred_at": "2026-01-01T00:00:30Z",
+                "order_basis": "commit_ancestry",
+                "match_basis": "exact_tuple",
+                "intermediate_fixes": [],
+                "explicit_edges": [],
+                "citations": [
+                  "e21",
+                  "e18"
+                ],
+                "skill_context": {
+                  "skill_id": null,
+                  "revision": null
+                }
+              },
+              {
+                "event_id": "e2",
+                "run_id": "r1",
+                "occurred_at": "2026-01-01T00:03:00Z",
+                "order_basis": "run_and_commit_ancestry",
+                "match_basis": "exact_and_explicit_edge",
+                "intermediate_fixes": [
+                  "e7"
+                ],
+                "explicit_edges": [
+                  "e19"
+                ],
+                "citations": [
+                  "e2",
+                  "e7",
+                  "e18",
+                  "e19"
+                ],
+                "skill_context": {
+                  "skill_id": null,
+                  "revision": null
+                }
+              }
+            ],
+            "later": [],
+            "unordered": [
+              {
+                "event_id": "e20",
+                "run_id": "r4",
+                "occurred_at": null,
+                "order_basis": "unproved_order",
+                "match_basis": "exact_tuple",
+                "intermediate_fixes": [],
+                "explicit_edges": [],
+                "citations": [
+                  "e18",
+                  "e20"
+                ],
+                "skill_context": {
+                  "skill_id": null,
+                  "revision": null
+                }
+              }
+            ],
+            "excluded": [
+              {
+                "event_id": "e5",
+                "run_id": "r1",
+                "reason": "duplicate_run_or_provenance"
+              }
+            ],
+            "incomplete": false
+          }
+        }
+      }
+    },
+    "after_evidence_removed": {
+      "description": "Removing e7 suppresses derived e9/e11/e19, turns e8/e10 claims unknown, drops intermediate fix from recurrence, and leaks zero inactive IDs.",
+      "input": {
+        "available_through": "2026-01-03T00:00:00Z",
+        "as_of": "2026-01-03T00:00:00Z",
+        "removed_event_ids": [
+          "e7"
+        ],
+        "tree_runs": [
+          "r1"
+        ],
+        "recurrence_anchors": [
+          "e2"
+        ]
+      },
+      "expected": {
+        "available_through": "2026-01-03T00:00:00Z",
+        "as_of": "2026-01-03T00:00:00Z",
+        "timeline": {
+          "event_ids": [
+            "e1",
+            "e3",
+            "e4",
+            "e2",
+            "e5",
+            "e6",
+            "e8",
+            "e10",
+            "e12",
+            "e13",
+            "e14",
+            "e15",
+            "e16",
+            "e17",
+            "e18",
+            "e20"
+          ],
+          "counts": {
+            "total_input": 21,
+            "visible": 16,
+            "suppressed_derived": 3,
+            "expired_retention": 0,
+            "unreleased": 1,
+            "removed": 1,
+            "out_of_scope": 0,
+            "dropped_links": 8
+          },
+          "incomplete": true
+        },
+        "trees": {
+          "r1": {
+            "run_id": "r1",
+            "roots": [
+              "e1",
+              "e8",
+              "e10",
+              "e12"
+            ],
+            "nodes": [
+              {
+                "event_id": "e1",
+                "parent_event_id": null,
+                "depth": 0,
+                "kind": "run",
+                "status": "running",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e3"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e3",
+                "parent_event_id": "e1",
+                "depth": 1,
+                "kind": "delegation",
+                "status": "completed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e4"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e4",
+                "parent_event_id": "e3",
+                "depth": 2,
+                "kind": "tool_call",
+                "status": "pending",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e2"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e2",
+                "parent_event_id": "e4",
+                "depth": 3,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e5",
+                  "e6"
+                ],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e5",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "tool_result",
+                "status": "error",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": false,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e6",
+                "parent_event_id": "e2",
+                "depth": 4,
+                "kind": "experiment_attempt",
+                "status": "discarded",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": true,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e8",
+                "parent_event_id": null,
+                "depth": 0,
+                "kind": "verification",
+                "status": "passed",
+                "provenance": "agent_reported",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e10",
+                "parent_event_id": null,
+                "depth": 0,
+                "kind": "verification",
+                "status": "failed",
+                "provenance": "observed",
+                "producer_stream": "check",
+                "children": [],
+                "tool_exit_ok": true,
+                "task_verified_ok": false
+              },
+              {
+                "event_id": "e12",
+                "parent_event_id": null,
+                "depth": 0,
+                "kind": "skill_event",
+                "status": "ok",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e13"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e13",
+                "parent_event_id": "e12",
+                "depth": 1,
+                "kind": "skill_event",
+                "status": "completed",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [
+                  "e14"
+                ],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              },
+              {
+                "event_id": "e14",
+                "parent_event_id": "e13",
+                "depth": 2,
+                "kind": "experiment_attempt",
+                "status": "abandoned",
+                "provenance": "observed",
+                "producer_stream": "main",
+                "children": [],
+                "tool_exit_ok": null,
+                "task_verified_ok": null
+              }
+            ],
+            "child_run_ids": [
+              "r3"
+            ],
+            "visited": 11,
+            "gaps": 3,
+            "cycle": false,
+            "partial": false,
+            "continuation": null
+          }
+        },
+        "conclusions": {
+          "experiments": [
+            {
+              "experiment_id": "x1",
+              "attempts": [
+                {
+                  "event_id": "e6",
+                  "kind": "experiment_attempt",
+                  "status": "discarded",
+                  "attempt": 1,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-cache-warm",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-cache-size",
+                  "measurement": 280,
+                  "unit": "ms",
+                  "reason": "reason-high-latency",
+                  "tool_exit_ok": true,
+                  "task_verified_ok": false,
+                  "before_commit": null,
+                  "after_commit": null,
+                  "pr_number": null,
+                  "artifact_ref": null,
+                  "artifact_hash": null,
+                  "cited_event_ids": [
+                    "e2"
+                  ]
+                }
+              ],
+              "verification_ids": [
+                "e8",
+                "e10"
+              ]
+            },
+            {
+              "experiment_id": "x2",
+              "attempts": [
+                {
+                  "event_id": "e14",
+                  "kind": "experiment_attempt",
+                  "status": "abandoned",
+                  "attempt": 1,
+                  "objective": "obj-reduce-latency",
+                  "hypothesis": "hyp-alt-index",
+                  "alternative": "alt-no-cache",
+                  "setup": "setup-isolated",
+                  "control": "ctrl-baseline",
+                  "variable": "var-index-mode",
+                  "measurement": null,
+                  "unit": null,
+                  "reason": null,
+                  "tool_exit_ok": null,
+                  "task_verified_ok": null,
+                  "before_commit": null,
+                  "after_commit": null,
+                  "pr_number": null,
+                  "artifact_ref": null,
+                  "artifact_hash": null,
+                  "cited_event_ids": [
+                    "e10"
+                  ]
+                }
+              ],
+              "verification_ids": []
+            }
+          ],
+          "targets": [],
+          "claims": [
+            {
+              "event_id": "e8",
+              "target_id": null,
+              "missing_target": true,
+              "verdict": "supports",
+              "provenance": "agent_reported",
+              "independent": false,
+              "trust_level": "agent_claim",
+              "verifier_id": "w2",
+              "enrolled_principal": "p-main",
+              "claim_state": "unknown",
+              "supporting_citations": [],
+              "contradicting_citations": [],
+              "applicability": "cond-linux-x64",
+              "valid_until": "2026-01-02T00:00:00Z",
+              "applicability_status": "expired",
+              "storage_expires_at": "2026-01-31T03:00:05Z"
+            },
+            {
+              "event_id": "e10",
+              "target_id": null,
+              "missing_target": true,
+              "verdict": "contradicts",
+              "provenance": "observed",
+              "independent": false,
+              "trust_level": "same_origin_observed",
+              "verifier_id": "v1",
+              "enrolled_principal": "p-check",
+              "claim_state": "unknown",
+              "supporting_citations": [],
+              "contradicting_citations": [],
+              "applicability": "cond-linux-x64",
+              "valid_until": "2026-01-05T00:00:00Z",
+              "applicability_status": "active",
+              "storage_expires_at": "2026-01-31T12:00:05Z"
+            }
+          ],
+          "incomplete": true
+        },
+        "skills": {
+          "applied": [
+            {
+              "event_id": "e13",
+              "run_id": "r1",
+              "skill_id": "skill-cache-fix",
+              "revision": "5e3f393e98113718dd30870d48ba4ad67177d839e3178b27d67e44e340788579",
+              "stage": "applied",
+              "step_id": "st1",
+              "applied": true
+            }
+          ],
+          "not_applied": [
+            {
+              "event_id": "e12",
+              "run_id": "r1",
+              "skill_id": "skill-cache-fix",
+              "revision": "99d51528422ac1d2419fc58eab91c1eee76e32e2708e48a4060329c35cf10f58",
+              "stage": "read",
+              "step_id": null,
+              "applied": false
+            }
+          ]
+        },
+        "recurrence": {
+          "e2": {
+            "anchor_event_id": "e2",
+            "found": true,
+            "status": "ok",
+            "tuple": {
+              "key_kind": "test",
+              "key": "suite-core-alpha",
+              "variant": "variant-default",
+              "tool": "test-runner",
+              "error_code": "exit-nonzero",
+              "unit": null
+            },
+            "recurrence_count": 1,
+            "prior": [],
+            "later": [
+              {
+                "event_id": "e18",
+                "run_id": "r3",
+                "occurred_at": "2026-01-02T08:05:00Z",
+                "order_basis": "run_ancestry",
+                "match_basis": "exact_tuple",
+                "intermediate_fixes": [],
+                "explicit_edges": [],
+                "citations": [
+                  "e2",
+                  "e18"
+                ],
+                "skill_context": {
+                  "skill_id": "skill-cache-fix",
+                  "revision": "5e3f393e98113718dd30870d48ba4ad67177d839e3178b27d67e44e340788579"
+                }
+              }
+            ],
+            "unordered": [
+              {
+                "event_id": "e20",
+                "run_id": "r4",
+                "occurred_at": null,
+                "order_basis": "unproved_order",
+                "match_basis": "exact_tuple",
+                "intermediate_fixes": [],
+                "explicit_edges": [],
+                "citations": [
+                  "e2",
+                  "e20"
+                ],
+                "skill_context": {
+                  "skill_id": null,
+                  "revision": null
+                }
+              }
+            ],
+            "excluded": [
+              {
+                "event_id": "e5",
+                "run_id": "r1",
+                "reason": "same_run_retry"
+              }
+            ],
+            "incomplete": true
+          }
+        }
+      }
+    },
+    "after_retention_expired": {
+      "description": "After 30-day storage retention expires on 2026-02-05T00:00:00Z: all observations expire including e9 despite valid_until 2026-03-01T00:00:00Z.",
+      "input": {
+        "available_through": "2026-01-05T00:00:00Z",
+        "as_of": "2026-02-05T00:00:00Z",
+        "tree_runs": [
+          "r1"
+        ],
+        "recurrence_anchors": [
+          "e2"
+        ]
+      },
+      "expected": {
+        "available_through": "2026-01-05T00:00:00Z",
+        "as_of": "2026-02-05T00:00:00Z",
+        "timeline": {
+          "event_ids": [],
+          "counts": {
+            "total_input": 21,
+            "visible": 0,
+            "suppressed_derived": 0,
+            "expired_retention": 21,
+            "unreleased": 0,
+            "removed": 0,
+            "out_of_scope": 0,
+            "dropped_links": 0
+          },
+          "incomplete": false
+        },
+        "trees": {
+          "r1": {
+            "run_id": "r1",
+            "roots": [],
+            "nodes": [],
+            "child_run_ids": [],
+            "visited": 0,
+            "gaps": 0,
+            "cycle": false,
+            "partial": false,
+            "continuation": null
+          }
+        },
+        "conclusions": {
+          "experiments": [],
+          "targets": [],
+          "claims": [],
+          "incomplete": false
+        },
+        "skills": {
+          "applied": [],
+          "not_applied": []
+        },
+        "recurrence": {
+          "e2": {
+            "anchor_event_id": "e2",
+            "found": false,
+            "status": "unknown",
+            "tuple": null,
+            "recurrence_count": 0,
+            "prior": [],
+            "later": [],
+            "unordered": [],
+            "excluded": [],
+            "incomplete": true
+          }
+        }
+      }
+    }
+  }
+}
