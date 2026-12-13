@@ -434,6 +434,8 @@ export async function dispatchPerSource(
 ): Promise<FanoutResult> {
   const emit = opts.emit ?? ((line) => process.stderr.write(line + '\n'));
   const log = opts.log ?? ((line) => console.log(line));
+  // Fail-open like the cooldown reads below: an unreadable override keeps the default deadline.
+  const cycleTimeoutMs = await resolveCycleTimeoutMs(engine, opts.timeoutMs).catch(() => opts.timeoutMs);
 
   let sources: SourceRow[];
   let connectorIds = new Set<string>();
@@ -507,7 +509,7 @@ export async function dispatchPerSource(
         // active row, growing the queue forever when a cycle stalled.
         idempotency_key: `autopilot-cycle:${opts.slot}`,
         max_attempts: 2,
-        timeout_ms: opts.timeoutMs,
+        timeout_ms: cycleTimeoutMs,
         maxPending: 1,
       },
     );
@@ -611,7 +613,7 @@ export async function dispatchPerSource(
           // within the same slot coalesce; different sources never collide.
           idempotency_key: `autopilot-cycle:${src.id}:${opts.slot}`,
           max_attempts: 2,
-          timeout_ms: opts.timeoutMs,
+          timeout_ms: cycleTimeoutMs,
           // Still DELIBERATELY no maxWaiting here (its NULL-as-wildcard
           // source scope would coalesce N per-source jobs down to one).
           // maxPending is safe: its scope is EXACT on
@@ -708,12 +710,24 @@ export function isGlobalMaintenanceStale(lastGlobalAtIso: string | null, now = D
  * > the autopilot full-cycle default. Values below one minute are ignored.
  */
 export async function resolveGlobalMaintenanceTimeoutMs(engine: BrainEngine, fallbackMs: number): Promise<number> {
+  return jobTimeoutOverride(engine, 'GBRAIN_GLOBAL_MAINTENANCE_TIMEOUT_MS', 'autopilot.global_maintenance_timeout_ms', fallbackMs);
+}
+
+/**
+ * The per-source (and single-source legacy) `autopilot-cycle` job deadline, same precedence and
+ * floor: GBRAIN_AUTOPILOT_CYCLE_TIMEOUT_MS > config autopilot.cycle_timeout_ms > the default.
+ */
+export async function resolveCycleTimeoutMs(engine: BrainEngine, fallbackMs: number): Promise<number> {
+  return jobTimeoutOverride(engine, 'GBRAIN_AUTOPILOT_CYCLE_TIMEOUT_MS', 'autopilot.cycle_timeout_ms', fallbackMs);
+}
+
+async function jobTimeoutOverride(engine: BrainEngine, envName: string, configKey: string, fallbackMs: number): Promise<number> {
   const parse = (raw: string | null | undefined) => {
     const n = raw ? Number(raw) : NaN;
     return Number.isSafeInteger(n) && n >= 60_000 ? n : null;
   };
-  return parse(process.env.GBRAIN_GLOBAL_MAINTENANCE_TIMEOUT_MS)
-    ?? parse(await engine.getConfig('autopilot.global_maintenance_timeout_ms'))
+  return parse(process.env[envName])
+    ?? parse(await engine.getConfig(configKey))
     ?? fallbackMs;
 }
 
