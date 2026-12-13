@@ -2839,6 +2839,18 @@ pub(crate) fn backfill_eligible(
 mod tests {
     use super::*;
 
+    /// The empty-overwrite guard's blank test is JavaScript `body.trim() === ''` (`isBlankBody`,
+    /// src/core/utils.ts:206-208): a body of only U+FEFF is blank, a body holding U+0085 is not.
+    #[test]
+    fn the_empty_overwrite_guard_trims_like_javascript() {
+        for text in ["", " ", "\t\r\n", "\u{feff}", "\u{a0}\u{3000}\u{feff}"] {
+            assert!(blank(text), "{text:?} is blank in JavaScript");
+        }
+        for text in ["\u{0085}", "\u{feff}\u{0085} ", "x"] {
+            assert!(!blank(text), "{text:?} is not blank in JavaScript");
+        }
+    }
+
     /// A version whose successor row does not parse shows no reason under `excludePrivate`: the unreadable row is
     /// never listed, and the next readable row is not taken as the successor (fail closed).
     #[test]
