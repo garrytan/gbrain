@@ -174,10 +174,11 @@ parityTest('an embedded import stores the same chunks, vectors, model labels and
  *  - the CLI operations read page trust (`readPageTrustRows`, pages capability) to stamp the results
  *    (src/core/eligibility/stamp.ts loadPageTrust);
  *  - a remote MCP query asks searchVector for the private-page policy of a caller whose member pages, grants or lineage
- *    widen it (vector_search capability), and that refusal escapes the hybrid search's vector side as an unhandled
- *    rejection, so the Rust arm does not run the MCP calls here.
+ *    widen it (vector_search capability). The hybrid search's vector side rejects while the keyword arms still run;
+ *    the reply is that refusal's envelope, and the rejection is not reported as unhandled (bun test fails the case
+ *    if it is).
  */
-test('query and search operations: the same envelopes on the SQL arms; the Rust arm stops on readPageTrustRows', async () => {
+test('query and search operations: the same envelopes on the SQL arms; the Rust arm stops on named refusals', async () => {
   const texts = new Map<string, string>();
   for (const arm of arms()) {
     await resetArm(arm);
@@ -189,7 +190,7 @@ test('query and search operations: the same envelopes on the SQL arms; the Rust 
         const out: string[] = [];
         for (const [name, query] of [['query', QUERY], ['search', 'rivers']] as const) {
           const params = { query, limit: 5 };
-          if (arm.backend !== 'rust') out.push(await mcpQuery(arm.engine, arm.backend, name, params));
+          out.push(await mcpQuery(arm.engine, arm.backend, name, params));
           out.push(await cliQuery(arm.engine, name, params).then(r => JSON.stringify(r), (e: { code?: unknown; message?: string }) =>
             JSON.stringify({ thrown: { code: e.code ?? null, message: e.message ?? String(e) } })));
         }
@@ -200,9 +201,17 @@ test('query and search operations: the same envelopes on the SQL arms; the Rust 
   const rust = texts.get('rust');
   if (rust !== undefined) {
     texts.delete('rust');
-    const stops = rust.split('\n').map(line => JSON.parse(line).thrown).map((t: { code?: unknown; message?: string } | undefined) =>
-      ({ code: t?.code, member: /does not support (\w+)/.exec(t?.message ?? '')?.[1] ?? t?.message, capability: /needs the (\w+) capability/.exec(t?.message ?? '')?.[1] ?? null }));
-    expect(stops).toEqual(Array(2).fill({ code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' }));
+    // Lines alternate: the MCP envelope (its text is the error body), then the CLI result or what it threw.
+    const stops = rust.split('\n').map((line, i) => {
+      const parsed = JSON.parse(line);
+      const t = (i % 2 === 0 ? JSON.parse(parsed.content?.[0]?.text ?? '{}') : parsed.thrown) as { code?: unknown; message?: string } | undefined;
+      return { code: t?.code, member: /does not support (\w+)/.exec(t?.message ?? '')?.[1] ?? t?.message, capability: /needs the (\w+) capability/.exec(t?.message ?? '')?.[1] ?? null };
+    });
+    const trust = { code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' };
+    expect(stops).toEqual([
+      { code: 'engine_capability_missing', member: 'searchVector', capability: 'vector_search' }, trust,
+      { code: 'engine_capability_missing', member: 'searchVector', capability: 'vector_search' }, trust,
+    ]);
   }
   const [first, ...rest] = [...texts.entries()];
   expect(first).toBeDefined();
