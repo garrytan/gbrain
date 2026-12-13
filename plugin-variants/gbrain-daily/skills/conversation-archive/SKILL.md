@@ -48,6 +48,8 @@ when_to_use: "Use when the user asks: \"chatgpt export\", \"claude export\", \"p
 
 ## What This Is
 
+For execution evidence rather than speech, use the separate opt-in `gbrain episodes query` or a scoped `episode_query` read. See [engineering episodes](../../docs/guides/engineering-episodes.md). Never enable it from archive consent or pass conversation text as an event.
+
 Two halves of one loop:
 
 1. **IMPORT** — raw export or session log → dated markdown pages under

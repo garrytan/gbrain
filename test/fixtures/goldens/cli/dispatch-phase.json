@@ -751,6 +751,13 @@
         "thinClient": "refuse",
         "thinClientRoutedSubcommands": []
       },
+      "episodes": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "errors": {
         "hasSwitchCase": false,
         "phase": "pre-connect",
@@ -2577,6 +2584,18 @@
         "commands": [],
         "condition": "CLI_ONLY.has(command) && enforcedClass && !helpRequested && command !== 'errors' && command !== 'protocol'",
         "connectsEngine": true,
+        "refusesThinClient": false,
+        "routesThinClient": false,
+        "terminates": true,
+        "thinClientCheck": false,
+        "unconditionalFor": []
+      },
+      {
+        "commands": [
+          "episodes"
+        ],
+        "condition": "command === 'episodes' && subArgs[0] === 'query' && !helpRequested",
+        "connectsEngine": false,
         "refusesThinClient": false,
         "routesThinClient": false,
         "terminates": true,

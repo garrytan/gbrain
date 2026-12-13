@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1004 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1021 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -142,6 +142,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="corpus_window_dead_lettered"></a>[`corpus_window_dead_lettered`](../reference/error-codes-catalog.md#corpus_window_dead_lettered) | consent | 1 | A corpus window failed after its model call on every allowed attempt, so the sweep stopped paying for it; its file stays pending until an operator retries it. |
 | <a id="cost_cap_exceeded"></a>[`cost_cap_exceeded`](../reference/error-codes-catalog.md#cost_cap_exceeded) | server | 1 | The run reached its cost cap before finishing. |
 | <a id="cost_preview_requires_yes"></a>[`cost_preview_requires_yes`](../reference/error-codes-catalog.md#cost_preview_requires_yes) | consent | 1 | Cost preview requires yes. |
+| <a id="cursor_stale"></a>[`cursor_stale`](../reference/error-codes-catalog.md#cursor_stale) | caller | 1 | The episode page cursor is no longer valid. |
 | <a id="cycle_already_running"></a>[`cycle_already_running`](../reference/error-codes-catalog.md#cycle_already_running) | retryable | 1 | Another maintenance cycle holds the brain cycle lock, so this run skipped instead of waiting. |
 | <a id="cycle_failed"></a>[`cycle_failed`](../reference/error-codes-catalog.md#cycle_failed) | server | 1 | The maintenance (dream) cycle failed, or a phase threw and was contained so later phases could run. |
 | <a id="d_sel_too_small"></a>[`d_sel_too_small`](../reference/error-codes-catalog.md#d_sel_too_small) | caller | 1 | The selection split has too few tasks for meaningful validation. |
@@ -174,6 +175,22 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="embedding_width_mismatch"></a>[`embedding_width_mismatch`](../reference/error-codes-catalog.md#embedding_width_mismatch) | caller | 1 | The embedding model cannot produce the width of the brain's vector column; nothing was changed. |
 | <a id="engine_degraded"></a>[`engine_degraded`](../reference/error-codes-catalog.md#engine_degraded) | unavailable | 1 | The brain database was unreachable (the engine is in degraded mode), so background work such as unattended upkeep skipped this run. |
 | <a id="entity_types_unavailable"></a>[`entity_types_unavailable`](../reference/error-codes-catalog.md#entity_types_unavailable) | unavailable | 1 | A schema pack in scope did not load, so the entity page types are unknown; onboarding's entity_link_coverage and timeline_coverage warn instead of grading the old hardcoded type list. |
+| <a id="episodes_audit_unavailable"></a>[`episodes_audit_unavailable`](../reference/error-codes-catalog.md#episodes_audit_unavailable) | host_only | 1 | Gateway audit.activity.list v1 was unavailable. |
+| <a id="episodes_auth"></a>[`episodes_auth`](../reference/error-codes-catalog.md#episodes_auth) | host_only | 1 | The enrolled Gateway refused the request. |
+| <a id="episodes_busy"></a>[`episodes_busy`](../reference/error-codes-catalog.md#episodes_busy) | retryable | 1 | Another episode writer advanced the stream. |
+| <a id="episodes_cleanup"></a>[`episodes_cleanup`](../reference/error-codes-catalog.md#episodes_cleanup) | host_only | 1 | Episode data was purged but the local policy could not be removed. |
+| <a id="episodes_confirmation"></a>[`episodes_confirmation`](../reference/error-codes-catalog.md#episodes_confirmation) | consent | 3 | Purging episode history requires a current confirmed preview. |
+| <a id="episodes_disabled"></a>[`episodes_disabled`](../reference/error-codes-catalog.md#episodes_disabled) | caller | 1 | Episode collection is not enabled for this input. |
+| <a id="episodes_failed"></a>[`episodes_failed`](../reference/error-codes-catalog.md#episodes_failed) | server | 1 | An episode input could not be processed. |
+| <a id="episodes_generation_changed"></a>[`episodes_generation_changed`](../reference/error-codes-catalog.md#episodes_generation_changed) | caller | 1 | The source or reviewed input changed. |
+| <a id="episodes_invalid"></a>[`episodes_invalid`](../reference/error-codes-catalog.md#episodes_invalid) | caller | 2 | An episode input, scope or flag is invalid. |
+| <a id="episodes_invalid_input"></a>[`episodes_invalid_input`](../reference/error-codes-catalog.md#episodes_invalid_input) | caller | 1 | An enrolled input is missing or unsupported. |
+| <a id="episodes_limit"></a>[`episodes_limit`](../reference/error-codes-catalog.md#episodes_limit) | caller | 1 | An episode input or storage budget was exceeded. |
+| <a id="episodes_owner_required"></a>[`episodes_owner_required`](../reference/error-codes-catalog.md#episodes_owner_required) | host_only | 1 | This operation needs a supported local brain writer. |
+| <a id="episodes_partial"></a>[`episodes_partial`](../reference/error-codes-catalog.md#episodes_partial) | caller | 11 | The episode import is incomplete. |
+| <a id="episodes_unavailable"></a>[`episodes_unavailable`](../reference/error-codes-catalog.md#episodes_unavailable) | unavailable | 1 | The requested episode history is unavailable. |
+| <a id="episodes_unreachable"></a>[`episodes_unreachable`](../reference/error-codes-catalog.md#episodes_unreachable) | retryable | 1 | The enrolled Gateway did not respond in time. |
+| <a id="episodes_unsupported"></a>[`episodes_unsupported`](../reference/error-codes-catalog.md#episodes_unsupported) | unavailable | 1 | This engine cannot store engineering episodes. |
 | <a id="eval_suite_unwired"></a>[`eval_suite_unwired`](../reference/error-codes-catalog.md#eval_suite_unwired) | caller | 1 | `gbrain eval run-all` was asked for a suite it does not run in-process (longmemeval or replay); nothing ran. |
 | <a id="explicit_tasks_conflict"></a>[`explicit_tasks_conflict`](../reference/error-codes-catalog.md#explicit_tasks_conflict) | caller | 1 | SkillOpt was given explicit task lists and a benchmark file; it takes one or the other. |
 | <a id="export_limit"></a>[`export_limit`](../reference/error-codes-catalog.md#export_limit) | caller | 1 | This migration is bounded to 5,000 active pages per source; split or use a reviewed bulk export. |
