@@ -243,7 +243,10 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
     throw transactionAborted(opts.signal, failure);
   }
   if (scope) scope.ended = true;
-  const committedAt = await connection.txn('commit', { txn: ref });
+  // A savepoint the server could not release (a statement inside it failed, so it is aborted) rolled back: mark it before the
+  // error reaches any caller, so a continuation of its callback writes nothing into the parent (as PGLite and Postgres refuse it).
+  let committedAt: unknown;
+  try { committedAt = await connection.txn('commit', { txn: ref }); } catch (error) { if (scope) scope.rolledBack = true; throw error; }
   // A committed transaction's own handle answers the position it committed at, also after it ended, as in process; the
   // server sends it with the commit reply (null when the brain keeps no commit log or nothing was written).
   if (missingOnRustOwner(connection.hello, 'lastCommitPosition') === null) {
