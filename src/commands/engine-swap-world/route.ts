@@ -127,16 +127,20 @@ export function switchAuthority(store: string, saved?: SavedRoute, beforePublish
   return previous;
 }
 
+/** The route keys of a config file, compared as written: a file whose brain comes from the environment names no brain on its own. */
+const routeKeys = (c: GBrainConfig): string => JSON.stringify([c.engine ?? null, c.database_path ?? null, c.database_url ?? null]);
+
 /**
  * The config to write, read again after the journal write (the fsync is a window in which the operator can edit the file).
- * A file that now names another brain, gained a remote MCP server, or holds another database_url is refused: the route read
- * before the journal is stale and publishing it would overwrite the change. Any other setting the operator changed meanwhile
- * is kept: the switch rewrites the two route keys over the file as it is now.
+ * A file whose route keys (engine, database_path, database_url) changed, or that gained a remote MCP server, is refused: the
+ * route read before the journal is stale and publishing it would overwrite the change. Any other setting the operator
+ * changed meanwhile is kept: the switch rewrites the two route keys over the file as it is now. The route is compared as
+ * written, not by brain identity, so a file that names no brain on its own (failback's switch back) still publishes.
  */
 function publishOver(read: GBrainConfig, approved: GBrainConfig | undefined, next: Record<string, unknown>): GBrainConfig {
   const now = loadConfigFileOnly();
-  const refusal = !now || now.database_url !== read.database_url ? configuredSourceRefusal(approved ?? read, null)
-    : configuredSourceRefusal(approved ?? read, now) ?? (approved && now.remote_mcp ? remoteMcpRefusal() : null);
+  const refusal = !now || routeKeys(now) !== routeKeys(read) ? configuredSourceRefusal(approved ?? read, null)
+    : approved && now.remote_mcp ? remoteMcpRefusal() : null;
   if (refusal) throw refusal;
   const fresh: Record<string, unknown> = { ...now, engine: next.engine, database_path: next.database_path };
   if (read.database_url) delete fresh.database_url;
