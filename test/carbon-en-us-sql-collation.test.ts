@@ -4,6 +4,12 @@ import { listAccessMemberRows } from '../src/core/engine-sql/doctor-acc.ts';
 import { listMemberSourceRows } from '../src/core/engine-sql/handover-reads.ts';
 import { listOwedPurgeRecords } from '../src/core/engine-sql/retention-purge.ts';
 import { syncRows } from '../src/core/engine-sql/managed-sync-store.ts';
+import { listLinkPageMetadata, listLinkPageMetadataForSlugs } from '../src/core/engine-sql/cli-reads-import-part6a.ts';
+import { listTakeProposalTombstones } from '../src/core/engine-sql/take-proposals.ts';
+import { readAliases } from '../src/core/search/read-enrichment.ts';
+import { entitySources } from '../src/core/verbs/entity-source.ts';
+import { ALL_SOURCES } from '../src/core/source-id.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
 
 const url = process.env.DATABASE_URL;
 const sql = url ? postgres(url, { max: 1, prepare: false }) : null;
@@ -55,4 +61,55 @@ test.skipIf(skip)('managed rewritten holds preserve C keyset and result ordering
 test.skipIf(skip)('managed cursor timestamp tie-breaker is byte stable on en_US', async () => {
   const cursors = await syncRows<{ fingerprint: string }>({ executeRaw: raw }, 'live_cursor_rows', ['s', 'i']);
   expect(cursors.map(row => row.fingerprint)).toEqual(['ä', 'z']);
+});
+
+// Master's order: these reads sort by the database collation, as master's SQL did. Each key set below sorts one way
+// in byte order and another on en_US (case, and a hyphen en_US skips at the first level), so a COLLATE "C" fails here.
+// Byte order would be ['a-c', 'ab'] and ['notes/Zeta', 'notes/a-c', 'notes/ab', 'notes/alpha'].
+const EN_US_SOURCES = ['ab', 'a-c'];
+const EN_US_SLUGS = ['notes/ab', 'notes/a-c', 'notes/alpha', 'notes/Zeta'];
+async function seedMasterOrder() {
+  await sql!.unsafe(`ALTER TABLE pages ADD COLUMN IF NOT EXISTS type text, ADD COLUMN IF NOT EXISTS title text, ADD COLUMN IF NOT EXISTS frontmatter jsonb;
+    CREATE TEMP TABLE IF NOT EXISTS page_aliases (alias_norm text, slug text, source_id text, origin text);
+    CREATE TEMP TABLE IF NOT EXISTS sources (id text, archived boolean);
+    CREATE TEMP TABLE IF NOT EXISTS needs_rederive (derived_table text, derived_id text);
+    CREATE TEMP TABLE IF NOT EXISTS take_proposals (id bigint, source_id text, page_slug text, claim_text text, prompt_version text, proposed_at timestamptz, status text, acted_at timestamptz);
+    TRUNCATE page_aliases, sources, needs_rederive, take_proposals;
+    DELETE FROM pages WHERE deleted_at IS NULL;
+    INSERT INTO sources VALUES ('a-c', false), ('ab', false), ('aa', true);`);
+  let id = 100;
+  for (const source of ['a-c', 'ab']) {
+    for (const slug of ['notes/Zeta', 'notes/alpha', 'notes/ab', 'notes/a-c']) {
+      id += 1;
+      await sql!.unsafe(`INSERT INTO pages (id, source_id, slug, deleted_at, knowledge_revision, type, title) VALUES ($1, $2, $3, NULL, gen_random_uuid(), 'note', $3)`, [id, source, slug]);
+      await sql!.unsafe(`INSERT INTO page_aliases VALUES ('acme', $1, $2, 'frontmatter')`, [slug, source]);
+      await sql!.unsafe(`INSERT INTO take_proposals VALUES ($1, $2, $3, 'tombstone: x', 'v1', now(), 'rejected', NULL)`, [id, source, slug]);
+    }
+  }
+  for (const alias of ['a-c', 'ab']) await sql!.unsafe(`INSERT INTO page_aliases VALUES ($1, 'notes/alpha', 'ab', 'frontmatter')`, [alias]);
+}
+test.skipIf(skip)('link page metadata lists pages in master\'s database-collation order on en_US', async () => {
+  await seedMasterOrder();
+  expect((await listLinkPageMetadata({ executeRaw: raw } as never)).map(row => `${row.source_id} ${row.slug}`))
+    .toEqual(EN_US_SOURCES.flatMap(source => EN_US_SLUGS.map(slug => `${source} ${slug}`)));
+  expect((await listLinkPageMetadata({ executeRaw: raw } as never, 'ab')).map(row => row.slug)).toEqual(EN_US_SLUGS);
+});
+test.skipIf(skip)('link page metadata for a sync\'s slugs lists them in master\'s database-collation order on en_US', async () => {
+  await seedMasterOrder();
+  expect((await listLinkPageMetadataForSlugs({ executeRaw: raw } as never, 'ab', [...EN_US_SLUGS].reverse())).map(row => row.slug)).toEqual(EN_US_SLUGS);
+});
+test.skipIf(skip)('take proposal tombstones list by page slug in master\'s database-collation order on en_US', async () => {
+  await seedMasterOrder();
+  expect((await listTakeProposalTombstones({ executeRaw: raw } as never, 'ab', 'tombstone:')).map(row => row.slug)).toEqual(EN_US_SLUGS);
+});
+test.skipIf(skip)('readAliases on the SQL engines lists aliases and their pages in master\'s database-collation order on en_US', async () => {
+  await seedMasterOrder();
+  const got = await readAliases(raw as never, ['ab', 'acme', 'a-c']);
+  expect([...got.keys()]).toEqual(['ab', 'a-c', 'acme']);
+  expect(got.get('acme')!.map(ref => `${ref.source_id} ${ref.slug}`)).toEqual(EN_US_SOURCES.flatMap(source => EN_US_SLUGS.map(slug => `${source} ${slug}`)));
+});
+test.skipIf(skip)('a local all-sources entity lookup takes the first live source in master\'s database-collation order on en_US', async () => {
+  await seedMasterOrder();
+  const ctx = { remote: false, sourceId: ALL_SOURCES, engine: { executeRaw: raw } } as unknown as OperationContext;
+  expect(await entitySources(ctx, {}, 'entity')).toEqual({ sources: ['ab', 'a-c'], home: 'ab' });
 });

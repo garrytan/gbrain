@@ -36,7 +36,7 @@ import { readEpochUsage } from './usage.ts';
 /** Successful comparisons each operation class used in the epoch needs. An engineering default, not a measured bound. */
 export const MIN_SUCCESSFUL_PER_OP = 100;
 /** Static report context, not an observed mismatch or a comparator exemption. */
-export const KNOWN_COLLATION_ORDER_REPORT = 'Known Rust byte-order differences on non-C sources: scanUnfencedFactRows (entity_slug NULLS FIRST, id).';
+export const KNOWN_COLLATION_ORDER_REPORT = 'Known Rust byte-order differences on non-C sources: scanUnfencedFactRows (entity_slug NULLS FIRST, id); resolveAliases (alias_norm, source_id, rank, slug).';
 /** Criterion 1's default duration (policy.ts READINESS_POLICY.shadow_min); callers pass the duration their policy gives. */
 export const DEFAULT_READINESS_DAYS = 14;
 export const RUST_ERROR_RULE = 'every rust_error (error, timeout, addon_unavailable) in the last 7 days of the epoch counts as unresolved; only a new epoch clears it';
