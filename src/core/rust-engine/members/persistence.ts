@@ -171,6 +171,7 @@ export const PERSISTENCE_MEMBERS = {
   releaseUnpublishedClaim: 'persistence_journal',
   readNotifierStatusRows: 'persistence_journal',
   hasNotifierCoverage: 'persistence_journal',
+  readLinkEffectStates: 'persistence_journal',
   readRequestEffects: 'persistence_journal',
   renewEffectClaim: 'persistence_journal',
   completeEffectRow: 'persistence_journal',

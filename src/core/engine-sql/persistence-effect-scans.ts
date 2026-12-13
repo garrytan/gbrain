@@ -118,3 +118,9 @@ export async function selectClaimableEffect<R = Record<string, unknown>>(exec: L
   const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL, [hostId, [...deadOwners]]);
   return row ?? null;
 }
+
+export interface LinkEffectState { state: string; outcome: Record<string, unknown> | null }
+export const LINK_EFFECT_STATES_SQL = "SELECT state,outcome FROM persistence_effects WHERE kind='links' AND request_id=ANY($1::uuid[])";
+export function readLinkEffectStates(exec: Pick<LegacyUnscopedRead, 'executeRaw'>, requestIds: readonly string[]): Promise<LinkEffectState[]> {
+  return requestIds.length ? exec.executeRaw<LinkEffectState>(LINK_EFFECT_STATES_SQL, [[...requestIds]]) : Promise.resolve([]);
+}

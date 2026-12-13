@@ -49,3 +49,6 @@ export const listLinkEndpointPages: StoreMember<[sourceId: string, slugs: readon
 /** Live alias rows from the existing native source read. */
 export const readLiveSlugAliases: StoreMember<[sourceId: string, targets: readonly string[]], import('../../engine-sql/link-endpoints.ts').LiveSlugAlias[]> = (brain, sourceId, targets) =>
   storeCall({ member: 'readLiveSlugAliases' }, () => brain.readLiveSlugAliases(sourceId, [...targets]));
+
+export const readLinkEffectStates: StoreMember<[requestIds: readonly string[]], import('../../engine-sql/persistence-effect-scans.ts').LinkEffectState[]> = (brain, requestIds) =>
+  requestIds.length ? storeCall({ member: 'readLinkEffectStates' }, () => brain.readLinkEffectStates([...requestIds])) : Promise.resolve([]);

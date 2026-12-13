@@ -20,7 +20,7 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // C1 retrieval-state members.
   'readMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped',
-  'getChunkReuseRows', 'readStoredBodyBytes', 'readRequestEffects',
+  'getChunkReuseRows', 'readStoredBodyBytes', 'readLinkEffectStates', 'readRequestEffects',
   // Cut 8.1 extraction reads: watermark and receipt, receipt slot and seal, lag counts, ontology rival, revision filter,
   // attendance matches, pending pages, the kind rollup and the atom backlog count.
   'readPageExtractionWatermark', 'readPageExtractionReceipt', 'readExtractReceiptSlot', 'readExtractReceiptSeal',

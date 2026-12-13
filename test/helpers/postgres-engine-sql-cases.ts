@@ -1407,6 +1407,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readPageTrustRows': OOS.cliReadsImport,
   'readReflexLiveKeys': OOS.callerRawSql,
   'readReflexPages': OOS.callerRawSql,
+  'readLinkEffectStates': OOS.effectScans,
   'readRequestEffects': OOS.effectScans,
   'readScopeSourceConfigs': OOS.callerRawSql,
   'readSegmentedEmbedPage': OOS.pageBody,

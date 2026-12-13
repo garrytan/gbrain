@@ -4873,6 +4873,7 @@
         "readLegacyClaimFingerprints": "none",
         "readLinkContextMatches": "none",
         "readLinkContextOriginPages": "none",
+        "readLinkEffectStates": "none",
         "readLinkRelationshipEvidence": "none",
         "readLinkTargetPages": "none",
         "readLinkedMember": "none",

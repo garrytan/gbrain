@@ -581,6 +581,21 @@ impl crate::Store {
         Ok(effects.iter().map(EffectRecord::to_row).collect())
     }
 
+    /// Stored link effect states and outcomes for a UUID set in this read view.
+    pub fn read_link_effect_states(&self, request_ids: &[String]) -> Result<Vec<Value>> {
+        for id in request_ids { uuid_cast(id)?; }
+        let read = self.read()?;
+        let mut rows = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for id in request_ids {
+            if !seen.insert(id.to_lowercase()) { continue; }
+            for effect in request_effects(&*read, id)? {
+                if effect.kind == "links" { rows.push(json!({ "state": effect.state, "outcome": effect.outcome.map(crate::jsonb::order) })); }
+            }
+        }
+        Ok(rows)
+    }
+
     /// `readRequestEffects(requestId, kind)`: `{ kind, state, error_code, outcome, recovering }` for each
     /// effect of the request in kind order, or only its `kind` effect when one is named. A request id that
     /// is not a uuid refuses, as `$1::uuid` does.

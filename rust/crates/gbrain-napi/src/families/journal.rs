@@ -787,6 +787,12 @@ impl Brain {
         })
     }
 
+    /// Stored link effect states and outcomes for request UUIDs.
+    #[napi]
+    pub fn read_link_effect_states<'env>(&self, env: &'env Env, request_ids: Vec<String>) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_link_effect_states(&request_ids))
+    }
+
     /// `readRequestEffects(requestId, kind)`: the request's effect states in kind order, or only
     /// its `kind` effect.
     #[napi]

@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1531/1714
+# covered: 1534/1716
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -257,7 +257,7 @@
 # trust: 6/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 39/49
+# persistence_journal: 41/50
 # facts_recall: 2/2
 # facts_trust: 3/7
 # purge_plan: 1/3
@@ -270,7 +270,7 @@
 # access_members: 1/1
 # cli_reads_import: 11/11
 # lifecycle: 9/9
-# pages: 42/48
+# pages: 43/49
 # search: 7/7
 # search_reads: 11/11
 # chunks: 28/33
@@ -1334,16 +1334,17 @@ startWriteRequestPublication	persistence_journal	yes	3	no	yes	yes	serves
 completeWriteRow	persistence_journal	yes	13	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
-insertPublicationEffects	persistence_journal	no	0	no	-	-	-
+insertPublicationEffects	persistence_journal	yes	1	no	yes	yes	serves
 readSourceMembership	persistence_journal	yes	51	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	4	no	yes	yes	serves
 readCapacityForecastInputs	persistence_journal	yes	2	no	yes	yes	serves
 deleteProjectionJob	persistence_journal	no	0	no	-	-	-
+readLinkEffectStates	persistence_journal	yes	1	no	yes	yes	serves
 readRequestEffects	persistence_journal	yes	1	no	yes	yes	serves
 renewEffectClaim	persistence_journal	no	0	no	-	-	-
-completeEffectRow	persistence_journal	yes	3	no	yes	yes	serves
+completeEffectRow	persistence_journal	yes	4	no	yes	yes	serves
 failEffectRow	persistence_journal	yes	1	no	yes	yes	serves
 lockEffectGuard	persistence_journal	yes	1	no	yes	yes	serves
 readSegmentedGateEvidence	persistence_journal	yes	1	no	yes	yes	serves
@@ -1438,10 +1439,11 @@ transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
 getPage	pages	yes	128	yes	yes	yes	serves
+readValidTimeAdvisoryRow	pages	yes	3	no	yes	yes	serves
 readPageSnapshot	pages	yes	40	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	584	yes	yes	yes	serves
+putPage	pages	yes	586	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1709,8 +1711,8 @@ stageManifestRows	segmented_body	yes	25	no	yes	yes	serves
 readManifest	segmented_body	yes	7	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	no	0	no	-	-	-
 stageSegmentChunks	segmented_body	yes	9	no	yes	yes	serves
-createSegmentedPageShell	segmented_body	yes	31	no	yes	yes	serves
-flipBodyGeneration	segmented_body	yes	37	no	yes	yes	serves
+createSegmentedPageShell	segmented_body	yes	32	no	yes	yes	serves
+flipBodyGeneration	segmented_body	yes	38	no	yes	yes	serves
 sealSegmentedPage	segmented_body	yes	7	no	yes	yes	serves
 openBodyStaging	segmented_body	yes	26	no	yes	yes	serves
 setBodyStagingState	segmented_body	yes	23	no	yes	yes	serves

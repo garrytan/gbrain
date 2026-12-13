@@ -245,6 +245,7 @@ export interface PersistenceMembers {
    * The effects of journal request `requestId` as its receipt reads them (state, error code, outcome, whether a recovery
    * is open), in kind order, or only its Git effect when `kind` is `'git'`. `public` preserves the public helper's uncollated SQL ordering. A non-uuid request id refuses.
    */
+  readLinkEffectStates(requestIds: readonly string[]): Promise<import('../engine-sql/persistence-effect-scans.ts').LinkEffectState[]>;
   readRequestEffects(requestId: string, kind?: 'git' | 'public'): Promise<RequestEffectState[]>;
   /**
    * Extends an effect claim's lease by 2 minutes; true while it is running under the token with no recovery. `direct`
