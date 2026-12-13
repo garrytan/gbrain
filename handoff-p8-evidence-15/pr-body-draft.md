@@ -25,14 +25,22 @@ These limits are known and not fixed in part 8. Each one is pinned by a test or 
 17. A non-hex purge-sweep cursor is `invalid_argument` on Rust. The cursor is internal; the engine wrappers are its only callers, and the SQL error code is not pinned by a test.
 18. Five engine-shared reads have no output order dependence: jobs-status.ts:44/:67/:89 feed sums or Map lookups; eval-harness-reads.ts:91 builds a scan whose final output sorts every field; repair-busy.ts:27 feeds only Set.has. They keep byte order where master had no defined order or no corresponding read.
 19. eval-harness-reads.ts:189 sorts hidden table names in byte order. The exception joins those names in order. No product caller exists today; the exception text is a named limit.
-20. repair-busy.ts:25 sorts sync cursor fingerprints in byte order. With two missing manifests, the message names the first run in that order. A three-arm preservation pin checks a-1 before a0 (en_US reverses them). Master names an unspecified run because it has no ORDER BY.
+20. repair-busy.ts:25 sorts sync cursor fingerprints in byte order. With two missing manifests, the message names the first run in that order. A three-arm preservation pin checks a-1 before a0 (en_US reverses them). This pin needs an en_US Postgres arm; CI supplies it, and part7b-74-c2-master-sql-pin.test.ts:35 also pins COLLATE "C". Master names an unspecified run because it has no ORDER BY.
 21. Outside a transaction, a refused later batch of manifest rows now keeps the earlier batches on Rust, as on PGLite and Postgres. Outer-transaction cases are direct-member pins, not full import/put/edit/append flows: current Rust callers refuse earlier at stageBatchBytes. Full-flow cases become required when that Rust path becomes reachable. A caller that catches a refusal can still commit other statements on Rust; SQL aborts the transaction. No current stageManifestRows caller catches it inside the transaction.
 22. Caught ordinary refusals do not abort Rust transactions generally, not only stageManifestRows: Store::write_under uses Transaction::statement, which drops a failed statement layer without aborting the transaction (lib.rs:1246-1269; transactions.rs:737-776). Refusals before the statement and ordinary read errors likewise do not mark it aborted. Panics and rollback/merge failures can mark it aborted; errors that escape the TypeScript transaction callback trigger full rollback (rust-engine.ts:747-758).
+
+
+23. Repair-busy input NULs are unreachable from current product callers: source ids, incarnations and run ids come from stored text, which cannot contain NUL. Rust read_repair_busy_rows returns empty sets for a NUL sourceId or incarnation (fail-open), while SQL throws 22021 (fail-closed); readOpCheckpointRecord returns invalid_argument on Rust versus SQL 22021. Callers: repair-io.ts:104, drift-classify.ts:737, fast-import-head.ts:248, file-repair.ts:313, frontmatter.ts:545, segmented-tiling.ts:315. This joins the separate test-first no_nul-callers item after batch 3.
+24. A scalar JSON string intent "renameFrom" matches PostgreSQL's ? operator but not Rust sync_queued. All current writers store object intents. This joins the separate test-first edge-input item after batch 3.
+25. Rust reads the three repair-busy result sets from one snapshot; SQL runs up to three queries. Rust gives a stricter snapshot. Results agree without an intervening concurrent commit.
+26. Rust refuses unknown repair-busy option keys with engine_capability_missing and enables ignoreNonSyncQueued only for === true. Current callers use only excludeIds and a literal true.
 
 ## Reviews this PR needs
 
 - The Rust store change that commits each manifest batch on its own outside a transaction changes transaction behavior. It needs a careful read by the merge owner: pending.
 - Round 1 used a different family from the opus author at default effort: OpenAI Codex CLI, `model: gpt-6.3-astra`, `reasoning effort: none`; no blockers, risk 3/10. The same round's in-family review found stale coverage and transaction-doc issues, fixed in 5cdd03f586. The high-effort different-family review remains pending at PR time as round 2 and the final round: Gemini carbon + neon pair plus Astra high, with the C diff named. The merge owner's careful read remains pending at PR time.
+
+- The missing-manifest preservation pin received one clean light read on gemini-4-carbon, with no must-fix. The read covered both changed files, TS/SQL repair-busy, the Rust member, repair_plan_scans.rs, op_checkpoint.rs, kv.rs, the parity harness and CI workflows. No further review round follows for this pin.
 
 ## Pending findings and byte-count hold
 
@@ -44,7 +52,7 @@ These limits are known and not fixed in part 8. Each one is pinned by a test or 
 ## Follow-up items (after this PR)
 
 - One shared JavaScript number formatter: page_body's new `js_number.rs` is the third copy (the others are facts.rs and vectors.rs; the facts.rs copy prints 1e-7 and 1e21 unlike JavaScript). Test-first, a red case per changed message.
-- Facts reserve and source-pages asymmetry; links `no_nul` callers; typed int columns given 1e10, 1.5 or 1e21, and a lone surrogate, on Rust versus SQL. Each test-first.
+- Facts reserve and source-pages asymmetry; links and repair-busy `no_nul` callers; scalar JSON string intents; typed int columns given 1e10, 1.5 or 1e21, and a lone surrogate, on Rust versus SQL. Each test-first.
 
 ## Approvals
 
