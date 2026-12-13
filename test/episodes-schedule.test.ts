@@ -116,12 +116,6 @@ async function capturedOutput<T>(run: () => Promise<T>): Promise<{ value: T; std
   }
 }
 
-async function flushMicrotasks(turns = 8): Promise<void> {
-  for (let i = 0; i < turns; i++) {
-    await new Promise<void>((r) => setTimeout(r, 0));
-  }
-}
-
 describe('episodes schedule primitives', () => {
   test('computeEpisodesSliceDeadline clips to EPISODES_SLICE_BUDGET_MS, budgetMs and outerDeadlineMs', () => {
     expect(EPISODES_SLICE_BUDGET_MS).toBe(12_000);
@@ -236,7 +230,9 @@ describe('scheduled unattended ingestion on both background schedulers (PGLite)'
         return origListSources(...args);
       }) as typeof origListSources;
 
-      const intervals: Array<{ fn: () => void; ms: number }> = [];
+      const intervals: Array<{ fn: () => void | Promise<unknown>; ms: number }> = [];
+      let release!: () => void;
+      const firstRead = new Promise<void>(resolve => { release = resolve; });
       let cleared = 0;
       let tickIdx = 0;
       const wall = () => BASE_WALL + tickIdx * 10_000;
@@ -245,7 +241,7 @@ describe('scheduled unattended ingestion on both background schedulers (PGLite)'
         intervalMs: 600_000,
         setInterval: (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
         clearInterval: () => { cleared++; },
-        upkeep: (e, signal, retryParked) => runIdleUpkeep(e, {
+        upkeep: (e, signal, retryParked) => firstRead.then(() => runIdleUpkeep(e, {
           runner: 'serve',
           signal,
           retryParked,
@@ -255,30 +251,34 @@ describe('scheduled unattended ingestion on both background schedulers (PGLite)'
           episodes: service,
           cycle: async () => { cycleCalls++; return { status: 'ok', phases: [] } as unknown as CycleReport; },
           archive: async () => { archiveCalls++; return { status: 'skipped', code: 'archive_off', message: 'off' }; },
-        }),
+        })),
       });
 
       try {
         expect(intervals).toHaveLength(1);
         expect(intervals[0]!.ms).toBe(600_000);
 
-        intervals[0]!.fn();
-        await flushMicrotasks();
+        await intervals[0]!.fn();
         expect(dueCalls).toHaveLength(0);
         expect(syncCalls).toHaveLength(0);
 
         for (let expected = 1; expected <= 3; expected++) {
           tickIdx = expected;
-          intervals[0]!.fn();
-          await flushMicrotasks();
+          const tick = intervals[0]!.fn();
+          if (expected === 1) {
+            await Promise.resolve();
+            expect(syncCalls).toHaveLength(0);
+            expect(intervals[0]!.fn()).toBeUndefined();
+            release();
+          }
+          await tick;
           expect(syncCalls).toHaveLength(expected);
           expect(syncCalls[expected - 1]!.deadline).toBe(wall() + IDLE_UPKEEP_BUDGET_MS);
         }
         expect(remaining()).toBe(0);
 
         tickIdx = 4;
-        intervals[0]!.fn();
-        await flushMicrotasks();
+        await intervals[0]!.fn();
         expect(syncCalls).toHaveLength(3);
         expect(dueCalls).toHaveLength(4);
 
@@ -366,7 +366,7 @@ describe('scheduled unattended ingestion on both background schedulers (PGLite)'
     test('no foreground blocking: active foreground window skips tick, mid-check foreground abort cancels sync, and remaining idle budget clips deadline', async () => {
       await seedRecentUpkeep(engine, BASE_NOW);
       const { service, dueCalls, syncCalls } = makeSliceService(2);
-      const intervals: Array<() => void> = [];
+      const intervals: Array<() => void | Promise<unknown>> = [];
 
       let tick = BASE_WALL;
       const timer = armIdleUpkeep(engine, {
@@ -386,24 +386,20 @@ describe('scheduled unattended ingestion on both background schedulers (PGLite)'
       });
 
       try {
-        intervals[0]!();
-        await flushMicrotasks();
+        await intervals[0]!();
 
         const finishReq = beginForegroundRequest(() => tick);
-        intervals[0]!();
-        await flushMicrotasks();
+        await intervals[0]!();
         expect(dueCalls).toHaveLength(0);
         expect(syncCalls).toHaveLength(0);
         finishReq();
         tick += 600_000;
 
-        intervals[0]!();
-        await flushMicrotasks();
+        await intervals[0]!();
         expect(dueCalls).toHaveLength(0);
         expect(syncCalls).toHaveLength(0);
 
-        intervals[0]!();
-        await flushMicrotasks();
+        await intervals[0]!();
         expect(syncCalls).toHaveLength(1);
       } finally {
         timer.stop();

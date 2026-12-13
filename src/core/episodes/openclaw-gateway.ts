@@ -624,7 +624,7 @@ function mapAuditEventRecord(
 
   if (eventType === 'tool_action') {
     const rawCallId = nonEmptyString(rec.toolCallId);
-    ev.call_id = resolveCallId(req, rawCallId);
+    ev.call_id = resolveCallId(req, rawCallId, 'audit');
     if (!ev.call_id) pushUnknown(ev, 'call_id');
 
     const rawToolName = nonEmptyString(rec.toolName);

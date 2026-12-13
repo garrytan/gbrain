@@ -164,6 +164,8 @@ export function resolveRootWorkerId(req: EpisodeRead, rawWorkerId: string | unde
   return rawWorkerId ? opaqueId('worker', req.input.producer, rawWorkerId) : undefined;
 }
 
-export function resolveCallId(req: EpisodeRead, rawCallId: string | undefined): string | null {
-  return rawCallId ? opaqueId('call', req.input.producer, rawCallId) : null;
+export function resolveCallId(req: EpisodeRead, id: string | undefined, source: 'raw' | 'audit' = 'raw'): string | null {
+  if (!id) return null;
+  const digest = source === 'audit' && /^sha256:[0-9a-f]{64}$/.test(id) ? id : 'sha256:' + sha256Hex(id, 64);
+  return opaqueId('call', req.input.producer, digest);
 }

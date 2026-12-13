@@ -195,6 +195,38 @@ describe('projectEpisodes core views, filters, scope, and deterministic sort', (
 });
 
 describe('conflicts and cross-producer reconciliation', () => {
+  test('overlap, reversal and repeated deliveries do not verify or multiply failures; ambiguous calls are not repeats', () => {
+    const base = obs({
+      event_id: 'id-old', origin: 'openclaw-file', session_id: 'id-s', call_id: 'id-old-call',
+      run_id: 'id-r1', worker_id: 'id-worker', status: 'error', tool: 'bash', error_code: 'tool_failed',
+      test_id: 'expiry', after_commit: 'a',
+    });
+    const fix = obs({ event_id: 'id-fix', kind: 'correction', status: 'passed', target_id: base.event_id,
+      before_commit: 'a', after_commit: 'b', run_id: 'id-r2', worker_id: 'id-worker' });
+    const check = obs({ event_id: 'id-check', kind: 'verification', status: 'passed', verdict: 'supports',
+      target_id: fix.event_id, after_commit: 'b', run_id: 'id-check-run', worker_id: 'id-checker',
+      verifier: true, principal: 'checker', cited_event_ids: [fix.event_id] });
+    const later = { ...base, event_id: 'id-later', run_id: 'id-r3', call_id: 'id-later-call', before_commit: 'b', after_commit: 'c' };
+    const other = { ...later, event_id: 'id-other', call_id: 'id-other-call' };
+    const gateway = { ...later, origin: 'openclaw-gateway' as const, event_id: 'id-gw', principal: 'second', verifier: true };
+    const read = (rows: EpisodeObservation[]) => projectEpisodes(rows, query({ view: 'recurrence', event: base.event_id }), NOW);
+    const rows = [base, fix, check, later, other];
+    for (const delivery of [rows, [...rows, gateway], [gateway, ...rows, ...rows, gateway].reverse()]) {
+      const timeline = projectEpisodes(delivery, query(), NOW);
+      expect(timeline.items).toHaveLength(5);
+      expect(timeline.items.filter(i => i.verification_state === 'verified_independent').map(i => i.event_id).sort()).toEqual([check.event_id, fix.event_id]);
+      expect(timeline.items.find(i => i.call_id === later.call_id)!.verified_by).toHaveLength(0);
+      expect(read(delivery).items.filter(i => i.recurrence_class === 'later')).toHaveLength(1);
+    }
+    const ambiguous = [base, fix, later, gateway, { ...later, event_id: 'id-uncertain' }];
+    expect(read(ambiguous).items.filter(i => i.recurrence_class === 'later')).toHaveLength(0);
+    const dispute = [base, fix, later, { ...gateway, status: 'ok' as const }];
+    expect(read(dispute).items.filter(i => i.recurrence_class === 'later')).toHaveLength(0);
+    for (const missing of [{ call_id: null }, { session_id: null }]) {
+      expect(read([base, fix, { ...later, ...missing }]).items.filter(i => i.recurrence_class === 'later')).toHaveLength(0);
+    }
+  });
+
   test('preserves conflicting same-event_id observations without last-write wins', () => {
     const rows: EpisodeObservation[] = [
       obs({

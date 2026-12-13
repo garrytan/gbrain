@@ -250,9 +250,13 @@ function mergeDisjointMap(
   return { merged, conflict: false };
 }
 
+function isCallStart(fileItem: EpisodeItem, gwItem: EpisodeItem): boolean {
+  return fileItem.kind === 'tool_call' && fileItem.status === 'pending' && gwItem.status === 'running';
+}
+
 function detectCrossProducerConflicts(fileItem: EpisodeItem, gwItem: EpisodeItem): string[] {
   const conflicts: string[] = [];
-  if (fileItem.status !== 'unknown' && gwItem.status !== 'unknown' && fileItem.status !== gwItem.status) {
+  if (fileItem.status !== 'unknown' && gwItem.status !== 'unknown' && fileItem.status !== gwItem.status && !isCallStart(fileItem, gwItem)) {
     conflicts.push('status');
   }
   for (const key of CROSS_PRODUCER_CONFLICT_KEYS) {
@@ -287,7 +291,7 @@ function mergeFileAndGateway(fileItem: EpisodeItem, gwItem: EpisodeItem): Episod
     ...fileItem,
     occurred_at: earliestIso(fileItem.occurred_at, gwItem.occurred_at),
     first_available_at: firstAvail,
-    status: fileItem.status !== 'unknown' ? fileItem.status : gwItem.status,
+    status: fileItem.status === 'unknown' || isCallStart(fileItem, gwItem) ? gwItem.status : fileItem.status,
     run_id: fileItem.run_id ?? gwItem.run_id,
     parent_event_id: fileItem.parent_event_id ?? gwItem.parent_event_id,
     parent_run_id: fileItem.parent_run_id ?? gwItem.parent_run_id,

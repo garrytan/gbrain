@@ -78,7 +78,7 @@ export type IdleUpkeep = (engine: BrainEngine, signal: AbortSignal, retryParked:
 export interface IdleUpkeepTimerDeps {
   wallNow?: () => number;
   intervalMs: number;
-  setInterval: (fn: () => void, ms: number) => unknown;
+  setInterval: (fn: () => void | Promise<unknown>, ms: number) => unknown;
   clearInterval: (handle: unknown) => void;
   /** One run with the abort signal a request trips; defaults to `runIdleUpkeep` as runner `serve`. */
   upkeep?: IdleUpkeep;
@@ -105,7 +105,7 @@ export function armIdleUpkeep(engine: BrainEngine, deps: IdleUpkeepTimerDeps): {
     running = controller;
     const retryParked = first;
     first = false;
-    Promise.resolve()
+    return Promise.resolve()
       .then(() => upkeep(engine, controller.signal, retryParked))
       .catch(() => { /* best-effort; never kill serve */ })
       .finally(() => { if (running === controller) running = null; });

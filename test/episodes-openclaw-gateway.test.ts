@@ -1,8 +1,11 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { opaqueId } from '../src/core/episodes/identity.ts';
+import { normalizeRows } from '../src/core/episodes/service.ts';
+import { projectEpisodes } from '../src/core/episodes/projection.ts';
 import type { EpisodeRead, EpisodeScope, EpisodeSlice } from '../src/core/episodes/types.ts';
 import {
   clearGatewayKeyCacheForTest,
@@ -17,6 +20,10 @@ import {
 
 const ROOT_SESSION = 'agent:dev:root-session';
 const UNRELATED_SESSION = 'agent:dev:other-session';
+
+function expectedCallId(raw: string): string {
+  return opaqueId('call', 'openclaw-prod-a', 'sha256:' + createHash('sha256').update(raw).digest('hex'));
+}
 
 const SCOPE: EpisodeScope = {
   source_id: 'eng',
@@ -78,6 +85,71 @@ function auditEvent(overrides: Record<string, unknown>): Record<string, unknown>
 }
 
 describe('openclaw-gateway episode reader', () => {
+  test('stock audit digests reconcile four file calls and results, preserving both citations and incompatible evidence', async () => {
+    const path = join(dir, 'stock-overlap.jsonl');
+    const stamp = '2026-12-10T10:00:00.000Z';
+    const hash = (id: string) => 'sha256:' + createHash('sha256').update(id).digest('hex');
+    const ids = ['first', 'second', 'third', hash('first')];
+    const sessionId = 'physical-1';
+    const messages = ids.flatMap((id, i) => [
+      { role: 'assistant', content: [{ type: 'toolCall', id, name: 'read_file' }] },
+      { role: 'toolResult', toolName: 'read_file', toolCallId: id, isError: i === 0 || i === 3, content: [] },
+    ]);
+    writeFileSync(path, [
+      { type: 'session', version: 3, id: sessionId, timestamp: stamp },
+      ...messages.map((message, i) => ({ type: 'message', timestamp: stamp, id: `msg-${i}`, message })),
+    ].map(line => JSON.stringify(line)).join('\n') + '\n');
+    const gwReq = makeGwReq({ live: false });
+    const fileReq: EpisodeRead = {
+      ...gwReq, input: { id: 'file', origin: 'openclaw-file', producer: gwReq.input.producer, principal: 'local', path },
+    };
+    const file = await readOpenClaw(fileReq, { now: () => NOW });
+    const wire = ids.flatMap((id, i) => ['started', i === 0 || i === 3 ? 'failed' : 'succeeded'].map((status, j) =>
+      auditEvent({
+        eventId: `audit-${i}-${j}`, eventType: 'tool_action', status, sessionId, sequence: 2 * i + j + 1,
+        toolName: 'read_file', toolCallId: hash(id), redaction: 'metadata_only',
+      })));
+    const transport: GatewayTransport = {
+      async call(method, params) {
+        expect(method).toBe('audit.activity.list');
+        return { events: params.kind === 'tool_action' ? wire : [] };
+      },
+    };
+    const start = await readOpenClaw(gwReq, { transport, now: () => NOW });
+    const audit = await readOpenClaw({ ...gwReq, cursor: start.cursor }, { transport, now: () => NOW });
+    const f = normalizeRows(fileReq, file.events, stamp, {}).filter(r => r.kind === 'tool_call' || r.kind === 'tool_result');
+    const g = normalizeRows(gwReq, audit.events, stamp, {});
+    const project = (rows: typeof f, event?: string) => projectEpisodes(rows, {
+      source_id: SCOPE.source_id, project: SCOPE.project, view: event ? 'event' : 'timeline', event,
+    }, UNTIL);
+    expect(f).toHaveLength(8);
+    expect(g).toHaveLength(8);
+    const all = [...f, ...g];
+    const merged = project(all);
+    expect(merged.items).toHaveLength(8);
+    expect(merged.gaps).toEqual({});
+    expect(project([...all].reverse())).toEqual(merged);
+    for (const [i, row] of g.entries()) {
+      const pair = project(all, row.event_id).items;
+      expect(pair).toHaveLength(1);
+      expect(pair[0]!.reconciled_event_ids).toEqual([f[i]!.event_id, row.event_id].sort());
+      expect(pair[0]!.status).toBe(row.status);
+    }
+    for (const change of [
+      { session_id: null }, { session_id: 's-other' }, { producer: 'other' }, { room: 'other' },
+      { tenant: 'other' }, { attempt: 2 }, { call_id: g[2]!.call_id },
+    ]) {
+      expect(project([f[0]!, { ...g[0]!, ...change }]).items).toHaveLength(2);
+    }
+    const ambiguous = project([f[0]!, { ...f[0]!, event_id: 'second-copy' }, g[0]!]);
+    expect(ambiguous.items).toHaveLength(3);
+    expect(ambiguous.gaps.ambiguous_reconciliation).toBe(1);
+    const conflict = project([f[1]!, { ...g[1]!, status: 'ok', tool_exit_ok: true }]);
+    expect(conflict.items).toHaveLength(2);
+    expect(conflict.items.every(item => item.disputed && item.conflict_fields.includes('status'))).toBe(true);
+    expect(project([f[0]!, { ...g[0]!, tool: 'other' }]).gaps.reconciliation_conflict).toBe(1);
+  });
+
   test('reads audit.activity.list v1 one RPC per slice, freezes window across newest-first pages, maps fields and drops messages', async () => {
     const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
     const transport: GatewayTransport = {
@@ -184,7 +256,7 @@ describe('openclaw-gateway episode reader', () => {
     expect(toolTimeout.tool_exit_ok).toBe(false);
     expect(toolTimeout.task_verified_ok).toBeUndefined();
     expect(toolTimeout.tool).toBe('search_brain');
-    expect(toolTimeout.call_id).toBe(opaqueId('call', 'openclaw-prod-a', 'tc-1'));
+    expect(toolTimeout.call_id).toBe(expectedCallId('tc-1'));
 
     const toolStartNoSid = allEvents[3]!;
     expect(toolStartNoSid.kind).toBe('tool_call');
@@ -504,7 +576,7 @@ console.log(JSON.stringify({ events }));
       ['run', 'failed'],
       ['tool_call', 'pending'],
     ]);
-    expect(events[2]!.call_id).toBe(opaqueId('call', 'openclaw-prod-a', 'tc-h1'));
+    expect(events[2]!.call_id).toBe(expectedCallId('tc-h1'));
     expect(events[2]!.tool).toBe('read_file');
     expect(JSON.stringify(events)).not.toContain(CANARY_SPEECH);
   });

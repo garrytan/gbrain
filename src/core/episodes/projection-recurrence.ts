@@ -61,6 +61,9 @@ function isExplicitEdgeKind(item: EpisodeItem): boolean {
 }
 
 function isFailureItem(item: EpisodeItem): boolean {
+  if ((item.origin === 'openclaw-file' || item.origin === 'openclaw-gateway') &&
+      (item.kind === 'tool_result' || item.kind === 'tool_call') &&
+      (!item.session_id || !item.call_id || item.conflict || item.reconciliation_status === 'ambiguous')) return false;
   if (
     item.kind === 'correction' ||
     item.kind === 'verification' ||

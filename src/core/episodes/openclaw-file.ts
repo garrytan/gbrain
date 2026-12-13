@@ -613,7 +613,7 @@ function mapAssistantToolCallBlock(
   }
   const rawRetryOf = firstString(block.retryOfCallId, block.retry_of, block.retryOf);
   if (rawRetryOf) {
-    ev.retry_of = opaqueId('call', req.input.producer, rawRetryOf);
+    ev.retry_of = resolveCallId(req, rawRetryOf) ?? undefined;
   }
 
   const out: MappedCandidate[] = [{ event: ev, gapKeys: gapKeys.length > 0 ? gapKeys : undefined }];

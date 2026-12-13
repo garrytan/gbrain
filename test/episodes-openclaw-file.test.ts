@@ -1,10 +1,15 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { opaqueId } from '../src/core/episodes/identity.ts';
 import type { EpisodeRead, EpisodeScope } from '../src/core/episodes/types.ts';
 import { readOpenClaw } from '../src/core/episodes/openclaw.ts';
+
+function expectedCallId(raw: string): string {
+  return opaqueId('call', 'openclaw-prod-a', 'sha256:' + createHash('sha256').update(raw).digest('hex'));
+}
 
 const SCOPE: EpisodeScope = {
   source_id: 'eng',
@@ -90,8 +95,8 @@ describe('openclaw-file episode reader', () => {
     }
 
     const expectedSession = opaqueId('session', 'openclaw-prod-a', 'sess-phys-1');
-    const expectedCall1 = opaqueId('call', 'openclaw-prod-a', 'tc-1');
-    const expectedCall2 = opaqueId('call', 'openclaw-prod-a', 'tc-2');
+    const expectedCall1 = expectedCallId('tc-1');
+    const expectedCall2 = expectedCallId('tc-2');
 
     const kinds = slice.events.map(e => e.kind);
     expect(kinds).toEqual(['run', 'run', 'tool_call', 'tool_call', 'tool_result', 'tool_result', 'compaction', 'run', 'run']);
@@ -218,7 +223,7 @@ describe('openclaw-file episode reader', () => {
     expect(del.run_id).toBe(opaqueId('run', 'openclaw-prod-a', 'child-run-raw'));
     expect(del.session_id).toBe(opaqueId('session', 'openclaw-prod-a', 'child-sess-raw'));
     expect(del.worker_id).toBe(opaqueId('worker', 'openclaw-prod-a', 'agent:dev:subagent:child-1'));
-    expect(del.call_id).toBe(opaqueId('call', 'openclaw-prod-a', 'spawn-call-1'));
+    expect(del.call_id).toBe(expectedCallId('spawn-call-1'));
     expect(JSON.stringify(slice)).not.toContain('child-sess-raw');
     expect(JSON.stringify(slice)).not.toContain('agent:dev:subagent:child-1');
   });
@@ -255,9 +260,9 @@ describe('openclaw-file episode reader', () => {
     expect(collected.map(e => e.seq)).toEqual([1, 2, 3, 4, 5]);
     expect(collected.map(e => e.call_id)).toEqual([
       undefined,
-      opaqueId('call', 'openclaw-prod-a', 'c-1'),
-      opaqueId('call', 'openclaw-prod-a', 'c-2'),
-      opaqueId('call', 'openclaw-prod-a', 'c-3'),
+      expectedCallId('c-1'),
+      expectedCallId('c-2'),
+      expectedCallId('c-3'),
       undefined,
     ]);
   });
@@ -281,7 +286,7 @@ describe('openclaw-file episode reader', () => {
     const s2 = await readOpenClaw(makeReq(filePath, { live: true, since: fence, until: '2026-08-03T16:00:00.000Z', cursor: s1.cursor }));
     expect(s2.events).toHaveLength(1);
     expect(s2.events[0]!.kind).toBe('tool_call');
-    expect(s2.events[0]!.call_id).toBe(opaqueId('call', 'openclaw-prod-a', 'tc-new'));
+    expect(s2.events[0]!.call_id).toBe(expectedCallId('tc-new'));
     expect(s2.events[0]!.session_id).toBe(opaqueId('session', 'openclaw-prod-a', 'sess-live'));
   });
 
@@ -305,7 +310,7 @@ describe('openclaw-file episode reader', () => {
 
     expect(totalOversizedGaps).toBe(1);
     expect(events.map(e => e.kind)).toEqual(['run', 'tool_call']);
-    expect(events[1]!.call_id).toBe(opaqueId('call', 'openclaw-prod-a', 'tc-after'));
+    expect(events[1]!.call_id).toBe(expectedCallId('tc-after'));
   });
 
   test('detects clean forward physical session rotation and assigns distinct session/event IDs', async () => {
@@ -379,7 +384,7 @@ describe('openclaw-file episode reader', () => {
     expect(s2.retry).toBeUndefined();
     expect(s2.gaps.anchor_rewound).toBe(1);
     expect(s2.events).toHaveLength(1);
-    expect(s2.events[0]!.call_id).toBe(opaqueId('call', 'openclaw-prod-a', 'tc-3'));
+    expect(s2.events[0]!.call_id).toBe(expectedCallId('tc-3'));
   });
 
   test('skips checkpoint mirror files and refuses missing paths without leaking paths', async () => {
@@ -411,7 +416,7 @@ describe('openclaw-file episode reader', () => {
     const slice = await readOpenClaw(makeReq(zstPath));
     expect(slice.retry).toBeUndefined();
     expect(slice.events.map(e => e.kind)).toEqual(['run', 'tool_call']);
-    expect(slice.events[1]!.call_id).toBe(opaqueId('call', 'openclaw-prod-a', 'tc-z'));
+    expect(slice.events[1]!.call_id).toBe(expectedCallId('tc-z'));
     writeFileSync(zstPath, Bun.zstdCompressSync(Buffer.alloc(1048577)));
     const oversized = await readOpenClaw(makeReq(zstPath));
     expect(oversized.retry).toBe('invalid_input');
