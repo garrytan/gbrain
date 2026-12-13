@@ -4478,5 +4478,395 @@ describe('ask-context-relay offline verification suite', () => {
       gateCap.resolve();
       gateLostAck.resolve({ ok: true, id: 'late-lost-ack' });
     });
+
+    test('P7 #1 responder lifecycle: known live conflict overrides old success after constrained dispatch and expiry of short conflicting ask', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      let nowMs = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expectedA = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+      const askA = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-1-conflict', question: baseReq.question, expires: nowMs + 60_000 });
+      const ansA = buildAnswerEnvelope(askA, expectedA);
+      const askB = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-1-conflict', question: 'Different conflicting question B', expires: nowMs + 1_000 });
+      const askUrgent = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-1-urgent', question: baseReq.question, expires: nowMs + 500 });
+
+      const bus = createFakeRelayBus({ maxReturned: 100 });
+      // History holds live ask A, A's prior success answer, short-lived conflicting ask B, and unrelated earlier-deadline askUrgent
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askA), thread_id: null, created_at: null });
+      bus.pushRaw({ from: coordinatorPeer, to: hostPeer, text: JSON.stringify(ansA), thread_id: null, created_at: null });
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askB), thread_id: null, created_at: null });
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askUrgent), thread_id: null, created_at: null });
+
+      const responder = createAskContextResponder({
+        transport: bus.transportFor(coordinatorPeer),
+        hostPeer,
+        selfPeer: coordinatorPeer,
+        approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+        maxResponsesPerPoll: 1,
+        now: () => nowMs,
+      });
+
+      // Poll 1: askUrgent consumes the 1-response cap; conflict for req-p7-1-conflict is observed but deferred
+      const p1 = await responder.pollOnce();
+      expect(p1.answered).toBe(1);
+      expect(p1.conflicts).toBe(0);
+
+      // Advance clock past askB expiry (nowMs + 2s) while askA (nowMs + 60s) and ansA remain live in history
+      nowMs += 2_000;
+
+      // Poll 2: known live conflict MUST override A's old success answer and emit a conflict reply
+      const p2 = await responder.pollOnce();
+      expect(p2.conflicts).toBe(1);
+      expect(p2.answered).toBe(1);
+
+      const reduced = reduceAnswerMessages(
+        bus.messages.map((m) => ({ id: m.id, from: m.from, text: m.text, thread_id: m.thread_id, created_at: m.created_at })),
+        { ...askA, trustedPeer: coordinatorPeer, expectedAskDigest: askA.askDigest },
+      );
+      expect(reduced).toEqual({ status: 'conflict' });
+
+      // Poll 3: conflict reply is now visible in history -> must not spam duplicate conflict replies
+      const p3 = await responder.pollOnce();
+      expect(p3.answered).toBe(0);
+      expect(p3.conflicts).toBe(0);
+    });
+
+    test('P7 #2 lookup lifecycle: overlapping retry reads committed answer independently of hung send ACK without duplicate send', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const nowMs = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+      // 2a) Exact Astra repro: committed ask + answer in history while send ACK hangs (waitBudgetMs=100 < callTimeoutMs=500)
+      {
+        const req: LookupRequest = { ...baseReq, requestId: 'req-p7-2a-overlap-hung-ack', expires: nowMs + 60_000 };
+        const ask = buildAskEnvelope(req);
+        const ans = buildAnswerEnvelope(ask, expected);
+        const history: RelayHistoryMessage[] = [];
+        let historyCalls = 0;
+        let sendCalls = 0;
+        const sendStarted = Promise.withResolvers<void>();
+        const releaseAck = Promise.withResolvers<RelaySendResult>();
+
+        const lookup = createAskContextLookup({
+          transport: {
+            async relayHistory() {
+              historyCalls++;
+              return { messages: [...history] };
+            },
+            async relaySend({ text }) {
+              sendCalls++;
+              history.push({ id: 'p7-2a-ask', from: hostPeer, text, thread_id: null, created_at: null });
+              history.push({ id: 'p7-2a-ans', from: coordinatorPeer, text: JSON.stringify(ans), thread_id: null, created_at: null });
+              sendStarted.resolve();
+              return await releaseAck.promise;
+            },
+          },
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          waitBudgetMs: 100,
+          callTimeoutMs: 500,
+          initialPollMs: 10,
+          maxPollMs: 20,
+          maxPollsPerCall: 8,
+          now: () => nowMs,
+        });
+
+        const p1 = lookup(req);
+        await sendStarted.promise;
+
+        // Overlapping retry arrives while p1 is still waiting on the hung send ACK
+        const p2 = lookup(req);
+        expect(await p2).toEqual(expected);
+        expect(sendCalls).toBe(1);
+        expect(historyCalls).toBeGreaterThanOrEqual(2);
+
+        expect(await p1).toEqual({ status: 'pending' });
+        expect(sendCalls).toBe(1);
+        releaseAck.resolve({ ok: true, id: 'late-ack-2a' });
+      }
+
+      // 2b) Overlapping retry arrives BEFORE answer is posted while send ACK hangs; answer lands mid-overlap -> resolves via poll with 1 send
+      {
+        const req: LookupRequest = { ...baseReq, requestId: 'req-p7-2b-overlap-poll', expires: nowMs + 60_000 };
+        const ask = buildAskEnvelope(req);
+        const ans = buildAnswerEnvelope(ask, expected);
+        const history: RelayHistoryMessage[] = [];
+        let sendCalls = 0;
+        const sendStarted = Promise.withResolvers<void>();
+        const releaseAck = Promise.withResolvers<RelaySendResult>();
+
+        const lookup = createAskContextLookup({
+          transport: {
+            async relayHistory() {
+              return { messages: [...history] };
+            },
+            async relaySend({ text }) {
+              sendCalls++;
+              history.push({ id: 'p7-2b-ask', from: hostPeer, text, thread_id: null, created_at: null });
+              sendStarted.resolve();
+              return await releaseAck.promise;
+            },
+          },
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          waitBudgetMs: 120,
+          callTimeoutMs: 500,
+          initialPollMs: 10,
+          maxPollMs: 15,
+          maxPollsPerCall: 8,
+          now: () => nowMs,
+        });
+
+        const ac1 = new AbortController();
+        const p1 = lookup(req, { signal: ac1.signal });
+        await sendStarted.promise;
+        const p2 = lookup(req);
+        await new Promise((r) => setTimeout(r, 15));
+        expect(sendCalls).toBe(1);
+        history.push({ id: 'p7-2b-ans', from: coordinatorPeer, text: JSON.stringify(ans), thread_id: null, created_at: null });
+        expect(await p2).toEqual(expected);
+        expect(sendCalls).toBe(1);
+        ac1.abort(new Error('done-2b'));
+        expect(await p1).toEqual({ status: 'pending' });
+        releaseAck.resolve({ ok: true, id: 'late-ack-2b' });
+      }
+
+      // 2c) Overlapping retry during hung send whose ACK later returns credentials_masked -> returns unavailable without duplicate send
+      {
+        const req: LookupRequest = { ...baseReq, requestId: 'req-p7-2c-overlap-masked', expires: nowMs + 60_000 };
+        let sendCalls = 0;
+        const sendStarted = Promise.withResolvers<void>();
+        const releaseAck = Promise.withResolvers<RelaySendResult>();
+
+        const lookup = createAskContextLookup({
+          transport: {
+            async relayHistory() {
+              return { messages: [] };
+            },
+            async relaySend() {
+              sendCalls++;
+              sendStarted.resolve();
+              return await releaseAck.promise;
+            },
+          },
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          waitBudgetMs: 250,
+          callTimeoutMs: 500,
+          initialPollMs: 50,
+          maxPollMs: 100,
+          maxPollsPerCall: 4,
+          now: () => nowMs,
+        });
+
+        const p1 = lookup(req);
+        await sendStarted.promise;
+        const p2 = lookup(req);
+        await new Promise((r) => setTimeout(r, 15));
+        releaseAck.resolve({ ok: true, id: 'masked-ack', credentials_masked: true });
+        expect(await Promise.all([p1, p2])).toEqual([{ status: 'unavailable' }, { status: 'unavailable' }]);
+        expect(sendCalls).toBe(1);
+      }
+    });
+
+    test('P7 #3 responder lifecycle: expired conflict state is pruned before observing a fresh grant, with or without an intervening empty poll', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+      const runArm = async (withEmptyPoll: boolean) => {
+        let nowMs = CONTRACT_FIXTURE.nowMs;
+        const bus = createFakeRelayBus({ maxReturned: 100 });
+        const ask1 = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-3-expiry', question: baseReq.question, expires: nowMs + 10_000 });
+        const ask2 = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-3-expiry', question: 'Conflicting question for req-p7-3', expires: nowMs + 10_000 });
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(ask1), thread_id: null, created_at: null });
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(ask2), thread_id: null, created_at: null });
+
+        const responder = createAskContextResponder({
+          transport: bus.transportFor(coordinatorPeer),
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          now: () => nowMs,
+        });
+
+        // Poll 1: conflicting asks emit conflict
+        const r1 = await responder.pollOnce();
+        expect(r1.conflicts).toBe(1);
+        expect(r1.answered).toBe(1);
+        const firstResult = reduceAnswerMessages(
+          bus.messages.map((m) => ({ id: m.id, from: m.from, text: m.text, thread_id: m.thread_id, created_at: m.created_at })),
+          { ...ask1, trustedPeer: coordinatorPeer, expectedAskDigest: ask1.askDigest },
+        );
+
+        // Advance past expiry and clear scrolled-out history
+        nowMs += 15_000;
+        bus.messages.length = 0;
+
+        if (withEmptyPoll) {
+          const empty = await responder.pollOnce();
+          expect(empty.seen).toBe(0);
+          expect(empty.answered).toBe(0);
+        }
+
+        // Fresh grant arrives on the same requestId after prior grants expired and history cleared
+        const freshAsk = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-3-expiry', question: baseReq.question, expires: nowMs + 60_000 });
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(freshAsk), thread_id: null, created_at: null });
+
+        const r2 = await responder.pollOnce();
+        expect(r2.conflicts).toBe(0);
+        expect(r2.answered).toBe(1);
+        const secondResult = reduceAnswerMessages(
+          bus.messages.map((m) => ({ id: m.id, from: m.from, text: m.text, thread_id: m.thread_id, created_at: m.created_at })),
+          { ...freshAsk, trustedPeer: coordinatorPeer, expectedAskDigest: freshAsk.askDigest },
+        );
+        return { firstResult, secondResult };
+      };
+
+      const withoutEmptyPoll = await runArm(false);
+      const withEmptyPoll = await runArm(true);
+      expect(withoutEmptyPoll.firstResult).toEqual({ status: 'conflict' });
+      expect(withEmptyPoll.firstResult).toEqual({ status: 'conflict' });
+      expect(withoutEmptyPoll.secondResult).toEqual(expected);
+      expect(withEmptyPoll.secondResult).toEqual(expected);
+
+      // Also verify an answer-only observation (initially Infinity expiry) becomes bounded once a live conflicting ask arrives and prunes cleanly on expiry without empty poll
+      {
+        let nowMs = CONTRACT_FIXTURE.nowMs;
+        const bus = createFakeRelayBus({ maxReturned: 100 });
+        const askA = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-3-inf-bound', question: baseReq.question, expires: nowMs + 5_000 });
+        const ansA = buildAnswerEnvelope(askA, expected);
+        bus.pushRaw({ from: coordinatorPeer, to: hostPeer, text: JSON.stringify(ansA), thread_id: null, created_at: null });
+
+        const responder = createAskContextResponder({
+          transport: bus.transportFor(coordinatorPeer),
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          now: () => nowMs,
+        });
+
+        // Poll 1 sees only ansA (no live ask in history)
+        await responder.pollOnce();
+
+        // Poll 2 sees conflicting live askB (expires nowMs + 5s) -> conflict emitted, expiry bounded to nowMs + 5s
+        const askB = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-3-inf-bound', question: 'Conflicting B after answer-only', expires: nowMs + 5_000 });
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askB), thread_id: null, created_at: null });
+        const r2 = await responder.pollOnce();
+        expect(r2.conflicts).toBe(1);
+
+        // Advance past nowMs + 5s, clear scrolled-out history, submit fresh grant with NO empty poll -> must answer cleanly
+        nowMs += 10_000;
+        bus.messages.length = 0;
+        const fresh = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-3-inf-bound', question: baseReq.question, expires: nowMs + 60_000 });
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(fresh), thread_id: null, created_at: null });
+        const r3 = await responder.pollOnce();
+        expect(r3.conflicts).toBe(0);
+        expect(r3.answered).toBe(1);
+        const res = reduceAnswerMessages(
+          bus.messages.map((m) => ({ id: m.id, from: m.from, text: m.text, thread_id: m.thread_id, created_at: m.created_at })),
+          { ...fresh, trustedPeer: coordinatorPeer, expectedAskDigest: fresh.askDigest },
+        );
+        expect(res).toEqual(expected);
+      }
+    });
+
+    test('P7 #4 combined deterministic schedule: deferred conflict over old success, expiry rollover without empty poll, and overlapping hung-ACK retries', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      let nowMs = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+      // Part A: Responder schedule interleaving P7 #1 + P7 #3 + unrelated normal traffic under maxResponsesPerPoll=1
+      const bus = createFakeRelayBus({ maxReturned: 100 });
+      const askA = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-4-key1', question: baseReq.question, expires: nowMs + 10_000 });
+      const ansA = buildAnswerEnvelope(askA, expected);
+      const askB = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-4-key1', question: 'Short conflicting B in schedule', expires: nowMs + 1_000 });
+      const askNormal = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-4-normal', question: baseReq.question, expires: nowMs + 500 });
+
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askA), thread_id: null, created_at: null });
+      bus.pushRaw({ from: coordinatorPeer, to: hostPeer, text: JSON.stringify(ansA), thread_id: null, created_at: null });
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askB), thread_id: null, created_at: null });
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(askNormal), thread_id: null, created_at: null });
+
+      const responder = createAskContextResponder({
+        transport: bus.transportFor(coordinatorPeer),
+        hostPeer,
+        selfPeer: coordinatorPeer,
+        approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+        maxResponsesPerPoll: 1,
+        now: () => nowMs,
+      });
+
+      // Step 1: urgent normal ask served first; key1 conflict deferred
+      const s1 = await responder.pollOnce();
+      expect(s1.answered).toBe(1);
+      expect(s1.conflicts).toBe(0);
+
+      // Step 2: short askB expires; key1 conflict MUST still override ansA
+      nowMs += 2_000;
+      const s2 = await responder.pollOnce();
+      expect(s2.conflicts).toBe(1);
+      expect(s2.answered).toBe(1);
+
+      // Step 3: key1's longest grant (nowMs + 10s from start) expires and old history scrolls out; fresh grant with NO empty poll MUST answer
+      nowMs += 12_000;
+      bus.messages.length = 0;
+      const freshKey1 = buildAskEnvelope({ ...baseReq, requestId: 'req-p7-4-key1', question: baseReq.question, expires: nowMs + 60_000 });
+      bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(freshKey1), thread_id: null, created_at: null });
+      const s3 = await responder.pollOnce();
+      expect(s3.conflicts).toBe(0);
+      expect(s3.answered).toBe(1);
+      expect(reduceAnswerMessages(
+        bus.messages.map((m) => ({ id: m.id, from: m.from, text: m.text, thread_id: m.thread_id, created_at: m.created_at })),
+        { ...freshKey1, trustedPeer: coordinatorPeer, expectedAskDigest: freshKey1.askDigest },
+      )).toEqual(expected);
+
+      // Part B: Lookup schedule with hung ACK + 2 overlapping retries reading committed answer immediately with 1 send total
+      const lookupHistory: RelayHistoryMessage[] = [];
+      let sendCalls = 0;
+      let historyCalls = 0;
+      const hungReq: LookupRequest = { ...baseReq, requestId: 'req-p7-4-hung-ack', expires: nowMs + 60_000 };
+      const hungAsk = buildAskEnvelope(hungReq);
+      const hungAns = buildAnswerEnvelope(hungAsk, expected);
+      const sendStarted = Promise.withResolvers<void>();
+      const releaseAck = Promise.withResolvers<RelaySendResult>();
+
+      const lookup = createAskContextLookup({
+        transport: {
+          async relayHistory() {
+            historyCalls++;
+            return { messages: [...lookupHistory] };
+          },
+          async relaySend({ text }) {
+            sendCalls++;
+            lookupHistory.push({ id: 'p7-4-ask', from: hostPeer, text, thread_id: null, created_at: null });
+            lookupHistory.push({ id: 'p7-4-ans', from: coordinatorPeer, text: JSON.stringify(hungAns), thread_id: null, created_at: null });
+            sendStarted.resolve();
+            return await releaseAck.promise;
+          },
+        },
+        coordinatorPeer,
+        selfPeer: hostPeer,
+        waitBudgetMs: 100,
+        callTimeoutMs: 500,
+        initialPollMs: 10,
+        maxPollMs: 15,
+        maxPollsPerCall: 8,
+        now: () => nowMs,
+      });
+
+      const pFirst = lookup(hungReq);
+      await sendStarted.promise;
+      const [rOverlap1, rOverlap2] = await Promise.all([lookup(hungReq), lookup(hungReq)]);
+      expect(rOverlap1).toEqual(expected);
+      expect(rOverlap2).toEqual(expected);
+      expect(sendCalls).toBe(1);
+      expect(historyCalls).toBeGreaterThanOrEqual(2);
+      expect(await pFirst).toEqual({ status: 'pending' });
+      expect(sendCalls).toBe(1);
+      releaseAck.resolve({ ok: true, id: 'late-ack-p7-4' });
+    });
   });
 });

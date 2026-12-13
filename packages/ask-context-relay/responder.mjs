@@ -187,21 +187,7 @@ function collectAsks(messages, opts, now, stats) {
     }
     groups.set(key, group);
   }
-  /** @type {WorkItem[]} */
-  const work = [];
-  for (const [key, group] of groups.entries()) {
-    if (conflictAnswered.has(key)) continue;
-    const allDigests = new Set(group.keys());
-    const priorDigests = answeredDigests.get(key);
-    if (priorDigests) for (const d of priorDigests) allDigests.add(d);
-    const item = [...group.values()].sort(byUrgency).find(entry => !answered.has(JSON.stringify([entry.key, entry.ask.askDigest])));
-    if (item) {
-      const conflict = allDigests.size > 1;
-      const effectiveExpires = conflict ? Math.max(item.effectiveExpires, keyMaxExpires.get(key) ?? item.effectiveExpires) : item.effectiveExpires;
-      work.push({ ...item, conflict, effectiveExpires });
-    }
-  }
-  return { work: work.sort(byUrgency), conflictAnswered, answeredDigests, groups, keyMaxExpires };
+  return { conflictAnswered, answered, answeredDigests, groups, keyMaxExpires };
 }
 
 /** @param {import('./index.mjs').RelaySendResult | undefined} sent */
@@ -297,7 +283,7 @@ export function createAskContextResponder(opts) {
   const observeRequest = (key, digest, conflicted, observedAskExpires, nowMs, activeKeys) => {
     const existing = requests.get(key);
     if (existing) {
-      if (observedAskExpires !== undefined && observedAskExpires > existing.maxExpires) {
+      if (observedAskExpires !== undefined && (!Number.isFinite(existing.maxExpires) || observedAskExpires > existing.maxExpires)) {
         existing.maxExpires = observedAskExpires;
       }
       if (conflicted || (digest !== null && existing.digest !== '' && existing.digest !== digest)) {
@@ -357,7 +343,12 @@ export function createAskContextResponder(opts) {
         }
         if (signal?.aborted) return stats;
         const pollNow = relay.now();
-        const { work, conflictAnswered, answeredDigests, groups, keyMaxExpires } = collectAsks(messages, opts, pollNow, stats);
+        for (const [key, rec] of requests.entries()) {
+          if (rec.maxExpires <= pollNow) {
+            requests.delete(key);
+          }
+        }
+        const { conflictAnswered, answered, answeredDigests, groups, keyMaxExpires } = collectAsks(messages, opts, pollNow, stats);
 
         /** @type {Set<string>} */
         const activeKeys = new Set();
@@ -376,20 +367,29 @@ export function createAskContextResponder(opts) {
           const maxExp = keyMaxExpires.get(key);
           for (const digest of group.keys()) observeRequest(key, digest, false, maxExp, pollNow, activeKeys);
         }
-        for (const item of work) {
-          const rec = observeRequest(item.key, item.ask.askDigest, item.conflict, keyMaxExpires.get(item.key) ?? item.effectiveExpires, pollNow, activeKeys);
-          if (rec.conflicted) {
-            item.conflict = true;
-            if (Number.isFinite(rec.maxExpires) && rec.maxExpires > item.effectiveExpires) {
-              item.effectiveExpires = rec.maxExpires;
-            }
+
+        /** @type {WorkItem[]} */
+        const work = [];
+        for (const [key, group] of groups.entries()) {
+          if (conflictAnswered.has(key)) continue;
+          const rec = requests.get(key);
+          const allDigests = new Set(group.keys());
+          const priorDigests = answeredDigests.get(key);
+          if (priorDigests) for (const d of priorDigests) allDigests.add(d);
+          const conflict = Boolean(rec?.conflicted) || allDigests.size > 1;
+          const sorted = [...group.values()].sort(byUrgency);
+          const item = conflict
+            ? (sorted.find(entry => !answered.has(JSON.stringify([entry.key, entry.ask.askDigest]))) ?? sorted[0])
+            : sorted.find(entry => !answered.has(JSON.stringify([entry.key, entry.ask.askDigest])));
+          if (item) {
+            const knownMax = rec && Number.isFinite(rec.maxExpires) ? rec.maxExpires : 0;
+            const effectiveExpires = conflict
+              ? Math.max(item.effectiveExpires, keyMaxExpires.get(key) ?? item.effectiveExpires, knownMax)
+              : item.effectiveExpires;
+            work.push({ ...item, conflict, effectiveExpires });
           }
         }
-        for (const [key, rec] of requests.entries()) {
-          if (rec.maxExpires <= pollNow && !activeKeys.has(key)) {
-            requests.delete(key);
-          }
-        }
+        work.sort(byUrgency);
 
         /** @type {WorkItem[]} */
         const unservedAfter = [];

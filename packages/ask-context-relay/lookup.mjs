@@ -427,6 +427,7 @@ export function createAskContextLookup(opts) {
               askExpires: bestAsk.expires,
             };
             trackActiveSend(inFlightKey, slot, currentSend);
+            if (slot.activeFlight === flight) slot.activeFlight = null;
           });
           if (!syncFlight()) return { outcome: 'recheck' };
           if (sent && (sent.credentials_masked === true || sent.withheld === true)) {
