@@ -919,6 +919,18 @@ impl Store {
                 format::check_version_in(stored.format_version, known)?;
                 if options.keep_seed_format {
                     judge_kept_store(&stored, on_disk, known, &*kv.snapshot()?)?;
+                } else if on_disk.is_some_and(|f| {
+                    f.brain_id != stored.brain_id
+                        && stored.rotated_from.as_deref() != Some(f.brain_id.as_str())
+                }) {
+                    // A `FORMAT` file from another brain (a partial restore) is refused before the upgrade or any
+                    // open-time scan writes the records, by the rule `open_dir_once` applies after the open: the brain
+                    // ids match, or the record says a restore rotated it from the id `FORMAT` names. (An open that keeps
+                    // the format number makes the same check in `judge_kept_store`.)
+                    return Err(StoreError::new(
+                        error::STORE_CORRUPT,
+                        "FORMAT names a different brain than the record file",
+                    ));
                 }
                 // A native store below this build's format is upgraded to `FORMAT_VERSION`; a seeded store is not a step in
                 // that line (`format::SEEDED_FORMAT_VERSION`), and a native store that holds a seed record from an
