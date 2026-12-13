@@ -69,13 +69,19 @@ const FLUSH_THRESHOLD_ROWS = 200;
 const FLUSH_INTERVAL_MS = 5_000;
 const EXIT_FLUSH_BOUND_MS = 500;
 
-const drainers = new Set<() => void>();
-const disconnects = new Set<Promise<void>>();
-const builds = new Set<Promise<void>>();
-const expired = new WeakSet<Promise<void>>();
+interface PendingWrite {
+  owner: object;
+  inserting: boolean;
+  expired: boolean;
+  done: Promise<void>;
+}
+
+let draining: { count: number; disconnects: number; next: PromiseWithResolvers<void> } | undefined;
 
 function changed(): void {
-  for (const wake of drainers) wake();
+  if (!draining) return;
+  draining.next.resolve();
+  draining.next = Promise.withResolvers<void>();
 }
 
 class BufferedWriter<T extends object> {
@@ -83,8 +89,27 @@ class BufferedWriter<T extends object> {
   private readonly owners = new Set<WeakRef<object>>();
   private scheduled: object | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
-  private readonly writes = new Map<Promise<void>, object>();
+  private readonly work = new Set<PendingWrite>();
   constructor(private readonly write: (engine: BrainEngine, rows: T[]) => Promise<void>) {}
+
+  private track(owner: object, inserting: boolean, task: Promise<void>): PendingWrite {
+    const pending: PendingWrite = {
+      owner, inserting, expired: false,
+      done: task.catch(() => {}).finally(() => {
+        this.work.delete(pending);
+        changed();
+      }),
+    };
+    this.work.add(pending);
+    return pending;
+  }
+
+  build(engine: BrainEngine, rows: Promise<T[]>, enqueue: (engine: BrainEngine, rows: T[], automatic: boolean) => void): Promise<void> {
+    const pending = this.track(engineKey(engine), false, rows.then(batch => {
+      if (this.work.has(pending)) enqueue(engine, batch, !pending.expired);
+    }));
+    return pending.done;
+  }
 
   push(engine: BrainEngine, rows: readonly T[], automatic = true): void {
     if (rows.length === 0) return;
@@ -97,7 +122,7 @@ class BufferedWriter<T extends object> {
     }
     batch.engine = engine;
     batch.rows.push(...rows);
-    if (!automatic || drainers.size) return changed();
+    if (!automatic || draining) return changed();
     if (this.scheduled && this.scheduled !== key) this.send(this.scheduled);
     this.scheduled = key;
     if (!this.timer) {
@@ -113,30 +138,26 @@ class BufferedWriter<T extends object> {
     this.batches.delete(key);
     this.owners.delete(batch.owner);
     if (this.scheduled === key) this.scheduled = null;
-    const work = this.write(batch.engine, batch.rows).catch(() => {}).finally(() => {
-      this.writes.delete(work);
-      changed();
-    });
-    this.writes.set(work, key);
+    this.track(key, true, this.write(batch.engine, batch.rows));
   }
 
   private flushScheduled(): void {
-    if (!this.scheduled || drainers.size) return;
-    for (const key of this.writes.values()) if (key === this.scheduled) return;
+    if (!this.scheduled || draining) return;
+    for (const job of this.work) if (job.inserting && job.owner === this.scheduled) return;
     this.send(this.scheduled);
   }
 
   flush(deadline = Infinity): void {
     if (!this.owners.size) return;
-    const busy = new Set(this.writes.values());
+    const busy = new Set([...this.work].filter(job => job.inserting).map(job => job.owner));
     for (const owner of [...this.owners]) {
-      if (disconnects.size || performance.now() >= deadline) return;
+      if (draining?.disconnects || performance.now() >= deadline) return;
       const key = owner.deref();
       if (!key) this.owners.delete(owner);
       else if (!busy.has(key)) this.send(key);
     }
   }
-  pending(): Iterable<Promise<void>> { return this.writes.keys(); }
+  pending(): Iterable<PendingWrite> { return this.work; }
   hasBuffered(): boolean { return this.owners.size > 0; }
   stopTimer(): void {
     for (const owner of this.owners) if (!owner.deref()) this.owners.delete(owner);
@@ -148,7 +169,7 @@ class BufferedWriter<T extends object> {
     this.stopTimer();
     this.batches = new WeakMap();
     this.owners.clear();
-    this.writes.clear();
+    this.work.clear();
   }
 }
 
@@ -168,14 +189,7 @@ function enqueueReceipts(engine: BrainEngine, rows: readonly ReceiptRow[], autom
 }
 
 export function queueReceiptBuild(engine: BrainEngine, rows: Promise<ReceiptRow[]>): Promise<void> {
-  const work = rows.then(batch => {
-    if (builds.has(work)) enqueueReceipts(engine, batch, !expired.has(work));
-  }).catch(() => {}).finally(() => {
-    builds.delete(work);
-    changed();
-  });
-  builds.add(work);
-  return work;
+  return receipts.build(engine, rows, enqueueReceipts);
 }
 
 export function recordSpend(engine: BrainEngine, row: SpendRow): void {
@@ -185,10 +199,11 @@ export function recordSpend(engine: BrainEngine, row: SpendRow): void {
 
 /** Flush both buffers now (CLI commands that read what they just wrote, tests). */
 export async function flushDecideWrites(): Promise<void> {
-  while (disconnects.size) await Promise.all(disconnects);
+  while (draining?.disconnects) await draining.next.promise;
   receipts.flush();
   spend.flush();
-  await Promise.all([...receipts.pending(), ...spend.pending()].filter(work => !expired.has(work)));
+  const pending = [...receipts.pending(), ...spend.pending()];
+  await Promise.all(pending.filter(job => job.inserting && !job.expired).map(job => job.done));
 }
 
 export async function drainDecideWrites(timeoutMs: number, mode: BackgroundWorkDrainMode): Promise<{ unfinished: number }> {
@@ -196,45 +211,38 @@ export async function drainDecideWrites(timeoutMs: number, mode: BackgroundWorkD
   const deadline = performance.now() + Math.min(timeoutMs || 0, EXIT_FLUSH_BOUND_MS);
   receipts.stopTimer();
   spend.stopTimer();
-  const barrier = exit ? null : Promise.withResolvers<void>();
-  if (barrier) disconnects.add(barrier.promise);
-  let next = Promise.withResolvers<void>();
-  const wake = () => next.resolve();
-  drainers.add(wake);
+  const state = draining ??= { count: 0, disconnects: 0, next: Promise.withResolvers<void>() };
+  state.count++;
+  if (!exit) state.disconnects++;
   try {
     while (true) {
+      const next = state.next.promise;
       if (exit) {
         receipts.flush(deadline);
         spend.flush(deadline);
       }
-      const pending = [...builds, ...receipts.pending(), ...spend.pending()];
+      const pending = [...receipts.pending(), ...spend.pending()];
       if (!pending.length && (!exit || (!receipts.hasBuffered() && !spend.hasBuffered()))) return { unfinished: 0 };
-      if (pending.length && pending.every(work => expired.has(work))) return { unfinished: 1 };
+      if (pending.length && pending.every(job => job.expired)) return { unfinished: 1 };
       if (performance.now() >= deadline) {
-        for (const work of pending) expired.add(work);
-        changed();
+        for (const job of pending) job.expired = true;
         return { unfinished: 1 };
       }
-      const timer = setTimeout(wake, Math.max(0, Math.ceil(deadline - performance.now())));
+      const timer = setTimeout(changed, Math.max(0, Math.ceil(deadline - performance.now())));
       timer.unref?.();
-      await next.promise;
+      await next;
       clearTimeout(timer);
-      next = Promise.withResolvers<void>();
     }
   } finally {
-    drainers.delete(wake);
-    if (barrier) {
-      disconnects.delete(barrier.promise);
-      barrier.resolve();
-      changed();
-    }
+    if (!exit) state.disconnects--;
+    changed();
+    if (--state.count === 0) draining = undefined;
   }
 }
 
 registerBackgroundWorkDrainer({ name: 'decide-receipts', order: 6, drain: drainDecideWrites });
 
 export function __resetDecideStoreForTests(): void {
-  builds.clear();
   receipts.reset();
   spend.reset();
   spendCache = new WeakMap();
