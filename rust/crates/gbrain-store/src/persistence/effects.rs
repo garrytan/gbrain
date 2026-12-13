@@ -41,7 +41,7 @@ pub(crate) struct EffectRecord {
     pub request_id: String,
     pub kind: String,
     pub revision: Option<String>,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
+    #[serde(deserialize_with = "crate::jsonb::plain::de_value")]
     pub data: Value,
     pub state: String,
     pub execution_token: Option<String>,
@@ -58,7 +58,7 @@ pub(crate) struct EffectRecord {
     #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
     pub recovery: Option<Value>,
     pub recovery_bytes: i64,
-    #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_opt_value")]
     pub claim_owner: Option<Value>,
 }
 
@@ -407,6 +407,7 @@ const WITHDRAWAL_EFFECT_KINDS: [&str; 3] = ["withdrawal-mirror", "git", "embeddi
 pub struct WithdrawalEffectsSpec {
     pub request_id: String,
     pub source_id: String,
+    #[serde(deserialize_with = "crate::jsonb::plain::de_value")]
     pub data: Value,
 }
 

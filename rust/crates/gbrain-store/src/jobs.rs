@@ -581,7 +581,7 @@ pub struct JobInsert {
     pub queue: String,
     pub status: String,
     pub priority: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub data: Value,
     pub max_attempts: i32,
     pub backoff_type: String,
@@ -602,11 +602,11 @@ pub struct JobInsert {
     pub remove_on_fail: bool,
     #[serde(default)]
     pub idempotency_key: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_opt_value")]
     pub quiet_hours: Option<Value>,
     #[serde(default)]
     pub stagger_key: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_opt_value")]
     pub submission_authority: Option<Value>,
     /// The spend record as JSON text, or null.
     #[serde(default)]
@@ -1144,9 +1144,9 @@ impl Store {
         let spend =
             match &v.spend_authorization {
                 None => None,
-                Some(text) => Some(serde_json::from_str::<Value>(text).map_err(|e| {
-                    StoreError::invalid(format!("admitJob spend_authorization: {e}"))
-                })?),
+                Some(text) => Some(crate::jsonb::plain::from_slice(text.as_bytes()).map_err(
+                    |e| StoreError::invalid(format!("admitJob spend_authorization: {e}")),
+                )?),
             };
         let delay_until = parse_time("admitJob delay_until", &v.delay_until)?;
         let lease_until = parse_time(

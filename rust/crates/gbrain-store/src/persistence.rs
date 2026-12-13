@@ -813,9 +813,9 @@ pub struct WriteRequestInsert {
     #[serde(default)]
     pub topology_generation: Option<Value>,
     pub digest: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub intent: Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub authority: Value,
     pub intent_bytes: i64,
     pub terminal_reservation: i64,
@@ -1078,7 +1078,7 @@ pub(crate) fn stamp_write_claim_in(
 pub struct WriteCompletion {
     pub id: String,
     pub state: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub outcome: Value,
     #[serde(default)]
     pub error_code: Option<String>,
@@ -1087,7 +1087,7 @@ pub struct WriteCompletion {
     pub consumer_version: String,
     #[serde(default)]
     pub consumer_host_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_value")]
     pub error_detail: Value,
     pub result_bytes: i64,
     pub counter_keys: Vec<String>,

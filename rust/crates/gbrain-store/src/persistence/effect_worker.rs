@@ -335,7 +335,7 @@ fn claim_effect_in(
 ) -> Result<Option<Value>> {
     let id = effect_id(&claim.id)?;
     let token = pg_uuid(&claim.token)?;
-    let owner: Value = serde_json::from_str(&claim.owner_json)
+    let owner = crate::jsonb::plain::from_slice(claim.owner_json.as_bytes())
         .map_err(|e| StoreError::invalid(format!("invalid input syntax for type json: {e}")))?;
     let Some(mut e) = effect_by_id(&*tx, id)? else {
         return Ok(None);
