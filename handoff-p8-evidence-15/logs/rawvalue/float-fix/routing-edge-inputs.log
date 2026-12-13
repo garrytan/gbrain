@@ -1,0 +1,82 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/edge-inputs.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: edge inputs > attendance origin: source subtype plain [345.79ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype padded with ASCII spaces [202.68ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading BOM [176.59ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing BOM [174.02ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading NEL [138.12ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing NEL [119.83ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype leading no-break space [162.39ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype trailing line separator [182.51ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype ideographic space [162.46ms]
+(pass) engine parity: edge inputs > attendance origin: source subtype dotted capital I inside [118.71ms]
+(pass) engine parity: edge inputs > page text round-trips: trailing BOM [98.51ms]
+(pass) engine parity: edge inputs > page text round-trips: NEL [100.26ms]
+(pass) engine parity: edge inputs > page text round-trips: no-break space [94.80ms]
+(pass) engine parity: edge inputs > page text round-trips: dotted capital I [109.99ms]
+(pass) engine parity: edge inputs > page text round-trips: Kelvin sign [118.29ms]
+(pass) engine parity: edge inputs > page text round-trips: NFC [94.80ms]
+(pass) engine parity: edge inputs > page text round-trips: NFD [94.07ms]
+(pass) engine parity: edge inputs > leading BOM: each arm returns its own pinned answer (PGLite drops it, Postgres and Rust keep it) [126.71ms]
+(pass) engine parity: edge inputs > frontmatter keeps integer-like and odd text keys the same on every arm [101.88ms]
+(pass) engine parity: edge inputs > ordinary frontmatter keeps stored text, number values and Unicode key order after putPage [98.11ms]
+(pass) engine parity: edge inputs > reserved-name frontmatter floats survive inline string-max [101.73ms]
+(pass) engine parity: edge inputs > reserved-name frontmatter floats survive inline key-max [95.53ms]
+559 |   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
+560 |   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
+561 |   const reference = c.reference!;
+562 |   let same = true;
+563 |   try {
+564 |     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
+                                                            ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+-   "value": "{"note":"$serde_json::private::RawValue","wide":29149138723805094000,"fraction":123456789.12345679}",
++   "value": "{"note":"$serde_json::private::RawValue","wide":29149138723805100000,"fraction":123456789.1234568}",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/p8/wt-raw/test/engine-parity/harness.ts:564:55)
+      at async <anonymous> (/var/tmp/p8/wt-raw/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: edge inputs > reserved-name frontmatter floats survive inline string-fractions [92.55ms]
+(pass) engine parity: edge inputs > frontmatter -0 is stored the same on every arm [105.60ms]
+(pass) engine parity: edge inputs > tags with edge text are stored and listed the same on every arm [143.89ms]
+(pass) engine parity: edge inputs > fact text and confidence edge values read back the same on every arm [173.17ms]
+(pass) engine parity: edge inputs > link context with edge text is stored the same on every arm [196.65ms]
+(pass) engine parity: edge inputs > keyword search: Kelvin sign in the page, ASCII k in the query [139.38ms]
+(pass) engine parity: edge inputs > keyword search: ASCII k in the page, Kelvin sign in the query [144.24ms]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the page [113.75ms]
+(pass) engine parity: edge inputs > keyword search: dotted capital I in the query [112.01ms]
+(pass) engine parity: edge inputs > keyword search: NFC page, NFD query [117.95ms]
+(pass) engine parity: edge inputs > keyword search: NFD page, NFC query [136.70ms]
+(pass) engine parity: edge inputs > keyword search: BOM before the query word [109.02ms]
+(pass) engine parity: edge inputs > keyword search: no-break space between query words [111.19ms]
+(pass) engine parity: edge inputs > keyword search: next-line between query words [111.71ms]
+(pass) engine parity: edge inputs > keyword search: lone surrogate in the query [108.50ms]
+(pass) engine parity: edge inputs > slug with BOM [97.07ms]
+(pass) engine parity: edge inputs > slug with NEL [85.75ms]
+(pass) engine parity: edge inputs > slug with no-break space [107.62ms]
+(pass) engine parity: edge inputs > slug with lone surrogate [102.14ms]
+(pass) engine parity: edge inputs > body at the limit of the 1 MiB inline limit [172.16ms]
+(pass) engine parity: edge inputs > body one byte over of the 1 MiB inline limit [169.47ms]
+[pglite arm] test/engine-parity/edge-inputs.test.ts: 43 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/edge-inputs.test.ts: 43 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/edge-inputs.test.ts: 42 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+1 tests failed:
+(fail) engine parity: edge inputs > reserved-name frontmatter floats survive inline string-fractions [92.55ms]
+
+ 42 pass
+ 1 fail
+ 360 expect() calls
+Ran 43 tests across 1 file. [9.29s]
+=== TOTAL: 42 pass, 1 fail, rc=1 (1 shared + 0 serial processes)

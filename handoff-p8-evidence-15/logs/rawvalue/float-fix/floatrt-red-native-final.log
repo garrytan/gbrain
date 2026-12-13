@@ -1,0 +1,35 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-floatrt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 05s
+     Running unittests src/lib.rs (/var/tmp/p8/wt-raw/rust/target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 6 tests
+test facts::purge::tests::vector_text_writes_each_element_as_float4out ... ok
+test vectors::tests::a_query_value_beyond_float4_range_is_refused_not_turned_into_infinity ... ok
+test volunteer_events::tests::a_nonfinite_confidence_is_stored_as_the_float8_column_takes_it_and_every_read_still_works ... ok
+test seed::number_text_tests::postgres_maximum_float_text_imports_and_reads_after_reopen ... FAILED
+test seed::number_text_tests::ordinary_wide_float_keeps_its_bits_after_page_record_reopen ... FAILED
+test snapshot::tests::a_manifest_read_from_javascript_numbers_accepts_whole_floats_only ... ok
+
+failures:
+
+---- seed::number_text_tests::postgres_maximum_float_text_imports_and_reads_after_reopen stdout ----
+
+thread 'seed::number_text_tests::postgres_maximum_float_text_imports_and_reads_after_reopen' (1682114) panicked at crates/gbrain-store/src/seed/number_text_tests.rs:48:53:
+called `Result::unwrap()` on an `Err` value: StoreError { code: "invalid_argument", message: "pages row 0: seed pages.frontmatter: cannot read \"{\\\"identity\\\":179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,\\\"price\\\":1.50}\"" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- seed::number_text_tests::ordinary_wide_float_keeps_its_bits_after_page_record_reopen stdout ----
+
+thread 'seed::number_text_tests::ordinary_wide_float_keeps_its_bits_after_page_record_reopen' (1682113) panicked at crates/gbrain-store/src/seed/number_text_tests.rs:573:5:
+assertion `left == right` failed
+  left: 4898025684270600135
+ right: 4898025684270600134
+
+
+failures:
+    seed::number_text_tests::ordinary_wide_float_keeps_its_bits_after_page_record_reopen
+    seed::number_text_tests::postgres_maximum_float_text_imports_and_reads_after_reopen
+
+test result: FAILED. 4 passed; 2 failed; 0 ignored; 0 measured; 1797 filtered out; finished in 0.13s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

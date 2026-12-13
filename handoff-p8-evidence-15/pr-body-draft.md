@@ -68,3 +68,8 @@ These limits are known and not fixed in part 8. Each one is pinned by a test or 
 ## Ordinary frontmatter numeric-text coverage limit
 
 Literal numeric spelling from stored SQL text is checked by a Rust test only. No JS write can produce it, and the parity suite has no raw-seed fixture. The native test exercises Store::import_relation, PageRecord stored serialization/deserialization and readIdentitySiblingCandidates text output. The three-arm putPage case checks only JS-representable numbers, Unicode, key order and nested containers. Both new cases pass before and after the scoped fix; dropping kept text makes the native case fail.
+
+
+## Held serializer and float precision follow-up
+
+The scoped serializer routing fix is 1805a1fde1; ordinary fractions remain red on the routing branch. Separate unmerged float_roundtrip candidate fd1b9af1c8 fixes stored finite-number drift and expanded PostgreSQL maximum-number parsing. Its full Rust library and affected parity files pass; isolated parse microbenchmark costs 13.64% more elapsed time, not an end-to-end latency claim. Scope ruling/review remains pending. RawValue reopen evidence and owned JSON path gaps are recorded on evidence-15 in logs/rawvalue/float-fix/STATUS.md and part8-owned-json-paths.md.

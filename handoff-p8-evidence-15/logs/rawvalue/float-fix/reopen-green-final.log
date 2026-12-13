@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/segmented-body.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+(pass) engine parity: a NUL byte in a segmented-body text parameter > a RawValue-named object keeps the accounted edge and one-byte-over error precedence [2604.03ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: a NUL byte in a segmented-body text parameter > a RawValue-named object round trips unchanged in manifest JSON [2328.32ms]
+[pglite arm] test/engine-parity/segmented-body.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/segmented-body.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/segmented-body.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 73 filtered out
+ 0 fail
+ 47 expect() calls
+Ran 2 tests across 1 file. [9.51s]

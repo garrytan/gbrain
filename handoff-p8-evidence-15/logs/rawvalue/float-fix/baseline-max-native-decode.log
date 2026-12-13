@@ -1,0 +1,11 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-floatbase/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 01s
+     Running unittests src/lib.rs (/var/tmp/p8/wt-raw/rust/target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 1 test
+MAX_TEXT_IMPORT=Err(StoreError { code: "invalid_argument", message: "pages row 0: seed pages.frontmatter: cannot read \"{\\\"identity\\\":179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,\\\"price\\\":1.50}\"" })
+MAX_TEXT_EXACT_DECODE=Err(Error("number out of range", line: 1, column: 321))
+test seed::number_text_tests::readonly_max_stored_sql_text_probe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1798 filtered out; finished in 0.00s
+

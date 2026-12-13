@@ -1,0 +1,64 @@
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-floatrt/rust/crates/gbrain-sim)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-floatrt/rust/crates/gbrain-store)
+error[E0433]: cannot find type `OpenOptions` in this scope
+   --> crates/gbrain-store/src/seed/number_text_tests.rs:529:35
+    |
+529 |     let s = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+    |                                   ^^^^^^^^^^^ use of undeclared type `OpenOptions`
+    |
+help: consider importing one of these structs
+    |
+  8 + use crate::OpenOptions;
+    |
+  8 + use crate::fs::OpenOptions;
+    |
+  8 + use std::fs::OpenOptions;
+    |
+
+error[E0433]: cannot find type `OpenOptions` in this scope
+   --> crates/gbrain-store/src/seed/number_text_tests.rs:536:35
+    |
+536 |     let s = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+    |                                   ^^^^^^^^^^^ use of undeclared type `OpenOptions`
+    |
+help: consider importing one of these structs
+    |
+  8 + use crate::OpenOptions;
+    |
+  8 + use crate::fs::OpenOptions;
+    |
+  8 + use std::fs::OpenOptions;
+    |
+
+error[E0433]: cannot find type `OpenOptions` in this scope
+   --> crates/gbrain-store/src/seed/number_text_tests.rs:560:35
+    |
+560 |     let s = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+    |                                   ^^^^^^^^^^^ use of undeclared type `OpenOptions`
+    |
+help: consider importing one of these structs
+    |
+  8 + use crate::OpenOptions;
+    |
+  8 + use crate::fs::OpenOptions;
+    |
+  8 + use std::fs::OpenOptions;
+    |
+
+error[E0433]: cannot find type `OpenOptions` in this scope
+   --> crates/gbrain-store/src/seed/number_text_tests.rs:568:35
+    |
+568 |     let s = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+    |                                   ^^^^^^^^^^^ use of undeclared type `OpenOptions`
+    |
+help: consider importing one of these structs
+    |
+  8 + use crate::OpenOptions;
+    |
+  8 + use crate::fs::OpenOptions;
+    |
+  8 + use std::fs::OpenOptions;
+    |
+
+For more information about this error, try `rustc --explain E0433`.
+error: could not compile `gbrain-store` (lib test) due to 4 previous errors

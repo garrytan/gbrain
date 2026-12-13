@@ -1,0 +1,3 @@
+   Compiling serde_json v1.0.157
+   Compiling p8-float-read-bench v0.1.0 (/var/tmp/p8/float-bench)
+    Finished `release` profile [optimized] target(s) in 1.47s

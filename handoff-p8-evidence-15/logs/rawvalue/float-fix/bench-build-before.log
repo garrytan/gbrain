@@ -1,0 +1,12 @@
+     Locking 15 packages to highest Rust 1.100.0 compatible versions
+   Compiling zmij v1.0.23
+   Compiling serde_core v1.0.230
+   Compiling equivalent v1.0.3
+   Compiling serde_json v1.0.157
+   Compiling hashbrown v0.17.1
+   Compiling itoa v1.0.19
+   Compiling foldhash v0.2.0
+   Compiling memchr v2.8.3
+   Compiling indexmap v2.14.2
+   Compiling p8-float-read-bench v0.1.0 (/var/tmp/p8/float-bench)
+    Finished `release` profile [optimized] target(s) in 2.45s

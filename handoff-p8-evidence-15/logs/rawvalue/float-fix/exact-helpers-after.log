@@ -1,0 +1,5 @@
+   Compiling p8-float-read-bench v0.1.0 (/var/tmp/p8/float-bench)
+    Finished `release` profile [optimized] target(s) in 0.25s
+     Running `/var/tmp/p8/float-bench/target/release/p8-float-read-bench`
+input=29149138723805094000 text=2.9149138723805094e+19 rereads_as_itself=true input_bits=4898025684270600134 reread_bits=4898025684270600134 reread_render=29149138723805094000
+input=123456789.12345679 text=123456789.12345679 rereads_as_itself=true input_bits=4728057454355442549 reread_bits=4728057454355442549 reread_render=123456789.12345679
