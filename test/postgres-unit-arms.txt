@@ -888,6 +888,7 @@ test/engine-parity/timeline-add.test.ts
 test/engine-parity/timeline-date-aborts-transaction.test.ts
 test/engine-parity/timeline-extreme-values.test.ts
 test/engine-parity/timeline-held-rows.test.ts
+test/engine-parity/timeline-int4-ids.test.ts
 test/engine-parity/timeline-number-kind-text.test.ts
 test/engine-parity/timeline-reads.test.ts
 test/engine-parity/timeline.test.ts
