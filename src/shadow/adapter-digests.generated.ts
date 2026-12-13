@@ -7,9 +7,9 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members.ts", "4da67f7d621a5448eaa57cc498bfada773d0a2bd8b2579195a2181035c903b0e"],
 
-  ["members/access.ts", "232eabde6b9c7d9f91343f1354fee9f8933764318c5e912cea3889109489436c"],
+  ["members/access.ts", "77bc2d7deacc1e0e33dfca7ea024521ed5a5cc71d4644c95cf292e2486260bd6"],
 
-  ["members/content.ts", "e5fa63987efd71271fc423f965a012bc1625dc33489c187202c36b27c9129131"],
+  ["members/content.ts", "47c78a20ef4f82d2d1f59b0ac29158c325491fca48b73411033a919ad9f69298"],
 
   ["members/cycle.ts", "c5cfaa888685605924cf45218ab86c2d0ac87b70ff2b6cee0910da5aa071c1c1"],
 
@@ -51,7 +51,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/access-setup-reads.ts", "bc0e8b963c4b8ee88d43da6b7f26811db18800ce18f100536b676525eb00c1fa"],
 
-  ["store-members/access.ts", "a153426ec785ef1f73aa279dfcd5144bee58f6cb49005b4d61aebc68e7e98c30"],
+  ["store-members/access.ts", "b496a2dd10ddddcf5b90002f8ba9d6fb35977faf16fddd1808b759501914fcca"],
 
   ["store-members/alias-fanout-reads.ts", "859c8b2368f0d108022b311d13db6d981cbf828161ad42d96694192f2e7261f4"],
 
@@ -125,7 +125,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-facts-trust.ts", "5a53c6968e9e7fe0cd5adcdc6eb97de21b5ceeddaf9358a1f30674d706ec2a6f"],
 
-  ["store-members/doctor-persistence.ts", "b849c65f2b4d8b5b2592fb102676a9987de9d76a3103bea008edf9d7363fde89"],
+  ["store-members/doctor-persistence.ts", "92701ce25ea47ec44c1a1c75cdbb33e3930d96736f90c70b92ab9062c5b586a3"],
 
   ["store-members/doctor-search.ts", "53b15ab862b519a0b2a0f721655bb5940987a29a726a07540416b744e3e86e3e"],
 
