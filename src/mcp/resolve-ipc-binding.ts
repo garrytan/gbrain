@@ -21,6 +21,7 @@
 import { readPressureGate } from '../core/context/pressure.ts';
 import type { Server } from 'node:net';
 import type { BrainEngine } from '../core/engine.ts';
+import { withEngineScope } from '../core/engine-scope.ts';
 import { loadConfig } from '../core/config.ts';
 import {
   CONTEXT_PACK_SERVER_BUDGET_MS,
@@ -102,7 +103,11 @@ function defaultRebindDelayMs(): number {
  * leads the text. Off, this is the legacy assembly exactly. Always assembles
  * against the serve's OWN registered source [CX2-10].
  */
-export async function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock()): Promise<TurnContextResult> {
+export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock()): Promise<TurnContextResult> {
+  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock));
+}
+
+async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
   const base = await assembleTurnContext(engine, {
     sourceId,
