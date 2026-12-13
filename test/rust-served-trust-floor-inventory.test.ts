@@ -76,7 +76,7 @@ describe('the served trust floor table', () => {
     }).toEqual({
       notRemoteRead: [], twice: [], unclassified: [], notFilteredRefused: [],
       guardedIsFactGuard: [...FACT_ID_GUARD_MEMBERS].sort(),
-      sizes: { floored: 63, guarded: 5, noMemoryText: 16, refused: OWNER_IPC_REMOTE_READS.size - 84 },
+      sizes: { floored: 63, guarded: 5, noMemoryText: 17, refused: OWNER_IPC_REMOTE_READS.size - 85 },
     });
   });
 
