@@ -110,7 +110,8 @@ function compare(a, b) {
 }
 
 /** @typedef {{ req: LookupRequest, ask: import('./index.mjs').AskEnvelope, key: string, conflict: boolean, effectiveExpires: number }} WorkItem */
-/** @typedef {{ digest: string, conflicted: boolean, maxExpires: number, fallbackDigests: Set<string>, attemptSeqByPhase: Map<string, number> }} RequestRecord */
+/** @typedef {{ seq: number, failed: boolean, failCount: number, lastAt: number }} AttemptState */
+/** @typedef {{ digest: string, conflicted: boolean, maxExpires: number, fallbackDigests: Set<string>, attemptsByPhase: Map<string, AttemptState> }} RequestRecord */
 
 /** @param {WorkItem} a @param {WorkItem} b */
 function byUrgency(a, b) {
@@ -237,24 +238,22 @@ export function createAskContextResponder(opts) {
   /** @type {Map<string, RequestRecord>} */
   const requests = new Map();
   let attemptSeq = 0;
+  let lastDispatchedRetry = false;
 
   /** @param {number} nowMs @param {Set<string>} activeKeys */
-  const evictIfFull = (nowMs, activeKeys) => {
+  const pruneCapacity = (nowMs, activeKeys) => {
     if (requests.size < MAX_TRACKED_STATE) return;
-    /** @type {Array<(k: string, r: RequestRecord) => boolean>} */
-    const tiers = [
-      (k, r) => r.maxExpires <= nowMs && !activeKeys.has(k),
-      (k, r) => !r.conflicted && !activeKeys.has(k),
-      (_k, r) => r.maxExpires <= nowMs,
-      (_k, r) => !r.conflicted,
-      k => !activeKeys.has(k),
-      () => true,
-    ];
-    for (const match of tiers) {
-      for (const [k, rec] of requests.entries()) {
-        if (match(k, rec)) requests.delete(k);
-        if (requests.size < MAX_TRACKED_STATE) return;
-      }
+    for (const [k, rec] of requests.entries()) {
+      if (rec.maxExpires <= nowMs && !activeKeys.has(k)) requests.delete(k);
+      if (requests.size < MAX_TRACKED_STATE) return;
+    }
+    for (const [k, rec] of requests.entries()) {
+      if (!Number.isFinite(rec.maxExpires) && !activeKeys.has(k)) requests.delete(k);
+      if (requests.size < MAX_TRACKED_STATE) return;
+    }
+    for (const [k, rec] of requests.entries()) {
+      if (rec.maxExpires <= nowMs) requests.delete(k);
+      if (requests.size < MAX_TRACKED_STATE) return;
     }
   };
 
@@ -265,6 +264,7 @@ export function createAskContextResponder(opts) {
    * @param {number | undefined} observedAskExpires
    * @param {number} nowMs
    * @param {Set<string>} activeKeys
+   * @returns {RequestRecord | null}
    */
   const observeRequest = (key, digest, conflicted, observedAskExpires, nowMs, activeKeys) => {
     const existing = requests.get(key);
@@ -282,14 +282,15 @@ export function createAskContextResponder(opts) {
       requests.set(key, existing);
       return existing;
     }
-    evictIfFull(nowMs, activeKeys);
+    pruneCapacity(nowMs, activeKeys);
+    if (requests.size >= MAX_TRACKED_STATE) return null;
     /** @type {RequestRecord} */
     const created = {
       digest: digest ?? '',
       conflicted,
       maxExpires: observedAskExpires ?? Infinity,
       fallbackDigests: new Set(),
-      attemptSeqByPhase: new Map(),
+      attemptsByPhase: new Map(),
     };
     requests.set(key, created);
     return created;
@@ -298,10 +299,18 @@ export function createAskContextResponder(opts) {
   /** @param {WorkItem} item */
   const phaseKeyOf = item => item.conflict ? CONFLICT_PHASE : item.ask.askDigest;
 
-  /** @param {WorkItem} item @param {number} nowMs @param {Set<string>} activeKeys */
-  const recordAttempt = (item, nowMs, activeKeys) => {
+  /** @param {WorkItem} item @param {boolean} failed @param {number} nowMs @param {Set<string>} activeKeys */
+  const recordAttempt = (item, failed, nowMs, activeKeys) => {
     const rec = observeRequest(item.key, item.ask.askDigest, item.conflict, item.effectiveExpires, nowMs, activeKeys);
-    rec.attemptSeqByPhase.set(phaseKeyOf(item), ++attemptSeq);
+    if (!rec) return;
+    const phase = phaseKeyOf(item);
+    const prev = rec.attemptsByPhase.get(phase);
+    rec.attemptsByPhase.set(phase, {
+      seq: ++attemptSeq,
+      failed,
+      failCount: failed ? (prev?.failCount ?? 0) + 1 : 0,
+      lastAt: nowMs,
+    });
   };
 
   return {
@@ -341,7 +350,7 @@ export function createAskContextResponder(opts) {
               requests.delete(key);
             } else {
               rec.fallbackDigests.clear();
-              rec.attemptSeqByPhase.clear();
+              rec.attemptsByPhase.clear();
               expiredLingering.add(key);
             }
           }
@@ -376,6 +385,7 @@ export function createAskContextResponder(opts) {
         for (const [key, group] of groups.entries()) {
           if (conflictAnswered.has(key)) continue;
           const rec = requests.get(key);
+          if (!rec) continue;
           const allDigests = new Set(group.keys());
           const priorDigests = answeredDigests.get(key);
           if (priorDigests) for (const d of priorDigests) allDigests.add(d);
@@ -396,15 +406,48 @@ export function createAskContextResponder(opts) {
 
         /** @type {WorkItem[]} */
         const unserved = [];
-        /** @type {Array<{ item: WorkItem, seq: number }>} */
-        const attemptedItems = [];
+        /** @type {Array<{ item: WorkItem, st: AttemptState }>} */
+        const urgentRetries = [];
+        /** @type {Array<{ item: WorkItem, st: AttemptState }>} */
+        const regularAttempted = [];
         for (const item of work) {
-          const seq = requests.get(item.key)?.attemptSeqByPhase.get(phaseKeyOf(item)) ?? 0;
-          if (seq > 0) attemptedItems.push({ item, seq });
-          else unserved.push(item);
+          const st = requests.get(item.key)?.attemptsByPhase.get(phaseKeyOf(item));
+          if (!st) {
+            unserved.push(item);
+            continue;
+          }
+          const slackAtFail = Math.max(1, item.req.expires - st.lastAt);
+          const backoffMs = Math.max(1, Math.min(Math.floor(slackAtFail / 4), 250 * (2 ** Math.min(st.failCount - 1, 8))));
+          if (st.failed && pollNow - st.lastAt >= backoffMs) urgentRetries.push({ item, st });
+          else regularAttempted.push({ item, st });
         }
-        attemptedItems.sort((a, b) => a.seq - b.seq || byUrgency(a.item, b.item));
-        const orderedWork = [...unserved, ...attemptedItems.map(entry => entry.item)];
+        urgentRetries.sort((a, b) => byUrgency(a.item, b.item) || a.st.failCount - b.st.failCount || a.st.seq - b.st.seq);
+        regularAttempted.sort((a, b) => a.st.seq - b.st.seq || byUrgency(a.item, b.item));
+
+        /** @type {WorkItem[]} */
+        const orderedWork = [];
+        /** @type {Set<WorkItem>} */
+        const promotedRetries = new Set();
+        let uIdx = 0;
+        let rIdx = 0;
+        let nextRetry = !lastDispatchedRetry;
+        while (uIdx < unserved.length || rIdx < urgentRetries.length) {
+          const hasRetry = rIdx < urgentRetries.length;
+          const hasUnserved = uIdx < unserved.length;
+          const retryEarlier = hasRetry && (!hasUnserved || urgentRetries[rIdx].item.req.expires <= unserved[uIdx].req.expires);
+          if (retryEarlier && (!hasUnserved || nextRetry)) {
+            const promoted = urgentRetries[rIdx++].item;
+            if (hasUnserved) promotedRetries.add(promoted);
+            orderedWork.push(promoted);
+            nextRetry = false;
+          } else if (hasUnserved) {
+            orderedWork.push(unserved[uIdx++]);
+            nextRetry = true;
+          } else {
+            orderedWork.push(urgentRetries[rIdx++].item);
+          }
+        }
+        for (const entry of regularAttempted) orderedWork.push(entry.item);
 
         let attempts = 0;
         for (const item of orderedWork) {
@@ -422,7 +465,8 @@ export function createAskContextResponder(opts) {
               wire = serializeWireEnvelope(buildAnswerEnvelope(ask, { status: 'unavailable' }), opts.maxWireChars);
               isExcerpt = false;
               if (!wire.ok) {
-                recordAttempt(item, relay.now(), activeKeys);
+                recordAttempt(item, true, relay.now(), activeKeys);
+                lastDispatchedRetry = promotedRetries.has(item);
                 stats.errors++;
                 continue;
               }
@@ -430,22 +474,44 @@ export function createAskContextResponder(opts) {
             if (signal?.aborted || relay.now() >= item.effectiveExpires) continue;
             attempts++;
             if (item.conflict) stats.conflicts++;
-            const sent = await relay.send(wire.text, signal, item.effectiveExpires);
+            const sent = await relay.send(
+              wire.text,
+              signal,
+              item.effectiveExpires,
+              isExcerpt
+                ? work => {
+                  const trackedRec = requests.get(item.key);
+                  if (!trackedRec) return;
+                  work.then(
+                    late => {
+                      if (late && (late.credentials_masked === true || late.withheld === true || late.delivered_whole === false)) {
+                        if (requests.get(item.key) === trackedRec && !trackedRec.conflicted && relay.now() < trackedRec.maxExpires) {
+                          trackedRec.fallbackDigests.add(ask.askDigest);
+                        }
+                      }
+                    },
+                    () => {},
+                  );
+                }
+                : undefined,
+            );
             if (signal?.aborted || relay.now() >= item.effectiveExpires) continue;
             const needsFallback = isExcerpt && Boolean(sent && (
               sent.credentials_masked === true || sent.withheld === true || sent.delivered_whole === false
             ));
             if (needsFallback) {
               const currentRec = observeRequest(item.key, ask.askDigest, item.conflict, item.effectiveExpires, relay.now(), activeKeys);
-              if (!currentRec.conflicted) currentRec.fallbackDigests.add(ask.askDigest);
-              if (sent && sent.ok === false) recordAttempt(item, relay.now(), activeKeys);
+              if (currentRec && !currentRec.conflicted) currentRec.fallbackDigests.add(ask.askDigest);
+              if (sent && sent.ok === false) recordAttempt(item, true, relay.now(), activeKeys);
               if (attempts >= limit) {
+                lastDispatchedRetry = promotedRetries.has(item);
                 stats.errors++;
                 continue;
               }
               const fallback = serializeWireEnvelope(buildAnswerEnvelope(ask, { status: 'unavailable' }), opts.maxWireChars);
               if (!fallback.ok) {
-                recordAttempt(item, relay.now(), activeKeys);
+                recordAttempt(item, true, relay.now(), activeKeys);
+                lastDispatchedRetry = promotedRetries.has(item);
                 stats.errors++;
                 continue;
               }
@@ -453,23 +519,28 @@ export function createAskContextResponder(opts) {
               attempts++;
               const fallbackSent = await relay.send(fallback.text, signal, item.effectiveExpires);
               if (signal?.aborted || relay.now() >= item.effectiveExpires) continue;
-              recordAttempt(item, relay.now(), activeKeys);
-              if (isSendRejected(fallbackSent)) {
+              const fbRejected = isSendRejected(fallbackSent);
+              recordAttempt(item, fbRejected, relay.now(), activeKeys);
+              lastDispatchedRetry = promotedRetries.has(item);
+              if (fbRejected) {
                 stats.errors++;
                 continue;
               }
               stats.answered++;
               continue;
             }
-            recordAttempt(item, relay.now(), activeKeys);
-            if (isSendRejected(sent)) {
+            const rejected = isSendRejected(sent);
+            recordAttempt(item, rejected, relay.now(), activeKeys);
+            lastDispatchedRetry = promotedRetries.has(item);
+            if (rejected) {
               stats.errors++;
               continue;
             }
             stats.answered++;
           } catch {
             if (!signal?.aborted && relay.now() < item.effectiveExpires) {
-              recordAttempt(item, relay.now(), activeKeys);
+              recordAttempt(item, true, relay.now(), activeKeys);
+              lastDispatchedRetry = promotedRetries.has(item);
             }
             stats.errors++;
           }

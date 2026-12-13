@@ -11,6 +11,7 @@ export const DEFAULT_MAX_POLL_MS = 1000;
 export const DEFAULT_MAX_POLLS_PER_CALL = 8;
 export const DEFAULT_CALL_TIMEOUT_MS = 1500;
 const MAX_PENDING_SENDS = 256;
+const MAX_TERMINAL_SLOTS = 4096;
 
 /** @param {number} ms @param {AbortSignal} signal */
 async function defaultSleep(ms, signal) {
@@ -149,7 +150,7 @@ function isSettledUnavailable(send) {
 /** @typedef {{ outcome: 'result', result: LookupResult } | { outcome: 'poll', askExpires: number, pendingSend?: SendAttempt | null } | { outcome: 'recheck' } | { outcome: 'failed' }} InitialPhaseOutcome */
 /** @typedef {{ ask: AskEnvelope, signal: AbortSignal, deadline: number }} FlightCaller */
 /** @typedef {{ join: (caller: FlightCaller) => Promise<InitialPhaseOutcome | null>, finished: () => boolean }} InitialFlight */
-/** @typedef {{ activeFlight: InitialFlight | null, activeSend: SendAttempt | null }} RequestSlot */
+/** @typedef {{ activeFlight: InitialFlight | null, activeSend: SendAttempt | null, unavailableUntil: number }} RequestSlot */
 
 /** @param {AskContextLookupOptions} opts @returns {ReturnType<import('./index.mjs').createAskContextLookup>} */
 export function createAskContextLookup(opts) {
@@ -173,7 +174,7 @@ export function createAskContextLookup(opts) {
   const getOrCreateSlot = key => {
     let slot = slots.get(key);
     if (!slot) {
-      slot = { activeFlight: null, activeSend: null };
+      slot = { activeFlight: null, activeSend: null, unavailableUntil: 0 };
       slots.set(key, slot);
     }
     return slot;
@@ -184,8 +185,30 @@ export function createAskContextLookup(opts) {
     if (slot.activeSend && (slot.activeSend.settled || slot.activeSend.askExpires <= nowMs)) {
       slot.activeSend = null;
     }
-    if (!slot.activeFlight && !slot.activeSend && slots.get(key) === slot) {
+    if (slot.unavailableUntil <= nowMs) slot.unavailableUntil = 0;
+    if (!slot.activeFlight && !slot.activeSend && slot.unavailableUntil === 0 && slots.get(key) === slot) {
       slots.delete(key);
+    }
+  };
+
+  /** @param {string} key @param {RequestSlot} slot @param {number} askExpires @param {number} nowMs */
+  const rememberTerminalUnavailable = (key, slot, askExpires, nowMs) => {
+    if (askExpires <= nowMs) return;
+    if (askExpires > slot.unavailableUntil) slot.unavailableUntil = askExpires;
+    if (slots.get(key) === slot) {
+      slots.delete(key);
+      slots.set(key, slot);
+    }
+    if (slots.size <= MAX_TERMINAL_SLOTS) return;
+    for (const [k, s] of slots.entries()) {
+      if (!s.activeFlight && !s.activeSend && s.unavailableUntil <= nowMs) slots.delete(k);
+      if (slots.size <= MAX_TERMINAL_SLOTS) return;
+    }
+    for (const [k, s] of slots.entries()) {
+      if (!s.activeFlight && !s.activeSend && k !== key) {
+        slots.delete(k);
+        if (slots.size <= MAX_TERMINAL_SLOTS) return;
+      }
     }
   };
 
@@ -198,10 +221,11 @@ export function createAskContextLookup(opts) {
       if (send && (send.settled || send.askExpires <= nowMs)) {
         slot.activeSend = null;
       }
+      if (slot.unavailableUntil <= nowMs) slot.unavailableUntil = 0;
       if (slot.activeSend) {
         count++;
         if (slot.activeSend.askExpires < earliestExpiry) earliestExpiry = slot.activeSend.askExpires;
-      } else if (!slot.activeFlight) {
+      } else if (!slot.activeFlight && slot.unavailableUntil === 0) {
         slots.delete(key);
       }
     }
@@ -213,7 +237,9 @@ export function createAskContextLookup(opts) {
     slot.activeSend = rec;
     const finishSend = () => {
       if (slot.activeSend === rec) slot.activeSend = null;
-      if (!slot.activeFlight && !slot.activeSend && slots.get(key) === slot) slots.delete(key);
+      const nowMs = relay.now();
+      if (isSettledUnavailable(rec)) rememberTerminalUnavailable(key, slot, rec.askExpires, nowMs);
+      releaseSlotIfIdle(key, slot, nowMs);
       for (const wake of rec.waiters) wake();
       rec.waiters.clear();
       notifyCapacity();
@@ -230,6 +256,42 @@ export function createAskContextLookup(opts) {
         finishSend();
       },
     );
+  };
+
+  /**
+   * @param {AbortSignal} signal
+   * @param {number | (() => number)} deadline
+   * @param {SendAttempt | null} watched
+   */
+  const historyWatchingSend = async (signal, deadline, watched) => {
+    if (!watched) return relay.history(signal, deadline);
+    if (isSettledUnavailable(watched)) return null;
+    const getDeadline = typeof deadline === 'function' ? deadline : () => deadline;
+    const wake = new AbortController();
+    const combined = AbortSignal.any([signal, wake.signal]);
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let graceTimer = null;
+    const scheduleAbort = () => {
+      if (wake.signal.aborted || graceTimer !== null) return;
+      const rem = getDeadline() - relay.now();
+      const grace = rem <= 20 ? 0 : Math.min(25, Math.floor(rem / 4));
+      if (grace === 0) wake.abort();
+      else graceTimer = setTimeout(() => { graceTimer = null; wake.abort(); }, grace);
+    };
+    const onSettled = () => {
+      if (isSettledUnavailable(watched)) scheduleAbort();
+    };
+    watched.waiters.add(onSettled);
+    try {
+      if (isSettledUnavailable(watched)) return null;
+      return await relay.history(combined, deadline);
+    } catch (err) {
+      if (wake.signal.aborted && isSettledUnavailable(watched) && !signal.aborted) return null;
+      throw err;
+    } finally {
+      if (graceTimer !== null) clearTimeout(graceTimer);
+      watched.waiters.delete(onSettled);
+    }
   };
 
   /** @param {number} ms @param {AbortSignal} signal @param {() => boolean} isExpired */
@@ -366,11 +428,14 @@ export function createAskContextLookup(opts) {
       let observedSend = null;
       /** @returns {Promise<InitialPhaseOutcome | null>} */
       const readHistoryPhase = async () => {
-        const messages = await relay.history(controller.signal, getFlightDeadline);
+        const messages = await historyWatchingSend(controller.signal, getFlightDeadline, observedSend);
         if (!syncFlight()) return { outcome: 'recheck' };
+        if (messages === null) return { outcome: 'result', result: { status: 'unavailable' } };
         const answer = reduceAnswerMessages(messages, match);
         if (answer) return { outcome: 'result', result: answer };
-        if (isSettledUnavailable(observedSend)) return { outcome: 'result', result: { status: 'unavailable' } };
+        if (isSettledUnavailable(observedSend) || slot.unavailableUntil > relay.now()) {
+          return { outcome: 'result', result: { status: 'unavailable' } };
+        }
         const liveAskExpires = findLiveAskMaxExpires(messages, initialAsk, opts, relay.now());
         if (liveAskExpires !== null) {
           const active = slot.activeSend && !slot.activeSend.settled ? slot.activeSend : null;
@@ -443,6 +508,7 @@ export function createAskContextLookup(opts) {
           });
           if (!syncFlight()) return { outcome: 'recheck' };
           if (isSendTerminalUnavailable(sent)) {
+            rememberTerminalUnavailable(inFlightKey, slot, bestAsk.expires, relay.now());
             return { outcome: 'result', result: { status: 'unavailable' } };
           }
           if (isSendTransportFailure(sent)) {
@@ -455,8 +521,9 @@ export function createAskContextLookup(opts) {
 
         if (needsReconcile) {
           if (!syncFlight()) return { outcome: 'recheck' };
-          const snapshot = await relay.history(controller.signal, getFlightDeadline);
+          const snapshot = await historyWatchingSend(controller.signal, getFlightDeadline, currentSend);
           if (!syncFlight()) return { outcome: 'recheck' };
+          if (snapshot === null) return { outcome: 'result', result: { status: 'unavailable' } };
           const reconciled = reduceAnswerMessages(snapshot, match);
           if (reconciled) return { outcome: 'result', result: reconciled };
         }
@@ -465,7 +532,7 @@ export function createAskContextLookup(opts) {
         const unsettled = currentSend && !/** @type {SendAttempt} */ (currentSend).settled ? currentSend : null;
         return { outcome: 'poll', askExpires: bestAsk.expires, pendingSend: unsettled };
       } catch {
-        if (isSettledUnavailable(currentSend) || isSettledUnavailable(observedSend)) {
+        if (isSettledUnavailable(currentSend) || isSettledUnavailable(observedSend) || slot.unavailableUntil > relay.now()) {
           return syncFlight() ? { outcome: 'result', result: { status: 'unavailable' } } : { outcome: 'recheck' };
         }
         return syncFlight() ? { outcome: 'failed' } : { outcome: 'recheck' };
@@ -582,8 +649,9 @@ export function createAskContextLookup(opts) {
           if (afterStatus === 'unavailable') return finish({ status: 'unavailable' });
           if (afterStatus === 'retry') { needResendCheck = true; break; }
           pollsUsed++;
-          const snapshot = await relay.history(signal, deadline);
+          const snapshot = await historyWatchingSend(signal, deadline, watchedSend);
           if (!active()) return pending;
+          if (snapshot === null) return finish({ status: 'unavailable' });
           const answer = reduceAnswerMessages(snapshot, match);
           if (answer) return finish(answer);
           delay = Math.min(delay * 2, maxPollMs);

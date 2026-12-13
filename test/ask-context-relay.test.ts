@@ -5808,5 +5808,630 @@ describe('ask-context-relay offline verification suite', () => {
       expect((await responder.pollOnce()).answered).toBe(1);
       expect(await normalLookup({ ...baseReq, requestId: 'req-p8-e2e-long-bg', expires: nowMs + 60_000 })).toEqual(expected);
     });
+
+    test('P9 #1 reference model: live correlation identity never evicts at cap-1/cap/cap+1 across expiry and renewal', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      let nowMs = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+      const CAP = 4096;
+
+      // Seed 4,095 (cap-1) live asks in fast batches of 20 across a 100-msg ring buffer so key #0 and key #1 scroll out completely.
+      // Key #2 gets a short TTL (60s) so we can verify expiry frees capacity for cap+1 without evicting keys #0/#1 (2h TTL).
+      let visibleHistory: RelayHistoryMessage[] = [];
+      const sentStatuses: Array<{ requestId: string; status: string }> = [];
+      const responder = createAskContextResponder({
+        transport: {
+          async relayHistory() {
+            return { messages: visibleHistory.slice(-100) };
+          },
+          async relaySend({ text }) {
+            const env = parseWireEnvelope(text);
+            if (env && typeof env.requestId === 'string' && typeof env.status === 'string') {
+              sentStatuses.push({ requestId: env.requestId, status: env.status });
+            }
+            visibleHistory.push({ id: 'r-' + visibleHistory.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+            if (visibleHistory.length > 100) visibleHistory = visibleHistory.slice(-100);
+            return { ok: true, id: 'ok-' + sentStatuses.length };
+          },
+        },
+        hostPeer,
+        selfPeer: coordinatorPeer,
+        approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+        maxResponsesPerPoll: 20,
+        now: () => nowMs,
+      });
+
+      const key0Req: LookupRequest = { ...baseReq, requestId: 'req-p9-cap-0000', expires: nowMs + 7_200_000 };
+      const key1Req: LookupRequest = { ...baseReq, requestId: 'req-p9-cap-0001', expires: nowMs + 7_200_000 };
+      const shortSlotReq: LookupRequest = { ...baseReq, requestId: 'req-p9-cap-0002', expires: nowMs + 60_000 };
+
+      const pushAndPollBatch = async (reqs: LookupRequest[]) => {
+        for (const r of reqs) {
+          visibleHistory.push({ id: 'a-' + r.requestId, from: hostPeer, text: JSON.stringify(buildAskEnvelope(r)), thread_id: null, created_at: null });
+        }
+        if (visibleHistory.length > 100) visibleHistory = visibleHistory.slice(-100);
+        return responder.pollOnce();
+      };
+
+      // Fill cap - 1 = 4,095 live keys (exact fixture 2h TTL except shortSlotReq at 60s)
+      const initialReqs: LookupRequest[] = [key0Req, key1Req, shortSlotReq];
+      for (let i = 3; i < CAP - 1; i += 1) {
+        initialReqs.push({ ...baseReq, requestId: 'req-p9-cap-' + String(i).padStart(4, '0'), expires: nowMs + 7_200_000 });
+      }
+      for (let i = 0; i < initialReqs.length; i += 20) {
+        const stats = await pushAndPollBatch(initialReqs.slice(i, i + 20));
+        expect(stats.answered).toBe(Math.min(20, initialReqs.length - i));
+      }
+
+      // cap (4,096th live key) MUST be admitted and answered cleanly
+      const capReq: LookupRequest = { ...baseReq, requestId: 'req-p9-cap-4095', expires: nowMs + 7_200_000 };
+      const pCap = await pushAndPollBatch([capReq]);
+      expect(pCap.answered).toBe(1);
+
+      // cap + 1 (4,097th unseen live key while all 4,096 are unexpired) MUST backpressure (0 answered, NEVER evicting key #0!)
+      const overCapReq: LookupRequest = { ...baseReq, requestId: 'req-p9-cap-4096-over', expires: nowMs + 7_200_000 };
+      const beforeOver = sentStatuses.length;
+      const pOver = await pushAndPollBatch([overCapReq]);
+      expect(pOver.answered).toBe(0);
+      expect(sentStatuses.length).toBe(beforeOver);
+
+      // Exact Astra P9 #1 repro: reusing key #0 (scrolled out 4,095 keys ago, still unexpired) with changed question MUST return conflict!
+      const changedKey0 = buildAskEnvelope({ ...key0Req, question: 'Changed question reusing live ID after 4096 requests' });
+      const beforeConflict = sentStatuses.length;
+      visibleHistory.push({ id: 'a-key0-conflict', from: hostPeer, text: JSON.stringify(changedKey0), thread_id: null, created_at: null });
+      if (visibleHistory.length > 100) visibleHistory = visibleHistory.slice(-100);
+      const pConflict = await responder.pollOnce();
+      expect(pConflict.conflicts).toBe(1);
+      expect(pConflict.answered).toBe(1);
+      expect(sentStatuses.slice(beforeConflict)).toEqual([{ requestId: changedKey0.requestId, status: 'conflict' }]);
+
+      // Renewal on live scrolled-out key #1 (same digest, extended TTL) while still at cap=4096 MUST succeed cleanly!
+      const renewedKey1 = buildAskEnvelope({ ...key1Req, expires: nowMs + 10_000_000 });
+      const beforeRenew = sentStatuses.length;
+      visibleHistory.push({ id: 'a-key1-renew', from: hostPeer, text: JSON.stringify(renewedKey1), thread_id: null, created_at: null });
+      if (visibleHistory.length > 100) visibleHistory = visibleHistory.slice(-100);
+      const pRenew = await responder.pollOnce();
+      expect(pRenew.conflicts).toBe(0);
+      expect(pRenew.answered).toBe(1);
+      expect(sentStatuses.slice(beforeRenew)).toEqual([{ requestId: renewedKey1.requestId, status: 'answered' }]);
+
+      // Advance clock past shortSlotReq expiry (+65s): 1 slot frees cleanly -> previously backpressured overCapReq (cap+1) is NOW admitted and answered!
+      nowMs += 65_000;
+      const beforeAdmit = sentStatuses.length;
+      const pAfterExpiry = await responder.pollOnce();
+      expect(pAfterExpiry.answered).toBe(1);
+      expect(pAfterExpiry.conflicts).toBe(0);
+      expect(sentStatuses.slice(beforeAdmit)).toEqual([{ requestId: buildAskEnvelope(overCapReq).requestId, status: 'answered' }]);
+      expect(reduceAnswerMessages(visibleHistory, { ...buildAskEnvelope(overCapReq), trustedPeer: coordinatorPeer, expectedAskDigest: buildAskEnvelope(overCapReq).askDigest })).toEqual(expected);
+    });
+
+    test('P9 #2/#3 reference model: stalled history interrupted by terminal send outcomes on lookup, and responder retains late withheld/masked outcomes without cross-epoch leakage', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+      // A) Lookup P9 #2 exact repro: send times out at callTimeoutMs, reconciliation history HANGS, send resolves credentials_masked/withheld -> interrupts before waitBudgetMs -> unavailable, retry does NOT resend!
+      for (const terminalPayload of [{ ok: true, credentials_masked: true }, { ok: true, withheld: true }] as const) {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const req: LookupRequest = { ...baseReq, requestId: 'req-p9-2-stalled-rec-' + (terminalPayload.withheld ? 'w' : 'm'), expires: nowMs + 60_000 };
+        let histCalls = 0;
+        let sendCalls = 0;
+        let reconcileAborted = false;
+        const deferredSend = Promise.withResolvers<RelaySendResult>();
+
+        const lookup = createAskContextLookup({
+          transport: {
+            relayHistory(_args, callOpts) {
+              histCalls++;
+              if (histCalls === 1) return Promise.resolve({ messages: [] });
+              if (histCalls === 2) {
+                // Reconciliation history hangs while send settles 9ms later!
+                setTimeout(() => deferredSend.resolve(terminalPayload), 9);
+                return new Promise((_res, rej) => {
+                  callOpts?.signal?.addEventListener('abort', () => {
+                    reconcileAborted = true;
+                    rej(new Error('reconcile-aborted'));
+                  }, { once: true });
+                });
+              }
+              return Promise.resolve({ messages: [] });
+            },
+            relaySend() {
+              sendCalls++;
+              return deferredSend.promise;
+            },
+          },
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          callTimeoutMs: 120,
+          waitBudgetMs: 180,
+          initialPollMs: 15,
+          maxPollMs: 30,
+          maxPollsPerCall: 4,
+          now: () => nowMs,
+        });
+
+        const t0 = Date.now();
+        const r1 = await lookup(req);
+        const elapsed = Date.now() - t0;
+        expect(r1).toEqual({ status: 'unavailable' });
+        expect(reconcileAborted).toBe(true);
+        expect(elapsed).toBeLessThan(175); // interrupted well before 180ms waitBudgetMs (reconcile callTimeoutMs=120 > remaining 60ms)!
+        expect(sendCalls).toBe(1);
+
+        // Retry of the same live request MUST return unavailable without resending!
+        const r2 = await lookup(req);
+        expect(r2).toEqual({ status: 'unavailable' });
+        expect(sendCalls).toBe(1);
+      }
+
+      // B) Lookup P9 #2 stalled poll history + timed-out caller delayed terminal outcome + post-expiry recovery + cancellation
+      {
+        let nowMs = CONTRACT_FIXTURE.nowMs;
+        const req: LookupRequest = { ...baseReq, requestId: 'req-p9-2-delayed-after-timeout', expires: nowMs + 10_000 };
+        const deferred = Promise.withResolvers<RelaySendResult>();
+        let sendCalls = 0;
+        const history: RelayHistoryMessage[] = [];
+        const lookup = createAskContextLookup({
+          transport: {
+            async relayHistory() {
+              return { messages: [...history] };
+            },
+            async relaySend({ text }) {
+              sendCalls++;
+              if (sendCalls === 1) return await deferred.promise;
+              const ask = JSON.parse(text);
+              history.push({ id: 'ans-post-exp', from: coordinatorPeer, text: JSON.stringify(buildAnswerEnvelope(ask, expected)), thread_id: null, created_at: null });
+              return { ok: true, id: 'ok-post-exp' };
+            },
+          },
+          coordinatorPeer,
+          selfPeer: hostPeer,
+          callTimeoutMs: 150,
+          waitBudgetMs: 30,
+          initialPollMs: 10,
+          maxPollMs: 15,
+          maxPollsPerCall: 3,
+          now: () => nowMs,
+        });
+
+        // Caller 1 times out to pending while send #1 is still in flight
+        expect(await lookup(req)).toEqual({ status: 'pending' });
+        expect(sendCalls).toBe(1);
+
+        // Send #1 settles credentials_masked AFTER Caller 1 already timed out
+        deferred.resolve({ ok: true, credentials_masked: true });
+        await new Promise((r) => setTimeout(r, 10));
+
+        // Caller 2 retrying the same live grant gets unavailable with ZERO duplicate sends!
+        expect(await lookup(req)).toEqual({ status: 'unavailable' });
+        expect(sendCalls).toBe(1);
+
+        // Caller 3 cancelled mid-flight still respects cancellation -> pending
+        const ac = new AbortController();
+        ac.abort(new Error('pre-cancel'));
+        expect(await lookup(req, { signal: ac.signal })).toEqual({ status: 'pending' });
+
+        // Once the withheld grant expires (+15s), a fresh grant sends cleanly and succeeds!
+        nowMs += 15_000;
+        const freshReq: LookupRequest = { ...req, expires: nowMs + 60_000 };
+        expect(await lookup(freshReq)).toEqual(expected);
+        expect(sendCalls).toBe(2);
+      }
+
+      // C) Responder P9 #3 exact repro: excerpt send times out, resolves late with withheld/masked/partial BEFORE poll 2 -> poll 2 sends compact unavailable ONLY!
+      for (const latePayload of [
+        { ok: true, withheld: true },
+        { ok: true, credentials_masked: true },
+        { ok: true, delivered_whole: false },
+      ] as const) {
+        let nowMs = CONTRACT_FIXTURE.nowMs;
+        const reqId = 'req-p9-3-late-' + (latePayload.withheld ? 'w' : latePayload.credentials_masked ? 'm' : 'p');
+        const ask = buildAskEnvelope({ ...baseReq, requestId: reqId, expires: nowMs + 10_000 });
+        const history: RelayHistoryMessage[] = [
+          { id: 'a1', from: hostPeer, text: JSON.stringify(ask), thread_id: null, created_at: null },
+        ];
+        const sentStatuses: string[] = [];
+        const lateDeferred = Promise.withResolvers<RelaySendResult>();
+
+        const responder = createAskContextResponder({
+          transport: {
+            async relayHistory() {
+              return { messages: [...history] };
+            },
+            async relaySend({ text }) {
+              const parsed = JSON.parse(text);
+              sentStatuses.push(parsed.status);
+              if (sentStatuses.length === 1) return await lateDeferred.promise;
+              history.push({ id: 'r-' + sentStatuses.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+              return { ok: true, id: 'ok-' + sentStatuses.length };
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          callTimeoutMs: 20,
+          now: () => nowMs,
+        });
+
+        // Poll 1: excerpt send times out at callTimeoutMs (20ms)
+        const p1 = await responder.pollOnce();
+        expect(p1.errors).toBe(1);
+        expect(sentStatuses).toEqual(['answered']);
+
+        // Late terminal rejection resolves BEFORE poll 2 starts!
+        lateDeferred.resolve(latePayload);
+        await new Promise((r) => setTimeout(r, 10));
+
+        // Poll 2 MUST send compact unavailable (NOT retry 'answered'!)
+        const p2 = await responder.pollOnce();
+        expect(p2.answered).toBe(1);
+        expect(sentStatuses).toEqual(['answered', 'unavailable']);
+      }
+
+      // D) Responder P9 #3 guard: late withheld outcome resolving AFTER grant expiry + fresh epoch MUST NOT poison the fresh epoch!
+      {
+        let nowMs = CONTRACT_FIXTURE.nowMs;
+        const reqId = 'req-p9-3-late-after-expiry';
+        const ask1 = buildAskEnvelope({ ...baseReq, requestId: reqId, expires: nowMs + 5_000 });
+        let history: RelayHistoryMessage[] = [
+          { id: 'a1', from: hostPeer, text: JSON.stringify(ask1), thread_id: null, created_at: null },
+        ];
+        const sentStatuses: string[] = [];
+        const lateAfterExpiry = Promise.withResolvers<RelaySendResult>();
+
+        const responder = createAskContextResponder({
+          transport: {
+            async relayHistory() {
+              return { messages: [...history] };
+            },
+            async relaySend({ text }) {
+              const parsed = JSON.parse(text);
+              sentStatuses.push(parsed.status);
+              if (sentStatuses.length === 1) return await lateAfterExpiry.promise;
+              history.push({ id: 'r-' + sentStatuses.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+              return { ok: true, id: 'ok-' + sentStatuses.length };
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          callTimeoutMs: 20,
+          now: () => nowMs,
+        });
+
+        expect((await responder.pollOnce()).errors).toBe(1);
+        // Advance past ask1 expiry, clear history, and let late withheld outcome arrive AFTER expiry!
+        nowMs += 10_000;
+        history = [];
+        lateAfterExpiry.resolve({ ok: true, withheld: true });
+        await new Promise((r) => setTimeout(r, 10));
+
+        const freshAsk = buildAskEnvelope({ ...baseReq, requestId: reqId, expires: nowMs + 60_000 });
+        history.push({ id: 'a2', from: hostPeer, text: JSON.stringify(freshAsk), thread_id: null, created_at: null });
+        const pFresh = await responder.pollOnce();
+        expect(pFresh.answered).toBe(1);
+        expect(sentStatuses).toEqual(['answered', 'answered']);
+      }
+    });
+
+    test('P9 #4 reference scheduler: failed short-deadline retries receive bounded service under sustained arrivals without starving untried peers', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+
+      // A) Exact Astra P9 #4 repro + generalized matrix (TTL={500ms, 3000ms, 4000ms} x arrivalTTL={5000ms, 60000ms} x transientFails={1, 2})
+      for (const shortTtl of [500, 3_000, 4_000] as const) {
+        for (const arrivalTtl of [5_000, 60_000] as const) {
+          for (const transientFails of [1, 2] as const) {
+            if (shortTtl === 500 && transientFails === 2) continue; // 500ms budget with 100ms step only has 4 steps
+            let nowMs = CONTRACT_FIXTURE.nowMs;
+            const stepMs = shortTtl === 500 ? 100 : 200;
+            const bus = createFakeRelayBus({ maxReturned: 100 });
+            const urgentAsk = buildAskEnvelope({
+              ...baseReq,
+              requestId: 'req-p9-4-urg-' + shortTtl + '-' + arrivalTtl + '-' + transientFails,
+              expires: nowMs + shortTtl,
+            });
+            bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(urgentAsk), thread_id: null, created_at: null });
+
+            let remainingFails: number = transientFails;
+            let urgentAnsweredAt = -1;
+            let untriedServed = 0;
+            const rawTransport = bus.transportFor(coordinatorPeer);
+
+            const responder = createAskContextResponder({
+              transport: {
+                relayHistory: (args, opts) => rawTransport.relayHistory(args, opts),
+                async relaySend(args, opts) {
+                  const parsed = JSON.parse(args.text);
+                  if (parsed.requestId === urgentAsk.requestId && remainingFails > 0) {
+                    remainingFails--;
+                    return { ok: false };
+                  }
+                  const res = await rawTransport.relaySend(args, opts);
+                  if (parsed.requestId === urgentAsk.requestId) urgentAnsweredAt = nowMs - CONTRACT_FIXTURE.nowMs;
+                  else untriedServed++;
+                  return res;
+                },
+              },
+              hostPeer,
+              selfPeer: coordinatorPeer,
+              approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+              maxResponsesPerPoll: 1,
+              now: () => nowMs,
+            });
+
+            // Poll 0 at t=0: urgentAsk hits transient ok:false
+            const p0 = await responder.pollOnce();
+            expect(p0.errors).toBe(1);
+
+            const totalPolls = Math.floor(shortTtl / stepMs);
+            for (let p = 1; p <= totalPolls; p += 1) {
+              nowMs += stepMs;
+              const arrAsk = buildAskEnvelope({
+                ...baseReq,
+                requestId: 'req-p9-4-arr-' + p,
+                expires: nowMs + arrivalTtl,
+              });
+              bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(arrAsk), thread_id: null, created_at: null });
+              await responder.pollOnce();
+            }
+
+            expect({ shortTtl, arrivalTtl, transientFails, urgentAnsweredAt }).toEqual({
+              shortTtl,
+              arrivalTtl,
+              transientFails,
+              urgentAnsweredAt: expect.any(Number),
+            });
+            expect(urgentAnsweredAt).toBeGreaterThan(0);
+            expect(urgentAnsweredAt).toBeLessThan(shortTtl);
+            expect(untriedServed).toBeGreaterThanOrEqual(1);
+          }
+        }
+      }
+
+      // B) Anti-starvation proof: persistently failing 3s poison ask under sustained 60s arrivals NEVER starves untried arrivals (>=50% slots go to untried!)
+      {
+        let nowMs = CONTRACT_FIXTURE.nowMs;
+        const bus = createFakeRelayBus({ maxReturned: 100 });
+        const poisonAsk = buildAskEnvelope({ ...baseReq, requestId: 'req-p9-4-poison', expires: nowMs + 3_000 });
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(poisonAsk), thread_id: null, created_at: null });
+        const rawTransport = bus.transportFor(coordinatorPeer);
+        let untriedServed = 0;
+        let poisonTries = 0;
+
+        const responder = createAskContextResponder({
+          transport: {
+            relayHistory: (args, opts) => rawTransport.relayHistory(args, opts),
+            async relaySend(args, opts) {
+              const parsed = JSON.parse(args.text);
+              if (parsed.requestId === poisonAsk.requestId) {
+                poisonTries++;
+                return { ok: false };
+              }
+              untriedServed++;
+              return rawTransport.relaySend(args, opts);
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          maxResponsesPerPoll: 1,
+          now: () => nowMs,
+        });
+
+        await responder.pollOnce(); // Poll 0: poison fails once
+        for (let p = 1; p <= 14; p += 1) {
+          nowMs += 200;
+          const arrAsk = buildAskEnvelope({ ...baseReq, requestId: 'req-p9-4-bg-' + p, expires: nowMs + 60_000 });
+          bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(arrAsk), thread_id: null, created_at: null });
+          await responder.pollOnce();
+        }
+        // At least 7 of 14 post-failure polls served untried peers (never starved!), while poison still got bounded retries (>1)!
+        expect(untriedServed).toBeGreaterThanOrEqual(7);
+        expect(poisonTries).toBeGreaterThanOrEqual(2);
+        expect(poisonTries).toBeLessThanOrEqual(7);
+      }
+
+      // C) Head-of-line & outage recovery: earlier-failed +60s retry must NOT head-of-line block later-failed +3s retry under sustained +60s arrivals
+      {
+        let nowMs = CONTRACT_FIXTURE.nowMs;
+        const bus = createFakeRelayBus({ maxReturned: 100 });
+        const longFail = buildAskEnvelope({ ...baseReq, requestId: 'req-p9-4-long-fail', expires: nowMs + 60_000 });
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(longFail), thread_id: null, created_at: null });
+        const rawTransport = bus.transportFor(coordinatorPeer);
+        let failedLong = false;
+        let failedShort = false;
+        let shortAnsweredAt: number | null = null;
+        let shortAskId = '';
+
+        const responder = createAskContextResponder({
+          transport: {
+            relayHistory: (args, opts) => rawTransport.relayHistory(args, opts),
+            async relaySend(args, opts) {
+              const parsed = JSON.parse(args.text);
+              if (parsed.requestId === longFail.requestId && !failedLong) {
+                failedLong = true;
+                return { ok: false };
+              }
+              if (parsed.requestId === shortAskId) {
+                if (!failedShort) {
+                  failedShort = true;
+                  return { ok: false };
+                }
+                shortAnsweredAt = nowMs - CONTRACT_FIXTURE.nowMs;
+              }
+              return rawTransport.relaySend(args, opts);
+            },
+          },
+          hostPeer,
+          selfPeer: coordinatorPeer,
+          approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+          maxResponsesPerPoll: 1,
+          now: () => nowMs,
+        });
+
+        await responder.pollOnce(); // longFail fails first (lower seq!)
+        nowMs += 50;
+        const shortFail = buildAskEnvelope({ ...baseReq, requestId: 'req-p9-4-short-fail', expires: nowMs + 3_000 });
+        shortAskId = shortFail.requestId;
+        bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(shortFail), thread_id: null, created_at: null });
+        await responder.pollOnce(); // shortFail fails second (higher seq, much earlier deadline!)
+        expect(failedLong).toBe(true);
+        expect(failedShort).toBe(true);
+
+        for (let p = 1; p <= 8 && shortAnsweredAt === null; p += 1) {
+          nowMs += 200;
+          const arrAsk = buildAskEnvelope({ ...baseReq, requestId: 'req-p9-4-hol-' + p, expires: nowMs + 60_000 });
+          bus.pushRaw({ from: hostPeer, to: coordinatorPeer, text: JSON.stringify(arrAsk), thread_id: null, created_at: null });
+          await responder.pollOnce();
+        }
+        expect(shortAnsweredAt).not.toBeNull();
+        expect(shortAnsweredAt!).toBeLessThan(3_000);
+      }
+    });
+
+    test('P9 #5 combined saturation schedule: identity cap + late withheld outcomes + timed-out stalled lookup + urgent retry under sustained arrivals hold simultaneously', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      let nowMs = CONTRACT_FIXTURE.nowMs;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      const expected = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+      // 1) Responder near saturation (4,093 live filler keys + 1 short-lived filler + 1 late-withheld key + 1 urgent transient-fail key = 4,096 live keys!)
+      let history: RelayHistoryMessage[] = [];
+      const respStatuses = new Map<string, string[]>();
+      const lateRespDeferred = Promise.withResolvers<RelaySendResult>();
+      let urgentFailsLeft = 1;
+
+      const responder = createAskContextResponder({
+        transport: {
+          async relayHistory() {
+            return { messages: history.slice(-100) };
+          },
+          async relaySend({ text }) {
+            const parsed = JSON.parse(text);
+            const list = respStatuses.get(parsed.requestId) ?? [];
+            list.push(parsed.status);
+            respStatuses.set(parsed.requestId, list);
+            if (parsed.requestId === lateWithheldAsk.requestId && list.length === 1) {
+              return await lateRespDeferred.promise;
+            }
+            if (parsed.requestId === urgentRetryAsk.requestId && urgentFailsLeft > 0) {
+              urgentFailsLeft--;
+              return { ok: false };
+            }
+            history.push({ id: 'r-' + history.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+            if (history.length > 100) history = history.slice(-100);
+            return { ok: true, id: 'ok-' + history.length };
+          },
+        },
+        hostPeer,
+        selfPeer: coordinatorPeer,
+        approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+        callTimeoutMs: 20,
+        maxResponsesPerPoll: 1,
+        now: () => nowMs,
+      });
+
+      const key0Req: LookupRequest = { ...baseReq, requestId: 'req-p9-comb-0000', expires: nowMs + 7_200_000 };
+      const lateWithheldReq: LookupRequest = { ...baseReq, requestId: 'req-p9-comb-late-wh', expires: nowMs + 60_000 };
+      const urgentRetryReq: LookupRequest = { ...baseReq, requestId: 'req-p9-comb-urgent', expires: nowMs + 3_000 };
+      const lateWithheldAsk = buildAskEnvelope(lateWithheldReq);
+      const urgentRetryAsk = buildAskEnvelope(urgentRetryReq);
+
+      // Seed 4,094 live keys rapidly via batches on a 20-cap warmup? No, use same responder instance with cap=1 for 10? Wait: fill 4,094 keys with a helper responder? No — use maxResponsesPerPoll=20 for fill? Better: test cap=1 scheduling AND cap=4096 identity on the SAME responder by seeding 4,094 live keys in 205 polls with maxResponsesPerPoll=20?
+      // Wait: to exercise BOTH cap=1 urgent retry AND saturation simultaneously, push 4,094 keys at cap=1? 4094 polls takes ~50ms in memory! Let's check: or fill 4,094 keys across 4,094 fast polls? Even faster: observeRequest tracks ALL visible asks in groups during ONE poll regardless of maxResponsesPerPoll!
+      // Push 100 asks per poll x 41 polls = 4,094 tracked live keys in ~20ms while keeping maxResponsesPerPoll=1!
+      history.push({ id: 'k0', from: hostPeer, text: JSON.stringify(buildAskEnvelope(key0Req)), thread_id: null, created_at: null });
+      await responder.pollOnce(); // serves key0 (tracked #1)
+      let trackedIdx = 1;
+      for (let batch = 0; batch < 41 && trackedIdx < 4094; batch += 1) {
+        history = [];
+        const batchSize = Math.min(100, 4094 - trackedIdx);
+        for (let j = 0; j < batchSize; j += 1) {
+          const ttl = trackedIdx === 1 ? 500 : 7_200_000; // slot #1 expires at +500ms!
+          const r: LookupRequest = { ...baseReq, requestId: 'req-p9-comb-f-' + trackedIdx, expires: nowMs + ttl };
+          history.push({ id: 'f-' + trackedIdx, from: hostPeer, text: JSON.stringify(buildAskEnvelope(r)), thread_id: null, created_at: null });
+          trackedIdx++;
+        }
+        await responder.pollOnce();
+      }
+      // Now responder holds 4,094 live tracked keys (key0 + 4,093 fillers, incl. slot #1 expiring at +500ms)
+
+      // Slot #4,095 = urgentRetryAsk (+3s), Slot #4,096 = lateWithheldAsk (+60s) -> reaches exact cap 4,096!
+      history = [
+        { id: 'u-ask', from: hostPeer, text: JSON.stringify(urgentRetryAsk), thread_id: null, created_at: null },
+        { id: 'lw-ask', from: hostPeer, text: JSON.stringify(lateWithheldAsk), thread_id: null, created_at: null },
+      ];
+      // Poll A (t=0): urgentRetryAsk fails transiently (ok:false)
+      expect((await responder.pollOnce()).errors).toBe(1);
+      // Poll B (t=+100ms): lateWithheldAsk excerpt send times out at 20ms
+      nowMs += 100;
+      expect((await responder.pollOnce()).errors).toBe(1);
+      // Late withheld ACK resolves before next poll!
+      lateRespDeferred.resolve({ ok: true, withheld: true });
+      await new Promise((r) => setTimeout(r, 10));
+
+      // Unseen key #4,097 arrives while all 4,096 live slots are full -> backpressured!
+      const unseenOver = buildAskEnvelope({ ...baseReq, requestId: 'req-p9-comb-over-4097', expires: nowMs + 60_000 });
+      history.push({ id: 'over-4097', from: hostPeer, text: JSON.stringify(unseenOver), thread_id: null, created_at: null });
+
+      // Poll C (t=+400ms): urgentRetryAsk (3s, backoff elapsed!) retries and SUCCEEDS even while saturated and with unseenOver present!
+      nowMs += 300;
+      expect((await responder.pollOnce()).answered).toBe(1);
+      expect(respStatuses.get(urgentRetryAsk.requestId)).toEqual(['answered', 'answered']);
+
+      // Poll D (t=+450ms): lateWithheldAsk sends compact unavailable ONLY (never retries 'answered'!), unseenOver still backpressured!
+      nowMs += 50;
+      expect((await responder.pollOnce()).answered).toBe(1);
+      expect(respStatuses.get(lateWithheldAsk.requestId)).toEqual(['answered', 'unavailable']);
+      expect(respStatuses.get(unseenOver.requestId)).toBeUndefined();
+
+      // Identity guarantee while saturated: key0 (from batch 0!) with mutated question MUST return conflict!
+      const key0Mutated = buildAskEnvelope({ ...key0Req, question: 'Mutated key0 under combined saturation' });
+      history.push({ id: 'k0-mut', from: hostPeer, text: JSON.stringify(key0Mutated), thread_id: null, created_at: null });
+      const pMut = await responder.pollOnce();
+      expect(pMut.conflicts).toBe(1);
+      expect(respStatuses.get(key0Mutated.requestId)).toEqual(['answered', 'conflict']);
+
+      // Expiry frees slot #1 (+500ms -> now at +600ms) -> unseenOver (4,097th key) is now admitted and answered cleanly!
+      nowMs += 150;
+      const pAdmit = await responder.pollOnce();
+      expect(pAdmit.answered).toBe(1);
+      expect(respStatuses.get(unseenOver.requestId)).toEqual(['answered']);
+
+      // 2) Simultaneously verify lookup stalled-reconciliation interruption + zero duplicate sends on retry
+      const lookupDeferred = Promise.withResolvers<RelaySendResult>();
+      let lSendCalls = 0;
+      let lHistCalls = 0;
+      const lookup = createAskContextLookup({
+        transport: {
+          relayHistory(_args, callOpts) {
+            lHistCalls++;
+            if (lHistCalls === 2) {
+              setTimeout(() => lookupDeferred.resolve({ ok: true, credentials_masked: true }), 8);
+              return new Promise((_res, rej) => {
+                callOpts?.signal?.addEventListener('abort', () => rej(new Error('interrupted')), { once: true });
+              });
+            }
+            return Promise.resolve({ messages: [] });
+          },
+          relaySend() {
+            lSendCalls++;
+            return lookupDeferred.promise;
+          },
+        },
+        coordinatorPeer,
+        selfPeer: hostPeer,
+        callTimeoutMs: 20,
+        waitBudgetMs: 300,
+        now: () => nowMs,
+      });
+      const combLookupReq: LookupRequest = { ...baseReq, requestId: 'req-p9-comb-lookup-masked', expires: nowMs + 60_000 };
+      expect(await lookup(combLookupReq)).toEqual({ status: 'unavailable' });
+      expect(await lookup(combLookupReq)).toEqual({ status: 'unavailable' });
+      expect(lSendCalls).toBe(1);
+    });
   });
 });
