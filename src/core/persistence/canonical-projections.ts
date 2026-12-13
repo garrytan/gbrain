@@ -1,3 +1,4 @@
+import { TAKE_COLLISIONS_SQL } from '../engine-sql/takes.ts';
 import type { BrainEngine } from '../engine.ts';
 import { isQuarantined } from '../quarantine.ts';
 import type { ParsedPage } from '../import-file.ts';
@@ -441,9 +442,7 @@ export function materializedHistoryRanges(body: string): Array<[number, number]>
 interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string }
 
 /** The page's stored takes a fence's new rows (`$2`) would collide with: the same row number, another claim, kind or holder. */
-export const TAKE_COLLISIONS_SQL = `SELECT k.row_num FROM takes k
-    JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text) ON n.row_num=k.row_num
-    WHERE k.page_id=$1 AND (k.claim,k.kind,k.holder) IS DISTINCT FROM (n.claim,n.kind,n.holder) ORDER BY k.row_num LIMIT $3`;
+export { TAKE_COLLISIONS_SQL } from '../engine-sql/takes.ts';
 
 /** A page's own (non-event) timeline rows, in date order. */
 export const STORED_TIMELINE_SQL = 'SELECT id,date::text AS date,source,summary,detail FROM timeline_entries WHERE page_id=$1 AND event_page_id IS NULL ORDER BY date,id';
@@ -776,9 +775,11 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
           f.claim_period,f.attributed_to) IS DISTINCT FROM (r.kind,r.notability,${context},${validFrom},
           ${validUntil},${expiredAt},r.source,r.confidence,r.claim_metric,r.claim_value,r.claim_unit,r.claim_period,r.attributed_to)`,
       [sourceId, slug, fieldRows]) : Promise.resolve([]);
-    const checkTakes = () => refuseCollisions(tx, id);
+    const checkTakes = () => tx.matchTakeRows(id, JSON.parse(newTakes), FENCE_ROWS_MAX).then(rows => {
+      if (rows.length) throw takeCollision(rows, sections.takes, slug, sourceId);
+    });
     const dropTakes = (held: boolean) => () => held ? Promise.resolve([])
-      : tx.executeRaw('DELETE FROM takes WHERE page_id=$1 AND row_num=ANY($2::integer[])', [id, takeRowsGone.filter(n => !heldRowNums.has(n))]);
+      : tx.deleteCanonicalTakeRows(id, takeRowsGone.filter(n => !heldRowNums.has(n)));
     // A fence row's resolution cells are written as Markdown says, so a revert to a version that carries them restores
     // them. A row without resolution cells keeps the stored resolution (a database-only grade, e.g. unmanaged
     // grade_takes) unless its claim changed in place, which drops the old claim's grade. A held take keeps its grade:
@@ -805,13 +806,10 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     // Event-page references have a different canonical origin and remain intact;
     // new rows carry their Markdown detail on insert, pinned rows refresh only from their preimage.
     const timelineRows = [
-      () => tx.executeRaw<{ date: string; removed: boolean }>(`DELETE FROM timeline_entries t USING jsonb_to_recordset($2::text::jsonb) AS d(id integer,date date,source text,summary text,detail text,removed boolean)
-        WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=d.id AND t.date=d.date AND t.source=d.source
-          AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`, [id, deletions])
+      () => tx.deleteCanonicalTimelineRows(id, deletions)
         .then(rows => { for (const row of rows) if (row.removed) removedDates.push(row.date); return rows; }),
       ...timelineChunks(timeline).map(rows => () => insertCanonicalTimeline(tx, id, rows)),
-      () => tx.executeRaw(`UPDATE timeline_entries t SET detail=r.next FROM jsonb_to_recordset($2::text::jsonb) AS r(id integer,detail text,next text)
-        WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=r.id AND t.detail=r.detail`, [id, refreshes]),
+      () => tx.refreshCanonicalTimelineDetails(id, refreshes),
     ];
     const started = Date.now();
     const steps: Array<[string, number]> = [];

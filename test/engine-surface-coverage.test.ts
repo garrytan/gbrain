@@ -47,6 +47,8 @@ const DIM = 1536;
  * method) is asserted separately on the instance in the smoke block.
  */
 const INTERFACE_METHODS: readonly string[] = [
+  'deleteCanonicalTimelineRows', 'refreshCanonicalTimelineDetails', 'readLiveSlugAliases',
+  'listLinkEndpointPages', 'localWriterReceiptGrant', 'deleteCanonicalTakeRows',
   // part7b-71a
   'countActiveConversationFacts', 'countConversationFactsOutsideWindows', 'countConversationPagesToExtract',
   'countConversationWindowFacts', 'countEmbeddedFactsAmong', 'countPageConversationFacts', 'findOntologyTwin', 'findSameClaimFenceRow',
@@ -115,6 +117,12 @@ const INTERFACE_METHODS: readonly string[] = [
   'listSourceRecords', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow',
   // named sync and import source routing (5b-03): the routing, claim, quarantine and tombstone reads, the file-claim and page-head preparation reads, the mention and extraction stamp reads, the notifier writes and job admission.
   'admitJob', 'isSourceClaimed', 'listQuarantinedSlugs', 'readReasonPurgeTombstones', 'readSyncDispatchRow', 'readStoredPageHead', 'readPageDatabaseOnlyReason', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readSourceLocalPath', 'readPageFileOrigin', 'listMentionSourceIds', 'readPageStampTimes', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost',
+  // C1 journal: the effect worker's rearm probe (engine-sql/persistence-effect-worker.ts), the commit notifier's lease and host-source members (engine-sql/notifier.ts) and the movement binding and per-binding reads (engine-sql/doctor-persistence.ts, engine-sql/applied-watermark-reads.ts) the held-file coverage read (engine-sql/sync-hold-reads.ts) the compacted-reservation sweep window (engine-sql/persistence-housekeeping.ts) the managed-sync backlog headers (engine-sql/doctor-checkpoints.ts) and the checkout bindings the pass readings read HEAD through (engine-sql/doctor-persistence.ts).
+  'hasRearmableTargets', 'claimNotifierLease', 'holdsNotifierLease', 'releaseNotifierLease', 'listNotifierHostSourceRows', 'listSourceBindingsForMovement', 'readSourceMovementRows', 'readLiveSyncJobId', 'readHeldCoverageRows', 'listReservationsAfter', 'listManagedSyncBacklogHeaders', 'listHostCheckoutBindings',
+  // C1 journal: the deferred-write expiry's wait-limit read and hold lock (engine-sql/persistence-owner-scans.ts; test/engine-parity/c1-journal-tick.test.ts).
+  'readRefreshBarrierMaxWaitMs', 'lockOverdueHold',
+  // C1 journal: the publication's recovery recheck, source and request locks and its start stamp (engine-sql/publication-journal.ts, engine-sql/persistence-journal.ts; test/engine-parity/c1-journal-publication-locks.test.ts).
+  'worktreeRecoveryBlocked', 'lockPublicationSource', 'lockWriteRequestForPublication', 'startWriteRequestPublication',
   // Cut 8.1: the explain and by-mention rebuild reads (engine-sql/mention-reads.ts; test/engine-parity/mention-reads.test.ts) and the synthesize page reads (engine-sql/dream-cycle.ts; test/engine-parity/dream-cycle-reads.test.ts).
   'readPageRevisionForShare', 'readExplainPage', 'readExplainScanPage', 'countMentionLinksTo', 'readPageNameText', 'listFrontmatterAliasNorms', 'listRejectedDeclarationPages', 'listDreamAtomPages', 'listSynthesisPageBodies',
   // Cut 8.2: the forget withdrawal's reads (engine-sql/memory-mutation-reads.ts; test/engine-parity/memory-mutation-reads.test.ts) and the captured-query read.
@@ -148,7 +156,6 @@ const INTERFACE_METHODS: readonly string[] = [
   'listVersionTrustTiers', 'listVersionReasonWriters',   // Withdrawal discovery (engine-sql/withdrawal-discovery.ts)
   'readWithdrawalDiscovery',
   // Held-file summary read (engine-sql/sync-hold-store.ts; master text pinned by test/held-coverage-master-sql-pin.test.ts)
-  'readHeldCoverageRows',
   // Lifecycle
   'connect', 'disconnect', 'reconnect', 'initSchema', 'transaction', 'transactionDirect', 'registerBeforeDisconnect', 'withReservedConnection',
   // Pages CRUD
@@ -339,6 +346,13 @@ const INTERFACE_METHODS: readonly string[] = [
   'readPendingWriteReceipt', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget', 'readFactForForget',
   'pruneHoldingPageVersions', 'countPageVersionRows',
+  // decideSingleFact's exact match and candidate fence reads (engine-sql/facts-purge.ts; Rust adapters in
+  // store-members/facts-purge.ts and facts-trust-reads.ts).
+  'findActiveSingleFact', 'listSingleFactMetadata',
+  // remember's linking read (engine-sql/facts-purge.ts; Rust adapter in store-members/facts-purge.ts).
+  'findActiveUnlinkedFactCopy',
+  // remember's supersede write (engine-sql/facts-trust.ts; Rust adapter in store-members/facts-remember.ts).
+  'retireSupersededFact',
 ];
 
 /**

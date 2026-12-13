@@ -1,0 +1,13 @@
+Remote writes no longer treat an engine capability refusal or a Rust store failure as a missing visibility probe or a guest identity. Access refusals retain the existing guest fallback.
+
+Write-receipt access checks now read OAuth clients, access tokens and local writer grants through typed engine reads. Denials keep the same code, message and suggestion on all engines.
+
+Write receipts now read Git and public effect states through typed engine reads, including Rust, without changing the SQL engines' statements or public receipt fields.
+
+Automatic link preparation now reads endpoint source, revision and update-time fields through the same typed read on every engine.
+
+Automatic link preparation now reads live renamed-page aliases through typed engine reads. Missing-table fallback and store failures keep their existing behavior.
+
+Remote page writes now read stored body sizes through typed engine reads, so Rust reaches admission without changing large-page revision or shrink refusals.
+
+Page publication now reads fact-fence retirement candidates through the existing typed engine read, including rows written in the current transaction.

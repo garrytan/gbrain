@@ -34,6 +34,8 @@ import { isProcessAlive, processStartTime, readBootId } from '../pglite-lock.ts'
 import { VERSION } from '../../version.ts';
 import { hostIdentityPathsFor } from './identity.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { isRustEngineKind, type EngineKind } from '../sql-engine-kind.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SqlEngine } from './model.ts';
 
 /** Kinds whose process stays resident: they defer to the first live full consumer of their host (`serve` always starts full). */
@@ -214,7 +216,7 @@ export interface ConsumerHeartbeat {
   stop(): Promise<void>;
 }
 
-type DirectEngine = SqlEngine & Partial<Pick<BrainEngine, 'kind' | 'executeRawDirect'>>;
+type DirectEngine = SqlEngine & Partial<Pick<BrainEngine, 'kind' | 'executeRawDirect' | 'stampWorktreeHeartbeats'>>;
 /**
  * What this binary's consumer can drain: `refresh_barrier_1` (v292) claims writes deferred behind a worktree refresh,
  * `refresh_barrier_import_1` (v294) writes held for an import.
@@ -231,10 +233,13 @@ const RENEW_SQL = `WITH purged AS (
  * Starts this process's heartbeat row for `hostId` and renews it every
  * `everyMs` (default 10 s). The first renewal runs at once. Each renewal is
  * bounded by `deadlineMs`; an overrun is cancelled through its signal and
- * counted as a failure. Inert on PGLite (`stop()` resolves at once).
+ * counted as a failure. Inert on PGLite (`stop()` resolves at once). A Rust store keeps no consumer rows
+ * (rust/docs/store/persistence.md, "Members with no stored state"), so there renewals write nothing and `stop()` only
+ * stamps the host's worktree heartbeats through the typed member.
  */
 export function startConsumerHeartbeat(engine: DirectEngine, hostId: string, opts: ConsumerHeartbeatOpts): ConsumerHeartbeat {
   if (engine.kind === 'pglite') return { renew: async () => {}, get failures() { return 0; }, stop: async () => {} };
+  if (isRustEngineKind(engine.kind as EngineKind | undefined)) return rustConsumerHeartbeat(engine, hostId);
   requireLegacyPart5Sql(engine, 'renewConsumerRow');
   const self = opts.identity ?? consumerIdentity();
   const paths = opts.paths ?? hostIdentityPathsFor(engine);
@@ -300,6 +305,26 @@ export function startConsumerHeartbeat(engine: DirectEngine, hostId: string, opt
       try { await bounded(execute(`UPDATE persistence_worktrees SET heartbeat_at=now() WHERE id IN
         (SELECT id FROM persistence_worktrees WHERE owner_host_id=$1::uuid ORDER BY id FOR UPDATE SKIP LOCKED)`, [hostId], stamp.signal), stamp, 1_000); }
       catch { /* best effort: owner activity falls back to receipts and the last renewal */ }
+    },
+  };
+}
+
+/** The Rust heartbeat: no consumer row to renew; stop stamps the host's worktrees (GBRA-248) as the SQL stop does. */
+function rustConsumerHeartbeat(engine: DirectEngine, hostId: string): ConsumerHeartbeat {
+  let stopped = false;
+  return {
+    renew: async () => {},
+    get failures() { return 0; },
+    async stop() {
+      if (stopped) return;
+      stopped = true;
+      try { await engine.stampWorktreeHeartbeats!(hostId, { signal: AbortSignal.timeout(1_000) }); }
+      // silent-read-ok: a best-effort write at shutdown, dropped on failure as the SQL stop drops it; nothing reads its result.
+      catch (error) {
+        // A refusal means the member is not served, which is a defect rather than a lapsed stamp.
+        rethrowCapabilityRefusal(error);
+        /* best effort: owner activity falls back to receipts and the last renewal */
+      }
     },
   };
 }

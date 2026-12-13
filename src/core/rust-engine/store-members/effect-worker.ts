@@ -21,11 +21,31 @@ export const retryEffectRow: Settle<{ reason: string; delayMs: number }> = async
 export const retryBusyEffectRow: Settle<{ dataJson: string; delayMs: number }> = async (brain, claim) => { await settleEffect(brain, 'retryBusyEffectRow', claim); };
 export const requeueEffectRow: Settle<{ dataJson: string; reason: string | null; delayMs: number }> = async (brain, claim) => { await settleEffect(brain, 'requeueEffectRow', claim); };
 export const parkEffectRow: Settle<{ dataJson: string }> = async (brain, claim) => { await settleEffect(brain, 'parkEffectRow', claim); };
+/** Fails a claimed effect with error code `reason` (the store's effect settle, `Settle::Fail`). */
+export const failEffectRow: Settle<{ reason: string }> = async (brain, claim) => { await settleEffect(brain, 'failEffectRow', claim); };
 
 /** The withdrawal mirrors that gate these requests; a non-uuid request id refuses as `::uuid[]` does. */
 export const readMirrorGateRows: StoreMember<[requestIds: readonly string[]], MirrorGateRow[]> = (brain, requestIds) =>
   storeCall({ member: 'readMirrorGateRows' }, () => brain.readMirrorGateRows([...requestIds])) as Promise<MirrorGateRow[]>;
 
+/** Whether one of these requests has a target parked under `code` that its committed withdrawal mirror re-arms. */
+export const hasRearmableTargets: StoreMember<[requestIds: readonly string[], code: string], boolean> = (brain, requestIds, code) =>
+  storeCall({ member: 'hasRearmableTargets' }, () => brain.hasRearmableTargets([...requestIds], code)) as Promise<boolean>;
+
 /** The next effect to claim as its row, or null (the claim's candidate read). */
 export const selectClaimableEffect: StoreMember<[hostId: string, deadOwners: readonly string[]], Record<string, unknown> | null> = (brain, hostId, deadOwners) =>
   storeCall({ member: 'selectClaimableEffect' }, () => brain.selectClaimableEffect(hostId, [...deadOwners])) as Promise<Record<string, unknown> | null>;
+
+/** Public receipt states from the existing native journal read; native rows are ordered explicitly by kind. */
+export const readRequestEffects: StoreMember<[requestId: string, kind?: 'git' | 'public'], import('../../engine-sql/persistence-effect-scans.ts').RequestEffectState[]> = async (brain, requestId, kind) => {
+  const rows = await storeCall({ member: 'readRequestEffects' }, () => brain.readRequestEffects(requestId, kind === 'git' ? 'git' : undefined)) as import('../../engine-sql/persistence-effect-scans.ts').RequestEffectState[];
+  return [...rows].sort((a, b) => a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0);
+};
+
+/** Lane-only preparation endpoint read over the existing native endpoint query. */
+export const listLinkEndpointPages: StoreMember<[sourceId: string, slugs: readonly string[], crossSourceSlugs: readonly string[]], import('../../engine-sql/link-endpoints.ts').LinkEndpointPage[]> = (brain, sourceId, slugs, crossSourceSlugs) =>
+  storeCall({ member: 'listLinkEndpointPages' }, () => brain.listLinkEndpointPages({ sourceId, slugs: [...slugs], crossSourceSlugs: [...crossSourceSlugs] }));
+
+/** Live alias rows from the existing native source read. */
+export const readLiveSlugAliases: StoreMember<[sourceId: string, targets: readonly string[]], import('../../engine-sql/link-endpoints.ts').LiveSlugAlias[]> = (brain, sourceId, targets) =>
+  storeCall({ member: 'readLiveSlugAliases' }, () => brain.readLiveSlugAliases(sourceId, [...targets]));

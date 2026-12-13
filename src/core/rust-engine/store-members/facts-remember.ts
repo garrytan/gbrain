@@ -15,6 +15,7 @@ import { ACCESS_ID_RE } from '../../access/principals.ts';
 import type { ReplacementTargetRow } from '../../engine-sql/facts-trust.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refusing } from './constraint-errors.ts';
 import { refuseUnmodelledLineage, storeFloorPolicy, storeMemberReadPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
 
@@ -76,4 +77,16 @@ export const readClaimWithdrawal: Member<'readClaimWithdrawal'> = async (brain, 
   await refuseUnmodelledLineage(brain, 'readClaimWithdrawal', excludePrivate);
   return storeCall({ member: 'readClaimWithdrawal', sourceId: q.sourceId }, () =>
     brain.readClaimWithdrawal({ sourceId: q.sourceId, visibility: q.visibility, fact: q.fact, entitySlug: q.entitySlug ?? null, ownPage: q.ownPage ?? null, excludePrivate }));
+};
+
+/**
+ * `retireSupersededFact`: the remember supersede in the caller's transaction. A fractional id fails the bigint cast
+ * (22P02) as on Postgres; the until goes as ISO text from the Date, so every engine stores the same instant. A new id
+ * that names no fact fails as the SQL engines fail it (23503 on `facts_superseded_by_fkey`).
+ */
+export const retireSupersededFact: Member<'retireSupersededFact'> = async (brain, q) => {
+  bigintId('retireSupersededFact', q.oldId);
+  bigintId('retireSupersededFact', q.newId);
+  await refusing('retireSupersededFact', () =>
+    brain.retireSupersededFact({ oldId: q.oldId, sourceId: q.sourceId, newId: q.newId, until: q.until?.toISOString() ?? null }));
 };

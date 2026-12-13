@@ -193,3 +193,18 @@ export function sqlPublicationJournalStore(exec: RawSql): PublicationJournalStor
 export async function publicationJournalStore(exec: RawSql): Promise<PublicationJournalStore> {
   return sqlPublicationJournalStore(exec);
 }
+
+/** `worktreeRecoveryBlocked` on PGLite and Postgres: the store's recovery recheck, one statement on `exec`. */
+export function worktreeRecoveryBlocked(exec: RawSql, worktreeId: string, excludeId: string): Promise<boolean> {
+  return sqlPublicationJournalStore(exec).recoveryBlocker(worktreeId, excludeId);
+}
+
+/** `lockPublicationSource` on PGLite and Postgres: the source row FOR UPDATE on `exec` (a transaction engine holds it to the end). */
+export function lockPublicationSource(exec: RawSql, sourceId: string): Promise<void> {
+  return sqlPublicationJournalStore(exec).lockSource(sourceId);
+}
+
+/** `startWriteRequestPublication` on PGLite and Postgres: the publication_started stamp on `exec`, returning the row. */
+export function startWriteRequestPublication(exec: RawSql, id: string): Promise<WriteRequest | null> {
+  return sqlPublicationJournalStore(exec).markPublicationStarted(id);
+}

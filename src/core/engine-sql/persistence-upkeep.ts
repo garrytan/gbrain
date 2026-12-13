@@ -8,7 +8,7 @@
  *   worktree, the effect bytes, and the two writes.
  * - Effect claim upkeep (persistence/effect-journal.ts `rearmWithheldTargets`, `effectClaimKeeper`): the re-arm's locked
  *   read and update, and the renewal of a claim between the pieces of a long file.
- * - The preparation-attempt counters (persistence/journal.ts `floorPreparationAttempts`, `chargePreparationAttempt`),
+ * - The preparation-attempt counters (persistence/consumer.ts `abandonedRootBlock`, persistence/journal.ts `chargePreparationAttempt`),
  *   a write receipt's health facts (`writeHealthFacts`) and the segment sweep's owned sources (`sweepSegmentStorage`).
  * - An effect attempt's reads and writes (persistence/effects.ts): the next page of a source scan (`selectedEffectPage`),
  *   whether an effect holds a recovery record (`recordFailure`) and a skipped target (`recordSkippedTarget`).
@@ -112,8 +112,11 @@ export interface PersistenceUpkeepStore {
   rearmEffect(id: number | string, dataJson: string): Promise<void>;
   /** Renews the 2-minute claim on effect `id` while `token` holds it running (a recovery record does not stop it); whether it did. */
   renewHeldEffectClaim(id: number | string, token: string | null): Promise<boolean>;
-  /** Raises live request `id`'s preparation attempts to at least `limit`. */
-  floorPreparationAttempts(id: string, limit: number): Promise<void>;
+  /**
+   * Raises live request `id`'s preparation attempts to at least `limit`. `direct` runs it on the store's direct handle,
+   * as the consumer's statements run while its direct lane is active (consumer-lane.ts); other engines ignore it.
+   */
+  floorPreparationAttempts(id: string, limit: number, opts?: { direct?: boolean }): Promise<void>;
   /** Adds one preparation attempt to request `id` while `token` holds it running; the new count, or null when no claim matched. */
   chargePreparationAttempt(id: string, token: string | null): Promise<number | null>;
   /** The health facts of each root (a worktree id, or `db:<source incarnation>`); see `writeHealthFacts`. */
@@ -175,8 +178,8 @@ export async function persistenceUpkeepStore(exec: Raw, direct: Raw = exec): Pro
     async renewHeldEffectClaim(id: number | string, token: string | null) {
       return (await direct.executeRaw(S.renewHeldClaim, [id, token])).length === 1;
     },
-    async floorPreparationAttempts(id: string, limit: number) {
-      await exec.executeRaw(S.floorPreparationAttempts, [id, limit]);
+    async floorPreparationAttempts(id: string, limit: number, opts?: { direct?: boolean }) {
+      await (opts?.direct ? direct : exec).executeRaw(S.floorPreparationAttempts, [id, limit]);
     },
     async chargePreparationAttempt(id: string, token: string | null) {
       const [charged] = await exec.executeRaw<{ preparation_attempts: number }>(S.chargePreparationAttempt, [id, token]);

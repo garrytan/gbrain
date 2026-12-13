@@ -1293,7 +1293,6 @@ src/core/persistence/consumer-diagnostics.ts#hostIdentityMismatches<anon@1>	catc
 src/core/persistence/consumer-election.ts#WaiterOnlyConsumer.reportServeOverlap	catch_empty	1
 src/core/persistence/consumer-heartbeat.ts#consumerIdentity	catch_empty	2
 src/core/persistence/coordinator.ts#interruptionCharge	catch_empty	1
-src/core/persistence/coordinator.ts#publishMutation	capability_refusal_swallowed	1
 src/core/persistence/deactivation.ts#gitManagedMarker	catch_empty	1
 src/core/persistence/deactivation.ts#keptSettings	capability_refusal_swallowed	1
 src/core/persistence/diagnostics.ts#readOwnerBackends	capability_refusal_swallowed	1
@@ -1351,7 +1350,6 @@ src/core/persistence/journal.ts#writeHealthFacts	promise_catch_empty	1
 src/core/persistence/label-edit.ts#withStoredLabels	catch_empty	1
 src/core/persistence/landing-gaps.ts#readLandingGaps	capability_refusal_swallowed	2
 src/core/persistence/landing-gaps.ts#readLandingGaps	promise_catch_empty	1
-src/core/persistence/links-preparation.ts#liveSlugAliases	capability_refusal_swallowed	1
 src/core/persistence/links-preparation.ts#prepareAutomaticLinks	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#adoptLocalEditsOn	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#landedAdoptionCommit	catch_empty	1
@@ -1363,7 +1361,6 @@ src/core/persistence/memory-proposals.ts#readProposalLimits<anon@1>	promise_catc
 src/core/persistence/memory-proposals.ts#runMemoryProposalUpkeep	capability_refusal_swallowed	1
 src/core/persistence/page-advisories.ts#similarPagesAdvisory	promise_catch_empty	1
 src/core/persistence/page-append.ts#prepareSegmentedSpliceMutation	promise_catch_empty	1
-src/core/persistence/page-mutations.ts#preparePageAdmission<anon@5>	capability_refusal_swallowed	1
 src/core/persistence/page-prepare.ts#prepareInlineOrSegmentedMutation<anon@3>	promise_catch_empty	1
 src/core/persistence/page-prepare.ts#prepareSegmentedTagMutation	promise_catch_empty	1
 src/core/persistence/page-visibility.ts#assertLabelledOnlyCreate	capability_refusal_swallowed	1
@@ -1379,7 +1376,6 @@ src/core/persistence/put-page-screen.ts#unchangedPutPage	capability_refusal_swal
 src/core/persistence/put-page-screen.ts#unchangedPutPage	catch_empty	1
 src/core/persistence/recovery-resolve.ts#scanStuckRecoveries	promise_catch_empty	1
 src/core/persistence/refresh-barrier.ts#deferredWaiting	capability_refusal_swallowed	1
-src/core/persistence/refresh-barrier.ts#expireDeferredWrites	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/refresh-retry-hint.ts#refreshRetryHint	capability_refusal_swallowed	1
 src/core/persistence/refresh-retry-hint.ts#refreshRetryHint	promise_catch_empty	1
 src/core/persistence/resolve-paths.ts#resolveSourcePaths	promise_catch_empty	1
@@ -1388,7 +1384,7 @@ src/core/persistence/schema-admission.ts#readSchemaBehind	capability_refusal_swa
 src/core/persistence/schema-admission.ts#readSchemaBehind	catch_empty	1
 src/core/persistence/segmented-mirror-gate.ts#resumeGatedMirrors	capability_refusal_swallowed	1
 src/core/persistence/segmented-mirror-gate.ts#resumeGatedMirrors	catch_empty	1
-src/core/persistence/service.ts#awaitWrite	promise_catch_empty	4
+src/core/persistence/service.ts#awaitWrite	promise_catch_empty	3
 src/core/persistence/soak-counters.ts#recordSoakEvent	capability_refusal_swallowed	1
 src/core/persistence/soak-counters.ts#recordSoakEvent	promise_catch_empty	1
 src/core/persistence/source-lifecycle.ts#runManagedSourceLifecycle	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -1425,7 +1421,6 @@ src/core/persistence/sync-lease.ts#withDrainLease<anon@1>	capability_refusal_swa
 src/core/persistence/sync-lease.ts#withDrainLease<anon@1>	promise_catch_empty	1
 src/core/persistence/sync-lease.ts#withDrainLease<anon@1><anon@1>	capability_refusal_swallowed	1
 src/core/persistence/sync-lease.ts#withDrainLease<anon@1><anon@1>	promise_catch_empty	1
-src/core/persistence/sync-movement.ts#liveSyncJob	capability_refusal_swallowed	1
 src/core/persistence/sync-movement.ts#liveSyncJob	promise_catch_empty	1
 src/core/persistence/sync-movement.ts#startMovementWatch>tick	catch_empty	1
 src/core/persistence/sync-page-fault.ts#headCommittedBytes	catch_empty	2

@@ -46,6 +46,11 @@ function counting(target: PGLiteEngine) {
       statements.push(`getConfigValues ${JSON.stringify(keys)}`);
       return obj.getConfigValues(keys);
     };
+    // So are the housekeeping pass's typed reads: the receipt target, the receipt budget, the sweep window and the due-receipt list.
+    if (key === 'readStoredConfigValue' || key === 'readReceiptBudget' || key === 'listReservationsAfter' || key === 'listCompactableReceipts') return (...args: unknown[]) => {
+      statements.push(`${key} ${JSON.stringify(args)}`);
+      return (obj[key] as (...a: unknown[]) => Promise<unknown>)(...args);
+    };
     const value = Reflect.get(obj, key);
     return typeof value === 'function' ? value.bind(obj) : value;
   } });

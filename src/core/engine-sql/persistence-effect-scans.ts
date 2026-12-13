@@ -14,10 +14,12 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 /**
- * `readRequestEffects`, every kind: $1 request id. The text `publicEffectsForRequest` (persistence/effect-journal.ts) has always
- * sent, with the kind order pinned to `COLLATE "C"` so it never follows the database's locale.
+ * `readRequestEffects`, default mode: $1 request id. Keep the existing typed statement
+ * and its byte-order collation unchanged; public receipt mode has its own original text below.
  */
 export const REQUEST_EFFECTS_SQL = 'SELECT kind,state,error_code,outcome,recovery IS NOT NULL AS recovering FROM persistence_effects WHERE request_id=$1::uuid ORDER BY kind COLLATE "C"';
+/** The public receipt helper's original uncollated order, kept separate from the existing typed default. */
+export const PUBLIC_REQUEST_EFFECTS_SQL = 'SELECT kind,state,error_code,outcome,recovery IS NOT NULL AS recovering FROM persistence_effects WHERE request_id=$1::uuid ORDER BY kind';
 
 /** `readRequestEffects`, the Git effect: $1 request id. The text `gitReceiptState` (persistence/effect-journal.ts) has always sent. */
 export const REQUEST_GIT_EFFECT_SQL = `SELECT state,error_code,outcome,recovery IS NOT NULL AS recovering FROM persistence_effects WHERE request_id=$1::uuid AND kind='git' ORDER BY id DESC LIMIT 1`;
@@ -29,12 +31,12 @@ export interface RequestEffectState { kind: string; state: string; error_code: s
  * The effects of journal request `requestId` as its receipt reads them, in kind order, or only its Git effect when
  * `kind` is `'git'` (`gitReceiptState`). A request id that is not a uuid refuses, as `::uuid` does.
  */
-export async function readRequestEffects(exec: LegacyUnscopedRead, requestId: string, kind?: 'git'): Promise<RequestEffectState[]> {
+export async function readRequestEffects(exec: LegacyUnscopedRead, requestId: string, kind?: 'git' | 'public'): Promise<RequestEffectState[]> {
   if (kind === 'git') {
     const rows = await exec.executeRaw<Omit<RequestEffectState, 'kind'>>(REQUEST_GIT_EFFECT_SQL, [requestId]);
     return rows.map(row => ({ kind: 'git', ...row }));
   }
-  return exec.executeRaw<RequestEffectState>(REQUEST_EFFECTS_SQL, [requestId]);
+  return exec.executeRaw<RequestEffectState>(kind === 'public' ? PUBLIC_REQUEST_EFFECTS_SQL : REQUEST_EFFECTS_SQL, [requestId]);
 }
 
 /** The predicate up to the failed effect's error code, which `embeddingCandidateWhere` and `embeddingCandidateFragment` close with the never-retried list. */

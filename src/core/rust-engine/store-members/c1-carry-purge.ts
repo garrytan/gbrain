@@ -62,3 +62,12 @@ export const listStoredTimelineRowsOrdered: Member<'listStoredTimelineRowsOrdere
 
 export const removeTimelineRows: Member<'removeTimelineRows'> = (brain, pageId, rows) =>
   storeCall({ member: 'removeTimelineRows' }, () => brain.removeTimelineRows(pageId, [...rows]));
+
+export const deleteCanonicalTimelineRows: Member<'deleteCanonicalTimelineRows'> = (brain, pageId, json) =>
+  storeCall({ member: 'deleteCanonicalTimelineRows' }, () => brain.deleteTimelineRows({ pageId, deletions: JSON.parse(json) }));
+
+export const refreshCanonicalTimelineDetails: Member<'refreshCanonicalTimelineDetails'> = (brain, pageId, json) =>
+  storeCall({ member: 'refreshCanonicalTimelineDetails' }, () => brain.updateTimelineDetails(pageId, JSON.parse(json)).then((result: unknown) => {
+    if (result !== null) throw Object.assign(new Error('refreshCanonicalTimelineDetails expected a null native answer'), { code: 'store_corrupt' });
+    return [];
+  }));

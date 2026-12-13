@@ -8,10 +8,9 @@
  *    one statement (kept byte for byte); an engine without raw SQL reads the same ids through the typed
  *    `listWriteRequestsByRequestIds` and keeps the caller's principal in TypeScript. On the same rows the typed read
  *    returns exactly what the statement returns: other principals, ids outside the list and repeated ids included.
- *  - Contract, put_pages on Rust: a poll for a batch the caller never sent answers not_found, as on PGLite. A batch
- *    with pages still ends on ONE whole-call refusal (never a per-page "failed" batch receipt), now at the next raw
- *    read, the write-request lookup (persistence/journal.ts getWriteRequest); its envelope is the same bytes as the
- *    refusal the batch read gave before.
+ *  - Contract, put_pages on Rust: a poll for a batch the caller never sent answers not_found, as on PGLite.
+ *    A batch with pages ends on a terminal failed batch receipt: both pages fail at publication, no page is written.
+ *    The shared receipt builder keeps top-level keys; per-page keys reflect each page outcome.
  *  - Regression: readBatch read the journal through raw SQL, so every put_pages call on a Rust brain stopped there.
  *  - Why existing coverage misses it: the put_pages tests run on the SQL engines only.
  *  - Seam: none. Real engines, typed members and the MCP dispatcher.
@@ -78,7 +77,7 @@ const view = (rows: WriteRequest[]) => rows.map(r => ({ request: r.request_id, p
 
 describe('C1 carry: the put_pages batch read', () => {
   parityTest('the batch read keeps the caller\'s rows of this batch in index order, and the typed read equals the SQL statement', {
-    methods: ['insertWriteRequestGroup', 'listWriteRequestsByRequestIds'],
+    methods: ['insertWriteRequestGroup', 'listWriteRequestsByRequestIds', 'readWriteRequestsByRequestIds'],
   }, async (engine, backend) => {
     await seed(engine, backend);
     const caller: Principal = { kind: 'local_cli', id: PA };
@@ -122,7 +121,7 @@ describe('C1 carry: put_pages over MCP', () => {
   });
 });
 
-/** The whole-call refusal a put_pages with pages answered on Rust before the batch read was served, byte for byte. */
+/** The whole-call refusal before the batch read was served. */
 const RAW_SQL_REFUSAL = {
   class: 'caller',
   code: 'engine_capability_missing',
@@ -154,20 +153,65 @@ function recordingRaw(engine: BrainEngine, sites: string[]): BrainEngine {
   });
 }
 
-test('rust: put_pages with pages ends on one whole-call refusal at the write-request lookup, the same bytes as before', async () => {
+const PUBLICATION_FAILED = {
+  error: RAW_SQL_REFUSAL.error, code: RAW_SQL_REFUSAL.code, message: RAW_SQL_REFUSAL.message,
+  suggestion: 'The put_page write (request_id <child-id>) ended failed with engine_capability_missing; it will not publish. Read the receipt and the current state before deciding to submit again; a new attempt needs a new request_id.',
+  write_request: { request_id: '<child-id>', state: 'failed', retry_after_ms: null, outcome: {}, created_at: '<timestamp>', updated_at: '<timestamp>' },
+  write_error: 'storage_error',
+};
+
+test('rust: put_pages with pages ends on a terminal failed batch receipt, both pages failed at publication, no page written', async () => {
   const arm = arms().find(a => a.backend === 'rust');
   if (!arm) return;
   await resetArm(arm);
   const sites: string[] = [];
-  const pages = [{ slug: 'notes/a', content: '---\ntype: note\ntitle: A\n---\nAlpha body.\n' }, { slug: 'notes/b', content: '---\ntype: note\ntitle: B\n---\nBeta body.\n' }];
-  const got = await dispatchToolCall(recordingRaw(arm.engine, sites), 'put_pages', { pages, request_id: '7f1c2b8e-0000-4000-8000-0000000000f2', wait_ms: 1000 }, STDIO('rust'));
-  const text = textOf(got);
-  // One error for the whole call: no batch receipt, no per-page outcome.
-  expect({ isError: (got as Envelope).isError, receipt: text.includes('batch_request_id'), perPage: text.includes('fix_pages') })
-    .toEqual({ isError: true, receipt: false, perPage: false });
-  expect(JSON.parse(text)).toEqual(RAW_SQL_REFUSAL);
-  // The first raw read the call reached is the write-request lookup, not the batch read.
-  expect(sites[0]).toBe('at getWriteRequest (src/core/persistence/journal.ts)');
-  // Nothing was written.
-  expect((await arm.engine.listWriteRequestsByRequestIds(pageBatchChildRequestIds('7f1c2b8e-0000-4000-8000-0000000000f2', 2)))).toEqual([]);
-});
+  const pages = [{ slug: 'notes/a', content: '# A\n' }, { slug: 'notes/b', content: '# B\n' }];
+  const requestId = '7f1c2b8e-0000-4000-8000-0000000000f2';
+  const got = await dispatchToolCall(recordingRaw(arm.engine, sites), 'put_pages', { pages, request_id: requestId, wait_ms: 1000 }, STDIO('rust'));
+  const receipt = JSON.parse(textOf(got));
+  expect((got as Envelope).isError).toBeUndefined();
+  const childIds = pageBatchChildRequestIds(requestId, 2);
+  // Normalize only pages[*].request_id, child ids in error.suggestion/error.write_request.request_id,
+  // and error.write_request.created_at/updated_at. The fixed batch id stays unchanged.
+  const normalized = structuredClone(receipt);
+  for (const [index, page] of normalized.pages.entries()) {
+    expect(page.request_id).toBe(childIds[index]);
+    expect(page.error.write_request.request_id).toBe(childIds[index]);
+    for (const key of ['created_at', 'updated_at']) {
+      expect(Number.isFinite(Date.parse(page.error.write_request[key]))).toBe(true);
+      page.error.write_request[key] = '<timestamp>';
+    }
+    page.request_id = '<child-id>';
+    page.error.suggestion = page.error.suggestion.replace(childIds[index], '<child-id>');
+    page.error.write_request.request_id = '<child-id>';
+    expect(page.error).toEqual(PUBLICATION_FAILED);
+  }
+  expect(normalized).toEqual({
+    batch_request_id: requestId, source_id: 'default', state: 'failed', terminal: true,
+    counts: { total: 2, committed: 0, pending: 0, failed: 2 },
+    next: { action: 'fix_pages', why: '2 page(s) did not commit. Each carries its own error with what to change. Resubmit only those pages, corrected, in a new put_pages call with a new request_id; committed pages are done.' },
+    links: { state: 'off', why: 'No mention-link pass was queued: links are built only for remote writes while auto_link and mcp.remote_auto_links are on. Add links with add_link if you need them.' },
+    pages: pages.map((page, index) => ({ index, slug: page.slug, request_id: '<child-id>', state: 'failed', error: PUBLICATION_FAILED })),
+  });
+  // The recorder first sees background projection upkeep; the preserved census records the publication stop at valid-time-advisory.ts:25:30.
+  expect(sites[0]).toBe('at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts)');
+  const rows = await arm.engine.listWriteRequestsByRequestIds(childIds);
+  expect(rows).toHaveLength(2);
+  for (const row of rows) expect({ state: row.state, code: row.error_code }).toEqual({ state: 'failed', code: 'engine_capability_missing' });
+  // Typed reads on Rust prove no canonical page or dependent rows were published.
+  for (const { slug } of pages) {
+    expect(await arm.engine.getPage(slug)).toBeNull();
+    expect(await arm.engine.getChunks(slug)).toEqual([]);
+    expect(await arm.engine.getLinks(slug)).toEqual([]);
+    expect(await arm.engine.getTags(slug)).toEqual([]);
+    expect(await arm.engine.getVersions(slug)).toEqual([]);
+  }
+  for (const sqlArm of arms().filter(a => a.backend !== 'rust')) {
+    await resetArm(sqlArm);
+    const sql = JSON.parse(textOf(await dispatchToolCall(sqlArm.engine, 'put_pages', { pages, request_id: requestId, wait_ms: 1000 }, STDIO(sqlArm.backend))));
+    expect(Object.keys(receipt).sort()).toEqual(Object.keys(sql).sort());
+    // SQL commits this fixture and Rust fails it; the shared builder shapes page keys by outcome (SQL failed shape: refuse-lowering-10859.test.ts).
+    expect(Object.keys(receipt.pages[0]).sort()).toEqual(['error', 'index', 'request_id', 'slug', 'state']);
+    expect(Object.keys(sql.pages[0]).sort()).toEqual(['embedding_state', 'index', 'request_id', 'revision', 'slug', 'state', 'status']);
+  }
+}, 120_000);
