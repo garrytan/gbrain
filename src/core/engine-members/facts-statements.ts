@@ -65,6 +65,12 @@ export interface FactsStatementMembers {
   listLexicalContestCandidates(opts: { sourceId: string; entitySlug: string; kind: string; visibility: string; pageSlug?: string; writer: import('../trust/tier.ts').TrustTier }): Promise<Array<{ id: number; fact: string; trust_tier: string }>>;
   /** The active non-world copy of a claim that a world write would restate, more trusted than the writer, when no active world copy exists. */
   listRestatedPrivateCopies(opts: { sourceId: string; claim: string; entity: string | null; writer: import('../trust/tier.ts').TrustTier }): Promise<Array<{ id: number; visibility: string; trust_tier: string }>>;
+  /** decideSingleFact's exact match: the first active copy of a claim (engine-sql/facts-purge.ts findActiveSingleFact). */
+  findActiveSingleFact(opts: { sourceId: string; entitySlug: string | null; visibility: string; fact: string; attributedTo: string | null; pageSlug: string | null; remoteFloor: boolean; newest?: boolean }): Promise<FactsPurgeSql.ExactFactRow | null>;
+  /** remember's linking read: the newest active copy of a claim with no entity (engine-sql/facts-purge.ts findActiveUnlinkedFactCopy). */
+  findActiveUnlinkedFactCopy(opts: { sourceId: string; visibility: string; fact: string; pageSlug: string | null; excludePrivate: boolean }): Promise<{ id: number } | null>;
+  /** decideSingleFact's candidate read: the fence position, trust tier and claim slot of the facts `ids`. */
+  listSingleFactMetadata(opts: { sourceId: string; ids: number[]; remoteFloor: boolean }): Promise<FactsPurgeSql.SingleFactMetadataRow[]>;
   readAccessTokenMemberGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.MemberTokenGrant | undefined>;
   readOAuthClientReceiptGrant(clientId: string, opts?: { lock?: boolean }): Promise<AccessGrantsSql.ReceiptClientGrant | undefined>;
   /** An access token's receipt grant row, revoked or not, or undefined; `lock` reads it `FOR SHARE`. */
@@ -128,6 +134,8 @@ export interface FactsStatementMembers {
   readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;
   maxFenceRowNum(sourceId: string, slug: string): Promise<number>;
   expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
+  /** remember's supersede: expires and links the old fact, in the caller's transaction (engine-sql/facts-trust.ts retireSupersededFact). */
+  retireSupersededFact(q: { oldId: number; sourceId: string; newId: number; until: Date | null }): Promise<void>;
   expireFactAtDate(factId: number, today: string): Promise<void>;
   listPurgeVersionBodies(query: SegmentedPurgeWritesSql.PurgeVersionBodyQuery): Promise<SegmentedPurgeWritesSql.PurgeVersionBodyRow[]>;
   deletePurgedFeedbackRows(sourceId: string, slugs: readonly string[]): Promise<PurgeStoresSql.PurgedFeedbackRows>;

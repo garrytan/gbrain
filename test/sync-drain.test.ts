@@ -160,7 +160,8 @@ describe('estimates and outcomes', () => {
 });
 
 describe('managed sync backlog', () => {
-  const engineWith = (headers: unknown[]) => ({ executeRaw: async () => headers.map(header => ({ header })) }) as never;
+  // The backlog reads the cursor headers and the live pass rows through typed members; these sources have no pass row.
+  const engineWith = (headers: unknown[]) => ({ listManagedSyncBacklogHeaders: async () => headers, readLiveSyncPassRows: async () => [] }) as never;
 
   test('estimates from the latest drain window and builds the resume command from stored options', async () => {
     const { readManagedSyncBacklog, formatManagedSyncBacklog } = await import('../src/core/persistence/sync-drain.ts');

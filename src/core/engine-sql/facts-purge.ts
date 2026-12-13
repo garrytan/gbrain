@@ -208,20 +208,32 @@ export type ExactFactRow = FactRow & { source_markdown_slug: string | null; row_
  * decideSingleFact: the first active fact (lowest id) with the same fingerprint, entity, visibility and speaker slot. With
  * `pageSlug` it is a fact on that page; without, one on no owned memory page (an empty `pageSlug` matches nothing).
  * `remoteFloor` adds the remote provenance floor (a remote caller's own reads). `newest` answers the highest id instead
- * (remember linking the unlinked copy of a claim).
+ * (remember linking the unlinked copy of a claim). The text is master's decideSingleFact statement byte for byte
+ * (`$5` is bound once and read twice), so PGLite and Postgres run the statement they ran before.
  */
 export async function findActiveSingleFact(raw: EngineRawRead, opts: { sourceId: string; entitySlug: string | null; visibility: string; fact: string; attributedTo: string | null; pageSlug: string | null; remoteFloor: boolean; newest?: boolean }): Promise<ExactFactRow | null> {
-  const floor = trustedSql(opts.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : '');
-  const page = opts.pageSlug ? sqlFragment`source_markdown_slug=${opts.pageSlug}`
-    : sqlFragment`(${opts.pageSlug}::text IS NULL AND NOT ${trustedSql(onOwnedMemoryPageSql('facts'))})`;
-  const { text, params } = renderFragment(sqlFragment`SELECT * FROM facts WHERE source_id=${opts.sourceId}
-    AND entity_slug IS NOT DISTINCT FROM ${opts.entitySlug}::text AND visibility=${opts.visibility} AND expired_at IS NULL
-    AND (valid_until IS NULL OR valid_until>now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint(${opts.fact})
-    AND (${opts.attributedTo}::text IS NULL OR attributed_to IS NULL OR attributed_to=${opts.attributedTo}::text)${floor}
-    AND ${page}
-    ORDER BY id${trustedSql(opts.newest ? ' DESC' : '')} LIMIT 1`);
-  const [exact] = await raw<ExactFactRow>(text, params);
+  const [exact] = await raw<ExactFactRow>(`SELECT * FROM facts WHERE source_id=$1
+    AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
+    AND (valid_until IS NULL OR valid_until>now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($4)
+    AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)${opts.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
+    AND ${opts.pageSlug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
+    ORDER BY id${opts.newest ? ' DESC' : ''} LIMIT 1`, [opts.sourceId, opts.entitySlug, opts.visibility, opts.fact, opts.attributedTo, opts.pageSlug]);
   return exact ?? null;
+}
+
+/**
+ * remember's linking read (persistence/memory-prepare.ts): the newest active copy of a claim with no entity in this source
+ * and visibility, on `pageSlug` or, with no `pageSlug`, on no owned memory page (an empty `pageSlug` matches nothing).
+ * `excludePrivate` adds the remote provenance floor when no `pageSlug` is set. The text is master's statement byte for
+ * byte, so PGLite and Postgres run the statement they ran before.
+ */
+export async function findActiveUnlinkedFactCopy(raw: EngineRawRead, opts: { sourceId: string; visibility: string; fact: string; pageSlug: string | null; excludePrivate: boolean }): Promise<{ id: number } | null> {
+  const [row] = await raw<{ id: number }>(`SELECT id FROM facts
+    WHERE source_id=$1 AND visibility=$2 AND entity_slug IS NULL AND expired_at IS NULL
+      AND (valid_until IS NULL OR valid_until > now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3)${opts.excludePrivate && !opts.pageSlug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
+      AND ${opts.pageSlug ? 'source_markdown_slug=$4' : `($4::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
+    ORDER BY id DESC LIMIT 1`, [opts.sourceId, opts.visibility, opts.fact, opts.pageSlug]);
+  return row ?? null;
 }
 
 export interface SingleFactMetadataRow {

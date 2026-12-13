@@ -361,7 +361,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'hasSegmentStorage', 'listRevivalPages',
   'readSyncAdmissionSettingRow',
   'listActiveFactsForEntity', 'readFactSubject',
-  'selectClaimableEffect', 'readMirrorGateRows', 'probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'maxFenceRowNum', 'readStoredPageTier',
+  'selectClaimableEffect', 'readMirrorGateRows', 'hasRearmableTargets', 'probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'maxFenceRowNum', 'readStoredPageTier',
   'listFenceHoldRows',
   'readFactPreimages', 'listFactIdsBySourcePrefix',
   'readRemirrorEffects',
@@ -370,17 +370,18 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readBeliefTombstones',
   'readLatestVersionId', 'listPurgeVersionBodies',
   'selectClaimableLaneHead',
-  'readSourceCheckoutRoot', 'readUnembeddedPageSummary',
+  'readSourceCheckoutRoot', 'readUnembeddedPageSummary', 'readSourceMovementRows', 'readLiveSyncJobId',
   'hasClaimableWrite', 'selectClaimableWrite',
   'readAdmittedWriteRequests', 'readSyncAdmissionEffects',
   'computeFactFingerprints', 'listLivePageTitles',
-  'readReceiptBudget', 'listCompactableReceipts', 'listCapacityCounters',
+  'readReceiptBudget', 'listReservationsAfter', 'listCompactableReceipts', 'listCapacityCounters', 'listSourceBindingsForMovement', 'listHostCheckoutBindings',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
   'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',
   'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
   'readGenerationActivationState', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readPageSizeRows',
-  'listSourceLastCommits',
+  'listSourceLastCommits', 'listOwnerRecoveryHeads', 'listOverdueHeldWrites', 'readRefreshBarrierMaxWaitMs',
+  'worktreeRecoveryBlocked',
   'readBeliefRedactions',
   'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes',
   'listStagingsHoldingClaim', 'purgeSubjectPageLive', 'listPurgePagesById', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim',
@@ -391,7 +392,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readHeldCoverageRows', 'readSyncConversionRows', 'readGitHoldRetryRequest', 'readGitHoldReportInputs',
   'readWorktreeAdmission', 'readRefreshTiming', 'countHeldBehindImport',
   'listSourceCheckpointRecords',
-  'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
+  'listFenceCandidateRecords', 'listDerivedOriginParks', 'listManagedSyncBacklogHeaders', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
   'readOpCheckpointKeys',
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
   'readChunkInputHashes',
@@ -403,7 +404,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'findDuplicatePages', 'findOntologyConflicts', 'findOrphanPages', 'findPages', 'findPagesByTitles', 'findTrajectory',
   'generatedPagesIn', 'getAdjacencyBoosts', 'getAllConfig', 'getAllSlugs', 'getBacklinkCounts', 'getBacklinks',
   'getCalibrationCurve', 'getCalleesOf', 'getCallersOf', 'getChunkPage', 'getChunkWindows', 'getChunks',
-  'getChunksWithEmbeddings', 'getConfig', 'getConfigValues', 'getContentFlagsByPageIds',
+  'getChunksWithEmbeddings', 'getConfig', 'getConfigValues', 'readStoredConfigValue', 'getContentFlagsByPageIds',
   'getContradictionCacheEntry', 'getDecideCalibration', 'getDecideProposal', 'getDecideReviewProposal',
   'getDreamVerdict', 'getEdgesByChunk', 'getEffectiveDates', 'getEmbeddingsByChunkIds', 'getFactsHealth', 'getFile',
   'getHealth', 'getIngestLog', 'getLastSeen', 'getLinks', 'getOnThisDay', 'getOntology', 'getPage',
@@ -429,6 +430,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPersistenceBrainId', 'readProposalReviewRates', 'readQueueDivergence', 'readQueueHealthSignals',
   'readSegmentDerivations', 'readSegmentTexts', 'readSourceIncarnation', 'readSourceRow', 'readTransactionSettings',
   'readWedgeSignals', 'readWriterAdminState', 'relationalChainHop', 'relationalFanout', 'resolveAliases',
+  // A no-op that calls no store method: the store commit is already durable (store-members/c1-carry-journal.ts).
+  'requireSynchronousCommit',
   'resolveSlugWithAlias', 'resolveSlugWithAliasDetailed', 'resolveSlugs', 'resolveSlugsByPaths', 'searchKeyword',
   'sampleDefaultHashTwinSlugs', 'sampleImportedDirSlugs', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector',
   'searchTitles', 'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
@@ -439,7 +442,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   // Exact-21 (7.1b) served reads: the held-move planners' page and due reads.
   'heldEntityPageDeleted', 'heldTargetPageLive', 'heldMoveDue',
   // First-day fact bindings: the reads a remember, a retire, a forget and the write gate use.
-  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies', 'listFactProvenance',
+  'readClaimWithdrawal', 'listLexicalContestCandidates', 'listRestatedPrivateCopies', 'listFactProvenance', 'findActiveSingleFact', 'findActiveUnlinkedFactCopy', 'listSingleFactMetadata',
   'readPendingWriteReceipt', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget',
   'readFactForForget', 'readWriteRequest', 'countPageVersionRows', 'readSourceMembership',
@@ -459,6 +462,11 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPageTrustTiersByKey', 'pageAwaitsRederive',
   // v0.28.0 on a Rust brain: the belief-history coverage read the takes fence path reaches.
   'listCoveredSources',
+  // C1 journal reads: the admission source, the journal limits, a grouped admission's replays, the counter rows and the
+  // shared skillpack table probe a remember or put_pages admission reads. Each native call only reads the store.
+  'readAdmissionSource', 'readJournalLimitRows', 'readWriteRequestsByRequestIds', 'readCounterRows', 'readAdmissionRate', 'sharedSkillPackTablePresent',
+  // The notifier resident's host source list and its fencing check.
+  'listNotifierHostSourceRows', 'holdsNotifierLease',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -530,6 +538,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'forgetWakeCredential',
   'pruneSatisfiedWantedMarkers',
   'recordNotifierSyncerHost',
+  'claimNotifierLease',
+  'releaseNotifierLease',
   'admitJob',
   'promoteDelayedJobs', 'deleteTerminalJob', 'claimNextJob', 'renewJobLease', 'completeJob', 'failJob', 'cancelJobs', 'pauseJob', 'resumeJob',
   'insertAccessToken',
@@ -636,6 +646,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'retryBusyEffectRow',
   'requeueEffectRow',
   'parkEffectRow',
+  'failEffectRow',
   'settleNoopEmbeddingRows',
   'requestGitHoldRetry',
   'recordDerivationPurgeRow',
@@ -643,7 +654,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'advanceSyncCheckpoint',
   'lockGenerationKey',
   'restoreFactPreimage', 'expireFactRows',
-  'expireFactAtDate', 'expireFactSuperseded',
+  'expireFactAtDate', 'expireFactSuperseded', 'retireSupersededFact',
   'insertRemirrorEffects', 'insertWithdrawalEffects',
   'insertTopologyChange',
   'stampVersionChangeReason',
@@ -717,13 +728,14 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // C1 carry writes: purge tombstones, timeline row removal, the import seal and the persistence journal's claim,
   // completion, counters, effects and publication store, which reach Store::write.
   'removeTimelineRows', 'sealImportedPage', 'insertFactPurge', 'insertTakePurge', 'lockPersistenceCounters',
-  'stampWriteClaim', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'completeEffectRow',
-  'publicationJournalStore',
+  'stampWriteClaim', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'completeEffectRow',
+  'publicationJournalStore', 'startWriteRequestPublication',
   // C1 carry members that change the engine's own transaction settings.
   'declarePersistence', 'setWriteContext',
   // C1 carry row-lock members: the store reads only, but a caller's FOR UPDATE / FOR SHARE expects to wait for an
   // open writer, as lockAllSourceRows does, so they wait.
-  'lockSourceRow', 'lockWriteRequest', 'lockEffectGuard', 'lockLivePagesByKey',
+  'lockSourceRow', 'lockWriteRequest', 'lockEffectGuard', 'lockLivePagesByKey', 'lockOverdueHold',
+  'lockPublicationSource', 'lockWriteRequestForPublication',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

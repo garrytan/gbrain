@@ -156,6 +156,14 @@ export function topologyRow<R extends object>(row: unknown): R | null {
   return row === null || row === undefined ? null : withDates(row as R, ['created_at', 'updated_at']);
 }
 
+/**
+ * Postgres checks each text parameter's encoding before it reads any parameter's value, and refuses a NUL byte with
+ * 22021; the store would refuse it with its own code, or read it. Called with the statement's text parameters.
+ */
+export function refuseNulText(...values: readonly string[]): void {
+  if (values.some(value => value.includes('\0'))) throw Object.assign(new Error('invalid byte sequence for encoding "UTF8": 0x00'), { code: '22021' });
+}
+
 export function uuidText(value: string): string {
   const bare = value.startsWith('{') && value.endsWith('}') ? value.slice(1, -1) : value;
   if (!/^[0-9a-f]{4}(?:-?[0-9a-f]{4}){7}$/i.test(bare)) throw Object.assign(new Error(`invalid input syntax for type uuid: "${value}"`), { code: '22P02' });

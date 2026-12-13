@@ -1731,6 +1731,31 @@ impl Store {
         Ok(read_request(&*read, principal, &request_id)?.map(|r| r.to_row()))
     }
 
+    /// `readWriteRequestsByRequestIds(principalKind, principalId, requestIds)`: the principal's request
+    /// rows admitted under any of `requestIds`, one key read each, in first-mention order (the SQL names
+    /// no order). An id that is not a UUID refuses, as `::uuid[]` does.
+    pub fn read_write_requests_by_request_ids(
+        &self,
+        principal: &Principal,
+        request_ids: &[String],
+    ) -> Result<Vec<Value>> {
+        let mut wanted = Vec::with_capacity(request_ids.len());
+        for id in request_ids {
+            let id = uuid_param(id, "requestIds")?;
+            if !wanted.contains(&id) {
+                wanted.push(id);
+            }
+        }
+        let read = self.read()?;
+        let mut rows = Vec::new();
+        for id in &wanted {
+            if let Some(r) = read_request(&*read, principal, id)? {
+                rows.push(r.to_row());
+            }
+        }
+        Ok(rows)
+    }
+
     /// `readWriteRequestsByRequestId(requestId)`: at most two request rows with this request id,
     /// from any principal, in key order. The trusted local CLI answers a receipt by request id
     /// alone only when exactly one row has it, so two rows is enough to know it is ambiguous.

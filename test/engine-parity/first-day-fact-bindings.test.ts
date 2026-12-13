@@ -2,7 +2,6 @@
 import { describe, expect } from 'bun:test';
 import { testBackends } from '../helpers/test-backends.ts';
 import { createSource, parityArms } from './harness.ts';
-import { isCapabilityRefusal } from './arm-capabilities.ts';
 import { submitRememberMutation } from '../../src/core/persistence/memory-mutations.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { HOLDING_PAGE_VERSIONS_PRUNED_PER_WRITE } from '../../src/core/engine-sql/version-prune.ts';
@@ -307,18 +306,24 @@ describe('engine parity: first-day fact bindings', () => {
       { fact, entity: ENTITY, visibility: 'world', provenance: 'first-day parity', ...extra }, 30000);
     try {
       if (backend === 'rust') {
-        // Not converted in this PR: the remember path still reads with `engine.executeRaw`
-        // (src/core/persistence/memory-prepare.ts: the embedding-config read and
-        // `activeUnlinkedCopy`), which the Rust engine refuses before anything is saved. The case
-        // owns that stop instead of letting the harness wave it through: the refusal must be the
-        // typed raw_sql one, naming the raw-SQL read it stopped on.
+        // Not converted yet: the remember preparation still reads with `engine.executeRaw`
+        // (src/core/persistence/memory-prepare.ts `activeUnlinkedCopy`), which the Rust engine refuses
+        // before anything is saved. The request is admitted first, so the stop happens in preparation,
+        // and the write receipt it surfaces keeps only the error code and message (no capability field).
+        // The case owns that stop instead of letting the harness wave it through: the code must be
+        // engine_capability_missing and the message must name the raw_sql capability, so any other
+        // capability stop or a completed remember fails here. When remember settles on Rust, this
+        // branch goes and the Rust arm runs the full case below.
         try {
           await remember('The example project uses blue widgets.');
           throw new Error('[rust] keyless managed remember completed, but the remember path still reads with engine.executeRaw and must stop on the typed raw_sql refusal');
         } catch (error) {
-          expect({ code: (error as { code?: unknown } | null)?.code, namesRawSql: isCapabilityRefusal(error, 'raw_sql') })
+          const failure = error as { code?: unknown; message?: unknown } | null;
+          expect({ code: failure?.code, namesRawSql: /\(it needs the raw_sql capability\)/.test(String(failure?.message ?? '')) })
             .toEqual({ code: 'engine_capability_missing', namesRawSql: true });
-          throw error;
+          // The receipt dropped the capability field; restore it from the message checked above, so the harness
+          // counts this terminal stop as the raw_sql refusal (and nothing else).
+          throw Object.assign(error as object, { capability: 'raw_sql' });
         }
       }
       const first = await remember('The example project uses blue widgets.');

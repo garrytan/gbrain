@@ -18,6 +18,7 @@ import { pageQuarantinedNotice } from '../quarantine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { fenceNormalizedNotice, mergeFencesNormalized, type FencesNormalized } from '../fence-repair/report.ts';
 import { OperationError, opError } from '../ops/contract.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { admitChangeReason } from './change-reason.ts';
 import { admitWriteGroupInTransaction, type WriteAdmission } from './journal.ts';
 import { retryWriteAdmission, waitOutRefreshFence, withRefreshFenceBudget } from './admission-retry.ts';
@@ -419,7 +420,11 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
           batch: { id: batchId, index, size: inputs.length, requestId: pageBatchChildRequestId(batchId, index) } });
         await runBatchMemberPrecheck(ctx, prep, typeof input.params.expected_revision === 'string', remainingWaitMs());
         out.push(prep);
-      } catch (error) { out.push({ error }); }
+      } catch (error) {
+        // An engine that does not serve a member stops the batch: the refusal is not this entry's fault.
+        rethrowCapabilityRefusal(error);
+        out.push({ error });
+      }
     }
     return out;
   });

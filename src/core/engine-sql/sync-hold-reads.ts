@@ -65,3 +65,25 @@ export async function readGitHoldReportInputs(exec: HoldRead, sourceId: string, 
   ]);
   return { summary: summary ?? null, mirror: source?.mirror ?? null };
 }
+
+/** One source's held-file counters from its summary row. */
+export interface HeldCoverageRow {
+  source_id: string; count: number | string; stale: number | string; fences: number | string; concurrent: number | string;
+  stalled: number | string; dirty: number | string; drift: number | string;
+}
+
+/** $1 the summary op, $2 the source ids or null: the current incarnation's summary of each unarchived source with a held file. */
+export const HELD_COVERAGE_SQL = `SELECT s.id AS source_id,
+        COALESCE((h.completed_keys->0->>'count')::int,0) AS count, COALESCE((h.completed_keys->0->>'stale')::int,0) AS stale,
+        COALESCE((h.completed_keys->0->>'fences')::int,0) AS fences, COALESCE((h.completed_keys->0->>'concurrent')::int,0) AS concurrent,
+        COALESCE((h.completed_keys->0->>'stalled')::int,0) AS stalled, COALESCE((h.completed_keys->0->>'dirty')::int,0) AS dirty,
+        COALESCE((h.completed_keys->0->>'drift')::int,0) AS drift
+      FROM op_checkpoints h JOIN sources s ON h.fingerprint=s.id||':'||s.incarnation::text
+      WHERE h.op=$1 AND s.archived IS NOT TRUE AND ($2::text[] IS NULL OR s.id=ANY($2::text[]))
+        AND COALESCE((h.completed_keys->0->>'count')::int,0)>0
+      ORDER BY s.id`;
+
+/** The held-file summary rows of unarchived sources' current incarnations with at least one held file, by source id; null `sourceIds` reads every source. */
+export function readHeldCoverageRows(exec: HoldRead, sourceIds: string[] | null): Promise<HeldCoverageRow[]> {
+  return exec.executeRaw<HeldCoverageRow>(HELD_COVERAGE_SQL, [GIT_HOLD_SUMMARY_OP, sourceIds]);
+}

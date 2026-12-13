@@ -183,6 +183,8 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   deleteProbePageFacts: { tables: ['facts', 'owner_only_marks'], plan: (a) => [...each(a[1] as readonly string[] | undefined, (slug) => [{ relation: 'facts', sel: { source_id: a[0], source_markdown_slug: slug }, del: true }]), ...OWNER_MARKS] },
   expireFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]) } }] },
   consolidateFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]) } }] },
+  // The remember supersede (master: raw SQL, which follows the whole facts relation).
+  retireSupersededFact: { tables: ['facts'], plan: () => null },
   migrateFactsToCanonical: { tables: ['facts', 'owner_only_marks'] },
   mergeOntologyFact: { tables: ['facts', 'owner_only_marks'] },
   // Takes
@@ -228,6 +230,10 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // A tracked read's retrieval stamp: the raw statement it replaced (last-retrieved.ts BUMP_LAST_RETRIEVED_SQL) wrote only
   // page_retrievals, a table the follower does not copy, so a read never invalidates the follower's coverage.
   bumpPageRetrievals: { tables: ['page_retrievals'] },
+  // A recovering publication's start stamp: the raw UPDATE it replaced (coordinator.ts publishMutation) invalidated
+  // persistence_requests as a whole relation; this entry does the same (the item is labelled relation_level, not raw_sql,
+  // and the follower never reads the label).
+  startWriteRequestPublication: { tables: ['persistence_requests'] },
 };
 
 /** A schema change: the copied tables may no longer match what the follower expects. */
@@ -289,6 +295,11 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-b
   // Selects the named rows FOR UPDATE and never commits a write.
   'lockFactRows',
+  // The deferred-write expiry's hold lock: selects the hold row FOR NO KEY UPDATE or FOR SHARE and never writes (master sent it as raw SQL, which published nothing).
+  'lockOverdueHold',
+  // A publication's recovery recheck and its source and request locks: each selects (FOR UPDATE for the locks) and never
+  // writes (master sent them as raw SQL from coordinator.ts publishMutation, which published nothing).
+  'worktreeRecoveryBlocked', 'lockPublicationSource', 'lockWriteRequestForPublication',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-74-d
@@ -313,6 +324,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'liveGenerationForOperation', 'heldGenerationRowsForInput', 'filterPagesAtRevision', 'lockSharedSkillBrainId',
   // Part 8.6: whether the propose_takes cache holds a page key (a SELECT; the name carries no read prefix).
   'takeProposalCached',
+  // The notifier resident's fencing check: a SELECT of its own lease row (the name carries no read prefix).
+  'holdsNotifierLease',
   'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
   'slugsEndingIn', 'supersedingPageSlugs',
@@ -605,7 +618,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writeSyncPassRow',
   'writerReleaseStore',
 
-  'acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'insertPeoplePromotionReceipt', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'settleNoopEmbeddingRows',
+  'acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'claimNotifierLease', 'releaseNotifierLease', 'insertPeoplePromotionReceipt', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'settleNoopEmbeddingRows',
 ]);
 
 export function memberKind(name: string): MemberKind {

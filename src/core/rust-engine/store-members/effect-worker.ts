@@ -21,10 +21,16 @@ export const retryEffectRow: Settle<{ reason: string; delayMs: number }> = async
 export const retryBusyEffectRow: Settle<{ dataJson: string; delayMs: number }> = async (brain, claim) => { await settleEffect(brain, 'retryBusyEffectRow', claim); };
 export const requeueEffectRow: Settle<{ dataJson: string; reason: string | null; delayMs: number }> = async (brain, claim) => { await settleEffect(brain, 'requeueEffectRow', claim); };
 export const parkEffectRow: Settle<{ dataJson: string }> = async (brain, claim) => { await settleEffect(brain, 'parkEffectRow', claim); };
+/** Fails a claimed effect with error code `reason` (the store's effect settle, `Settle::Fail`). */
+export const failEffectRow: Settle<{ reason: string }> = async (brain, claim) => { await settleEffect(brain, 'failEffectRow', claim); };
 
 /** The withdrawal mirrors that gate these requests; a non-uuid request id refuses as `::uuid[]` does. */
 export const readMirrorGateRows: StoreMember<[requestIds: readonly string[]], MirrorGateRow[]> = (brain, requestIds) =>
   storeCall({ member: 'readMirrorGateRows' }, () => brain.readMirrorGateRows([...requestIds])) as Promise<MirrorGateRow[]>;
+
+/** Whether one of these requests has a target parked under `code` that its committed withdrawal mirror re-arms. */
+export const hasRearmableTargets: StoreMember<[requestIds: readonly string[], code: string], boolean> = (brain, requestIds, code) =>
+  storeCall({ member: 'hasRearmableTargets' }, () => brain.hasRearmableTargets([...requestIds], code)) as Promise<boolean>;
 
 /** The next effect to claim as its row, or null (the claim's candidate read). */
 export const selectClaimableEffect: StoreMember<[hostId: string, deadOwners: readonly string[]], Record<string, unknown> | null> = (brain, hostId, deadOwners) =>

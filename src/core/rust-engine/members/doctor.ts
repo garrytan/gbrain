@@ -26,6 +26,7 @@ export const DOCTOR_MEMBERS = {
   // doctor checkpoint reads (engine-sql/doctor-checkpoints.ts)
   listFenceCandidateRecords: 'persistence_journal',
   listDerivedOriginParks: 'persistence_journal',
+  listManagedSyncBacklogHeaders: 'persistence_journal',
   listFenceCensusSources: 'sources',
   readFencePassHorizon: 'health',
   listFenceCensusPagesById: 'pages',

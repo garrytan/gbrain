@@ -49,7 +49,7 @@ import { CALLER_CONTENT_OPERATIONS, publishesDatabaseOnly } from './page-prepare
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { liveSearchable } from './searchable.ts';
 import { copyWriteAdvisoryMarkers, withLiveDanglingLinks } from './page-advisories.ts';
-import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
+import { cachedPreadmitBrain, dropPreadmitCache, preadmitReads, preadmitRecheckFailed } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
 import { holdsSummarizedToolCalls, isQuotedPageType, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
@@ -94,10 +94,8 @@ const flatSql = (sql: string) => sql.replace(/\s+/g, ' ').trim();
  */
 type AdmissionSource = { incarnation: string; archived: boolean; local_path: string | null; kind: string | null; role: string | null; guest_writers: string[] | null; guest_trust_ceiling: string | null; guest_sources_hidden: boolean };
 const BATCH_SHARED_READS = new Set([
-  ADMISSION_SOURCE_SQL,
   'SELECT s.source_id,s.source_incarnation,s.worktree_id,s.relative_path, s.topology_generation::text AS topology_generation,w.owner_host_id,w.owner_epoch::text AS owner_epoch,w.state, h.local_path,h.coordination_path FROM persistence_source_bindings s JOIN persistence_worktrees w ON w.id=s.worktree_id LEFT JOIN persistence_host_bindings h ON h.worktree_id=w.id AND h.host_id=$2::uuid WHERE s.source_id=$1',
   'SELECT lane,revoked_at,grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid',
-  'SELECT local_path FROM sources WHERE id=$1 AND incarnation=$2::uuid',
   'SELECT brain_id FROM persistence_brain WHERE singleton=1',
   'SELECT value FROM config WHERE key=$1',
   "SELECT config,incarnation FROM sources WHERE id=$1",
@@ -128,6 +126,12 @@ export function batchSharedReads(engine: BrainEngine, extra?: ReadonlySet<string
     if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal }) =>
       BATCH_SHARED_READS.has(flatSql(sql)) || extra?.has(flatSql(sql)) ? once(JSON.stringify([flatSql(sql), params ?? null]), () => target.executeRaw(sql, params, opts)) : target.executeRaw(sql, params, opts);
     if (key === 'readPersistenceBrainId') return () => once('typed:brain', () => target.readPersistenceBrainId());
+    // Admission's source and guest row (once the shared ADMISSION_SOURCE_SQL statement, now the typed member), once per
+    // batch per source; a caller gets its own copy of the row.
+    if (key === 'readAdmissionSource') return (id: string) => once(JSON.stringify(['typed:admission', id]), () => target.readAdmissionSource(id)).then(row => row && { ...row });
+    // The knowledge guard's source checkout (once the shared local_path statement, now the typed member), once per batch per
+    // source; a caller gets its own copy of the row.
+    if (key === 'readSourceWriteRow') return (id: string) => once(JSON.stringify(['typed:write-row', id]), () => target.readSourceWriteRow(id)).then(row => row && { ...row });
     // The managed import's company-profile check reads the source's incarnation and receipt once per batch, as its two statements did.
     if (key === 'readSourceIncarnation') return (id: string) => once(JSON.stringify(['typed:incarnation', id]), () => target.readSourceIncarnation(id)).then(row => row && { ...row });
     if (key === 'hasCompanyBrainReceipt') return (id: string) => once(JSON.stringify(['typed:receipt', id]), () => target.hasCompanyBrainReceipt(id));
@@ -139,6 +143,10 @@ export function batchSharedReads(engine: BrainEngine, extra?: ReadonlySet<string
     if (key === 'listAllSources') return (opts?: { includeArchived?: boolean; localPathOnly?: boolean }) =>
       once(JSON.stringify(['sources', opts ?? null]), () => target.listAllSources(opts)).then(rows => rows.map(row => ({ ...row })));
     if (key === 'getAllConfig' && extra) return () => once('config:*', () => target.getAllConfig()).then(all => ({ ...all }));
+    // The screen's shared skillpack roots (once the shared statement in SCREENING_SHARED_READS, now the typed member), once
+    // per batch; a caller gets its own copy of each row.
+    if (key === 'listSharedSkillPackRoots' && extra) return (hostId: string) =>
+      once(JSON.stringify(['typed:packs', hostId]), () => target.listSharedSkillPackRoots(hostId)).then(rows => rows.map(row => ({ ...row })));
     const value = Reflect.get(target, key, target);
     return typeof value === 'function' ? value.bind(target) : value;
   } });
@@ -510,7 +518,7 @@ export async function preparePageAdmission(ctx: OperationContext,
   const [, prior, [source]] = await pipelined(ctx.engine, [
     () => assertPageRequestIdentity(ctx.engine, principal, requestId),
     () => getWriteRequest(ctx.engine, principal, requestId),
-    () => ctx.engine.executeRaw<AdmissionSource>(ADMISSION_SOURCE_SQL, [sourceId]).catch(e => schemaBehindGuests(ctx.engine, e)),
+    () => ctx.engine.readAdmissionSource(sourceId).then(row => (row ? [row] : []), e => schemaBehindGuests(ctx.engine, e)),
   ]) as [unknown, WriteRequest | null, AdmissionSource[]];
   if (source?.guest_sources_hidden) throw guestSourcesUnreadable(sourceId);
   const guest: GuestSource | null = source?.guest_writers ? { source_id: sourceId, writers: source.guest_writers, trust_ceiling: source.guest_trust_ceiling! } : null;

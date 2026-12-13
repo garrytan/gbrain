@@ -207,6 +207,23 @@ impl Brain {
         })
     }
 
+    /// `readWriteRequestsByRequestIds(principal, requestIds)`: the principal's `persistence_requests`
+    /// rows under any of `requestIds`.
+    #[napi]
+    pub fn read_write_requests_by_request_ids<'env>(
+        &self,
+        env: &'env Env,
+        principal: Value,
+        request_ids: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_write_requests_by_request_ids(
+                &required(principal, "readWriteRequestsByRequestIds principal")?,
+                &request_ids,
+            )
+        })
+    }
+
     /// `readWriteRequestsByRequestId(requestId)`: at most two `persistence_requests` rows with this
     /// request id, from any principal.
     #[napi]
@@ -1808,6 +1825,13 @@ impl Brain {
         self.run(env, move |s| {
             s.insert_topology_change(&required(input, "insertTopologyChange input")?)
         })
+    }
+
+    /// `readJournalLimitRows()`: the journal's limit config rows by key, then `{ key: null, value }`
+    /// with the largest segmented page size as text (or null).
+    #[napi]
+    pub fn read_journal_limit_rows<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_journal_limit_rows())
     }
 
     /// `readTopologyChange(principalId, requestId)`: the row, or null.

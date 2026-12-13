@@ -61,6 +61,9 @@ test('doctor emits one command per brain-wide key with the largest value any pri
   engine.readCapacityForecastInputs = (opts?: { light?: boolean }) => readCapacityForecastInputs(engine as never, opts);
   const { readAdmissionRate } = await import('../src/core/engine-sql/persistence-journal.ts');
   engine.readAdmissionRate = (principal: { kind: string; id: string } | null, opts?: { sample?: boolean }) => readAdmissionRate(engine as never, principal, opts);
+  // The receipt target reads through the typed member; its statement runs on the fake executeRaw (no row: the default).
+  const { readStoredConfigValue } = await import('../src/core/engine-sql/config.ts');
+  engine.readStoredConfigValue = (key: string) => readStoredConfigValue(engine as never, key);
   const dp = await import('../src/core/engine-sql/doctor-persistence.ts');
   const raw = (async (sql: string, params?: unknown[]) => (engine.executeRaw as (s: string, p?: unknown[]) => Promise<never[]>)(sql, params)) as never;
   engine.listCapacityCounters = () => dp.listCapacityCounters(raw);
