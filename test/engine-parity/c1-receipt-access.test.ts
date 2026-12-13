@@ -179,3 +179,29 @@ test('receipt local-writer SQL keeps the original projection, parameter and opti
   expect(await localWriterReceiptGrant(exec as never, WRITER, { lock: true })).toBeUndefined();
   expect(seen).toEqual([{ sql: SQL, params: [WRITER] }, { sql: SQL + ' FOR SHARE', params: [WRITER] }]);
 });
+
+if(process.env.DATABASE_URL)test('receipt authorization keeps the same Postgres row-lock wait as its raw SELECT',async()=>{
+  const postgres=(await import('#postgres')).default;
+  const {isolatedPersistencePostgres}=await import('../helpers/persistence-postgres.ts');
+  const fixture=await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+  const holder=postgres(fixture.databaseUrl,{max:1,prepare:false});
+  await fixture.engine.insertLocalWriterRow({id:WRITER,lane:'stdio',credentialHash:'receipt-lock-fixture',grant:GRANT});
+  const acquired=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  const holding=holder.begin(async sql=>{
+    await sql.unsafe('SELECT id FROM persistence_local_writers WHERE id=$1::uuid FOR UPDATE',[WRITER]);
+    acquired.resolve();await release.promise;
+  });
+  try{
+    await acquired.promise;
+    expect(await fixture.engine.localWriterReceiptGrant(WRITER)).toEqual({lane:'stdio',revoked_at:null,grant_ceiling:GRANT});
+    const answers=[];
+    for(const typed of [false,true]){
+      const error=await fixture.engine.transaction(async tx=>{
+        await tx.executeRaw("SET LOCAL lock_timeout='40ms'");
+        return typed?tx.localWriterReceiptGrant(WRITER,{lock:true}):tx.executeRaw(SQL+' FOR SHARE',[WRITER]);
+      }).then(()=>null,(e:any)=>({name:e.constructor.name,code:e.code,message:e.message}));
+      answers.push(error);
+    }
+    expect(answers[1]).toEqual(answers[0]);expect(answers[0]).toMatchObject({name:'PostgresError',code:'55P03'});
+  }finally{release.resolve();await holding;await holder.end();await fixture.close();}
+},60000);

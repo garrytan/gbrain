@@ -25,7 +25,8 @@ const EFFECT_FENCE_CLEAR_SQL = `NOT EXISTS (SELECT 1 FROM persistence_worktree_r
 
 /** `overdueDeferredWorkSql(host)` (refresh-barrier.ts): a deferred or import-held write of this host past its limit. */
 function overdueDeferredFragment(hostId: string): SqlFragment {
-  const wait = trustedSql(REFRESH_BARRIER_MAX_WAIT_EXPR_SQL);
+  const expressions = { maxWait: REFRESH_BARRIER_MAX_WAIT_EXPR_SQL } as const;
+  const wait = trustedSql(expressions.maxWait);
   return sqlFragment`(EXISTS (SELECT 1 FROM persistence_requests r JOIN persistence_worktrees w ON w.id=r.worktree_id
     JOIN persistence_worktree_refreshes f ON f.id=r.deferred_refresh_id
     WHERE w.owner_host_id=${hostId}::uuid AND r.state='deferred' AND f.released_at IS NULL AND r.created_at<now()-(${wait}*interval '1 millisecond'))
