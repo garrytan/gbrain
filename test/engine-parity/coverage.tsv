@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1534/1716
+# covered: 1535/1716
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -264,7 +264,7 @@
 # facts_purge: 5/42
 # reflex_reads: 2/2
 # trust_proposals: 2/3
-# remote_links: 0/5
+# remote_links: 1/5
 # page_visibility: 1/2
 # write_guards: 1/3
 # access_members: 1/1
@@ -1334,7 +1334,7 @@ startWriteRequestPublication	persistence_journal	yes	3	no	yes	yes	serves
 completeWriteRow	persistence_journal	yes	13	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
-insertPublicationEffects	persistence_journal	yes	1	no	yes	yes	serves
+insertPublicationEffects	persistence_journal	yes	2	no	yes	yes	serves
 readSourceMembership	persistence_journal	yes	51	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
@@ -1342,7 +1342,7 @@ releaseUnpublishedClaim	persistence_journal	yes	4	no	yes	yes	serves
 readCapacityForecastInputs	persistence_journal	yes	2	no	yes	yes	serves
 deleteProjectionJob	persistence_journal	no	0	no	-	-	-
 readLinkEffectStates	persistence_journal	yes	1	no	yes	yes	serves
-readRequestEffects	persistence_journal	yes	1	no	yes	yes	serves
+readRequestEffects	persistence_journal	yes	2	no	yes	yes	serves
 renewEffectClaim	persistence_journal	no	0	no	-	-	-
 completeEffectRow	persistence_journal	yes	4	no	yes	yes	serves
 failEffectRow	persistence_journal	yes	1	no	yes	yes	serves
@@ -1411,7 +1411,7 @@ setEffectTransactionLimits	remote_links	no	0	no	-	-	-
 readOwnedLinks	remote_links	no	0	no	-	-	-
 deleteOwnedLinks	remote_links	no	0	no	-	-	-
 readLinkTargetPages	remote_links	no	0	no	-	-	-
-rearmLinksEffects	remote_links	no	0	no	-	-	-
+rearmLinksEffects	remote_links	yes	2	no	yes	yes	serves
 readWriteVisibilityProbe	page_visibility	yes	1	no	yes	yes	serves
 readWriterSlugFence	page_visibility	no	0	no	-	-	-
 readPageOrigin	write_guards	no	0	no	-	-	-

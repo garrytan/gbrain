@@ -151,7 +151,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/dream.ts", "b81cfdfadbd1c8f375ff12d09061fd209c19998351475ddbc31b45b5038d6853"],
 
-  ["store-members/effect-worker.ts", "bf0f427e0827ca554aaf215243a5b71658019fb225ab793f161d96b60d1aed1f"],
+  ["store-members/effect-worker.ts", "8be716f020b0d02d11fa9263228d02972dd024aa021ad66bda89b737f331997f"],
 
   ["store-members/embed-stale-work.ts", "046c17ba60e63cd59503244cb85000ea326affd3e64d35089265195585ffefa6"],
 
