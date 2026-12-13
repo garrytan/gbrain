@@ -33,12 +33,13 @@ export interface FilterHintInput {
 const DATE_WORDS = /\b((19|20)\d{2}|q[1-4]|jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?|spring|summer|autumn|fall|winter|today|yesterday|recent(ly)?|latest|ago|(last|this|past|next) (week|month|quarter|year))\b/i;
 const TOP = 10;
 
-const words = (text: string) => ` ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ')} `;
+/** `_` is part of a word, as it is for `\b` in DATE_WORDS: `source_id` or `ACME_SOURCE_BOOST` is one identifier, not the type word `source`. */
+const words = (text: string) => ` ${text.toLowerCase().replace(/[^a-z0-9_]+/g, ' ')} `;
 
-/** The forms of a type name a query may use: `meeting`, `meetings`, `office hours` for `office-hours`, `companies`. */
+/** The forms of a type name a query may use: `meeting`, `meetings`, `office hours` for `office-hours`, `agent action` or `agent_action`, `companies`. */
 function typeForms(type: string): string[] {
-  const base = type.toLowerCase().replace(/[-_]+/g, ' ');
-  return [base, `${base}s`, `${base}es`, base.replace(/y$/, 'ies')];
+  const lower = type.toLowerCase();
+  return [lower.replace(/[-_]+/g, ' '), lower.replace(/-+/g, ' ')].flatMap(base => [base, `${base}s`, `${base}es`, base.replace(/y$/, 'ies')]);
 }
 
 function share(rows: FilterHintInput['rows'], type: string): number {
