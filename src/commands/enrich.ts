@@ -259,6 +259,9 @@ export const defaultSynthesize: SynthesizeFn = async ({ system, user, model, abo
     maxTokens: isThinkingModel(model) ? THINKING_MODEL_MAX_OUTPUT_TOKENS : 2048,
     abortSignal,
   });
+  if (res.stopReason !== 'end') {
+    throw new Error(`Incomplete synthesis (${res.stopReason}); page left unchanged`);
+  }
   return res.text;
 };
 
