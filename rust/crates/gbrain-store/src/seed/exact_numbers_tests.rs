@@ -621,3 +621,62 @@ fn the_text_scan_keeps_an_all_zero_fraction_after_a_reopen() {
         assert_eq!(data, vec![needle], "needle {needle}: {hits:?}");
     }
 }
+
+/// Round 2: a seeded frontmatter with the reserved RawValue name as a key keeps its digits when a
+/// dream stamp adds the largest f64, and still after the store is opened again.
+/// `'{"$serde_json::private::RawValue":"hello","price":1.50}'::jsonb::text`, and Postgres's
+/// `->>` text of `'{"max":1.7976931348623157e308}'::jsonb -> 'max'`, 309 digits.
+#[test]
+fn part8_r2_seeded_reserved_key_keeps_digits_after_a_max_float_stamp_and_reopen() {
+    use crate::test_support::mem_kv;
+    use crate::{OpenOptions, SystemEnv};
+    use std::sync::Arc;
+    let max_text = format!("17976931348623157{}", "0".repeat(292));
+    assert_eq!(max_text.len(), 309);
+    let kv = mem_kv();
+    {
+        let s = Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+        s.configure_seed_fingerprint_context(SEED, "native-v1")
+            .unwrap();
+        let page = row(&[
+            ("id", "9"),
+            ("source_id", "default"),
+            ("slug", "dream/reserved"),
+            ("type", "note"),
+            ("title", "dream"),
+            ("compiled_truth", "x"),
+            ("timeline", ""),
+            (
+                "frontmatter",
+                r#"{"price": 1.50, "$serde_json::private::RawValue": "hello"}"#,
+            ),
+            ("created_at", "2026-01-02 03:04:05+00"),
+            ("updated_at", "2026-02-03 04:05:06+00"),
+            ("knowledge_revision", REV),
+            ("text_projection_revision", REV),
+        ]);
+        assert_eq!(
+            s.import_relation(SEED, "pages", vec![page])
+                .unwrap()
+                .imported,
+            1
+        );
+        let stamp = serde_json::from_value(serde_json::json!({
+            "slug": "dream/reserved", "sourceId": "default", "cycleDate": "2026-03-01",
+            "clearSeat": false, "frontmatter": { "max": f64::MAX },
+        }))
+        .unwrap();
+        s.stamp_dream_page_provenance(&stamp).unwrap();
+    }
+    let s = Store::open_kv(kv, Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+    let page = crate::pages::read_page(&*s.read().unwrap(), "default", "dream/reserved")
+        .unwrap()
+        .unwrap();
+    let fm = &page.frontmatter;
+    assert_eq!(fm.field_text("price").as_deref(), Some("1.50"));
+    assert_eq!(fm.field_text("max").as_deref(), Some(max_text.as_str()));
+    assert_eq!(
+        fm.field_text("$serde_json::private::RawValue").as_deref(),
+        Some("hello")
+    );
+}

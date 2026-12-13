@@ -148,6 +148,50 @@ describe('engine parity: segmented page bodies', () => {
       });
   }
 
+  // Round 2: a nested reserved key beside a float must survive a later save of the page record.
+  const NESTED_RESERVED = { '$serde_json::private::RawValue': '0' };
+  parityTest('a nested reserved key beside the largest float survives sealing a segmented shell',
+    { methods: ['createSegmentedPageShell', 'getPage', 'sealSegmentedPage'] }, async (engine) => {
+      const slug = 'notes/r2-reserved-seal';
+      const frontmatter = { data: NESTED_RESERVED, max: Number.MAX_VALUE };
+      const { id: pageId } = await engine.createSegmentedPageShell(slug, { ...pageMeta('Reserved seal'), frontmatter }, { sourceId: 'default' });
+      const shell = (await engine.getPage(slug))!.frontmatter;
+      expect(shell).toEqual(frontmatter);
+      await engine.sealSegmentedPage(pageId);
+      const sealed = (await engine.getPage(slug))!.frontmatter;
+      expect(sealed).toEqual(frontmatter);
+      return { shell: JSON.stringify(shell), sealed: JSON.stringify(sealed) };
+    });
+  parityTest('a nested reserved key beside the largest float survives a flip and then a tag change',
+    { methods: ['createSegmentedPageShell', 'getPage', 'allocateBodyOccurrenceIds', 'openBodyStaging',
+      'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'addTag'] }, async (engine) => {
+      const slug = 'notes/r2-reserved-flip-tag';
+      const frontmatter = { data: NESTED_RESERVED, max: Number.MAX_VALUE };
+      const { id: pageId } = await engine.createSegmentedPageShell(slug, pageMeta(), { sourceId: 'default' });
+      const occurrences = await engine.allocateBodyOccurrenceIds(1);
+      const { stagingId } = await stageApart(engine, { slug, pageId, genFrom: 1, texts: [ONE], occurrences });
+      await engine.flipBodyGeneration(flipInput(pageId, 0, stagingId, [ONE], { meta: { ...pageMeta('Reserved flip'), frontmatter } }));
+      await engine.setBodyStagingState(stagingId, 'committed');
+      const flipped = (await engine.getPage(slug))!.frontmatter;
+      expect(flipped).toEqual(frontmatter);
+      await engine.addTag(slug, 'r2-probe');
+      const tagged = (await engine.getPage(slug))!.frontmatter;
+      expect(tagged).toEqual(frontmatter);
+      return { flipped: JSON.stringify(flipped), tagged: JSON.stringify(tagged) };
+    });
+  parityTest('a nested reserved key beside a wide float keeps the float bits after sealing',
+    { methods: ['createSegmentedPageShell', 'getPage', 'sealSegmentedPage'] }, async (engine) => {
+      const slug = 'notes/r2-reserved-wide-seal';
+      const x = 5.838770264591312e71;
+      const frontmatter = { data: NESTED_RESERVED, x };
+      const { id: pageId } = await engine.createSegmentedPageShell(slug, { ...pageMeta('Reserved wide'), frontmatter }, { sourceId: 'default' });
+      await engine.sealSegmentedPage(pageId);
+      const sealed = (await engine.getPage(slug))!.frontmatter as { data: unknown; x: unknown };
+      expect(sealed.data).toEqual(NESTED_RESERVED);
+      expect(Object.is(sealed.x, x)).toBe(true);
+      return JSON.stringify(sealed);
+    });
+
   parityTest(
     'a segmented page publishes generation 1 from staged texts and manifest rows',
     { methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows',
