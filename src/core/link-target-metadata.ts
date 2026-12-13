@@ -5,7 +5,6 @@ import { isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extra
 import { followRetirement, isRetiredPageFrontmatter } from './entities/resolve.ts';
 import { exactSlugCandidates } from './exact-slug-candidates.ts';
 import { parseQualifiedFrontmatterTarget } from './qualified-link-target.ts';
-import { isConnectionEndedError } from './retry-matcher.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 
@@ -13,16 +12,26 @@ type LinkTargetPageMeta = Pick<ReflexPageRow, 'slug' | 'source_id' | 'title' | '
 const CHUNK_SIZE = 100;
 const key = (sourceId: string, slug: string) => `${sourceId}\0${slug}`;
 
+function normalizeFrontmatter(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null;
+    } catch {
+      return null;
+    }
+  }
+  return raw && typeof raw === 'object' ? raw as Record<string, unknown> : null;
+}
+
 function metadata({ slug, source_id, title, type, frontmatter }: LinkTargetPageMeta): LinkTargetPageMeta {
-  return { slug, source_id, title, type, frontmatter };
+  return { slug, source_id, title, type, frontmatter: normalizeFrontmatter(frontmatter) };
 }
 
 export function rethrowInterruptedLinkRead(error: unknown) {
   const err = error as { code?: string; name?: string } | null;
   if (err?.code === 'preparation_deadline' || err?.code === 'read_deadline' || err?.name === 'AbortError'
-    || err?.name === 'PreparationDeadlineError' || err?.name === 'ReadDeadlineError'
-    || err?.code === '57014' || err?.code === '55P03' || err?.code === 'CONNECTION_DESTROYED'
-    || err?.code === 'CONNECTION_CLOSED' || isConnectionEndedError(error)) throw error;
+    || err?.name === 'PreparationDeadlineError' || err?.name === 'ReadDeadlineError') throw error;
 }
 
 function isUnsupportedBatchMetadataError(error: unknown): boolean {
@@ -38,20 +47,23 @@ export function createLinkTargetMetadataLoader(engine: BrainEngine, maxCacheEntr
   const needsPage = new Set<string>();
   let canBatch = typeof engine.readReflexPages === 'function' && typeof engine.readSiblingGroupRows === 'function';
 
-  function trimCache() {
-    if (maxCacheEntries && cache.size >= maxCacheEntries) {
-      cache.clear();
-      live.clear();
-      needsPage.clear();
+  function trimCache(incoming = 1) {
+    if (!maxCacheEntries) return;
+    while (cache.size + incoming > maxCacheEntries && cache.size > 0) {
+      const oldest = cache.keys().next().value!;
+      cache.delete(oldest);
+      live.delete(oldest);
+      needsPage.delete(oldest);
     }
   }
 
   async function preload(sourceId: string, slugs: Iterable<string>) {
     if (!canBatch) return;
-    trimCache();
     const pending = [...new Set(slugs)].filter(slug => !cache.has(key(sourceId, slug)) && !needsPage.has(key(sourceId, slug)));
+    if (!pending.length) return;
     for (let i = 0; i < pending.length; i += CHUNK_SIZE) {
       const chunk = pending.slice(i, i + CHUNK_SIZE);
+      trimCache(chunk.length);
       let rows: ReflexPageRow[];
       try {
         rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'none' }, { kind: 'slugs', slugs: chunk });

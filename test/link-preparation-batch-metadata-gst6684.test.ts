@@ -557,6 +557,40 @@ for (const backend of testBackends()) {
         basenameIndex: async () => { throw Object.assign(new Error('deadline hit'), { code: 'preparation_deadline' }); },
       });
       await expect(deadline.resolveBasenameMatches!('target-one')).rejects.toMatchObject({ code: 'preparation_deadline' });
+
+      // Non-fatal keyword-search statement timeout (SQLSTATE 57014 before preparation deadline) stays silent,
+      // while an explicit preparation_deadline error propagates.
+      const timeoutStub = Object.create(engine) as BrainEngine;
+      timeoutStub.searchKeyword = async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); };
+      const timeoutResolver = makeResolver(timeoutStub, { mode: 'live', sourceId: 'default' });
+      const fmTimedOut = await extractFrontmatterLinks('fb/origin', 'note', { related: ['No Such Entity Name'] }, timeoutResolver, false);
+      expect(fmTimedOut.candidates).toEqual([]);
+      expect(fmTimedOut.unresolved.length).toBe(1);
+
+      const dlSearchStub = Object.create(engine) as BrainEngine;
+      dlSearchStub.searchKeyword = async () => { throw Object.assign(new Error('prep budget hit'), { code: 'preparation_deadline' }); };
+      const dlSearchResolver = makeResolver(dlSearchStub, { mode: 'live', sourceId: 'default' });
+      await expect(
+        extractFrontmatterLinks('fb/origin', 'note', { related: ['No Such Entity Name'] }, dlSearchResolver, false),
+      ).rejects.toMatchObject({ code: 'preparation_deadline' });
+
+      // Legacy double-encoded string frontmatter returned by readReflexPages still detects retirement markers.
+      await seedPage(engine, 'default', 'fb/live-canon', { title: 'Live Canon' });
+      const strStub = Object.create(engine) as BrainEngine;
+      strStub.readReflexPages = async () => [{
+        slug: 'fb/legacy-retired',
+        source_id: 'default',
+        title: 'Legacy Retired',
+        type: 'note',
+        frontmatter: JSON.stringify({ merged_into: 'fb/live-canon' }) as unknown as Record<string, unknown>,
+        compiled_truth: '',
+      }];
+      strStub.readRetirementHop = async (_src, slug) => slug === 'fb/legacy-retired'
+        ? { slug: 'fb/legacy-retired', type: 'note', retired: true, target: 'fb/live-canon' }
+        : { slug: 'fb/live-canon', type: 'note', retired: false, target: null };
+      const strResolver = makeResolver(strStub, { mode: 'live', sourceId: 'default' });
+      const fmLegacy = await extractFrontmatterLinks('fb/origin', 'note', { related: ['fb/legacy-retired'] }, strResolver, false);
+      expect(fmLegacy.candidates.map(c => c.targetSlug)).toEqual(['fb/live-canon']);
     });
 
     test('global_basename frontmatter exact or dir-hinted hits do not eagerly build basename index or load distraction buckets', async () => {

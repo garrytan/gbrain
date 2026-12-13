@@ -1796,7 +1796,15 @@ export function makeResolver(
   }
 
   const loader = createLinkTargetMetadataLoader(engine, opts.mode === 'batch' ? 4096 : undefined);
-  const basenameCandidates = async (name: string) => queryBasenameIndex(await ensureBasenameIndex(), name);
+  const rawBasenameBuckets = new Map<string, string[]>();
+  const basenameCandidates = async (name: string) => {
+    let bucket = rawBasenameBuckets.get(name);
+    if (!bucket) {
+      bucket = queryBasenameIndex(await ensureBasenameIndex(), name);
+      rawBasenameBuckets.set(name, bucket);
+    }
+    return bucket;
+  };
   const liveBasenameMatches = async (name: string, filter?: (slug: string) => boolean): Promise<string[]> => {
     if (!filter && basenameMatches.has(name)) return [...basenameMatches.get(name)!];
     const bucket = await basenameCandidates(name);
