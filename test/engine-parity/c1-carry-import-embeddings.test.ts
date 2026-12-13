@@ -173,10 +173,11 @@ parityTest('an embedded import stores the same chunks, vectors, model labels and
  * its operations stop on the next named refusals, which this case pins without chasing them:
  *  - the CLI operations and the remote MCP query read page trust (`readPageTrustRows`, pages capability) to stamp the
  *    results (src/core/eligibility/stamp.ts loadPageTrust), a store member the Rust engine does not serve yet;
- *  - the remote MCP search reads backlink counts (`getBacklinkCounts`, links capability) under the page policy of the
- *    stdio caller's record, which that member sends without the caller tiers, so the policy check refuses it.
- * The remote MCP query's vector read (searchVector for the stdio caller's record) is served, as
- * test/engine-parity/c1-carry-caller-vector-search.test.ts pins.
+ *  - the remote MCP search reads alias canonicals (`aliasCanonicalRefs`, pages capability) under the page policy of
+ *    the stdio caller's record, which that member sends without the caller tiers, so the policy check refuses it. Its
+ *    whole envelope is pinned below.
+ * The remote MCP query's vector read and the remote MCP search's backlink counts (for the stdio caller's record) are
+ * served, as test/engine-parity/c1-carry-caller-vector-search.test.ts and c1-carry-caller-backlink-counts.test.ts pin.
  */
 test('query and search operations: the same envelopes on the SQL arms; the Rust arm stops on named refusals', async () => {
   const texts = new Map<string, string>();
@@ -210,8 +211,26 @@ test('query and search operations: the same envelopes on the SQL arms; the Rust 
     const trust = { code: 'engine_capability_missing', member: 'readPageTrustRows', capability: 'pages' };
     expect(stops).toEqual([
       trust, trust,
-      { code: 'engine_capability_missing', member: 'getBacklinkCounts', capability: 'links' }, trust,
+      { code: 'engine_capability_missing', member: 'aliasCanonicalRefs', capability: 'pages' }, trust,
     ]);
+    // The remote MCP search's refusal, byte for byte.
+    const what = 'aliasCanonicalRefs (excludePrivate for a caller whose member pages, grants or lineage widen the policy)';
+    expect(JSON.parse(rust.split('\n')[2]!)).toEqual({
+      isError: true,
+      content: [{ type: 'text', text: JSON.stringify({
+        error: 'engine_capability_missing',
+        code: 'engine_capability_missing',
+        message: `This brain's engine does not support ${what} yet (it needs the pages capability), so nothing ran.`,
+        suggestion: 'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.',
+        docs: 'https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell',
+        detail: `member=${what} capability=pages outcome=none written=nothing`,
+        reason: 'pages',
+        docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
+        class: 'caller',
+        retryable: false,
+        contract_version: 1,
+      }, null, 2) }],
+    });
   }
   const [first, ...rest] = [...texts.entries()];
   expect(first).toBeDefined();
