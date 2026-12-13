@@ -49,7 +49,7 @@
  "sites": [
   {
    "member": "executeRaw",
-   "key": "executeRaw src/core/page-body/projection.ts:235:29",
+   "site_label": "executeRaw src/core/page-body/projection.ts:235:29",
    "count": 4,
    "phases": [
     "remember-1",
@@ -65,7 +65,7 @@
   },
   {
    "member": "executeRawDirect",
-   "key": "executeRawDirect src/core/persistence/journal.ts:873:29",
+   "site_label": "executeRawDirect src/core/persistence/journal.ts:873:29",
    "count": 2,
    "phases": [
     "remember-1",
@@ -80,7 +80,7 @@
   },
   {
    "member": "executeRaw",
-   "key": "executeRaw src/core/persistence/worktree-refresh.ts:1243:29",
+   "site_label": "executeRaw src/core/persistence/worktree-refresh.ts:1243:29",
    "count": 1,
    "phases": [
     "remember-supersede"
@@ -93,7 +93,7 @@
   },
   {
    "member": "executeRaw",
-   "key": "executeRaw src/core/persistence/forget-prepare.ts:111:31",
+   "site_label": "executeRaw src/core/persistence/forget-prepare.ts:111:31",
    "count": 1,
    "phases": [
     "remember-supersede"
@@ -106,7 +106,7 @@
   },
   {
    "member": "executeRaw",
-   "key": "executeRaw src/core/persistence/journal.ts:1224:30",
+   "site_label": "executeRaw src/core/persistence/journal.ts:1224:30",
    "count": 1,
    "phases": [
     "put_pages"
@@ -119,7 +119,7 @@
   },
   {
    "member": "executeRaw",
-   "key": "executeRaw src/core/persistence/memory-proposals.ts:193:28",
+   "site_label": "executeRaw src/core/persistence/memory-proposals.ts:193:28",
    "count": 1,
    "phases": [
     "put_pages"
@@ -131,7 +131,7 @@
   },
   {
    "member": "executeRaw",
-   "key": "executeRaw src/core/page-state/transactions.ts:475:50",
+   "site_label": "executeRaw src/core/page-state/transactions.ts:475:50",
    "count": 1,
    "phases": [
     "put_pages"
