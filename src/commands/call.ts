@@ -14,6 +14,7 @@ import { localCallErrorEnvelope } from '../mcp/dispatch.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { OperationError } from '../core/ops/contract.ts';
 import { isWriteErrorCode } from '../core/persistence/types.ts';
+import { hasSkillPreviewFlag, putSkillPreviewError } from '../core/shared-skills/put-preview.ts';
 
 /**
  * Write-path failures (a receipt, a write_error, a write refusal code, the
@@ -63,6 +64,9 @@ export async function runCall(
     rest.push(a);
   }
 
+  if (hasSkillPreviewFlag(rest) && rest.find(a => !a.startsWith('--') && a !== 'true' && a !== 'false') === 'put_skill') {
+    return failCall('put_skill', putSkillPreviewError(), out);
+  }
   const tool = rest[0];
   const jsonStr = rest[1];
 
@@ -73,6 +77,7 @@ export async function runCall(
 
   const params = jsonStr ? JSON.parse(jsonStr) : {};
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Tool parameters must be a JSON object.');
+  if (tool === 'put_skill' && params.dry_run) return failCall(tool, putSkillPreviewError(), out);
   // Parse and submit before acquiring PGLite. Keep the generated request ID
   // on the direct path as well, and never reconnect after ambiguous delivery.
   const wireParams = { ...params };
