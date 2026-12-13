@@ -125,11 +125,16 @@ export async function collectQuarantineRows(
   let offset = 0;
   let scanned = 0;
   let truncated = false;
+  // Postgres and PGLite read only the pages that carry a marker key, without bodies (idx_pages_frontmatter serves
+  // `?|`), so every marked page is found at any brain size; rowFor still validates each marker. The Rust store has
+  // neither option yet and keeps reading every page.
+  const markedOnly = engine.kind !== 'rust';
   outer: for (;;) {
     const pages = await engine.listPages({
       limit: PAGE,
       offset,
       sort: 'updated_desc',
+      ...(markedOnly ? { frontmatterHasAny: [QUARANTINE_KEY, CONTENT_FLAG_KEY], omitBodies: true } : {}),
       ...(opts.sourceIds && opts.sourceIds.length > 0
         ? { sourceIds: opts.sourceIds }
         : opts.sourceId ? { sourceId: opts.sourceId } : {}),

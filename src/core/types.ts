@@ -409,6 +409,8 @@ export interface PageFilters {
   omitBodies?: boolean;
   /** #7159: frontmatter equality (search/frontmatter-where.ts). */
   where?: import('./search/frontmatter-where.ts').FrontmatterWhere;
+  /** Pages whose frontmatter has one of these top-level keys (`?|`, served by idx_pages_frontmatter); the quarantine list reads marked pages only. */
+  frontmatterHasAny?: string[];
 }
 
 /** v0.26.5 — opts for getPage / softDeletePage / restorePage. */
