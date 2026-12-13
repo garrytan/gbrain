@@ -108,6 +108,7 @@ describe('doctor capability evidence', () => {
     expect(() => observed.engine.ordinary()).toThrow(ordinary);
     expect(observed.refused()).toBe(false);
     const promise = observed.engine.rejected();
+    if (!rejected) throw new Error('Expected the original rejected promise');
     expect(promise).toBe(rejected);
     await expect(promise).rejects.toBe(typed);
     expect(observed.refused()).toBe(true);

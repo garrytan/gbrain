@@ -57,7 +57,7 @@ parityTest('checkout_lagging complete entry reports the immutable fetched upstre
   expect(await engine.readDoctorSources('roots_live_ordered')).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'checkout-source', local_path: CHECKOUT })]));
   const checks = await gitWriterEntry.run(doctorCtx(engine));
   if (!Array.isArray(checks)) throw new Error('Expected checkout checks, not STOP_DOCTOR');
-  expect(checks.map(check => check.name)).toEqual(gitWriterEntry.emits);
+  expect(checks.map(check => check.name)).toEqual([...gitWriterEntry.emits]);
   expect(checks.find(check => check.name === 'checkout_lagging')).toMatchObject({ status: 'warn', details: { fetched: false, checkouts: [{ root: CHECKOUT, source_ids: ['checkout-source'], behind: 1 }] } });
   return JSON.stringify(checks);
 }));
