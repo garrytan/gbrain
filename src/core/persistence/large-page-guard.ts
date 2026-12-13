@@ -11,6 +11,7 @@ import { opError, OperationError } from '../ops/contract.ts';
 import { pageBodyBytes } from '../page-body/page-shape.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 
 /** A replacement under this fraction of the stored body counts as a shrink. */
 export const SHRINK_REFUSE_FRACTION = 0.5;
@@ -28,11 +29,12 @@ const sizeFix = (slug: string, sourceId: string) => ({ argv: ['gbrain', 'get', '
  * included), or a committed upload's (`body_ref.bytes`), are measured here;
  * preparation re-checks the parsed body.
  */
-export async function assertLargePageAdmission(engine: Pick<BrainEngine, 'executeRaw'>, slug: string, sourceId: string, intent: Record<string, unknown>): Promise<void> {
+export async function assertLargePageAdmission(engine: Pick<BrainEngine, 'executeRaw' | 'readStoredBodyBytes'>, slug: string, sourceId: string, intent: Record<string, unknown>): Promise<void> {
   const ref = intent.body_ref as { bytes?: unknown } | undefined;
   const next = typeof intent.content === 'string' ? Buffer.byteLength(intent.content, 'utf8') : Number.isSafeInteger(ref?.bytes) ? Number(ref!.bytes) : null;
   if (next === null) return;
-  const [row] = await engine.executeRaw<{ bytes: unknown }>(
+  // An engine without raw SQL (Rust) reads the same size through its typed member; the SQL engines keep this statement.
+  const [row] = lacksRawSql(engine) ? [{ bytes: await engine.readStoredBodyBytes(slug, sourceId) }] : await engine.executeRaw<{ bytes: unknown }>(
     `SELECT CASE WHEN body_storage = 'segmented' THEN body_bytes ELSE octet_length(compiled_truth) + COALESCE(octet_length(timeline), 0) END AS bytes
       FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL`, [slug, sourceId]);
   const stored = Number(row?.bytes ?? 0);

@@ -1773,8 +1773,8 @@ isFactEntityUnbacked	memory_mutation_reads	no	0	no	-	-	-
 readLinkedFactCopies	memory_mutation_reads	no	0	no	-	-	-
 hasHiddenFactCopy	memory_mutation_reads	no	0	no	-	-	-
 ownerReachesFact	memory_mutation_reads	no	0	no	-	-	-
-readStoredBodyBytes	large_page	yes	2	no	yes	yes	refuses:raw_sql
-readPageBodySizes	large_page	yes	1	no	yes	yes	refuses:raw_sql
+readStoredBodyBytes	large_page	yes	2	no	yes	yes	serves
+readPageBodySizes	large_page	yes	1	no	yes	yes	serves
 readFieldUsageSamples	field_usage	yes	3	no	yes	yes	serves
 insertDecideProposal	decide_proposals	yes	7	no	yes	yes	serves
 getDecideProposal	decide_proposals	yes	2	no	yes	yes	serves

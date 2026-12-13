@@ -72,9 +72,9 @@ export const RUST_ENGINE_MEMBERS = {
   replaceDerivedAliases: 'pages',
   getPageSealState: 'pages',
   refreshPageOrigin: 'pages',
-  // Refused as the raw SQL it replaces until the Rust store serves it, so the reported capabilities stay as before.
-  readStoredBodyBytes: 'raw_sql',
-  readPageBodySizes: 'raw_sql',
+  // The large-page guard's reads (store-members/large-page.ts).
+  readStoredBodyBytes: 'pages',
+  readPageBodySizes: 'pages',
   getPage: 'pages',
   readPageSnapshot: 'pages',
   readPageSnapshotsBatch: 'pages',
