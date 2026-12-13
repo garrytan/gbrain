@@ -143,30 +143,25 @@ export const overdueDeferredWorkSql = (host: string) => `(EXISTS (SELECT 1 FROM 
  * the ceiling counted from its admission (holdOverdue). An expired remember says whether a sync will replay it: only one that named its entity is replayed (failed-writes.ts).
  */
 export async function expireDeferredWrites(engine: BrainEngine, hostId: string, signal?: AbortSignal): Promise<WriteRequest[]> {
-  const [config] = await engine.executeRaw<{ ms: number }>(`SELECT ${MAX_WAIT_SQL} AS ms`, undefined, { signal });
-  const maxWaitMs = Number(config?.ms ?? REFRESH_BARRIER_MAX_WAIT_MS);
-  const expired = await engine.executeRaw<WriteRequest>(`SELECT r.* FROM persistence_requests r ${overdueDeferredFrom('$1', '$2::double precision')}
-    ORDER BY r.sequence LIMIT 100`, [hostId, maxWaitMs], { signal });
+  const maxWaitMs = await engine.readRefreshBarrierMaxWaitMs({ signal });
+  const expired = await engine.listOverdueHeldWrites<WriteRequest>(hostId, maxWaitMs, 'refresh', { signal });
   const finished: WriteRequest[] = [];
   for (const row of expired) {
     const done = await engine.transaction(async tx => {
       await declarePersistenceProtocol(tx);
-      const [held] = await tx.executeRaw('SELECT 1 FROM persistence_worktree_refreshes WHERE id=$1::uuid AND released_at IS NULL FOR NO KEY UPDATE', [row.deferred_refresh_id]);
+      const held = await tx.lockOverdueHold({ hold: 'refresh', id: row.deferred_refresh_id! });
       if (!held) return null;
       return completeWrite(tx, row, 'failed', {}, { code: 'refresh_barrier_expired',
         message: `Request ${row.request_id} waited behind refresh ${row.deferred_refresh_id} for more than ${Math.round(maxWaitMs / 1000)} s, and the refresh has not finished, so nothing was applied. Check the refresh with gbrain sources writer status --source ${row.source_id} --json, then submit the write again with a new request_id.` });
     });
     if (done) finished.push(done);
   }
-  const imports = await engine.executeRaw<WriteRequest>(`SELECT r.* FROM persistence_requests r ${overdueImportFrom('$1', '$2::double precision')}
-    ORDER BY r.sequence LIMIT 100`, [hostId, maxWaitMs], { signal });
+  const imports = await engine.listOverdueHeldWrites<WriteRequest>(hostId, maxWaitMs, 'import', { signal });
   await afterImportScan?.(imports);
   for (const row of imports) {
     const done = await engine.transaction(async tx => {
       await declarePersistenceProtocol(tx);
-      const [held] = await tx.executeRaw(`SELECT 1 FROM persistence_requests r JOIN sources s ON s.id=r.source_id
-        WHERE r.id=$1::uuid AND r.state='deferred' AND r.deferred_import_from=$2 AND COALESCE(s.last_commit,'')=r.deferred_import_from
-          AND ${holdOverdue('$3::double precision')} FOR SHARE OF s`, [row.id, row.deferred_import_from, maxWaitMs]);
+      const held = await tx.lockOverdueHold({ hold: 'import', id: row.id, importFrom: row.deferred_import_from!, maxWaitMs });
       if (!held) return null;
       const waited = `Request ${row.request_id} waited more than ${Math.round(maxWaitMs / 1000)} s`;
       const status = `gbrain sync status --source ${row.source_id} --json`;

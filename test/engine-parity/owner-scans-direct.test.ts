@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test';
 import { createSource, parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { seedWorktree } from './persistence-fixtures.ts';
+import { admitWrite, seedDrainingRefresh, seedImportHold, seedWorktree } from './persistence-fixtures.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
@@ -19,19 +19,57 @@ async function strictly<T>(run: () => Promise<T>): Promise<T> {
     throw error;
   }
 }
-async function refusal(run: () => Promise<unknown>): Promise<never> {
-  try { await run(); } catch (error) { expect(error).toMatchObject({ code: 'engine_capability_missing' }); throw error; }
-  throw new Error('expected engine_capability_missing');
-}
-parityTest('owner held-write scan refuses rather than claim no eligible owned work exists', {
-  methods: ['listOverdueHeldWrites'],
-}, async (engine, backend) => {
-  if (backend === 'rust') return refusal(() => engine.listOverdueHeldWrites(host, 1000, 'import'));
-  const rows = { refresh: await engine.listOverdueHeldWrites(host, 1000, 'refresh'),
-    imports: await engine.listOverdueHeldWrites(host, 1000, 'import') };
-  expect(rows).toEqual({ refresh: [], imports: [] });
-  return rows;
-});
+const heldId = (n: number) => `61000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+parityTest('owner held-write scan lists the owned writes held past the wait limit, in sequence order, and the hold lock agrees', {
+  methods: ['listOverdueHeldWrites', 'lockOverdueHold', 'insertWriteRequest'],
+  timeout: 30_000,
+}, (engine) => strictly(async () => {
+  // Empty brain: no held write, so nothing is invented.
+  const empty = { refresh: await engine.listOverdueHeldWrites(host, 1, 'refresh'), imports: await engine.listOverdueHeldWrites(host, 1, 'import') };
+  expect(empty).toEqual({ refresh: [], imports: [] });
+  const label = new Map<string, string>();
+  const mine = await seedWorktree(engine, host); label.set(mine, 'wA');
+  const theirs = await seedWorktree(engine, other); label.set(theirs, 'wC');
+  const refresh = await seedDrainingRefresh(engine, mine); label.set(refresh, 'refreshA');
+  const foreignRefresh = await seedDrainingRefresh(engine, theirs); label.set(foreignRefresh, 'refreshC');
+  // On the owned worktree: two writes behind the unreleased refresh, one held for an import, one queued. On the other
+  // host's worktree: one behind its refresh and one held for an import, which no scan of `host` lists.
+  label.set(await admitWrite(engine, host, mine, heldId(1), 'put', { kind: 'put' }, { refreshId: refresh }), 'r1');
+  const imported = await admitWrite(engine, host, mine, heldId(2), 'remember', { kind: 'remember', entity_slug: 'people/alice-example' });
+  await seedImportHold(engine, imported, '62000000-0000-4000-8000-000000000002'); label.set(imported, 'i1');
+  label.set(await admitWrite(engine, host, mine, heldId(3), 'put', { kind: 'put' }, { refreshId: refresh }), 'r2');
+  label.set(await admitWrite(engine, host, mine, heldId(4), 'put', { kind: 'put' }), 'queued');
+  label.set(await admitWrite(engine, host, theirs, heldId(5), 'put', { kind: 'put' }, { refreshId: foreignRefresh }), 'rC');
+  const foreign = await admitWrite(engine, host, theirs, heldId(6), 'put', { kind: 'put' });
+  await seedImportHold(engine, foreign, '62000000-0000-4000-8000-000000000006'); label.set(foreign, 'iC');
+  await Bun.sleep(50);
+  const shape = (rows: Record<string, unknown>[]) => rows.map(row => ({ id: label.get(String(row.id)), request_id: row.request_id, operation: row.operation,
+    source_id: row.source_id, worktree: label.get(String(row.worktree_id)), state: row.state, intent: row.intent,
+    deferred_refresh: row.deferred_refresh_id == null ? null : label.get(String(row.deferred_refresh_id)), deferred_import_from: row.deferred_import_from ?? null }));
+  const overdue = { refresh: shape(await engine.listOverdueHeldWrites(host, 10, 'refresh')), imports: shape(await engine.listOverdueHeldWrites(host, 10, 'import')) };
+  // Inside an hour's limit nothing is overdue yet (the import ceiling is four times the limit, at least four hours).
+  const inside = { refresh: await engine.listOverdueHeldWrites(host, 3_600_000, 'refresh'), imports: await engine.listOverdueHeldWrites(host, 3_600_000, 'import') };
+  const held = (id: string, n: number, operation: string, intent: Record<string, unknown>, over: { deferred_refresh?: string; deferred_import_from?: string }) => ({
+    id, request_id: heldId(n), operation, source_id: 'default', worktree: 'wA', state: 'deferred', intent,
+    deferred_refresh: over.deferred_refresh ?? null, deferred_import_from: over.deferred_import_from ?? null });
+  expect(overdue).toEqual({
+    refresh: [held('r1', 1, 'put', { kind: 'put' }, { deferred_refresh: 'refreshA' }), held('r2', 3, 'put', { kind: 'put' }, { deferred_refresh: 'refreshA' })],
+    imports: [held('i1', 2, 'remember', { kind: 'remember', entity_slug: 'people/alice-example' }, { deferred_import_from: '' })],
+  });
+  expect(inside).toEqual({ refresh: [], imports: [] });
+  // The expiry's hold lock, in a transaction: a refresh stands while unreleased; an import hold while the request is
+  // still deferred on that import, the import still pending and the hold past the limit.
+  const locks = await engine.transaction(async tx => ({
+    refresh: await tx.lockOverdueHold({ hold: 'refresh', id: refresh }),
+    unknownRefresh: await tx.lockOverdueHold({ hold: 'refresh', id: heldId(99) }),
+    imported: await tx.lockOverdueHold({ hold: 'import', id: imported, importFrom: '', maxWaitMs: 10 }),
+    importInsideLimit: await tx.lockOverdueHold({ hold: 'import', id: imported, importFrom: '', maxWaitMs: 3_600_000 }),
+    importOtherCommit: await tx.lockOverdueHold({ hold: 'import', id: imported, importFrom: 'c0ffee', maxWaitMs: 10 }),
+    queued: await tx.lockOverdueHold({ hold: 'import', id: [...label].find(([, name]) => name === 'queued')![0], importFrom: '', maxWaitMs: 10 }),
+  }));
+  expect(locks).toEqual({ refresh: true, unknownRefresh: false, imported: true, importInsideLimit: false, importOtherCommit: false, queued: false });
+  return { empty, overdue, inside, locks };
+}));
 // Seeds a running write for the recovery-head scan (one request per group on the worktree, claimed) and returns the step
 // that records its recovery, which stamps updated_at. The case runs those steps one by one with a short gap, so
 // updated_at order is the record order.
@@ -105,9 +143,9 @@ parityTest('owner source commit reads retain known, missing, duplicate, and cros
   return rows;
 });
 
-// The held-write scan still refuses on the Rust store; the recovery-head scan and the source commit reads compare.
-test('the Rust arm compares the owner recovery-head and source commit cases and refuses only the held-write scan', () => {
+// The held-write scan, the recovery-head scan and the source commit reads all compare on the Rust store.
+test('the Rust arm compares the owner held-write, recovery-head and source commit cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/owner-scans-direct.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
 });

@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1488/1660
+# covered: 1490/1662
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -213,7 +213,7 @@
 # generation_reads_direct: 4/4
 # generation_ledger_members: 18/18
 # source_creation_holds_direct: 4/4
-# owner_scans_direct: 3/3
+# owner_scans_direct: 5/5
 # belief_suppressions_direct: 3/3
 # page_purge_journal_direct: 6/6
 # purge_plan_reads_direct: 6/6
@@ -1072,7 +1072,9 @@ lockSourceForUpdate	source_creation_holds_direct	yes	1	no	yes	yes	serves
 insertSource	source_creation_holds_direct	yes	5	no	yes	yes	serves
 readPageSizeRows	source_creation_holds_direct	yes	3	no	yes	yes	serves
 holdPageEmbedding	source_creation_holds_direct	yes	3	no	yes	yes	serves
-listOverdueHeldWrites	owner_scans_direct	yes	1	no	yes	yes	refuses:persistence_journal
+listOverdueHeldWrites	owner_scans_direct	yes	3	no	yes	yes	serves
+readRefreshBarrierMaxWaitMs	owner_scans_direct	yes	1	no	yes	yes	serves
+lockOverdueHold	owner_scans_direct	yes	3	no	yes	yes	serves
 listOwnerRecoveryHeads	owner_scans_direct	yes	1	no	yes	yes	serves
 listSourceLastCommits	owner_scans_direct	yes	1	no	yes	yes	serves
 readBeliefRedactions	belief_suppressions_direct	yes	2	no	yes	yes	serves
@@ -1275,11 +1277,11 @@ shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	4	no	yes	yes	serves
 readAdmissionRate	persistence_journal	yes	2	no	yes	yes	serves
 lockPersistenceCounters	persistence_journal	yes	34	no	yes	yes	serves
-insertWriteRequest	persistence_journal	yes	38	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	39	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	yes	21	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	5	no	yes	yes	serves
-completeWriteRow	persistence_journal	yes	10	no	yes	yes	serves
+completeWriteRow	persistence_journal	yes	12	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
@@ -1682,8 +1684,8 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	16	no	yes	yes	serves
-setConfig	config	yes	43	no	yes	yes	serves
-unsetConfig	config	yes	4	no	yes	yes	serves
+setConfig	config	yes	45	no	yes	yes	serves
+unsetConfig	config	yes	5	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
 getConfigValues	config	yes	3	no	yes	yes	serves

@@ -76,6 +76,8 @@ export const PERSISTENCE_MEMBERS = {
   listGenerationOrphanCandidates: 'persistence_journal',
   listGenerationSourceIncarnations: 'persistence_journal',
   listOverdueHeldWrites: 'persistence_journal',
+  readRefreshBarrierMaxWaitMs: 'persistence_journal',
+  lockOverdueHold: 'persistence_journal',
   listOwnerRecoveryHeads: 'persistence_journal',
   listSourceLastCommits: 'persistence_journal',
   writerReleaseStore: 'managed_persistence',

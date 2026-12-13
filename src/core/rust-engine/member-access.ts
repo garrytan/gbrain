@@ -367,7 +367,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
   'readGenerationActivationState', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readPageSizeRows',
-  'listSourceLastCommits', 'listOwnerRecoveryHeads',
+  'listSourceLastCommits', 'listOwnerRecoveryHeads', 'listOverdueHeldWrites', 'readRefreshBarrierMaxWaitMs',
   'readBeliefRedactions',
   'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes',
   'listStagingsHoldingClaim', 'purgeSubjectPageLive', 'listPurgePagesById', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim',
@@ -714,7 +714,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'declarePersistence', 'setWriteContext',
   // C1 carry row-lock members: the store reads only, but a caller's FOR UPDATE / FOR SHARE expects to wait for an
   // open writer, as lockAllSourceRows does, so they wait.
-  'lockSourceRow', 'lockWriteRequest', 'lockEffectGuard', 'lockLivePagesByKey',
+  'lockSourceRow', 'lockWriteRequest', 'lockEffectGuard', 'lockLivePagesByKey', 'lockOverdueHold',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

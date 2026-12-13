@@ -1,5 +1,5 @@
 import type { LegacyUnscopedRead } from './brands.ts';
-import type { QueryOpts } from './executor.ts';
+import type { QueryOpts, SqlExecutor } from './executor.ts';
 
 export const overdueDeferredFrom = (host: string, maxWait: string) => `JOIN persistence_worktrees w ON w.id=r.worktree_id
     JOIN persistence_worktree_refreshes f ON f.id=r.deferred_refresh_id
@@ -30,6 +30,39 @@ export const OVERDUE_HELD_WRITES_SQL: Record<OverdueHoldKind, string> = {
 export function listOverdueHeldWrites<R = Record<string, unknown>>(exec: LegacyUnscopedRead, hostId: string, maxWaitMs: number,
   hold: OverdueHoldKind, opts?: QueryOpts): Promise<R[]> {
   return exec.executeRaw<R>(OVERDUE_HELD_WRITES_SQL[hold], [hostId, maxWaitMs], opts);
+}
+
+/** refresh-barrier.ts `MAX_WAIT_SQL`: the configured refresh-barrier wait limit in ms when it is a positive integer, else 15 minutes. */
+const MAX_WAIT_SQL = "COALESCE((SELECT CASE WHEN value ~ '^[1-9][0-9]{0,14}$' THEN value::double precision END FROM config WHERE key='persistence.refresh_barrier_max_wait_ms'), 900000)";
+
+/** The owner expiry's wait-limit read (refresh-barrier.ts `expireDeferredWrites`), master's statement. */
+export const REFRESH_BARRIER_MAX_WAIT_MS_SQL = `SELECT ${MAX_WAIT_SQL} AS ms`;
+
+export async function readRefreshBarrierMaxWaitMs(exec: LegacyUnscopedRead, opts?: QueryOpts): Promise<number> {
+  const [config] = await exec.executeRaw<{ ms: number }>(REFRESH_BARRIER_MAX_WAIT_MS_SQL, undefined, opts);
+  return Number(config?.ms ?? 900000);
+}
+
+/**
+ * The expiry's recheck of a hold it scanned, in its own transaction: the refresh row still unreleased (FOR NO KEY UPDATE),
+ * or the request still deferred on the same import, that import still pending and the hold still past its limit
+ * (the sources row FOR SHARE). Master's statements.
+ */
+export const OVERDUE_HOLD_LOCK_SQL: Record<OverdueHoldKind, string> = {
+  refresh: 'SELECT 1 FROM persistence_worktree_refreshes WHERE id=$1::uuid AND released_at IS NULL FOR NO KEY UPDATE',
+  import: `SELECT 1 FROM persistence_requests r JOIN sources s ON s.id=r.source_id
+        WHERE r.id=$1::uuid AND r.state='deferred' AND r.deferred_import_from=$2 AND COALESCE(s.last_commit,'')=r.deferred_import_from
+          AND ${holdOverdue('$3::double precision')} FOR SHARE OF s`,
+};
+
+/** A refresh hold names the refresh row; an import hold names the request, the import it waits on and the wait limit. */
+export type OverdueHoldLock = { hold: 'refresh'; id: string } | { hold: 'import'; id: string; importFrom: string; maxWaitMs: number };
+
+export async function lockOverdueHold(exec: SqlExecutor, q: OverdueHoldLock): Promise<boolean> {
+  const [held] = q.hold === 'refresh'
+    ? await exec.executeRaw(OVERDUE_HOLD_LOCK_SQL.refresh, [q.id])
+    : await exec.executeRaw(OVERDUE_HOLD_LOCK_SQL.import, [q.id, q.importFrom, q.maxWaitMs]);
+  return !!held;
 }
 
 // The persistence consumer's recovery scan runs this text; its indentation is the consumer's, byte for byte as master sent it.

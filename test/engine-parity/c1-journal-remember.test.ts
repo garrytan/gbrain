@@ -644,9 +644,11 @@ describe('engine parity: the preparation-attempt floor on a brain without manage
 
   // A real consumer whose preparer never settles. PGLite and Postgres run it through: the overrun floors the counter and the
   // next consumer's claim ends the request preparation_stalled, with equal receipts. The Rust arm is a gap pin, outside the
-  // strict tally: "Rust consumer tick refuses at idle_probe and deferred_expiry (C1 blocker)". Its tick refuses at exactly
-  // those two phases before any claim, so the floor is never reached; a third refusing site, a changed refusal or a served
-  // site fails it, and the pin is then replaced by the Rust arm of the full case.
+  // strict tally: "Rust consumer tick refuses at idle_probe and at the preparation-deadline release (C1 blocker)". Its tick
+  // claims and prepares, and the overrun floors the counter at the limit, but releasing the overrun claim
+  // (releaseUnpublishedClaim) refuses, so the request stays running and no next claim can end it; its idle probe refuses
+  // too. A third refusing site, a changed refusal or a served site fails it, and the pin is then replaced by the Rust arm
+  // of the full case.
   test('a preparation that outlives the ceiling is floored, and the next claim ends it preparation_stalled', async () => {
     const ran: ParityBackend[] = [];
     const receipts: Array<{ backend: ParityBackend; receipt: unknown }> = [];
@@ -681,10 +683,11 @@ describe('engine parity: the preparation-attempt floor on a brain without manage
           .sort((a, b) => String(a.phase).localeCompare(String(b.phase)));
         const refusal = "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
         expect({ state: row.state, attempts: Number(row.preparation_attempts ?? 0), sites, others: others.map(String) }).toEqual({
-          state: 'queued', attempts: 0, others: [],
+          state: 'running', attempts: 3, others: [],
           sites: [
-            { phase: 'deferred_expiry', code: 'engine_capability_missing', message: refusal },
             { phase: 'idle_probe', code: 'engine_capability_missing', message: refusal },
+            { phase: null, code: 'engine_capability_missing',
+              message: "This brain's engine does not support releaseUnpublishedClaim yet (it needs the persistence_journal capability), so nothing ran." },
           ],
         });
         continue;

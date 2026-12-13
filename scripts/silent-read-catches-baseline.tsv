@@ -1399,7 +1399,6 @@ src/core/persistence/put-page-screen.ts#unchangedPutPage	capability_refusal_swal
 src/core/persistence/put-page-screen.ts#unchangedPutPage	catch_empty	1
 src/core/persistence/recovery-resolve.ts#scanStuckRecoveries	promise_catch_empty	1
 src/core/persistence/refresh-barrier.ts#deferredWaiting	capability_refusal_swallowed	1
-src/core/persistence/refresh-barrier.ts#expireDeferredWrites	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/refresh-retry-hint.ts#refreshRetryHint	capability_refusal_swallowed	1
 src/core/persistence/refresh-retry-hint.ts#refreshRetryHint	promise_catch_empty	1
 src/core/persistence/resolve-paths.ts#resolveSourcePaths	promise_catch_empty	1

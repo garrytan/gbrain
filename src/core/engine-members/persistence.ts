@@ -34,7 +34,7 @@ import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal
 
 import type { WriteRequestGroupInsert, WriteCancellation, WriteCancelResult, WriteRequestListFilter } from '../engine-sql/persistence-journal.ts';
 
-import type { OverdueHoldKind } from '../engine-sql/persistence-owner-scans.ts';
+import type { OverdueHoldKind, OverdueHoldLock } from '../engine-sql/persistence-owner-scans.ts';
 
 import type { GenerationActivationRow, GenerationAttemptCount, GenerationLedgerRow, GenerationRowKey, GenerationValveRow, HeldGenerationInputRow, HeldInputRow, LiveGenerationRow } from '../engine-sql/derived-generations.ts';
 import type { GenerationActivationRecord, GenerationActivationState, GenerationOrphanRow, PendingGenerationMemberRow } from '../engine-sql/generation-activations.ts';
@@ -118,6 +118,10 @@ export interface PersistenceMembers {
   listGenerationOrphanCandidates(sourceIds: readonly string[], kind: string | null): Promise<GenerationOrphanRow[]>;
   listGenerationSourceIncarnations(sourceIds: readonly string[]): Promise<SourceIncarnationListRow[]>;
   listOverdueHeldWrites<R = Record<string, unknown>>(hostId: string, maxWaitMs: number, hold: OverdueHoldKind, opts?: { signal?: AbortSignal }): Promise<R[]>;
+  /** The refresh-barrier wait limit in ms (`persistence.refresh_barrier_max_wait_ms` when a positive integer of at most 15 digits, else 900000). */
+  readRefreshBarrierMaxWaitMs(opts?: { signal?: AbortSignal }): Promise<number>;
+  /** In the expiry's transaction: whether the scanned hold still stands, locking what the completion depends on. */
+  lockOverdueHold(q: OverdueHoldLock): Promise<boolean>;
   listOwnerRecoveryHeads<R = Record<string, unknown>>(hostId: string, excluded: readonly string[], opts?: { signal?: AbortSignal; direct?: boolean }): Promise<R[]>;
   listSourceLastCommits(sourceIds: readonly string[]): Promise<{ last_commit: string | null }[]>;
   writerReleaseStore(): Promise<import('../engine-sql/writer-release.ts').WriterReleaseStore>;
