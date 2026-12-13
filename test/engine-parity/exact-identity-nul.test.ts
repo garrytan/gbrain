@@ -20,14 +20,22 @@
  *    listEntityKeyRows, listRestrictedIdentityMembers, applyIdentityDecisions) are not served by the Rust engine arm yet, so
  *    no arm can run them here; the store tests in rust/crates/gbrain-store pin the same error for them.
  *  - Seam: none; typed methods only. Each case compares the whole settled outcome (value, or code and message).
+ *  - Named difference, `applyIdentityDecisions` `decided_at`: the two SQL engines split on a NUL there. PGLite binds the
+ *    text and refuses it with 22021. The Postgres engine never sends the text: postgres.js serializes a timestamptz
+ *    parameter as `new Date(text).toISOString()`, and the JavaScript date parser reads the text only up to the NUL. So
+ *    the server stores the instant written before the NUL (a time or date after it is dropped, to the millisecond
+ *    otherwise), and text with nothing readable before the NUL rejects in the client (RangeError `Invalid Date`) before
+ *    anything is sent.
+ *    The Rust store follows PGLite (rust/crates/gbrain-store/tests/entity_identities.rs pins its 22021); the Rust
+ *    engine arm does not serve the member yet. The last case pins each arm's real outcome rather than comparing arms.
  */
-import { describe, expect } from 'bun:test';
-import { parityArms } from './harness.ts';
+import { describe, expect, test } from 'bun:test';
+import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms, resetArm } = parityArms(testBackends());
 
 type Opts = Parameters<BrainEngine['listExactIdentityCandidates']>[0];
 type Probes = Opts['probes'];
@@ -139,4 +147,47 @@ describe('engine parity: a NUL byte in an exact identity probe', () => {
     expect(view).toEqual({ sourceId: NUL_REFUSAL, slug: NUL_REFUSAL, clean: { value: [] } });
     return view;
   });
+
+  // Each decided_at text, by what it probes: a NUL after a whole time, a NUL with more text after it, a NUL before
+  // the time part of the same instant, and a NUL before anything.
+  const DECIDED_AT = {
+    trailing: '2026-03-15T12:34:56.789Z\u0000',
+    textAfter: '2026-03-15T12:34:56.789Z\u00002027-01-01T00:00:00Z',
+    beforeTime: '2026-03-15\u0000T12:34:56.789Z',
+    leading: '\u00002026-03-15T12:34:56.789Z',
+  };
+  const SPLIT: Record<ParityBackend, Record<keyof typeof DECIDED_AT, unknown>> = {
+    pglite: { trailing: NUL_REFUSAL, textAfter: NUL_REFUSAL, beforeTime: NUL_REFUSAL, leading: NUL_REFUSAL },
+    postgres: {
+      trailing: { stored: '2026-03-15 12:34:56.789+00' },
+      textAfter: { stored: '2026-03-15 12:34:56.789+00' },
+      beforeTime: { stored: '2026-03-15 00:00:00+00' },
+      leading: { code: null, name: 'RangeError', message: 'Invalid Date' },
+    },
+    rust: Object.fromEntries(Object.keys(DECIDED_AT).map(k => [k, { code: 'engine_capability_missing' }])) as Record<keyof typeof DECIDED_AT, unknown>,
+  };
+
+  test('applyIdentityDecisions: a NUL in decided_at splits the SQL engines (PGLite refuses with 22021, Postgres stores the instant before the NUL); each arm is pinned', async () => {
+    const seen: Partial<Record<ParityBackend, Record<string, unknown>>> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const view: Record<string, unknown> = {};
+      for (const [i, [name, decided_at]] of Object.entries(DECIDED_AT).entries()) {
+        const decision_id = `${i}`.padStart(16, '0');
+        const write = await arm.engine.applyIdentityDecisions({ upsert: [{ decision_id, verdict: 'different', group_id: null, entity_id: null, canonical: null,
+          members: [{ source_id: 'default', slug: 'people/alice-example' }, { source_id: 'default', slug: 'people/bob-example' }],
+          decided_by: 'owner', decided_at, origin: 'database', home_source_id: null, git_blob: null, evidence: null }] }).then(() => null, (error: unknown) => error);
+        if (write === null) {
+          // Read back outside the write's catch, so a read refusal is never taken for the write's outcome.
+          view[name] = { stored: (await arm.engine.listIdentityDecisions()).decisions.find(d => d.decision_id === decision_id)?.decided_at };
+          continue;
+        }
+        const e = write as { code?: unknown; name?: unknown; message?: unknown };
+        view[name] = e.code === 'engine_capability_missing' ? { code: e.code }
+          : e.code === '22021' ? { code: e.code, message: e.message } : { code: e.code ?? null, name: e.name, message: e.message };
+      }
+      seen[arm.backend] = view;
+    }
+    expect(seen).toEqual(Object.fromEntries(Object.keys(seen).map(b => [b, SPLIT[b as ParityBackend]])));
+  }, 120_000);
 });
