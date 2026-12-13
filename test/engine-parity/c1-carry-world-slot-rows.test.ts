@@ -45,10 +45,10 @@ parityTest('world slot reads keep private and other-source rows hidden for an an
 });
 
 parityTest('anonymous remote recall returns the same readable claim as CLI recall', {
-  methods: ['insertFacts', 'listSlotRows', 'readRowTrustRows'],
+  methods: ['insertFacts', 'listSlotRows'],
 }, async engine => {
   const claim = 'Alice Example prefers green tea.';
-  await engine.insertFacts([{ fact: claim, entity_slug: ENTITY, visibility: 'world', source: 'manual', valid_from: new Date('2024-01-10T00:00:00Z'), row_num: 1, source_markdown_slug: 'notes/example' },
+  await engine.insertFacts([{ fact: claim, entity_slug: ENTITY, visibility: 'world', source: 'manual', row_num: 1, source_markdown_slug: 'notes/example' },
     { fact: 'Alice Example keeps a private note.', entity_slug: ENTITY, visibility: 'private', source: 'manual', row_num: 2, source_markdown_slug: 'notes/example' }], { source_id: 'default' });
   let output = '';
   const original = process.stdout.write;
@@ -76,16 +76,23 @@ for (const [name, access] of [
   ['member widening', { identity: ['member:alice-example'] }],
   ['private grants', { privateFactSources: ['default'] }],
   ['lineage', { identity: ['member:alice-example'], lineage: true }],
-  ['sibling pool', {}],
 ] as const) parityTest(`world slot boundary retains named refusal for ${name}`, {
-  methods: [name === 'sibling pool' ? 'listPoolEntityPairs' : 'listSlotRows'],
+  methods: ['listSlotRows'],
 }, async (engine, backend) => {
-  const read = () => withCallerAccess(access, () => name === 'sibling pool'
-    ? engine.listPoolEntityPairs(scope, {}) : engine.listSlotRows(scope, slots));
+  const read = () => withCallerAccess(access, () => engine.listSlotRows(scope, slots));
   if (backend !== 'rust') { await read(); return []; }
   try { await read(); } catch (error) {
     expect(error).toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
     throw error;
   }
   throw new Error(`Rust must refuse ${name}`);
+});
+
+parityTest('world slot change does not enable sibling world pools', { methods: ['listPoolEntityPairs'] }, async (engine, backend) => {
+  if (backend !== 'rust') return await engine.listPoolEntityPairs(scope, {});
+  try { await engine.listPoolEntityPairs(scope, {}); } catch (error) {
+    expect(error).toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
+    throw error;
+  }
+  throw new Error('Rust must refuse sibling pool');
 });
