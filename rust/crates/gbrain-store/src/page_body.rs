@@ -502,7 +502,7 @@ fn body_error(detail: Value) -> StoreError {
     StoreError::new(INVALID_STATE, format!("page_body:{detail}"))
 }
 
-fn to_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {

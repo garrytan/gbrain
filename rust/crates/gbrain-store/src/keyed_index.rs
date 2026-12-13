@@ -102,10 +102,45 @@ fn family_of(key: &[u8]) -> Option<Family> {
         keys::LINK_QUERIES if is_transition_key(key) => Some(Family::Transition),
         keys::PAGE_BODY => match *key.get(1)? {
             crate::page_body::MANIFEST if key.len() == MANIFEST_KEY_LEN => Some(Family::Manifest),
-            crate::page_body::STAGING_TEXT if key.len() > 2 + SHA_LEN => Some(Family::StagingText),
+            crate::page_body::STAGING_TEXT if is_staging_text_key(key) => Some(Family::StagingText),
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// The length of a staging id: a lowercase uuid in its 8-4-4-4-12 text form.
+const STAGING_ID_LEN: usize = 36;
+
+/// Whether a `b 0x07` key is a recorded text's as the store writes it: the two-byte tag, a lowercase uuid staging id
+/// (`page_body::norm_uuid`) and a sha256.
+fn is_staging_text_key(key: &[u8]) -> bool {
+    key.len() == 2 + STAGING_ID_LEN + SHA_LEN
+        && std::str::from_utf8(&key[2..2 + STAGING_ID_LEN])
+            .is_ok_and(|id| crate::env::is_uuid(id) && !id.bytes().any(|b| b.is_ascii_uppercase()))
+}
+
+/// The page-body family of a record under [`segment_ref_families`], or `store_corrupt` naming its key: a key the store
+/// never writes there is damage, and skipping it would leave its text out of the segment-text entries, where the purge
+/// would then delete a text a page still reads.
+fn segment_ref_family(key: &[u8]) -> Result<Family> {
+    match family_of(key) {
+        Some(family @ (Family::Manifest | Family::StagingText)) => Ok(family),
+        _ => {
+            let what = if key.get(1) == Some(&crate::page_body::MANIFEST) {
+                "manifest row"
+            } else {
+                "recorded text"
+            };
+            Err(StoreError::new(
+                crate::error::STORE_CORRUPT,
+                format!(
+                    "a page body {what} has a damaged key ({} bytes): {}; the segment-text entries were not built and nothing was changed",
+                    key.len(),
+                    crate::page_body::to_hex(key)
+                ),
+            ))
+        }
     }
 }
 
@@ -531,10 +566,9 @@ pub(crate) fn build_segment_refs(tx: &mut dyn KvWrite) -> Result<()> {
     for prefix in segment_ref_families() {
         for_each_page(tx, &prefix, &mut |tx, page| {
             for (key, value) in page {
-                if let Some(family) = family_of(&key) {
-                    for entry in entries_of(family, &key, Some(&value))? {
-                        tx.put(&entry, &[])?;
-                    }
+                let family = segment_ref_family(&key)?;
+                for entry in entries_of(family, &key, Some(&value))? {
+                    tx.put(&entry, &[])?;
                 }
             }
             Ok(())
