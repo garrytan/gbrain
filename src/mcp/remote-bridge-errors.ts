@@ -111,6 +111,17 @@ function reasonFix(e: RemoteMcpError, opts: { clientId?: string; timeoutMs: numb
   }
 }
 
+/**
+ * A write the bridge can make safe to resend after a lost answer: a journaled persistence mutation, or any other
+ * mutation that takes an optional `request_id` and answers a repeat of it with the first result (log_action,
+ * policy_reserve, correct, forget_fact, household_add, household_mark, promote_guest_note, unwatch, run_skillopt).
+ * Without one, a resend acts twice.
+ */
+export function bridgeKeysWrite(name: string, op: OperationMeta | undefined): boolean {
+  // A required request_id names another request (cancel_write_request, watch_write_request), not a replay key.
+  return isPersistenceIpcMutation(name) || (op?.mutating === true && op.params?.request_id !== undefined && op.params.request_id.required !== true);
+}
+
 /** What a lost acknowledgment allows before any replay, by what the operation is. */
 function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | undefined): Partial<ReasonFix> & { extra: Record<string, unknown> } | null {
   const status = e.detail?.submission_status;
@@ -125,6 +136,11 @@ function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | unde
       recovery: `Retry the same call with the same request_id (${requestId}), or check get_write_request first; do not generate a new ID.`,
       fix: action({ mcp: { tool: 'get_write_request', arguments: { request_id: requestId } }, argv: ['gbrain', 'write-request', '--', requestId], actor: 'agent',
         why: 'Read-only: the receipt says whether the write committed; a resend with the same request_id returns that receipt instead of writing twice.' }) };
+  }
+  if (requestId && bridgeKeysWrite(name, op)) {
+    return { code: 'write_outcome_unknown', retryable: false, extra: { ...extra, detail: 'delivery_unknown' },
+      why: `${name} reached the brain host, but its answer was lost, so whether it took effect is unknown.`,
+      recovery: `Retry the same call with request_id ${requestId} added to its arguments: the brain host answers a repeat of that request_id with the first result instead of acting twice. Do not resend without it, and do not generate a new ID.` };
   }
   if (op && op.idempotent !== false) {
     return { extra, retryable: true, recovery: `${name} is idempotent, so resending the same call once gives one effect.` };

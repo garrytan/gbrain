@@ -27,11 +27,10 @@ import { suggestNearest } from '../core/levenshtein.ts';
 import { forwardRemoteToolCall, listRemoteToolDefs, RemoteMcpError, type RemoteToolDefs } from '../core/mcp-client.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
-import { isPersistenceIpcMutation } from '../core/persistence/ipc.ts';
 import { VERSION } from '../version.ts';
 import { hiddenToolHint, paramNotOnSurface } from './hidden-tool-hint.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstructions } from './instructions.ts';
-import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
+import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeKeysWrite, bridgeListFailure, bridgeRefusal, endpointLabel, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
 import { BRIDGE_STDIO_CLIENT_NAME, COMPACT_CATALOG_CAP } from './result-rows.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
 import { allowedOpNames, clampSurface, CORE_OPS, createStdioSurfaceState, filterOpsForSurface, isToolPackName, packOps, readForceSurfaceEnv, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, TOOL_PACK_NAMES, type McpSurface } from './surface.ts';
@@ -631,7 +630,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const relay = async (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined): Promise<CallToolResult> => {
     const op = byName.get(name);
     const audience = meta?.on_behalf_of !== undefined;
-    const baseArgs = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
+    const baseArgs = bridgeKeysWrite(name, op) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
     const { sent, localAreaFilter } = name === 'request_tools'
       ? prepareNarrowAreaRelay(baseArgs, bridgeCatalogBounds(session).allowedOps)
       : { sent: baseArgs, localAreaFilter: undefined };
@@ -645,7 +644,10 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       });
     } catch (e) {
       if (!(e instanceof RemoteMcpError)) throw e;
-      return bridgeCallFailure(e, name, op, errCtx) as CallToolResult;
+      // forwardRemoteToolCall keeps the request_id only for journaled writes; a keyed write's own replay needs it too.
+      const lost = !e.detail?.request_id && typeof sent.request_id === 'string' && bridgeKeysWrite(name, op)
+        ? new RemoteMcpError(e.reason, e.message, { ...e.detail, request_id: sent.request_id }) : e;
+      return bridgeCallFailure(lost, name, op, errCtx) as CallToolResult;
     } finally {
       writes.delete(id);
     }
