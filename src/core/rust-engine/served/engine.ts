@@ -170,10 +170,13 @@ async function runTransaction<T>(engine: object, connection: ServedConnection, f
   for (let attempt = 1; ; attempt++) {
     const rerunOf = runRef.begun;
     runRef.begun = undefined;
-    const outcome = await runTransactionOnce(engine, connection, fn, opts, parent, parentHeld, { rerunOf, begun: runRef })
+    // What this attempt came to is read from this attempt's own record (`lost`), never from the error it ended with: a callback may throw
+    // the same Error object in every attempt, or a value that is not an object, and a mark kept on the error would follow it.
+    const attemptRun: AttemptRun = { rerunOf, begun: runRef, lost: false };
+    const outcome = await runTransactionOnce(engine, connection, fn, opts, parent, parentHeld, attemptRun)
       .then(value => ({ value }), (error: unknown) => ({ error }));
     if (!('error' in outcome)) return outcome.value;
-    if (!(lostCommit(outcome.error) || lostRuns.has(outcome.error as object)) || rollbackFailures.has(outcome.error as object)) throw outcome.error;
+    if (!(lostCommit(outcome.error) || attemptRun.lost) || rollbackFailures.has(outcome.error as object)) throw outcome.error;
     if (attempt > SERVED_TRANSACTION_RETRIES) throw servedTransactionContention(attempt);
     // A run over the wire holds its snapshot for round trips, so writers that lost together would meet again at once:
     // wait a random, growing pause first (up to 5, 10, 20 ... 160 ms), so the next run starts after the winner's commit.
@@ -198,15 +201,16 @@ function rolledBackLost(error: unknown): boolean {
 /** Rollback failures this client raised: never run again, whatever their code. */
 const rollbackFailures = new WeakSet<object>();
 /**
- * Errors a callback ended with after the server answered its rollback as a lost commit: the run kept nothing, whatever the
- * callback made of the doomed call's error (it may have wrapped it), so the call runs again as in process, where the store
- * is asked whether the transaction was doomed (optimistic-transaction.ts).
+ * One attempt of a top-level transaction. `rerunOf` names the run it repeats, `begun` receives the server transaction it opened, and
+ * `lost` is set when the callback failed and the server answered that attempt's rollback as a lost commit: the run kept nothing,
+ * whatever the callback made of the doomed call's error (it may have wrapped it, or thrown something that is not an object), so
+ * the call runs again as in process, where the store is asked whether the transaction was doomed (optimistic-transaction.ts).
  */
-const lostRuns = new WeakSet<object>();
+interface AttemptRun { rerunOf?: string; begun: { begun?: string }; lost: boolean }
 
 async function runTransactionOnce<T>(engine: object, connection: ServedConnection, fn: (tx: BrainEngine) => Promise<T>,
   opts: TransactionOptions | undefined, parent?: string, parentHeld: HeldPageKeys | null = null,
-  rerun?: { rerunOf?: string; begun: { begun?: string } }): Promise<T> {
+  rerun?: AttemptRun): Promise<T> {
   // As PGLite and Postgres end it (postgres-engine/transaction-abort.ts): an AbortError, before anything begins.
   if (opts?.signal?.aborted) throw transactionAborted(opts.signal);
   // As PGLite and Postgres refuse it (page-state/transactions.ts `openNested`): a nested transaction opened through an
@@ -228,7 +232,7 @@ async function runTransactionOnce<T>(engine: object, connection: ServedConnectio
     // A lost commit is a known outcome (nothing was kept), so the callback's error stands and a doomed run runs again.
     try { await connection.txn('rollback', { txn: ref }); } catch (rollback) {
       if (!rolledBackLost(rollback)) { const failure = rollbackFailure(rollback, error); if (failure && typeof failure === 'object') rollbackFailures.add(failure); throw failure; }
-      if (error && typeof error === 'object') lostRuns.add(error);
+      if (rerun) rerun.lost = true;
     }
     throw error;
   }
