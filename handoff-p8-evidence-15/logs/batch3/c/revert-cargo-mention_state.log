@@ -1,0 +1,28 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 55.84s
+     Running tests/mention_state.rs (target/debug/build/gbrain-store/f159010b9e918350/out/mention_state-f159010b9e918350)
+
+running 5 tests
+test a_nul_byte_in_a_bound_text_is_refused_as_postgres_refuses_it_before_any_other_error ... FAILED
+test status_rows_bump_generations_keep_fingerprints_and_refuse_bad_states ... ok
+test page_state_makes_a_page_current_until_its_content_or_a_reset_moves_it ... ok
+test a_tail_reset_marks_the_pages_after_an_id_and_the_listed_pages_due ... ok
+test entries_and_plain_mention_links_are_kept_and_removed_per_source ... ok
+
+failures:
+
+---- a_nul_byte_in_a_bound_text_is_refused_as_postgres_refuses_it_before_any_other_error stdout ----
+
+thread 'a_nul_byte_in_a_bound_text_is_refused_as_postgres_refuses_it_before_any_other_error' (1233168) panicked at crates/gbrain-store/tests/mention_state.rs:292:9:
+assertion `left == right` failed
+  left: StoreError { code: "invalid_argument", message: "scrubPurgedGazetteerEntries: invalid byte sequence for encoding \"UTF8\": 0x00" }
+ right: StoreError { code: "invalid_byte_sequence", message: "invalid byte sequence for encoding \"UTF8\": 0x00" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_nul_byte_in_a_bound_text_is_refused_as_postgres_refuses_it_before_any_other_error
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p gbrain-store --test mention_state`

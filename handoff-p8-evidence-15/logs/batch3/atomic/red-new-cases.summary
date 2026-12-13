@@ -1,0 +1,5 @@
+rc=1
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows outside a transaction keeps the earlier batches when a later batch is refused [197.50ms]
+[rust arm] test/engine-parity/segmented-body.test.ts: 24 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows outside a transaction keeps the earlier batches when a later batch is refused [197.50ms]
+=== TOTAL: 26 pass, 1 fail, rc=1 (1 shared + 0 serial processes)

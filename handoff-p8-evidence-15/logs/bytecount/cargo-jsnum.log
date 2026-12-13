@@ -1,0 +1,53 @@
+   Compiling version_check v0.9.5
+   Compiling libc v0.2.191
+   Compiling proc-macro2 v1.0.107
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling quote v1.0.47
+   Compiling rand_core v0.10.1
+   Compiling unicode-ident v1.0.27
+   Compiling getrandom v0.4.3
+   Compiling serde_core v1.0.230
+   Compiling autocfg v1.5.1
+   Compiling zmij v1.0.23
+   Compiling cpufeatures v0.3.1
+   Compiling generic-array v0.14.7
+   Compiling equivalent v1.0.3
+   Compiling serde_json v1.0.157
+   Compiling serde v1.0.230
+   Compiling redb v4.6.0
+   Compiling hashbrown v0.17.1
+   Compiling getrandom v0.3.4
+   Compiling num-traits v0.2.19
+   Compiling chacha20 v0.10.2
+   Compiling rand_xorshift v0.5.0
+   Compiling syn v3.0.10
+   Compiling cpufeatures v0.2.17
+   Compiling foldhash v0.2.0
+   Compiling tinyvec v1.13.3
+   Compiling indexmap v2.14.2
+   Compiling bitflags v2.13.2
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling unarray v0.1.4
+   Compiling memchr v2.8.3
+   Compiling digest v0.10.7
+   Compiling core_detect v1.0.0
+   Compiling itoa v1.0.19
+   Compiling regex-syntax v0.8.12
+   Compiling sha2 v0.10.9
+   Compiling rand v0.10.4
+   Compiling unicode-normalization v0.1.26
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-bc/rust/crates/gbrain-sim)
+   Compiling serde_derive v1.0.230
+   Compiling proptest v1.12.0
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-bc/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 10s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 2 tests
+test js_number::tests::counts_json_strings_and_containers_as_stringify_does ... ok
+test js_number::tests::prints_every_number_as_javascript_does ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1796 filtered out; finished in 0.00s
+

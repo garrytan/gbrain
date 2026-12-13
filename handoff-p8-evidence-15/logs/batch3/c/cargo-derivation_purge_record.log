@@ -1,0 +1,17 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
+     Running tests/derivation_purge_record.rs (target/debug/build/gbrain-store/08200f5584699ada/out/derivation_purge_record-08200f5584699ada)
+
+running 9 tests
+test a_nul_byte_in_a_sweep_text_is_refused_as_postgres_refuses_it_in_bind_order ... ok
+test a_sweep_refuses_a_batch_of_no_rows_and_a_request_id_that_is_no_uuid ... ok
+test a_recorded_sweep_reads_pending_and_a_second_record_of_the_request_keeps_nothing ... ok
+test a_row_the_sweep_drops_reaches_neither_the_check_constraints_nor_the_conflict_handling ... ok
+test a_record_refuses_what_postgres_refuses ... ok
+test a_request_id_is_one_request_in_every_spelling_postgres_reads_as_a_uuid ... ok
+test a_sweep_walks_one_batch_per_call_deletes_the_rows_holding_the_claim_and_ends_with_its_record_deleted ... ok
+test a_derivation_write_the_sweep_would_delete_and_that_holds_the_claim_is_dropped_and_counted ... ok
+test a_sweep_walks_the_named_request_first_and_never_another_sources_record ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+

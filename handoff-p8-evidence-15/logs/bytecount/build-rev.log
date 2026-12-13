@@ -1,0 +1,37 @@
+$ bun rust/scripts/build.ts
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-bc/rust/crates/gbrain-napi)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-bc/rust/crates/gbrain-store)
+warning: function `js_number_text` is never used
+  --> crates/gbrain-store/src/js_number.rs:15:15
+   |
+15 | pub(crate) fn js_number_text(value: f64) -> String {
+   |               ^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `js_number_len` is never used
+  --> crates/gbrain-store/src/js_number.rs:57:4
+   |
+57 | fn js_number_len(value: f64) -> usize {
+   |    ^^^^^^^^^^^^^
+
+warning: function `js_json_len` is never used
+  --> crates/gbrain-store/src/js_number.rs:68:15
+   |
+68 | pub(crate) fn js_json_len(value: &Value) -> usize {
+   |               ^^^^^^^^^^^
+
+warning: function `js_string_len` is never used
+  --> crates/gbrain-store/src/js_number.rs:94:4
+   |
+94 | fn js_string_len(text: &str) -> usize {
+   |    ^^^^^^^^^^^^^
+
+warning: `gbrain-store` (lib) generated 4 warnings
+    Finished `release` profile [optimized] target(s) in 4m 45s
+
+Built /var/tmp/p8/wt-bc/rust/target/addon/gbrain_engine.linux-x64-glibc.node
+Point gbrain at it with:
+
+  export GBRAIN_RUST_ENGINE_ADDON=/var/tmp/p8/wt-bc/rust/target/addon/gbrain_engine.linux-x64-glibc.node
+rc=0

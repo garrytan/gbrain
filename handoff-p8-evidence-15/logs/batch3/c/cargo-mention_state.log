@@ -1,0 +1,13 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 57.59s
+     Running tests/mention_state.rs (target/debug/build/gbrain-store/f159010b9e918350/out/mention_state-f159010b9e918350)
+
+running 5 tests
+test status_rows_bump_generations_keep_fingerprints_and_refuse_bad_states ... ok
+test a_nul_byte_in_a_bound_text_is_refused_as_postgres_refuses_it_before_any_other_error ... ok
+test entries_and_plain_mention_links_are_kept_and_removed_per_source ... ok
+test page_state_makes_a_page_current_until_its_content_or_a_reset_moves_it ... ok
+test a_tail_reset_marks_the_pages_after_an_id_and_the_listed_pages_due ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+

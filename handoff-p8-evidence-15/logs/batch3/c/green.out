@@ -1,0 +1,12 @@
+rc=1
+[rust arm] test/engine-parity/page-purge-scrubs-direct.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+(fail) derivation sweep refuses a NUL in the source or an id with 22021, in bind order against a malformed id [91.58ms]
+[rust arm] test/engine-parity/derivation-sweep-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-sweep-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageSegmentTexts and readSegmentTexts refuse a NUL source or staging id, staging id first, and bind nothing for an empty list [100.44ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging refuses a NUL in any text, in bind order against a malformed uuid [98.12ms]
+[rust arm] test/engine-parity/segmented-body.test.ts: 18 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+(fail) derivation sweep refuses a NUL in the source or an id with 22021, in bind order against a malformed id [91.58ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageSegmentTexts and readSegmentTexts refuse a NUL source or staging id, staging id first, and bind nothing for an empty list [100.44ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging refuses a NUL in any text, in bind order against a malformed uuid [98.12ms]
+=== TOTAL: 30 pass, 3 fail, rc=1 (4 shared + 0 serial processes)

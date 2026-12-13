@@ -1,0 +1,387 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-en-us-sql-collation.test.ts:
+(pass) doctor access member and group ordering is byte stable on en_US [1.71ms]
+(pass) handover member source ordering is byte stable on en_US [1.49ms]
+(pass) owed purge records order fingerprints by bytes on en_US [0.82ms]
+(pass) managed rewritten holds preserve C keyset and result ordering on en_US [1.44ms]
+(pass) managed cursor timestamp tie-breaker is byte stable on en_US [1.37ms]
+89 |   for (const alias of ['a-c', 'ab']) await sql!.unsafe(`INSERT INTO page_aliases VALUES ($1, 'notes/alpha', 'ab', 'frontmatter')`, [alias]);
+90 | }
+91 | test.skipIf(skip)('link page metadata lists pages in master\'s database-collation order on en_US', async () => {
+92 |   await seedMasterOrder();
+93 |   expect((await listLinkPageMetadata({ executeRaw: raw } as never)).map(row => `${row.source_id} ${row.slug}`))
+94 |     .toEqual(EN_US_SOURCES.flatMap(source => EN_US_SLUGS.map(slug => `${source} ${slug}`)));
+          ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "ab notes/ab",
+-   "ab notes/a-c",
+-   "ab notes/alpha",
+-   "ab notes/Zeta",
+-   "a-c notes/ab",
++   "a-c notes/Zeta",
+    "a-c notes/a-c",
++   "a-c notes/ab",
+    "a-c notes/alpha",
+-   "a-c notes/Zeta",
++   "ab notes/Zeta",
++   "ab notes/a-c",
++   "ab notes/ab",
++   "ab notes/alpha",
+  ]
+
+- Expected  - 6
++ Received  + 6
+
+      at <anonymous> (/var/tmp/p8/wt/test/carbon-en-us-sql-collation.test.ts:94:6)
+(fail) link page metadata lists pages in master's database-collation order on en_US [9.79ms]
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"type\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"title\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"frontmatter\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"page_aliases\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"sources\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"needs_rederive\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"take_proposals\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+94 |     .toEqual(EN_US_SOURCES.flatMap(source => EN_US_SLUGS.map(slug => `${source} ${slug}`)));
+95 |   expect((await listLinkPageMetadata({ executeRaw: raw } as never, 'ab')).map(row => row.slug)).toEqual(EN_US_SLUGS);
+96 | });
+97 | test.skipIf(skip)('link page metadata for a sync\'s slugs lists them in master\'s database-collation order on en_US', async () => {
+98 |   await seedMasterOrder();
+99 |   expect((await listLinkPageMetadataForSlugs({ executeRaw: raw } as never, 'ab', [...EN_US_SLUGS].reverse())).map(row => row.slug)).toEqual(EN_US_SLUGS);
+                                                                                                                                         ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "notes/ab",
++   "notes/Zeta",
+    "notes/a-c",
++   "notes/ab",
+    "notes/alpha",
+-   "notes/Zeta",
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt/test/carbon-en-us-sql-collation.test.ts:99:133)
+(fail) link page metadata for a sync's slugs lists them in master's database-collation order on en_US [7.06ms]
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"type\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"title\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"frontmatter\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"page_aliases\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"sources\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"needs_rederive\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"take_proposals\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+ 98 |   await seedMasterOrder();
+ 99 |   expect((await listLinkPageMetadataForSlugs({ executeRaw: raw } as never, 'ab', [...EN_US_SLUGS].reverse())).map(row => row.slug)).toEqual(EN_US_SLUGS);
+100 | });
+101 | test.skipIf(skip)('take proposal tombstones list by page slug in master\'s database-collation order on en_US', async () => {
+102 |   await seedMasterOrder();
+103 |   expect((await listTakeProposalTombstones({ executeRaw: raw } as never, 'ab', 'tombstone:')).map(row => row.slug)).toEqual(EN_US_SLUGS);
+                                                                                                                          ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "notes/ab",
++   "notes/Zeta",
+    "notes/a-c",
++   "notes/ab",
+    "notes/alpha",
+-   "notes/Zeta",
+  ]
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt/test/carbon-en-us-sql-collation.test.ts:103:117)
+(fail) take proposal tombstones list by page slug in master's database-collation order on en_US [6.98ms]
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"type\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"title\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"frontmatter\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"page_aliases\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"sources\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"needs_rederive\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"take_proposals\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+103 |   expect((await listTakeProposalTombstones({ executeRaw: raw } as never, 'ab', 'tombstone:')).map(row => row.slug)).toEqual(EN_US_SLUGS);
+104 | });
+105 | test.skipIf(skip)('readAliases on the SQL engines lists aliases and their pages in master\'s database-collation order on en_US', async () => {
+106 |   await seedMasterOrder();
+107 |   const got = await readAliases(raw as never, ['ab', 'acme', 'a-c']);
+108 |   expect([...got.keys()]).toEqual(['ab', 'a-c', 'acme']);
+                                ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "ab",
+    "a-c",
++   "ab",
+    "acme",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/carbon-en-us-sql-collation.test.ts:108:27)
+(fail) readAliases on the SQL engines lists aliases and their pages in master's database-collation order on en_US [7.22ms]
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"type\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"title\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"frontmatter\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"page_aliases\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"sources\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"needs_rederive\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"take_proposals\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+109 |   expect(got.get('acme')!.map(ref => `${ref.source_id} ${ref.slug}`)).toEqual(EN_US_SOURCES.flatMap(source => EN_US_SLUGS.map(slug => `${source} ${slug}`)));
+110 | });
+111 | test.skipIf(skip)('a local all-sources entity lookup takes the first live source in master\'s database-collation order on en_US', async () => {
+112 |   await seedMasterOrder();
+113 |   const ctx = { remote: false, sourceId: ALL_SOURCES, engine: { executeRaw: raw } } as unknown as OperationContext;
+114 |   expect(await entitySources(ctx, {}, 'entity')).toEqual({ sources: ['ab', 'a-c'], home: 'ab' });
+                                                       ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "home": "ab",
++   "home": "a-c",
+    "sources": [
+-     "ab",
+      "a-c",
++     "ab",
+    ],
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt/test/carbon-en-us-sql-collation.test.ts:114:50)
+(fail) a local all-sources entity lookup takes the first live source in master's database-collation order on en_US [5.17ms]
+
+ 5 pass
+ 5 fail
+ 12 expect() calls
+Ran 10 tests across 1 file. [232.00ms]

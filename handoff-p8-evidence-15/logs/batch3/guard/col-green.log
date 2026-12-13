@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/carbon-en-us-sql-collation.test.ts:
+(pass) doctor access member and group ordering is byte stable on en_US [1.43ms]
+(pass) handover member source ordering is byte stable on en_US [1.02ms]
+(pass) owed purge records order fingerprints by bytes on en_US [0.90ms]
+(pass) managed rewritten holds preserve C keyset and result ordering on en_US [1.45ms]
+(pass) managed cursor timestamp tie-breaker is byte stable on en_US [0.87ms]
+(pass) link page metadata lists pages in master's database-collation order on en_US [8.58ms]
+(pass) link page metadata for a sync's slugs lists them in master's database-collation order on en_US [0.78ms]
+(pass) take proposal tombstones list by page slug in master's database-collation order on en_US [0.59ms]
+(pass) readAliases on the SQL engines lists aliases and their pages in master's database-collation order on en_US [2.01ms]
+(pass) a local all-sources entity lookup takes the first live source in master's database-collation order on en_US [0.71ms]
+
+ 10 pass
+ 0 fail
+ 14 expect() calls
+Ran 10 tests across 1 file. [220.00ms]
+col rc=0

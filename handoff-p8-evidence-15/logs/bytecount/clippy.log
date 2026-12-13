@@ -1,0 +1,60 @@
+    Checking cfg-if v1.0.5
+    Checking libc v0.2.191
+    Checking typenum v1.20.1
+    Checking rand_core v0.10.1
+    Checking serde_core v1.0.230
+    Checking hashbrown v0.17.1
+    Checking equivalent v1.0.3
+    Checking zmij v1.0.23
+    Checking cpufeatures v0.2.17
+    Checking itoa v1.0.19
+    Checking memchr v2.8.3
+    Checking foldhash v0.2.0
+    Checking tinyvec v1.13.3
+    Checking cpufeatures v0.3.1
+    Checking chacha20 v0.10.2
+    Checking rand_xorshift v0.5.0
+    Checking num-traits v0.2.19
+    Checking core_detect v1.0.0
+    Checking regex-syntax v0.8.12
+    Checking unicode-normalization v0.1.26
+    Checking unarray v0.1.4
+    Checking indexmap v2.14.2
+    Checking bitflags v2.13.2
+    Checking gbrain-sim v0.0.0 (/var/tmp/p8/wt-bc/rust/crates/gbrain-sim)
+    Checking generic-array v0.14.7
+    Checking getrandom v0.4.3
+    Checking getrandom v0.3.4
+    Checking redb v4.6.0
+    Checking rand v0.10.4
+    Checking crypto-common v0.1.7
+    Checking block-buffer v0.10.4
+    Checking digest v0.10.7
+    Checking sha2 v0.10.9
+    Checking serde v1.0.230
+    Checking serde_json v1.0.157
+    Checking proptest v1.12.0
+    Checking gbrain-store v0.0.0 (/var/tmp/p8/wt-bc/rust/crates/gbrain-store)
+warning: this `if` statement can be collapsed
+    --> crates/gbrain-store/src/jobs.rs:1981:5
+     |
+1981 | /     if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&at) {
+1982 | |         if let Ok(at) = i64::try_from(at) {
+1983 | |             return Ok(at);
+1984 | |         }
+1985 | |     }
+     | |_____^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+     = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+     |
+1981 ~     if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&at)
+1982 ~         && let Ok(at) = i64::try_from(at) {
+1983 |             return Ok(at);
+1984 ~         }
+     |
+
+warning: `gbrain-store` (lib) generated 1 warning (run `cargo clippy --fix --lib -p gbrain-store -- ` to apply 1 suggestion)
+warning: `gbrain-store` (lib test) generated 1 warning (1 duplicate)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 45.92s

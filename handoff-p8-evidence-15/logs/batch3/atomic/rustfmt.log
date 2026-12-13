@@ -1,0 +1,12 @@
+Diff in /var/tmp/p8/wt/rust/crates/gbrain-store/tests/page_body.rs:244:
+     let mut clean = rows.clone();
+     clean[500].source_id = "default".into();
+     tx.stage_manifest_rows(&clean).unwrap();
+-    assert_eq!(staged_seqs(&tx, id, json!({"stagingId": STAGING})).len(), 501);
++    assert_eq!(
++        staged_seqs(&tx, id, json!({"stagingId": STAGING})).len(),
++        501
++    );
+     assert!(tx.stage_manifest_rows(&rows).is_err());
+     tx.commit_transaction().unwrap();
+     assert_eq!(

@@ -1,0 +1,10 @@
+lib rc=0
+page_body rc=0
+clippy rc=0
+fmt rc=0
+module-size rc=0
+function-size rc=0
+boundaries rc=1
+bounds-test rc=1
+regen rc=0
+lanes rc=0

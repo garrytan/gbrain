@@ -1,0 +1,520 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/segmented-body.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: segmented page bodies > a segmented page publishes generation 1 from staged texts and manifest rows [310.24ms]
+(pass) engine parity: segmented page bodies > a replace flips to generation 2, closes retired rows and refuses a stale generation [207.33ms]
+(pass) engine parity: segmented page bodies > sweepSegments deletes closed rows and unreferenced texts and expires stale stagings [213.07ms]
+(pass) engine parity: segmented page bodies > segment derivations upsert by (page, kind, occurrence), read in order and retire dead occurrences [179.52ms]
+(pass) engine parity: segmented page bodies, one call at a time > a segmented page publishes generation 1 from separate staging, manifest and flip calls [199.94ms]
+(pass) engine parity: segmented page bodies, one call at a time > a second generation closes retired occurrences and refuses a stale or spent staging [182.59ms]
+(pass) engine parity: segmented page bodies, one call at a time > a flip refuses a missing page, a skipped generation, an aborted staging and rows that do not tile the body [139.28ms]
+(pass) engine parity: segmented page bodies, one call at a time > a staging moves through its live states and refuses to revive once it ended [102.75ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment writes refuse what the tables refuse [147.00ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment derivations of a shell page upsert, read in order and retire without an outer transaction [137.32ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment chunks stage for the live or a later generation and refuse a stale, missing or unpublished target [186.82ms]
+(pass) engine parity: segmented page bodies, one call at a time > sealing a segmented page shows its chunks at the current revision, again after a replace that keeps older chunks [210.36ms]
+(pass) engine parity: segmented page bodies, one call at a time > a sealed segmented page is found by its title and timeline lead [244.53ms]
+(pass) engine parity: segmented page bodies, one call at a time > sealChunks refuses a segmented page and leaves its chunks as they were [201.47ms]
+(pass) engine parity: segmented page bodies, one call at a time > createVersion and getVersions preserve content_hash on segmented pages (both includeBody modes, setSegmentedVersionHash, shell) and inline control [252.75ms]
+(pass) engine parity: segmented page bodies, one call at a time > pageCollapseFacts reads a segmented page through its stored truth lead [149.35ms]
+(pass) engine parity: segmented page bodies, one call at a time > updateSlug of a segmented page versions it by reference with content_hash and then moves it, on PGLite and on the Rust store [189.68ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageSegmentTexts and readSegmentTexts refuse a NUL source or staging id, staging id first, and bind nothing for an empty list [83.46ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows refuses a NUL in any string of any row as unsupported Unicode (22P05), before a later cast error [83.80ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows reads a NUL per statement batch: one in a later batch comes after an earlier batch's cast error [221.81ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 0 in an opaque field [173.86ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 0 (-0) in an opaque field [151.99ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1 in an opaque field [152.87ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -1 in an opaque field [148.52ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 4294967295 in an opaque field [146.14ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 4294967296 in an opaque field [159.02ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -2147483648 in an opaque field [158.76ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -2147483649 in an opaque field [158.97ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in an opaque field [156.18ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 9007199254740991 in an opaque field [162.61ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -9007199254740991 in an opaque field [153.71ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 9007199254740992 in an opaque field [157.01ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 0.1 in an opaque field [162.67ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1.5 in an opaque field [140.60ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -1.5 in an opaque field [140.44ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 123456.789 in an opaque field [131.36ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1000000000000000 in an opaque field [134.87ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+      "code": "22P05",
+      "message": "unsupported Unicode escape sequence",
+    },
+    "onePastTheEdgeTwoStatements": {
+-     "code": "22003",
+-     "message": "value "2147483648" is out of range for type integer",
++     "code": "22P05",
++     "message": "unsupported Unicode escape sequence",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000000000 in an opaque field [149.50ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+      "code": "22P05",
+      "message": "unsupported Unicode escape sequence",
+    },
+    "onePastTheEdgeTwoStatements": {
+-     "code": "22003",
+-     "message": "value "2147483648" is out of range for type integer",
++     "code": "22P05",
++     "message": "unsupported Unicode escape sequence",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 100000000000000000000 in an opaque field [142.37ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 123456789012345680000 in an opaque field [140.74ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e+21 in an opaque field [140.35ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1.5e+300 in an opaque field [137.50ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1.7976931348623157e+308 in an opaque field [140.61ms]
+818 |   for (const [value, text] of NUMBER_SPELLINGS) {
+819 |     parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+820 |       { methods: ['stageManifestRows'] }, async (engine) => {
+821 |         expect(JSON.stringify(value)).toBe(text);
+822 |         const view = await edgeView(engine, { outline: [value] });
+823 |         expect(view).toEqual(EDGE_VIEW);
+                           ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+      "code": "22P05",
+      "message": "unsupported Unicode escape sequence",
+    },
+    "onePastTheEdgeTwoStatements": {
+-     "code": "22003",
+-     "message": "value "2147483648" is out of range for type integer",
++     "code": "22P05",
++     "message": "unsupported Unicode escape sequence",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:823:22)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 0.000001 in an opaque field [137.10ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e-7 in an opaque field [165.59ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1.5e-7 in an opaque field [151.26ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 5e-324 in an opaque field [142.09ms]
+835 |   for (const [field, over] of OPAQUE_FIELDS) {
+836 |     for (const value of [10000000000, 1e21]) {
+837 |       parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${JSON.stringify(value)} in ${field}`,
+838 |         { methods: ['stageManifestRows'] }, async (engine) => {
+839 |           const view = await edgeView(engine, over(value));
+840 |           expect(view).toEqual(EDGE_VIEW);
+                             ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:840:24)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in entryState [153.40ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e+21 in entryState [144.54ms]
+835 |   for (const [field, over] of OPAQUE_FIELDS) {
+836 |     for (const value of [10000000000, 1e21]) {
+837 |       parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${JSON.stringify(value)} in ${field}`,
+838 |         { methods: ['stageManifestRows'] }, async (engine) => {
+839 |           const view = await edgeView(engine, over(value));
+840 |           expect(view).toEqual(EDGE_VIEW);
+                             ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:840:24)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in protectedRegions [137.77ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e+21 in protectedRegions [141.18ms]
+835 |   for (const [field, over] of OPAQUE_FIELDS) {
+836 |     for (const value of [10000000000, 1e21]) {
+837 |       parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${JSON.stringify(value)} in ${field}`,
+838 |         { methods: ['stageManifestRows'] }, async (engine) => {
+839 |           const view = await edgeView(engine, over(value));
+840 |           expect(view).toEqual(EDGE_VIEW);
+                             ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:840:24)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in factsSlots [165.82ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e+21 in factsSlots [170.23ms]
+835 |   for (const [field, over] of OPAQUE_FIELDS) {
+836 |     for (const value of [10000000000, 1e21]) {
+837 |       parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${JSON.stringify(value)} in ${field}`,
+838 |         { methods: ['stageManifestRows'] }, async (engine) => {
+839 |           const view = await edgeView(engine, over(value));
+840 |           expect(view).toEqual(EDGE_VIEW);
+                             ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "atTheEdgeOneStatement": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "22003",
++     "message": "value "2147483648" is out of range for type integer",
+    },
+    "onePastTheEdgeTwoStatements": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/segmented-body.test.ts:840:24)
+      at async checkRustArm (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-bc/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in outline [174.14ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1e+21 in outline [164.44ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with quote and backslash in an opaque field [168.01ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with solidus in an opaque field [155.56ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with short escapes in an opaque field [147.30ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with control characters in an opaque field [138.01ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with DEL in an opaque field [141.71ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with line and paragraph separators in an opaque field [141.08ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with two-byte and three-byte characters in an opaque field [139.48ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with four-byte character in an opaque field [142.04ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of a string with noncharacters in an opaque field [136.39ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > refreshPageBody refuses a NUL in any text with 22021, also for a page that is not there [101.68ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging refuses a NUL in any text, in bind order against a malformed uuid [85.89ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging reads every spelling of a uuid Postgres accepts, and the page id (22003) before the mode [98.81ms]
+[pglite arm] test/engine-parity/segmented-body.test.ts: 67 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/segmented-body.test.ts: 67 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/segmented-body.test.ts: 51 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+15 tests failed:
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 4294967296 in an opaque field [159.02ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -2147483649 in an opaque field [158.97ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in an opaque field [156.18ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 9007199254740991 in an opaque field [162.61ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number -9007199254740991 in an opaque field [153.71ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 9007199254740992 in an opaque field [157.01ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 1000000000000000 in an opaque field [134.87ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000000000 in an opaque field [149.50ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 100000000000000000000 in an opaque field [142.37ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 123456789012345680000 in an opaque field [140.74ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 0.000001 in an opaque field [137.10ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in entryState [153.40ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in protectedRegions [137.77ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in factsSlots [165.82ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows splits batches at the JavaScript byte count of the number 10000000000 in outline [174.14ms]
+
+ 52 pass
+ 15 fail
+ 1057 expect() calls
+Ran 67 tests across 1 file. [14.11s]
+=== TOTAL: 52 pass, 15 fail, rc=1 (1 shared + 0 serial processes)

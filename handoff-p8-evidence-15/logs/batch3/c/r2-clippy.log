@@ -1,0 +1,50 @@
+    Checking gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+warning: this `if` statement can be collapsed
+    --> crates/gbrain-store/src/jobs.rs:1981:5
+     |
+1981 | /     if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&at) {
+1982 | |         if let Ok(at) = i64::try_from(at) {
+1983 | |             return Ok(at);
+1984 | |         }
+1985 | |     }
+     | |_____^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+     = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+     |
+1981 ~     if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&at)
+1982 ~         && let Ok(at) = i64::try_from(at) {
+1983 |             return Ok(at);
+1984 ~         }
+     |
+
+warning: `gbrain-store` (lib) generated 1 warning (run `cargo clippy --fix --lib -p gbrain-store -- ` to apply 1 suggestion)
+warning: unnecessary use of `clone` to create a slice from a reference
+   --> crates/gbrain-store/tests/mention_state.rs:376:51
+    |
+376 |             .upsert_page_mention_state("default", &[bad.clone()], 7, "bad")
+    |                                                   ^^^^^^^^^^^^^^ help: try: `std::slice::from_ref(&bad)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#cloned_ref_to_slice_refs
+    = note: `#[warn(clippy::cloned_ref_to_slice_refs)]` on by default
+
+warning: unnecessary use of `clone` to create a slice from a reference
+   --> crates/gbrain-store/tests/mention_state.rs:381:51
+    |
+381 |             .upsert_page_mention_state("default", &[ok.clone()], 7, "bad")
+    |                                                   ^^^^^^^^^^^^^ help: try: `std::slice::from_ref(&ok)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#cloned_ref_to_slice_refs
+
+warning: unnecessary use of `clone` to create a slice from a reference
+   --> crates/gbrain-store/tests/mention_state.rs:386:51
+    |
+386 |             .upsert_page_mention_state("default", &[bad.clone()], 7, "4")
+    |                                                   ^^^^^^^^^^^^^^ help: try: `std::slice::from_ref(&bad)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#cloned_ref_to_slice_refs
+
+warning: `gbrain-store` (test "mention_state") generated 3 warnings (run `cargo clippy --fix --test "mention_state" -p gbrain-store -- ` to apply 3 suggestions)
+warning: `gbrain-store` (lib test) generated 1 warning (1 duplicate)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 35.76s

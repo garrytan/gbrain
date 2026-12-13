@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/db-guard-coverage.test.ts:
+(pass) destructive-SQL guard coverage > every test that runs destructive SQL on DATABASE_URL is guarded [381.29ms]
+(pass) destructive-SQL guard coverage > positive control: the scan actually detects known destructive files [369.88ms]
+(pass) scan classifiers (the gate must be able to fire) > connectsToAmbientDatabaseUrl matches every ambient spelling in the suite [0.22ms]
+(pass) scan classifiers (the gate must be able to fire) > connectsToAmbientDatabaseUrl ignores fixture-URL connections and non-connecting files [0.04ms]
+(pass) scan classifiers (the gate must be able to fire) > runsDestructiveSql matches each destructive arm and not plain reads [0.06ms]
+(pass) scan classifiers (the gate must be able to fire) > isGuarded recognizes each accepted guard form and nothing else [0.04ms]
+(pass) scan classifiers (the gate must be able to fire) > isGuarded rejects comment-only guard mentions (fail-open hardening) [0.06ms]
+(pass) scan classifiers (the gate must be able to fire) > readsAmbientDatabaseUrl catches bracket notation and skips scrubs [0.04ms]
+(pass) scan classifiers (the gate must be able to fire) > runsDestructiveSql catches the non-TABLE DROP arms [0.04ms]
+(pass) scan classifiers (the gate must be able to fire) > an unguarded destructive source would be flagged end-to-end [0.04ms]
+
+ 10 pass
+ 0 fail
+ 37 expect() calls
+Ran 10 tests across 1 file. [892.00ms]
+guard rc=0

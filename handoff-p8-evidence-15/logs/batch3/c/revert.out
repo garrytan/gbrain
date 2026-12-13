@@ -1,0 +1,4 @@
+grep: /var/tmp/p8/logs/batch3/c/revert.log.part: binary file matches
+grep: /var/tmp/p8/logs/batch3/c/revert.log.part: binary file matches
+rc=1
+grep: /var/tmp/p8/logs/batch3/c/revert.log: binary file matches

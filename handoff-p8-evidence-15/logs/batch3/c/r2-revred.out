@@ -1,0 +1,13 @@
+rc=1
+[rust arm] test/engine-parity/page-purge-scrubs-direct.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/derivation-sweep-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-sweep-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows reads a NUL per statement batch: one in a later batch comes after an earlier batch's cast error [223.81ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging reads every spelling of a uuid Postgres accepts, and the page id (22003) before the mode [87.72ms]
+[rust arm] test/engine-parity/segmented-body.test.ts: 20 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+(fail) purge body reads refuse a NUL in the source, the needle or the escaped claim with 22021, also for a source no page belongs to [99.89ms]
+[rust arm] test/engine-parity/version-purge-reads-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows reads a NUL per statement batch: one in a later batch comes after an earlier batch's cast error [223.81ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging reads every spelling of a uuid Postgres accepts, and the page id (22003) before the mode [87.72ms]
+(fail) purge body reads refuse a NUL in the source, the needle or the escaped claim with 22021, also for a source no page belongs to [99.89ms]
+=== TOTAL: 35 pass, 3 fail, rc=1 (5 shared + 0 serial processes)

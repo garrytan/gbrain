@@ -1,0 +1,22 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.70s
+     Running tests/page_purge_sweep.rs (target/debug/build/gbrain-store/86eae161bacb2917/out/page_purge_sweep-86eae161bacb2917)
+
+running 14 tests
+test journal_reads_of_an_empty_brain_and_bad_inputs ... ok
+test a_nul_byte_in_a_sweep_text_is_refused_as_postgres_refuses_it ... ok
+test review_deletes_match_either_ref_in_their_source_only ... ok
+test decide_deletes_free_their_unique_keys_so_the_same_rows_can_be_filed_again ... ok
+test files_go_by_page_or_by_slug_and_the_blobs_come_back_sorted ... ok
+test page_facts_go_whole_in_their_source_only ... ok
+test a_page_delete_reads_its_shas_and_stagings_and_keeps_what_a_live_write_needs ... ok
+test holds_and_receipts_go_with_their_dedupe_keys ... ok
+test the_slug_store_scrub_counts_each_store_and_leaves_other_slugs_and_sources ... ok
+test the_claim_sweep_stops_a_chunk_at_the_byte_budget ... ok
+test slug_holds_go_up_to_the_purge_time_with_their_receipts_and_dedupe_keys ... ok
+test trust_proposals_go_by_page_fact_or_take_and_free_their_pending_key ... ok
+test the_slug_scrub_removes_every_store_row_of_the_named_slugs_and_keeps_the_rest ... ok
+test the_claim_sweep_deletes_unreferenced_texts_that_hold_a_form_in_chunks ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+

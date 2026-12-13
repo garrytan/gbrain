@@ -1,0 +1,982 @@
+=== process: 30 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/openclaw-context-engine-plugin-slim.test.ts:
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > stays under 1 MB and under 20 files with zero forbidden imports or embedded VERSION [12.66ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > keeps slim openclaw.plugin.json and package.json synced with root openclaw.plugin.json [0.22ms]
+123 |   it('rebuilds deterministically and matches committed files byte-for-byte', async () => {
+124 |     const [first, second] = await Promise.all([buildSlimPluginFiles(), buildSlimPluginFiles()]);
+125 |     expect(Object.keys(first.files).sort()).toEqual(['index.js', 'openclaw.plugin.json', 'package.json']);
+126 |     for (const [name, content] of Object.entries(first.files)) {
+127 |       expect(second.files[name]).toBe(content);
+128 |       expect(readFileSync(join(SLIM_DIR, name), 'utf8')).toBe(content);
+                                                               ^
+error: expect(received).toBe(expected)
+
+@@ -1082,11 +1082,11 @@
+      SELECT a.alias_norm, a.slug, a.source_id, a.rank FROM a
+      CROSS JOIN LATERAL (SELECT * FROM pages WHERE source_id = a.source_id AND slug = a.slug OFFSET 0) p
+      WHERE ${o}
+        AND (a.rank = 0 OR NOT EXISTS (SELECT 1 FROM pages t WHERE t.source_id = a.source_id AND ${a}
+                                       AND lower(t.title) = a.alias_norm AND t.slug <> a.slug))
+-     ORDER BY a.alias_norm, a.source_id, a.rank, a.slug`,i),l=new Map;for(let d of c){let p=`${d.alias_norm}\x00${d.source_id}`;l.set(p,Math.min(l.get(p)??... (11174 bytes truncated) ...*${r.display}** → \`${r.slug}\` (${r.confidence.toFixed(2)}, ${r.rationale})${i}`)}return n.join(`
++     ORDER BY a.alias_norm COLLATE "C", a.source_id COLLATE "C", a.rank, a.slug COLLATE "C"`,i),l=new Map;for(let d of c){let p=`${d.alias_norm}\x00${d.source_id}`;l.set(p,Math.min(l.get(p)??... (11174 bytes truncated) ...*${r.display}** → \`${r.slug}\` (${r.confidence.toFixed(2)}, ${r.rationale})${i}`)}return n.join(`
+  `)}async function pN(e,t,n,r){if(e.resolveEntities)return{block:await e.resolveEntities(n,r),degraded:!1};if(t?.engine==="pglite"&&t.database_path){let i=La(t.database_path),s=await Yd(i,{candidates:n,...r});return s===Fe?{block:null,degraded:!0}:{block:s,degraded:!1}}if(_n(t)){let i=await uc(t);if(!i)return{block:null,degraded:!0};let{resolveSourceId:s}=await He("src/core/source-resolver.ts",()=>Promise.resolve().then(() => (mi(),qa))),o=await s(i,null,e.workspaceDir);return{block:await Na(i,o,n,{...r,eligibility:await on({engine:i},"context_engine")}),degraded:!1}}return{block:null,degraded:!1}}async function I1(e,t,n,r){return(await pN(e,t,n,r)).block}function _n(e){if(e?.engine==="postgres")return!0;return!e?.engine&&!!e?.database_url}async function Cs(e){if(!_n(e))return null;return uc(e)}async function uc(e){if(ks)return ks;if(Date.now()<Wp)return null;if(bi)return bi;return bi=(async()=>{try{let{createEngine:t}=await He("src/core/engine-factory.ts",()=>Promise.resolve().then(() => (iN(),rN))),n={engine:"postgres",database_url:e?.database_url,database_path:e?.database_path},r=await t(n);return await r.connect(n),ks=r,r}catch{return Wp=Date.now()+60000,null}finally{bi=null}})(),bi}function Gp(){try{let e=gn();if(jp(e)&&_n(e))uc(e)}catch{}}async function v1(){let e=ks;if(ks=null,bi=null,Wp=0,e)try{await e.disconnect()}catch{}}function D1(e,t){try{let n=xt("integrations","retrieval-reflex");x1(n,{recursive:!0});let r=e?.engine??"unknown";O1(T1(n,"heartbeat.jsonl"),JSON.stringify({ts:new Date().toISOString(),event:"inject",pointers:t,engine:r})+`
+  `)}catch{}}var aN=4,sN=1500,k1=50,Hp,ks=null,bi=null,Wp=0;var Ri=S(()=>{vr();Pr();ot();Cu();Ta();bR(... (6197 bytes truncated) ...utf-8")}catch(r){throw new pc(`Cannot read allowlist ${t}: ${r.message}`,{cause:r})}return n.split(`
+  `).map((r)=>r.trim()).filter((r)=>r.length>0&&!r.startsWith("#"))}function yU(e){let t=(e??"").trim(... (3884 bytes truncated) ..._tier:e.trust_tier,origin:e.origin??"legacy"}):t;return`### ${n} (${e.source_id}:${e.slug})${r}${i?`
+  ${i}`:""}`}function gc(e){let t=YN(e);return{...e,priority:cg(e.frontmatter),rendered:t,chars:t.length}}function KN(e){return e.reduce((t,n,r)=>t+n.chars+(r>0?2:0),0)}function fc(e){return[...e].sort((t,n)=>(t.source_id==="default"?0:1)-(n.source_id==="default"?0:1)||t.source_id.localeCompare(n.source_id)||t.priority-n.priority||t.slug.localeCompare(n.slug))}function zN(e,t){let n=SU("sha256");n.update(`v${WN}|${t}`);for(let r of fc(e))n.update(`
+  ${r.source_id}\x00${r.slug}\x00${r.priority}\x00${r.rendered}`);return n.digest("hex").slice(0,16)}function VN(e,t){let n=fc(e),r=[],i=[],s=0;for(let g of n){if(r.length>=ag){i.push({source_id:g.source_id,slug:g.slug,reason:"page_limit"});continue}let m=s+g.chars+(r.length?2:0);if(m>t.maxChars){i.push({source_id:g.source_id,slug:g.slug,reason:"budget"});continue}r.push(g),s=m}for(let g of t.withheld??[])i.push({source_id:g.source_id,slug:g.slug,reason:"withheld"});let o=zN(n,t.maxChars);if(r.length===0&&i.length===0)return{text:"",chars_used:0,chars_limit:t.maxChars,pages:[],truncated:!1,omitted:i,revision:o};let a=[`${Vp} — ${s.toLocaleString("en-US")}/${t.maxChars.toLocaleString("en-US")} chars`],c=t.notices??[];for(let g of c.slice(0,rg))a.push(`> ${g}`);if(c.length>rg)a.push(`> +${c.length-rg} more remote edits; review with gbrain core diff`);for(let g of t.withheld??[])a.push(`[core page ${g.source_id}:${g.slug} withheld: ${g.family}; run gbrain core status]`);let l=i.filter((g)=>g.reason!=="withheld");if(l.length)a.push(`[core truncated: ${l.length} page(s) over the ${t.maxChars}-char budget or page cap left out; run gbrain core status]`);let d=r.map((g)=>g.rendered).join(`
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/openclaw-context-engine-plugin-slim.test.ts:128:58)
+(fail) slim standalone plugins/gbrain-context-engine/ artifact > rebuilds deterministically and matches committed files byte-for-byte [82.24ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > loads and executes full context-engine lifecycle from an isolated temp capture dir under Node [108.19ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > loads cleanly from an isolated temp capture dir under Bun as well [30.23ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > slim Direct Postgres adapter exposes every BrainEngine method called in the compiled bundle [203.84ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > buildSlimPostgresPoolOptions configures transaction-pooler pipeline, in-flight watchdog, and session timeouts [3.48ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > runWithSlimRlsScope binds app.scopes inside a READ ONLY transaction when GBRAIN_RLS_SCOPE_BINDING is enabled [0.47ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > Direct Postgres compact() returns banked/sweep_deferred quickly even when DB is unreachable and honors DB corpus dir precedence [20117.57ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > bundled schema-pack resolver honors GBRAIN_SCHEMA_PACK precedence, dotted pack names, and borrow_from [4.62ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > docs/mcp/OPENCLAW.md documents gbrain sweep --once and .gitattributes keeps index.js scannable by gitleaks [0.30ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > slim segmented body materializer reconstructs plain and withdrawn segmented core pages without tripping throwing getters [1.08ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > writeDirectoryAtomic verifies plugin ownership by content, cleans stale temp files, and refuses unrelated JS packages [1.19ms]
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > release-restamp --stamp-only syncs slim openclaw.plugin.json version without touching index.js [2.11ms]
+
+test/hybrid-arm-rethrow.test.ts:
+[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): provider_error
+[gbrain] searchTitles arm failed (fail-open, title candidates skipped): provider_error
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > BOTH arms reject with a DB-access-class error → rethrows the keyword error (identity) [9.21ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > keyword arm access-fails but titles SUCCEEDS with zero rows → NO rethrow (DB proven alive) [8.96ms]
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > titles arm access-fails but keyword SUCCEEDS with zero rows → NO rethrow (symmetric) [0.94ms]
+(pass) hybridSearch both-lexical-arms-FAILED rethrow > BOTH arms reject with NON-access errors → fail-open preserved, no rethrow [0.97ms]
+(pass) a failed lexical arm is stamped in meta.degraded (#5324) > keyword arm failure → keyword_arm_failed; title arm failure → title_arm_failed [1.38ms]
+(pass) a failed lexical arm is stamped in meta.degraded (#5324) > a Postgres statement timeout (SQLSTATE 57014) is stamped reason timeout, not provider_error (#6495) [1.46ms]
+(pass) a failed lexical arm is stamped in meta.degraded (#5324) > healthy arms stamp neither stage [0.80ms]
+(pass) a refused lexical option reaches the caller > a refused keyword arm rethrows the refusal (identity), not an empty result [0.55ms]
+(pass) a refused lexical option reaches the caller > a refused title arm rethrows the refusal (identity), not an empty result [0.47ms]
+(pass) a refused lexical option reaches the caller > the envelope form of the refusal is rethrown too [0.57ms]
+(pass) no PGLite or Postgres path raises engine_capability_missing > sqlEngineKind returns for pglite and postgres and refuses anything else [0.21ms]
+(pass) no PGLite or Postgres path raises engine_capability_missing > outside the Rust engine only sqlEngineKind calls capabilityMissing [97.34ms]
+(pass) no PGLite or Postgres path raises engine_capability_missing > the MCP remote-caller refusal never fires on PGLite or Postgres [0.25ms]
+
+test/search-date-bound-non-iso.test.ts:
+  Setting up brain schema (v350)...
+(pass) resolveDateBoundary rejects non-ISO strings > "May 5" is rejected [0.18ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "June 2024" is rejected [0.03ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "5/5/2024" is rejected [0.02ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "Sat May 05 2024" is rejected [0.02ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "2024-06-01T25:00:00Z" is rejected [0.03ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "2024-02-30T10:00:00Z" is rejected [0.03ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "20240601" is rejected [0.04ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "2024-06-01T10:00" passes through [0.08ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "2024-06-01T10:00:00Z" passes through [0.02ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "2024-06-01T10:00:00.123Z" passes through [0.03ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "2024-06-01 10:00:00+02:00" passes through [0.01ms]
+(pass) resolveDateBoundary rejects non-ISO strings > "2024-06-01T10:00:00-0500" passes through [0.02ms]
+(pass) query with a non-ISO date bound > an ISO bound still filters normally [143.78ms]
+(pass) query with a non-ISO date bound > "May 5" is rejected with a clear error, like "last week" [10.77ms]
+(pass) a datetime cast error in a lexical arm is not swallowed > keyword arm cast error rethrows instead of returning [] [0.90ms]
+(pass) a datetime cast error in a lexical arm is not swallowed > title arm cast error rethrows too [0.71ms]
+
+test/capability-refusal-passthrough.test.ts:
+  Setting up brain schema (v350)...
+(pass) the graduation connect gate > an engine without raw SQL reads as no custody row and never calls executeRaw [119.13ms]
+(pass) the graduation connect gate > an engine with raw SQL still reads the table, so its failures still throw [77.43ms]
+(pass) query (hybrid search lexical arms) > a refused keyword arm refuses the search [82.70ms]
+(pass) query (hybrid search lexical arms) > a refused title arm refuses the search [80.02ms]
+(pass) query (hybrid search lexical arms) > any other keyword-arm failure still fails open [95.84ms]
+(pass) entity > a refused alias lookup refuses the card instead of printing found:false [71.09ms]
+(pass) entity > a refused exact-match read refuses the card [70.56ms]
+(pass) entity > a refused text-mention probe refuses a miss instead of printing unread: read_failed [69.99ms]
+[gbrain] entity lookup read failed (reported as degraded): provider_error
+(pass) entity > any other alias failure still degrades to the exact-match arm [116.37ms]
+(pass) whoknows > a refused pack read refuses the command instead of printing [] [88.88ms]
+(pass) whoknows > a refused salience read refuses the ranking [99.23ms]
+(pass) whoknows > any other salience failure still ranks without it [95.46ms]
+(pass) extract --json > a refusal prints as the JSON refusal document with its code [73.22ms]
+(pass) extract --json > any other failure keeps the plain message and exit 1 [65.95ms]
+
+test/search-entity-resolve-concurrency.test.ts:
+(pass) resolveQueryEntities > the alias, title and case-sensitive reads are all issued before any of them answers [1.98ms]
+(pass) readMentionPolicy > inside a request snapshot: the policy keys come from the snapshot, with no config statement of their own [0.33ms]
+(pass) readMentionPolicy > outside a snapshot: one keyed config read, unchanged [0.21ms]
+(pass) readMentionPolicy > an engine without SQL reads each key [0.13ms]
+
+test/page-state-engine.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) canonical page state, both engines > only canonical changes advance revisions and invalidate text projection [82.25ms]
+(pass) canonical page state, both engines > absent-page guards admit exactly one concurrent create and one CAS update [77.29ms]
+(pass) canonical page state, both engines > nested savepoints isolate failures and helper writes roll back with their outer transaction [63.08ms]
+(pass) canonical page state, both engines > snapshots keep tags and page content in one committed view [18.74ms]
+(pass) canonical page state, both engines > withdrawals overlay snapshots and versions using database text normalization [38.91ms]
+(pass) canonical page state, both engines > aliases and source/privacy scope remain exact [36.15ms]
+(pass) canonical page state, both engines > scoped reads restore an enclosing transaction RLS binding [4.01ms]
+(pass) canonical page state, both engines > guard identity cannot survive deleting and recreating a source [34.35ms]
+(pass) revision preconditions distinguish absent, existing and explicit force [0.22ms]
+
+test/carbon-en-us-sql-collation.test.ts:
+(pass) doctor access member and group ordering is byte stable on en_US [1.00ms]
+(pass) handover member source ordering is byte stable on en_US [0.71ms]
+(pass) owed purge records order fingerprints by bytes on en_US [0.69ms]
+(pass) managed rewritten holds preserve C keyset and result ordering on en_US [1.42ms]
+(pass) managed cursor timestamp tie-breaker is byte stable on en_US [0.82ms]
+(pass) link page metadata lists pages in master's database-collation order on en_US [6.16ms]
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"type\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"title\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"frontmatter\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"page_aliases\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"sources\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"needs_rederive\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"take_proposals\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+(pass) link page metadata for a sync's slugs lists them in master's database-collation order on en_US [4.70ms]
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"type\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"title\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"frontmatter\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"page_aliases\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"sources\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"needs_rederive\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"take_proposals\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+(pass) take proposal tombstones list by page slug in master's database-collation order on en_US [4.24ms]
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"type\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"title\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"frontmatter\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"page_aliases\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"sources\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"needs_rederive\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"take_proposals\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+(pass) readAliases on the SQL engines lists aliases and their pages in master's database-collation order on en_US [5.26ms]
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"type\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"title\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42701",
+  message: "column \"frontmatter\" of relation \"pages\" already exists, skipping",
+  file: "tablecmds.c",
+  line: "7937",
+  routine: "check_for_column_name_collision",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"page_aliases\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"sources\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"needs_rederive\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+{
+  severity_local: "NOTICE",
+  severity: "NOTICE",
+  code: "42P07",
+  message: "relation \"take_proposals\" already exists, skipping",
+  file: "parse_utilcmd.c",
+  line: "207",
+  routine: "transformCreateStmt",
+}
+(pass) a local all-sources entity lookup takes the first live source in master's database-collation order on en_US [4.07ms]
+
+test/read-aliases-title-scope.test.ts:
+  Setting up brain schema (v350)...
+(pass) readAliases title competitor honors the read scope (#6688) > a private exact title the caller cannot read does not hide a readable derived alias [12.62ms]
+(pass) readAliases title competitor honors the read scope (#6688) > a caller who can read the private title still sees the title win [1.87ms]
+(pass) readAliases title competitor honors the read scope (#6688) > a visible exact title still wins for a private-excluding caller [27.46ms]
+
+test/derived-link-reconciliation.test.ts:
+  Setting up brain schema (v350)...
+(pass) derived link reconciliation (pglite) > reversed basename attendance requires the same origin, revision and person guards as Markdown attendance [117.62ms]
+(pass) derived link reconciliation (pglite) > retained frontmatter identities update and clear evidence metadata [92.61ms]
+(pass) derived link reconciliation (pglite) > preserving replacement rolls back deleted and updated evidence when insertion fails [41.86ms]
+(pass) derived link reconciliation (pglite) > full-source scans resolve new targets and retype unchanged origins without N+1 target reads [71.79ms]
+(pass) derived link reconciliation (pglite) > Markdown replacement keeps the same edge identity as legacy batch writers [15.81ms]
+(pass) derived link reconciliation (pglite) > an unrecognized link producer is named in the rejection [6.90ms]
+(pass) derived link reconciliation (pglite) > owner replacement removes old derived edges, preserves manual rows, and is replay-safe [36.46ms]
+(pass) derived link reconciliation (pglite) > profile meeting direction has no inverse edge and decisions never become attendees [21.61ms]
+(pass) derived link reconciliation (pglite) > duplicate slugs never borrow target types or origins from another source [21.95ms]
+(pass) derived link reconciliation (pglite) > explicit same-source frontmatter qualifications resolve without permitting foreign fallback [19.93ms]
+(pass) derived link reconciliation (pglite) > inspection and reconciliation agree on aliases, basenames, ambiguity and unsupported bare Markdown [173.30ms]
+(pass) derived link reconciliation (pglite) > failed insert rolls back deletion and returns failure without a freshness stamp [19.04ms]
+(pass) derived link reconciliation (pglite) > origin revision and target revision changes refuse replacement [19.46ms]
+(pass) derived link reconciliation (pglite) > a missing endpoint cannot silently delete the previously consistent graph [14.85ms]
+(pass) derived link reconciliation (pglite) > unattributable frontmatter fails closed; legacy outgoing markdown is safely replaced [14.92ms]
+(pass) derived link reconciliation (pglite) > incoming derived rows belong to their origin, not their from-page [16.06ms]
+(pass) derived link reconciliation (pglite) > bounded resume commits only successful origins and rejects recreated sources [14.62ms]
+(pass) derived link reconciliation (pglite) > bounded cursors use one ordering for punctuation and Unicode on both engines [24.59ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) derived link reconciliation (postgres) > reversed basename attendance requires the same origin, revision and person guards as Markdown attendance [71.33ms]
+(pass) derived link reconciliation (postgres) > retained frontmatter identities update and clear evidence metadata [60.38ms]
+(pass) derived link reconciliation (postgres) > preserving replacement rolls back deleted and updated evidence when insertion fails [22.76ms]
+(pass) derived link reconciliation (postgres) > full-source scans resolve new targets and retype unchanged origins without N+1 target reads [122.01ms]
+(pass) derived link reconciliation (postgres) > Markdown replacement keeps the same edge identity as legacy batch writers [29.85ms]
+(pass) derived link reconciliation (postgres) > an unrecognized link producer is named in the rejection [8.23ms]
+(pass) derived link reconciliation (postgres) > owner replacement removes old derived edges, preserves manual rows, and is replay-safe [60.47ms]
+(pass) derived link reconciliation (postgres) > profile meeting direction has no inverse edge and decisions never become attendees [38.45ms]
+(pass) derived link reconciliation (postgres) > duplicate slugs never borrow target types or origins from another source [38.68ms]
+(pass) derived link reconciliation (postgres) > explicit same-source frontmatter qualifications resolve without permitting foreign fallback [25.52ms]
+(pass) derived link reconciliation (postgres) > inspection and reconciliation agree on aliases, basenames, ambiguity and unsupported bare Markdown [157.48ms]
+(pass) derived link reconciliation (postgres) > failed insert rolls back deletion and returns failure without a freshness stamp [25.80ms]
+(pass) derived link reconciliation (postgres) > origin revision and target revision changes refuse replacement [24.55ms]
+(pass) derived link reconciliation (postgres) > a missing endpoint cannot silently delete the previously consistent graph [16.72ms]
+(pass) derived link reconciliation (postgres) > unattributable frontmatter fails closed; legacy outgoing markdown is safely replaced [16.62ms]
+(pass) derived link reconciliation (postgres) > incoming derived rows belong to their origin, not their from-page [13.92ms]
+(pass) derived link reconciliation (postgres) > bounded resume commits only successful origins and rejects recreated sources [16.44ms]
+(pass) derived link reconciliation (postgres) > bounded cursors use one ordering for punctuation and Unicode on both engines [27.62ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.47ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [3.19ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.28ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [804.92ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.12ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.04ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.11ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [1.52ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [0.73ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.44ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.62ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.14ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.61ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.69ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.47ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.68ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.08ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [4.89ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [3.78ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.83ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [4.52ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.18ms]
+
+test/mentions-card-backlinks.test.ts:
+  Setting up brain schema (v350)...
+(pass) entity card referenced_by > entity("QUCO") resolves the account; rows are grouped by canonical type, newest first, with previews [185.95ms]
+(pass) entity card referenced_by > entity("Quormiro Capital") resolves a record whose slug is not the name [84.80ms]
+(pass) entity card referenced_by > an exact company title outranks a CRM subject in entity, resolveEntitySlug and capture-dedup [75.96ms]
+(pass) entity card referenced_by > crm pages group under the pack-canonical type account [52.68ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) entity card referenced_by > a group capped at 10 rows carries its total and a get_backlinks continuation that reproduces the group [408.81ms]
+(pass) entity card referenced_by > the whole card holds at most 50 rows across groups; every group keeps rows and a continuation [171.89ms]
+(pass) entity card referenced_by > remote callers: a private memo, a digest derived from it, an atom and a synthesized concept neither appear nor count; previews drop private fences [183.19ms]
+(pass) entity card referenced_by > context_pack does not compute referenced_by (ambient callers stay cheap) [236.44ms]
+(pass) entity card referenced_by > on the verbs surface a continuation names the starter surface [290.74ms]
+(pass) coverage states > pending on a miss before any pass, with a notice whose fix the local CLI runs and a remote agent relays [30.41ms]
+(pass) coverage states > complete after a sweep; disabled when off; failed after a failed pass; type_not_linkable on a non-entity card [249.74ms]
+(pass) get_backlinks > without the new parameters the response is the unchanged link array [37.13ms]
+(pass) get_backlinks > type filters the array mode; a limit cut names the paged call [69.96ms]
+(pass) get_backlinks > limit over 500 and an unknown type are agent-operator errors naming the valid values [23.81ms]
+(pass) get_backlinks > pack aliases and observed types are accepted; untyped pages group as untyped [50.11ms]
+(pass) get_backlinks > identity union: off counts the page alone; on, the card and its continuation both include co-member referrers [58.08ms]
+(pass) get_backlinks > more than 500 referrers across two sources with equal dates page without duplicates or gaps [348.28ms]
+
+test/retrieval-reflex.test.ts:
+  Setting up brain schema (v350)...
+(pass) resolveEntitiesToPointers > namespaced slug resolves from a bare title (the recall fix, D6) [33.64ms]
+(pass) resolveEntitiesToPointers > weak-alias arm: a lowercase mention resolves via an exact unique alias (kta-pos variant 3) [36.75ms]
+(pass) resolveEntitiesToPointers > kill switch: lexicalArms=false reproduces pre-wave resolution exactly [13.49ms]
+(pass) resolveEntitiesToPointers > surname arm: unique person page resolves from a surname-only reference (kta-pos variant 4) [17.25ms]
+(pass) resolveEntitiesToPointers > surname arm: ambiguous surname (two people) injects nothing [15.72ms]
+(pass) resolveEntitiesToPointers > surname arm: company tails are excluded by the person-type guard [13.50ms]
+(pass) resolveEntitiesToPointers > surname arm: adversarial near-miss stays silent [11.62ms]
+(pass) resolveEntitiesToPointers > weak-alias arm: cross-source ambiguity injects nothing (global uniqueness) [20.02ms]
+(pass) resolveEntitiesToPointers > weak-alias arm: a phantom alias (deleted page) resolves nothing [12.02ms]
+(pass) resolveEntitiesToPointers > alias arm resolves an unambiguous single-slug hit [18.10ms]
+(pass) resolveEntitiesToPointers > privacy (D5): takes-fence content never leaks into the synopsis [7.76ms]
+(pass) resolveEntitiesToPointers > suppression: a slug already in PRIOR context is dropped [7.37ms]
+(pass) resolveEntitiesToPointers > empty candidates → null [0.95ms]
+(pass) resolveEntitiesToPointers > cap to maxPointers [4.84ms]
+(pass) context-engine assemble() — Retrieval Reflex integration > regression: a named entity with a page surfaces a pointer (host resolver path) [53.98ms]
+(pass) context-engine assemble() — Retrieval Reflex integration > turn delivered via `prompt` with empty `messages` still fires the reflex (codex-app-server path) [16.87ms]
+(pass) context-engine assemble() — Retrieval Reflex integration > the separate current prompt wins over a historical user message without changing caller messages [9.88ms]
+(pass) context-engine assemble() — Retrieval Reflex integration > fenced repeated text remains historical while a legacy included current turn is not duplicated [9.89ms]
+(pass) context-engine assemble() — Retrieval Reflex integration > no resolver available (PGLite, no serve/host) → no throw, live context still present [22.52ms]
+(pass) context-engine assemble() — Retrieval Reflex integration > zero salient candidates → no brain touch, no pointer block [4.58ms]
+(pass) context-engine assemble() — Retrieval Reflex integration > weak-only smalltalk reaches the resolver but yields no pointer block [6.85ms]
+(pass) context-engine assemble() — Retrieval Reflex integration > suppression uses PRIOR turns only, not the current message [7.88ms]
+(pass) v0.43 (#2095) — rolling window extraction through assemble() > entity named ONLY in a previous assistant turn yields a pointer now [9.14ms]
+(pass) v0.43 (#2095) — rolling window extraction through assemble() > window=1 reproduces the legacy current-turn-only behavior [9.05ms]
+(pass) v0.43 (#2095) — rolling window extraction through assemble() > windowed suppression is slug-only: a prior-turn MENTION does not suppress (codex D7) [9.20ms]
+(pass) v0.43 (#2095) — rolling window extraction through assemble() > windowed suppression still drops an already-surfaced page (slug in prior context) [29.09ms]
+(pass) v0.43 (#2095) — rolling window extraction through assemble() > fail-open: a throwing resolver under windowing never breaks the turn [6.29ms]
+(pass) ambient-channel event logging (codex D11 — accept-side logDeliveredReflexPointers) > logDeliveredReflexPointers logs channel=reflex events through the drained sink [5.72ms]
+(pass) ambient-channel event logging (codex D11 — accept-side logDeliveredReflexPointers) > the bare resolver logs nothing — delivery is the only logging seam [3.62ms]
+(pass) ambient-channel event logging (codex D11 — accept-side logDeliveredReflexPointers) > logDeliveredReflexPointers with an empty pointer list is a no-op [1.09ms]
+(pass) serve IPC wiring — suppression passthrough + reflex-channel logging (review hardening) > the IPC round-trip honors slug-only suppression and logs channel=reflex [8.56ms]
+(pass) windowTurnCount — knob edge semantics > 0, negative, NaN, and absent all fall back to the default of 4 (1 = legacy off) [1.00ms]
+(pass) windowTurnCount — knob edge semantics > the env escape hatch is honored even when config is null (no config file / DB) [0.46ms]
+(pass) lexicalArmsEnabled — kill-switch resolution (env > config > default-ON) > defaults ON with no env and no config [0.34ms]
+(pass) lexicalArmsEnabled — kill-switch resolution (env > config > default-ON) > config file-plane key disables and re-enables [0.33ms]
+(pass) lexicalArmsEnabled — kill-switch resolution (env > config > default-ON) > env beats config in BOTH directions (incident escape hatch) [0.35ms]
+(pass) lexicalArmsEnabled — kill-switch resolution (env > config > default-ON) > empty-string env falls through to config (not treated as set) [0.30ms]
+(pass) lexicalArmsEnabled — kill-switch resolution (env > config > default-ON) > incident-hatch parse is case-insensitive with common negatives (F11) [0.40ms]
+(pass) v0.46.15 ship-review hardening (adversarial F1/F2 + stale-alias veto) > F1: a title-claimed namesake still makes the bare surname AMBIGUOUS [3.43ms]
+(pass) v0.46.15 ship-review hardening (adversarial F1/F2 + stale-alias veto) > stale-alias veto: a deleted page's leftover alias row cannot veto the sole live target [16.74ms]
+(pass) v0.46.15 ship-review hardening (adversarial F1/F2 + stale-alias veto) > F2: weak fold goes FAIL-CLOSED when any source's alias lookup fails [9.06ms]
+(pass) #3746 — cjk-title arm (pure-CJK weak norms probe exact title/slug) > japanese: unregistered-alias page resolves via exact title [8.43ms]
+(pass) #3746 — cjk-title arm (pure-CJK weak norms probe exact title/slug) > korean: registered CJK alias resolves through the alias arm (0.9) [17.18ms]
+(pass) #3746 — cjk-title arm (pure-CJK weak norms probe exact title/slug) > chinese: exact CJK slug resolves when the title differs [7.83ms]
+(pass) #3746 — cjk-title arm (pure-CJK weak norms probe exact title/slug) > no matching page → resolves nothing (junk grams never fabricate) [10.00ms]
+(pass) #3746 — cjk-title arm (pure-CJK weak norms probe exact title/slug) > ambiguous gram (two pages share the title) injects nothing [7.98ms]
+(pass) #3746 — cjk-title arm (pure-CJK weak norms probe exact title/slug) > kill switch: lexicalArms=false disables the cjk-title arm [2.10ms]
+(pass) lowercase multi-word names (#6195) > a lowercase multi-word alias or entity title volunteers; a single lowercase word does not [16.33ms]
+(pass) lowercase multi-word names (#6195) > a non-entity or ambiguous title does not volunteer, and the kill switch turns the arm off [8.30ms]
+(pass) lowercase multi-word names (#6195) > a private entity page is hidden from the weak-title arm by default [6.59ms]
+(pass) lowercase multi-word names (#6195) > punctuation breaks an n-gram [0.99ms]
+
+test/search/alias-hop.test.ts:
+  Setting up brain schema (v350)...
+(pass) applyAliasHop > a page made private after retrieval cannot add alias metadata or boost [118.81ms]
+(pass) applyAliasHop > alias-injected excerpts strip every protected take fence [67.97ms]
+(pass) applyAliasHop > injects an absent canonical when the query matches its alias [53.96ms]
+(pass) applyAliasHop > romanization/CJK alias also resolves [52.31ms]
+(pass) applyAliasHop > boosts (does not duplicate) a canonical already in results [49.93ms]
+(pass) applyAliasHop > P0 source-isolation: alias hop boosts only the aliased source, not the same slug in another source [53.17ms]
+(pass) applyAliasHop > no alias match → input unchanged [41.57ms]
+(pass) applyAliasHop > long query is skipped (clearly prose, not a chosen name) [48.32ms]
+(pass) applyAliasHop > collision: two pages claim one alias → both injected, capped + deterministic [60.80ms]
+(pass) applyAliasHop — qualified alias hop (search.qualified_aliases) > off by default: a 3-token alias inside a longer query does nothing [48.92ms]
+(pass) applyAliasHop — qualified alias hop (search.qualified_aliases) > on: a sole absent claimant is injected, leads, and carries its own stamp [53.99ms]
+(pass) applyAliasHop — qualified alias hop (search.qualified_aliases) > on: a present claimant leads too; the rest keep their order [49.62ms]
+(pass) applyAliasHop — qualified alias hop (search.qualified_aliases) > on: two claimants of the phrase suppress the hop [54.91ms]
+(pass) applyAliasHop — qualified alias hop (search.qualified_aliases) > on: an alias with two content tokens ("hall of light") never hops [49.21ms]
+(pass) applyAliasHop — qualified alias hop (search.qualified_aliases) > on: a 7-14 token query probes; a 15-token one does not [58.00ms]
+(pass) applyAliasHop — qualified alias hop (search.qualified_aliases) > on: excludeSlugs and a prefix exclude leave the visible claimant to fire [62.36ms]
+(pass) applyAliasHop — qualified alias hop (search.qualified_aliases) > on: a full-query alias still wins over a qualified one [57.93ms]
+(pass) applyAliasHop — qualified alias hop (search.qualified_aliases) > on: a query over 6 tokens never fires the full-query alias hop or the token hop [54.60ms]
+(pass) applyAliasHop — qualified alias hop (search.qualified_aliases) > one alias-table read per lookup, holding the qualified windows; off probes exactly what it did before [54.63ms]
+(pass) ingest projection (importFromContent) > frontmatter aliases: land in page_aliases on import [70.65ms]
+(pass) ingest projection (importFromContent) > removing an alias from frontmatter clears it on re-import [95.60ms]
+
+test/search/identity-tiers-keep-rerank-order.test.ts:
+(pass) identity tiers keep the reranker order > exact-title tier: identity row first, the rest in reranked order [0.74ms]
+(pass) identity tiers keep the reranker order > exact-title tier injecting an absent page keeps the rest in reranked order [11.46ms]
+(pass) identity tiers keep the reranker order > alias hop on the reranker #1 keeps it #1 and the rest in reranked order [0.26ms]
+(pass) identity tiers keep the reranker order > alias hop on a mid-list row never reorders the non-identity rows [0.10ms]
+(pass) identity tiers keep the reranker order > alias hop injecting an absent page puts it first, the rest in reranked order [0.20ms]
+(pass) identity tiers keep the reranker order > score-ordered (un-reranked) input: the 1.10x present boost still climbs past lower scores [0.09ms]
+
+test/search/pre-migration-failopen.test.ts:
+  Setting up brain schema (v350)...
+(pass) incomplete alias schema: optional search fallback and atomic write refusal > applyAliasHop returns input unchanged, does not throw [77.07ms]
+(pass) incomplete alias schema: optional search fallback and atomic write refusal > canonical import rejects incomplete snapshot schema without a partial page or projection [70.79ms]
+(pass) incomplete alias schema: optional search fallback and atomic write refusal > resolveAliases throws table-missing (caller is responsible for catching) [41.63ms]
+
+test/search/page-aliases-engine.test.ts:
+  Setting up brain schema (v350)...
+(pass) setPageAliases + resolveAliases > write then read maps alias_norm → slug [91.81ms]
+(pass) setPageAliases + resolveAliases > collision: two pages claim the same alias → both returned [59.01ms]
+(pass) setPageAliases + resolveAliases > source-scoped: alias in source A not returned for source B [60.47ms]
+(pass) setPageAliases + resolveAliases > rewrite replaces the prior alias set (delete + insert) [54.99ms]
+(pass) setPageAliases + resolveAliases > empty alias set clears the page [54.92ms]
+(pass) setPageAliases + resolveAliases > empty input → empty map, no query [42.01ms]
+(pass) setPageAliases + resolveAliases > idempotent re-write does not duplicate (unique triple) [50.96ms]
+(pass) setPageAliases + resolveAliases > dangling alias storage cannot resolve without an admitted canonical page [52.82ms]
+
+test/search/retrieval-hygiene-stubs-gst5496.test.ts:
+(pass) Item 1: merged redirect stub down-ranking and target folding (pure) > targetless and plain-name merged redirect stubs drop cleanly below real topical pages [1.65ms]
+(pass) Item 1: merged redirect stub down-ranking and target folding (pure) > real content mentioning a corporate merge or personal relocation is not classified as a redirect stub [0.24ms]
+(pass) Item 1: merged redirect stub down-ranking and target folding (pure) > explicit exact-slug lookup on a redirect stub is not demoted by rank priors [0.12ms]
+(pass) Item 2: thin contact-only stub down-ranking + contact-lookup guardrails (pure) > non-contact topical queries demote 1-line contact-only stubs below media, notes, and substantive person pages [0.95ms]
+(pass) Item 2: thin contact-only stub down-ranking + contact-lookup guardrails (pure) > guardrail: exact person-name, email, phone, contact-intent, slug, and person-only type queries do NOT degrade contact stubs [0.65ms]
+(pass) Item 2: thin contact-only stub down-ranking + contact-lookup guardrails (pure) > guardrail: ReDoS-safe contact query scan, timeline chunk protection, and CJK person bio protection [0.84ms]
+(pass) Item 2: thin contact-only stub down-ranking + contact-lookup guardrails (pure) > applyPostCollapseStubPriors drops penalized stubs below leading unscored entity and reranked rows without flattening scores [0.59ms]
+(pass) Item 2: thin contact-only stub down-ranking + contact-lookup guardrails (pure) > substantive multi-chunk person page whose chunk 0 starts with Contact: is NOT demoted when page facts confirm long body [0.31ms]
+  Setting up brain schema (v350)...
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > backtick-slug and two-sentence merged stubs fold into their live targets in hybridSearch [101.62ms]
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > private merge target is NEVER leaked to excludePrivate callers and stub unconditionally ranks below public topical talk [150.32ms]
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > topical query with aliasTokenHop on unconditionally ranks media and substantive person above both stubs [29.67ms]
+[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.
+[gbrain] 1/1 query embeds failed (salvaging survivors): provider_error
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > keyless search (no embeddings) and vector-failure fallback unconditionally demote both stubs below real pages [68.36ms]
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > contact-seeded person page with substantive timeline chunk is NOT demoted in hybridSearch or skipped by alias hop [75.19ms]
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > qualified alias hop skips absent thin contact stub on topical query and handles segmented person page safely [4.54ms]
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > guardrails: whois, entity, exact-name, email, phone, explicit --types person, get_page, find_pages, and exact-slug stub lookup stay intact [244.47ms]
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > MCP query and search ops (remote: true & false) unconditionally down-rank stubs and never leak private redirect targets [533.25ms]
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > collapseResults handles unresolved backtick redirect safely without leaking private target [7.24ms]
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > Pass-3 fix 1: collapseResults and rank priors never extract redirect_to from raw unprojected fact.lead [0.52ms]
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > Pass-3 fix 2: short substantive notes mentioning a move are neither collapsed nor classified as redirect stubs [23.43ms]
+(pass) End-to-end PGLite retrieval hygiene: query, search, collapse, privacy, alias hops, pagination > Pass-3 fix 3: exact full-query alias lookup on a thin contact stub wins rank 1 while sub-query topical hops stay demoted [68.69ms]
+  Setting up brain schema (v350)...
+(pass) Keyless CJK block-stable pagination preserves block boundaries with prioritizePostCollapse > paginating across PRE_FUSION_POOL_FLOOR does not repeat block-0 stubs or drop block-1 real pages [189.91ms]
+
+test/search/reindex-aliases.test.ts:
+  Setting up brain schema (v350)...
+{
+  "scanned": 2,
+  "pages_with_aliases": 1,
+  "aliases_written": 2,
+  "dry_run": false
+}
+(pass) runReindexAliases > backfills page_aliases from frontmatter for existing pages [102.90ms]
+{
+  "scanned": 1,
+  "pages_with_aliases": 1,
+  "aliases_written": 1,
+  "dry_run": true
+}
+(pass) runReindexAliases > --dry-run writes nothing [53.44ms]
+{
+  "scanned": 1,
+  "pages_with_aliases": 1,
+  "aliases_written": 2,
+  "dry_run": false
+}
+{
+  "scanned": 1,
+  "pages_with_aliases": 1,
+  "aliases_written": 2,
+  "dry_run": false
+}
+(pass) runReindexAliases > idempotent: second run converges, no duplicates [61.44ms]
+{
+  "scanned": 1,
+  "pages_with_aliases": 1,
+  "aliases_written": 2,
+  "dry_run": false
+}
+(pass) runReindexAliases > handles comma-scalar frontmatter aliases [55.22ms]
+
+test/search/qualified-alias-visibility.test.ts:
+  Setting up brain schema (v350)...
+(pass) qualified alias hop under the read policy (pglite, repo-less) > a sole claimant readable only by bob never hops in for alice [72.01ms]
+(pass) qualified alias hop under the read policy (pglite, repo-less) > a claimant alice cannot read does not suppress the one she can [47.49ms]
+(pass) qualified alias hop under the read policy (pglite, repo-less) > a visibility: private claimant is skipped under excludePrivate [58.11ms]
+(pass) qualified alias hop under the read policy (pglite, repo-less) > MCP search with remote: true injects only the readable claimant [321.84ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) qualified alias hop under the read policy (postgres, repo-less) > a sole claimant readable only by bob never hops in for alice [47.69ms]
+(pass) qualified alias hop under the read policy (postgres, repo-less) > a claimant alice cannot read does not suppress the one she can [43.69ms]
+(pass) qualified alias hop under the read policy (postgres, repo-less) > a visibility: private claimant is skipped under excludePrivate [50.72ms]
+(pass) qualified alias hop under the read policy (postgres, repo-less) > MCP search with remote: true injects only the readable claimant [199.82ms]
+
+test/search/rerank-gate-hybrid.test.ts:
+  Setting up brain schema (v350)...
+(pass) pglite: rerank gate shadow > orbital period of the gold probe: shadow is identical to off and grades high_vector_match [88.99ms]
+(pass) pglite: rerank gate shadow > tidal locking near twins: shadow is identical to off and grades gap_below_min [72.84ms]
+(pass) pglite: rerank gate shadow > Acme Widget: shadow is identical to off and grades exact_lookup [51.99ms]
+(pass) pglite: rerank gate shadow > the hall: shadow is identical to off and grades identity_ambiguous [45.64ms]
+(pass) pglite: rerank gate shadow > hall of light: shadow is identical to off and grades alias_hit [40.89ms]
+(pass) pglite: rerank gate shadow > notes/gold-probe: shadow is identical to off and grades exact_lookup [44.78ms]
+(pass) pglite: rerank gate shadow > magnetar spin rate: shadow is identical to off and grades below_trust_floor [41.06ms]
+(pass) pglite: rerank gate shadow > several chunks of the identity page collapse identically under both settings [19.04ms]
+(pass) pglite: rerank gate shadow > the strong vector grade reports rank-1 cosine and its gap over the best other page [37.67ms]
+(pass) pglite: rerank gate shadow > a disabled reranker is not eligible and is not graded [15.86ms]
+(pass) pglite: rerank gate shadow > the config key turns shadow on without a per-call override [38.13ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres: rerank gate shadow > orbital period of the gold probe: shadow is identical to off and grades high_vector_match [58.87ms]
+(pass) postgres: rerank gate shadow > tidal locking near twins: shadow is identical to off and grades gap_below_min [43.81ms]
+(pass) postgres: rerank gate shadow > Acme Widget: shadow is identical to off and grades exact_lookup [34.09ms]
+(pass) postgres: rerank gate shadow > the hall: shadow is identical to off and grades identity_ambiguous [34.20ms]
+(pass) postgres: rerank gate shadow > hall of light: shadow is identical to off and grades alias_hit [27.74ms]
+(pass) postgres: rerank gate shadow > notes/gold-probe: shadow is identical to off and grades exact_lookup [31.43ms]
+(pass) postgres: rerank gate shadow > magnetar spin rate: shadow is identical to off and grades below_trust_floor [37.05ms]
+(pass) postgres: rerank gate shadow > several chunks of the identity page collapse identically under both settings [17.60ms]
+(pass) postgres: rerank gate shadow > the strong vector grade reports rank-1 cosine and its gap over the best other page [38.89ms]
+(pass) postgres: rerank gate shadow > a disabled reranker is not eligible and is not graded [11.66ms]
+(pass) postgres: rerank gate shadow > the config key turns shadow on without a per-call override [34.68ms]
+
+test/search/title-boost-stage.test.ts:
+(pass) applyTitleBoost > multiplies score and stamps title_match_boost on a title-phrase match [0.13ms]
+(pass) applyTitleBoost > leaves non-matching results untouched (no stamp) [0.03ms]
+(pass) applyTitleBoost > floor-gate skips a matching result below threshold [0.09ms]
+(pass) applyTitleBoost > factor <= 1.0 is a no-op (disabled) [0.03ms]
+(pass) applyTitleBoost > empty query is a no-op [0.02ms]
+(pass) applyTitleBoost — given-name variants (#7471) > a short first name counts as a title match for the formal title, and back [0.06ms]
+(pass) applyTitleBoost — given-name variants (#7471) > another person with the same first name gets no boost [0.03ms]
+(pass) qualified title boost (search.title_qualified) > a person title inside the query is boosted only when on, whatever its score [0.33ms]
+(pass) qualified title boost (search.title_qualified) > general intent: on, with intent weighting, the person page is boosted once [0.11ms]
+(pass) qualified title boost (search.title_qualified) > a generic 3-token note title and a one-token company title are not boosted [0.09ms]
+(pass) qualified title boost (search.title_qualified) > a forward title match keeps the floor: no qualified boost for it [0.08ms]
+(pass) qualified title boost (search.title_qualified) > a row that already carries exact_match_boost gets no second boost [0.06ms]
+(pass) qualified title boost (search.title_qualified) > general intent: a title the #4694 subject boost already raised gets no second boost [0.08ms]
+(pass) qualified title boost (search.title_qualified) > under entity intent a mentioned person page gets exactly one multiplier [0.40ms]
+(pass) qualified title boost (search.title_qualified) > a given-name variant of the query counts as a mention [0.11ms]
+
+test/search/alias-read-plan.test.ts:
+  Setting up brain schema (v350)...
+(pass) alias reads look aliases up first > a lookup whose alias matches nothing reads no page rows [5.93ms]
+
+test/engine-parity/search-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: search reads > hasSupersedeEdges and supersedingPageSlugs: same-source live superseder only, policy scoped [304.69ms]
+(pass) engine parity: search reads > supersedingPageSlugs: a read that cannot run rejects instead of answering an empty map; an edge written after an empty answer is seen at once [118.54ms]
+(pass) engine parity: search reads > structuralExactLookup: a replaced page never takes the identity slot, on every arm, and a healthy read reports no degraded stage [141.91ms]
+(pass) engine parity: search reads > hybridSearch: on a brain with a supersedes link the existence probe runs once, then every search reuses the answer; with none it runs on every search [415.91ms]
+(pass) engine parity: search reads > aliasCanonicalRefs: the refs a rename made canonical, per source and policy [197.09ms]
+(pass) engine parity: search reads > aliasCanonicalRefs: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope [125.70ms]
+(pass) engine parity: search reads > aliasCanonicalRefs: a policy reads only live pages the caller may see; no policy reads every page row [344.03ms]
+(pass) engine parity: search reads > resolveAliases: excludePrivate hides the aliases of private pages, as hybrid search passes it [221.34ms]
+(pass) engine parity: search reads > resolveAliases: a private page titled like a derived alias shadows it only for a caller that may read the page [152.78ms]
+(pass) engine parity: search reads > pageCollapseFacts: every page row answers by id, any source or deletion, with text-cast frontmatter and code-point bounds [167.20ms]
+(pass) engine parity: search reads > pageCollapseFacts: redirect target, bounded body length, md5 of a substantial body and its lead [161.21ms]
+(pass) engine parity: search reads > slugsEndingIn: live slugs equal to or ending in /word, LIKE-escaped, at most two [166.05ms]
+(pass) engine parity: search reads > generatedPagesIn, livePageIdsAt and pagesLinkingTo: the generated-page demotion reads [159.01ms]
+(pass) engine parity: search reads > slugsEndingIn: case-sensitive literal suffix after a slash, whole-slug match, exact source, restored pages [157.50ms]
+(pass) engine parity: search reads > generatedPagesIn: soft-deleted and other-source pages count, a JSON true or the text "true" at the top level only [191.81ms]
+(pass) engine parity: search reads > livePageIdsAt: one id per live page however often its ref repeats, source and slug together, restored pages [168.17ms]
+(pass) engine parity: search reads > cosinesByChunkIds: text-space cosine per visible embedded chunk; unembedded and deleted chunks are absent [183.52ms]
+(pass) engine parity: search reads > countOnboardSignal: the six onboarding counts under a per-source entity-type filter [214.48ms]
+(pass) engine parity: search reads > supersedingPageSlugs: a policy adds the live filter on both pages and the origin page; the source rule always holds [225.45ms]
+(pass) engine parity: search reads > pagesLinkingTo: ranking links from the listed pages to the targets, deleted linkers included, amends excluded [223.37ms]
+[pglite arm] test/engine-parity/search-reads.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/search-reads.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/search-reads.test.ts: 16 equal to PGLite, 4 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/facts.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: facts > insertFact stores defaults and every supplied field; listFactsByEntity reads it back [205.40ms]
+(pass) engine parity: facts > listFactsByEntity orders newest valid_from first and pages with limit/offset [158.68ms]
+(pass) engine parity: facts > listFactsByEntity filters by kind, visibility, session, grep (wildcards literal) and consolidation [251.24ms]
+(pass) engine parity: facts > expireFact (forget) hides a fact from active reads, keeps history, and is idempotent [123.96ms]
+(pass) engine parity: facts > expireFact with supersededBy/successorFrom records the successor and ends validity [110.10ms]
+(pass) engine parity: facts > insertFact with supersedeId inserts the successor and closes the old fact atomically [120.40ms]
+(pass) engine parity: facts > listSupersessions filters by since, visibility and limit, newest supersession first [123.45ms]
+(pass) engine parity: facts > activeOnly reads drop validity-lapsed rows; activeOnly:false keeps them [120.95ms]
+(pass) engine parity: facts > listFactsSince windows on creation time, or on event time with eventTime [110.07ms]
+(pass) engine parity: facts > listFactsSince narrows by entity, session, kind, visibility, grep and audit rows before the limit [134.12ms]
+(pass) engine parity: facts > listFactsBySession returns a session newest first and honors filters and paging [146.10ms]
+(pass) engine parity: facts > listFactsKeyset pages oldest-first by (created_at, id) with no gaps or repeats, across two rows that share a timestamp [165.88ms]
+(pass) engine parity: facts > listFactsKeyset applies visibility, entity, session, grep and audit narrowing before the limit [126.54ms]
+(pass) engine parity: facts > insertFacts stores fence rows in order, resolves superseded-by row refs, and skips duplicate row numbers [126.08ms]
+(pass) engine parity: facts > insertFacts deleteForPageFirst replaces a page atomically; deleteFactsForPage spares excluded source prefixes and other pages [135.16ms]
+(pass) engine parity: facts > countUnconsolidatedFacts counts active entity-bound facts and ignores audit rows [150.66ms]
+(pass) engine parity: facts > findCandidateDuplicates (recency arm) returns active same-entity facts newest first, capped by k [139.26ms]
+(pass) engine parity: facts > findCandidateDuplicates (embedding arm) ranks by cosine and only compares same-model current vectors [129.40ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) ranks the entity bucket by shared terms [107.76ms]
+(pass) engine parity: facts > findTrajectory returns the typed-claim history chronologically, world-only unless local [159.26ms]
+(pass) engine parity: facts > findTrajectory: an explicit empty sourceIds array keeps the SQL master output while Rust refuses its unmodelled empty scope [111.14ms]
+(pass) engine parity: facts > trajectory regressions and scorecard red flags read the metric direction: churn down is fine, burn up and arr down regress [135.36ms]
+(pass) engine parity: facts > getFactsHealth partitions active/expired/consolidated and ranks top entities [160.49ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) orders by ts_rank_cd then newest, stems and drops audit, inactive, speaker and member rows [189.79ms]
+(pass) engine parity: facts > insertFact and insertFacts store a vector rounded to halfvec, with the model and text hash only when a model is named [139.74ms]
+(pass) engine parity: facts > insertFact refuses a vector of the wrong width, a NaN, an empty vector and a value past the halfvec range [137.96ms]
+(pass) engine parity: facts > findCandidateDuplicates (embedding arm) orders by halfvec cosine distance and skips rows with no model, another model, another width or an audit source [171.10ms]
+(pass) engine parity: facts > findCandidateDuplicates (keyword arm) with an embedding keeps only rows whose vector is comparable, in keyword order [127.17ms]
+(pass) engine parity: facts > findTrajectory returns a point's vector only when it comes from the brain's embedding model and the text is current [123.55ms]
+(pass) engine parity: facts > excludePrivate hides facts whose provenance, entity or holding page the private-provenance policy hides [1505.51ms]
+(pass) engine parity: facts > listSupersessions and findTrajectory apply the private-provenance policy under excludePrivate [745.53ms]
+(pass) engine parity: facts > excludePrivate follows the rename history to a private origin after a later rename drops the alias (#8920) [232.49ms]
+(pass) engine parity: facts > excludePrivate follows a slug alias from a renamed page to its restricted page [265.91ms]
+(pass) engine parity: facts > deletePages drops the aliases and rename history of a purged page, so excludePrivate stops following them [273.57ms]
+(pass) engine parity: facts > purgeDeletedPages drops the aliases and rename history of a purged page, so excludePrivate stops following them [288.83ms]
+[pglite arm] test/engine-parity/facts.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/facts.test.ts: 35 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/facts.test.ts: 34 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/take-proposals.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[budget] BUDGET_METER_NO_PRICING: model "parity-model" has no canonical pricing. Metering it at the Sonnet-tier fallback rate; set dream.budget.allow_unpriced=true to bypass. To meter its real price, look it up and register it: gbrain pricing set parity-model --input <usd-per-1M-input-tokens> --output <usd-per-1M-output-tokens> --source <pricing-page-url>
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+(pass) engine parity: the propose_takes cycle step fills the take proposal queue > propose_takes proposes each claim once, records an empty page, skips other sources, generated pages and receipts, and hits its cache on a rerun [407.24ms]
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+(pass) engine parity: the propose_takes cycle step fills the take proposal queue > a rejected claim is not proposed again on the same page; reject and accept refuse a proposal acted on, missing or in another source [332.46ms]
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+(pass) engine parity: the propose_takes cycle step fills the take proposal queue > takes propose --accept promotes the proposal into a take on its page; a second accept refuses [770.03ms]
+(pass) engine parity: the propose_takes cycle step fills the take proposal queue > an accept whose take cannot be written releases its claim; a fresh claim with no take yet is not taken over [239.14ms]
+(pass) engine parity: the take proposal members called directly > each member reads and writes the same rows: cache key, claim and release, promoted row, reject, rejected claims, tombstones, candidates, checkpoint document [168.32ms]
+(pass) engine parity: the take proposal members called directly > an empty sourceIds list falls back to the scalar sourceId when listing candidate pages [117.38ms]
+(pass) engine parity: the take proposal members called directly > released failure tombstone slugs come back in UTF-16 order [112.68ms]
+(pass) engine parity: the take proposal members called directly > listPendingTakeProposals clamps an infinite or fractional limit like the SQL and fails a NaN one with the bigint error [110.76ms]
+(pass) engine parity: the take proposal members called directly > supersedeStaleTakeProposals supersedes the pending claims of an older body, restores them when the body returns and leaves a claim an operator rejected [166.23ms]
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+(pass) engine parity: a page propose_takes keeps failing is held, listed and released > three counted failed runs hold the page; takes propose --failed lists it and --retry-failed releases it [414.01ms]
+(pass) engine parity: a page propose_takes keeps failing is held, listed and released > a ledger record dropped by --retry-failed without --slug releases every held page and keeps the ledger [155.89ms]
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+[propose_takes] receipt write failed: This brain's engine does not support readPageIndexingState yet (it needs the pages capability), so nothing ran.
+(pass) engine parity: a nudge at a take proposal > a nudge at a stored proposal is logged; one at a missing proposal fails its foreign key; releasing the proposal deletes its nudges [383.51ms]
+(pass) the Rust arm compares 6 cases and stops on a typed refusal in 6 [0.10ms]
+[pglite arm] test/engine-parity/take-proposals.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/take-proposals.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/take-proposals.test.ts: 6 equal to PGLite, 6 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/reads-privacy.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > searchVector: without excludePrivate it reads the private, owner-only and other-source pages alike [812.46ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > searchVector: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [778.86ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > searchVector: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [704.83ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > searchVector: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [734.66ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getBacklinkCounts: without excludePrivate it reads the private, owner-only and other-source pages alike [667.37ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getBacklinkCounts: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [915.92ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getBacklinkCounts: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [811.01ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getBacklinkCounts: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [704.59ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getAdjacencyBoosts: without excludePrivate it reads the private, owner-only and other-source pages alike [659.99ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getAdjacencyBoosts: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [753.61ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getAdjacencyBoosts: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [652.04ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getAdjacencyBoosts: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [974.34ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > supersedingPageSlugs: without excludePrivate it reads the private, owner-only and other-source pages alike [788.89ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > supersedingPageSlugs: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [866.89ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > supersedingPageSlugs: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [669.72ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > supersedingPageSlugs: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [956.46ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > resolveAliases: without excludePrivate it reads the private, owner-only and other-source pages alike [627.29ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > resolveAliases: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [814.47ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > resolveAliases: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [761.61ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > resolveAliases: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [705.88ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > aliasCanonicalRefs: without excludePrivate it reads the private, owner-only and other-source pages alike [634.71ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > aliasCanonicalRefs: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [694.13ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > aliasCanonicalRefs: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [676.92ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > aliasCanonicalRefs: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [830.27ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getSalienceScores: without excludePrivate it reads the private, owner-only and other-source pages alike [825.42ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getSalienceScores: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [707.92ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getSalienceScores: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [670.24ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getSalienceScores: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [711.00ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getContentFlagsByPageIds: without excludePrivate it reads the private, owner-only and other-source pages alike [655.70ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getContentFlagsByPageIds: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [789.48ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getContentFlagsByPageIds: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [828.90ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getContentFlagsByPageIds: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [719.61ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getUnverifiedExtractionPageIds: without excludePrivate it reads the private, owner-only and other-source pages alike [619.71ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getUnverifiedExtractionPageIds: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [621.01ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getUnverifiedExtractionPageIds: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [732.62ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getUnverifiedExtractionPageIds: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [782.04ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getEffectiveDates: without excludePrivate it reads the private, owner-only and other-source pages alike [789.02ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getEffectiveDates: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [700.76ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getEffectiveDates: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [622.48ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getEffectiveDates: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [683.82ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getLinks: without excludePrivate it reads the private, owner-only and other-source pages alike [617.19ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getLinks: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [793.62ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getLinks: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [831.88ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getLinks: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [746.27ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getLinks: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [691.60ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getBacklinks: without excludePrivate it reads the private, owner-only and other-source pages alike [659.41ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getBacklinks: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [1058.99ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getBacklinks: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [964.74ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getBacklinks: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [1315.07ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getBacklinks: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [1147.50ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getTimeline: without excludePrivate it reads the private, owner-only and other-source pages alike [691.03ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getTimeline: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [842.27ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getTimeline: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [778.15ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getTimeline: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [932.00ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getTimeline: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [934.90ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getPage: without excludePrivate it reads the private, owner-only and other-source pages alike [685.14ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getPage: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [719.31ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getPage: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [736.09ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getPage: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [777.33ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getPage: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [929.87ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > listPages: without excludePrivate it reads the private, owner-only and other-source pages alike [764.52ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > listPages: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source [686.11ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > listPages: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source [714.88ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > listPages: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else [661.22ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > listPages: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [691.99ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > searchVector: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [941.96ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getBacklinkCounts: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [843.58ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getAdjacencyBoosts: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [829.74ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > supersedingPageSlugs: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [871.66ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > resolveAliases: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [697.65ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > aliasCanonicalRefs: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [705.27ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getSalienceScores: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [795.02ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getContentFlagsByPageIds: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [845.79ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getUnverifiedExtractionPageIds: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [714.34ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > getEffectiveDates: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened [685.14ms]
+(pass) private pages, owner-only pages and other sources across the reads and embeddings members > owner-only pages stay hidden under a renamed slug and through an alias, and a concept keeps its owner-only input across a rename [805.40ms]
+(pass) the read-policy options that the page, link and timeline reads never read > requireSafeChunks and an empty takesHoldersAllowList change nothing on getLinks, getBacklinks, getTimeline, getPage and listPages [1487.02ms]
+(pass) the read-policy options that the page, link and timeline reads never read > the same values change the reads that do read them: an empty holder list drops the take and a safe-chunk search drops the rewritten page [862.16ms]
+(pass) who-can-read and the open-page count on a brain that has, or once had, an owner-only source > who-can-read names the members get_page serves, and the open count counts every open page, with an iMessage source and after its removal [408.68ms]
+(pass) the Rust arm serves each member and returns exactly the pages PGLite leaves visible > every member answers under excludePrivate with the served view and the closed view [271.17ms]
+(pass) the Rust arm serves each member and returns exactly the pages PGLite leaves visible > the members the store does not serve under excludePrivate refuse it [0.43ms]
+[pglite arm] test/engine-parity/reads-privacy.test.ts: 79 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/reads-privacy.test.ts: 79 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/reads-privacy.test.ts: 73 equal to PGLite, 6 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/sync-aliases.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: sync + aliases > updateSlug renames a page in place, keeps its chunks, and returns 0 when the old slug is absent [271.44ms]
+(pass) engine parity: sync + aliases > updateSlug is source-scoped and rejects a path-traversal new slug [159.13ms]
+(pass) engine parity: sync + aliases > a rename records an alias: resolveSlugWithAlias maps the old slug to the new one, per source [125.51ms]
+(pass) engine parity: sync + aliases > setPageAliases replaces a page alias set; resolveAliases maps normalized aliases to slugs with source scope [151.01ms]
+(pass) engine parity: sync + aliases > refreshPageBody rewrites body, timeline and content hash; skips soft-deleted pages and other sources [149.58ms]
+(pass) engine parity: sync + aliases > updatePageContextualRetrievalState stamps the CR mode without touching the body [152.85ms]
+(pass) engine parity: sync + aliases > migrateFactsToCanonical moves active phantom facts, leaves expired ones, and is idempotent [185.76ms]
+(pass) engine parity: sync + aliases > rewriteLinks after updateSlug is a no-op: links follow the page id, not the slug [175.31ms]
+[pglite arm] test/engine-parity/sync-aliases.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/sync-aliases.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/sync-aliases.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/import-writes.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: import-path writes > deleteChunksExcept keeps the named rows and the text seal, in one source only [260.10ms]
+(pass) engine parity: import-path writes > setChunkerVersion stamps one page; getPageSealState reads it back and answers null for a deleted or unknown page [132.94ms]
+(pass) engine parity: import-path writes > writeTextProjectionSeal seals only at the page revision and serves the chunks afterwards [133.32ms]
+(pass) engine parity: import-path writes > moveChunkIndexes swaps two kept chunks through a parking index and rewrites their spans [122.26ms]
+(pass) engine parity: import-path writes > getChunkReuseRows reports each stored chunk's recorded input and embedding flags, per source [133.53ms]
+(pass) engine parity: import-path writes > pruneFrontmatterTags and addPageTagsById keep explicitly added tags and adopt only frontmatter claims [146.55ms]
+(pass) engine parity: import-path writes > replaceDerivedAliases swaps derived rows only and stays in its source [130.43ms]
+(pass) engine parity: import-path writes > refreshPageOrigin records a live page's file path and fills a missing source URI without clobbering one [130.84ms]
+(pass) the Rust arm compares every import write case, refusing none [0.08ms]
+[pglite arm] test/engine-parity/import-writes.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/import-writes.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/import-writes.test.ts: 8 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/cli-reads-import.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: CLI import reads > listSourceRecords lists every source, default first then by id, with its import columns [173.91ms]
+(pass) engine parity: CLI import reads > readSourceIncarnation returns the config and a uuid incarnation; an unknown id is null [86.84ms]
+(pass) engine parity: CLI import reads > readSyncDispatchRow returns one routing row: the source columns, no claim or company receipt, and the persistence mode; an unknown id has null columns [98.44ms]
+(pass) engine parity: CLI import reads > readRetainedSources keeps no source whose worktree holds no recovery record, and an empty list reads nothing [91.87ms]
+(pass) engine parity: CLI import reads > hasCompanyBrainReceipt is false for a source with no ingestion receipt [87.51ms]
+(pass) engine parity: CLI import reads > readGuestSourceRow finds no guest_sources row for a config-only guest or a plain source, and is not hidden [90.52ms]
+(pass) engine parity: CLI import reads > listGuestSourceIds keeps the named sources whose config says guest, each once; hasGuestSource sees any [88.06ms]
+(pass) engine parity: CLI import reads > readPageTrustRows reads pages by id (deleted too) and by key (live unless includeDeleted) [139.62ms]
+(pass) engine parity: CLI import reads > readPageTrustRows reads the tier and origin the page write stamped under the write trust context [148.91ms]
+(pass) engine parity: CLI import reads > readPageTrustRows flags a page at or below agent_written with an instruction-family flag receipt [152.06ms]
+(pass) engine parity: CLI import reads > pageActivationVerdicts labels live pages by key with the stored tier, origin and flag, and applies the floor and flag suppression [132.15ms]
+(pass) engine parity: CLI import reads > readRowTrustRows reads the tier, origin and activation flag each timeline write stamped; an unknown id reads none [124.40ms]
+(pass) engine parity: CLI import reads > readPageTrustRows and the fact rows of readRowTrustRows carry the source precedence class (master #10320): guest external, an approved page, the source setting, chat sources, curated [210.98ms]
+(pass) engine parity: CLI import reads > readRowTrustRows reads the tier, origin, activation flag and supersede proposal of each fact; an unknown id reads none [122.05ms]
+(pass) engine parity: CLI import reads > readRowTrustRows reads the tier and origin each take write stamped, with its activation flag and supersede proposal [142.86ms]
+(pass) engine parity: CLI import reads > readDatabaseClock returns the UTC clock with microseconds [90.77ms]
+(pass) engine parity: CLI import reads > listLinkPageMetadata lists live pages by source then slug, with aliases, attendance fields and the knowledge revision [142.55ms]
+(pass) engine parity: CLI import reads > listLinkPageMetadataForSlugs reads only the named live pages of one source, by slug [139.25ms]
+(pass) engine parity: CLI import reads > listAttendedOriginSlugs names the pages of one source with a body or frontmatter self attended link [182.30ms]
+(pass) engine parity: CLI import reads > listStoredTimelineRows returns the stored timeline rows of one page with dates as YYYY-MM-DD [114.26ms]
+(pass) the Rust arm compares the page-metadata reads and refuses only the trust-row reads [0.07ms]
+[pglite arm] test/engine-parity/cli-reads-import.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/cli-reads-import.test.ts: 20 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/cli-reads-import.test.ts: 10 equal to PGLite, 10 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/retrieval-reflex.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: retrieval reflex reads > readReflexLiveKeys and readReflexPages read the live pages of the sources under the privacy mode [319.99ms]
+(pass) engine parity: retrieval reflex reads > the reflex resolves alias, title, surname, CJK and weak-title pointers [303.12ms]
+(pass) engine parity: retrieval reflex reads > the reflex hides private pages unless widened, and reads only the given sources [226.29ms]
+[pglite arm] test/engine-parity/retrieval-reflex.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/retrieval-reflex.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/retrieval-reflex.test.ts: 0 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+1 tests failed:
+(fail) slim standalone plugins/gbrain-context-engine/ artifact > rebuilds deterministically and matches committed files byte-for-byte [82.24ms]
+
+ 507 pass
+ 1 fail
+ 4622 expect() calls
+Ran 508 tests across 30 files. [169.15s]
+=== TOTAL: 507 pass, 1 fail, rc=1 (30 shared + 0 serial processes)

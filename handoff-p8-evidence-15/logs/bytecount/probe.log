@@ -1,0 +1,20 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/zz-probe.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+PROBE pglite {"byteStart1e10":{"code":"23503","message":"insert or update on table \"page_body_manifest\" violates foreign key constraint \"page_body_manifest_page_id_fkey\""},"seq1e10":{"code":"22003","message":"value \"10000000000\" is out of range for type integer"},"byteLen1e10":{"code":"22003","message":"value \"10000000000\" is out of range for type integer"},"byteStartNeg":{"code":"23503","message":"insert or update on table \"page_body_manifest\" violates foreign key constraint \"page_body_manifest_page_id_fkey\""},"lineStartFloat":{"code":"22P02","message":"invalid input syntax for type bigint: \"1.5\""},"byteStart1e21":{"code":"22003","message":"value \"1000000000000000000000\" is out of range for type bigint"},"surrogate":{"code":"22P02","message":"invalid input syntax for type json"},"surrogateKey":{"code":"22P02","message":"invalid input syntax for type json"},"surrogateSource":{"code":"22P02","message":"invalid input syntax for type json"}}
+PROBE postgres {"byteStart1e10":{"code":"23503","message":"insert or update on table \"page_body_manifest\" violates foreign key constraint \"page_body_manifest_page_id_fkey\""},"seq1e10":{"code":"22003","message":"value \"10000000000\" is out of range for type integer"},"byteLen1e10":{"code":"22003","message":"value \"10000000000\" is out of range for type integer"},"byteStartNeg":{"code":"23503","message":"insert or update on table \"page_body_manifest\" violates foreign key constraint \"page_body_manifest_page_id_fkey\""},"lineStartFloat":{"code":"22P02","message":"invalid input syntax for type bigint: \"1.5\""},"byteStart1e21":{"code":"22003","message":"value \"1000000000000000000000\" is out of range for type bigint"},"surrogate":{"code":"22P02","message":"invalid input syntax for type json"},"surrogateKey":{"code":"22P02","message":"invalid input syntax for type json"},"surrogateSource":{"code":"22P02","message":"invalid input syntax for type json"}}
+PROBE rust {"byteStart1e10":{"code":"invalid_argument","message":"stageManifestRows rows: invalid type: floating point `10000000000.0`, expected i64"},"seq1e10":{"code":"invalid_argument","message":"stageManifestRows rows: invalid type: floating point `10000000000.0`, expected i64"},"byteLen1e10":{"code":"invalid_argument","message":"stageManifestRows rows: invalid type: floating point `10000000000.0`, expected i64"},"byteStartNeg":{"code":"invalid_argument","message":"stageManifestRows rows: invalid type: floating point `-2147483649.0`, expected i64"},"lineStartFloat":{"code":"invalid_argument","message":"stageManifestRows rows: invalid type: floating point `1.5`, expected i64"},"byteStart1e21":{"code":"invalid_argument","message":"stageManifestRows rows: invalid type: floating point `1e+21`, expected i64"},"surrogate":{"code":"constraint_violation","message":"insert into \"page_body_manifest\" violates foreign key: page 1 does not exist"},"surrogateKey":{"code":"constraint_violation","message":"insert into \"page_body_manifest\" violates foreign key: page 1 does not exist"},"surrogateSource":{"code":"constraint_violation","message":"insert into \"page_body_manifest\" violates foreign key: page 1 does not exist"}}
+(pass) probe > typed ints and surrogates [195.74ms]
+[pglite arm] test/engine-parity/zz-probe.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-probe.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-probe.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [3.66s]
+=== TOTAL: 1 pass, 0 fail, rc=0 (1 shared + 0 serial processes)

@@ -1,0 +1,6 @@
+rc=0
+[rust arm] test/engine-parity/page-purge-scrubs-direct.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/derivation-sweep-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/page-purge-sweep-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/segmented-body.test.ts: 20 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 33 pass, 0 fail, rc=0 (4 shared + 0 serial processes)

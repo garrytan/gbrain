@@ -1,0 +1,24 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.44s
+     Running tests/purge_version_bodies.rs (target/debug/build/gbrain-store/7985105d1541f3e6/out/purge_version_bodies-7985105d1541f3e6)
+
+running 3 tests
+test a_nul_byte_in_the_source_the_needle_or_the_escaped_claim_is_refused ... FAILED
+test a_version_with_a_preimage_keeps_the_read_revision_and_body ... ok
+test the_purge_reads_named_pages_and_claim_carriers_in_id_order ... ok
+
+failures:
+
+---- a_nul_byte_in_the_source_the_needle_or_the_escaped_claim_is_refused stdout ----
+
+thread 'a_nul_byte_in_the_source_the_needle_or_the_escaped_claim_is_refused' (1277165) panicked at crates/gbrain-store/tests/purge_version_bodies.rs:165:56:
+called `Result::unwrap_err()` on an `Ok` value: []
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_nul_byte_in_the_source_the_needle_or_the_escaped_claim_is_refused
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+error: test failed, to rerun pass `-p gbrain-store --test purge_version_bodies`

@@ -1,0 +1,273 @@
+=== process: 4 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/page-purge-scrubs-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) feedback scrubs count every populated retrieval store, rewrite matching candidates, and retain other-source rows [316.23ms]
+(pass) name store scrubs report their real empty state and query-cache clears refuse when no native store exists [97.49ms]
+(pass) deletePurgedNameStoreRows refuses a NUL source or slug with 22021, also for an empty slug list [95.68ms]
+[pglite arm] test/engine-parity/page-purge-scrubs-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-purge-scrubs-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-purge-scrubs-direct.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/derivation-sweep-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) derivation sweep removes a completed empty record only within its source [201.09ms]
+(pass) derivation sweep honors a zero budget and then resumes the record [108.28ms]
+46 |     badFirstNulSource: await sweep('default' + N, {first: 'zz'}),
+47 |     nulRetryNulSource: await sweep('default' + N, {retry: first + N}),
+48 |     nulFirstBadRetry: await sweep('default', {first: first + N, retry: 'zz'}),
+49 |     badFirstNulRetry: await sweep('default', {first: 'zz', retry: first + N}),
+50 |   };
+51 |   expect(view).toEqual({
+                    ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "badFirstNulRetry": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "badFirstNulSource": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "badRetryNulSource": {
+-     "code": "22P02",
++     "code": "invalid_argument",
+      "message": "invalid input syntax for type uuid: "zz"",
+    },
+    "first": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "nulFirstBadRetry": {
+-     "code": "22P02",
++     "code": "invalid_argument",
+      "message": "invalid input syntax for type uuid: "zz"",
+    },
+    "nulRetryNulSource": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "retry": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "source": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "sourceZeroBudget": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/derivation-sweep-direct.test.ts:51:16)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) derivation sweep refuses a NUL in the source or an id with 22021, in bind order against a malformed id [91.58ms]
+[pglite arm] test/engine-parity/derivation-sweep-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/derivation-sweep-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/derivation-sweep-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/page-purge-sweep-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: page purge sweep members, called directly > deletePurgedPageFiles removes the file records of the page in its source, and the gate receipt and timeline members answer for a brain with none [221.31ms]
+(pass) engine parity: page purge sweep members, called directly > deletePurgedPageGateReceipts and deletePurgedPageFiles remove what names the page, in its source only, and answer zero for ids that name nothing [176.62ms]
+(pass) engine parity: page purge sweep members, called directly > listPageTimelineReceipts lists a slug's add_timeline_entry receipts, and its edit_page diffs when asked, in sequence order after a cursor, up to a limit, in its source only [261.35ms]
+(pass) engine parity: page purge sweep members, called directly > the segment members answer a page's shas, manifest rows and stagings, and sweep claim texts a chunk at a time [164.72ms]
+(pass) engine parity: a NUL byte in a page purge sweep text parameter > listPageSegmentShas and deletePageStagings refuse a NUL source or slug with 22021 [89.13ms]
+(pass) engine parity: a NUL byte in a page purge sweep text parameter > sweepPageTextsForClaims refuses a NUL source, cursor or form with 22021, and binds no form of an empty list [94.33ms]
+[pglite arm] test/engine-parity/page-purge-sweep-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-purge-sweep-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-purge-sweep-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/segmented-body.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: segmented page bodies > a segmented page publishes generation 1 from staged texts and manifest rows [259.29ms]
+(pass) engine parity: segmented page bodies > a replace flips to generation 2, closes retired rows and refuses a stale generation [194.01ms]
+(pass) engine parity: segmented page bodies > sweepSegments deletes closed rows and unreferenced texts and expires stale stagings [201.02ms]
+(pass) engine parity: segmented page bodies > segment derivations upsert by (page, kind, occurrence), read in order and retire dead occurrences [153.14ms]
+(pass) engine parity: segmented page bodies, one call at a time > a segmented page publishes generation 1 from separate staging, manifest and flip calls [375.30ms]
+(pass) engine parity: segmented page bodies, one call at a time > a second generation closes retired occurrences and refuses a stale or spent staging [157.76ms]
+(pass) engine parity: segmented page bodies, one call at a time > a flip refuses a missing page, a skipped generation, an aborted staging and rows that do not tile the body [115.09ms]
+(pass) engine parity: segmented page bodies, one call at a time > a staging moves through its live states and refuses to revive once it ended [80.92ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment writes refuse what the tables refuse [106.62ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment derivations of a shell page upsert, read in order and retire without an outer transaction [86.50ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment chunks stage for the live or a later generation and refuse a stale, missing or unpublished target [146.57ms]
+(pass) engine parity: segmented page bodies, one call at a time > sealing a segmented page shows its chunks at the current revision, again after a replace that keeps older chunks [181.81ms]
+(pass) engine parity: segmented page bodies, one call at a time > a sealed segmented page is found by its title and timeline lead [169.92ms]
+(pass) engine parity: segmented page bodies, one call at a time > sealChunks refuses a segmented page and leaves its chunks as they were [141.20ms]
+(pass) engine parity: segmented page bodies, one call at a time > createVersion and getVersions preserve content_hash on segmented pages (both includeBody modes, setSegmentedVersionHash, shell) and inline control [185.33ms]
+(pass) engine parity: segmented page bodies, one call at a time > pageCollapseFacts reads a segmented page through its stored truth lead [173.69ms]
+(pass) engine parity: segmented page bodies, one call at a time > updateSlug of a segmented page versions it by reference with content_hash and then moves it, on PGLite and on the Rust store [227.18ms]
+707 |       stageNulBoth: await outcome(() => engine.stageSegmentTexts('def' + N, [ONE], { stagingId: UUID_A + N })),
+708 |       stageBadStagingNulSource: await outcome(() => engine.stageSegmentTexts('def' + N, [ONE], { stagingId: 'nope' })),
+709 |       readEmptyNulSource: await outcome(() => engine.readSegmentTexts('def' + N, [])),
+710 |       readNulSource: await outcome(() => engine.readSegmentTexts('def' + N, [ONE.sha256])),
+711 |     };
+712 |     expect(view).toEqual({
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "readEmptyNulSource": {
+      "value": Map {},
+    },
+    "readNulSource": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "stageBadStagingNulSource": {
+-     "code": "22P02",
+-     "message": "invalid input syntax for type uuid: "nope"",
++     "code": "invalid_argument",
++     "message": "staging id: invalid input syntax for type uuid: "nope"",
+    },
+    "stageEmptyNulSource": {
+      "value": {
+        "inserted": 0,
+      },
+    },
+    "stageEmptyNulStaging": {
+      "value": {
+        "inserted": 0,
+      },
+    },
+    "stageNulBoth": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "stageNulSource": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "stageNulStaging": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/segmented-body.test.ts:712:18)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageSegmentTexts and readSegmentTexts refuse a NUL source or staging id, staging id first, and bind nothing for an empty list [100.44ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows refuses a NUL in any string of any row as unsupported Unicode (22P05), before a later cast error [87.95ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > refreshPageBody refuses a NUL in any text with 22021, also for a page that is not there [101.44ms]
+768 |       badClientRequestNulSource: await open({ clientRequestId: 'zz', sourceId: 'd' + N }),
+769 |       badIncarnationNulSlug: await open({ sourceIncarnation: 'zz', slug: 's' + N }),
+770 |       nulSlugBadBaseRevision: await open({ slug: 's' + N, baseRevision: 'zz' }),
+771 |       nulPrincipalIdBadId: await open({ principalId: 'a' + N, id: 'zz' }),
+772 |     };
+773 |     expect(view).toEqual({
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "badClientRequestNulSource": {
+-     "code": "22P02",
+-     "message": "invalid input syntax for type uuid: "zz"",
++     "code": "invalid_argument",
++     "message": "openBodyStaging clientRequestId: invalid input syntax for type uuid: "zz"",
+    },
+    "badIdNulSource": {
+-     "code": "22P02",
+-     "message": "invalid input syntax for type uuid: "zz"",
++     "code": "invalid_argument",
++     "message": "openBodyStaging id: invalid input syntax for type uuid: "zz"",
+    },
+    "badIncarnationNulSlug": {
+-     "code": "22P02",
+-     "message": "invalid input syntax for type uuid: "zz"",
++     "code": "invalid_argument",
++     "message": "openBodyStaging sourceIncarnation: invalid input syntax for type uuid: "zz"",
+    },
+    "baseRevision": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "clientRequestId": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "id": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "kind": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "mode": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "nulPrincipalIdBadId": {
+-     "code": "22P02",
+-     "message": "invalid input syntax for type uuid: "zz"",
++     "code": "invalid_argument",
++     "message": "openBodyStaging id: invalid input syntax for type uuid: "zz"",
+    },
+    "nulSlugBadBaseRevision": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "principalId": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "principalKind": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "slug": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "sourceId": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "sourceIncarnation": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+  }
+
+- Expected  - 8
++ Received  + 8
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/segmented-body.test.ts:773:18)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging refuses a NUL in any text, in bind order against a malformed uuid [98.12ms]
+[pglite arm] test/engine-parity/segmented-body.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/segmented-body.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/segmented-body.test.ts: 18 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+3 tests failed:
+(fail) derivation sweep refuses a NUL in the source or an id with 22021, in bind order against a malformed id [91.58ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageSegmentTexts and readSegmentTexts refuse a NUL source or staging id, staging id first, and bind nothing for an empty list [100.44ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging refuses a NUL in any text, in bind order against a malformed uuid [98.12ms]
+
+ 30 pass
+ 3 fail
+ 473 expect() calls
+Ran 33 tests across 4 files. [16.79s]
+=== TOTAL: 30 pass, 3 fail, rc=1 (4 shared + 0 serial processes)

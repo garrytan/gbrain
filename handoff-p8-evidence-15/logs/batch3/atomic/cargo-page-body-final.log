@@ -1,0 +1,28 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.79s
+     Running tests/page_body.rs (rust/target/debug/build/gbrain-store/997c57e74abf2801/out/page_body-997c57e74abf2801)
+
+running 20 tests
+test a_shell_refuses_a_taken_slug_and_an_unknown_source ... ok
+test a_flip_refuses_a_moved_generation_a_gone_staging_and_an_untiled_body ... ok
+test a_shell_publishes_generation_one_and_reports_its_body_columns ... ok
+test a_title_hit_does_not_show_a_chunk_a_deferred_retire_left ... ok
+test a_second_generation_closes_replaced_occurrences ... ok
+test a_flip_retires_inline_chunks_or_defers_past_the_cap ... ok
+test a_segmented_version_pinning_more_than_the_byte_cap_is_pruned_and_its_rows_swept ... ok
+test derivations_upsert_read_and_retire ... ok
+test occurrence_ids_ascend_and_a_non_positive_count_allocates_none ... ok
+test manifest_rows_refuse_broken_checks_and_keys ... ok
+test refresh_page_body_rewrites_live_inline_pages_only ... ok
+test segmented_versions_past_the_count_cap_are_pruned_and_the_page_records_the_gap ... ok
+test texts_are_stored_once_per_source_and_read_back_by_hash ... ok
+test stagings_refuse_taken_ids_and_client_requests ... ok
+test staging_segment_chunks_refuses_a_stale_or_unpublished_generation ... ok
+test the_purge_rewrite_deletes_touched_reached_and_unbacked_derivations ... ok
+test the_purge_flip_locks_its_staging_and_drops_unstaged_chunks ... ok
+test a_nul_byte_in_a_body_text_parameter_is_refused_as_postgres_refuses_it ... ok
+test stage_manifest_rows_inside_a_transaction_drops_every_batch_when_a_later_one_is_refused ... ok
+test stage_manifest_rows_outside_a_transaction_keeps_the_batches_before_a_refused_one ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+

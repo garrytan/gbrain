@@ -1,0 +1,333 @@
+=== process: 5 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/page-purge-scrubs-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) feedback scrubs count every populated retrieval store, rewrite matching candidates, and retain other-source rows [329.25ms]
+(pass) name store scrubs report their real empty state and query-cache clears refuse when no native store exists [104.13ms]
+(pass) deletePurgedNameStoreRows refuses a NUL source or slug with 22021, also for an empty slug list [98.02ms]
+[pglite arm] test/engine-parity/page-purge-scrubs-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-purge-scrubs-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-purge-scrubs-direct.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/derivation-sweep-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) derivation sweep removes a completed empty record only within its source [195.61ms]
+(pass) derivation sweep honors a zero budget and then resumes the record [108.76ms]
+(pass) derivation sweep refuses a NUL in the source or an id with 22021, in bind order against a malformed id [89.84ms]
+[pglite arm] test/engine-parity/derivation-sweep-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/derivation-sweep-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/derivation-sweep-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/page-purge-sweep-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: page purge sweep members, called directly > deletePurgedPageFiles removes the file records of the page in its source, and the gate receipt and timeline members answer for a brain with none [214.28ms]
+(pass) engine parity: page purge sweep members, called directly > deletePurgedPageGateReceipts and deletePurgedPageFiles remove what names the page, in its source only, and answer zero for ids that name nothing [181.89ms]
+(pass) engine parity: page purge sweep members, called directly > listPageTimelineReceipts lists a slug's add_timeline_entry receipts, and its edit_page diffs when asked, in sequence order after a cursor, up to a limit, in its source only [237.41ms]
+(pass) engine parity: page purge sweep members, called directly > the segment members answer a page's shas, manifest rows and stagings, and sweep claim texts a chunk at a time [160.95ms]
+(pass) engine parity: a NUL byte in a page purge sweep text parameter > listPageSegmentShas and deletePageStagings refuse a NUL source or slug with 22021 [77.42ms]
+(pass) engine parity: a NUL byte in a page purge sweep text parameter > sweepPageTextsForClaims refuses a NUL source, cursor or form with 22021, and binds no form of an empty list [87.96ms]
+[pglite arm] test/engine-parity/page-purge-sweep-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-purge-sweep-direct.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-purge-sweep-direct.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/segmented-body.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: segmented page bodies > a segmented page publishes generation 1 from staged texts and manifest rows [252.81ms]
+(pass) engine parity: segmented page bodies > a replace flips to generation 2, closes retired rows and refuses a stale generation [185.21ms]
+(pass) engine parity: segmented page bodies > sweepSegments deletes closed rows and unreferenced texts and expires stale stagings [190.82ms]
+(pass) engine parity: segmented page bodies > segment derivations upsert by (page, kind, occurrence), read in order and retire dead occurrences [148.79ms]
+(pass) engine parity: segmented page bodies, one call at a time > a segmented page publishes generation 1 from separate staging, manifest and flip calls [175.26ms]
+(pass) engine parity: segmented page bodies, one call at a time > a second generation closes retired occurrences and refuses a stale or spent staging [172.54ms]
+(pass) engine parity: segmented page bodies, one call at a time > a flip refuses a missing page, a skipped generation, an aborted staging and rows that do not tile the body [141.68ms]
+(pass) engine parity: segmented page bodies, one call at a time > a staging moves through its live states and refuses to revive once it ended [103.18ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment writes refuse what the tables refuse [129.40ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment derivations of a shell page upsert, read in order and retire without an outer transaction [132.48ms]
+(pass) engine parity: segmented page bodies, one call at a time > segment chunks stage for the live or a later generation and refuse a stale, missing or unpublished target [197.58ms]
+(pass) engine parity: segmented page bodies, one call at a time > sealing a segmented page shows its chunks at the current revision, again after a replace that keeps older chunks [199.76ms]
+(pass) engine parity: segmented page bodies, one call at a time > a sealed segmented page is found by its title and timeline lead [189.26ms]
+(pass) engine parity: segmented page bodies, one call at a time > sealChunks refuses a segmented page and leaves its chunks as they were [161.73ms]
+(pass) engine parity: segmented page bodies, one call at a time > createVersion and getVersions preserve content_hash on segmented pages (both includeBody modes, setSegmentedVersionHash, shell) and inline control [207.19ms]
+(pass) engine parity: segmented page bodies, one call at a time > pageCollapseFacts reads a segmented page through its stored truth lead [143.86ms]
+(pass) engine parity: segmented page bodies, one call at a time > updateSlug of a segmented page versions it by reference with content_hash and then moves it, on PGLite and on the Rust store [179.48ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > stageSegmentTexts and readSegmentTexts refuse a NUL source or staging id, staging id first, and bind nothing for an empty list [85.54ms]
+727 |     const row = (over: Record<string, unknown> = {}) => ({ ...manifestRow({ pageId: 1, occurrenceId: 1, genFrom: 1, seq: 0, text: ONE, byteStart: 0, stagingId: null }), ...over });
+728 |     // Named difference: the SQL arms' 22P05 also carries detail "\\u0000 cannot be converted to text." and the JSON text up to the
+729 |     // escape as its where; the native error path carries a code and a message only, so the Rust arm answers neither. The view
+730 |     // below (compared across arms) holds code and message; this holds each arm's real extra fields.
+731 |     const extra = await rejectionFields(() => engine.stageManifestRows([row({ sourceId: 'def' + N })]));
+732 |     expect(extra).toEqual(backend === 'rust'
+                        ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+    "detail": "\u0000 cannot be converted to text.",
+-   "where": StringMatching /^JSON data, line 1: .*\\u0000$/s,
++   "where": "JSON data, line 1: ...1,"seq":0,"region":"truth","source_id":"def\u0000...",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/segmented-body.test.ts:732:19)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows refuses a NUL in any string of any row as unsupported Unicode (22P05), before a later cast error [41.44ms]
+758 |       laterBatchNul: await outcome(() => engine.stageManifestRows(rows(501, { 0: { seq: 2 ** 31 }, 500: { sourceId: 'def' + N } }))),
+759 |       laterBatchNulAlone: await outcome(() => engine.stageManifestRows(rows(501, { 500: { sourceId: 'def' + N } }))),
+760 |       sameByteBatchNulFirst: await outcome(() => engine.stageManifestRows(rows(2, { 0: { seq: 2 ** 31, outline: big }, 1: { outline: big, sourceId: 'def' + N } }))),
+761 |       laterByteBatchNul: await outcome(() => engine.stageManifestRows(rows(3, { 0: { seq: 2 ** 31, outline: big }, 1: { outline: big }, 2: { outline: big, sourceId: 'def' + N } }))),
+762 |     };
+763 |     expect(view).toEqual({
+                       ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+    "laterBatchNul": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+    "laterBatchNulAlone": {
+-     "code": "22P05",
+-     "message": "unsupported Unicode escape sequence",
++     "code": "23505",
++     "message": "duplicate key value violates unique constraint "page_body_manifest_pkey"",
+    },
+    "laterByteBatchNul": {
+      "code": "22003",
+      "message": "value "2147483648" is out of range for type integer",
+    },
+    "sameBatchNulFirst": {
+      "code": "22P05",
+      "message": "unsupported Unicode escape sequence",
+    },
+    "sameByteBatchNulFirst": {
+      "code": "22P05",
+      "message": "unsupported Unicode escape sequence",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/segmented-body.test.ts:763:18)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows reads a NUL per statement batch: one in a later batch comes after an earlier batch's cast error [119.32ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > refreshPageBody refuses a NUL in any text with 22021, also for a page that is not there [126.06ms]
+(pass) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging refuses a NUL in any text, in bind order against a malformed uuid [88.96ms]
+839 |       pageIdOverBadMode: await open({ pageId: 2 ** 31, mode: 'bogus' }),
+840 |       pageIdOverBadBaseRevision: await open({ pageId: 2 ** 31, baseRevision: 'zz' }),
+841 |       nulSlugPageIdOver: await open({ pageId: 2 ** 31, slug: 's' + N }),
+842 |       pageIdInRangeNulMode: await open({ pageId: 1, mode: 'replace' + N }),
+843 |     };
+844 |     expect(view).toEqual({
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "bareClientRequestOk": {
+-     "value": undefined,
++     "code": "22P02",
++     "message": "invalid input syntax for type uuid: "11111111111141118111111111111111"",
+    },
+    "bareIdNulSource": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "22P02",
++     "message": "invalid input syntax for type uuid: "11111111111141118111111111111111"",
+    },
+    "bareIncarnationNulSlug": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "22P02",
++     "message": "invalid input syntax for type uuid: "11111111111141118111111111111111"",
+    },
+    "bracedBaseRevisionNulMode": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "bracedBaseRevisionOk": {
+-     "value": undefined,
++     "code": "22P02",
++     "message": "invalid input syntax for type uuid: "{11111111-1111-4111-8111-111111111111}"",
+    },
+    "bracedClientRequestNulSource": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "22P02",
++     "message": "invalid input syntax for type uuid: "{11111111-1111-4111-8111-111111111111}"",
+    },
+    "bracedIdBadClientRequest": {
+      "code": "22P02",
+-     "message": "invalid input syntax for type uuid: "zz"",
++     "message": "invalid input syntax for type uuid: "{11111111-1111-4111-8111-111111111111}"",
+    },
+    "bracedIdNulSource": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "22P02",
++     "message": "invalid input syntax for type uuid: "{11111111-1111-4111-8111-111111111111}"",
+    },
+    "bracedIdOk": {
+-     "value": undefined,
++     "code": "22P02",
++     "message": "invalid input syntax for type uuid: "{11111111-1111-4111-8111-111111111111}"",
+    },
+    "groupedIdNulKind": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "22P02",
++     "message": "invalid input syntax for type uuid: "2222-2222-2222-4222-8222-2222-2222-2222"",
+    },
+    "groupedIncarnationOk": {
+-     "value": undefined,
++     "code": "22P02",
++     "message": "invalid input syntax for type uuid: "2222-2222-2222-4222-8222-2222-2222-2222"",
+    },
+    "nulSlugPageIdOver": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "pageIdInRangeNulMode": {
+      "code": "22021",
+      "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "pageIdOver": {
+-     "code": "22003",
+-     "message": "value "2147483648" is out of range for type integer",
++     "code": "constraint_violation",
++     "message": "insert into "page_body_stagings" violates foreign key: page 2147483648 does not exist",
+    },
+    "pageIdOverBadBaseRevision": {
+-     "code": "22003",
+-     "message": "value "2147483648" is out of range for type integer",
++     "code": "22P02",
++     "message": "invalid input syntax for type uuid: "zz"",
+    },
+    "pageIdOverBadMode": {
+-     "code": "22003",
+-     "message": "value "2147483648" is out of range for type integer",
++     "code": "constraint_violation",
++     "message": "new row for relation "page_body_stagings" violates check constraint (mode "bogus")",
+    },
+    "pageIdOverNulMode": {
+-     "code": "22003",
+-     "message": "value "2147483648" is out of range for type integer",
++     "code": "22021",
++     "message": "invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "pageIdUnder": {
+-     "code": "22003",
+-     "message": "value "-2147483649" is out of range for type integer",
++     "code": "invalid_argument",
++     "message": "openBodyStaging input: invalid type: floating point `-2147483649.0`, expected i64",
+    },
+    "pageIdWide": {
+-     "code": "22003",
+-     "message": "value "1099511627776" is out of range for type integer",
++     "code": "invalid_argument",
++     "message": "openBodyStaging input: invalid type: floating point `1099511627776.0`, expected i64",
+    },
+  }
+
+- Expected  - 27
++ Received  + 31
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/segmented-body.test.ts:844:18)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging reads every spelling of a uuid Postgres accepts, and the page id (22003) before the mode [87.29ms]
+[pglite arm] test/engine-parity/segmented-body.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/segmented-body.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/segmented-body.test.ts: 19 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/version-purge-reads-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) version reason stamps affect only versions above the named page fence [225.39ms]
+(pass) purge body reads select page ids or claim matches while retaining source and cursor fences [128.90ms]
+59 |     needleMissingSource: await nulOutcome(() => engine.listPurgeVersionBodies({ ...query, sourceId: 'missing', needle: 'claim' + N })),
+60 |     escaped: await nulOutcome(() => engine.listPurgeVersionBodies({ ...query, escaped: 'claim' + N })),
+61 |     escapedMissingSource: await nulOutcome(() => engine.listPurgeVersionBodies({ ...query, sourceId: 'missing', escaped: N })),
+62 |     all: await nulOutcome(() => engine.listPurgeVersionBodies({ ...query, sourceId: N, needle: N, escaped: N })),
+63 |   };
+64 |   expect(view).toEqual({
+                    ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "all": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "escaped": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [
++       {
++         "compiled_truth": "claim fixture",
++         "id": 1,
++         "metadata": false,
++         "slug": "notes/version",
++         "timeline": "",
++       },
++     ],
+    },
+    "escapedMissingSource": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "needle": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "needleMissingSource": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "source": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "sourceNoPage": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+  }
+
+- Expected  - 14
++ Received  + 15
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/version-purge-reads-direct.test.ts:64:16)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) purge body reads refuse a NUL in the source, the needle or the escaped claim with 22021, also for a source no page belongs to [102.65ms]
+[pglite arm] test/engine-parity/version-purge-reads-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/version-purge-reads-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/version-purge-reads-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+4 tests failed:
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows refuses a NUL in any string of any row as unsupported Unicode (22P05), before a later cast error [41.44ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows reads a NUL per statement batch: one in a later batch comes after an earlier batch's cast error [119.32ms]
+(fail) engine parity: a NUL byte in a segmented-body text parameter > openBodyStaging reads every spelling of a uuid Postgres accepts, and the page id (22003) before the mode [87.29ms]
+(fail) purge body reads refuse a NUL in the source, the needle or the escaped claim with 22021, also for a source no page belongs to [102.65ms]
+
+ 34 pass
+ 4 fail
+ 538 expect() calls
+Ran 38 tests across 5 files. [19.31s]
+=== TOTAL: 34 pass, 4 fail, rc=1 (5 shared + 0 serial processes)

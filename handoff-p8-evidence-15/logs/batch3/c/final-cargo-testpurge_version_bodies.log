@@ -1,0 +1,10 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.46s
+     Running tests/purge_version_bodies.rs (target/debug/build/gbrain-store/7985105d1541f3e6/out/purge_version_bodies-7985105d1541f3e6)
+
+running 2 tests
+test a_version_with_a_preimage_keeps_the_read_revision_and_body ... ok
+test the_purge_reads_named_pages_and_claim_carriers_in_id_order ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.07s
+

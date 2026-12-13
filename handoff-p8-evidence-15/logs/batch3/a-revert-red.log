@@ -1,0 +1,706 @@
+bun test v1.4.5 (a7733435c)
+
+test/search/fact-reserve-capability-refusal.test.ts:
+  Setting up brain schema (v350)...
+(pass) applyFactsBlock with a refused slot-window read (pglite) > an engine that serves the read returns the dated facts [64.42ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > a refused engine capability rejects with the refusal [18.87ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > any other lookup error still returns the dated facts [26.13ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > a refused entity-page read rejects with the refusal [20.56ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > any other entity-page read error still returns the dated facts [26.28ms]
+  Setting up brain schema (v350)...
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > an engine that serves every read adds the facts after the page row, each naming its entity page [14.19ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listReadableEntityPages rejects with that error [11.24ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listFactQuotedPageMatches rejects with that error [8.08ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listTypedClaimFactsAtPages rejects with that error [9.03ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in the caller's row count rejects with that error [7.53ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listReadableEntityPages rejects with that error [9.20ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listFactQuotedPageMatches rejects with that error [7.56ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listTypedClaimFactsAtPages rejects with that error [5.51ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in the caller's row count rejects with that error [3.20ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listReadableEntityPages rejects with that error [5.42ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listFactQuotedPageMatches rejects with that error [4.17ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listTypedClaimFactsAtPages rejects with that error [6.49ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in the caller's row count rejects with that error [3.35ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listReadableEntityPages rejects with that error [5.33ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listFactQuotedPageMatches rejects with that error [3.58ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listTypedClaimFactsAtPages rejects with that error [5.01ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in the caller's row count rejects with that error [3.37ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listReadableEntityPages rejects with that error [5.28ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listFactQuotedPageMatches rejects with that error [3.56ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listTypedClaimFactsAtPages rejects with that error [4.87ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in the caller's row count rejects with that error [3.15ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listReadableEntityPages rejects with that error [5.19ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listFactQuotedPageMatches rejects with that error [3.51ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listTypedClaimFactsAtPages rejects with that error [4.93ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in the caller's row count rejects with that error [3.18ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other entity-page read error returns the facts without naming their page [5.09ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other quoted-page check error returns the page rows unchanged [3.40ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other superseded-claim lookup error returns the facts, no page row stamped [5.00ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other row-count error returns the page rows unchanged [3.36ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) applyFactsBlock with a refused slot-window read (postgres) > an engine that serves the read returns the dated facts [33.84ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > a refused engine capability rejects with the refusal [10.14ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > any other lookup error still returns the dated facts [13.82ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > a refused entity-page read rejects with the refusal [12.15ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > any other entity-page read error still returns the dated facts [14.78ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > an engine that serves every read adds the facts after the page row, each naming its entity page [17.52ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listReadableEntityPages rejects with that error [6.45ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listFactQuotedPageMatches rejects with that error [5.17ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listTypedClaimFactsAtPages rejects with that error [5.79ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in the caller's row count rejects with that error [3.33ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listReadableEntityPages rejects with that error [4.87ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listFactQuotedPageMatches rejects with that error [7.71ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listTypedClaimFactsAtPages rejects with that error [4.43ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in the caller's row count rejects with that error [3.45ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listReadableEntityPages rejects with that error [4.18ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listFactQuotedPageMatches rejects with that error [3.97ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listTypedClaimFactsAtPages rejects with that error [5.00ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in the caller's row count rejects with that error [3.32ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listReadableEntityPages rejects with that error [3.81ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listFactQuotedPageMatches rejects with that error [2.49ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listTypedClaimFactsAtPages rejects with that error [3.55ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in the caller's row count rejects with that error [2.04ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listReadableEntityPages rejects with that error [4.17ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listFactQuotedPageMatches rejects with that error [2.91ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listTypedClaimFactsAtPages rejects with that error [4.00ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in the caller's row count rejects with that error [2.50ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listReadableEntityPages rejects with that error [3.67ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listFactQuotedPageMatches rejects with that error [2.58ms]
+154 | 
+155 |     for (const [what, error] of STOPS) {
+156 |       for (const read of READS) {
+157 |         test(`${what} in ${read} rejects with that error`, async () => {
+158 |           const thrown = error();
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:159:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listTypedClaimFactsAtPages rejects with that error [4.20ms]
+159 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+160 |         });
+161 |       }
+162 |       test(`${what} in the caller's row count rejects with that error`, async () => {
+163 |         const thrown = error();
+164 |         await expect(arm(engine, () => Promise.reject(thrown))).rejects.toBe(thrown);
+                                                                              ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:164:73)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in the caller's row count rejects with that error [2.17ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other entity-page read error returns the facts without naming their page [3.62ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other quoted-page check error returns the page rows unchanged [2.42ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other superseded-claim lookup error returns the facts, no page row stamped [3.64ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other row-count error returns the page rows unchanged [2.42ms]
+
+ 20 pass
+ 48 fail
+ 30 expect() calls
+Ran 68 tests across 1 file. [7.16s]

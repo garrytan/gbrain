@@ -1,0 +1,216 @@
+=== process: 8 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/get-health-embedding-column.test.ts:
+  Setting up brain schema (v350)...
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+(pass) get_health embedding_column (PGLite) > names the registry-active column coverage was measured on [65.41ms]
+
+test/search-surrogate-truncation-11325.test.ts:
+  Setting up brain schema (v350)...
+(pass) UTF-16 surrogate-pair safe search truncation (#11325) > applySnippetCap never splits a supplementary-plane surrogate pair at cap boundary [77.99ms]
+(pass) UTF-16 surrogate-pair safe search truncation (#11325) > aliasInjectedRow never splits a surrogate pair at 200-char lead cap [41.80ms]
+(pass) UTF-16 surrogate-pair safe search truncation (#11325) > structuralExactLookup slug probe never splits a surrogate pair at 200-char lead cap [41.48ms]
+(pass) UTF-16 surrogate-pair safe search truncation (#11325) > collapseResults redirect target injection never splits a surrogate pair at INJECTED_LEAD_CHARS [43.66ms]
+(pass) UTF-16 surrogate-pair safe search truncation (#11325) > rowPreview never splits a surrogate pair on plain or quoted transcript rows [37.26ms]
+(pass) UTF-16 surrogate-pair safe search truncation (#11325) > capDeliveredSnippets never splits a surrogate pair at cap boundary [36.54ms]
+(pass) UTF-16 surrogate-pair safe search truncation (#11325) > displayLabelValue never splits a surrogate pair at DISPLAY_CHARS boundary [39.26ms]
+(pass) UTF-16 surrogate-pair safe search truncation (#11325) > applyFactsArm follow_up grep argument never splits a surrogate pair at 60-char cap [69.17ms]
+(pass) UTF-16 surrogate-pair safe search truncation (#11325) > buildRelationalArm hydrates 240-char synopsis without splitting a surrogate pair at index 239 [132.85ms]
+
+test/search-c5-identical.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) byte-identical results before and after C5 > a brain with saved facts and declared names, and one with neither [1367.99ms]
+(pass) declaration keyword precheck > a row without any declaration keyword yields nothing; one with a keyword still parses [0.37ms]
+  Setting up brain schema (v350)...
+(pass) a fresh fact is never hidden > remember then search in the same process [2032.27ms]
+  Setting up brain schema (v350)...
+(pass) a fresh fact is never hidden > a fact saved by another process is found by the next search [3217.40ms]
+
+test/search-facts-arm.test.ts:
+  Setting up brain schema (v350)...
+(pass) facts arm > query terms drop stopwords and short words [0.19ms]
+[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.
+(pass) facts arm > unset is on; false turns it off and leaves the page rows unchanged [244.48ms]
+(pass) facts arm > on: the matching fact is a row of its own, newest first, in free slots after every page row [81.12ms]
+(pass) facts arm > on, no spare capacity: a full row count or a spent token budget returns the page rows unchanged [110.57ms]
+(pass) facts arm > on, remote: a private fact never comes back; the world fact does [176.13ms]
+(pass) facts arm > on, return_unit page: the fact row passes through as written and counts in the budget [26.54ms]
+(pass) facts arm > on, remote: a fact row is never page-shaped and never points at get_page; the entity page is named only when it exists [390.49ms]
+(pass) facts arm > on: a page whose typed claim a newer fact covers is stamped superseded_claim; untyped pages are not [41.31ms]
+(pass) facts arm > a fact whose source page is quarantined is never a facts-arm row, local or remote (#6284) [122.24ms]
+(pass) facts arm > trust (#5575): a fact row carries its own tier; the floor and the rederive hold apply inside the arm [88.04ms]
+
+test/operations-embedding-column.test.ts:
+(pass) query op — embedding_column param (D15) > declares embedding_column in params allowlist [0.19ms]
+(pass) query op — embedding_column param (D15) > description names registry + override semantics [0.14ms]
+(pass) query op — embedding_column param (D15) > embedding_column is NOT required (per-call override is optional) [0.04ms]
+(pass) search op — does NOT declare embedding_column (CDX-9) > does NOT include embedding_column in params (search is keyword-only) [0.04ms]
+
+test/search/embedding-column.test.ts:
+(pass) resolveEmbeddingColumn — resolution chain > default fallback returns "embedding" [0.18ms]
+(pass) resolveEmbeddingColumn — resolution chain > cfg.search_embedding_column wins over default [0.16ms]
+(pass) resolveEmbeddingColumn — resolution chain > opts.embeddingColumn wins over cfg.search_embedding_column [0.08ms]
+(pass) resolveEmbeddingColumn — resolution chain > unknown name throws EmbeddingColumnNotRegisteredError with hint [0.29ms]
+(pass) resolveEmbeddingColumn — resolution chain > SQL-injection-shaped name rejected before registry lookup [0.09ms]
+(pass) resolveEmbeddingColumn — resolution chain > descriptor passthrough: ResolvedColumn returned as-is [0.08ms]
+(pass) getEmbeddingColumnRegistry — builtins + merge > builtin embedding always present even with empty user config [0.08ms]
+(pass) getEmbeddingColumnRegistry — builtins + merge > builtin embedding_image always present with 1024d vector [0.04ms]
+(pass) getEmbeddingColumnRegistry — builtins + merge > builtin embedding derives provider from cfg.embedding_model [0.06ms]
+(pass) getEmbeddingColumnRegistry — builtins + merge > builtin embedding_image derives provider from cfg.embedding_multimodal_model [0.07ms]
+(pass) getEmbeddingColumnRegistry — builtins + merge > user-declared columns merge with builtins [0.08ms]
+(pass) getEmbeddingColumnRegistry — builtins + merge > user override wins on conflict (override embedding builtin) [0.05ms]
+(pass) getEmbeddingColumnRegistry — builtins + merge > halfvec column with high dim accepted [0.05ms]
+(pass) D12 — defense-in-depth validation > validateColumnKey > accepts lowercase identifier [0.08ms]
+(pass) D12 — defense-in-depth validation > validateColumnKey > rejects keys with quotes (SQL injection vector) [0.11ms]
+(pass) D12 — defense-in-depth validation > validateColumnKey > rejects keys with uppercase [0.08ms]
+(pass) D12 — defense-in-depth validation > validateColumnKey > rejects keys starting with digits [0.05ms]
+(pass) D12 — defense-in-depth validation > validateColumnKey > rejects keys with hyphens, spaces, special chars [0.07ms]
+(pass) D12 — defense-in-depth validation > validateColumnKey > rejects empty key [0.04ms]
+(pass) D12 — defense-in-depth validation > validateColumnConfig > accepts valid config [0.05ms]
+(pass) D12 — defense-in-depth validation > validateColumnConfig > rejects bad type [0.06ms]
+(pass) D12 — defense-in-depth validation > validateColumnConfig > rejects bad dimensions (zero/negative/too-large) [0.10ms]
+(pass) D12 — defense-in-depth validation > validateColumnConfig > rejects bad provider (empty, missing colon, missing model) [0.08ms]
+(pass) D12 — defense-in-depth validation > validateColumnConfig > rejects non-object shapes (array, null, scalar) [0.07ms]
+(pass) D12 — defense-in-depth validation > registry load throws when any entry is invalid [0.07ms]
+(pass) D3 — buildVectorCastFragment + quoteIdentifier > vector type emits $1::text::vector cast [0.08ms]
+(pass) D3 — buildVectorCastFragment + quoteIdentifier > halfvec type emits $1::text::halfvec(N) cast [0.04ms]
+(pass) D3 — buildVectorCastFragment + quoteIdentifier > quoteIdentifier wraps in double quotes [0.07ms]
+(pass) D3 — buildVectorCastFragment + quoteIdentifier > quoteIdentifier doubles embedded quotes (defense belt) [0.03ms]
+(pass) normalizeEngineColumn — engine-side legacy converter > undefined returns builtin embedding descriptor [0.03ms]
+(pass) normalizeEngineColumn — engine-side legacy converter > 'embedding' literal returns builtin descriptor [0.03ms]
+(pass) normalizeEngineColumn — engine-side legacy converter > 'embedding_image' literal returns 1024d vector descriptor [0.03ms]
+(pass) normalizeEngineColumn — engine-side legacy converter > ResolvedColumn descriptor passes through [0.06ms]
+(pass) normalizeEngineColumn — engine-side legacy converter > unknown raw string throws (engine purity contract) [0.07ms]
+(pass) helpers > isDefaultColumn true only for "embedding" [0.07ms]
+(pass) helpers > isBuiltinColumn matches both builtins exactly [0.05ms]
+(pass) helpers > exported constants are stable [0.05ms]
+(pass) codex /ship #1 — prototype-pollution-safe registry > resolver rejects "constructor" even though regex accepts it [0.10ms]
+(pass) codex /ship #1 — prototype-pollution-safe registry > resolver rejects other inherited names (toString, hasOwnProperty) [0.13ms]
+(pass) codex /ship #1 — prototype-pollution-safe registry > getEmbeddingColumnRegistry returns a null-prototype object [0.05ms]
+(pass) codex /ship #2 — descriptor passthrough validates > passthrough re-validates name regex [0.08ms]
+(pass) codex /ship #2 — descriptor passthrough validates > passthrough re-validates type field (rejects unknown) [0.05ms]
+(pass) codex /ship #2 — descriptor passthrough validates > passthrough re-validates dimensions field (rejects out-of-range) [13.06ms]
+(pass) codex /ship #2 — descriptor passthrough validates > passthrough re-validates dimensions field (rejects SQL-shaped string) [0.12ms]
+(pass) codex /ship #2 — descriptor passthrough validates > valid descriptor passes through unchanged [0.04ms]
+(pass) codex /ship #4 — isCacheSafe (embedding-space-based skip) > default name + matching dim + matching model → safe [0.12ms]
+(pass) codex /ship #4 — isCacheSafe (embedding-space-based skip) > non-default name → unsafe [0.02ms]
+(pass) codex /ship #4 — isCacheSafe (embedding-space-based skip) > default name BUT overridden to different dim → unsafe [0.03ms]
+(pass) codex /ship #4 — isCacheSafe (embedding-space-based skip) > default name BUT overridden to different model (same dim) → unsafe [0.02ms]
+
+test/search/fact-reserve-capability-refusal.test.ts:
+  Setting up brain schema (v350)...
+(pass) applyFactsBlock with a refused slot-window read (pglite) > an engine that serves the read returns the dated facts [45.72ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > a refused engine capability rejects with the refusal [14.21ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > any other lookup error still returns the dated facts [22.77ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > a refused entity-page read rejects with the refusal [18.67ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > any other entity-page read error still returns the dated facts [22.03ms]
+  Setting up brain schema (v350)...
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > an engine that serves every read adds the facts after the page row, each naming its entity page [12.70ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listReadableEntityPages rejects with that error [8.36ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listFactQuotedPageMatches rejects with that error [7.44ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listTypedClaimFactsAtPages rejects with that error [8.97ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in the caller's row count rejects with that error [6.75ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listReadableEntityPages rejects with that error [6.70ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listFactQuotedPageMatches rejects with that error [7.16ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listTypedClaimFactsAtPages rejects with that error [5.46ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in the caller's row count rejects with that error [3.02ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listReadableEntityPages rejects with that error [3.11ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listFactQuotedPageMatches rejects with that error [3.73ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listTypedClaimFactsAtPages rejects with that error [5.65ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in the caller's row count rejects with that error [2.98ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listReadableEntityPages rejects with that error [3.09ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listFactQuotedPageMatches rejects with that error [3.28ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listTypedClaimFactsAtPages rejects with that error [4.60ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in the caller's row count rejects with that error [2.99ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listReadableEntityPages rejects with that error [3.02ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listFactQuotedPageMatches rejects with that error [3.09ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listTypedClaimFactsAtPages rejects with that error [4.61ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in the caller's row count rejects with that error [3.02ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listReadableEntityPages rejects with that error [3.19ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listFactQuotedPageMatches rejects with that error [3.10ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listTypedClaimFactsAtPages rejects with that error [5.62ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in the caller's row count rejects with that error [3.00ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other entity-page read error returns the facts without naming their page [5.33ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other quoted-page check error returns the page rows unchanged [3.50ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other superseded-claim lookup error returns the facts, no page row stamped [4.67ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other row-count error returns the page rows unchanged [3.06ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) applyFactsBlock with a refused slot-window read (postgres) > an engine that serves the read returns the dated facts [33.29ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > a refused engine capability rejects with the refusal [9.89ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > any other lookup error still returns the dated facts [13.87ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > a refused entity-page read rejects with the refusal [15.12ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > any other entity-page read error still returns the dated facts [15.74ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > an engine that serves every read adds the facts after the page row, each naming its entity page [25.17ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listReadableEntityPages rejects with that error [4.09ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listFactQuotedPageMatches rejects with that error [4.89ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listTypedClaimFactsAtPages rejects with that error [5.50ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in the caller's row count rejects with that error [3.70ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listReadableEntityPages rejects with that error [3.48ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listFactQuotedPageMatches rejects with that error [3.93ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listTypedClaimFactsAtPages rejects with that error [4.68ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in the caller's row count rejects with that error [2.99ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listReadableEntityPages rejects with that error [3.01ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listFactQuotedPageMatches rejects with that error [3.35ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listTypedClaimFactsAtPages rejects with that error [4.82ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in the caller's row count rejects with that error [1.98ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listReadableEntityPages rejects with that error [1.93ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listFactQuotedPageMatches rejects with that error [2.47ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listTypedClaimFactsAtPages rejects with that error [3.87ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in the caller's row count rejects with that error [2.42ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listReadableEntityPages rejects with that error [2.28ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listFactQuotedPageMatches rejects with that error [2.73ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listTypedClaimFactsAtPages rejects with that error [3.40ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in the caller's row count rejects with that error [2.00ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listReadableEntityPages rejects with that error [1.85ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listFactQuotedPageMatches rejects with that error [1.96ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listTypedClaimFactsAtPages rejects with that error [3.46ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in the caller's row count rejects with that error [1.82ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other entity-page read error returns the facts without naming their page [2.88ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other quoted-page check error returns the page rows unchanged [1.95ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other superseded-claim lookup error returns the facts, no page row stamped [3.08ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other row-count error returns the page rows unchanged [2.39ms]
+
+test/engine-parity/raw-sql.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: raw_sql > executeRaw binds parameters, returns typed rows and sees the typed writes [198.23ms]
+(pass) engine parity: raw_sql > executeRawDirect answers like executeRaw and joins an open transaction [99.88ms]
+(pass) engine parity: raw_sql > runMigration runs every statement of a multi-statement script [85.12ms]
+(pass) engine parity: raw_sql > keywordBoundedRead runs the read and returns its value; a throw propagates and the engine stays usable [100.33ms]
+[gbrain] entity lookup read failed (reported as degraded): provider_error
+(pass) engine parity: raw_sql > entity: a failed page lookup read is marked degraded, never found:false alone (Rust: typed raw_sql refusal) [192.42ms]
+[addLinksBatch] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTakesBatch] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTimelineEntriesBatch] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[updateTakeEmbeddings] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[upsertChunks] connection blip, retrying (attempt 1/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+(pass) engine parity: raw_sql (Postgres read routes) > no write member runs on a read route, and every read route refuses a write statement [75.51ms]
+(pass) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > the write resolver ignores a read deadline and throws when a deadline ends its config read [0.68ms]
+(pass) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > through a preparation's bounded engine view, the write resolver rejects with the preparation deadline [1.81ms]
+[addLinksBatch] connection blip, retrying (attempt 2/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTakesBatch] connection blip, retrying (attempt 2/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTimelineEntriesBatch] connection blip, retrying (attempt 2/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[updateTakeEmbeddings] connection blip, retrying (attempt 2/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[upsertChunks] connection blip, retrying (attempt 2/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addLinksBatch] connection blip, retrying (attempt 3/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTakesBatch] connection blip, retrying (attempt 3/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[upsertChunks] connection blip, retrying (attempt 3/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[updateTakeEmbeddings] connection blip, retrying (attempt 3/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+[addTimelineEntriesBatch] connection blip, retrying (attempt 3/3): No database connection: connect() has not been called. Fix: Run gbrain init --supabase or gbrain init --url <connection_string>
+(pass) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > no write path names the legacy column when the read deadline ends its config read [24192.65ms]
+[pglite arm] test/engine-parity/raw-sql.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/raw-sql.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/raw-sql.test.ts: 0 equal to PGLite, 5 stopped on a typed refusal, 0 expected divergences
+
+ 154 pass
+ 0 fail
+ 345 expect() calls
+Ran 154 tests across 8 files. [51.17s]
+=== TOTAL: 154 pass, 0 fail, rc=0 (8 shared + 0 serial processes)

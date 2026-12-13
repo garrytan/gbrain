@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/zz-p8d-probe.test.ts:
+  Setting up brain schema (v350)...
+pglite "2026-01-01T00:00:00Z\u0000" {"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"}
+pglite "2026-01-01\u0000" {"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"}
+pglite "2026-01-01 00:00:00+00\u0000junk" {"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"}
+pglite "\u00002026-01-01" {"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"}
+pglite "2026-01-\u000001" {"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"}
+(pass) pglite [1768.91ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+postgres "2026-01-01T00:00:00Z\u0000" {"stored":"2026-01-01 00:00:00+00"}
+postgres "2026-01-01\u0000" {"stored":"2026-01-01 00:00:00+00"}
+postgres "2026-01-01 00:00:00+00\u0000junk" {"stored":"2026-01-01 00:00:00+00"}
+[gbrain] warn code=pg_statement_build_failed error=BUILD_FAILED pool=read sql=INSERT_entity_identity_reviews cause="a statement could not be built from its parameters and was rejected before it reached the connection; on a transaction-mode pooler this usually means a value came from a row another statement was sent (a misrouted answer)" fix="gbrain doctor --json" docs=docs/ENGINES.md#pg-statement-build-failed
+postgres "\u00002026-01-01" {"message":"Invalid Date"}
+postgres "2026-01-\u000001" {"stored":"2026-01-01 00:00:00+00"}
+(pass) postgres [1125.37ms]
+
+ 2 pass
+ 0 fail
+Ran 2 tests across 1 file. [3.15s]

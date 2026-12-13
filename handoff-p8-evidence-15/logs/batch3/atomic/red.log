@@ -1,0 +1,44 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/segmented-body.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+782 |       manifestRow({ pageId, occurrenceId, genFrom: 1, seq, text: ONE, byteStart: seq * ONE.body.byteLength, stagingId: staging.id }));
+783 |     rows[500] = { ...rows[500]!, sourceId: 'def' + N };
+784 |     const refused = await outcome(() => engine.stageManifestRows(rows));
+785 |     const kept = (await engine.readManifest(pageId, { stagingId: staging.id })).map(row => Number(row.seq));
+786 |     const view = { refused, kept: kept.length, first: kept[0] ?? null, last: kept[kept.length - 1] ?? null };
+787 |     expect(view).toEqual({ refused: NUL_JSON_REFUSAL, kept: 500, first: 0, last: 499 });
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "first": 0,
+-   "kept": 500,
+-   "last": 499,
++   "first": null,
++   "kept": 0,
++   "last": null,
+    "refused": {
+      "code": "22P05",
+      "message": "unsupported Unicode escape sequence",
+    },
+  }
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt-d/test/engine-parity/segmented-body.test.ts:787:18)
+      at async checkRustArm (/var/tmp/p8/wt-d/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-d/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in a segmented-body text parameter > stageManifestRows outside a transaction keeps the earlier batches when a later batch is refused [428.10ms]
+[pglite arm] test/engine-parity/segmented-body.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/segmented-body.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/segmented-body.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 23 filtered out
+ 1 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [4.00s]

@@ -1,0 +1,448 @@
+bun test v1.4.5 (a7733435c)
+
+test/search/fact-reserve-capability-refusal.test.ts:
+  Setting up brain schema (v350)...
+(pass) applyFactsBlock with a refused slot-window read (pglite) > an engine that serves the read returns the dated facts [125.24ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > a refused engine capability rejects with the refusal [24.26ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > any other lookup error still returns the dated facts [37.49ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > a refused entity-page read rejects with the refusal [29.64ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > any other entity-page read error still returns the dated facts [39.68ms]
+  Setting up brain schema (v350)...
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > an engine that serves every read adds the facts after the page row, each naming its entity page [23.25ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listReadableEntityPages rejects with that error [12.36ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listAdmittedPageDateFields rejects with that error [18.29ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listFactQuotedPageMatches rejects with that error [11.47ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listTypedClaimFactsAtPages rejects with that error [17.74ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in the brain time zone read rejects with that error [15.39ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in the caller's row count rejects with that error [10.10ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listReadableEntityPages rejects with that error [4.75ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listAdmittedPageDateFields rejects with that error [8.50ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listFactQuotedPageMatches rejects with that error [5.56ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listTypedClaimFactsAtPages rejects with that error [8.54ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in the brain time zone read rejects with that error [10.75ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in the caller's row count rejects with that error [4.82ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listReadableEntityPages rejects with that error [4.75ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listAdmittedPageDateFields rejects with that error [7.69ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listFactQuotedPageMatches rejects with that error [5.24ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listTypedClaimFactsAtPages rejects with that error [8.09ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in the brain time zone read rejects with that error [8.90ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in the caller's row count rejects with that error [4.82ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listReadableEntityPages rejects with that error [4.63ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listAdmittedPageDateFields rejects with that error [7.28ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listFactQuotedPageMatches rejects with that error [4.74ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listTypedClaimFactsAtPages rejects with that error [7.37ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in the brain time zone read rejects with that error [7.87ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in the caller's row count rejects with that error [4.39ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listReadableEntityPages rejects with that error [4.75ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listAdmittedPageDateFields rejects with that error [7.33ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listFactQuotedPageMatches rejects with that error [4.72ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listTypedClaimFactsAtPages rejects with that error [7.36ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in the brain time zone read rejects with that error [7.44ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in the caller's row count rejects with that error [4.30ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listReadableEntityPages rejects with that error [4.30ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listAdmittedPageDateFields rejects with that error [7.16ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listFactQuotedPageMatches rejects with that error [4.64ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listTypedClaimFactsAtPages rejects with that error [7.09ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in the brain time zone read rejects with that error [7.16ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in the caller's row count rejects with that error [4.63ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other entity-page read error returns the facts without naming their page [7.52ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other observation-date read error returns the facts marked observed_unavailable [7.13ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other brain time zone read error returns the facts with their observation dates [7.29ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other quoted-page check error returns the page rows unchanged [5.12ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other superseded-claim lookup error returns the facts, no page row stamped [7.31ms]
+(pass) applyFactsArm with a refused or deadline-ended read (pglite) > any other row-count error returns the page rows unchanged [4.43ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) applyFactsBlock with a refused slot-window read (postgres) > an engine that serves the read returns the dated facts [53.26ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > a refused engine capability rejects with the refusal [17.03ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > any other lookup error still returns the dated facts [20.80ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > a refused entity-page read rejects with the refusal [21.19ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > any other entity-page read error still returns the dated facts [23.43ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > an engine that serves every read adds the facts after the page row, each naming its entity page [16.53ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listReadableEntityPages rejects with that error [5.26ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listAdmittedPageDateFields rejects with that error [6.50ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listFactQuotedPageMatches rejects with that error [4.49ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listTypedClaimFactsAtPages rejects with that error [6.05ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in the brain time zone read rejects with that error [6.85ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in the caller's row count rejects with that error [4.41ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listReadableEntityPages rejects with that error [3.56ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listAdmittedPageDateFields rejects with that error [6.57ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listFactQuotedPageMatches rejects with that error [3.73ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listTypedClaimFactsAtPages rejects with that error [7.34ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in the brain time zone read rejects with that error [5.59ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in the caller's row count rejects with that error [2.35ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listReadableEntityPages rejects with that error [2.96ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listAdmittedPageDateFields rejects with that error [5.63ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listFactQuotedPageMatches rejects with that error [3.29ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listTypedClaimFactsAtPages rejects with that error [4.71ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in the brain time zone read rejects with that error [4.50ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in the caller's row count rejects with that error [2.20ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listReadableEntityPages rejects with that error [2.28ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listAdmittedPageDateFields rejects with that error [4.31ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listFactQuotedPageMatches rejects with that error [2.52ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listTypedClaimFactsAtPages rejects with that error [5.03ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in the brain time zone read rejects with that error [4.64ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in the caller's row count rejects with that error [3.17ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listReadableEntityPages rejects with that error [2.87ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listAdmittedPageDateFields rejects with that error [3.82ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listFactQuotedPageMatches rejects with that error [2.65ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listTypedClaimFactsAtPages rejects with that error [4.81ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in the brain time zone read rejects with that error [4.82ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in the caller's row count rejects with that error [2.79ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listReadableEntityPages rejects with that error [2.85ms]
+165 | 
+166 |     for (const [what, error] of STOPS) {
+167 |       for (const read of READS) {
+168 |         test(`${what} in ${read} rejects with that error`, async () => {
+169 |           const thrown = error();
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:170:76)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listAdmittedPageDateFields rejects with that error [4.72ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listFactQuotedPageMatches rejects with that error [3.10ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listTypedClaimFactsAtPages rejects with that error [4.95ms]
+170 |           await expect(arm(rejecting(engine, read, () => thrown))).rejects.toBe(thrown);
+171 |         });
+172 |       }
+173 |       test(`${what} in the brain time zone read rejects with that error`, async () => {
+174 |         const thrown = error();
+175 |         await expect(arm(rejectingConfig(engine, 'brain.timezone', () => thrown))).rejects.toBe(thrown);
+                                                                                                 ^
+error: expect(received).rejects.toBe(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:175:92)
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in the brain time zone read rejects with that error [4.80ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in the caller's row count rejects with that error [3.01ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other entity-page read error returns the facts without naming their page [5.57ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other observation-date read error returns the facts marked observed_unavailable [3.98ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other brain time zone read error returns the facts with their observation dates [4.05ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other quoted-page check error returns the page rows unchanged [3.13ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other superseded-claim lookup error returns the facts, no page row stamped [3.69ms]
+(pass) applyFactsArm with a refused or deadline-ended read (postgres) > any other row-count error returns the page rows unchanged [2.11ms]
+
+24 tests failed:
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in listAdmittedPageDateFields rejects with that error [18.29ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a refused capability in the brain time zone read rejects with that error [15.39ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in listAdmittedPageDateFields rejects with that error [8.50ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a statement deadline in the brain time zone read rejects with that error [10.75ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in listAdmittedPageDateFields rejects with that error [7.69ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a cancelled statement (57014) in the brain time zone read rejects with that error [8.90ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in listAdmittedPageDateFields rejects with that error [7.28ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > the read deadline in the brain time zone read rejects with that error [7.87ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in listAdmittedPageDateFields rejects with that error [7.33ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation deadline in the brain time zone read rejects with that error [7.44ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in listAdmittedPageDateFields rejects with that error [7.16ms]
+(fail) applyFactsArm with a refused or deadline-ended read (pglite) > a preparation clock abort (claim_lost) in the brain time zone read rejects with that error [7.16ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in listAdmittedPageDateFields rejects with that error [6.50ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a refused capability in the brain time zone read rejects with that error [6.85ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in listAdmittedPageDateFields rejects with that error [6.57ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a statement deadline in the brain time zone read rejects with that error [5.59ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in listAdmittedPageDateFields rejects with that error [5.63ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a cancelled statement (57014) in the brain time zone read rejects with that error [4.50ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in listAdmittedPageDateFields rejects with that error [4.31ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > the read deadline in the brain time zone read rejects with that error [4.64ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in listAdmittedPageDateFields rejects with that error [3.82ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation deadline in the brain time zone read rejects with that error [4.82ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in listAdmittedPageDateFields rejects with that error [4.72ms]
+(fail) applyFactsArm with a refused or deadline-ended read (postgres) > a preparation clock abort (claim_lost) in the brain time zone read rejects with that error [4.80ms]
+
+ 72 pass
+ 24 fail
+ 84 expect() calls
+Ran 96 tests across 1 file. [12.88s]

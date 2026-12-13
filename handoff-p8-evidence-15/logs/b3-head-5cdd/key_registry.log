@@ -1,0 +1,23 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.23s
+     Running tests/key_registry.rs (target/debug/build/gbrain-store/4d05e2c6c392d9cb/out/key_registry-4d05e2c6c392d9cb)
+
+running 2 tests
+test the_scan_sees_the_kinds_it_exists_to_tell_apart ... FAILED
+test no_two_record_kinds_share_a_family_and_sub_tag ... ok
+
+failures:
+
+---- the_scan_sees_the_kinds_it_exists_to_tell_apart stdout ----
+
+thread 'the_scan_sees_the_kinds_it_exists_to_tell_apart' (1479788) panicked at crates/gbrain-store/tests/key_registry.rs:200:13:
+the scan found no declaration of keys::FACT 0x12
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    the_scan_sees_the_kinds_it_exists_to_tell_apart
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+error: test failed, to rerun pass `-p gbrain-store --test key_registry`

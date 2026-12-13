@@ -1,0 +1,10 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 56.82s
+     Running tests/page_body.rs (target/debug/build/gbrain-store/997c57e74abf2801/out/page_body-997c57e74abf2801)
+
+running 2 tests
+test stage_manifest_rows_inside_a_transaction_drops_every_batch_when_a_later_one_is_refused ... ok
+test stage_manifest_rows_outside_a_transaction_keeps_the_batches_before_a_refused_one ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 18 filtered out; finished in 0.24s
+
