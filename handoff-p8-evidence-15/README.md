@@ -64,3 +64,18 @@ This PR was opened through the sandbox's GitHub login; GitHub shows the reposito
 This is required draft text, not a claim that a PR exists. No PR exists for batch 3.
 
 https://github.com/garrytan/gbrain/tree/vorflux/part8-batch3
+
+
+## Accepted checkpoint follow-up: 74dff7ed4c
+
+Batch 3 is accepted in principle at 5cdd03f586. A linear test-only follow-up at 74dff7ed4c pins the run id in the missing-manifest repair message. Both sync runs lack a manifest; fingerprints a-1 and a0 select run-byte-first under C order and the other run under en_US. PGLite, Postgres and Rust all select run-byte-first. Full c2 file: 6 pass / 0 fail; Rust 6 equal, no typed refusals. This is a preservation pin, not red-first.
+
+Changed-file checks: coverage freshness plus repair-busy unit tests 14/0; module-size, function-size, test-isolation and typecheck all rc 0. PCE ran alone on fresh gbrain_test_p8dpce: 20/0. Full gates and census remain the recorded 5cdd03f586 results; no product code changed. The new test and generated coverage counts were written on the GPT harness, so a Gemini read is pending through the owner. No additional C review ran.
+
+The draft removes private agent names, states C round 1 was different-family/default effort, and leaves high-effort round 2 for PR time. Named limits now separate eval-harness exception ordering and repair-busy's unspecified master run selection. General caught-refusal behavior follows Transaction::statement for all ordinary bound writes; it is not stageManifestRows-specific. Panics and failed rollback/merge can still abort the transaction.
+
+1793 vs 1791 library tests: the byte-count branch adds js_number::tests::prints_every_number_as_javascript_does and js_number::tests::counts_json_strings_and_containers_as_stringify_does. The two-test difference is confirmed in source. No cargo rerun was needed.
+
+part8 and part8-links stay at 7cae05f87a. part8-bytecount stays unchanged at 61c3dabfd3. No master merge or PR.
+
+https://github.com/garrytan/gbrain/tree/vorflux/part8-batch3

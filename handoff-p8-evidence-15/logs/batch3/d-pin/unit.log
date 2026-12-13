@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/repair-busy.test.ts:
+(pass) loadRepairBusySet > in-flight requests: slug, path, origin and both rename endpoints; terminal rows with an open recovery count [0.75ms]
+(pass) loadRepairBusySet > an unfinished cursor adds the manifest entries from its index on, held paths excluded; a finished or other-incarnation cursor adds nothing [0.25ms]
+(pass) loadRepairBusySet > fails closed: a thrown query or an unfinished cursor without a readable manifest makes every candidate busy [0.42ms]
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [551.06ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [426.94ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [21.26ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [24.01ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [22.12ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [19.29ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [22.07ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [268.41ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.17ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.15ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.19ms]
+
+ 14 pass
+ 0 fail
+ 4070 expect() calls
+Ran 14 tests across 2 files. [1.92s]

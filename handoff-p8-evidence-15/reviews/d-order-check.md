@@ -19,3 +19,8 @@ Row 6 message: `the busy set could not be read (the manifest of sync run <run_id
 Search covered src excluding shadow, engine wrappers, Rust members, and tests. Output analysis reaches the product consumption points above. The explorer did not execute a multi-missing-manifest reproduction, or trace CLI rendering beyond the error/resolution consumers. Do not call this end-to-end browser or CLI verification.
 
 Mention-state documentation: 15922486ce clarifies that the Rust engine serves mention-pass reads. Four store write methods have no TypeScript caller; mention-pass writes still execute SQL. deletePurgedNameStoreRows reaches scrubPurgedGazetteerEntries. No runtime behavior changed.
+
+
+## Owner ruling and preservation pin
+
+The owner accepted all seven rows. Row 5 is a named exception-order limit with no current product caller. Row 6 retains byte order; master has no defined output order. A preservation pin at 74dff7ed4c creates two missing manifests with fingerprints a-1 and a0. PostgreSQL control confirms C: a-1,a0 and en_US: a0,a-1. All three arms name run-byte-first in the full repair message. No product ordering changed. See logs/batch3/d-pin.
