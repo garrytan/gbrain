@@ -1294,11 +1294,11 @@ readBeliefFactsById	belief_ledger	no	0	no	-	-	-
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	yes	1	no	yes	yes	serves
 recordHeldGenerationRow	persistence_journal	yes	8	no	yes	yes	serves
-writeOpCheckpointKeys	persistence_journal	yes	1	no	yes	yes	serves
+writeOpCheckpointKeys	persistence_journal	yes	2	no	yes	yes	serves
 appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
-writeOpCheckpointRecords	persistence_journal	yes	5	no	yes	yes	serves
+writeOpCheckpointRecords	persistence_journal	yes	8	no	yes	yes	serves
 readOpCheckpointRecord	persistence_journal	yes	10	no	yes	yes	serves
 readChronicleBackfillBatch	persistence_journal	yes	4	no	yes	yes	serves
 declarePersistence	persistence_journal	yes	1	no	yes	yes	serves
