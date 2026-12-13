@@ -71,7 +71,7 @@ import type {
 import type { GBrainConfig } from '../config.ts';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_EMBEDDING_DIMENSIONS } from '../ai/defaults.ts';
 import { readConfigRows } from '../config-values.ts';
-import { deadlineFailure } from '../statement-deadline.ts';
+import { deadlineEnded } from '../statement-deadline.ts';
 
 // ---- Constants ---------------------------------------------------------
 
@@ -716,13 +716,6 @@ export async function resolveWriteEmbeddingColumnFromEngine(
   return resolveFromEngine(engine, opts, true);
 }
 
-/**
- * The codes a write resolver rethrows besides a statement deadline: the read deadline's own refusal, and what a
- * preparation's bounded engine view (persistence/bounded-reads.ts `boundedReads`, which sets the read deadline again
- * inside a typed read) turns a deadline or its clock's abort into: `preparation_deadline`, or the clock's abort reason.
- */
-const WRITE_DEADLINE_CODES: ReadonlySet<string> = new Set(['read_deadline', 'preparation_deadline', 'consumer_stopping', 'claim_lost', 'group_member_waiting']);
-
 async function resolveFromEngine(engine: RawQueryEngine, opts: { fallbackToLegacy?: boolean } | undefined,
   write: boolean): Promise<ResolvedColumn> {
   let searchEmbeddingColumn: string | null = null;
@@ -735,7 +728,7 @@ async function resolveFromEngine(engine: RawQueryEngine, opts: { fallbackToLegac
     }
   } catch (err) {
     // A deadline ended the read: the config is unknown, not absent, so a write must not guess the legacy column.
-    if (write && (deadlineFailure(err) || WRITE_DEADLINE_CODES.has(String((err as { code?: unknown } | null)?.code)))) throw err;
+    if (write && deadlineEnded(err)) throw err;
     // config table unreadable — legacy column via the resolver default.
   }
   try {

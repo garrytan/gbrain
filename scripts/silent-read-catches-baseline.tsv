@@ -1644,7 +1644,6 @@ src/core/search/exact-scan.ts#runExactScan	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	capability_refusal_swallowed	1
 src/core/search/fact-relevance.ts#wordStems	catch_empty	1
 src/core/search/facts-arm.ts#factSourcePagesEnabled	catch_empty	1
-src/core/search/facts-arm.ts#observedDates	promise_catch_empty	1
 src/core/search/facts-arm.ts#queryFactsArmEnabled	catch_empty	1
 src/core/search/facts-arm.ts#queryFactsBlockEnabled	catch_empty	1
 src/core/search/facts-arm.ts#temporalFactReserveEnabled	catch_empty	1
