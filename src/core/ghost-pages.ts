@@ -253,8 +253,10 @@ async function sharedPackMemberGhost(engine: BrainEngine, owner: GhostOwner, gho
  * anything past it, or past `GHOST_SCAN_LIMIT` live pages, sets `truncated`. An aborted `signal` throws its reason
  * before the next statement (the post-sync background scan stops this way before its engine disconnects).
  */
-export async function scanGhostSource(engine: BrainEngine, sourceId: string, opts: { candidateLimit?: number; signal?: AbortSignal } = {}): Promise<GhostSourceScan> {
+export async function scanGhostSource(engine: BrainEngine, sourceId: string, opts: { candidateLimit?: number; signal?: AbortSignal; yieldSliceMs?: number } = {}): Promise<GhostSourceScan> {
   const limit = opts.candidateLimit ?? GHOST_CHECK_LIMIT;
+  const yieldSliceMs = opts.yieldSliceMs ?? 0;
+  const canYield = Number.isFinite(yieldSliceMs) && yieldSliceMs > 0;
   const context = await sourceContext(engine, sourceId);
   const scan: GhostSourceScan = { source_id: sourceId, status: 'known', ghosts: [], skill_paths: [], unresolvable: [], unresolvable_count: 0, inspected: 0, file_backed: 0, candidates: 0, truncated: false };
   if (!context.ok) return { ...scan, status: context.status, reason: context.reason };
@@ -266,7 +268,14 @@ export async function scanGhostSource(engine: BrainEngine, sourceId: string, opt
     opts.signal?.throwIfAborted();
     const rows = await engine.executeRaw<PageRow>(`SELECT id, slug, source_path, source_uri, withheld_source_path FROM pages
       WHERE source_id=$1 AND deleted_at IS NULL AND id > $2 ORDER BY id LIMIT ${BATCH}`, [sourceId, after]);
+    let sliceStart = canYield ? performance.now() : 0;
     for (const row of rows) {
+      opts.signal?.throwIfAborted();
+      if (canYield && performance.now() - sliceStart >= yieldSliceMs) {
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        opts.signal?.throwIfAborted();
+        sliceStart = performance.now();
+      }
       if (scan.inspected >= scanLimit) { scan.truncated = true; break; }
       scan.inspected++;
       const verdict = prefilter(context, row);
@@ -281,6 +290,7 @@ export async function scanGhostSource(engine: BrainEngine, sourceId: string, opt
       if (scan.candidates > limit) { scan.truncated = true; unchecked++; continue; }
       opts.signal?.throwIfAborted();
       const result = await confirm(engine, context, sourceId, row.slug);
+      if (canYield) sliceStart = performance.now();
       if (result.kind === 'unknown') return { ...scan, status: result.reason === 'not_owner_host' ? 'not_applicable' : 'unknown', reason: result.reason };
       if (result.kind === 'ghost') (await sharedPackMemberGhost(engine, context.owner, result.ghost) ? scan.skill_paths : scan.ghosts).push(result.ghost);
       else if (result.reason === 'agrees' || result.reason === 'file_database_drift') scan.file_backed++;
