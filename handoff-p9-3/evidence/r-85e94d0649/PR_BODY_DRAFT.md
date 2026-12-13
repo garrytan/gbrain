@@ -22,6 +22,8 @@ Opt-in only: nothing runs until someone runs `gbrain engine swap`. PGLite and Po
 - **The identity-check window.** A short window remains between the last store identity check and the config publish. An unverified store put at the path inside that window could take writes; after the publish, the switched step refuses it before it accepts the brain.
 - **Partition attached during the fence install (fixed).** A partition leaf attached after the layout check passes and before the fence installs used to fail with a plain error. It now gets the typed `unsupported_partition_layout` refusal, and the swap still fails closed.
 
+- **Incomplete collation report for `extract --grammar`.** This caller uses `listSlugHolderSourceIds`, whose Postgres order can differ from Rust byte order. The swap collation report does not name this caller. This report limitation remains unchanged.
+
 ## Named losses and doc changes
 
 - **No origin marker for a page purged on Rust (the 6712 loss).** When failback finds a page absent on the Rust engine, it deletes the page on the old primary under the write fence, as `migrate-engine` copies do, and writes no origin marker for that delete. rust/README.md "Named losses of engine-swap failback" names it.
