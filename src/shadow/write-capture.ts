@@ -24,7 +24,6 @@ import { closeHold, closeHoldInOrder, holdIdle, newHold, plainArgs, registerRoot
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL } from '../core/engine-sql/persistence-effect-worker.ts';
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
-import { RELEASE_CLAIM_SQL } from '../core/engine-sql/persistence-claims.ts';
 import { persistenceDeclarationStatement } from '../core/engine-sql/persistence-declaration.ts';
 import { EFFECT_CLAIM_ROW_LOCK_SQL } from '../core/engine-sql/embedding-install.ts';
 import { renderFragment } from '../core/engine-sql/fragment.ts';
@@ -289,8 +288,6 @@ export const JOURNAL_MEMBER_STATEMENTS: ReadonlyMap<string, readonly string[]> =
   ['declarePersistence', [persistenceDeclarationStatement().sql, persistenceDeclarationStatement({ lockTimeout: '1s', statementTimeout: '1s' }).sql, persistenceDeclarationStatement({ lockTimeout: '1s', statementTimeout: '1s', idleInTransaction: '1s' }).sql]],
   ['lockEffectGuard', [EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL]],
   ['lockEffectClaimRow', [EFFECT_CLAIM_ROW_LOCK_SQL]],
-  // The release of a claim that never began to publish (persistence_requests only): a raw statement the rule judged bookkeeping until the journal moved onto this member.
-  ['releaseUnpublishedClaim', [RELEASE_CLAIM_SQL]],
 ]);
 /** The members above whose statements only lock rows or set transaction-local settings: judged by the same rule with no write required. */
 export const EFFECT_LOCK_MEMBERS: ReadonlySet<string> = new Set(['setEffectTransactionLimits', 'declarePersistence', 'lockEffectGuard', 'lockEffectClaimRow']);

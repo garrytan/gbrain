@@ -12,8 +12,9 @@
  *    token is null; inside a transaction the refusal aborts it, so an earlier release in it is undone.
  *  - Regression: on a Rust brain the member refused (persistence_journal), so the consumer's preparation-deadline
  *    release failed, the overrun request stayed `running`, and no next claim could end it.
- *  - Shadow: master's statement (RELEASE_CLAIM_SQL) writes only persistence_requests. The follow wrapper publishes the
- *    member's release as that relation, so the follower does what it did for the raw UPDATE.
+ *  - Shadow: master's journal already calls this member through the follow wrapper, and master's write map lists it as
+ *    an unmapped write, so master's shadow publishes `invalid unmapped_write:releaseUnpublishedClaim`. Every arm keeps
+ *    that follower effect.
  *  - Why existing coverage misses it: c1-journal-remember.test.ts pinned the refusal as a gap outside its tally, and
  *    the journal statement tests read the SQL text only.
  *  - Seam: none. Real engines and real claims (stampWriteClaim). Tokens are labelled; times are left out.
@@ -25,14 +26,12 @@ import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { WriteRequest } from '../../src/core/persistence/model.ts';
 import { releaseUnpublishedClaim } from '../../src/core/persistence/journal.ts';
-import { RELEASE_CLAIM_SQL } from '../../src/core/engine-sql/persistence-claims.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { admitWrite, seedWorktree } from './persistence-fixtures.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
-import { sqlWrites } from '../../src/shadow/sql-writes.ts';
 import type { Invalidation } from '../../src/shadow/invalidations.ts';
 import { followerEffect } from './shadow-follower-effect.ts';
 
@@ -144,13 +143,12 @@ describe('engine parity: C1 journal claim release', () => {
     return { refusals, rows };
   }));
 
-  parityTest('the shadow follows a release as it followed master\'s raw release statement: persistence_requests only', {
+  parityTest('the shadow follows a release as master\'s shadow does: an unmapped write that clears the follower\'s reads', {
     methods: ['releaseUnpublishedClaim', 'stampWriteClaim'],
     timeout: 60_000,
   }, (engine) => strictly(async () => {
-    // Master's statement, sent raw, publishes the one table it writes.
-    expect(sqlWrites(RELEASE_CLAIM_SQL) as unknown).toEqual([{ kind: 'relation', relation: 'persistence_requests' }]);
-    const raw: Array<{ items: Invalidation[] }> = [{ items: [{ kind: 'relation', relation: 'persistence_requests', reason: 'raw_sql' }] }];
+    // Master's journal calls this member through the wrapper, and master's write map lists it as an unmapped write.
+    const master: Array<{ items: Invalidation[] }> = [{ items: [{ kind: 'invalid', reason: 'unmapped_write:releaseUnpublishedClaim' }] }];
     const worktree = await seedWorktree(engine, HOST);
     const id = await claimed(engine, worktree, 21);
     const batches: Array<{ items: Invalidation[] }> = [];
@@ -160,9 +158,14 @@ describe('engine parity: C1 journal claim release', () => {
     await shadowed.releaseUnpublishedClaim({ id, token: TOKEN, reason: 'claim_lost', charge: false });
     await new Promise(resolve => setImmediate(resolve));
     const plans = { journalFollowed: ['persistence_requests', 'pages'], pagesOnly: ['pages'] };
-    const answers = { batches: batches.map(b => b.items), effect: await followerEffect(batches, plans), masterEffect: await followerEffect([...raw, ...raw], plans) };
+    const answers = { batches: batches.map(b => b.items), effect: await followerEffect(batches, plans), masterEffect: await followerEffect([...master, ...master], plans) };
+    expect(answers.batches).toEqual([...master, ...master].map(b => b.items));
     expect(answers.effect).toEqual(answers.masterEffect);
-    expect(answers.batches.flat().map(item => item.kind === 'invalid' ? `invalid:${item.reason}` : item.relation)).toEqual(['persistence_requests', 'persistence_requests']);
+    // Master's effect: each release sends an invalid watermark (the child clears its reads), and is lost after close.
+    for (const plan of Object.values(answers.effect) as Array<{ open: { sent: Array<{ reason?: string }> }; lostAfterClose: string[] }>) {
+      expect(plan.open.sent.map(line => line.reason)).toEqual(['invalid:unmapped_write:releaseUnpublishedClaim', 'invalid:unmapped_write:releaseUnpublishedClaim']);
+      expect(plan.lostAfterClose).toEqual(['published_after_close', 'published_after_close']);
+    }
     return answers;
   }));
 });
