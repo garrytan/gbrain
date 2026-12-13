@@ -1,0 +1,9 @@
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "{\n  \"error\": \"engine_capability_missing\",\n  \"code\": \"engine_capability_missing\",\n  \"message\": \"This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.\",\n  \"suggestion\": \"Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell\",\n  \"detail\": \"member=executeRaw capability=raw_sql outcome=none written=nothing\",\n  \"reason\": \"raw_sql\",\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"engine_capability_missing\"\n  ],\n  \"class\": \"caller\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}"
+  }
+ ],
+ "isError": true
+}

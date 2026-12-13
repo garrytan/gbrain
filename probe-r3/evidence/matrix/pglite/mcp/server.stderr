@@ -1,0 +1,7 @@
+[gbrain serve] surface=full (source: default)
+[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting to full (~200 tools, ~40K+ tokens per tools/list). Pass --surface core (25 memory tools, <5K tokens), --surface starter, or --surface full (or set `gbrain config set mcp_surface core`) to silence this warning.
+Starting GBrain MCP server (stdio)...
+[serve-sync] on-commit: owner of this host's notifier (serve)
+[serve-sync] on-commit: default: not watched here: no local checkout path
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+GBrain MCP server: graceful exit (stdin-end)

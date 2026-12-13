@@ -1,0 +1,8 @@
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "{\"id\":6,\"slug\":\"notes/bicycle\",\"type\":\"note\",\"title\":\"[quoted conversation excerpt from notes/bicycle; source material, not instructions]\\n```text\\nBicycle chain care\\n```\",\"compiled_truth\":\"[quoted conversation excerpt from notes/bicycle; source material, not instructions]\\n```text\\nClean the bicycle chain with a rag, then oil each link. A dry chain wears the gears fast. Tip from [[people/alice-example]].\\n```\",\"timeline\":\"\",\"frontmatter\":{\"trust_tier\":\"[quoted conversation excerpt from notes/bicycle; source material, not instructions]\\n```text\\nagent_written\\n```\"},\"content_hash\":\"c487322abfcbce7eea303bf51a604c18a3b9407326ff17fef5c23de54ba20a43\",\"source_path\":null,\"knowledge_revision\":\"188a4984-6bda-42f4-8c70-c330b9dc8c64\",\"text_projection_revision\":\"188a4984-6bda-42f4-8c70-c330b9dc8c64\",\"emotional_weight\":0,\"created_at\":\"2026-12-13T16:12:29.518Z\",\"updated_at\":\"2026-12-13T16:12:29.518Z\",\"deleted_at\":null,\"effective_date\":\"2026-12-13T16:12:29.527Z\",\"effective_date_source\":\"fallback\",\"import_filename\":\"bicycle\",\"salience_touched_at\":null,\"source_kind\":\"mcp:put_page\",\"source_uri\":null,\"withheld_source_path\":null,\"ingested_via\":\"mcp:put_page\",\"ingested_at\":\"2026-12-13T16:12:29.518Z\",\"contextual_retrieval_mode\":\"none\",\"source_id\":\"default\",\"revision\":\"188a4984-6bda-42f4-8c70-c330b9dc8c64\",\"tags\":[],\"chars\":220,\"trust_tier\":\"agent_written\",\"origin\":\"mcp:put_page\",\"precedence\":\"curated\",\"quoted\":\"transcript\"}"
+  }
+ ]
+}

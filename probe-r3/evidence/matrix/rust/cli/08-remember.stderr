@@ -1,0 +1,2 @@
+Error [unavailable]: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+Fix: gbrain doctor --json --brain host

@@ -1,0 +1,13 @@
+  Embedding: ollama:all-minilm (384d)
+Connecting to database...
+pgvector extension not found. Attempting to create...
+pgvector extension created successfully.
+Running schema migration...
+  Setting up brain schema (v350)...
+  v142: takes.embedding resized to vector(384); existing take vectors cleared
+  345 migration(s) applied
+  Reranker: disabled (no VOYAGE_API_KEY — enable later: export VOYAGE_API_KEY=… && gbrain config set search.reranker.enabled true)
+Config saved to ~/.gbrain/config.json
+[init] Using schema pack: gbrain-base-v2 (override with --schema-pack <name>)
+{"phase":"search_mode_picker","mode":"conservative","reason":"No chat key (Anthropic/OpenAI/Google) and no ready reranker — conservative keeps a tight 4K budget; balanced's reranker could not run.","auto":true,"source":"auto"}
+[init] Migrations: 14 recorded as not needed on a new brain; 5 setup migration(s) applied by init without installing services (0.11.0, 0.14.0, 0.22.4, 0.28.0, 0.53.0); none pending.

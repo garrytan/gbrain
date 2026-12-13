@@ -1,0 +1,9 @@
+[gbrain serve] surface=full (source: default)
+[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting to full (~200 tools, ~40K+ tokens per tools/list). Pass --surface core (25 memory tools, <5K tokens), --surface starter, or --surface full (or set `gbrain config set mcp_surface core`) to silence this warning.
+Starting GBrain MCP server (stdio)...
+[serve-sync] on-commit: claiming the notifier lease failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. (logged once; the notifier keeps polling)
+[serve-sync] on-commit: listing the sources this host syncs failed: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. (logged once; the notifier keeps polling)
+[search] Saved-facts match failed (SQLSTATE engine_capability_missing); this reply carries no saved facts, which does not mean none match.
+[search] Saved-facts match failed (SQLSTATE engine_capability_missing); this reply carries no saved facts, which does not mean none match.
+[backup] checked 0 asset(s): 0 without a git remote (computed_by=serve)
+GBrain MCP server: graceful exit (stdin-end)

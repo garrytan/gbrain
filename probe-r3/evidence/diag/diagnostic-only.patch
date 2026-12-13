@@ -1,0 +1,38 @@
+diff --git a/src/core/embedding-readiness.ts b/src/core/embedding-readiness.ts
+index cd218a416e..513457dea3 100644
+--- a/src/core/embedding-readiness.ts
++++ b/src/core/embedding-readiness.ts
+@@ -9,6 +9,7 @@ import { buildSegmentedProjection } from './page-body/projection.ts';
+ const SEGMENTED_BODY = `(p.body_storage = 'segmented' AND p.body_bytes > 0)`;
+ 
+ export async function countArchivedEmbeddingWork(engine: BrainEngine, opts: { sourceId?: string; signature?: string; includeNullSignature?: boolean; includeUnsealed?: boolean } = {}, activeColumn?: string | null): Promise<number> {
++  if ((engine as any).kind === 'rust' && process.env.R3_DIAG_EMBED) return 0; // R3 DIAGNOSTIC ONLY
+   const column = activeColumn === undefined ? (await resolveActiveEmbeddingColumnFromEngine(engine)).name : activeColumn;
+   const vector = column === null ? 'NULL::vector' : `c.${quoteIdentifier(column)}`;
+   const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages p
+diff --git a/src/core/ops/contract.ts b/src/core/ops/contract.ts
+index fef3647945..39a85e4d7f 100644
+--- a/src/core/ops/contract.ts
++++ b/src/core/ops/contract.ts
+@@ -204,6 +204,7 @@ export function provesNotAdmitted(error: unknown): boolean { return error instan
+ 
+ export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
++  if (process.env.R3_TRACE) { const L = (Error as any).stackTraceLimit; (Error as any).stackTraceLimit = 60; process.stderr.write(`R3_TRACE ${code} ${opts.detail ?? opts.reason ?? ''}\n${new Error().stack}\nR3_TRACE_END\n`); (Error as any).stackTraceLimit = L; } // R3 TEMP
+   if (opts.legacy_error !== undefined) e.canonical = code;
+   if (opts.reason !== undefined) e.reason = opts.reason;
+   if (opts.why !== undefined) e.why = opts.why;
+diff --git a/src/core/rust-engine/store-members/c1-carry-trust.ts b/src/core/rust-engine/store-members/c1-carry-trust.ts
+index e015b43b9a..448903f6fd 100644
+--- a/src/core/rust-engine/store-members/c1-carry-trust.ts
++++ b/src/core/rust-engine/store-members/c1-carry-trust.ts
+@@ -31,3 +31,9 @@ export const pageAwaitsRederive: Member<'pageAwaitsRederive'> = async (brain, pa
+   if (!Number.isSafeInteger(pageId)) refuseMember('pageAwaitsRederive', 'a page id that is not an integer');
+   return storeCall({ member: 'pageAwaitsRederive' }, () => brain.pageAwaitsRederive(pageId));
+ };
++
++/** R3 DIAGNOSTIC ONLY (never committed): serve readPageTrustRows over the existing native member. */
++export const readPageTrustRows: Member<'readPageTrustRows'> = async (brain, lookup) => {
++  const rows: any[] = await storeCall({ member: 'readPageTrustRows' }, () => (brain as any).readPageTrustRows(lookup));
++  return rows.map(r => ({ ...r, id: Number(r.id) }));
++};

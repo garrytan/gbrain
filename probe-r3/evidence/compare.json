@@ -1,0 +1,562 @@
+[
+ {
+  "surface": "cli",
+  "step": "01-init",
+  "pg17": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 1,
+    "uuid": 4,
+    "duration": 2
+   },
+   "stderr": "DIFF"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 1,
+    "uuid": 4,
+    "duration": 2
+   },
+   "stderr": "DIFF"
+  },
+  "rust": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 2,
+    "uuid": 4,
+    "duration": 2
+   },
+   "stderr": "DIFF"
+  }
+ },
+ {
+  "surface": "cli",
+  "step": "02-doctor-fresh",
+  "pg17": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 16,
+    "iso_time": 12,
+    "uuid": 2,
+    "duration": 653
+   },
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 16,
+    "iso_time": 12,
+    "uuid": 2,
+    "duration": 653
+   },
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 12,
+    "iso_time": 8,
+    "uuid": 1,
+    "duration": 641
+   },
+   "stderr": "identical"
+  }
+ },
+ {
+  "surface": "cli",
+  "step": "03-import",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "duration": 2
+   },
+   "stderr": "identical",
+   "stderr_masks": {
+    "duration": 2
+   }
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "duration": 2
+   },
+   "stderr": "identical",
+   "stderr_masks": {
+    "duration": 2
+   }
+  },
+  "rust": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "duration": 2
+   },
+   "stderr": "identical",
+   "stderr_masks": {
+    "duration": 2
+   }
+  }
+ },
+ {
+  "surface": "cli",
+  "step": "04-embed",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stderr": "DIFF"
+  }
+ },
+ {
+  "surface": "cli",
+  "step": "05-search",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stderr": "DIFF"
+  }
+ },
+ {
+  "surface": "cli",
+  "step": "06-query",
+  "pg17": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stderr": "DIFF"
+  }
+ },
+ {
+  "surface": "cli",
+  "step": "07-get",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stderr": "DIFF"
+  }
+ },
+ {
+  "surface": "cli",
+  "step": "08-remember",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "iso_time": 8,
+    "uuid": 12
+   },
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "iso_time": 8,
+    "uuid": 12
+   },
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "iso_time": 4,
+    "uuid": 6
+   },
+   "stderr": "DIFF"
+  }
+ },
+ {
+  "surface": "cli",
+  "step": "09-recall",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "iso_time": 2
+   },
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "iso_time": 2
+   },
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "iso_time": 1
+   },
+   "stderr": "DIFF"
+  }
+ },
+ {
+  "surface": "cli",
+  "step": "10-doctor-after",
+  "pg17": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 16,
+    "iso_time": 22,
+    "uuid": 12,
+    "duration": 653
+   },
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 16,
+    "iso_time": 22,
+    "uuid": 12,
+    "duration": 653
+   },
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 12,
+    "iso_time": 13,
+    "uuid": 6,
+    "duration": 641
+   },
+   "stderr": "identical"
+  }
+ },
+ {
+  "surface": "cli",
+  "step": "11-jobs-smoke",
+  "pg17": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stderr": "identical"
+  }
+ },
+ {
+  "surface": "mcp",
+  "step": "01-init",
+  "pg17": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 1,
+    "uuid": 4,
+    "duration": 2
+   },
+   "stderr": "DIFF"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 1,
+    "uuid": 4,
+    "duration": 2
+   },
+   "stderr": "DIFF"
+  },
+  "rust": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "home": 2,
+    "uuid": 4,
+    "duration": 2
+   },
+   "stderr": "DIFF"
+  }
+ },
+ {
+  "surface": "mcp",
+  "step": "02-connect",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  }
+ },
+ {
+  "surface": "mcp",
+  "step": "03-import",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "uuid": 30
+   },
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "uuid": 30
+   },
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "uuid": 15
+   },
+   "stderr": "identical"
+  }
+ },
+ {
+  "surface": "mcp",
+  "step": "04-import-receipt",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "uuid": 30
+   },
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "uuid": 30
+   },
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "uuid": 15
+   },
+   "stderr": "identical"
+  }
+ },
+ {
+  "surface": "mcp",
+  "step": "05-search",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stderr": "identical"
+  }
+ },
+ {
+  "surface": "mcp",
+  "step": "06-query",
+  "pg17": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stderr": "identical"
+  }
+ },
+ {
+  "surface": "mcp",
+  "step": "07-get",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "iso_time": 8,
+    "uuid": 6
+   },
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "iso_time": 8,
+    "uuid": 6
+   },
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "iso_time": 4,
+    "uuid": 3
+   },
+   "stderr": "identical"
+  }
+ },
+ {
+  "surface": "mcp",
+  "step": "08-remember",
+  "pg17": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "iso_time": 8,
+    "uuid": 12
+   },
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "identical",
+   "stdout_masks": {
+    "iso_time": 8,
+    "uuid": 12
+   },
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=1",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "iso_time": 4,
+    "uuid": 6
+   },
+   "stderr": "identical"
+  }
+ },
+ {
+  "surface": "mcp",
+  "step": "09-remember-receipt",
+  "pg17": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "iso_time": 4,
+    "uuid": 6
+   },
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "iso_time": 4,
+    "uuid": 6
+   },
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=None",
+   "stdout": "missing",
+   "stderr": "missing"
+  }
+ },
+ {
+  "surface": "mcp",
+  "step": "10-recall",
+  "pg17": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "iso_time": 2
+   },
+   "stderr": "identical"
+  },
+  "pg16": {
+   "exit": "same",
+   "stdout": "DIFF",
+   "stdout_masks": {
+    "iso_time": 2
+   },
+   "stderr": "identical"
+  },
+  "rust": {
+   "exit": "pglite=0 rust=None",
+   "stdout": "missing",
+   "stderr": "missing"
+  }
+ }
+]

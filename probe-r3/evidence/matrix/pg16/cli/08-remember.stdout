@@ -1,0 +1,80 @@
+{
+  "id": "1",
+  "status": "inserted",
+  "revision": "da63a1fe-6ea2-4f21-9315-e23d4f8ff23e",
+  "entity_slug": "people/alice-example",
+  "persistence": {
+    "mode": "database"
+  },
+  "status_text": "remembered as fact #1",
+  "valid_until": null,
+  "write_through": {
+    "skipped": "no_repo_configured",
+    "written": false
+  },
+  "embedding_state": "queued",
+  "protocol_version": 1,
+  "outcome": {
+    "id": "1",
+    "status": "inserted",
+    "revision": "da63a1fe-6ea2-4f21-9315-e23d4f8ff23e",
+    "entity_slug": "people/alice-example",
+    "persistence": {
+      "mode": "database"
+    },
+    "status_text": "remembered as fact #1",
+    "valid_until": null,
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "embedding_state": "queued",
+    "protocol_version": 1
+  },
+  "request_id": "3b4783b9-387b-4a54-9c61-54e0b78a786a",
+  "state": "committed",
+  "retry_after_ms": null,
+  "created_at": "2026-12-13T16:12:13.028Z",
+  "updated_at": "2026-12-13T16:12:13.279Z",
+  "write_request": {
+    "id": "1",
+    "status": "inserted",
+    "revision": "da63a1fe-6ea2-4f21-9315-e23d4f8ff23e",
+    "entity_slug": "people/alice-example",
+    "persistence": {
+      "mode": "database"
+    },
+    "status_text": "remembered as fact #1",
+    "valid_until": null,
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "embedding_state": "queued",
+    "protocol_version": 1,
+    "outcome": {
+      "id": "1",
+      "status": "inserted",
+      "revision": "da63a1fe-6ea2-4f21-9315-e23d4f8ff23e",
+      "entity_slug": "people/alice-example",
+      "persistence": {
+        "mode": "database"
+      },
+      "status_text": "remembered as fact #1",
+      "valid_until": null,
+      "write_through": {
+        "skipped": "no_repo_configured",
+        "written": false
+      },
+      "embedding_state": "queued",
+      "protocol_version": 1
+    },
+    "request_id": "3b4783b9-387b-4a54-9c61-54e0b78a786a",
+    "state": "committed",
+    "retry_after_ms": null,
+    "created_at": "2026-12-13T16:12:13.028Z",
+    "updated_at": "2026-12-13T16:12:13.279Z"
+  },
+  "page": "people/alice-example",
+  "visibility": "world"
+}

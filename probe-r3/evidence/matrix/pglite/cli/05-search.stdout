@@ -1,0 +1,24 @@
+[
+  {
+    "slug": "notes/tides",
+    "page_id": 2,
+    "title": "Reading tide tables",
+    "type": "note",
+    "chunk_text": "High tide and low tide come twice a day. Check the tide table before you walk the beach.",
+    "chunk_source": "compiled_truth",
+    "chunk_id": 3,
+    "chunk_index": 0,
+    "score": 0.6052044630050659,
+    "stale": false,
+    "source_id": "default",
+    "effective_date": "2026-12-13",
+    "effective_date_source": "fallback",
+    "keyword_hit": true,
+    "id": "gbrain-page:v1:WyJkZWZhdWx0Iiwibm90ZXMvdGlkZXMiXQ",
+    "evidence": "keyword_exact",
+    "create_safety": "probable",
+    "trust_tier": "operator_curated",
+    "origin": "import",
+    "precedence": "curated"
+  }
+]

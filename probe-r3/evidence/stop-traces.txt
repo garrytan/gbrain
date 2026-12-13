@@ -1,0 +1,494 @@
+##### trace cli/01-init.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+readClientOpUsage (src/core/mcp-usage.ts:138:29)
+classifyBrainAudience (src/core/facts/writeback-audience.ts:79:25)
+async resolveArchiveEnabled (src/core/transcripts/archive-default.ts:51:39)
+
+##### trace cli/04-embed.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+countArchivedEmbeddingWork (src/core/embedding-readiness.ts:14:30)
+async <anonymous> (src/commands/embed.ts:1722:27)
+async embedAllStale (src/commands/embed.ts:1728:9)
+async embedAll (src/commands/embed.ts:1340:18)
+async withChunkStatisticsRefresh (src/core/search/projection-statistics.ts:170:21)
+async <anonymous> (src/commands/embed.ts:741:15)
+
+##### trace cli/05-search.stderr
+R3_TRACE engine_capability_missing member=readPageTrustRows capability=pages outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+loadPageTrust (src/core/eligibility/stamp.ts:47:61)
+<anonymous> (src/core/ops/search.ts:236:23)
+stage (src/core/search/stage-timings.ts:81:20)
+evidenceOutput (src/core/ops/search.ts:235:18)
+<anonymous> (src/core/ops/search.ts:815:14)
+async <anonymous> (src/core/guests/marker.ts:144:26)
+async <anonymous> (src/core/search/output-redaction.ts:165:26)
+
+##### trace cli/06-query.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+factsEmbeddingColumn (src/core/search/fact-relevance.ts:218:30)
+collectFactCandidates (src/core/search/fact-relevance.ts:291:49)
+matchQueryFacts (src/core/search/facts-arm.ts:231:32)
+async applyFactsArm (src/core/search/facts-arm.ts:327:25)
+R3_TRACE engine_capability_missing member=readPageTrustRows capability=pages outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+loadPageTrust (src/core/eligibility/stamp.ts:47:61)
+<anonymous> (src/core/ops/search.ts:236:23)
+stage (src/core/search/stage-timings.ts:81:20)
+evidenceOutput (src/core/ops/search.ts:235:18)
+<anonymous> (src/core/ops/search.ts:1280:12)
+async <anonymous> (src/core/guests/marker.ts:144:26)
+async <anonymous> (src/core/search/output-redaction.ts:165:26)
+
+##### trace cli/07-get.stderr
+R3_TRACE engine_capability_missing member=readPageTrustRows capability=pages outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+loadPageTrust (src/core/eligibility/stamp.ts:47:61)
+pageTrustForRead (src/core/ops/get-page-projection.ts:230:24)
+async <anonymous> (src/core/ops/pages.ts:193:50)
+async <anonymous> (src/core/guests/marker.ts:144:26)
+async <anonymous> (src/core/ops/slug-params.ts:328:26)
+
+##### trace cli/08-remember.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+assertPageRequestIdentity (src/core/persistence/journal.ts:257:35)
+submission (src/core/persistence/memory-mutations.ts:76:9)
+async submitRememberMutation (src/core/persistence/memory-mutations.ts:247:21)
+async runMemoryWrite (src/core/persistence/verb-errors.ts:281:22)
+async <anonymous> (src/core/verbs.ts:246:26)
+async <anonymous> (src/core/operation-load.ts:157:26)
+async replayWhilePending (src/core/persistence/write-wait.ts:180:24)
+
+##### trace cli/11-jobs-smoke.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+insertOrCoalesce (src/core/engine-sql/jobs.ts:124:29)
+admitJob (src/core/engine-sql/jobs.ts:259:25)
+<anonymous> (src/core/engine-sql/jobs.ts:278:20)
+withHeldPageKeys (src/core/page-state/guards.ts:123:24)
+run (node:async_hooks:144:29)
+run (node:async_hooks:144:29)
+_openGatedTransaction (src/core/rust-engine.ts:728:59)
+async _openTransaction (src/core/rust-engine.ts:666:25)
+
+##### trace mcp/server.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+claimLease (src/core/notifier/store.ts:187:30)
+<anonymous> (src/core/notifier/resident.ts:44:23)
+<anonymous> (src/core/commit-notifier.ts:221:24)
+<anonymous> (src/core/commit-notifier.ts:385:21)
+<anonymous> (src/core/commit-notifier.ts:529:77)
+async <anonymous> (src/core/commit-notifier.ts:576:21)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+listHostSources (src/core/notifier/resident.ts:70:29)
+async <anonymous> (src/core/commit-notifier.ts:221:24)
+async <anonymous> (src/core/commit-notifier.ts:361:26)
+async <anonymous> (src/core/commit-notifier.ts:530:62)
+async <anonymous> (src/core/commit-notifier.ts:576:21)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+gcSessionContextState (src/core/context/session-state.ts:389:18)
+<anonymous> (src/mcp/server.ts:651:5)
+async run (src/mcp/server.ts:95:19)
+async startMcpServer (src/mcp/server.ts:692:16)
+async serveBrain (src/commands/serve.ts:568:11)
+async run (src/cli/commands/serve.ts:13:9)
+async dispatchConnectedCommand (src/cli/main.ts:1878:31)
+async handleCliOnly (src/cli/main.ts:1911:114)
+async main (src/cli/main.ts:533:102)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+getWriteRequest (src/core/persistence/journal.ts:249:30)
+pipelined (src/core/page-state/transactions.ts:475:50)
+async preparePageAdmission (src/core/persistence/page-mutations.ts:510:37)
+async <anonymous> (src/core/persistence/page-batch.ts:284:31)
+async preparePages (src/core/persistence/page-batch.ts:293:26)
+R3_TRACE not_found 
+submitPageBatch (src/core/persistence/page-batch.ts:315:13)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+matchingSavedFacts (src/core/search/saved-facts-match.ts:144:35)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:816:77)
+R3_TRACE engine_capability_missing member=countEmbeddingHeldPages capability=raw_sql outcome=none written=nothing
+sqlEngineKind (src/core/sql-engine-kind.ts:24:9)
+requireLegacyPart5Sql (src/core/legacy-part5-surface.ts:7:28)
+countEmbeddingHeld (src/core/search/retrieval-coverage.ts:112:3)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:816:77)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+factsEmbeddingColumn (src/core/search/fact-relevance.ts:218:30)
+collectFactCandidates (src/core/search/fact-relevance.ts:291:49)
+matchQueryFacts (src/core/search/facts-arm.ts:231:32)
+async applyFactsArm (src/core/search/facts-arm.ts:327:25)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+matchingSavedFacts (src/core/search/saved-facts-match.ts:144:35)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:1281:85)
+R3_TRACE engine_capability_missing member=countEmbeddingHeldPages capability=raw_sql outcome=none written=nothing
+sqlEngineKind (src/core/sql-engine-kind.ts:24:9)
+requireLegacyPart5Sql (src/core/legacy-part5-surface.ts:7:28)
+countEmbeddingHeld (src/core/search/retrieval-coverage.ts:112:3)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:1281:85)
+R3_TRACE page_not_found 
+<anonymous> (src/core/ops/pages.ts:191:13)
+async <anonymous> (src/core/guests/marker.ts:144:26)
+async <anonymous> (src/core/ops/slug-params.ts:328:26)
+async <anonymous> (src/mcp/dispatch.ts:1421:18)
+async dispatchResolvedCall (src/mcp/dispatch.ts:1413:78)
+async collectReturnedPages (src/core/access/read-log.ts:57:34)
+async <anonymous> (src/mcp/dispatch.ts:1106:45)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+getWriteRequest (src/core/persistence/journal.ts:249:30)
+submission (src/core/persistence/memory-mutations.ts:78:23)
+async submitRememberMutation (src/core/persistence/memory-mutations.ts:247:21)
+async runMemoryWrite (src/core/persistence/verb-errors.ts:281:22)
+async <anonymous> (src/core/verbs.ts:246:26)
+async <anonymous> (src/core/operation-load.ts:157:26)
+async <anonymous> (src/mcp/dispatch.ts:1421:18)
+async dispatchResolvedCall (src/mcp/dispatch.ts:1413:78)
+async collectReturnedPages (src/core/access/read-log.ts:57:34)
+async <anonymous> (src/mcp/dispatch.ts:1106:45)
+
+##### diag-readPageTrustRows cli/01-init.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+readClientOpUsage (src/core/mcp-usage.ts:138:29)
+classifyBrainAudience (src/core/facts/writeback-audience.ts:79:25)
+async resolveArchiveEnabled (src/core/transcripts/archive-default.ts:51:39)
+
+##### diag-readPageTrustRows cli/04-embed.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+countArchivedEmbeddingWork (src/core/embedding-readiness.ts:14:30)
+async <anonymous> (src/commands/embed.ts:1722:27)
+async embedAllStale (src/commands/embed.ts:1728:9)
+async embedAll (src/commands/embed.ts:1340:18)
+async withChunkStatisticsRefresh (src/core/search/projection-statistics.ts:170:21)
+async <anonymous> (src/commands/embed.ts:741:15)
+
+##### diag-readPageTrustRows cli/05-search.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+matchingSavedFacts (src/core/search/saved-facts-match.ts:144:35)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:816:77)
+R3_TRACE engine_capability_missing member=countEmbeddingHeldPages capability=raw_sql outcome=none written=nothing
+sqlEngineKind (src/core/sql-engine-kind.ts:24:9)
+requireLegacyPart5Sql (src/core/legacy-part5-surface.ts:7:28)
+countEmbeddingHeld (src/core/search/retrieval-coverage.ts:112:3)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:816:77)
+
+##### diag-readPageTrustRows cli/06-query.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+factsEmbeddingColumn (src/core/search/fact-relevance.ts:218:30)
+collectFactCandidates (src/core/search/fact-relevance.ts:291:49)
+matchQueryFacts (src/core/search/facts-arm.ts:231:32)
+async applyFactsArm (src/core/search/facts-arm.ts:327:25)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+matchingSavedFacts (src/core/search/saved-facts-match.ts:144:35)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:1281:85)
+R3_TRACE engine_capability_missing member=countEmbeddingHeldPages capability=raw_sql outcome=none written=nothing
+sqlEngineKind (src/core/sql-engine-kind.ts:24:9)
+requireLegacyPart5Sql (src/core/legacy-part5-surface.ts:7:28)
+countEmbeddingHeld (src/core/search/retrieval-coverage.ts:112:3)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:1281:85)
+
+##### diag-readPageTrustRows cli/07-get.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+<anonymous> (src/core/persistence/held-reads.ts:82:31)
+cached (src/core/persistence/held-reads.ts:73:43)
+<anonymous> (src/core/ops/pages.ts:218:25)
+async <anonymous> (src/core/guests/marker.ts:144:26)
+async <anonymous> (src/core/ops/slug-params.ts:328:26)
+
+##### diag-readPageTrustRows cli/08-remember.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+assertPageRequestIdentity (src/core/persistence/journal.ts:257:35)
+submission (src/core/persistence/memory-mutations.ts:76:9)
+async submitRememberMutation (src/core/persistence/memory-mutations.ts:247:21)
+async runMemoryWrite (src/core/persistence/verb-errors.ts:281:22)
+async <anonymous> (src/core/verbs.ts:246:26)
+async <anonymous> (src/core/operation-load.ts:157:26)
+async replayWhilePending (src/core/persistence/write-wait.ts:180:24)
+
+##### diag-readPageTrustRows cli/11-jobs-smoke.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+insertOrCoalesce (src/core/engine-sql/jobs.ts:124:29)
+admitJob (src/core/engine-sql/jobs.ts:259:25)
+<anonymous> (src/core/engine-sql/jobs.ts:278:20)
+withHeldPageKeys (src/core/page-state/guards.ts:123:24)
+run (node:async_hooks:144:29)
+run (node:async_hooks:144:29)
+_openGatedTransaction (src/core/rust-engine.ts:728:59)
+async _openTransaction (src/core/rust-engine.ts:666:25)
+
+##### diag-readPageTrustRows mcp/server.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+claimLease (src/core/notifier/store.ts:187:30)
+<anonymous> (src/core/notifier/resident.ts:44:23)
+<anonymous> (src/core/commit-notifier.ts:221:24)
+<anonymous> (src/core/commit-notifier.ts:385:21)
+<anonymous> (src/core/commit-notifier.ts:529:77)
+async <anonymous> (src/core/commit-notifier.ts:576:21)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+listHostSources (src/core/notifier/resident.ts:70:29)
+async <anonymous> (src/core/commit-notifier.ts:221:24)
+async <anonymous> (src/core/commit-notifier.ts:361:26)
+async <anonymous> (src/core/commit-notifier.ts:530:62)
+async <anonymous> (src/core/commit-notifier.ts:576:21)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+gcSessionContextState (src/core/context/session-state.ts:389:18)
+<anonymous> (src/mcp/server.ts:651:5)
+async run (src/mcp/server.ts:95:19)
+async startMcpServer (src/mcp/server.ts:692:16)
+async serveBrain (src/commands/serve.ts:568:11)
+async run (src/cli/commands/serve.ts:13:9)
+async dispatchConnectedCommand (src/cli/main.ts:1878:31)
+async handleCliOnly (src/cli/main.ts:1911:114)
+async main (src/cli/main.ts:533:102)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+getWriteRequest (src/core/persistence/journal.ts:249:30)
+pipelined (src/core/page-state/transactions.ts:475:50)
+async preparePageAdmission (src/core/persistence/page-mutations.ts:510:37)
+async <anonymous> (src/core/persistence/page-batch.ts:284:31)
+async preparePages (src/core/persistence/page-batch.ts:293:26)
+R3_TRACE not_found 
+submitPageBatch (src/core/persistence/page-batch.ts:315:13)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+matchingSavedFacts (src/core/search/saved-facts-match.ts:144:35)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:816:77)
+R3_TRACE engine_capability_missing member=countEmbeddingHeldPages capability=raw_sql outcome=none written=nothing
+sqlEngineKind (src/core/sql-engine-kind.ts:24:9)
+requireLegacyPart5Sql (src/core/legacy-part5-surface.ts:7:28)
+countEmbeddingHeld (src/core/search/retrieval-coverage.ts:112:3)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:816:77)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+factsEmbeddingColumn (src/core/search/fact-relevance.ts:218:30)
+collectFactCandidates (src/core/search/fact-relevance.ts:291:49)
+matchQueryFacts (src/core/search/facts-arm.ts:231:32)
+async applyFactsArm (src/core/search/facts-arm.ts:327:25)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+matchingSavedFacts (src/core/search/saved-facts-match.ts:144:35)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:1281:85)
+R3_TRACE engine_capability_missing member=countEmbeddingHeldPages capability=raw_sql outcome=none written=nothing
+sqlEngineKind (src/core/sql-engine-kind.ts:24:9)
+requireLegacyPart5Sql (src/core/legacy-part5-surface.ts:7:28)
+countEmbeddingHeld (src/core/search/retrieval-coverage.ts:112:3)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:1281:85)
+R3_TRACE page_not_found 
+<anonymous> (src/core/ops/pages.ts:191:13)
+async <anonymous> (src/core/guests/marker.ts:144:26)
+async <anonymous> (src/core/ops/slug-params.ts:328:26)
+async <anonymous> (src/mcp/dispatch.ts:1421:18)
+async dispatchResolvedCall (src/mcp/dispatch.ts:1413:78)
+async collectReturnedPages (src/core/access/read-log.ts:57:34)
+async <anonymous> (src/mcp/dispatch.ts:1106:45)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+getWriteRequest (src/core/persistence/journal.ts:249:30)
+submission (src/core/persistence/memory-mutations.ts:78:23)
+async submitRememberMutation (src/core/persistence/memory-mutations.ts:247:21)
+async runMemoryWrite (src/core/persistence/verb-errors.ts:281:22)
+async <anonymous> (src/core/verbs.ts:246:26)
+async <anonymous> (src/core/operation-load.ts:157:26)
+async <anonymous> (src/mcp/dispatch.ts:1421:18)
+async dispatchResolvedCall (src/mcp/dispatch.ts:1413:78)
+async collectReturnedPages (src/core/access/read-log.ts:57:34)
+async <anonymous> (src/mcp/dispatch.ts:1106:45)
+
+##### diag-embed cli/01-init.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+readClientOpUsage (src/core/mcp-usage.ts:138:29)
+classifyBrainAudience (src/core/facts/writeback-audience.ts:79:25)
+async resolveArchiveEnabled (src/core/transcripts/archive-default.ts:51:39)
+
+##### diag-embed cli/04-embed.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+<anonymous> (src/core/embedding-readiness.ts:88:38)
+prepareEmbeddingProjections (src/core/embedding-readiness.ts:94:23)
+async embedAllStale (src/commands/embed.ts:1731:25)
+async embedAll (src/commands/embed.ts:1340:18)
+async withChunkStatisticsRefresh (src/core/search/projection-statistics.ts:170:21)
+async <anonymous> (src/commands/embed.ts:741:15)
+
+##### diag-embed cli/05-search.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+matchingSavedFacts (src/core/search/saved-facts-match.ts:144:35)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:816:77)
+R3_TRACE engine_capability_missing member=countEmbeddingHeldPages capability=raw_sql outcome=none written=nothing
+sqlEngineKind (src/core/sql-engine-kind.ts:24:9)
+requireLegacyPart5Sql (src/core/legacy-part5-surface.ts:7:28)
+countEmbeddingHeld (src/core/search/retrieval-coverage.ts:112:3)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:816:77)
+
+##### diag-embed cli/06-query.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+factsEmbeddingColumn (src/core/search/fact-relevance.ts:218:30)
+collectFactCandidates (src/core/search/fact-relevance.ts:291:49)
+matchQueryFacts (src/core/search/facts-arm.ts:231:32)
+async applyFactsArm (src/core/search/facts-arm.ts:327:25)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+matchingSavedFacts (src/core/search/saved-facts-match.ts:144:35)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:1281:85)
+R3_TRACE engine_capability_missing member=countEmbeddingHeldPages capability=raw_sql outcome=none written=nothing
+sqlEngineKind (src/core/sql-engine-kind.ts:24:9)
+requireLegacyPart5Sql (src/core/legacy-part5-surface.ts:7:28)
+countEmbeddingHeld (src/core/search/retrieval-coverage.ts:112:3)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:1281:85)
+
+##### diag-embed cli/07-get.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+<anonymous> (src/core/persistence/held-reads.ts:82:31)
+cached (src/core/persistence/held-reads.ts:73:43)
+<anonymous> (src/core/ops/pages.ts:218:25)
+async <anonymous> (src/core/guests/marker.ts:144:26)
+async <anonymous> (src/core/ops/slug-params.ts:328:26)
+
+##### diag-embed cli/08-remember.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+assertPageRequestIdentity (src/core/persistence/journal.ts:257:35)
+submission (src/core/persistence/memory-mutations.ts:76:9)
+async submitRememberMutation (src/core/persistence/memory-mutations.ts:247:21)
+async runMemoryWrite (src/core/persistence/verb-errors.ts:281:22)
+async <anonymous> (src/core/verbs.ts:246:26)
+async <anonymous> (src/core/operation-load.ts:157:26)
+async replayWhilePending (src/core/persistence/write-wait.ts:180:24)
+
+##### diag-embed cli/11-jobs-smoke.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+insertOrCoalesce (src/core/engine-sql/jobs.ts:124:29)
+admitJob (src/core/engine-sql/jobs.ts:259:25)
+<anonymous> (src/core/engine-sql/jobs.ts:278:20)
+withHeldPageKeys (src/core/page-state/guards.ts:123:24)
+run (node:async_hooks:144:29)
+run (node:async_hooks:144:29)
+_openGatedTransaction (src/core/rust-engine.ts:728:59)
+async _openTransaction (src/core/rust-engine.ts:666:25)
+
+##### diag-embed mcp/server.stderr
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+claimLease (src/core/notifier/store.ts:187:30)
+<anonymous> (src/core/notifier/resident.ts:44:23)
+<anonymous> (src/core/commit-notifier.ts:221:24)
+<anonymous> (src/core/commit-notifier.ts:385:21)
+<anonymous> (src/core/commit-notifier.ts:529:77)
+async <anonymous> (src/core/commit-notifier.ts:576:21)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+listHostSources (src/core/notifier/resident.ts:70:29)
+async <anonymous> (src/core/commit-notifier.ts:221:24)
+async <anonymous> (src/core/commit-notifier.ts:361:26)
+async <anonymous> (src/core/commit-notifier.ts:530:62)
+async <anonymous> (src/core/commit-notifier.ts:576:21)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+gcSessionContextState (src/core/context/session-state.ts:389:18)
+<anonymous> (src/mcp/server.ts:651:5)
+async run (src/mcp/server.ts:95:19)
+async startMcpServer (src/mcp/server.ts:692:16)
+async serveBrain (src/commands/serve.ts:568:11)
+async run (src/cli/commands/serve.ts:13:9)
+async dispatchConnectedCommand (src/cli/main.ts:1878:31)
+async handleCliOnly (src/cli/main.ts:1911:114)
+async main (src/cli/main.ts:533:102)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+getWriteRequest (src/core/persistence/journal.ts:249:30)
+pipelined (src/core/page-state/transactions.ts:475:50)
+async preparePageAdmission (src/core/persistence/page-mutations.ts:510:37)
+async <anonymous> (src/core/persistence/page-batch.ts:284:31)
+async preparePages (src/core/persistence/page-batch.ts:293:26)
+R3_TRACE not_found 
+submitPageBatch (src/core/persistence/page-batch.ts:315:13)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+matchingSavedFacts (src/core/search/saved-facts-match.ts:144:35)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:816:77)
+R3_TRACE engine_capability_missing member=countEmbeddingHeldPages capability=raw_sql outcome=none written=nothing
+sqlEngineKind (src/core/sql-engine-kind.ts:24:9)
+requireLegacyPart5Sql (src/core/legacy-part5-surface.ts:7:28)
+countEmbeddingHeld (src/core/search/retrieval-coverage.ts:112:3)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:816:77)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+factsEmbeddingColumn (src/core/search/fact-relevance.ts:218:30)
+collectFactCandidates (src/core/search/fact-relevance.ts:291:49)
+matchQueryFacts (src/core/search/facts-arm.ts:231:32)
+async applyFactsArm (src/core/search/facts-arm.ts:327:25)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+matchingSavedFacts (src/core/search/saved-facts-match.ts:144:35)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:1281:85)
+R3_TRACE engine_capability_missing member=countEmbeddingHeldPages capability=raw_sql outcome=none written=nothing
+sqlEngineKind (src/core/sql-engine-kind.ts:24:9)
+requireLegacyPart5Sql (src/core/legacy-part5-surface.ts:7:28)
+countEmbeddingHeld (src/core/search/retrieval-coverage.ts:112:3)
+async buildRetrievalResponseMeta (src/core/ops/search.ts:425:154)
+async <anonymous> (src/core/ops/search.ts:1281:85)
+R3_TRACE page_not_found 
+<anonymous> (src/core/ops/pages.ts:191:13)
+async <anonymous> (src/core/guests/marker.ts:144:26)
+async <anonymous> (src/core/ops/slug-params.ts:328:26)
+async <anonymous> (src/mcp/dispatch.ts:1421:18)
+async dispatchResolvedCall (src/mcp/dispatch.ts:1413:78)
+async collectReturnedPages (src/core/access/read-log.ts:57:34)
+async <anonymous> (src/mcp/dispatch.ts:1106:45)
+R3_TRACE engine_capability_missing member=executeRaw capability=raw_sql outcome=none written=nothing
+refuse (src/core/rust-engine.ts:913:29)
+getWriteRequest (src/core/persistence/journal.ts:249:30)
+submission (src/core/persistence/memory-mutations.ts:78:23)
+async submitRememberMutation (src/core/persistence/memory-mutations.ts:247:21)
+async runMemoryWrite (src/core/persistence/verb-errors.ts:281:22)
+async <anonymous> (src/core/verbs.ts:246:26)
+async <anonymous> (src/core/operation-load.ts:157:26)
+async <anonymous> (src/mcp/dispatch.ts:1421:18)
+async dispatchResolvedCall (src/mcp/dispatch.ts:1413:78)
+async collectReturnedPages (src/core/access/read-log.ts:57:34)
+async <anonymous> (src/mcp/dispatch.ts:1106:45)
+

@@ -1,0 +1,9 @@
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "{\n  \"error\": \"unavailable\",\n  \"code\": \"unavailable\",\n  \"message\": \"This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.\",\n  \"suggestion\": \"Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it. Next: run_doctor {}\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable\",\n  \"protocol_version\": 1,\n  \"reason\": \"raw_sql\",\n  \"fix\": {\n    \"argv\": [\n      \"gbrain\",\n      \"doctor\",\n      \"--json\",\n      \"--brain\",\n      \"host\"\n    ],\n    \"command\": \"gbrain doctor --json --brain host\",\n    \"mcp\": {\n      \"tool\": \"run_doctor\",\n      \"arguments\": {}\n    },\n    \"consent\": [],\n    \"actor\": \"agent\",\n    \"next\": \"run\",\n    \"why\": \"Doctor reports what is missing or failing on the brain host.\",\n    \"requires_exclusive\": false\n  },\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"unavailable\"\n  ],\n  \"class\": \"unavailable\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}"
+  }
+ ],
+ "isError": true
+}

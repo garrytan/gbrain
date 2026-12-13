@@ -1,0 +1,9 @@
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "{\n  \"error\": \"page_not_found\",\n  \"code\": \"page_not_found\",\n  \"message\": \"Page not found: notes/bicycle\",\n  \"suggestion\": \"Page may be soft-deleted; pass include_deleted: true to verify. Next: get_page {\\\"slug\\\":\\\"notes/bicycle\\\",\\\"include_deleted\\\":true}\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#page_not_found\",\n  \"fix\": {\n    \"argv\": [\n      \"gbrain\",\n      \"get\",\n      \"notes/bicycle\",\n      \"--include-deleted\",\n      \"--brain\",\n      \"host\",\n      \"--source\",\n      \"default\"\n    ],\n    \"command\": \"gbrain get notes/bicycle --include-deleted --brain host --source default\",\n    \"mcp\": {\n      \"tool\": \"get_page\",\n      \"arguments\": {\n        \"slug\": \"notes/bicycle\",\n        \"include_deleted\": true\n      }\n    },\n    \"consent\": [],\n    \"actor\": \"agent\",\n    \"next\": \"run\",\n    \"why\": \"Shows the page if it is soft-deleted (deleted_at set).\",\n    \"requires_exclusive\": false\n  },\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"page_not_found\"\n  ],\n  \"class\": \"caller\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}"
+  }
+ ],
+ "isError": true
+}

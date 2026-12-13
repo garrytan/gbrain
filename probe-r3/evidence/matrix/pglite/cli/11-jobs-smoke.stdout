@@ -1,0 +1,4 @@
+Minion worker stopped.
+SMOKE PASS — Minions healthy in 0.14s (engine: pglite)
+Note: the `gbrain jobs work` daemon requires Postgres. PGLite
+supports inline execution only (`submit --follow`).

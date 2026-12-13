@@ -1,0 +1,9 @@
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "{\n  \"error\": \"not_found\",\n  \"code\": \"not_found\",\n  \"message\": \"No accessible put_pages batch has that request_id, so its outcome is unknown to this caller.\",\n  \"suggestion\": \"Check the request_id and poll again as the writer that submitted the batch. If that writer is unavailable, ask the brain operator to check the original outcome before resending any page.\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#not_found\",\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"not_found\"\n  ],\n  \"class\": \"caller\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}"
+  }
+ ],
+ "isError": true
+}
