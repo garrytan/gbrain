@@ -283,6 +283,42 @@ fn walk_pages_in_scope(
     Ok(())
 }
 
+/// The query relevance predicate shared by both `countInScope` callers.
+fn relevant(page: &PageRecord, relevance: &CoverageRelevance) -> bool {
+    let returned = relevance.page_ids.contains(&page.id);
+    let haystack = pg_lower(&format!("{} {}", page.title, page.slug));
+    (relevance.all
+        || relevance.types.contains(&page.page_type)
+        || relevance.terms.iter().any(|t| token_match(&haystack, t))
+        || returned)
+        && (relevance.image_arm || page.page_kind != "image" || returned)
+}
+
+/// `budgetRowAppliesFilter` and the embedding-held count's `embed_skip` key check.
+fn embedding_held(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
+    if page.frontmatter.contains_key("embed_skip") {
+        return Ok(false);
+    }
+    let Some((state, reason)) = crate::page_embedding_budget::read_state_reason(read, page.id)?
+    else {
+        return Ok(false);
+    };
+    if state == "open" {
+        return Ok(false);
+    }
+    if matches!(
+        reason.as_deref(),
+        Some("archive_backfill" | "archive_open_day" | "call_import")
+    ) {
+        return Ok(true);
+    }
+    let bytes = match crate::page_body::segmented_reference(read, page.id)? {
+        Some((_, bytes)) => bytes,
+        None => i64::try_from(page.compiled_truth.len() + page.timeline.len()).ok(),
+    };
+    Ok(bytes.is_some_and(|bytes| bytes > 1_048_576))
+}
+
 impl Store {
     /// `countPendingProjectionPages`: unsealed pages in scope that need work (class neither
     /// `protected` nor `archived`), up to the cap, and how many could affect the query. Each
@@ -312,14 +348,7 @@ impl Store {
                 return true;
             }
             total = (total + 1).min(COVERAGE_COUNT_CAP);
-            let returned = relevance.page_ids.contains(&page.id);
-            let haystack = pg_lower(&format!("{} {}", page.title, page.slug));
-            let matches = relevance.all
-                || relevance.types.contains(&page.page_type)
-                || relevance.terms.iter().any(|t| token_match(&haystack, t))
-                || returned;
-            let shown = relevance.image_arm || page.page_kind != "image" || returned;
-            if matches && shown {
+            if relevant(page, relevance) {
                 could = (could + 1).min(COVERAGE_COUNT_CAP);
                 if cls == ProjectionClass::Image {
                     images = (images + 1).min(COVERAGE_COUNT_CAP);
@@ -342,6 +371,63 @@ impl Store {
             top_counted,
             could_affect_images: images,
         }))
+    }
+
+    /// `countEmbeddingHeldPages`: the existing scoped walk, restricted to applicable ledger rows.
+    pub fn count_embedding_held_pages(
+        &self,
+        input: &PendingCountInput,
+    ) -> Result<Option<serde_json::Value>> {
+        let read = self.read()?;
+        let read = &*read;
+        let deadline = input.timeout_ms.map(|ms| {
+            self.env
+                .now_micros()
+                .saturating_add(i64::try_from(ms.saturating_mul(1000)).unwrap_or(i64::MAX))
+        });
+        let (mut total, mut could) = (0u64, 0u64);
+        let mut failure = None;
+        let mut timed_out = false;
+        walk_scope(read, &input.scope, |page, _| {
+            if deadline.is_some_and(|d| self.env.now_micros() >= d) {
+                timed_out = true;
+                return false;
+            }
+            match embedding_held(read, page) {
+                Ok(true) => {
+                    total += 1;
+                    if relevant(page, &input.relevance) {
+                        could += 1;
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    failure = Some(err);
+                    return false;
+                }
+            }
+            total < COVERAGE_COUNT_CAP
+        })?;
+        if let Some(err) = failure {
+            return Err(err);
+        }
+        if timed_out {
+            return Ok(None);
+        }
+        let mut result = serde_json::json!({"total": total, "could_affect": could, "capped": total >= COVERAGE_COUNT_CAP});
+        // SQL's top probe is outside the scope filters: only source existence, deletion and the held predicate apply.
+        if let Some(id) = input.relevance.exact_top_page_id {
+            let top = match read_page_by_id(read, id)? {
+                Some(page) => {
+                    page.deleted_at_us.is_none()
+                        && read_source(read, &page.source_id)?.is_some()
+                        && embedding_held(read, &page)?
+                }
+                None => false,
+            };
+            result["top_counted"] = top.into();
+        }
+        Ok(Some(result))
     }
 
     /// `projectionRebuildProgress`: null unless an upgrade's activation row waits on a `text` page in

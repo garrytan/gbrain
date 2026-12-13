@@ -6,10 +6,9 @@ import { coverageScope } from './coverage-scope.ts';
 
 const ids = (pageIds: readonly number[]) => pageIds.map(Number);
 
-export const countPendingProjectionPages: StoreMember<[ProjectionReadinessScope, CoverageRelevance], ScopedCount | null> = async (brain, scope, relevance) => {
-  const member = 'countPendingProjectionPages';
+const countCoverage = (member: 'countPendingProjectionPages' | 'countEmbeddingHeldPages'): StoreMember<[ProjectionReadinessScope, CoverageRelevance], ScopedCount | null> => async (brain, scope, relevance) => {
   const coverage = await coverageScope(brain, member, scope);
-  return storeCall({ member }, () => brain.countPendingProjectionPages({
+  return storeCall({ member }, () => brain[member]({
     scope: coverage,
     relevance: {
       all: relevance.all === true, types: [...relevance.types], terms: relevance.patterns.map(pattern => coveragePatternWord(member, pattern)),
@@ -17,6 +16,9 @@ export const countPendingProjectionPages: StoreMember<[ProjectionReadinessScope,
     },
   })) as Promise<ScopedCount | null>;
 };
+
+export const countPendingProjectionPages = countCoverage('countPendingProjectionPages');
+export const countEmbeddingHeldPages = countCoverage('countEmbeddingHeldPages');
 
 export const projectionRebuildProgress: StoreMember<[ProjectionReadinessScope], ProjectionRebuildProgress | null> = async (brain, scope) => {
   const coverage = await coverageScope(brain, 'projectionRebuildProgress', scope);

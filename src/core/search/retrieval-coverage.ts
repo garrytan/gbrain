@@ -24,7 +24,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { countEmbeddingHeldPages } from '../engine-sql/retrieval-coverage.ts';
 import { embeddingsDisabled } from '../embedding-disabled.ts';
-import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import type { ProjectionReadinessScope } from './projection-readiness.ts';
 
 /** Counts stop here (one bounded scan per call); a capped count reports `capped`. */
@@ -107,9 +107,9 @@ export function countPendingProjections(engine: Pick<BrainEngine, 'countPendingP
 }
 
 /** Pages in scope held from embedding, or null when embeddings are disabled. */
-export async function countEmbeddingHeld(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null> {
+export async function countEmbeddingHeld(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'countEmbeddingHeldPages'>, scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null> {
   if (await embeddingsDisabled(engine)) return null;
-  requireLegacyPart5Sql(engine, 'countEmbeddingHeldPages');
+  if (lacksRawSql(engine)) return engine.countEmbeddingHeldPages(scope, relevance);
   return countEmbeddingHeldPages(engine.executeRaw.bind(engine), scope, relevance);
 }
 

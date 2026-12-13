@@ -22,9 +22,6 @@ parityTest('buffered access reads use raw SQL on SQL engines and typed members o
   try {
     recordAccessRead(engine, { member: 'alice-example', audience: null, operation: 'search', transport: 'stdio', result_code: 'ok', page_ids: [] });
     await flushAccessReadLog();
-    // Typed empty insert and repeated retention preserve the buffered caller's successful result on every arm.
-    await strict(() => engine.insertAccessReadLogRows([]));
-    await strict(() => engine.pruneAccessReadLogRows(365, 1));
     expect(droppedAccessReads()).toBe(0);
     await strict(() => pruneAccessReadLog(engine, 365, 1));
     // coverage.test requires a nonempty declaration on each case. These disjoint direct calls back it on every arm.

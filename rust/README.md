@@ -282,6 +282,9 @@ Places where a Rust brain prints other bytes than a SQL brain with the same rows
   routing. Inline-page import can write vectors but does not replace stale-drain recovery or accounting.
   The first preflights are in `src/core/embedding-readiness.ts` (`countArchivedEmbeddingWork` and
   `prepareEmbeddingProjections`). Typed-read routing is a follow-up of about 150–250 production lines.
+- `gbrain doctor --only fact_take_vectors` still reports `vectors_not_verified` on Rust. The source-list read
+  (`src/commands/doctor/checks/vector-coverage.ts:44`) and the fact-vector aggregate immediately after it retain
+  raw SQL callers. Routing the source list alone does not reach SQL-engine output. This is a carry-owned doctor limit.
 - At serve start, session-state cleanup (`src/core/context/session-state.ts`, `gcSessionContextState`) calls SQL
   that Rust refuses. The caller catches the refusal; startup continues with no visible output change.
 

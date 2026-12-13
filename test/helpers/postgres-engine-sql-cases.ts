@@ -585,6 +585,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listPagesTitledIn': 'out-of-scope:c1-entity-anchor (typed entity anchor read; SQL text pinned by test/entity-anchor-sql-pin.test.ts, three-engine cases in test/engine-parity/c1-carry-entity-anchor.test.ts)',
   'probeTargetRows': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
   'resolveFrozenHits': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
+  'countEmbeddingHeldPages': 'out-of-scope:c1-held (typed caller read; parity: test/engine-parity/c1-carry-embedding-held.test.ts)',
   'countPendingProjectionPages': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
   'projectionRebuildProgress': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',
   'readProjectionReadinessGeneration': 'out-of-scope:c1a-delivery (typed caller read; three-engine cases in test/engine-parity/)',

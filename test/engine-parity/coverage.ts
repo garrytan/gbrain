@@ -117,7 +117,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // part7b-76
   part7b_76_journal: ['readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests', 'upsertTakeHorizon', 'deleteTakeHorizon'],
   c1a_page_delivery: ['readWindowChunk', 'countPageChunks', 'readStoredSlugSpellings', 'readRetirementHop', 'probeTargetRows', 'resolveFrozenHits'],
-  c1a_readiness: ['countPendingProjectionPages', 'projectionRebuildProgress', 'readProjectionReadinessGeneration', 'readProjectionReadiness'],
+  c1a_readiness: ['countEmbeddingHeldPages', 'countPendingProjectionPages', 'projectionRebuildProgress', 'readProjectionReadinessGeneration', 'readProjectionReadiness'],
   dream_config_direct: ["readDreamJobStatus", "ensureDreamMapConfigRow", "lockDreamMapConfigRow", "writeDreamMapConfigRow"],
   chunk_input_hashes: ['readChunkInputHashes', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes'],
   dream_cycle_reads: ['listDreamAtomPages', 'listSynthesisPageBodies'],

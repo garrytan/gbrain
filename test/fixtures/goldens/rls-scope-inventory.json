@@ -4150,6 +4150,7 @@
         "countBrainLivePages": "none",
         "countChunklessPagesWithContent": "direct",
         "countDefaultSourceSplit": "none",
+        "countEmbeddingHeldPages": "none",
         "countFactFingerprintLeftovers": "none",
         "countGitHolds": "none",
         "countHeldBehindImport": "none",
