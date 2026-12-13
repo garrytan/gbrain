@@ -134,18 +134,46 @@ describe('GST-6663 rankRareOrFallback unit & adversarial boundary checks', () =>
     expect(out.length).toBe(20);
   });
 
-  test('all tokens marked common by stats skips readTermPages and runRare entirely', async () => {
-    let readCalls = 0;
-    const out = await rankRareOrFallback<Row>({
-      query: 'example transcript',
+  test('full primary batch still fetches overflow when combined overflow rarity weight beats primary cutoff', async () => {
+    const alphaIds = Array.from({ length: 50 }, (_, i) => i + 1);
+    const betaIds = [999, ...Array.from({ length: 50 }, (_, i) => 100 + i)];
+    const gammaIds = [999, ...Array.from({ length: 50 }, (_, i) => 200 + i)];
+    const calls: string[] = [];
+    const out = await rankRareOrFallback<Row & { score?: number }>({
+      query: 'alpha beta gamma',
       limit: 50,
       offset: 0,
-      common: new Set(['example', 'transcript']),
-      readTermPages: async () => { readCalls++; return []; },
-      runRare: async () => [],
+      readTermPages: async () => [
+        { term: 'alpha', chunks: 50, page_ids: alphaIds },
+        { term: 'beta', chunks: 51, page_ids: betaIds },
+        { term: 'gamma', chunks: 51, page_ids: gammaIds },
+      ],
+      runRare: async (q) => {
+        calls.push(q);
+        if (q === 'alpha') return alphaIds.map(id => ({ page_id: id, chunk_id: id, label: 'a', score: 0.5 }));
+        return [{ page_id: 999, chunk_id: 999, label: 'bg', score: 0.6 }];
+      },
     });
-    expect(out).toEqual([]);
-    expect(readCalls).toBe(0);
+    expect(calls).toEqual(['alpha', 'beta OR gamma']);
+    // Page 999 weighs 2/51 > 1/50 -> MUST rank first despite alpha filling all 50 primary slots
+    expect(out[0]?.page_id).toBe(999);
+    expect(out.length).toBe(50);
+  });
+
+  test('dedup across primary and overflow keeps higher-scoring chunk for the same page', async () => {
+    const out = await rankRareOrFallback<Row & { score: number }>({
+      query: 'alpha beta',
+      limit: 10,
+      offset: 0,
+      readTermPages: async () => [
+        { term: 'alpha', chunks: 2, page_ids: [1, 2] },
+        { term: 'beta', chunks: 20, page_ids: [1, ...Array.from({ length: 19 }, (_, i) => 10 + i)] },
+      ],
+      runRare: async (q) => q === 'alpha'
+        ? [{ page_id: 1, chunk_id: 2, label: 'weak', score: 0.1 }, { page_id: 2, chunk_id: 4, label: 'a2', score: 0.2 }]
+        : [{ page_id: 1, chunk_id: 3, label: 'strong', score: 0.8 }, { page_id: 10, chunk_id: 10, label: 'b10', score: 0.4 }],
+    });
+    expect(out[0]).toMatchObject({ page_id: 1, chunk_id: 3, label: 'strong' });
   });
 
   test('propagates readTermPages errors so genuine failures record incompleteness instead of silently returning []', async () => {
@@ -184,7 +212,7 @@ describe('GST-6663 PGLite end-to-end adversarial B3 rare-first integration', () 
           ? 'project update baseline strictmatch exact hit'
           : `project update routine chatter page ${i} chunk ${c}`,
         chunk_source: 'compiled_truth' as const,
-        embedding: vec2(2, 0.98 - i * 0.01, 200 + i * 20 + c),
+        embedding: vec2(3, 0.98 - i * 0.01, 200 + i * 20 + c),
         model: 'openai:text-embedding-3-small',
       }));
       await engine.upsertChunks(p.slug, chunks);

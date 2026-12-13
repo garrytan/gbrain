@@ -82,7 +82,7 @@ import { hasDatabase } from './helpers.ts';
 
     // Hidden-rare cases:
     // (a) 'ghostrareterm': 20 chunks all on soft-deleted pages -> 0 live visible chunks -> must return []
-    // (b) 'survivorrareterm': 420 chunks on soft-deleted pages + 15 live visible chunks -> 15 <= 400 -> MUST be treated as rare!
+    // (b) 'survivorrareterm': 2,000 chunks on soft-deleted pages (> pg_stats 1,600) + 15 live visible chunks -> 15 <= 400 -> MUST be treated as rare!
     await engine.executeRaw(`
       INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version, deleted_at)
       SELECT 'deleted/g-' || i, 'default', 'note', 'DelGhost ' || i, 'x',
@@ -98,12 +98,12 @@ import { hasDatabase } from './helpers.ts';
       INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version, deleted_at)
       SELECT 'deleted/s-' || i, 'default', 'note', 'DelSurv ' || i, 'x',
              '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000001'::uuid, 4, now()
-      FROM generate_series(1, 60) i
+      FROM generate_series(1, 200) i
     `);
     await engine.executeRaw(`
       INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
       SELECT p.id, c, 'survivorrareterm softdeleted ' || p.id || '-' || c, 'compiled_truth'
-      FROM pages p CROSS JOIN generate_series(0, 6) c WHERE p.slug LIKE 'deleted/s-%'
+      FROM pages p CROSS JOIN generate_series(0, 9) c WHERE p.slug LIKE 'deleted/s-%'
     `);
     await engine.executeRaw(`
       INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)

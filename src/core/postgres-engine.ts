@@ -219,7 +219,7 @@ import { resolveBoostMap, resolveHardExcludes } from './search/source-boost.ts';
 import { buildSourceFactorCase, buildHardExcludeClause, buildVisibilityClause, buildBestPerPagePoolCte, buildOrFallbackWebsearchQuery, boundWebsearchQuery, collapseWebsearchDashRuns, keywordPhraseFactorSql } from './search/sql-ranking.ts';
 import { commonOrTokens, narrowedOrFallbackText, readOrTokenShares } from './search/keyword-or-narrow.ts';
 import { keywordArmRows } from './search/keyword-identifier-probe.ts';
-import { RARE_TERM_CHUNK_CAP, RARE_TERM_COMMON_STATS_CAP, rankOrFallbackByRarity, rankRareOrFallback, rareTermPagesSql, rareTermsToRead, type RareTermPages } from './search/keyword-or-rarity.ts';
+import { RARE_TERM_CHUNK_CAP, rankOrFallbackByRarity, rankRareOrFallback, rareTermPagesSql, rareTermsToRead, type RareTermPages } from './search/keyword-or-rarity.ts';
 import { buildKeywordChunkMatch, keywordCandidatesSql, keywordChunksQuerySql, KEYWORD_RANK_CANDIDATES, KEYWORD_RANKED_ROWS_CTE, KEYWORD_STATEMENT_SETTINGS } from './search/keyword-chunk-match.ts';
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privateLinkOriginFilterFragment, privateTimelineEventFilterFragment, privateFactFilterForReader, privatePagesFilterForCaller } from './search/private-visibility.ts';
 import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from './eligibility/sql.ts';
@@ -1701,7 +1701,7 @@ export class PostgresEngine implements BrainEngine {
       runHandles: handles => keywordPagesImpl.searchHandlePages((read, settings) => runScoped(tx => read(scopedRead(this.engineSqlOn(tx))), settings), query, handles, opts, limit, { statementTimeout, statementSettings: KEYWORD_STATEMENT_SETTINGS }),
       runRelaxed: async (orQuery, mode) => {
         if (mode === 'rare') return rankRareOrFallback<Record<string, unknown>>({ query, limit, offset,
-          readTermPages: async terms => { const common = commonOrTokens(await readOrTokenShares((sql, p) => this.executeRaw(sql, p), query, ftsLang), RARE_TERM_COMMON_STATS_CAP), check = terms.filter(t => !common.has(t)); return check.length ? runScoped(tx => tx.unsafe<RareTermPages[]>(rareTermPagesSql(ftsLang), [check, RARE_TERM_CHUNK_CAP]), { statement_timeout: statementTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS }) : []; },
+          readTermPages: terms => runScoped(tx => tx.unsafe<RareTermPages[]>(rareTermPagesSql(ftsLang), [terms, RARE_TERM_CHUNK_CAP]), { statement_timeout: statementTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS }),
           runRare: async q => { const rows = await runKeyword(q, true, orQuery); if (Number(rows[0]?.bounded_rows) >= KEYWORD_RANK_CANDIDATES) opts?.onKeywordIncomplete?.('candidate_budget'); return rows; } });
         const shares = await readOrTokenShares((sql, p) => this.executeRaw(sql, p), query, ftsLang);
         const narrowed = narrowedOrFallbackText(shares), common = commonOrTokens(shares, RARE_TERM_CHUNK_CAP);

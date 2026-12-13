@@ -226,7 +226,22 @@ describe('GST-6663 PGLite narrow date-bounded searchVector parity, boundaries, v
       limit: 20,
     };
 
-    const res = await engine.searchVector(q, base);
+    // Verify scopeScanSql actually executes on PGLite for narrow date windows
+    const pglDb = (engine as unknown as { db: { transaction: (...args: any[]) => any } }).db;
+    const origTx = pglDb.transaction.bind(pglDb);
+    let sawScopeScan = false;
+    pglDb.transaction = (cb: (tx: any) => any) => origTx((tx: any) => cb(new Proxy(tx, {
+      get(t, prop, receiver) {
+        if (prop !== 'query') return Reflect.get(t, prop, receiver);
+        return (sql: string, params: unknown[]) => {
+          if (sql.includes('WITH scope_scan AS MATERIALIZED')) sawScopeScan = true;
+          return t.query(sql, params);
+        };
+      },
+    })));
+    let res;
+    try { res = await engine.searchVector(q, base); } finally { pglDb.transaction = origTx; }
+    expect(sawScopeScan).toBe(true);
     const slugs = res.map(r => r.slug);
     expect(slugs).toContain('meetings/exact-start');
     expect(slugs).toContain('meetings/fallback-updated');
@@ -262,5 +277,34 @@ describe('GST-6663 PGLite narrow date-bounded searchVector parity, boundaries, v
 
     // Invalid datetime still rejects rather than silently returning []
     await expect(engine.searchVector(q, { ...base, afterDate: 'not-a-timestamp' })).rejects.toThrow();
+
+    // Independent SQL row-equality proof: buildIndexedDateFilter matches legacy COALESCE(eff, upd, created) across NULL combos & bounds
+    const combos = [
+      { afterDate: '2021-08-22T00:00:00Z', afterDateInclusive: true, beforeDate: '2021-08-25T00:00:00Z', beforeDateInclusive: false },
+      { afterDate: '2021-08-22T00:00:00Z', afterDateInclusive: false, beforeDate: '2021-08-25T00:00:00Z', beforeDateInclusive: true },
+      { afterDate: '2021-08-22T00:00:00Z', afterDateInclusive: true },
+      { beforeDate: '2021-08-25T00:00:00Z', beforeDateInclusive: false },
+    ];
+    for (const c of combos) {
+      const params: string[] = [];
+      const ap = c.afterDate ? `$${params.push(c.afterDate)}` : undefined;
+      const bp = c.beforeDate ? `$${params.push(c.beforeDate)}` : undefined;
+      const idxClause = buildIndexedDateFilter(c, ap, bp);
+      const legacyParts: string[] = [];
+      if (ap) legacyParts.push(`AND (p.effective_date ${c.afterDateInclusive ? '>=' : '>'} ${ap}::text::timestamptz OR (p.effective_date IS NULL AND (p.updated_at ${c.afterDateInclusive ? '>=' : '>'} ${ap}::text::timestamptz OR (p.updated_at IS NULL AND p.created_at ${c.afterDateInclusive ? '>=' : '>'} ${ap}::text::timestamptz))))`);
+      if (bp) legacyParts.push(`AND (p.effective_date ${c.beforeDateInclusive ? '<=' : '<'} ${bp}::text::timestamptz OR (p.effective_date IS NULL AND (p.updated_at ${c.beforeDateInclusive ? '<=' : '<'} ${bp}::text::timestamptz OR (p.updated_at IS NULL AND p.created_at ${c.beforeDateInclusive ? '<=' : '<'} ${bp}::text::timestamptz))))`);
+      const matrix = `WITH p(id, effective_date, updated_at, created_at) AS (VALUES
+        (1, TIMESTAMPTZ '2021-08-22T00:00:00Z', TIMESTAMPTZ '2024-01-01T00:00:00Z', TIMESTAMPTZ '2024-01-01T00:00:00Z'),
+        (2, TIMESTAMPTZ '2021-08-25T00:00:00Z', TIMESTAMPTZ '2024-01-01T00:00:00Z', TIMESTAMPTZ '2024-01-01T00:00:00Z'),
+        (3, NULL::timestamptz, TIMESTAMPTZ '2021-08-23T00:00:00Z', TIMESTAMPTZ '2024-01-01T00:00:00Z'),
+        (4, NULL::timestamptz, NULL::timestamptz, TIMESTAMPTZ '2021-08-23T00:00:00Z'),
+        (5, NULL::timestamptz, NULL::timestamptz, TIMESTAMPTZ '2025-01-01T00:00:00Z'),
+        (6, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz),
+        (7, TIMESTAMPTZ '2021-08-23T00:00:00Z', NULL::timestamptz, NULL::timestamptz)
+      )`;
+      const a = await engine.executeRaw<{ id: number }>(`${matrix} SELECT id FROM p WHERE true ${idxClause} ORDER BY id`, params);
+      const b = await engine.executeRaw<{ id: number }>(`${matrix} SELECT id FROM p WHERE true ${legacyParts.join(' ')} ORDER BY id`, params);
+      expect(a).toEqual(b);
+    }
   });
 });

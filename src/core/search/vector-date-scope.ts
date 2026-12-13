@@ -92,7 +92,7 @@ export function buildDateScopeProbe(
       LIMIT ${capParam}::int + 1
     ),
     total AS (SELECT count(*)::int AS pages FROM date_pages),
-    sample AS (SELECT id FROM date_pages, total WHERE total.pages <= ${capParam}::int AND abs(hashint4(id)) % GREATEST(1, total.pages / ${DATE_SCOPE_SAMPLE_PAGES}) = 0)
+    sample AS (SELECT id FROM date_pages, total WHERE total.pages <= ${capParam}::int AND (hashint4(id) & 2147483647) % GREATEST(1, total.pages / ${DATE_SCOPE_SAMPLE_PAGES}) = 0)
     SELECT (SELECT pages FROM total) AS pages,
       (SELECT count(*)::int FROM sample) AS sampled,
       (SELECT count(*)::int FROM content_chunks WHERE page_id = ANY(ARRAY(SELECT id FROM sample))) AS sample_chunks,

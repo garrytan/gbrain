@@ -37,13 +37,6 @@ export const RARITY_MAX_KEYWORD_TERMS = 12;
 export const RARE_TERM_CHUNK_CAP = 400;
 
 /**
- * Conservative pg_stats row-estimate cap above which a term is guaranteed common
- * without running rareTermPagesSql (4x headroom over RARE_TERM_CHUNK_CAP absorbs
- * sampling variance and deleted/hidden chunks while skipping 20k-500k posting lists).
- */
-export const RARE_TERM_COMMON_STATS_CAP = RARE_TERM_CHUNK_CAP * 4;
-
-/**
  * Per word (`$1` text[]), the distinct pages of its first `$2` + 1 matching text chunks and that chunk count.
  * One bounded read per word, its tsquery built once; a word with no lexemes (a stopword) reads nothing: its
  * empty query matches no row, but the scan visited every chunk (about 55 ms per stopword on a 3,200-chunk PGLite).
@@ -119,14 +112,11 @@ export async function rankRareOrFallback<R>(args: {
   query: string;
   limit: number;
   offset: number;
-  common?: ReadonlySet<string>;
   readTermPages: (terms: string[]) => Promise<RareTermPages[]>;
   runRare: (rareOrQuery: string) => Promise<R[]>;
 }): Promise<R[]> {
-  const allTerms = orFallbackTokens(args.query);
-  if (allTerms.length < 2 || allTerms.length > RARITY_MAX_KEYWORD_TERMS || args.offset > 0) return [];
-  const terms = args.common ? allTerms.filter(t => !args.common!.has(t)) : allTerms;
-  if (terms.length === 0) return [];
+  const terms = orFallbackTokens(args.query);
+  if (terms.length < 2 || terms.length > RARITY_MAX_KEYWORD_TERMS || args.offset > 0) return [];
   const read = await args.readTermPages(terms);
   const rare = read.filter(t => Number(t.chunks) > 0 && Number(t.chunks) <= RARE_TERM_CHUNK_CAP && t.page_ids.length > 0);
   if (rare.length === 0) return [];
@@ -142,16 +132,27 @@ export async function rankRareOrFallback<R>(args: {
   }
   const primary = await args.runRare(fetch.join(' OR '));
   const overflow = sortedRare.slice(fetch.length);
-  const extra = overflow.length > 0 && primary.length < args.limit
+  const ids = (r: R) => r as { page_id?: unknown; chunk_id?: unknown; score?: unknown };
+  const pageKey = (r: R) => ids(r).page_id !== undefined ? String(ids(r).page_id) : `chunk:${ids(r).chunk_id}`;
+  const primaryWeights = primary.map(r => weight.get(String(ids(r).page_id)) ?? 0).sort((a, b) => b - a);
+  const minPrimaryWeight = primary.length >= args.limit ? (primaryWeights[args.limit - 1] ?? 0) : 0;
+  const overflowCanOutrank = overflow.some(t => t.page_ids.some(id => (weight.get(String(id)) ?? 0) > minPrimaryWeight));
+  const extra = overflow.length > 0 && (primary.length < args.limit || overflowCanOutrank)
     ? await args.runRare(overflow.map(t => t.term).join(' OR '))
     : [];
-  const ids = (r: R) => r as { page_id?: unknown; chunk_id?: unknown };
-  const pageKey = (r: R) => ids(r).page_id !== undefined ? String(ids(r).page_id) : `chunk:${ids(r).chunk_id}`;
-  const seen = new Set(primary.map(pageKey));
-  const pool = [...primary, ...extra.filter(r => !seen.has(pageKey(r)))];
-  return pool
-    .map((row, i) => ({ row, i, w: weight.get(String(ids(row).page_id)) ?? 0 }))
-    .sort((a, b) => b.w - a.w || a.i - b.i)
+  const byPage = new Map<string, { row: R; i: number }>();
+  for (const [i, row] of [...primary, ...extra].entries()) {
+    const k = pageKey(row), prev = byPage.get(k);
+    if (!prev) { byPage.set(k, { row, i }); continue; }
+    const sNew = Number(ids(row).score), sOld = Number(ids(prev.row).score);
+    const better = Number.isFinite(sNew) && Number.isFinite(sOld)
+      ? sNew > sOld || (sNew === sOld && Number(ids(row).chunk_id ?? Infinity) < Number(ids(prev.row).chunk_id ?? Infinity))
+      : false;
+    if (better) byPage.set(k, { row, i: prev.i });
+  }
+  return [...byPage.values()]
+    .map(({ row, i }) => ({ row, i, w: weight.get(String(ids(row).page_id)) ?? 0, s: Number(ids(row).score) }))
+    .sort((a, b) => b.w - a.w || (Number.isFinite(a.s) && Number.isFinite(b.s) ? b.s - a.s : 0) || a.i - b.i)
     .slice(0, args.limit)
     .map(e => e.row);
 }
