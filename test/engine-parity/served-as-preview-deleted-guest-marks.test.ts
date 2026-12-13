@@ -57,7 +57,6 @@ async function seedDeleted(engine: BrainEngine, slug: string, sourceId: string, 
   await engine.softDeletePage(slug, { sourceId });
   return id;
 }
-const METHODS = ['putPage', 'insertGuestMark', 'softDeletePage', 'readGuestMarks'] as const;
 const refused = 'permission_denied:read_out_of_scope';
 
 /**
@@ -65,7 +64,7 @@ const refused = 'permission_denied:read_out_of_scope';
  * wire and the config route included (the Rust store cannot bind a member's personal source: next case).
  */
 parityTest('r23 a --as preview reads a soft-deleted guest mark only on a page the member may read, as a remote member does: default source',
-  { methods: [...METHODS], timeout: 240_000 }, async (engine, backend) => {
+  { methods: ['putPage', 'insertGuestMark', 'softDeletePage', 'readGuestMarks'], timeout: 240_000 }, async (engine, backend) => {
     await createMember(engine, backend, { id: 'alice-example', email: 'alice@example.test' });
     await createMember(engine, backend, { id: 'bob-example', email: 'bob@example.test' });
     const open = await seedDeleted(engine, 'notes/open', 'default', ['member:alice-example'], 1);
@@ -88,7 +87,7 @@ parityTest('r23 a --as preview reads a soft-deleted guest mark only on a page th
  * refuses it by design (no typed member-source write), so this case stops there on the Rust arms, as it did before the split.
  */
 parityTest('r23 a --as preview never reads a soft-deleted guest mark on another member\'s personal source, as the trusted local caller does',
-  { methods: [...METHODS], timeout: 240_000 }, async (engine, backend) => {
+  { methods: ['putPage', 'insertGuestMark', 'softDeletePage', 'readGuestMarks'], timeout: 240_000 }, async (engine, backend) => {
     await createSource(engine, backend, 'dm-bob-example');
     await createMember(engine, backend, { id: 'alice-example', email: 'alice@example.test' });
     await createMember(engine, backend, { id: 'bob-example', email: 'bob@example.test' });

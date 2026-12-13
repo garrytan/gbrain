@@ -44,47 +44,68 @@ async function step(run: () => Promise<unknown>): Promise<string> {
 }
 const stored = async (engine: BrainEngine) => (await engine.getTimeline(SLUG)).map((row) => row.summary).sort();
 
-interface Case { name: string; methods: Parameters<typeof parityTest>[1]['methods']; call: (tx: BrainEngine, ctx: { id: number; hash: string }) => Promise<unknown> }
+interface Case { call: (tx: BrainEngine, ctx: { id: number; hash: string }) => Promise<unknown> }
 
 const chronicleFinish = (failures: number) => ({ state: 'failed', reason: null, nextAttemptAt: null, unpriced: null, eventSlugs: null,
   eventHashes: null, attempt: 0, judgeInputHash: null, judgeWindowChars: null, judgeWindowHash: null, keepJudged: true, failures });
 const removal = (id: number, date: string) => ({ id, date, source: 'test', summary: 'seed row', detail: '', removed: true });
 
-const CASES: Case[] = [
-  { name: 'deleteTimelineRows with a bad date', methods: ['deleteTimelineRows'], call: (tx, c) => tx.deleteTimelineRows(c.id, [removal(1, 'not-a-date')]) },
-  { name: 'deleteTimelineRows with a page id past int4', methods: ['deleteTimelineRows'], call: tx => tx.deleteTimelineRows(BIG, []) },
-  { name: 'removeTimelineRows with a bad date', methods: ['removeTimelineRows'], call: (tx, c) => tx.removeTimelineRows(c.id, [removal(1, 'not-a-date')]) },
-  { name: 'removeTimelineRows with a page id past int4', methods: ['removeTimelineRows'], call: tx => tx.removeTimelineRows(BIG, []) },
-  { name: 'removeTimelineRows with a row id past int4', methods: ['removeTimelineRows'], call: (tx, c) => tx.removeTimelineRows(c.id, [removal(BIG, '2026-02-01')]) },
-  { name: 'updateTimelineDetails with a page id past int4', methods: ['updateTimelineDetails'], call: tx => tx.updateTimelineDetails(BIG, []) },
-  { name: 'updateTimelineDetails with a row id past int4', methods: ['updateTimelineDetails'], call: (tx, c) => tx.updateTimelineDetails(c.id, [{ id: BIG, detail: 'a', next: 'b' }]) },
-  { name: 'insertCanonicalTimelineRows with a bad date', methods: ['insertCanonicalTimelineRows'], call: (tx, c) => tx.insertCanonicalTimelineRows(c.id, [{ date: 'not-a-date', source: 'test', summary: 'x', detail: '' }]) },
-  { name: 'insertCanonicalTimelineRows with a page id past int4', methods: ['insertCanonicalTimelineRows'], call: tx => tx.insertCanonicalTimelineRows(BIG, []) },
-  { name: 'rewriteTimelineRow with a row id past int4', methods: ['rewriteTimelineRow'], call: (tx, c) => tx.rewriteTimelineRow(c.id, { id: BIG, source: 'test', summary: 'x', detail: '' }) },
-  { name: 'chronicleStore().finish with a negative failure total (a CHECK violation)', methods: ['chronicleStore'],
+const CASES: Record<string, Case> = {
+  'deleteTimelineRows with a bad date': { call: (tx, c) => tx.deleteTimelineRows(c.id, [removal(1, 'not-a-date')]) },
+  'deleteTimelineRows with a page id past int4': { call: tx => tx.deleteTimelineRows(BIG, []) },
+  'removeTimelineRows with a bad date': { call: (tx, c) => tx.removeTimelineRows(c.id, [removal(1, 'not-a-date')]) },
+  'removeTimelineRows with a page id past int4': { call: tx => tx.removeTimelineRows(BIG, []) },
+  'removeTimelineRows with a row id past int4': { call: (tx, c) => tx.removeTimelineRows(c.id, [removal(BIG, '2026-02-01')]) },
+  'updateTimelineDetails with a page id past int4': { call: tx => tx.updateTimelineDetails(BIG, []) },
+  'updateTimelineDetails with a row id past int4': { call: (tx, c) => tx.updateTimelineDetails(c.id, [{ id: BIG, detail: 'a', next: 'b' }]) },
+  'insertCanonicalTimelineRows with a bad date': { call: (tx, c) => tx.insertCanonicalTimelineRows(c.id, [{ date: 'not-a-date', source: 'test', summary: 'x', detail: '' }]) },
+  'insertCanonicalTimelineRows with a page id past int4': { call: tx => tx.insertCanonicalTimelineRows(BIG, []) },
+  'rewriteTimelineRow with a row id past int4': { call: (tx, c) => tx.rewriteTimelineRow(c.id, { id: BIG, source: 'test', summary: 'x', detail: '' }) },
+  'chronicleStore().finish with a negative failure total (a CHECK violation)': {
     call: async (tx, c) => (await tx.chronicleStore()).finish(['default', c.id, c.hash, CHRONICLE_EXTRACTOR_VERSION], chronicleFinish(-1)) },
-  { name: 'listPages with an updated_after that is not a timestamp', methods: ['listPages'], call: tx => tx.listPages({ updated_after: 'oops' } as never) },
-];
+  'listPages with an updated_after that is not a timestamp': { call: tx => tx.listPages({ updated_after: 'oops' } as never) },
+};
 
+/** One case's body: a write, the refused statement, then a write that must find the transaction aborted. */
+function abortCase(name: string): (engine: BrainEngine) => Promise<unknown> {
+  const c = CASES[name];
+  if (!c) throw new Error(`no statement-abort case named ${name}`);
+  used.add(name);
+  return async (engine) => {
+    const page = await engine.putPage(SLUG, note('Statement abort'));
+    const id = Number(page.id);
+    const hash = String((await engine.getPage(SLUG))!.content_hash);
+    await engine.addTimelineEntry(SLUG, entry('2026-02-01', 'seed row'));
+    await engine.upsertChronicleRow({ sourceId: 'default', pageId: id, contentHash: hash, extractorVersion: CHRONICLE_EXTRACTOR_VERSION, slug: SLUG,
+      state: 'pending', reason: null, trigger: 'auto', principalKind: null, principalId: null, requestId: null, noExtract: false, nextAttemptAt: null } as never);
+    const seen: Record<string, string> = {};
+    await engine.transaction(async (tx) => {
+      seen.before = await step(() => tx.addTimelineEntry(SLUG, entry('2026-01-01', 'before the refusal')));
+      seen.refusal = await step(() => c.call(tx, { id, hash }));
+      seen.after = await step(() => tx.addTimelineEntry(SLUG, entry('2026-01-02', 'after the refusal')));
+    }).catch(() => undefined);
+    const out = { seen, stored: await stored(engine) };
+    // The refusal fails the transaction: the write after it is refused as aborted and nothing the transaction wrote is kept.
+    expect(out).toEqual({ seen: { before: 'ok', refusal: 'refused', after: 'aborted' }, stored: ['seed row'] });
+    return out;
+  };
+}
+const used = new Set<string>();
+
+// One parityTest per case, each with its literal methods list (coverage.ts reads them from the source).
 describe('engine parity: a statement refused for its input aborts its transaction', () => {
-  for (const c of CASES) {
-    parityTest(c.name, { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', ...c.methods] }, async (engine) => {
-      const page = await engine.putPage(SLUG, note('Statement abort'));
-      const id = Number(page.id);
-      const hash = String((await engine.getPage(SLUG))!.content_hash);
-      await engine.addTimelineEntry(SLUG, entry('2026-02-01', 'seed row'));
-      await engine.upsertChronicleRow({ sourceId: 'default', pageId: id, contentHash: hash, extractorVersion: CHRONICLE_EXTRACTOR_VERSION, slug: SLUG,
-        state: 'pending', reason: null, trigger: 'auto', principalKind: null, principalId: null, requestId: null, noExtract: false, nextAttemptAt: null } as never);
-      const seen: Record<string, string> = {};
-      await engine.transaction(async (tx) => {
-        seen.before = await step(() => tx.addTimelineEntry(SLUG, entry('2026-01-01', 'before the refusal')));
-        seen.refusal = await step(() => c.call(tx, { id, hash }));
-        seen.after = await step(() => tx.addTimelineEntry(SLUG, entry('2026-01-02', 'after the refusal')));
-      }).catch(() => undefined);
-      const out = { seen, stored: await stored(engine) };
-      // The refusal fails the transaction: the write after it is refused as aborted and nothing the transaction wrote is kept.
-      expect(out).toEqual({ seen: { before: 'ok', refusal: 'refused', after: 'aborted' }, stored: ['seed row'] });
-      return out;
-    });
-  }
+  parityTest('deleteTimelineRows with a bad date', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'deleteTimelineRows'] }, abortCase('deleteTimelineRows with a bad date'));
+  parityTest('deleteTimelineRows with a page id past int4', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'deleteTimelineRows'] }, abortCase('deleteTimelineRows with a page id past int4'));
+  parityTest('removeTimelineRows with a bad date', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'removeTimelineRows'] }, abortCase('removeTimelineRows with a bad date'));
+  parityTest('removeTimelineRows with a page id past int4', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'removeTimelineRows'] }, abortCase('removeTimelineRows with a page id past int4'));
+  parityTest('removeTimelineRows with a row id past int4', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'removeTimelineRows'] }, abortCase('removeTimelineRows with a row id past int4'));
+  parityTest('updateTimelineDetails with a page id past int4', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'updateTimelineDetails'] }, abortCase('updateTimelineDetails with a page id past int4'));
+  parityTest('updateTimelineDetails with a row id past int4', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'updateTimelineDetails'] }, abortCase('updateTimelineDetails with a row id past int4'));
+  parityTest('insertCanonicalTimelineRows with a bad date', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'insertCanonicalTimelineRows'] }, abortCase('insertCanonicalTimelineRows with a bad date'));
+  parityTest('insertCanonicalTimelineRows with a page id past int4', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'insertCanonicalTimelineRows'] }, abortCase('insertCanonicalTimelineRows with a page id past int4'));
+  parityTest('rewriteTimelineRow with a row id past int4', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'rewriteTimelineRow'] }, abortCase('rewriteTimelineRow with a row id past int4'));
+  parityTest('chronicleStore().finish with a negative failure total (a CHECK violation)', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'chronicleStore'] }, abortCase('chronicleStore().finish with a negative failure total (a CHECK violation)'));
+  parityTest('listPages with an updated_after that is not a timestamp', { methods: ['transaction', 'putPage', 'getPage', 'addTimelineEntry', 'getTimeline', 'listPages'] }, abortCase('listPages with an updated_after that is not a timestamp'));
+  const missing = Object.keys(CASES).filter((name) => !used.has(name));
+  if (missing.length > 0) throw new Error(`statement-abort cases with no parityTest: ${missing.join(', ')}`);
 });

@@ -107,10 +107,8 @@ async function scenario(engine: BrainEngine, backend: ParityBackend, personal: b
   } finally { resetGateway(); }
 }
 
-const METHODS = ['putPage', 'readPageSnapshot', 'readTextMentionPages', 'listAllSources', 'insertAccessToken'] as const;
-
 parityTest('a stale revision that matches a team source the caller reads is named for a granted remote key, the stdio pipe, --as and the local caller',
-  { methods: METHODS, timeout: 240_000 }, (engine, backend) => scenario(engine, backend, false));
+  { methods: ['putPage', 'readPageSnapshot', 'readTextMentionPages', 'listAllSources', 'insertAccessToken'], timeout: 240_000 }, (engine, backend) => scenario(engine, backend, false));
 
 parityTest('a stale revision that matches another member\'s personal source is named for a key granted it and the stdio pipe, and still hidden for --as',
-  { methods: METHODS, timeout: 240_000 }, (engine, backend) => scenario(engine, backend, true));
+  { methods: ['putPage', 'readPageSnapshot', 'readTextMentionPages', 'listAllSources', 'insertAccessToken'], timeout: 240_000 }, (engine, backend) => scenario(engine, backend, true));
