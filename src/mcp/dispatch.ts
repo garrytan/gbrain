@@ -1487,7 +1487,7 @@ async function dispatchResolvedCall(
     const over = await cap(out);
     const fallback = over && room ? await roomCapFallback((meta, extra) => assemble(budgeted, [...admitted.filter(n => !n.code.startsWith('room_')), ...extra], [...notices, ...extra], meta, hookOut?.meta), cap, responseMeta) : null;
     if (fallback) return fallback;
-    if (over) return errorResult(resultTooLargeError(name, safeParams, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true });
+    if (over) return errorResult(resultTooLargeError(name, safeParams, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true, notices: admitted });
     return out;
   } catch (thrown: unknown) {
     // A transient failure of the member-identity lookup at submission is the retryable access_identity_unavailable.
