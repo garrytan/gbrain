@@ -40,7 +40,6 @@
  * text inside stays byte-exact.
  */
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 import { ALLOWED_TYPE_ALIASES } from '../facts/conversation-types.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import type { SearchResult } from '../types.ts';
@@ -527,12 +526,8 @@ export function relabelGuestQuote(text: string, slug: string, guest: string): st
 }
 
 /** Of `ids`, the facts whose stored tier is at or above the owner's (OWNER_TIER_FLOOR); an id with no row is not among them. */
-async function ownerTierFacts(engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'readRowTrustRows'>>, ids: readonly number[]): Promise<ReadonlySet<number>> {
+async function ownerTierFacts(engine: Pick<BrainEngine, 'executeRaw'>, ids: readonly number[]): Promise<ReadonlySet<number>> {
   if (!ids.length) return new Set();
-  if (lacksRawSql(engine as BrainEngine) && engine.readRowTrustRows) {
-    const rows = await engine.readRowTrustRows({ table: 'facts', ids: [...new Set(ids.map(Number))] });
-    return new Set(rows.filter(row => admitsTrust(storedTrustTier(row.trust_tier), OWNER_TIER_FLOOR)).map(row => Number(row.id)));
-  }
   const rows = await engine.executeRaw<{ id: number | string }>(
     `SELECT id FROM facts WHERE id = ANY($1::bigint[]) AND ${trustRankSql('trust_tier')} >= $2`,
     [[...new Set(ids.map(Number))], TRUST_TIER_RANK[OWNER_TIER_FLOOR]]);
@@ -546,7 +541,7 @@ async function ownerTierFacts(engine: Pick<BrainEngine, 'executeRaw'> & Partial<
  * live-ingested fact, read from the database, not from the caller's row); any other comes back as it is.
  */
 export async function quoteFacts<T extends { id: number; fact: string; source?: string | null; collapsed_ids?: number[] }>(
-  engine: Pick<BrainEngine, 'listFactQuotedPageMatches' | 'executeRaw'> & Partial<MeetingReads & Pick<BrainEngine, 'readRowTrustRows'>>, facts: T[], untrusted = false): Promise<Array<T & { quoted?: 'transcript' }>> {
+  engine: Pick<BrainEngine, 'listFactQuotedPageMatches' | 'executeRaw'> & Partial<MeetingReads>, facts: T[], untrusted = false): Promise<Array<T & { quoted?: 'transcript' }>> {
   const [fromPages, owners] = await Promise.all([factsFromQuotedPages(engine, facts.flatMap(f => f.collapsed_ids ?? [f.id])),
     untrusted ? ownerTierFacts(engine, facts.map(f => f.id)) : null]);
   return facts.map(f => isQuotedFactSource(f.source) || (f.collapsed_ids ?? [f.id]).some(id => fromPages.has(Number(id))) || (owners !== null && !owners.has(Number(f.id)))

@@ -192,7 +192,7 @@ export const listFactsByEntity: Member<'listFactsByEntity'> = async (brain, sour
 export const listFactsSince: Member<'listFactsSince'> = async (brain, sourceId, since, opts) => {
   const q = await listQuery(brain, 'listFactsSince', sourceId, opts, true);
   const rows: Row[] = await storeCall({ member: 'listFactsSince' }, () => brain.listFactsSince({
-    ...q, since: since.toISOString(), eventTime: opts?.eventTime === true, includeUndated: opts?.includeUndated === true, offset: offsetOf('listFactsSince', opts?.offset),
+    ...q, since: since.toISOString(), eventTime: opts?.eventTime === true, offset: offsetOf('listFactsSince', opts?.offset),
   }));
   return facts(rows);
 };

@@ -792,7 +792,7 @@ listNearestFacts	nearest_fact_rows_direct	yes	2	no	yes	yes	refuses:facts
 listCallOffCueFacts	call_off_cues_direct	yes	2	no	yes	yes	serves
 listPooledFactRows	pooled_fact_rows_direct	yes	2	no	yes	yes	serves
 listPoolUnbackedKeys	fact_pool_pairs_direct	yes	6	no	yes	yes	serves
-listPoolEntityPairs	fact_pool_pairs_direct	yes	3	no	yes	yes	serves
+listPoolEntityPairs	fact_pool_pairs_direct	yes	2	no	yes	yes	serves
 readFactsEmbeddingColumn	fact_pool_pairs_direct	yes	4	no	yes	yes	serves
 listDueWakeWatches	wake_due_direct	yes	1	no	yes	yes	serves
 releaseStaleOriginParkHolds	stale_origin_release_direct	yes	1	no	yes	yes	serves
@@ -1329,7 +1329,7 @@ completeEffectRow	persistence_journal	yes	1	no	yes	yes	serves
 failEffectRow	persistence_journal	no	0	no	-	-	-
 lockEffectGuard	persistence_journal	yes	1	no	yes	yes	serves
 readSegmentedGateEvidence	persistence_journal	yes	1	no	yes	yes	serves
-listSlotRows	facts_recall	yes	15	no	yes	yes	serves
+listSlotRows	facts_recall	yes	12	no	yes	yes	serves
 readUnslottedTransitionRows	facts_recall	yes	7	no	yes	yes	serves
 listDerivedRows	facts_trust	no	0	no	-	-	-
 readOntologyRival	facts_trust	yes	1	no	yes	yes	serves
@@ -1666,7 +1666,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	77	yes	yes	yes	serves
-insertFacts	facts	yes	95	no	yes	yes	serves
+insertFacts	facts	yes	93	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	31	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
