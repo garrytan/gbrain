@@ -58,6 +58,12 @@ different order. The rows are the same; only the order changes:
   v0.22.4 migration): sources by id. On `en_US` the ids `a-b`, `ab`, `a-c` come in that order; on the Rust engine
   they come as `a-b`, `a-c`, `ab`.
 
+One more output differs after a swap, in key order, not row order:
+
+- `gbrain timeline <slug> --json`: a Rust brain prints the fresh-brain timeline key order, so `timeline --json` can
+  differ in key order from an upgraded source brain's SQL output after a swap (a brain created before v121 lists
+  `event_page_id` where its table puts it). The keys and values are the same.
+
 <a id="readiness"></a>
 ## Readiness criteria
 

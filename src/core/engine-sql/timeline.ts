@@ -24,7 +24,6 @@ import type { SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
-import { inTimelineColumnOrder } from '../timeline-columns.ts';
 
 export async function addTimelineEntry(
   exec: SqlExecutor,
@@ -124,8 +123,7 @@ export async function getTimeline(exec: LegacyUnscopedRead, slug: string, opts?:
           AND ${privateTimelineEventFilterForCaller('te')}`) : sqlFragment``}
         AND ${trustedSql(opts?.eligibility ? projectionEligibleSql('timeline_entries', 'te', opts.eligibility) : rederiveHiddenSql('timeline_entries', 'te'))}
       ORDER BY te.date DESC, te.id DESC LIMIT ${limit}`)).rows;
-    // One key order whatever the table's layout (timeline-columns.ts), so `timeline --json` prints the same bytes.
-    return rows.map(inTimelineColumnOrder) as unknown as TimelineEntry[];
+    return rows as unknown as TimelineEntry[];
   }
 
 

@@ -269,3 +269,11 @@ can reach.
 - To go back to the normal gbrain path, `unset GBRAIN_RUST_ENGINE_ADDON`.
 - `GBRAIN_TEST_BACKEND=rust bun test <file>` arrives with the Rust test arm in a later change. It
   does not exist yet.
+
+## Named limits
+
+Places where a Rust brain prints other bytes than a SQL brain with the same rows. Each is named, not fixed.
+
+- A Rust brain prints the fresh-brain timeline key order, so `timeline --json` can differ in key order from an upgraded
+  source brain's SQL output after a swap. (A SQL brain created before v121 lists `event_page_id` where its table puts
+  it; `src/core/timeline-columns.ts` holds the fresh order.)

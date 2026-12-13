@@ -1,11 +1,12 @@
 /**
- * The one key order of a timeline row, on every engine.
+ * The key order of a timeline row on a Rust brain: a fresh SQL brain's table order.
  *
  * `SELECT te.*` lists `timeline_entries` columns in table order, and that order depends on the brain's history: a
  * brain created before v121 got `event_page_id` by ALTER TABLE, so it follows `created_at` (and the later attribution
- * columns follow it). `gbrain timeline --json` prints the rows as they come, so the same rows printed other bytes on
- * an upgraded brain, a fresh one and a Rust one. Every timeline read puts its row's keys in a fresh brain's table
- * order; a key not listed here keeps its place after them, so a column a later migration adds is never dropped.
+ * columns follow it). The SQL engines print the rows as the table lists them (as master does). The Rust codec puts its
+ * row's keys in this order, so a Rust brain prints a fresh SQL brain's bytes; after a swap from an upgraded brain,
+ * `timeline --json` can differ in key order (a named limit, rust/README.md). A key not listed here keeps its place
+ * after them, so a column a later migration adds is never dropped.
  */
 export const TIMELINE_COLUMN_ORDER: readonly string[] = [
   'id', 'page_id', 'date', 'source', 'summary', 'detail', 'event_page_id', 'created_at',

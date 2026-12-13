@@ -10,9 +10,12 @@
  *  - Regression: the Rust timeline rows put the nine provenance keys first (the codec spread its defaults ahead of the
  *    row), and `last_written_at` came back as the store's microsecond text, so `timeline --json` on a Rust brain
  *    printed other bytes than PGLite (test/rust-cli-parity.serial.test.ts, timeline).
- *  - Upgraded layout: a brain created before v121 got `event_page_id` by ALTER TABLE, so it follows `created_at` in
- *    the table, and `SELECT te.*` lists it there. The second case rebuilds that column (v121's statements, one at a time) on the SQL arms
- *    before it writes, so a key order that follows the table's layout prints other bytes than a fresh brain.
+ *  - Upgraded layout: a brain created before v121 got `event_page_id` by ALTER TABLE, so the table lists it after
+ *    `created_at`, and `SELECT te.*` lists it there. The SQL engines print master's bytes: the keys follow the table.
+ *    The second case rebuilds that column (v121's statements, one at a time) on the SQL arms, so the table lists it
+ *    last, and pins that exact key list. The Rust arm keeps a fresh brain's order there (a named limit: after a swap
+ *    from an upgraded brain, `timeline --json` can differ in key order). The arms then compare the rows in one key
+ *    order, so values and stamp spelling are still compared.
  *  - Why existing coverage misses it: the parity harness compares values (key order is not a value, and a revived
  *    Date equals any spelling of its instant), and the other timeline parity files compare selected fields.
  */
@@ -25,7 +28,7 @@ import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { runImport } from '../../src/commands/import.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { TIMELINE_COLUMN_ORDER } from '../../src/core/timeline-columns.ts';
+import { TIMELINE_COLUMN_ORDER, inTimelineColumnOrder } from '../../src/core/timeline-columns.ts';
 
 const { parityTest } = parityArms(testBackends());
 const SLUG = 'companies/acme-example';
@@ -36,13 +39,20 @@ afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force
 const PAGE = '---\ntype: company\ntitle: Acme Example\n---\n\nAcme makes widgets.\n\n<!-- timeline -->\n\n## Timeline\n\n'
   + '- **2024-01-05** | Founded\n- **2024-03-01** | Raised a seed round\n';
 
+/** The table order after the second case rebuilds event_page_id: the column comes last. */
+const UPGRADED_KEYS: readonly string[] = [
+  'id', 'page_id', 'date', 'source', 'summary', 'detail', 'created_at',
+  'write_request_id', 'write_principal_kind', 'write_principal_id', 'last_write_request_id',
+  'last_write_principal_kind', 'last_write_principal_id', 'last_written_at', 'trust_tier', 'write_origin', 'event_page_id',
+];
+
 /** The rows' JSON with serial ids and instant digits replaced; every other byte is kept. */
 const bytes = (rows: unknown) => JSON.stringify(rows, null, 2)
   .replace(/("(?:id|page_id|event_page_id)"\s*:\s*)\d+/g, '$1<id>')
   .replace(/"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z"/g, m => m.replace(/\d/g, 'd'));
 
-/** Imports the page, adds a row with no attribution, and returns the page's timeline as bytes. */
-async function timelineBytes(engine: BrainEngine) {
+/** Imports the page, adds a row with no attribution, and returns the page's timeline rows as getTimeline returns them. */
+async function timelineRows(engine: BrainEngine) {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-c1-timeline-bytes-'));
   roots.push(root);
   mkdirSync(join(root, 'companies'), { recursive: true });
@@ -52,8 +62,11 @@ async function timelineBytes(engine: BrainEngine) {
   await engine.addTimelineEntry(SLUG, { date: '2023-06-01', source: 'enrichment', summary: 'Mentioned in a memo' }, { sourceId: 'default' });
   const rows = await engine.getTimeline(SLUG, { sourceId: 'default' });
   expect(rows.length).toBe(3);
-  return bytes(rows);
+  return rows;
 }
+
+/** Imports the page, adds a row with no attribution, and returns the page's timeline as bytes. */
+const timelineBytes = async (engine: BrainEngine) => bytes(await timelineRows(engine));
 
 parityTest('timeline rows stringify to the same bytes: key order and stamp spelling', {
   methods: ['getTimeline'],
@@ -77,9 +90,13 @@ parityTest('timeline rows stringify to the same bytes on a brain whose table got
       'CREATE UNIQUE INDEX idx_timeline_event_dedup ON timeline_entries(event_page_id, date) WHERE event_page_id IS NOT NULL',
     ]) await engine.executeRaw(sql);
     const cols = await engine.executeRaw<{ column_name: string }>(COLUMNS_SQL);
-    expect(cols.at(-1)?.column_name).toBe('event_page_id');
+    expect(cols.map(c => c.column_name)).toEqual([...UPGRADED_KEYS]);
   }
-  return timelineBytes(engine);
+  const rows = await timelineRows(engine);
+  // SQL: master's bytes, the keys in the table's order (event_page_id where the table puts it). Rust: a fresh brain's order.
+  const keys = engine.kind === 'rust' ? TIMELINE_COLUMN_ORDER : UPGRADED_KEYS;
+  for (const row of rows) expect(Object.keys(row)).toEqual([...keys]);
+  return bytes(rows.map(inTimelineColumnOrder));
 });
 
 test('the Rust arm compares the case of this file, refusing none', () => {

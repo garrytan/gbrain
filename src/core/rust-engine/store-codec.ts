@@ -98,7 +98,7 @@ const TIMELINE_DEFAULTS = {
 } as const;
 
 /**
- * A timeline row, keyed in the one timeline key order (timeline-columns.ts). The entry's `date` (a calendar day,
+ * A timeline row, keyed in a fresh SQL brain's table order (timeline-columns.ts). The entry's `date` (a calendar day,
  * "2026-03-04") reads back as the Date at that day's midnight UTC, as PGLite's DATE column does, and the stamps read
  * back as Dates (milliseconds), as PGLite's timestamptz columns do.
  */
