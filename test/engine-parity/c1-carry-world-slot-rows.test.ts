@@ -40,12 +40,7 @@ parityTest('world slot reads keep private and other-source rows hidden for an an
   expect(local.map(row => row.fact).sort()).toEqual(['Alice Example works at Open Example.', 'Alice Example works at Secret Example.']);
   if (backend === 'rust') {
     expect(await engine.listSlotRows({ ...scope, sourceIds: [] }, slots)).toEqual([]);
-    for (const access of [
-      { identity: ['member:alice-example'] },
-      { privateFactSources: ['default'] },
-      { identity: ['member:alice-example'], lineage: true },
-    ]) await expect(withCallerAccess(access, () => engine.listSlotRows(scope, slots))).rejects.toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
-    await expect(engine.listPoolEntityPairs(scope, {})).rejects.toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
+
   }
   return rows.map(row => ({ fact: row.fact, source_id: row.source_id, dimension: row.dimension }));
 });
@@ -54,8 +49,8 @@ parityTest('anonymous remote recall returns the same readable claim as CLI recal
   methods: ['insertFacts', 'listSlotRows'],
 }, async engine => {
   const claim = 'Alice Example prefers green tea.';
-  await engine.insertFacts([{ fact: claim, entity_slug: ENTITY, visibility: 'world', source: 'manual' },
-    { fact: 'Alice Example keeps a private note.', entity_slug: ENTITY, visibility: 'private', source: 'manual' }], { source_id: 'default' });
+  await engine.insertFacts([{ fact: claim, entity_slug: ENTITY, visibility: 'world', source: 'manual', row_num: 1, source_markdown_slug: 'notes/example' },
+    { fact: 'Alice Example keeps a private note.', entity_slug: ENTITY, visibility: 'private', source: 'manual', row_num: 2, source_markdown_slug: 'notes/example' }], { source_id: 'default' });
   let output = '';
   const original = process.stdout.write;
   process.stdout.write = ((chunk: unknown) => { output += String(chunk); return true; }) as typeof process.stdout.write;
@@ -66,9 +61,27 @@ parityTest('anonymous remote recall returns the same readable claim as CLI recal
   const result = await strict(() => withCallerAccess(record, () => op.handler({
     engine, config: { engine: engine.kind }, remote: true, dryRun: false, sourceId: 'default',
     logger: { info() {}, warn() {}, error() {} },
-  } as never, { entity: ENTITY })));
+  } as never, {})));
   const facts = (value: unknown) => (value as { facts: Array<{ fact: string }> }).facts.map(row => /```text\n([^\n]*)\n```/.exec(row.fact)?.[1] ?? row.fact);
   expect(facts(result)).toEqual([claim]);
   expect(facts(JSON.parse(output))).toContain(claim);
   return facts(result);
+});
+
+for (const [name, access] of [
+  ['member widening', { identity: ['member:alice-example'] }],
+  ['private grants', { privateFactSources: ['default'] }],
+  ['lineage', { identity: ['member:alice-example'], lineage: true }],
+  ['sibling pool', {}],
+] as const) parityTest(`world slot boundary retains named refusal for ${name}`, {
+  methods: [name === 'sibling pool' ? 'listPoolEntityPairs' : 'listSlotRows'],
+}, async (engine, backend) => {
+  const read = () => withCallerAccess(access, () => name === 'sibling pool'
+    ? engine.listPoolEntityPairs(scope, {}) : engine.listSlotRows(scope, slots));
+  if (backend !== 'rust') { await read(); return []; }
+  try { await read(); } catch (error) {
+    expect(error).toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
+    throw error;
+  }
+  throw new Error(`Rust must refuse ${name}`);
 });
