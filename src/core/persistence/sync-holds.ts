@@ -59,6 +59,7 @@ import { carriedKeepDeleted, heldDriftPreviewArgv, mirrorDatabaseOnlyHold, mirro
 export { CARRIED_SAMPLE, carriedHolds, heldDriftPreviewArgv, mirrorDatabaseOnlyHold, mirrorKeepDeletedHold, type CarriedHolds, type KeepDeletedDecision } from './sync-holds-carried.ts';
 import { HOLD_ATTEMPTS_NEEDS_HUMAN, HOLD_ESCALATE_MS } from './sync-fault-class.ts';
 import { retiredSyncSetting, type RetiredSyncKeyName } from '../sync-config-keys.ts';
+import { originReview, readHoldRecordSql, unfiledDrift } from './drift-origin-guidance.ts';
 
 export const GIT_HOLD_OP = 'sync-hold';
 export const GIT_HOLD_SUMMARY_OP = 'sync-hold-summary';
@@ -290,6 +291,7 @@ export interface GitHoldRecord {
   meta: GitHoldMeta;
   /** GBRA-542: set by the readers, never stored: the source is a read-only mirror (`mirror_read_only`), so gbrain never writes its files. */
   read_only_checkout?: true;
+  unrecorded_origin?: true;
 }
 
 export interface GitSourceHolds { sourceId: string; incarnation: string; count: number; holds: GitHoldRecord[] }
@@ -367,7 +369,7 @@ async function readRow(tx: Exec, sourceId: string, incarnation: string, path: st
 }
 
 /** GBRA-542: the hold record as readers return it, marked when its source is a read-only mirror (`s`: the sources row). */
-const READ_HOLD_RECORD_SQL = `CASE WHEN COALESCE(s.config->>'mirror_read_only','false')='true' THEN jsonb_set(h.completed_keys->0,'{read_only_checkout}','true'::jsonb) ELSE h.completed_keys->0 END`;
+const READ_HOLD_RECORD_SQL = readHoldRecordSql('h');
 
 /**
  * Records or replaces a hold. Call it inside the transaction that advances the
@@ -586,7 +588,7 @@ export async function readGitHoldListing(engine: Exec, sourceIds: string[], limi
       s.incarnation::text AS incarnation, COALESCE((sm.completed_keys->0->>'count')::int,0) AS count, h.record
     FROM sources s
     JOIN op_checkpoints sm ON sm.op=$1 AND sm.fingerprint=s.id||':'||s.incarnation::text
-    LEFT JOIN LATERAL (SELECT x.fingerprint, CASE WHEN COALESCE(s.config->>'mirror_read_only','false')='true' THEN jsonb_set(x.completed_keys->0,'{read_only_checkout}','true'::jsonb) ELSE x.completed_keys->0 END AS record FROM op_checkpoints x
+    LEFT JOIN LATERAL (SELECT x.fingerprint, ${readHoldRecordSql('x')} AS record FROM op_checkpoints x
       WHERE x.op=$2 AND x.completed_keys->0->>'source_id'=s.id AND x.completed_keys->0->>'incarnation'=s.incarnation::text
       ORDER BY x.fingerprint LIMIT $4) h ON true
     WHERE s.id=ANY($3::text[]) AND COALESCE((sm.completed_keys->0->>'count')::int,0)>0
@@ -745,7 +747,7 @@ export function holdRepairSteps(sourceId: string, route: HoldRepairRoute, auto?:
     + `then run ${unblock.join(' ')}, which re-screens every held file that is now committed, and the same sync`;
   const fileWins = route.mirror ? `the source is a read-only mirror, whose checkout is never written: gbrain repair file-drift --source ${sourceId} --held --side unknown --prefer file --whole-class previews every page whose file is newer for one approval and imports each into its page database-only`
     : `a page whose file was committed after it changed is the user's call with --prefer file (gbrain repair file-drift --source ${sourceId} --held --side unknown --prefer file --whole-class previews them all for one approval). ${FILE_DRIFT_APPLY_STEP}`;
-  const driftText = `the ${route.drift ?? 0} file-drift hold(s) are pages that differ from their file where sync could not prove which side moved (a database edit, or no import record), so it kept each page: preview them all with gbrain repair file-drift --source ${sourceId} --held (writes nothing; --cursor pages through the rest) and relay what it lists. `
+  const driftText = `the ${route.drift ?? 0} file-drift hold(s) are pages that differ from their file where sync could not prove which side moved (a database edit, or no import record), so it kept each page. If a hold asks for owner review because a derived page has no recorded file origin, keep both copies and skip that page. For other pages, preview with gbrain repair file-drift --source ${sourceId} --held (writes nothing; --cursor pages through the rest) and relay what it lists. `
     + `A page that equals an earlier committed version of its file needs no repair: gbrain sources retry-held ${sourceId} and the next sync import the file; ${fileWins}. A page that changed after its file, a file with uncommitted bytes (commit or restore it first) and a file that is gone stay held until the user decides. Then run gbrain sync --source ${sourceId} --no-pull`;
   if (route.readers && !route.others && !content && !route.concurrent && !route.stalled && !route.dirty && !route.drift) return readersHoldSteps(sourceId);
   if (route.stalled && !route.others && !content && !route.concurrent && !route.dirty && !route.drift) {
@@ -850,7 +852,7 @@ export const FILE_DRIFT_APPLY_STEP = 'The preview writes nothing and names what 
  * preview, then the apply, the edit or the paid setting). `auto` is what the
  * caller read about the maintenance run (undefined: unknown).
  */
-export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'code' | 'meta'> & Partial<Pick<GitHoldRecord, 'slug' | 'page_id' | 'read_only_checkout'>>, auto?: FenceAutoRepair): Action {
+export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'code' | 'meta'> & Partial<Pick<GitHoldRecord, 'slug' | 'page_id' | 'read_only_checkout' | 'unrecorded_origin'>>, auto?: FenceAutoRepair): Action {
   const source = record.source_id;
   const repair = (ambiguous: boolean, why: string): Action => ({ argv: ['gbrain', 'repair', 'frontmatter', '--source', source, ...(ambiguous ? ['--include-ambiguous'] : [])],
     consent: [], actor: 'agent', requires_exclusive: false, why,
@@ -925,6 +927,7 @@ export function gitHoldFix(record: Pick<GitHoldRecord, 'source_id' | 'path' | 'c
     case 'file_drift': {
       if (record.meta.side === 'deleted' && record.meta.state) return deletedDriftFix(record, record.meta.state);
       const slug = record.slug ?? '<slug>';
+      if (unfiledDrift(record)) return originReview(source, slug, record.path);
       const by = record.meta.competing_request_id ? `${record.meta.competing_operation ?? 'a database'} request ${record.meta.competing_request_id} wrote page ${slug} straight to the database`
         : `page ${slug} changed in the database${record.meta.page_revision ? ` (revision ${record.meta.page_revision})` : ''}`;
       const preview = (prefer: 'database' | 'file') => ['gbrain', 'repair', 'file-drift', '--source', source, '--slug', slug, '--prefer', prefer];
@@ -1473,6 +1476,9 @@ export async function buildHoldReport(engine: Exec, input: { sourceId: string; i
   const needsHuman = input.needsHuman ? runHolds.filter(hold => input.needsHuman!(hold, auto)).length : 0;
   const steps = holdRepairSteps(input.sourceId, { fences, others: Math.max(0, outstanding - fences - stalled - concurrent - dirty - drift - slugConflicts), ...(stalled ? { stalled } : {}),
     ...(concurrent ? { concurrent } : {}), ...(dirty ? { dirty } : {}), ...(drift ? { drift } : {}), ...(slugConflicts ? { slug_conflicts: slugConflicts } : {}), ...(source?.mirror === 'true' ? { mirror: true } : {}) }, auto);
+  if (!input.remote && drift && drift === outstanding && runHolds.length === drift && runHolds.every(unfiledDrift)) {
+    steps.text = 'keep both copies of each page and review the missing file origins with the source owner';
+  }
   // #6278: the escalation text is routed by code: stalled holds point at the writer, not at a generator.
   const runStalled = runHolds.filter(hold => stalledWeight(hold)).length;
   const escalation = runStalled * 2 > runHolds.length

@@ -109,7 +109,8 @@ export async function auditCanonicalSource(engine: BrainEngine, sourceId: string
       if (reason === 'source_changed') report.drifted++;
       else report.errors++;
       const finding: ReconcileAuditReport['findings'][number] = { slug: candidate.slug, reason,
-        suggestion: reason === 'source_changed'
+        suggestion: error instanceof OperationError && error.detail === 'file_database_drift' && error.fix?.ask_user
+          ? error.fix.why : reason === 'source_changed'
           ? 'Preview this exact page with sources reconcile before attempting another write.'
           : 'Inspect this page on the canonical host; no repair was attempted.' };
       if (options.classify && reason === 'source_changed') Object.assign(finding, await classifyFinding(engine, sourceId, candidate.slug, report.classified!));
