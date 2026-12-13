@@ -297,6 +297,10 @@ function validateInitFlags(args: string[]) {
       if (i + 1 >= args.length || args[i + 1].startsWith('-')) {
         failInitFlag(`gbrain init: ${arg} requires a value`, args.includes('--json'));
       }
+      // parseInt read "7G8" as 7 and dropped "abc", so a typo built a brain of the wrong vector width.
+      if (arg === '--embedding-dimensions' && !/^[1-9]\d*$/.test(args[i + 1])) {
+        failInitFlag(`gbrain init: --embedding-dimensions needs a positive whole number, got '${args[i + 1]}'`, args.includes('--json'));
+      }
       i += 1;
       continue;
     }
