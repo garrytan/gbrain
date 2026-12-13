@@ -135,6 +135,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listUnknownReaders',
   'probePageTypes',
   'readLongPageSizes',
+  'readLinkContextMatches',
+  'readLinkContextOriginPages',
   'readChatUsage',
   'readPageReferenceDate',
   'readSoleSourceId',
