@@ -230,12 +230,16 @@ mod tests {
             deleted_at_micros("2026-11-18 02:37:05.123457+00").unwrap(),
             us + 1
         );
+        // A date alone is midnight UTC, as `'2026-11-18'::timestamptz` reads it (it was refused here before).
+        assert_eq!(
+            deleted_at_micros("2026-11-18").unwrap(),
+            deleted_at_micros("2026-11-18T00:00:00Z").unwrap()
+        );
         // Postgres takes an offset up to +/-15:59 and refuses one beyond it ("time zone displacement out of range").
         assert!(deleted_at_micros("2026-11-18 02:37:05+15:59").is_ok());
         for bad in [
             "",
             "not a time",
-            "2026-11-18",
             "2026-02-30 00:00:00+00",
             "2026-11-18 02:37:05+16",
             "2026-11-18 02:37:05-16",

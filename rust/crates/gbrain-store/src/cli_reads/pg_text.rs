@@ -336,6 +336,8 @@ mod tests {
     /// double two shortest digit strings are equally near: JavaScript takes the even last digit,
     /// where Rust's `{}` rounds up (`...000.3`, `...062.5`). The full set was compared with Bun and
     /// Node over 1.4 million doubles (random bit patterns, ties, whole numbers past 2^53).
+    // The literals are doubles that print with the digits under test; clippy reads their last digit as excess.
+    #[allow(clippy::excessive_precision)]
     #[test]
     fn a_double_prints_the_digits_javascript_wrote_and_a_tie_takes_the_even_digit() {
         let goldens: &[(f64, &str)] = &[
