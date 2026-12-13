@@ -38,6 +38,11 @@ test('doctor points to the structural index rather than prescribing a fixture ed
     expect(action).toContain('structural trigger index');
     expect(action).not.toContain('Edit skills/');
     expect(warnings.find(i => i.type === 'routing_miss')?.action).toContain('no structural trigger matched');
+
+    writeFileSync(join(hub, 'routing-eval.jsonl'), JSON.stringify({ intent: '', expected_skill: 'archive' }));
+    const invalid = checkResolvable(dir, { resolverHome: root }).warnings.find(i => i.type === 'routing_fixture_lint');
+    expect(invalid?.message).toContain('invalid_shape');
+    expect(invalid?.action).toContain('Edit skills/<skill>/routing-eval.jsonl');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
