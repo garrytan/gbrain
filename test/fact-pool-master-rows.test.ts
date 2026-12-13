@@ -90,9 +90,10 @@ for (const kind of testBackends()) {
       const dbOrder = (await engine.executeRaw<{ entity_slug: string }>(
         `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE f.entity_slug = ANY($1::text[]) ORDER BY f.source_id, f.entity_slug`,
         [keys])).map(r => r.entity_slug);
-      const [{ collation }] = await engine.executeRaw<{ collation: string }>('SELECT datcollate AS collation FROM pg_database WHERE datname = current_database()');
-      // On a database whose collation is not C the two orders differ, so this case tells them apart there.
-      if (collation !== 'C' && collation !== 'POSIX') expect(dbOrder).toEqual(['a-b', 'ab', 'a-c']);
+      // Ask the database how it sorts, not its collation's name: C.UTF-8 sorts by code point, as C does. On a
+      // linguistic collation (en_US) the two orders differ, so this case tells the old and byte orders apart there.
+      const [{ linguistic }] = await engine.executeRaw<{ linguistic: boolean }>(`SELECT 'ab' < 'a-c' AS linguistic`);
+      expect(dbOrder).toEqual(linguistic ? ['a-b', 'ab', 'a-c'] : ['a-b', 'a-c', 'ab']);
       const read = await engine.listPoolUnbackedKeys(SCOPE, keys, 10);
       expect(read.map(r => r.entity_slug)).toEqual(dbOrder);
       const firstTwo = await engine.listPoolUnbackedKeys(SCOPE, keys, 2);
