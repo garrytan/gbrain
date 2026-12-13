@@ -29,6 +29,7 @@ import { contestHeldRows, factsAboveWriter, guardFenceRows, guardFenceTakes, hel
 import { propagateFactLowering } from '../trust/propagation.ts';
 import { loadWriteGateConfig } from '../trust/gate-outcomes.ts';
 import { fenceOwnerKey, readFenceBlocks, TAKE_FENCE_KIND } from '../generations/fence.ts';
+import type { CanonicalTimelineRow } from '../engine-sql/timeline.ts';
 import { projectFactFenceGeneration } from '../generations/adapters/fact-rows.ts';
 import { openedFactRowSql } from './context.ts';
 import { fenceRowKeys, moveKeptRows, pageFenceRowKeys } from '../generations/fence-evidence.ts';
@@ -598,16 +599,13 @@ function timelineChunks(timeline: ReadonlyMap<string, ExtractedTimelineEntry>): 
 }
 
 /**
- * #6574: a page's canonical timeline rows in one statement per chunk, in body order. The publication already holds the page's
- * row lock (lockPageKeys), so the rows go straight to its id; free text is sanitized as addTimelineEntry does (#2011).
+ * #6574: a page's canonical timeline rows for one insert statement per chunk, in body order. The publication already holds
+ * the page's row lock (lockPageKeys), so the rows go straight to its id through the typed insertCanonicalTimelineRows member;
+ * free text is sanitized as addTimelineEntry does (#2011).
  */
-function insertCanonicalTimeline(tx: BrainEngine, pageId: number, entries: ExtractedTimelineEntry[]) {
-  const rows = JSON.stringify(entries.map((entry, ord) => ({ ord, date: entry.date, source: sanitizeForJsonb(entry.source || ''),
-    summary: sanitizeForJsonb(entry.summary), detail: sanitizeForJsonb(entry.detail || '') })));
-  return tx.executeRaw(`INSERT INTO timeline_entries (page_id,date,source,summary,detail)
-    SELECT $1,r.date::date,r.source,r.summary,r.detail FROM jsonb_to_recordset($2::text::jsonb) AS r(ord integer,date text,source text,summary text,detail text)
-    ORDER BY r.ord
-    ON CONFLICT (page_id,date,md5(summary),source) DO NOTHING`, [pageId, rows]);
+function canonicalTimelineRows(entries: ExtractedTimelineEntry[]): CanonicalTimelineRow[] {
+  return entries.map(entry => ({ date: entry.date, source: sanitizeForJsonb(entry.source || ''),
+    summary: sanitizeForJsonb(entry.summary), detail: sanitizeForJsonb(entry.detail || '') }));
 }
 
 /** The page body's own entry for one timeline row (same date, source and summary), inserted when the page carries it. */
@@ -615,7 +613,7 @@ export async function reprojectTimelineRow(tx: BrainEngine, pageId: number, body
   row: { date: string; source: string | null; summary: string }): Promise<boolean> {
   const entry = canonicalTimeline(body, slug).get(timelineKey({ ...row, date: String(row.date) }));
   if (!entry) return false;
-  await insertCanonicalTimeline(tx, pageId, [entry]);
+  await tx.insertCanonicalTimelineRows(pageId, canonicalTimelineRows([entry]));
   return true;
 }
 
@@ -808,7 +806,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     const timelineRows = [
       () => tx.deleteCanonicalTimelineRows(id, deletions)
         .then(rows => { for (const row of rows) if (row.removed) removedDates.push(row.date); return rows; }),
-      ...timelineChunks(timeline).map(rows => () => insertCanonicalTimeline(tx, id, rows)),
+      ...timelineChunks(timeline).map(rows => () => tx.insertCanonicalTimelineRows(id, canonicalTimelineRows(rows))),
       () => tx.refreshCanonicalTimelineDetails(id, refreshes),
     ];
     const started = Date.now();
