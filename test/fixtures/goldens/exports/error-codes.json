@@ -263,6 +263,7 @@
     "export_limit",
     "extract_write_lost",
     "extraction_failed",
+    "extraction_retry_paused",
     "extractor_identity_mismatch",
     "fact_already_expired",
     "fact_not_found",

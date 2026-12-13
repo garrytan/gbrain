@@ -344,6 +344,14 @@ gbrain sources set-extract-atoms <id> on              # include it again
 Inside an included source, a single page stays out with `extract_atoms: false`
 in its frontmatter.
 
+### Conversation facts: repeated failures
+
+When the same section of a whole-page conversation fails on three full
+runs, automatic extraction stops spending on that page. There is no timed
+probe. The page stays unfinished and keeps its earlier facts. A change to
+the input or effective settings can resume extraction. To preview an
+operator retry without model calls, see [retry-paused pages](conversation-backfill-outcomes.md#retry-paused-pages).
+
 ### Life Chronicle: automatic event extraction
 
 **Say to your agent:** *"How much does automatic event extraction cost?"* or

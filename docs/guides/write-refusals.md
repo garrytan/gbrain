@@ -242,6 +242,12 @@ and `sync status` skip settled effects. `--unsettle` with the same selector
 previews, and with `--apply --expect` reverses, a settlement.
 
 <a id="held-files-and-content-refusals"></a>
+### extraction_retry_paused
+
+The same conversation section failed on three full extraction runs. Earlier
+facts remain intact. Inspect the [pause and free preview](../operations/conversation-backfill-outcomes.md#retry-paused-pages)
+before asking whether to pay for another attempt.
+
 ## Held files and content refusals
 
 Some content refuses deterministically: the same bytes refuse on every retry.

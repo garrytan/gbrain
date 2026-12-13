@@ -564,9 +564,22 @@ export function listAmbiguousExtractionInputs(raw: EngineRawRead): Promise<Ambig
   return raw<AmbiguousExtractionRow>(AMBIGUOUS_EXTRACTION_SQL);
 }
 
-const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
-         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at, NULL::text AS detail
-           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen')
+export const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
+         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at,
+                CASE WHEN s.input_truncated->>'kind' = 'extraction_retry_paused' THEN
+                  ' ' || COALESCE(s.input_truncated->>'last_error_code', '?') || ' ' ||
+                  COALESCE(s.input_truncated->>'attempts', '?') || '/' || COALESCE(s.input_truncated->>'limit', '?') ||
+                  ' window ' || COALESCE(s.input_truncated->'last_window'->>'ordinal', 'all') END AS detail
+           FROM page_extraction_state s JOIN pages q ON q.id = s.page_id
+          WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('detection_ambiguous', 'grammar_chosen', 'extraction_retry_pending')
+            AND (s.input_truncated->>'kind' IS DISTINCT FROM 'extraction_retry_paused' OR (
+              ($1::bigint[] IS NULL OR s.page_id = ANY($1))
+              AND (q.content_hash IS NULL OR COALESCE(s.input_truncated->>'version_token', '') NOT LIKE 'page-%'
+                OR s.input_truncated->>'version_token' = 'page-' || q.content_hash || '-' ||
+                  COALESCE(TO_CHAR(q.effective_date AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'none'))
+              AND NOT EXISTS (SELECT 1 FROM facts f WHERE f.source_id=q.source_id AND f.source_markdown_slug=q.slug
+                AND f.expired_at IS NULL AND f.source IN ('cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2')
+                AND f.source_session = f.source || ':' || q.slug || ':' || (s.input_truncated->>'version_token'))))
          UNION ALL
          SELECT d.page_id, d.pipeline, CASE WHEN d.receipt->>'reason' = 'purge_sweep_pending' THEN 'purge_sweep_pending' ELSE COALESCE(d.receipt->>'kind', 'unknown') END AS kind,
                 max(d.updated_at) AS updated_at,
@@ -576,13 +589,13 @@ const EXTRACTION_RECEIPTS_SQL = `WITH receipts AS (
             AND NOT EXISTS (SELECT 1 FROM page_extraction_state h WHERE h.page_id = d.page_id AND h.pipeline = d.pipeline AND h.input_truncated->>'kind' = 'detection_ambiguous')
           GROUP BY 1, 2, 3)
        SELECT r.pipeline, r.kind, count(DISTINCT r.page_id)::int AS pages,
-              (array_agg(p.source_id || ':' || p.slug || COALESCE(r.detail, '') ORDER BY r.updated_at DESC))[1:3] AS samples
+              (array_agg(p.source_id || ':' || p.slug || COALESCE(r.detail, '') ORDER BY r.updated_at DESC, r.page_id))[1:3] AS samples
          FROM receipts r JOIN pages p ON p.id = r.page_id AND p.deleted_at IS NULL
         GROUP BY 1, 2 ORDER BY r.pipeline COLLATE "C", r.kind COLLATE "C"`;
 
 /** The page extraction receipts that read only part of their input, by pipeline and kind. */
 export function listExtractionInputReceipts(raw: EngineRawRead): Promise<ExtractionReceiptRow[]> {
-  return raw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL);
+  return raw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL, [null]);
 }
 
 export interface UnpricedModelRow { model: string; pipelines: string[]; pages: number; samples: string[] }

@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,776 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,779 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,352 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,355 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -1073,7 +1073,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `cli_reads` | `page_body` | 52 | `page_body::ManifestRow`, `page_body::body_storage_columns`, `page_body::has_published_facts_slot`, `page_body::health::Derivation`, +10 | dep ops → pages |
 | `cli_reads` | `page_extraction_state` | 3 | `page_extraction_state::all_states` | dep ops → pages |
 | `cli_reads` | `page_ops` | 3 | `page_ops::restorable_atoms`, `page_ops::retrievals::last_retrieved_us` | dep ops → pages |
-| `cli_reads` | `pages` | 273 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::VersionRecord`, +6 | dep ops → pages |
+| `cli_reads` | `pages` | 275 | `pages::PageInput`, `pages::PageRecord`, `pages::PutPageOptions`, `pages::VersionRecord`, +6 | dep ops → pages |
 | `cli_reads` | `raw_files` | 8 | `raw_files::all_file_records`, `raw_files::page_raw_rows`, `raw_files::raw_rows_of` | dep ops → pages |
 | `cli_reads` | `sources` | 75 | `sources::DEFAULT_SOURCE`, `sources::SourceRecord`, `sources::SourceRow`, `sources::all_sources`, +2 | dep ops → pages |
 | `eval_capture` | `cascade` | 1 (test) | `cascade::remove_source_rows` | dev-dep ops → pages |
@@ -1181,7 +1181,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `cli_reads` | `facts` | 126 | `facts::OwnerOnlyCache`, `facts::OwnerOnlySources`, `facts::PrivacyPolicy`, `facts::hidden_by_deleted_page`, +16 | dep ops → facts |
+| `cli_reads` | `facts` | 127 | `facts::OwnerOnlyCache`, `facts::OwnerOnlySources`, `facts::PrivacyPolicy`, `facts::hidden_by_deleted_page`, +17 | dep ops → facts |
 | `cli_reads` | `takes` | 4 | `takes::all_takes`, `takes::read_take` | dep ops → facts |
 | `cli_reads` | `timeline` | 17 | `timeline::TimelineRecord`, `timeline::eligible_page`, `timeline::event_visible` | dep ops → facts |
 | `eval_capture` | `facts` | 37 | `facts::FactRecord`, `facts::fact_exists`, `facts::fact_key`, `facts::like`, +4 | dep ops → facts |

@@ -5,6 +5,8 @@
  * without pricing, exits nonzero.
  */
 import type { ParseResult } from '../conversation-parser/types.ts';
+import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
+import { redactUrlsInText } from '../url-redact.ts';
 
 interface RunCounts { pages_failed: number; pages_processed: number }
 interface FailedPages { failed_pages: Array<{ slug: string; error: string }> }
@@ -23,7 +25,7 @@ export function extractExitCode(r: RunCounts, unpricedModels: number): 0 | 1 {
 
 /** Keep the first 50 failed pages with their error for the summary and the JSON envelope. */
 export function recordFailedPage(result: FailedPages, slug: string, error: string): void {
-  listRunPage(result.failed_pages, { slug, error: error.slice(0, 300) });
+  listRunPage(result.failed_pages, { slug, error: redactConnectionInfo(redactUrlsInText(error)).slice(0, 300) });
 }
 
 /** Keep the first 50 entries of a per-page list in the summary and the JSON envelope. */

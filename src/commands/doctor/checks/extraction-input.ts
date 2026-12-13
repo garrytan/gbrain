@@ -36,6 +36,8 @@ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../contex
 import { agentFix, checkError } from '../check-fix.ts';
 import { EXTRACT_MAX_INPUT_CHARS_KEY } from '../../../core/cycle/extract-atoms-input.ts';
 import { PAGE_DERIVATION_CAP_KEY } from '../../../core/page-spend.ts';
+import { EXTRACTION_RECEIPTS_SQL, type ExtractionReceiptRow } from '../../../core/engine-sql/doctor-derived.ts';
+import { activeConversationPauses, pauseFix } from '../../conversation-facts-pauses.ts';
 
 interface ReceiptGroup { pipeline: string; kind: string; pages: number; samples: string[] }
 
@@ -54,8 +56,11 @@ const PURGE_SWEEP_REMEDY = 'a fact purge\'s sweep of stored derivation results c
 const NO_MESSAGES = 'no_messages';
 const NO_MESSAGES_REMEDY = 'the page reads as a transcript format over its whole text, yet no message parsed under that format (a conversation parser fault), so the last run changed nothing and kept its facts; rerunning repeats this, so report it with gbrain doctor --json and the page\'s format (a page that is not a transcript settles as non-extractable instead)';
 const AMBIGUOUS = 'detection_ambiguous';
-const CHOSEN = 'grammar_chosen';
+const PAUSED = 'extraction_retry_paused';
 const remedy = (g: ReceiptGroup): string | null => g.kind === PURGE_SWEEP ? PURGE_SWEEP_REMEDY : g.kind === UNREAD_WINDOWS ? UNREAD_REMEDY : g.kind === FAILED_WINDOWS ? FAILED_REMEDY
+  : g.kind === PAUSED ? 'the same section failed three times; prior facts were kept and retries are paused. Check the input and extraction settings'
+    + (g.samples.some(s => s.includes(' truncated_output ')) ? ' (including facts.extraction_max_tokens)' : '')
+    + '; preview with gbrain extract-conversation-facts --source-id <source> --slug <slug> --retry-paused --dry-run'
   : g.kind === NO_MESSAGES ? NO_MESSAGES_REMEDY : REMEDY[g.pipeline] ?? null;
 
 const describe = (g: ReceiptGroup): string =>
@@ -90,24 +95,10 @@ async function runExtractionInputTruncatedCheck(ctx: DoctorContext): Promise<Che
     checks.push(checkError('conversation_detection_ambiguous', 'read the held conversation pages', error, { details: { health: 'unknown' } }));
   }
   try {
-    const rows = await connectedEngine(ctx).executeRaw<{ pipeline: string; kind: string; pages: number; samples: string[] }>(
-      `WITH receipts AS (
-         SELECT s.page_id, s.pipeline, COALESCE(s.input_truncated->>'kind', 'unknown') AS kind, s.updated_at, NULL::text AS detail
-           FROM page_extraction_state s WHERE s.input_truncated IS NOT NULL AND COALESCE(s.input_truncated->>'kind', '') NOT IN ('${AMBIGUOUS}', '${CHOSEN}')
-         UNION ALL
-         SELECT d.page_id, d.pipeline, CASE WHEN d.receipt->>'reason' = '${PURGE_SWEEP}' THEN '${PURGE_SWEEP}' ELSE COALESCE(d.receipt->>'kind', 'unknown') END AS kind,
-                max(d.updated_at) AS updated_at,
-                min(CASE WHEN d.receipt->>'kind' = '${FAILED_WINDOWS}' THEN ' window ' || (d.receipt->'windows'->0->>'ordinal') || ' of occurrence ' || d.occurrence_id END) AS detail
-           FROM page_segment_derivations d
-          WHERE ((d.receipt->>'kind' IS NOT NULL AND d.receipt->>'kind' <> 'unpriced_model') OR d.receipt->>'reason' = '${PURGE_SWEEP}')
-            AND NOT EXISTS (SELECT 1 FROM page_extraction_state h WHERE h.page_id = d.page_id AND h.pipeline = d.pipeline AND h.input_truncated->>'kind' = '${AMBIGUOUS}')
-          GROUP BY 1, 2, 3)
-       SELECT r.pipeline, r.kind, count(DISTINCT r.page_id)::int AS pages,
-              (array_agg(p.source_id || ':' || p.slug || COALESCE(r.detail, '') ORDER BY r.updated_at DESC))[1:3] AS samples
-         FROM receipts r JOIN pages p ON p.id = r.page_id AND p.deleted_at IS NULL
-        GROUP BY 1, 2 ORDER BY 1, 2`);
+    const engine = connectedEngine(ctx);
+    const rows = await engine.executeRaw<ExtractionReceiptRow>(EXTRACTION_RECEIPTS_SQL, [await activeConversationPauses(engine)]);
     const groups: ReceiptGroup[] = rows.map(r => ({ pipeline: r.pipeline, kind: r.kind, pages: Number(r.pages), samples: r.samples ?? [] }));
-    const details = { groups: groups.map(g => ({ ...g, remedy: remedy(g) })) };
+    const details = { groups: groups.map(g => ({ ...g, remedy: remedy(g), ...(g.kind === PAUSED ? { fix: pauseFix() } : {}) })) };
     if (!groups.length) {
       checks.push({ name: 'extraction_input_truncated', status: 'ok', message: 'Every page extraction read all of its input (no head-only, tail-window or size-skip receipts).', details });
       return checks;
@@ -133,7 +124,7 @@ async function runExtractionInputTruncatedCheck(ctx: DoctorContext): Promise<Che
           : sweeping
             ? { fix: agentFix(['gbrain', 'doctor', '--only', 'derivation_purge_sweeps', '--json'],
               'Names each unfinished fact purge sweep and the command that continues it; paid extraction resumes on the pages once the sweep ends. It changes nothing.', 'extraction_input_truncated') }
-            : { fix_unavailable_reason: 'operator_judgement' as const }) });
+            : actionable.some(g => g.kind === PAUSED) ? { fix: pauseFix() } : { fix_unavailable_reason: 'operator_judgement' as const }) });
   } catch (error) {
     checks.push(checkError('extraction_input_truncated', 'read the extraction receipts', error, { details: { health: 'unknown' } }));
   }
