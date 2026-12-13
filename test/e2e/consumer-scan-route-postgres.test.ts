@@ -8,6 +8,8 @@
  * - Postgres and PGLite: the statement text is master's text, byte for byte.
  * The one-shot housekeeping turn's claim and completion (claimHousekeepingTurn, completeHousekeepingTurn) moved the same
  * way and carry the same pin, on the path a one-shot command takes at shutdown.
+ * The preparation-attempt floor a preparation that outlives its ceiling sets (`floorPreparationAttempts`) moved too; it
+ * carries the same pin on a real consumer whose preparer never settles.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +22,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { waitFor } from '../helpers/wait-for.ts';
 
 // Master c643da363d src/core/persistence/consumer.ts: the recovery_scan statement, as sent.
 const MASTER_RECOVERY_SCAN = `SELECT r.id,r.source_id,r.worktree_id,r.state,r.blocked_reason FROM persistence_requests r
@@ -55,13 +58,20 @@ const MASTER_HOUSEKEEPING_CLAIM = `WITH claim AS (
 const MASTER_HOUSEKEEPING_COMPLETE = `UPDATE op_checkpoints SET completed_keys='["done"]'::jsonb, updated_at=now()
     WHERE op=$1 AND fingerprint=$2 AND completed_keys='["leased"]'::jsonb`;
 
+// Master c643da363d src/core/persistence/journal.ts floorPreparationAttempts: the statement, as sent, with
+// PERSISTENCE_PROTOCOL_PREDICATE (protocol.ts) filled in.
+const MASTER_PREPARATION_FLOOR = `UPDATE persistence_requests SET preparation_attempts=GREATEST(preparation_attempts,$2::integer),updated_at=now()
+    WHERE id=$1::uuid AND state IN ('queued','running') AND set_config('gbrain.persistence_protocol','2',true)='2'`;
+
 const PINNED = { recovery_scan: MASTER_RECOVERY_SCAN, expired_claims: MASTER_EXPIRED_CLAIMS,
-  housekeeping_claim: MASTER_HOUSEKEEPING_CLAIM, housekeeping_complete: MASTER_HOUSEKEEPING_COMPLETE } as const;
+  housekeeping_claim: MASTER_HOUSEKEEPING_CLAIM, housekeeping_complete: MASTER_HOUSEKEEPING_COMPLETE,
+  preparation_floor: MASTER_PREPARATION_FLOOR } as const;
 type Pinned = keyof typeof PINNED;
 
 /** A marker for each pinned statement, so a near miss (indentation, a dropped line) still finds its statement. */
 const marker: Record<Pinned, string> = { recovery_scan: 'ORDER BY r.updated_at,r.sequence LIMIT 16', expired_claims: 'WITH expired AS (',
-  housekeeping_claim: 'INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)', housekeeping_complete: `UPDATE op_checkpoints SET completed_keys='["done"]'` };
+  housekeeping_claim: 'INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)', housekeeping_complete: `UPDATE op_checkpoints SET completed_keys='["done"]'`,
+  preparation_floor: 'SET preparation_attempts=GREATEST(' };
 
 function pinnedOf(sql: string): Pinned | null {
   for (const name of Object.keys(PINNED) as Pinned[]) if (sql.includes(marker[name])) return name;
@@ -94,9 +104,37 @@ async function oneShotHousekeeping(engine: BrainEngine, kind: 'postgres' | 'pgli
   return errors;
 }
 
+/**
+ * A consumer whose preparer never settles: the preparation is cut off at its deadline, outlives the ceiling, and the
+ * consumer floors the request's attempts at the limit. Ends once the floor has landed.
+ */
+async function preparationOutlivesCeiling(engine: BrainEngine, kind: 'postgres' | 'pglite'): Promise<unknown[]> {
+  const source = await engine.readSourceMembership('default');
+  const keys = ['principal:local_cli:a0000000-0000-4000-8000-0000000000a1', 'brain'];
+  await engine.lockPersistenceCounters(keys);
+  const { id } = await engine.insertWriteRequest({
+    principalKind: 'local_cli', principalId: 'a0000000-0000-4000-8000-0000000000a1', requestId: randomUUID(), operation: 'remember',
+    sourceId: 'default', sourceIncarnation: source!.incarnation, pageId: null, slug: 'people/alice-example', worktreeId: null,
+    topologyGeneration: null, digest: 'd'.repeat(64), intent: { kind: 'remember', slug: 'people/alice-example' }, authority: { scopes: ['write'] },
+    intentBytes: 100, terminalReservation: 4096, targetKind: 'page', protocolVersion: 1, admitterVersion: 'route', admitterHostId: null,
+    counterKeys: keys, clientRequestId: null, state: 'queued', deferredRefreshId: null,
+  });
+  const errors: unknown[] = [];
+  const never = Promise.withResolvers<never>();
+  const consumer = new PersistenceConsumer(engine, { engine: kind } as never, async () => never.promise, { hostId: randomUUID(), pollMs: 20,
+    preparationMs: 30, requestsOnly: true, preparationBudgets: { maxAttempts: 3, ceilingMs: 200 }, onError: error => errors.push(error) });
+  try {
+    consumer.start();
+    await waitFor(async () => Number((await engine.readWriteRequestById(id))?.preparation_attempts ?? 0) === 3,
+      { timeoutMs: 10_000, label: 'the overrun floors the attempts at the limit' });
+  } finally { await consumer.stop(); }
+  return errors;
+}
+
 const SCENARIOS = [
   { name: 'a full tick', statements: ['recovery_scan', 'expired_claims'] as Pinned[], run: oneTick },
   { name: 'one-shot shutdown housekeeping', statements: ['housekeeping_claim', 'housekeeping_complete'] as Pinned[], run: oneShotHousekeeping },
+  { name: 'a preparation that outlives its ceiling', statements: ['preparation_floor'] as Pinned[], run: preparationOutlivesCeiling },
 ] as const;
 
 describe('consumer statements that moved to typed engine members', () => {

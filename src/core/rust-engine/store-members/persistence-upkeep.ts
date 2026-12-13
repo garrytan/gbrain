@@ -6,9 +6,12 @@
  * - `limitCompactionWaits` changes nothing: the lock and statement waits are Postgres settings, and the store runs one
  *   write transaction at a time, so no compaction waits behind another write.
  * - The locked receipt comes back as the SQL engines return `r.*`: its timestamps as Dates.
- * - The managed_persistence hold covers every statement but the re-arm pair (`lockRearmableEffects`, `rearmEffect`):
- *   an effect parked behind a withdrawal mirror is not managed-mode state, and the effect pass of a remember or
- *   put_pages write on any brain re-arms it (persistence/effect-journal.ts `rearmWithheldTargets`).
+ * - The managed_persistence hold covers every statement but the re-arm pair (`lockRearmableEffects`, `rearmEffect`) and
+ *   the preparation-attempt floor (`floorPreparationAttempts`). None of them is managed-mode state: an effect parked
+ *   behind a withdrawal mirror is re-armed by the effect pass of a remember or put_pages write on any brain
+ *   (persistence/effect-journal.ts `rearmWithheldTargets`), and any brain's consumer floors a preparation that outlived
+ *   its ceiling so the next claim ends it preparation_stalled (persistence/consumer.ts `abandonedRootBlock`). The store
+ *   has one connection, so `direct` changes nothing here.
  *
  * What each statement answers and why: rust/docs/store/persistence.md ("Upkeep").
  */
@@ -48,5 +51,6 @@ export const persistenceUpkeepStore = async function(this: RustEngine, brain: St
     recordSkippedTarget: async (id, token, targetJson, limit) => { await call('recordSkippedTarget', id, token, targetJson, limit); },
     listOwnedBoundSources: (hostId) => call<string[]>('listOwnedBoundSources', hostId),
   };
-  return { ...heldStore(this, store), lockRearmableEffects: store.lockRearmableEffects, rearmEffect: store.rearmEffect };
+  return { ...heldStore(this, store), lockRearmableEffects: store.lockRearmableEffects, rearmEffect: store.rearmEffect,
+    floorPreparationAttempts: store.floorPreparationAttempts };
 };

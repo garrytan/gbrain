@@ -951,9 +951,11 @@ families beside this one are in `managed-mode.md`. The owner pending-wait read i
   queues an unclaimed effect with no recovery again, due now, with the data given; `renewHeldEffectClaim` renews a
   running claim under its token for two minutes, also while the effect holds a recovery record.
 
-- The preparation-attempt counters (`floorPreparationAttempts`, `chargePreparationAttempt` in journal.ts): a floor
-  raises a queued or running request's count to the limit; a charge adds one to a request running under the token and
-  answers the new count (null when no claim matched).
+- The preparation-attempt counters (`floorPreparationAttempts` in consumer.ts, `chargePreparationAttempt` in
+  journal.ts): a floor raises a queued or running request's count to the limit; a charge adds one to a request running
+  under the token and answers the new count (null when no claim matched). The managed_persistence hold covers the
+  upkeep store except the floor and the re-arm pair (`lockRearmableEffects`, `rearmEffect`): none of them is
+  managed-mode state, and any brain's consumer floors a preparation that outlives its ceiling.
 - A write receipt's health facts (`writeHealthFacts`): `readHealthFacts(roots)` answers each root, a worktree id or
   `db:<source incarnation>`, with its head request (the first pending one by sequence: queued, running or recovering, a
   held recovery record or, on a worktree, a released deferred write), the first started sequences, and the recovery,

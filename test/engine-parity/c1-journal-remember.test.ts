@@ -36,7 +36,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { admitWrite, assertLifetimeIdHeadroom, assertPageRequestIdentity, getWriteRequest, getWriteRequestProgress, type WriteAdmission } from '../../src/core/persistence/journal.ts';
-import type { JournalLimits, Principal } from '../../src/core/persistence/model.ts';
+import type { JournalLimits, Principal, WriteRequest } from '../../src/core/persistence/model.ts';
 import { submitRememberMutation } from '../../src/core/persistence/memory-mutations.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { STORAGE_ROLE } from '../../src/core/storage-manifest/door.ts';
@@ -48,6 +48,9 @@ import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures
 import { isBoundFactWithdrawn, isFactWithdrawn } from '../../src/core/facts/withdrawal.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { prepareMemoryMutation } from '../../src/core/persistence/memory-prepare.ts';
+import { PersistenceConsumer } from '../../src/core/persistence/consumer.ts';
+import { finishPreparationStalled } from '../../src/core/persistence/coordinator.ts';
+import { waitFor } from '../helpers/wait-for.ts';
 import { startClaimPhase } from '../../src/core/persistence/claim-phase.ts';
 import { decideSingleFact } from '../../src/core/facts/single-prepare.ts';
 import { configureGateway, __setEmbedTransportForTests } from '../../src/core/ai/gateway.ts';
@@ -67,6 +70,7 @@ const LIFECYCLE = 'b0000000-0000-4000-8000-0000000000b2';
 const PROGRESS = 'b0000000-0000-4000-8000-0000000000b3';
 const UNKNOWN = 'b0000000-0000-4000-8000-0000000000bf';
 const GRANT = { sourceIds: ['default'], operations: ['remember'], scopes: ['read', 'write'], slugPrefixes: ['people/'] };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SMALL = 'openai:text-embedding-3-small';
 const LARGE = 'openai:text-embedding-3-large';
 const EMBEDDING_KEYS = ['embedding_dimensions', 'embedding_model'];
@@ -549,6 +553,160 @@ describe('engine parity: C1 journal reads before a remember admits', () => {
   });
 });
 
+
+// persistence/consumer.ts `abandonedRootBlock`: a preparation that outlives the hard ceiling has its request's attempt
+// counter raised to the limit (engine-sql/persistence-upkeep.ts `floorPreparationAttempts`), so the next claim ends it
+// `preparation_stalled`. Any brain's consumer runs this, so a Rust brain without managed mode must serve it: these cases
+// keep the brain's own capabilities (nothing is lifted), and a refusal fails them.
+describe('engine parity: the preparation-attempt floor on a brain without managed mode', () => {
+  const HOST = 'e0000000-0000-4000-8000-0000000c1f01';
+  const TOKEN = 'c0000000-0000-4000-8000-0000000c1f01';
+  const time = (value: Date | string | undefined) => value === undefined ? NaN : new Date(value).getTime();
+
+  parityTest('floorPreparationAttempts raises queued and running requests to the limit and leaves the rest', {
+    methods: ['persistenceUpkeepStore', 'readWriteRequestById', 'stampWriteClaim', 'expireStaleWriteClaims', 'completeWriteRow', 'insertWriteRequest'],
+  }, async (engine) => {
+    const queued = await admit(engine, 'b0000000-0000-4000-8000-0000000c1f01');
+    const running = await admit(engine, 'b0000000-0000-4000-8000-0000000c1f02');
+    const above = await admit(engine, 'b0000000-0000-4000-8000-0000000c1f03');
+    const terminal = await admit(engine, 'b0000000-0000-4000-8000-0000000c1f04');
+    await engine.stampWriteClaim(running, TOKEN, 60_000, JSON.stringify({ phase: 'preparing', token: TOKEN }));
+    // Four expired preparing claims, each charged when it is returned to the queue, put `above` at 4 attempts, over the limit of 3.
+    for (let i = 0; i < 4; i++) {
+      await engine.stampWriteClaim(above, TOKEN, -60_000, JSON.stringify({ phase: 'preparing', token: TOKEN }));
+      await strictly(() => engine.expireStaleWriteClaims({ hostId: HOST, charge: true, deadOwners: [] }));
+    }
+    await engine.stampWriteClaim(terminal, TOKEN, 60_000, '{}');
+    await engine.completeWriteRow({ id: terminal, state: 'committed', outcome: { status: 'parity' }, errorCode: null, errorMessage: null,
+      consumerVersion: 'parity', consumerHostId: null, errorDetail: null, resultBytes: 0, counterKeys: KEYS, intentBytes: 100,
+      retainedBytes: 800, terminalReservation: 4096, probePurges: false });
+    const ids = { queued, running, above, terminal };
+    const read = async () => Object.fromEntries(await Promise.all(Object.entries(ids).map(async ([name, id]) => {
+      const row = (await engine.readWriteRequestById(id))!;
+      return [name, { state: row.state, attempts: Number(row.preparation_attempts ?? 0), at: time(row.updated_at) }] as const;
+    })));
+    const before = await read();
+    await Bun.sleep(20);
+    const store = await engine.persistenceUpkeepStore();
+    await strictly(() => store.floorPreparationAttempts(queued, 3, { direct: true }));
+    await strictly(() => store.floorPreparationAttempts(running, 3, { direct: false }));
+    await strictly(() => store.floorPreparationAttempts(above, 3));
+    await strictly(() => store.floorPreparationAttempts(terminal, 3, { direct: true }));
+    await strictly(() => store.floorPreparationAttempts(UNKNOWN, 3, { direct: false }));
+    const after = await read();
+    // updated_at moves on every queued or running row the statement matches, as master's UPDATE sets it on each.
+    const answers = Object.fromEntries(Object.keys(ids).map(name => [name, { state: after[name].state, before: before[name].attempts,
+      after: after[name].attempts, moved: after[name].at > before[name].at }]));
+    expect(answers).toEqual({
+      queued: { state: 'queued', before: 0, after: 3, moved: true },
+      running: { state: 'running', before: 0, after: 3, moved: true },
+      above: { state: 'queued', before: 4, after: 4, moved: true },
+      terminal: { state: 'committed', before: 0, after: 0, moved: false },
+    });
+    return answers;
+  });
+
+  parityTest('a floored request is finished preparation_stalled at its next claim, with the same receipt on every engine', {
+    methods: ['persistenceUpkeepStore', 'stampWriteClaim', 'readWriteRequestById', 'insertWriteRequest'],
+  }, async (engine) => {
+    const id = await admit(engine, 'b0000000-0000-4000-8000-0000000c1f21');
+    // The overrun floors the counter (consumer.ts `abandonedRootBlock`); the next claim sees it at the limit and finishes
+    // the request without preparing it again, with the arguments the consumer passes (consumer.ts `executeRow`).
+    await strictly(async () => (await engine.persistenceUpkeepStore()).floorPreparationAttempts(id, 3));
+    const claimed = (await engine.stampWriteClaim(id, TOKEN, 60_000, JSON.stringify({ phase: 'preparing', token: TOKEN }))) as WriteRequest;
+    const done = await strictly(() => finishPreparationStalled(engine, claimed, { step: null, waiting_on: 'unknown', limit: 3 }, false));
+    const row = (await engine.readWriteRequestById(id))!;
+    // The attempt stamp names this process's host id, which each engine derives for itself, and the build's version; the
+    // rest is compared as stored.
+    const detail = (d: Record<string, unknown> | null | undefined) => d && { ...d,
+      attempt: { ...(d.attempt as Record<string, unknown>), consumer_host_id: UUID.test(String((d.attempt as Record<string, unknown>)?.consumer_host_id)),
+        consumer_version: typeof (d.attempt as Record<string, unknown>)?.consumer_version } };
+    const receipt = (r: WriteRequest) => ({ state: r.state, errorCode: r.error_code ?? null, errorMessage: r.error_message ?? null,
+      errorDetail: detail(r.error_detail), outcome: r.outcome ?? null, attempts: Number(r.preparation_attempts ?? 0), token: r.execution_token ?? null });
+    const answers = { returned: receipt(done), stored: receipt(row), claimedAttempts: Number(claimed.preparation_attempts ?? 0) };
+    expect(answers.stored).toEqual(answers.returned);
+    expect(answers).toMatchObject({ claimedAttempts: 3, stored: { state: 'failed', errorCode: 'preparation_stalled', attempts: 3, token: TOKEN, outcome: {},
+      errorMessage: 'Preparation of this write was cut off 3 time(s) at its deadline, the limit of persistence.max_preparation_attempts (3); it is not claimed again. '
+        + 'Run gbrain sources writer status --source default --json, fix or report what the step was waiting on, then submit the write again with a new request_id.',
+      errorDetail: { origin: 'preparation_stall', attempts: 3, limit: 3, stage: 'preparation', step: null, waiting_on: 'unknown',
+        attempt: { consumer_host_id: true, consumer_version: 'string' } } } });
+    return answers;
+  });
+
+  // A real consumer whose preparer never settles. PGLite and Postgres run it through: the overrun floors the counter and the
+  // next consumer's claim ends the request preparation_stalled, with equal receipts. The Rust arm is a gap pin, outside the
+  // strict tally: "Rust consumer tick refuses at idle_probe and deferred_expiry (C1 blocker)". Its tick refuses at exactly
+  // those two phases before any claim, so the floor is never reached; a third refusing site, a changed refusal or a served
+  // site fails it, and the pin is then replaced by the Rust arm of the full case.
+  test('a preparation that outlives the ceiling is floored, and the next claim ends it preparation_stalled', async () => {
+    const ran: ParityBackend[] = [];
+    const receipts: Array<{ backend: ParityBackend; receipt: unknown }> = [];
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const engine = arm.engine;
+      const id = await admit(engine, 'b0000000-0000-4000-8000-0000000c1f11');
+      const never = Promise.withResolvers<never>();
+      const refusals: Array<{ phase: string | null; code: unknown; message: string }> = [];
+      const others: unknown[] = [];
+      let consumer: PersistenceConsumer | undefined;
+      const onError = (error: unknown) => {
+        const code = (error as { code?: unknown } | null)?.code;
+        if (code !== 'engine_capability_missing') { others.push(error); return; }
+        refusals.push({ phase: consumer?.status().last_error?.phase ?? null, code, message: (error as Error).message });
+      };
+      const config = { engine: engine.kind } as never;
+      const options = { hostId: HOST, pollMs: 20, preparationMs: 30, requestsOnly: true, onError };
+      consumer = new PersistenceConsumer(engine, config, async () => never.promise, { ...options, preparationBudgets: { maxAttempts: 3, ceilingMs: 200 } });
+      const attempts = async () => Number((await engine.readWriteRequestById(id))?.preparation_attempts ?? 0);
+      try {
+        consumer.start();
+        if (arm.backend === 'rust') await Bun.sleep(1_500);
+        else await waitFor(async () => refusals.length > 0 || await attempts() === 3, { timeoutMs: 5_000, label: 'the overrun floors the counter at the limit' });
+      } finally {
+        await consumer.stop();
+      }
+      ran.push(arm.backend);
+      if (arm.backend === 'rust') {
+        const row = (await engine.readWriteRequestById(id))!;
+        const sites = [...new Map(refusals.map(r => [JSON.stringify(r), r])).values()]
+          .sort((a, b) => String(a.phase).localeCompare(String(b.phase)));
+        const refusal = "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.";
+        expect({ state: row.state, attempts: Number(row.preparation_attempts ?? 0), sites, others: others.map(String) }).toEqual({
+          state: 'queued', attempts: 0, others: [],
+          sites: [
+            { phase: 'deferred_expiry', code: 'engine_capability_missing', message: refusal },
+            { phase: 'idle_probe', code: 'engine_capability_missing', message: refusal },
+          ],
+        });
+        continue;
+      }
+      expect({ backend: arm.backend, refusals, others: others.map(String), attempts: await attempts() })
+        .toEqual({ backend: arm.backend, refusals: [], others: [], attempts: 3 });
+      const fresh = new PersistenceConsumer(engine, config, async () => { throw new Error('a floored request is not prepared again'); },
+        { ...options, preparationBudgets: { maxAttempts: 3 } });
+      let row: WriteRequest | null = null;
+      try {
+        fresh.start();
+        await waitFor(async () => (await engine.readWriteRequestById(id))?.state === 'failed', { timeoutMs: 5_000, label: 'the next claim fails it' });
+        row = await engine.readWriteRequestById(id);
+      } finally {
+        await fresh.stop();
+      }
+      const receipt = { state: row!.state, errorCode: row!.error_code ?? null, errorMessage: row!.error_message ?? null,
+        attempts: Number(row!.preparation_attempts ?? 0), others: others.map(String),
+        errorDetail: { ...row!.error_detail, attempt: { consumer_host_id: UUID.test(String((row!.error_detail?.attempt as Record<string, unknown>)?.consumer_host_id)) } } };
+      expect(receipt).toMatchObject({ state: 'failed', errorCode: 'preparation_stalled', attempts: 3, others: [],
+        errorDetail: { origin: 'preparation_stall', attempts: 3, limit: 3, stage: 'preparation', attempt: { consumer_host_id: true } } });
+      receipts.push({ backend: arm.backend, receipt });
+    }
+    // Every selected arm ran the case; none dropped out.
+    expect(ran).toEqual(arms().map(arm => arm.backend));
+    expect(ran.includes('rust')).toBe(rustArmRequested());
+    const [first, ...rest] = receipts;
+    for (const other of rest) expect(other).toEqual({ backend: other.backend, receipt: first!.receipt });
+  }, 60_000);
+});
+
 /** `engine` with each `findActiveUnlinkedFactCopy` answer recorded in `reads` as `<handle>:<row name>`, on it and its transaction handles. */
 function linkingReads(engine: BrainEngine, reads: string[], label: Map<number, string>, handle = 'engine'): BrainEngine {
   return new Proxy(engine, {
@@ -666,5 +824,5 @@ test('findActiveUnlinkedFactCopy sends master\'s statement and binds in each of 
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 14, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 16, refused: 0, diverged: 0 });
 });

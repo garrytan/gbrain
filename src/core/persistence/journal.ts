@@ -557,16 +557,6 @@ export async function markDispatched(engine: SqlEngine, members: Array<{ row: Wr
   [members.map(m => m.row.id), members.map(m => m.row.execution_token), members.map(m => m.stamp)], { signal });
   return new Set(marked.map(row => row.id));
 }
-/**
- * #6278: an abandoned preparation overran the hard ceiling, which proves it
- * ignored cancellation: its request's counter is set to the limit so the next
- * claim finishes it `preparation_stalled`. Token-free (the claim was released
- * at the budget), terminal rows are left alone.
- */
-export async function floorPreparationAttempts(engine: SqlEngine, id: string, limit: number): Promise<void> {
-  await engine.executeRaw(`UPDATE persistence_requests SET preparation_attempts=GREATEST(preparation_attempts,$2::integer),updated_at=now()
-    WHERE id=$1::uuid AND state IN ('queued','running') AND ${PERSISTENCE_PROTOCOL_PREDICATE}`, [id, limit]);
-}
 /** #6278: charges one preparation attempt to a claim this owner still holds (before finishing it `preparation_stalled`). */
 export async function chargePreparationAttempt(engine: SqlEngine, row: WriteRequest): Promise<number> {
   const [charged] = await engine.executeRaw<{ preparation_attempts: number }>(`UPDATE persistence_requests SET preparation_attempts=preparation_attempts+1,updated_at=now()
