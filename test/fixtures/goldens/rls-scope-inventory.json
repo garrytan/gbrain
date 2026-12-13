@@ -3062,6 +3062,17 @@
         ],
         "flagOnScopes": []
       },
+      "readValidTimeAdvisoryRow#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "refreshPageBody#default": {
         "flagOffLanes": [
           "pool"
