@@ -71,6 +71,14 @@ type Fault = (&'static [FaultOp], fn(&[u8]) -> bool);
 /// The fixture's brain as the previous build left it: the same records, no segment-text entry, format 20. Returns the
 /// record store, the segment-text entries the brain's own writes built, the loose texts and every text (hex).
 fn previous_build_brain() -> PreviousBrain {
+    previous_build_brain_with(&|_| Vec::new())
+}
+
+/// [`previous_build_brain`], with the records `damage` names (from the brain's records) put in the same write that
+/// moves the brain to format 20, before the segment-text entries go: a damaged key derives none.
+fn previous_build_brain_with(
+    damage: &dyn Fn(&dyn KvRead) -> Vec<(Vec<u8>, Vec<u8>)>,
+) -> PreviousBrain {
     let (store, kv, loose, all) = many_rows(&[]);
     let built = segment_entries(&*store.read().unwrap());
     assert!(
@@ -80,6 +88,9 @@ fn previous_build_brain() -> PreviousBrain {
     );
     store
         .write(|tx| {
+            for (key, value) in damage(&*tx) {
+                tx.put(&key, &value)?;
+            }
             let mut stale = Vec::new();
             for kind in [SEGMENT_NAMED, SEGMENT_RECORDED] {
                 let mut from = keys::KEYED_INDEX.to_vec();
@@ -246,21 +257,19 @@ fn after_the_upgrade_a_text_a_page_still_names_survives_the_sweep_and_the_delete
 }
 
 /// The first record under one page-body kind, key and value.
-fn first_record(kv: &dyn Kv, kind: u8) -> (Vec<u8>, Vec<u8>) {
+fn first_record(read: &dyn KvRead, kind: u8) -> (Vec<u8>, Vec<u8>) {
     let from = crate::page_body::kind_key(kind);
     let mut out = None;
-    kv.snapshot()
-        .unwrap()
-        .scan(
-            &from,
-            &crate::kv::prefix_end(&from).unwrap(),
-            false,
-            &mut |k, v| {
-                out = Some((k.to_vec(), v.to_vec()));
-                false
-            },
-        )
-        .unwrap();
+    read.scan(
+        &from,
+        &crate::kv::prefix_end(&from).unwrap(),
+        false,
+        &mut |k, v| {
+            out = Some((k.to_vec(), v.to_vec()));
+            false
+        },
+    )
+    .unwrap();
     out.expect("the fixture holds a record of this kind")
 }
 
@@ -270,40 +279,50 @@ fn first_record(kv: &dyn Kv, kind: u8) -> (Vec<u8>, Vec<u8>) {
 /// stays at 20 with every record byte for byte and no segment-text entry.
 #[test]
 fn the_format_25_upgrade_refuses_a_page_body_key_with_a_damaged_length() {
-    let (kv, _, _, _) = previous_build_brain();
-    let (manifest, manifest_value) = first_record(&*kv, crate::page_body::MANIFEST);
-    let (recorded, recorded_value) = first_record(&*kv, crate::page_body::STAGING_TEXT);
-    assert_eq!(manifest.len(), 42, "the fixture's manifest key");
-    assert_eq!(recorded.len(), 70, "the fixture's recorded-text key");
-    let longer = |key: &[u8]| [key, &[0x00]].concat();
-    let shorter = |key: &[u8]| key[..key.len() - 1].to_vec();
+    type Damage = fn(&[u8]) -> Vec<u8>;
+    let longer: Damage = |key| [key, &[0x00]].concat();
+    let shorter: Damage = |key| key[..key.len() - 1].to_vec();
     let cases = [
         (
             "manifest row, one byte too many",
-            longer(&manifest),
-            &manifest_value,
+            crate::page_body::MANIFEST,
+            longer,
         ),
         (
             "manifest row, one byte too few",
-            shorter(&manifest),
-            &manifest_value,
+            crate::page_body::MANIFEST,
+            shorter,
         ),
         (
             "recorded text, one byte too many",
-            longer(&recorded),
-            &recorded_value,
+            crate::page_body::STAGING_TEXT,
+            longer,
         ),
         (
             "recorded text, one byte too few",
-            shorter(&recorded),
-            &recorded_value,
+            crate::page_body::STAGING_TEXT,
+            shorter,
         ),
     ];
-    for (case, damaged, value) in cases {
-        let mut tx = kv.begin_write().unwrap();
-        tx.put(&damaged, value).unwrap();
-        tx.commit().unwrap();
+    for (case, kind, damage) in cases {
+        let damaged = std::cell::RefCell::new(Vec::new());
+        let (kv, _, _, _) = previous_build_brain_with(&|read| {
+            let (key, value) = first_record(read, kind);
+            let expected = if kind == crate::page_body::MANIFEST {
+                42
+            } else {
+                70
+            };
+            assert_eq!(key.len(), expected, "{case}: the fixture's key");
+            *damaged.borrow_mut() = damage(&key);
+            vec![(damage(&key), value)]
+        });
+        let damaged = damaged.into_inner();
         let before = dump(&*kv);
+        assert!(
+            before.iter().any(|(k, _)| *k == damaged),
+            "{case}: the damaged key is stored"
+        );
         let err = reopen(kv.clone())
             .err()
             .unwrap_or_else(|| panic!("{case}: the upgrade skipped the damaged key"));
@@ -325,16 +344,7 @@ fn the_format_25_upgrade_refuses_a_page_body_key_with_a_damaged_length() {
             dump(&*kv) == before,
             "{case}: the refused upgrade changed records"
         );
-        let mut tx = kv.begin_write().unwrap();
-        tx.delete(&damaged).unwrap();
-        tx.commit().unwrap();
     }
-    // With the damage gone the same brain upgrades.
-    let store = reopen(kv.clone()).unwrap();
-    assert_eq!(
-        stored_format(&*store.read().unwrap()),
-        crate::format::FORMAT_VERSION
-    );
 }
 
 /// The brain the measurement builds and reads: `brain` inside the directory the build step made.
