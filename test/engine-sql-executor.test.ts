@@ -11,6 +11,9 @@
  *   driver options) and never touches the gauge otherwise (EO2 / EO9).
  * - `engineSql` is resolved per call, so a transaction clone runs on the
  *   transaction lane (EO1).
+ * - `numberedParams` binds each value once, in bind order, and names it by the
+ *   same `$k` at every use (a hand-numbered main-branch statement); a fragment
+ *   that mixes it with positional values, or with another list, refuses.
  * - Brands: a plain executor is not a ScopedRead / LegacyUnscopedRead
  *   (typecheck fixture, EO4).
  */
@@ -18,7 +21,7 @@
 import { describe, expect, test } from 'bun:test';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { joinFragments, renderFragment, sqlFragment, trustedSql } from '../src/core/engine-sql/fragment.ts';
+import { joinFragments, numberedParams, renderFragment, renderNumbered, sqlFragment, trustedSql } from '../src/core/engine-sql/fragment.ts';
 import { jsonbParam, type SqlExecutor } from '../src/core/engine-sql/executor.ts';
 import { scopedRead, unscopedExecutor, type LegacyUnscopedRead, type ScopedRead } from '../src/core/engine-sql/brands.ts';
 import { makeFakeSql, paramShape } from './helpers/fake-postgres-sql.ts';
@@ -78,6 +81,32 @@ describe('sqlFragment renders exactly what the postgres.js tagged template sent'
     const joined = joinFragments([sqlFragment`a = ${1}`, sqlFragment`b = ${2} AND c = ${3}`, sqlFragment`d`], ' AND ');
     expect(renderFragment(joined)).toEqual({ text: 'a = $1 AND b = $2 AND c = $3 AND d', params: [1, 2, 3] });
     expect(renderFragment(joinFragments([], ', '))).toEqual({ text: '', params: [] });
+  });
+
+  test('numberedParams binds each value once in bind order and repeats its placeholder', () => {
+    const p = numberedParams();
+    const queue = p.bind('default');
+    const names = p.bind(['work']);
+    const lease = sqlFragment`COALESCE(lock_duration_ms, ${p.bind({ work: 1 })})`;
+    const later = p.bind('late');
+    const statement = sqlFragment`WHERE queue = ${queue} AND name = ANY(${names}) AND ${lease} > 0 AND ${trustedSql('x')} = ${later} AND q2 = ${queue}`;
+    expect(renderNumbered(statement, p)).toEqual({
+      text: 'WHERE queue = $1 AND name = ANY($2) AND COALESCE(lock_duration_ms, $3) > 0 AND x = $4 AND q2 = $1',
+      params: ['default', ['work'], { work: 1 }, 'late'],
+    });
+    const joined = joinFragments([sqlFragment`a = ${queue}`, sqlFragment`b = ${later}`], ' AND ');
+    expect(renderNumbered(joined, p).text).toBe('a = $1 AND b = $4');
+  });
+
+  test('a numbered fragment never renders positionally, and never mixes values or lists', () => {
+    const p = numberedParams();
+    const handle = p.bind(1);
+    expect(() => renderFragment(sqlFragment`a = ${handle}`)).toThrow('renderNumbered');
+    expect(() => renderNumbered(sqlFragment`a = ${handle} AND b = ${2}`, p)).toThrow('positional');
+    const other = numberedParams();
+    expect(() => sqlFragment`a = ${handle} AND b = ${other.bind(2)}`).toThrow('two numberedParams lists');
+    expect(() => joinFragments([sqlFragment`a = ${handle}`, sqlFragment`b = ${other.bind(3)}`], ' AND ')).toThrow('two numberedParams lists');
+    expect(() => renderNumbered(sqlFragment`a = ${handle}`, other)).toThrow('two numberedParams lists');
   });
 });
 

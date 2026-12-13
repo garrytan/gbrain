@@ -1,6 +1,6 @@
 /**
  * issue #6 — `MinionQueue.renewLock` forwards its optional AbortSignal to
- * `engine.executeRawDirect` so the lock-renewal tick's timeout race can
+ * `engine.executeRawDirect` (through the engine member `renewJobLease`) so the lock-renewal tick's timeout race can
  * CANCEL a hung UPDATE (postgres.js `.cancel()`) instead of abandoning it on
  * a checked-out pool slot.
  *
@@ -11,6 +11,7 @@
 import { describe, expect, test } from 'bun:test';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { withQueueMembers } from './helpers/queue-engine-members.ts';
 
 function makeCaptureEngine() {
   const calls: Array<{
@@ -28,8 +29,9 @@ function makeCaptureEngine() {
       calls.push({ sql, params, opts });
       return [{ id: 1 }];
     },
-  } as unknown as BrainEngine;
-  return { engine, calls };
+  };
+  // renewLock calls engine.renewJobLease, which sends the shared statement through this fake's executeRawDirect.
+  return { engine: withQueueMembers(engine) as unknown as BrainEngine, calls };
 }
 
 describe('MinionQueue.renewLock signal forwarding (issue #6)', () => {
@@ -58,10 +60,10 @@ describe('MinionQueue.renewLock signal forwarding (issue #6)', () => {
   });
 
   test('token-fence miss returns false regardless of signal', async () => {
-    const engine = {
+    const engine = withQueueMembers({
       kind: 'postgres',
       executeRawDirect: async () => [],
-    } as unknown as BrainEngine;
+    }) as unknown as BrainEngine;
     const queue = new MinionQueue(engine);
     const ac = new AbortController();
 
