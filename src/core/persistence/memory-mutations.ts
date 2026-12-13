@@ -383,9 +383,8 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
   const effectiveVisibility: 'world' | 'private' = response.held || intent?.visibility === 'private' ? 'private' : 'world';
   if (!opts.replay && ctx.emitNotice && !response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
     const savedEntity = typeof response.entity_slug === 'string' ? response.entity_slug : null;
-    const lookup = ctx.engine.kind === 'postgres'
-      ? boundedReads(ctx.engine, startClaimPhase(Date.now(), AbortSignal.timeout(DUPLICATE_LOOKUP_MS + CANCEL_GRACE_MS), DUPLICATE_LOOKUP_MS))
-      : ctx.engine;
+    const signal = AbortSignal.timeout(DUPLICATE_LOOKUP_MS + CANCEL_GRACE_MS);
+    const lookup = boundedReads(ctx.engine, startClaimPhase(Date.now(), signal, DUPLICATE_LOOKUP_MS));
     const eligibility = await lookup.getConfig(READ_POLICY_KEY)
       .then(raw => resolveReadEligibility(ctx, { config: { mode: raw?.trim().toLowerCase() === 'filter' ? 'filter' : 'label', activation: 'allow' } }))
       // silent-read-ok: fail closed (skip advisory lookup) if trust read policy cannot be read strictly so filter mode and caller trust floor are never dropped

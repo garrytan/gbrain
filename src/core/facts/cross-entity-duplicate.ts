@@ -279,7 +279,7 @@ export async function findCrossEntityDuplicates(
          AND f.source != ALL($6::text[])
          AND ${NOT_WITHDRAWN_SQL}
          ${visSemantic.sql}
-       ORDER BY 1 - (f.embedding <=> $7::vector) DESC
+       ORDER BY 1 - (f.embedding <=> $7::vector) DESC, f.id DESC
        LIMIT ${SEMANTIC_CANDIDATE_LIMIT}`,
       [
         opts.sourceId,

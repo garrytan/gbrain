@@ -120,14 +120,17 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
         sourceId: 'default', savedId: Number(saved!.id), fact, entitySlug: 'projects/saved',
         visibility: 'world', remote: true, slugPrefixes: ['projects'],
       });
-      expect(matches.map(r => [r.match, r.entitySlug])).toEqual([['near_duplicate', 'projects/allowed']]);
+      expect(matches.map(r => [r.match, r.entitySlug])).toEqual([
+        ['near_duplicate', 'projects/allowed-newer'],
+        ['near_duplicate', 'projects/allowed'],
+      ]);
     }, { databaseUrl, setup: async ({ engine }) => {
       await engine.executeRaw(`INSERT INTO facts (entity_slug, fact, visibility, source, trust_tier, embedding, embedding_model, embedded_text_hash)
         SELECT slug, claim, 'world', 'remember', 'owner', vec::vector, 'test:local', md5(claim)
         FROM (
           SELECT 'people/other-' || n, $2::text, $4::text FROM generate_series(1, 60) n
           UNION ALL VALUES ('projects/saved', $1, $4), ('projects/withdrawn', $3, $4),
-            ('projects/allowed', $2, $5), ('projects/below', $2, $6)
+            ('projects/allowed', $2, $5), ('projects/allowed-newer', $2, $5), ('projects/below', $2, $6)
         ) fixture(slug, claim, vec)`,
         [fact, paraphrase, withdrawn, unitVec(1536, 1, 0), unitVec(1536, 1, 0.42), unitVec(1536, 1, 0.44)]);
       await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash)
@@ -154,7 +157,7 @@ for (const backend of testBackends()) describe(`[${backend}] #11411: remember cr
         if (sql.includes('f.embedding <=>') && sql.includes('withdrawal_covers_survivor')) {
           checks++;
           try {
-            return await raw.call(this, `${sql} OFFSET (SELECT 0 FROM pg_sleep(5))`, params, opts) as T[];
+            return await raw.call(this, `WITH stall AS (SELECT 0 FROM pg_sleep(5)) ${sql} OFFSET (SELECT * FROM stall)`, params, opts) as T[];
           } catch (err) {
             cancelled = (err as { code?: string }).code === '57014';
             throw err;
