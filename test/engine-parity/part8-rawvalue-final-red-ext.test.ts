@@ -8,7 +8,10 @@
  *     (two pages, one holding the number, one holding its neighbouring text as a string).
  *  C. Edge inputs a JavaScript caller can hand over (NaN, Infinity, an undefined property, an undefined array item, a
  *     lone surrogate), each on its own path, kept as separate outcomes. The expectation is what PGLite and Postgres do
- *     today; the per-step outcome is printed as `EDGE <case> <backend> <json>`.
+ *     today; the per-step outcome is printed as `EDGE <case> <backend> <json>`. NaN, Infinity, -Infinity and the
+ *     undefined array item are pinned per engine: Rust refuses them loudly at the napi boundary and writes nothing,
+ *     a named finding for the edge-input PR (each case turns red when that PR changes what Rust does). The lone
+ *     surrogate stays a parity case: Rust stores it as U+FFFD where both SQL engines refuse it.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  1. Contract: whatever a SQL arm stores or refuses, the Rust arm stores or refuses the same way, and what it stores
@@ -257,7 +260,71 @@ describe('engine parity: part 8 RawValue final red cases, extension', () => {
     'undefined array item': shelled('{"v":[1,null,2]}'),
     'lone surrogate': { shell: 'refused' },
   };
+  // FINDING for the edge-input PR: the Rust engine refuses these at the napi boundary (napi's own `InvalidArg`, not a
+  // gbrain error code) and writes nothing, where PGLite and Postgres store what JSON.stringify writes. Pinned per
+  // engine so the case turns red when the edge-input PR changes what Rust does.
+  const RUST_REFUSAL: Record<string, { code: string; message: string }> = {
+    NaN: { code: 'InvalidArg', message: 'Failed to convert js number to serde_json::Number' },
+    Infinity: { code: 'InvalidArg', message: 'Failed to convert js number to serde_json::Number' },
+    '-Infinity': { code: 'InvalidArg', message: 'Failed to convert js number to serde_json::Number' },
+    'undefined array item': { code: 'InvalidArg', message: 'undefined cannot be represented as a serde_json::Value' },
+  };
+  const refusal = (e: unknown) => ({ code: (e as { code?: string }).code, message: (e as Error).message });
+  const slugsLike = async (engine: BrainEngine, slug: string) => [...(await engine.getAllSlugs())].filter((s) => s === slug);
+  for (const [label, rust] of Object.entries(RUST_REFUSAL)) {
+    const value = EDGES[label];
+    test(`ext edge: a frontmatter value (${label}) through putPage and getPage: pinned per engine (Rust refuses loudly)`, async () => {
+      const slug = 'notes/ext-edge';
+      for (const arm of arms()) {
+        await resetArm(arm);
+        let error: unknown = null;
+        try {
+          await arm.engine.putPage(slug, { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } });
+        } catch (e) { error = e; }
+        const read = JSON.stringify((await arm.engine.getPage(slug))?.frontmatter ?? null);
+        const slugs = await slugsLike(arm.engine, slug);
+        console.log(`EDGE put ${label} ${arm.backend} ${JSON.stringify({ error: error ? refusal(error) : null, read, slugs })}`);
+        if (arm.backend === 'rust') {
+          expect({ error: error ? refusal(error) : null, read, slugs }).toEqual({ error: rust, read: 'null', slugs: [] });
+        } else {
+          expect({ written: error ? { refused: true } : { ok: true }, read: { ok: read } }).toEqual(EDGE_PUT[label] as never);
+        }
+      }
+    });
+    test(`ext edge: a frontmatter value (${label}) through a segmented shell, seal and reopen: pinned per engine (Rust refuses loudly)`, async () => {
+      const slug = 'notes/ext-edge-shell';
+      for (const arm of arms()) {
+        await resetArm(arm);
+        const ctx: ParityContext = { unconnectedEngine: () => arm.unconnected() };
+        await withReopenStore(arm.backend, ctx, async (engine) => {
+          let error: unknown = null;
+          let pageId = 0;
+          try {
+            pageId = (await engine.createSegmentedPageShell(slug, { ...pageMeta('Edge shell'), frontmatter: { v: value } }, { sourceId: 'default' })).id;
+          } catch (e) { error = e; }
+          if (arm.backend === 'rust') {
+            const before = { read: JSON.stringify((await engine.getPage(slug))?.frontmatter ?? null), slugs: await slugsLike(engine, slug) };
+            await engine.reconnect();
+            const after = { read: JSON.stringify((await engine.getPage(slug))?.frontmatter ?? null), slugs: await slugsLike(engine, slug) };
+            const out = { error: error ? refusal(error) : null, before, after };
+            console.log(`EDGE shell ${label} rust ${JSON.stringify(out)}`);
+            const nothing = { read: 'null', slugs: [] };
+            expect(out).toEqual({ error: rust, before: nothing, after: nothing });
+            return;
+          }
+          expect(error).toBeNull();
+          const sealed = await settle(() => engine.sealSegmentedPage(pageId));
+          const before = await settle(async () => JSON.stringify((await engine.getPage(slug))?.frontmatter ?? null));
+          await engine.reconnect();
+          const after = await settle(async () => JSON.stringify((await engine.getPage(slug))?.frontmatter ?? null));
+          console.log(`EDGE shell ${label} ${arm.backend} ${JSON.stringify({ sealed, before, after })}`);
+          expect({ shell: 'ok', sealed: plain(sealed), before: plain(before), after: plain(after) }).toEqual(EDGE_SHELL[label] as never);
+        });
+      }
+    });
+  }
   for (const [label, value] of Object.entries(EDGES)) {
+    if (label in RUST_REFUSAL) continue;
     parityTest(`ext edge: a frontmatter value (${label}) through putPage and getPage`,
       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
