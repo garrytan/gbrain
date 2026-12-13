@@ -5,8 +5,9 @@
  * a leaf takes writes on its own). Idempotent: repairs missing triggers and ones not set to ALWAYS. Both the
  * graduation target (persistence/graduation-schema.ts) and the engine swap's fence (engine-swap/fence.ts) run it.
  *
- * A partition leaf of a current-schema parent that lives in another schema cannot be fenced here (the fence covers the current
- * schema only) yet the parent reads it, so the install refuses it (fails closed) and the fence status reports it unfenced.
+ * A partition of a current-schema partitioned table, at any level, that is a foreign table or lives in another schema cannot be
+ * fenced here (the fence puts triggers on ordinary and partitioned tables of the current schema only) yet the parent reads it, so
+ * the install refuses it (fails closed) and the fence status reports it unfenced.
  */
 import type { BrainEngine } from '../engine.ts';
 
@@ -14,21 +15,31 @@ const FENCE_TRIGGER = 'gbrain_graduation_fence';
 const FENCED_TABLES_SQL = `SELECT c.oid AS relid, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = current_schema() AND c.relkind IN ('r','p')`;
 
-const FOREIGN_LEAVES_SQL = `SELECT ln.nspname || '.' || l.relname AS leaf FROM pg_inherits i
-  JOIN pg_class l ON l.oid = i.inhrelid AND l.relispartition AND l.relkind IN ('r','p')
+const FOREIGN_LEAVES_SQL = `WITH RECURSIVE tree AS (
+    SELECT i.inhrelid AS relid FROM pg_inherits i
+      JOIN pg_class l ON l.oid = i.inhrelid AND l.relispartition
+      JOIN pg_class p ON p.oid = i.inhparent AND p.relkind = 'p'
+      JOIN pg_namespace pn ON pn.oid = p.relnamespace
+      WHERE pn.nspname = current_schema()
+    UNION
+    SELECT i.inhrelid FROM pg_inherits i JOIN tree t ON i.inhparent = t.relid
+      JOIN pg_class l ON l.oid = i.inhrelid AND l.relispartition)
+  SELECT ln.nspname || '.' || l.relname AS leaf FROM tree t
+  JOIN pg_class l ON l.oid = t.relid
   JOIN pg_namespace ln ON ln.oid = l.relnamespace
-  JOIN pg_class p ON p.oid = i.inhparent AND p.relkind = 'p'
-  JOIN pg_namespace pn ON pn.oid = p.relnamespace
-  WHERE pn.nspname = current_schema() AND ln.nspname <> current_schema() ORDER BY (ln.nspname || '.' || l.relname) COLLATE "C"`;
+  WHERE l.relkind = 'f' OR ln.nspname <> current_schema() ORDER BY (ln.nspname || '.' || l.relname) COLLATE "C"`;
 
-/** The partition leaves (`schema.table`) of the current schema's partitioned tables that live in another schema, in byte order. */
+/**
+ * The partitions (`schema.table`) of the current schema's partitioned tables, at any level, that the fence cannot cover: a foreign
+ * table in any schema, or a table in another schema. In byte order.
+ */
 export async function foreignPartitionLeaves(target: Pick<BrainEngine, 'executeRaw'>): Promise<string[]> {
   return (await target.executeRaw<{ leaf: string }>(FOREIGN_LEAVES_SQL)).map(r => r.leaf);
 }
 
 export async function installFenceTriggers(target: Pick<BrainEngine, 'executeRaw'>): Promise<void> {
   const foreign = await foreignPartitionLeaves(target);
-  if (foreign.length) throw new Error(`the write fence cannot cover ${foreign.length} partition leaf(s) outside the current schema: ${foreign.join(', ')}`);
+  if (foreign.length) throw new Error(`the write fence cannot cover ${foreign.length} partition leaf(s) that are foreign tables or in another schema: ${foreign.join(', ')}`);
   await target.executeRaw(`DO $install$ DECLARE r record; BEGIN
     FOR r IN ${FENCED_TABLES_SQL} LOOP
       IF NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = r.relid AND t.tgname = '${FENCE_TRIGGER}') THEN

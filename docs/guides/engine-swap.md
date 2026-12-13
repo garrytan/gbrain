@@ -745,11 +745,12 @@ OAuth apps must sign in again each time their access token expires, until refres
 <a id="unsupported_partition_layout"></a>
 ### `unsupported_partition_layout`
 
-A partitioned table of the brain has a partition leaf in another schema. The write fence and the final digest cover the
-current schema's tables only, so that leaf could take writes the fence does not refuse while its parent still reads it.
-The plan lists the blocker (names only, never row data), a run refuses before it fences anything, and the fence install
-refuses the layout too. Move the leaf into the brain's schema (`ALTER TABLE ... SET SCHEMA`) or detach it, then read the
-plan again. Not retried on a timer.
+A partitioned table of the brain has a partition leaf that is a foreign table, or is in another schema. This holds at any
+level of sub-partitioning. The write fence puts its triggers on the ordinary and partitioned tables of the current schema
+only, so that leaf could take writes the fence does not refuse while its parent still reads it. The plan lists the blocker
+(names only, never row data), a run refuses before it fences anything, and the fence install refuses the layout too.
+Detach the leaf (`ALTER TABLE ... DETACH PARTITION`). An ordinary table in another schema can instead be moved into the
+brain's schema (`ALTER TABLE ... SET SCHEMA`). Then read the plan again. Not retried on a timer.
 
 <a id="brain_in_use"></a>
 ### `brain_in_use`

@@ -63,17 +63,17 @@ export async function swapBlockers(
   if (tokens > 0 || clients > 0 || opts.remoteMcpConfigured) {
     out.push({ reason: 'remote_access_unserved', detail: `${tokens} active access token(s); ${clients} OAuth client(s); remote MCP ${opts.remoteMcpConfigured ? 'configured' : 'not configured'}` });
   }
-  // The write fence and the final digest cover the current schema; a leaf elsewhere would take writes the fence cannot refuse.
+  // The write fence puts triggers on the ordinary and partitioned tables of the current schema; a foreign table or a table elsewhere would take writes the fence cannot refuse.
   const leaves = await foreignPartitionLeaves(engine);
-  if (leaves.length) out.push({ reason: 'unsupported_partition_layout', detail: `${leaves.length} partition leaf(s) outside the current schema (names only): ${leaves.join(', ')}` });
+  if (leaves.length) out.push({ reason: 'unsupported_partition_layout', detail: `${leaves.length} partition leaf(s) that are foreign tables or in another schema (names only): ${leaves.join(', ')}` });
   return out;
 }
 
 /** The refusal for the first blocker (the plan lists them all). */
 export function blockerRefusal(b: SwapBlocker): OperationError {
   if (b.reason === 'unsupported_partition_layout') {
-    return swapRefusal('unsupported_partition_layout', `a partitioned table of this brain has a partition leaf in another schema (${b.detail}).`,
-      'The write fence and the final digest cover the current schema only, so that leaf could take writes the fence does not refuse. Move the leaf into the brain\'s schema (ALTER TABLE ... SET SCHEMA) or detach it, then read the plan again.');
+    return swapRefusal('unsupported_partition_layout', `a partitioned table of this brain has a partition leaf that the write fence cannot cover (${b.detail}).`,
+      'The write fence covers the ordinary and partitioned tables of the current schema only, so that leaf could take writes the fence does not refuse. Detach the leaf (ALTER TABLE ... DETACH PARTITION). For an ordinary table in another schema you can instead move it into the brain\'s schema (ALTER TABLE ... SET SCHEMA). Then read the plan again.');
   }
   return b.reason === 'folder_rules_unserved'
     ? swapRefusal('folder_rules_unserved', `this brain has folder rules (${b.detail}), which the Rust engine cannot edit yet.`,
