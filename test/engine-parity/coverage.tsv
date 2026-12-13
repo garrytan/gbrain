@@ -1027,7 +1027,7 @@ readWriteWatermarkRow	source_watermarks_direct	yes	3	no	yes	yes	serves
 readSourceCheckoutRoot	source_watermarks_direct	yes	5	no	yes	yes	serves
 readUnembeddedPageSummary	source_watermarks_direct	yes	4	no	yes	yes	serves
 listHostConsumerRows	source_watermarks_direct	yes	3	no	yes	yes	refuses:persistence_journal
-insertWriteRequestGroup	source_watermarks_direct	yes	24	no	yes	yes	serves
+insertWriteRequestGroup	source_watermarks_direct	yes	25	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	3	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	4	no	yes	yes	serves
 selectClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
@@ -1073,7 +1073,7 @@ insertSource	source_creation_holds_direct	yes	5	no	yes	yes	serves
 readPageSizeRows	source_creation_holds_direct	yes	3	no	yes	yes	serves
 holdPageEmbedding	source_creation_holds_direct	yes	3	no	yes	yes	serves
 listOverdueHeldWrites	owner_scans_direct	yes	1	no	yes	yes	refuses:persistence_journal
-listOwnerRecoveryHeads	owner_scans_direct	yes	1	no	yes	yes	refuses:persistence_journal
+listOwnerRecoveryHeads	owner_scans_direct	yes	1	no	yes	yes	serves
 listSourceLastCommits	owner_scans_direct	yes	1	no	yes	yes	serves
 readBeliefRedactions	belief_suppressions_direct	yes	2	no	yes	yes	serves
 registerPurgeRedaction	belief_suppressions_direct	yes	2	no	yes	yes	serves

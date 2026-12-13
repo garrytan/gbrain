@@ -32,12 +32,13 @@ export function listOverdueHeldWrites<R = Record<string, unknown>>(exec: LegacyU
   return exec.executeRaw<R>(OVERDUE_HELD_WRITES_SQL[hold], [hostId, maxWaitMs], opts);
 }
 
+// The persistence consumer's recovery scan runs this text; its indentation is the consumer's, byte for byte as master sent it.
 export const OWNER_RECOVERY_HEADS_SQL = `SELECT r.id,r.source_id,r.worktree_id,r.state,r.blocked_reason FROM persistence_requests r
-    JOIN persistence_worktrees w ON w.id=r.worktree_id
-    WHERE w.owner_host_id=$1::uuid AND r.recovery IS NOT NULL AND NOT(r.worktree_id::text=ANY($2::text[]))
-    AND NOT EXISTS (SELECT 1 FROM persistence_requests earlier WHERE earlier.worktree_id=r.worktree_id
-      AND earlier.recovery IS NOT NULL AND earlier.sequence<r.sequence)
-    ORDER BY r.updated_at,r.sequence LIMIT 16`;
+        JOIN persistence_worktrees w ON w.id=r.worktree_id
+        WHERE w.owner_host_id=$1::uuid AND r.recovery IS NOT NULL AND NOT(r.worktree_id::text=ANY($2::text[]))
+        AND NOT EXISTS (SELECT 1 FROM persistence_requests earlier WHERE earlier.worktree_id=r.worktree_id
+          AND earlier.recovery IS NOT NULL AND earlier.sequence<r.sequence)
+        ORDER BY r.updated_at,r.sequence LIMIT 16`;
 
 export function listOwnerRecoveryHeads<R = Record<string, unknown>>(exec: LegacyUnscopedRead, hostId: string,
   excluded: readonly string[], opts?: QueryOpts): Promise<R[]> {

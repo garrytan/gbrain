@@ -259,7 +259,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/origin-purge-reads.ts", "a926c8d3c093c5f1d4857d073f4745dba6413b64e1635b0efc68a1d6d63de5c0"],
 
-  ["store-members/owner-scans.ts", "6b4236c507ad3288bb0c8d3a90c1c5cc2d072ce3d7818a58f50cb46182fa32fb"],
+  ["store-members/owner-scans.ts", "16bfcaf6152ae9f67c292d040f0a6a34ef06f2ab89da7a5b2906d46841ecd97c"],
 
   ["store-members/page-body.ts", "2817770554060a93c3628db0a7e87b34303ce96efb82dc706b3b12cebc19795e"],
 
