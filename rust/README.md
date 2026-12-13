@@ -286,3 +286,8 @@ Places where a Rust brain prints other bytes than a SQL brain with the same rows
   (`engine_capability_missing`) where a SQL brain answers: that caller reads with lineage, and the Rust page reads
   (`resolveAliases`, `searchKeyword`, `searchTitles`) do not model lineage yet. A fresh brain has no owner, so its
   callers never read with lineage.
+- A fresh `gbrain init --rust` brain is database-only, like `init --pglite --db-only`; its capabilities show no backup
+  entry, sync not_applicable and no write scopes until managed content runs on Rust.
+- A Rust brain runs no automatic facts drain and no job worker yet (a worker's claim reads with raw SQL). Its
+  `facts_drain` readiness entry is not_applicable where PGLite reports the drain, and with waiting jobs its `worker`
+  entry says they wait and offers no fix.
