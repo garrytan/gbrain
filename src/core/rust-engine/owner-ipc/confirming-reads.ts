@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'readMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped',
   // Cut 8.1 extraction reads (engine-sql/page-extraction-state.ts, extract-bookkeeping.ts, entity-reads.ts, cli-reads-ops.ts,
   // cli-reads-import.ts, attendance-pages.ts, facts-trust.ts, atom-backlog.ts, doctor-derived.ts): SELECTs and store reads only.
   'readPageExtractionWatermark',
@@ -859,6 +860,9 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   restoreArchivedSource: 'getSource for that source id',
   writeReasonPurgeTombstones: 'nothing: duplicate source, commit and path rows conflict-do-nothing',
   expireCapturedFacts: 'operator inspection required',
+  recountMentionIndexStatus: 'readMentionIndexStatus',
+  insertAccessReadLogRows: 'operator inspection required',
+  pruneAccessReadLogRows: 'operator inspection required',
   insertImpactLogRow: 'operator inspection required',
   reattributeSessionFacts: 'operator inspection required',
   rehomeEntityFacts: 'operator inspection required',
@@ -968,6 +972,7 @@ export const OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED: ReadonlySet<string> = new
   // part7b-74-c2
   // part7b-74-d
   // part7b-76
+  'insertAccessReadLogRows', 'pruneAccessReadLogRows',
   'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts', 'rehomeEntityFacts',
   'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes', 'deriveAccessReaders',
   'rewriteTimelineRow', 'clearConversationPageFacts', 'deleteConversationOutcomeRows', 'expireAndDetachFact',
