@@ -65,7 +65,8 @@ export async function trueUpRequests(engine: BrainEngine, requestIds: Iterable<s
 }
 
 /** Config row: the sequence the one-shot compacted-receipt sweep has walked through (`done` once it reached the end). */
-export const COMPACTED_SWEEP_KEY = 'persistence.true_up.compacted_through';
+// Restart the old text-ordered walk once; its legacy cursor can sit past receipts it never visited.
+export const COMPACTED_SWEEP_KEY = 'persistence.true_up.compacted_through.v2';
 
 /**
  * #6696: receipts compacted before this release (redacted for purged content,
