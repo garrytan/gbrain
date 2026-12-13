@@ -64,6 +64,10 @@ import type { PreparedMutation } from '../../src/core/persistence/coordinator.ts
 import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { withBeliefBatch, publicationBeliefOptions } from '../../src/core/belief/ledger.ts';
 import { publicationAttribution } from '../../src/core/persistence/attribution.ts';
+import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
+import { newMirrorCounters } from '../../src/shadow/mirror.ts';
+import { ShadowFollower } from '../../src/shadow/follower.ts';
+import { nextSeq, type Invalidation } from '../../src/shadow/invalidations.ts';
 
 const { parityTest, arms, resetArm } = parityArms(testBackends());
 
@@ -1056,6 +1060,63 @@ describe('engine parity: a remember retires the fact it supersedes', () => {
     return answers;
   });
 
+  /**
+   * What the shadow follower does with `batches`: the lines it sends the child (watermarks without their times), the relations it marks dirty and
+   * the writes it records lost, open and after close, each with a seed plan that follows `facts` and one that does not.
+   */
+  async function followerEffect(batches: Array<{ items: Invalidation[] }>): Promise<Record<string, unknown>> {
+    const out: Record<string, unknown> = {};
+    for (const [name, relations] of [['factsFollowed', ['facts', 'pages']], ['factsNotFollowed', ['pages']]] as const) {
+      const sent: unknown[] = [], dirty: string[] = [], lost: string[] = [];
+      const make = () => new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never,
+        send: (line: string) => { const { committed_at: _at, ...rest } = JSON.parse(line); sent.push(rest); return true; },
+        rpc: async () => ({ relations: relations.map(relation => ({ relation, key: ['id'] })), carried: [], not_copied: [], gap_columns: [] }) as never,
+        onDirty: (relation: string) => dirty.push(relation), onLost: (reason: string) => lost.push(reason) });
+      const open = make();
+      for (const b of batches) open.publish({ seq: nextSeq(), committed_at: 0, items: b.items });
+      await open.settle();
+      const openEffect = { sent: [...sent], dirty: [...dirty], lost: [...lost], pageLinkWrites: open.pageLinkWrites };
+      sent.length = 0; dirty.length = 0; lost.length = 0;
+      // Closed after its plan is read (a first batch on a relation no write here names), so a write after close is lost only when the plan follows it.
+      const closed = make();
+      closed.publish({ seq: nextSeq(), committed_at: 0, items: [{ kind: 'relation', relation: 'pages', reason: 'raw_sql' }] });
+      await closed.settle();
+      closed.close();
+      lost.length = 0;
+      for (const b of batches) closed.publish({ seq: nextSeq(), committed_at: 0, items: b.items });
+      out[name] = { open: openEffect, lostAfterClose: [...lost] };
+    }
+    return out;
+  }
+
+  parityTest('the shadow follows a superseding remember as master did: the facts relation dirty, nothing invalid and nothing lost', {
+    methods: ['insertLocalWriterRow', 'readSourceMembership', 'stampWriteClaim', 'retireSupersededFact', 'transaction'],
+  }, async engine => {
+    await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+    const first = await preparedRemember(engine, ADMITTED, p0);
+    const firstOut = await strictly(() => applyRemember(engine, first.claimed, first.prepared));
+    const second = await preparedRemember(engine, SUPERSEDER, replacing(Number(firstOut.id), 'Alice prefers black coffee'));
+    const batches: Array<{ items: Invalidation[] }> = [];
+    const shadowed = wrapShadowEngine(engine, { counters: newMirrorCounters(), offer: () => {}, active: () => true } as never,
+      { sampleRate: 0, follow: { sink: { publish: (b: { items: Invalidation[] }) => { batches.push(b); } } } } as never) as BrainEngine;
+    const secondOut = await strictly(() => applyRemember(shadowed, second.claimed, second.prepared));
+    await new Promise(resolve => setImmediate(resolve));
+    // Master sends the retire as raw SQL (memory-prepare.ts), which the follow wrapper publishes as the whole facts relation; the insert's row item merges into it.
+    const master = [{ items: [{ kind: 'relation', relation: 'facts', reason: 'raw_sql' } as Invalidation] }];
+    const effect = await followerEffect(batches);
+    const answers = { status: secondOut.status, batches: batches.length, effect, masterEffect: await followerEffect(master) };
+    expect(answers.status).toBe('superseded');
+    // One batch, the whole facts relation, as master's; only the reason differs (raw_sql there), and no follower or ledger output reads a relation item's reason.
+    expect(batches.map(b => b.items)).toEqual([[{ kind: 'relation', relation: 'facts', reason: 'relation_level' }]]);
+    expect(answers.effect).toEqual(answers.masterEffect);
+    expect(answers.effect).toEqual({
+      factsFollowed: { open: { sent: [{ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'facts' }], dirty: ['facts'], lost: [], pageLinkWrites: 0 },
+        lostAfterClose: ['published_after_close'] },
+      factsNotFollowed: { open: { sent: [], dirty: [], lost: [], pageLinkWrites: 0 }, lostAfterClose: [] },
+    });
+    return answers;
+  });
+
   parityTest('a supersede that refuses inside the remember transaction keeps no new fact and leaves the old fact as it was', {
     methods: ['insertLocalWriterRow', 'readSourceMembership', 'stampWriteClaim', 'retireSupersededFact', 'listFactRowsByIds', 'transaction', 'readWriteRequestById'],
   }, async (engine, backend) => {
@@ -1118,5 +1179,5 @@ test('retireSupersededFact sends master\'s supersede statement and binds, with a
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 20, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 21, refused: 0, diverged: 0 });
 });

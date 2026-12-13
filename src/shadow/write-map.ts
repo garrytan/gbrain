@@ -182,6 +182,8 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   deleteFactsForPage: { tables: ['facts', 'owner_only_marks'], plan: (a) => [{ relation: 'facts', sel: { source_id: a[1], source_markdown_slug: a[0] }, del: true }, ...OWNER_MARKS] },
   expireFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]) } }] },
   consolidateFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]) } }] },
+  // The remember supersede (master: raw SQL, which follows the whole facts relation).
+  retireSupersededFact: { tables: ['facts'], plan: () => null },
   migrateFactsToCanonical: { tables: ['facts', 'owner_only_marks'] },
   mergeOntologyFact: { tables: ['facts', 'owner_only_marks'] },
   // Takes
@@ -553,7 +555,6 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'restoreFactPreimage',
   'restorePageDeletedAt',
   'restorePageUpdatedAt',
-  'retireSupersededFact',
   'revokeAccessToken',
   'revokeAccessTokensNamed',
   'revokeLocalWriterRow',

@@ -1277,13 +1277,13 @@ readAdmissionRate	persistence_journal	yes	2	no	yes	yes	serves
 lockPersistenceCounters	persistence_journal	yes	34	no	yes	yes	serves
 insertWriteRequest	persistence_journal	yes	38	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
-stampWriteClaim	persistence_journal	yes	20	no	yes	yes	serves
+stampWriteClaim	persistence_journal	yes	21	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	5	no	yes	yes	serves
 completeWriteRow	persistence_journal	yes	10	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	50	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	51	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
@@ -1381,7 +1381,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	111	no	yes	yes	serves
+transaction	lifecycle	yes	112	no	yes	yes	serves
 transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -1696,7 +1696,7 @@ readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	4	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
-insertLocalWriterRow	import_guards	yes	13	no	yes	yes	serves
+insertLocalWriterRow	import_guards	yes	14	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	8	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	30	no	yes	yes	serves
 readLedgerSource	import_guards	yes	15	no	yes	yes	serves
@@ -1971,7 +1971,7 @@ listRestatedPrivateCopies	first_day_bindings	yes	2	no	yes	yes	serves
 findActiveSingleFact	first_day_bindings	yes	1	no	yes	yes	serves
 findActiveUnlinkedFactCopy	first_day_bindings	yes	3	no	yes	yes	serves
 listSingleFactMetadata	first_day_bindings	yes	1	no	yes	yes	serves
-retireSupersededFact	first_day_bindings	yes	4	no	yes	yes	serves
+retireSupersededFact	first_day_bindings	yes	5	no	yes	yes	serves
 readPendingWriteReceipt	first_day_bindings	yes	1	no	yes	yes	serves
 listFactsToRetireFromPage	first_day_bindings	yes	1	no	yes	yes	serves
 readMemberPageWithdrawal	first_day_bindings	yes	3	no	yes	yes	serves
