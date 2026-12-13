@@ -1185,7 +1185,8 @@ What the Rust arm of the test suite requires. How to run it: `docs/TESTING.md`, 
 - **CLI parity** (`test/rust-cli-parity.serial.test.ts`, `test/rust-cli-parity-compare.ts`). Both brains are filled from
   `test/fixtures/rust-cli-parity-brain/`. When the Rust brain refuses a setup write, its reads are compared with a third
   PGLite brain that holds only the setup writes the Rust brain completed.
-- **`equal`** means the same exit code and the same stdout bytes. A failed command must also print the same stderr (the
+- **`equal`** means the same exit code and the same stdout text. The text is compared after decoding and normalisation,
+  not as exact bytes. A failed command must also print the same stderr (the
   first-open schema notice is ignored). Volatile values, such as temporary paths and clock values, are normalised in
   place. Only the keys in `DECAYED_KEYS` (salience `score`; whoknows `score`, `expertise`, `recency_decay`,
   `recency_factor`) may differ, by one part per million, relative.
@@ -1199,6 +1200,11 @@ What the Rust arm of the test suite requires. How to run it: `docs/TESTING.md`, 
   typed refusal nor `no-engine` is `diverged` and fails: a different exit code or stdout, a different stderr when the
   command failed, or an untyped error the reference does not give. A command that fails the same way on both brains
   (same exit code, stdout and stderr) compares `equal`.
+- **Limits.** The refusal recorder does not cover `transactionDirect` callbacks, or a refusal raised at transaction commit
+  that the case catches, so the recorded-origin rule does not see either. The CLI comparison uses
+  decoded, normalised text, not exact bytes. In the current run all 19 `equal` CLI commands were compared with the
+  PGLite mirror, including two `get` commands that match because both brains fail with page not found, so they are not
+  proof against a populated Rust brain.
 
 ### What a Rust brain serves now
 
