@@ -10,6 +10,7 @@
 import { startHeartbeat } from '../../../core/progress.ts';
 import { computeQueueHealthCheck } from './queue-jobs.ts';
 import { checkSubagentCapability } from './search-eval.ts';
+import { checkSubagentRunnerMigration } from './subagent-migration.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 
@@ -33,6 +34,12 @@ async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
   // a job is submitted.
   progress.heartbeat('subagent_capability');
   checks.push(await checkSubagentCapability(engine));
+
+  // 11.4b subagent_runner_migration (GST-6681 Stage 1). Read-only inventory of
+  // nonterminal public subagent jobs, markdown subagent plugins, and live
+  // agent-scoped OAuth clients before public AI runner retirement.
+  progress.heartbeat('subagent_runner_migration');
+  checks.push(await checkSubagentRunnerMigration(engine));
 
   // 11.5 facts_health (v0.31 hot memory). Surfaces per-source counters so
   // operators can see the extraction pipeline's pulse without raw SQL.
@@ -86,7 +93,7 @@ async function runQueueHealth(ctx: DoctorContext): Promise<Check[]> {
 
 export const queueHealthEntry: DoctorEntry = {
   name: 'queue_health',
-  emits: ['queue_health', 'subagent_capability', 'facts_health'],
+  emits: ['queue_health', 'subagent_capability', 'subagent_runner_migration', 'facts_health'],
   tier: 'quick',
   run: runQueueHealth,
 };

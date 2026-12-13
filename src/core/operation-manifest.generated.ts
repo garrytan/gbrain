@@ -5547,7 +5547,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "admin-scoped job introspection: job params and results are operator data, not retrieved brain text"
     },
-    "description": "Submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.",
+    "description": "DEPRECATED (removal >=30d after Stage 1 stable; see docs/guides/subagent-migration.md): submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.",
     "params": {
       "prompt": {
         "type": "string",
@@ -5645,7 +5645,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "id": {
         "type": "number",
         "required": true,
-        "description": "Job ID (from submit_job, submit_agent or list_jobs)."
+        "description": "Job ID (from submit_job, deprecated submit_agent, or list_jobs)."
       },
       "session_key": {
         "type": "string",

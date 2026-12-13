@@ -134,7 +134,7 @@ const PER_TASK_KEYS: PerTaskModelRoute[] = [
     description: 'Slug-conflict judgment of the content-repair lane (#6377); unset: models.fence_repair, else the first measured model with a key, else none (off)',
     narrowResolver: async engine => { const r = await resolveContentRepairModelWithSource(engine); return { model: r.model ?? 'none', source: r.source === 'measured' ? 'measured' : 'config' }; },
   },
-  { key: 'models.subagent',                 tier: 'subagent',  description: '`gbrain agent run` subagent loop' },
+  { key: 'models.subagent',                 tier: 'subagent',  description: 'internal Dream/SkillOpt/book-mirror tier (`gbrain agent run` deprecated)' },
   {
     key: 'facts.extraction_model',
     tier: 'reasoning',
@@ -856,7 +856,7 @@ Configure routing:
   gbrain config set models.tier.<tier> <model>       # per-tier (utility/reasoning/deep/subagent)
   gbrain config set models.aliases.<name> <model>    # custom alias
 
-Tiers: utility (haiku-class) | reasoning (sonnet) | deep (opus) | subagent (Anthropic-only)
+Tiers: utility (haiku-class) | reasoning (sonnet) | deep (opus) | subagent (internal Dream/SkillOpt/book-mirror; agent run deprecated)
 `);
     return;
   }

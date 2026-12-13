@@ -23,6 +23,7 @@ import { loadConfig, toEngineConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { assertAllowedScopes } from '../core/scope.ts';
+import { noteSubagentRunnerDeprecated, shouldWarnOnAuthGrant } from '../core/minions/subagent-deprecation.ts';
 import { isTrustTier, TRUST_TIERS, type TrustTier } from '../core/trust/tier.ts';
 import { setMinTrust } from '../core/trust/min-trust.ts';
 import { isMissingSchemaObject } from '../core/utils.ts';
@@ -817,6 +818,7 @@ async function registerClient(name: string, args: string[]) {
       if (registered.skipped?.tokenTtl) {
         console.error('Note: this brain predates the token_ttl column; run `gbrain apply-migrations --yes`, then rescope. The server default TTL applies.');
       }
+      if (shouldWarnOnAuthGrant(parsed)) noteSubagentRunnerDeprecated('auth-grant');
       for (const line of formatRegisterClientOutput(name, registered, parsed)) {
         console.log(line);
       }
@@ -956,6 +958,7 @@ async function rescopeClientWith(engine: BrainEngine, clientId: string, parsed: 
     actor: 'operator:cli', expectedRevision: parsed.expectedRevision ?? existing.revision,
     repair: parsed.repair, dryRun: parsed.dryRun,
   });
+  if (shouldWarnOnAuthGrant({ profile: parsed.profile, ...parsed.patch })) noteSubagentRunnerDeprecated('auth-grant');
   const bound = bind ? await bind() : undefined;
   const reads = await clientReadsChange(engine, clientId, result.before, result.after);
   if (parsed.json) { console.log(JSON.stringify({ ...result, principal_grant: grantFromClient(result.after), reads, ...(bound ? { binding: bound } : {}) }, null, 2)); return; }
@@ -1395,9 +1398,9 @@ ${PRIVATE_FACTS_HELP}
      --member <id> / --may-act-for <list>                  Bind the client to a member (see auth rescope)
      --reads-unscoped --yes                                Read unscoped on a brain that serves several people
                                                           (without it or --member, refused: see auth create)
-     --bound-tools <tool1,tool2>                           Bind submit_agent to an allow-list of tools
-     --bound-source <id>                                   Bind submit_agent jobs to a source id
-     --bound-brain <id>                                    Bind submit_agent jobs to a brain id
+     --bound-tools <tool1,tool2>                           Bind deprecated submit_agent to an allow-list of tools
+     --bound-source <id>                                   Bind deprecated submit_agent jobs to a source id
+     --bound-brain <id>                                    Bind deprecated submit_agent jobs to a brain id
      --bound-slug-prefixes <prefix1,prefix2>               Fence ALL direct slug writes (put_page, delete_page,
                                                           tags, links, timeline, revert, raw data) AND
                                                           submit_agent to these prefixes. Each MUST end with
@@ -1406,8 +1409,8 @@ ${PRIVATE_FACTS_HELP}
                                                           other than a slug (extract_*, forget_fact,
                                                           ontology_propose, sources_*) and POST /ingest become
                                                           unavailable to a bound client. Omit = full-source writes.
-     --bound-max-concurrent <n>                            Bound submit_agent concurrency (default: 1)
-     --budget-usd-per-day <usd>                            Bound submit_agent daily spend cap
+     --bound-max-concurrent <n>                            Bound deprecated submit_agent concurrency (default: 1)
+     --budget-usd-per-day <usd>                            Bound deprecated submit_agent daily spend cap
   gbrain auth rescope-client <client_id> [options]        Alias of: auth rescope --client <client_id>, with these
                                                           legacy flags. Change an existing client's source scope
                                                           (e.g. a DCR client stuck on the 'default' source). Only

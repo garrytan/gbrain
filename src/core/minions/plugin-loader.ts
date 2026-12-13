@@ -33,6 +33,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { dataFrontmatter as matter } from '../data-frontmatter.ts';
+import { noteSubagentRunnerDeprecated } from './subagent-deprecation.ts';
 
 export const SUPPORTED_PLUGIN_VERSION = 'gbrain-plugin-v1';
 
@@ -75,6 +76,8 @@ export interface LoadOpts {
   validAgentToolNames?: ReadonlySet<string>;
   /** Override the PATH env (for tests). */
   envPath?: string;
+  /** Emit the Stage 1 deprecation notice when any loaded plugin ships markdown subagents (default true; read-only doctor passes false). */
+  emitDeprecationNotice?: boolean;
 }
 
 /** Public entry point: load every plugin directory from GBRAIN_PLUGIN_PATH. */
@@ -124,6 +127,10 @@ export function loadPluginsFromEnv(opts: LoadOpts = {}): PluginLoadResult {
       const msg = err instanceof Error ? err.message : String(err);
       result.warnings.push(`[plugin-loader] unexpected error loading ${p}: ${msg}`);
     }
+  }
+
+  if (opts.emitDeprecationNotice !== false && result.plugins.some(p => p.subagents.length > 0)) {
+    noteSubagentRunnerDeprecated('plugin-loader');
   }
 
   return result;

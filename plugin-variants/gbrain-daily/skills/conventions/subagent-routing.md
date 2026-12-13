@@ -1,5 +1,7 @@
 # Subagent Routing Convention
 
+> **Deprecation notice:** GBrain's built-in public AI subagent runner (`gbrain agent run`, `jobs submit subagent|subagent_aggregator`, markdown subagent plugins, and MCP `submit_agent`) is deprecated and will be removed no earlier than 30 calendar days after Stage 1 reaches `stable`. Prefer external runners (such as AgentRun or coding harnesses over GBrain MCP) for AI loops; Minions `shell` and housekeeping jobs remain intact. See `docs/guides/subagent-migration.md`.
+
 How your agent decides between native subagents and GBrain Minions for
 background work.
 

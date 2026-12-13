@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 352361,
-    "stdoutSha256": "ff63fbfbb0c43894236b966485dd21af991b9db163bd9dfa789ce4d8c637dd6e",
+    "stdoutBytes": 352461,
+    "stdoutSha256": "c0a1f3002f33fd1a22db43ae39a96c912267c3f91ae5df2e4c05f46e99192b1c",
     "toolNames": [
       "remember",
       "entity",
@@ -6085,7 +6085,7 @@
         "scope": "admin"
       },
       {
-        "description": "Submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.",
+        "description": "DEPRECATED (removal >=30d after Stage 1 stable; see docs/guides/subagent-migration.md): submit an agent job (agent scope; client-bound tools and budget). Poll get_agent_job.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -6214,7 +6214,7 @@
               "type": "string"
             },
             "id": {
-              "description": "Job ID (from submit_job, submit_agent or list_jobs).",
+              "description": "Job ID (from submit_job, deprecated submit_agent, or list_jobs).",
               "type": "number"
             },
             "session_key": {

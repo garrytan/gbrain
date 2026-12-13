@@ -40,6 +40,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 ## Where everything else lives
 
 - [Guides index](guides/) — topic-specific how-to guides (sync, retrieval, facts, skills, Google, Apple, minions).
+- [Subagent runner migration](guides/subagent-migration.md) — deprecation timeline, read-only doctor check, and verified MCP migration guide.
 - [Integrations](integrations/README.md) — webhooks, pre-commit hooks, embedding providers, and credential gateways.
 - [Philosophy](ethos/ORIGIN.md) — [thin harness, fat skills](ethos/THIN_HARNESS_FAT_SKILLS.md) and [Markdown skills as recipes](ethos/MARKDOWN_SKILLS_AS_RECIPES.md).
 - Internal working artifacts (eval decision logs, design specs, research notes, audit reports, plans, and archived TODOs) live outside `docs/` under `internal/docs/` and `internal/archive/`.

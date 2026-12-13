@@ -1,5 +1,7 @@
 # Cron via Minions Convention
 
+> **Scope note:** Deterministic Minions `shell` and housekeeping jobs remain fully supported for cron schedules. GBrain's built-in public AI subagent runner (`gbrain agent run`, `jobs submit subagent`, `submit_agent`) is deprecated (removal no earlier than 30 calendar days after Stage 1 reaches `stable`) — schedule AI loops on an external runner such as AgentRun over GBrain MCP instead. See `docs/guides/subagent-migration.md`.
+
 How cron-scheduled agent work is dispatched in a GBrain-backed install.
 
 ## Rule: scheduled work runs as Minion jobs, not `agentTurn`

@@ -164,7 +164,7 @@ USAGE
                             [--backoff-jitter 0..1] [--timeout-ms Nms]
                             [--lock-duration-ms Nms]
                             [--idempotency-key K] [--queue Q] [--dry-run]
-                            [--yes] [--max-usd USD|off]  (enrich, subagent: paid)
+                            [--yes] [--max-usd USD|off]  (enrich: paid; subagent: paid, deprecated)
                             [--redact-secrets]   (shell only; scrubs inherit
                                                   values from stdout/stderr)
   gbrain jobs list [--status S] [--queue Q] [--limit N] [--json]
@@ -277,7 +277,7 @@ OPTIONS
                        process — a stuck handler is group-SIGKILLed instead
                        of abandoned, and a crash takes one job, not all N.
                        Env fallback: GBRAIN_JOB_ISOLATION. Recommended for
-                       long-running LLM-bound handlers (subagent). Note:
+                       long-running LLM-bound handlers (subagent: deprecated). Note:
                        --max-rss then covers the worker only, and each child
                        adds ~4 pooler client connections.
   --concurrency N      Max jobs in flight. Resolution: flag, then

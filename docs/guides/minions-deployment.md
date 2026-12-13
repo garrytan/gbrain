@@ -1,5 +1,7 @@
 # Minions Worker Deployment Guide
 
+> **Scope note:** `gbrain jobs work` and `gbrain jobs supervisor` remain fully supported for housekeeping jobs, `shell` jobs, and internal Dream/book-mirror pipelines. Only the public AI subagent runner (`subagent` / `subagent_aggregator`, `gbrain agent run`, `submit_agent`) is deprecated (removal no earlier than 30 calendar days after Stage 1 reaches `stable`; see [subagent-migration.md](subagent-migration.md)).
+
 Keep `gbrain jobs work` running across crashes, reboots, and Postgres
 connection blips. Written for agents to execute line-by-line.
 

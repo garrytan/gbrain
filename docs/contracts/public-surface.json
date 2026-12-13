@@ -3765,6 +3765,8 @@
     "storage_source_managed": 1,
     "store_unavailable": 1,
     "strict_requires_managed": 1,
+    "subagent_runner_deprecated": 0,
+    "subagent_runner_retired": 1,
     "svg_active_content": 1,
     "sync_admission_restricted": 1,
     "sync_anchor_relative": 3,

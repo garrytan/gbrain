@@ -161,7 +161,7 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
     out.push('Shared-skill editing requires separate skill_editor authority. Read the current revision, then use put_skill or delete_skill with a fresh request_id and expected_revision; retry an accepted request only with the same ID and intent. Never use put_page or file uploads to bypass shared-skill publication. Publishing scripts or broader requirements needs separate owner approval; downloading a skill does not authorize executing scripts, installing packages, spending money, or acquiring new permissions.');
   }
   // Wakeshift (D9): last, so it renumbers nothing and stays past the 2,048 characters capped harnesses read.
-  if (content?.reportBack && c('watch_job')) out.push('After you submit a long job (submit_job, submit_agent), offer to call `watch_job` with its id: gbrain then wakes this conversation when it finishes, so you need not poll.');
+  if (content?.reportBack && c('watch_job')) out.push('After you submit a long job (submit_job, or deprecated submit_agent), offer to call `watch_job` with its id: gbrain then wakes this conversation when it finishes, so you need not poll.');
   return out;
 }
 

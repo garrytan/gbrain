@@ -1,5 +1,7 @@
 # How a downstream agent should talk to gbrain
 
+> **Deprecation notice:** Downstream agents should connect over scoped MCP (`coding-agent` / `memory-writer`) rather than delegating AI loops through `submit_agent` or `gbrain agent run`, which are deprecated (removal no earlier than 30 calendar days after Stage 1 reaches `stable`). See [subagent-migration.md](subagent-migration.md).
+
 This guide is for authors of downstream agents (your OpenClaw, any
 downstream fork) that need to call gbrain operations from their own runtime.
 Reading this first will save you a debugging cycle: gbrain has **two distinct

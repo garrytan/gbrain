@@ -133,7 +133,7 @@
     }
   },
   "get_agent_job": {
-    "description": "Poll an agent job submitted via submit_agent. Returns a trimmed status view (id, status, timestamps, error_text, result) plus queue_position (waiting jobs ahead in claim order; 0 = next) while the job is still waiting. Requires the `agent` OAuth scope; only jobs owned by the calling client are visible.",
+    "description": "Poll an agent job submitted via deprecated submit_agent. Returns a trimmed status view (id, status, timestamps, error_text, result) plus queue_position (waiting jobs ahead in claim order; 0 = next) while the job is still waiting. Remains readable during the deprecation window while existing jobs drain. Requires the `agent` OAuth scope; only jobs owned by the calling client are visible.",
     "params": {
       "id": "Job id returned by submit_agent"
     }
@@ -350,7 +350,7 @@
     }
   },
   "submit_agent": {
-    "description": "Submit an LLM agent job that the worker dispatches via the gateway-native tool loop. Requires the `agent` OAuth scope. Tools, source, slug prefixes, max concurrency, and daily budget are bound at OAuth client registration time.",
+    "description": "DEPRECATED (removal no earlier than 30 calendar days after Stage 1 reaches stable; see docs/guides/subagent-migration.md#subagent_runner_deprecated): submit an LLM agent job that the worker dispatches via the gateway-native tool loop. Existing calls continue unchanged while emitting the `subagent_runner_deprecated` coaching notice once per session. Requires the `agent` OAuth scope. Tools, source, slug prefixes, max concurrency, and daily budget are bound at OAuth client registration time.",
     "params": {
       "prompt": "User prompt for the agent",
       "model": "provider:model string (defaults to models.tier.subagent)",

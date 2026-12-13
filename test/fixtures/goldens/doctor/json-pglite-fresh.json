@@ -2694,6 +2694,34 @@
           "status": "ok"
         },
         {
+          "category": "ops",
+          "details": {
+            "agent_scope_clients": {
+              "client_ids": [],
+              "count": 0
+            },
+            "completed_30d": 0,
+            "docs": "docs/guides/subagent-migration.md#subagent_runner_deprecated",
+            "nonterminal_jobs": {
+              "by_status": {
+                "active": 0,
+                "delayed": 0,
+                "paused": 0,
+                "waiting": 0,
+                "waiting-children": 0
+              },
+              "queues": [],
+              "total": 0
+            },
+            "subagent_plugins": []
+          },
+          "elapsed_ms": "<volatile>",
+          "message": "No active public AI subagent jobs, subagent plugins, or agent-scoped OAuth clients.",
+          "name": "subagent_runner_migration",
+          "priority": "hygiene",
+          "status": "ok"
+        },
+        {
           "category": "brain",
           "elapsed_ms": "<volatile>",
           "message": "facts_health(default): 0 active, 0 today, 0 this week, 0 consolidated, top entities —",

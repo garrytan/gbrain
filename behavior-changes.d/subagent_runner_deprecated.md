@@ -1,0 +1,4 @@
+---
+kind: action
+---
+GBrain's built-in public AI subagent runner (gbrain agent run, jobs submit subagent and subagent_aggregator, markdown subagent plugins on GBRAIN_PLUGIN_PATH, MCP submit_agent, agent OAuth scope and delegation flags, and mcp verify --delegate) is deprecated and will be removed no earlier than 30 calendar days after Stage 1 reaches stable. All existing runs continue unchanged in this release while emitting one-shot, muteable subagent_runner_deprecated notices (mute with gbrain notices mute subagent_runner_deprecated, MCP mute_notice, or --quiet). Housekeeping jobs, shell jobs, gbrain agent register, read-only gbrain agent logs, internal Dream, and book-mirror remain intact. Run gbrain doctor --only subagent_runner_migration --json to inventory active usage and follow docs/guides/subagent-migration.md to migrate to AgentRun or an external coding harness over GBrain MCP.

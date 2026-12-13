@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { credentialAccessToken, type HarnessCredentials } from './credentials.ts';
 import { resultBodyText } from '../connect-probe.ts';
 import { shellQuote } from '../mcp-registration.ts';
+import { noteSubagentRunnerDeprecated } from '../minions/subagent-deprecation.ts';
 
 export interface VerificationStage { name: string; status: 'passed' | 'failed' | 'unverified' | 'not_requested'; reason?: string }
 export interface VerificationPeer { connect(): Promise<void>; call(name: string, params: Record<string, unknown>): Promise<any>; readCapabilities?(): Promise<any>; close(): Promise<void> }
@@ -43,6 +44,7 @@ async function bounded<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T>
 /** A server probe proves transport/tool execution only. Vendor-session evidence
  * stays separate and can never be inferred from these SDK calls. */
 export async function verifyHarnessConnection(c: HarnessCredentials, options: VerificationOptions = {}) {
+  if (options.delegate) noteSubagentRunnerDeprecated('mcp-verify');
   const stages: VerificationStage[] = [];
   const timeout = options.timeoutMs ?? 30_000;
   const controller = new AbortController();

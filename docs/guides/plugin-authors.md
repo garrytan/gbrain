@@ -1,5 +1,7 @@
 # Plugin authors guide — subagent definitions
 
+> **Deprecation notice:** Markdown subagent definitions loaded from `GBRAIN_PLUGIN_PATH` (`subagents/*.md`) are part of the built-in public AI subagent runner and are deprecated (removal no earlier than 30 calendar days after Stage 1 reaches `stable`). Skillpack plugins without `subagents/*.md` and custom job handlers ([plugin-handlers.md](plugin-handlers.md)) remain supported. See [subagent-migration.md](subagent-migration.md).
+
 `gbrain` discovers subagent definitions from outside this repo via
 `GBRAIN_PLUGIN_PATH`. If you maintain a downstream agent (your OpenClaw
 deployment, a workflow host, a private tool) and want to ship custom

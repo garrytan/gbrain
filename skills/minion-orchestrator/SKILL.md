@@ -2,7 +2,7 @@
 name: minion-orchestrator
 version: 1.1.0
 description: |
-  Unified Minions skill for both deterministic shell jobs and LLM subagent
+  Unified Minions skill for deterministic shell/housekeeping jobs and (deprecated) public LLM subagent
   orchestration. Replaces the older `gbrain-jobs` routing intent. Use when:
   submitting gbrain jobs, shell/background tasks, spawning subagents,
   checking progress, steering running work, pausing/resuming, parallel
@@ -541,7 +541,7 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 
 ## Tools Used
 
-- Submit a background job — `submit_job` (MCP: only `sync`, `import`, `lint`, and `lint-fix`, under the contract in `docs/guides/authorization-upgrade.md`; shell jobs use the local CLI, remote subagents use `submit_agent`)
+- Submit a background job — `submit_job` (MCP: only `sync`, `import`, `lint`, and `lint-fix`, under the contract in `docs/guides/authorization-upgrade.md`; shell jobs use the local CLI; remote `submit_agent` and public `subagent` / `subagent_aggregator` jobs are deprecated — see `docs/guides/subagent-migration.md`, while housekeeping and shell jobs stay intact)
 - Get job details — `get_job` (MCP)
 - List jobs with filters — `list_jobs` (MCP)
 - Cancel a job — `cancel_job` (MCP)

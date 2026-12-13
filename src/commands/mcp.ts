@@ -12,6 +12,7 @@ import { createMcpAdminHttp, hasAdminCredential, McpAdminError, redactAdminValue
 import { runMcpAdmin } from './mcp-admin.ts';
 import { grantFromClient } from '../core/grants/model.ts';
 import { credentialCensus, exposureServes, renderedExposure, sharedTokenNotice, writeExposureNotice } from '../core/grants/shared-exposure.ts';
+import { noteSubagentRunnerDeprecated, shouldWarnOnAuthGrant } from '../core/minions/subagent-deprecation.ts';
 
 const HELP = `gbrain mcp — provision access on the host; install it inside the harness
 
@@ -31,11 +32,11 @@ and keeps it running as a user service. Engine-free. See: gbrain mcp expose --he
 New connections follow this brain's published skills within their approved read sources.
 --skills follow|memory-only         Follow shared skills (new default) or use memory only; existing grants are unchanged when omitted
 Following never grants skill editing, script execution, additional tools, or paid calls.
-Delegation requires --bound-tools T1,T2.
+Delegation (DEPRECATED; see docs/guides/subagent-migration.md) requires --bound-tools T1,T2.
 --federated-read S1,S2              Explicit read sources
 --bound-slug-prefixes P1/,P2/       Direct write fence
---delegated-slug-prefixes P1/,P2/   Delegated write fence
---delegated-namespace job|prefixes  Default: job namespace
+--delegated-slug-prefixes P1/,P2/   Delegated write fence (deprecated)
+--delegated-namespace job|prefixes  Default: job namespace (deprecated)
 --bound-max-concurrent N           Default for new clients: 1
 --budget-usd-per-day USD|unlimited Default for new clients: unlimited
 --token-ttl SECONDS                Override new access-token lifetime
@@ -44,7 +45,7 @@ Delegation requires --bound-tools T1,T2.
 --credentials-file FILE            Existing private handoff; never printed
 --resume                           Recover the original private handoff for --client
 --timeout-ms N                     Bound verification (default: 30000)
---delegate                         Execute a real worker check; may incur model charges
+--delegate                         Execute a real worker check (deprecated; may incur model charges)
 --dry-run                          Preview grant without mutation or credentials
 --json                             Machine-readable redacted receipt
 
@@ -151,6 +152,7 @@ export async function runMcp(args: string[], engine?: BrainEngine): Promise<void
       serves: engine && !hasAdminCredential(args) ? await exposureServes(engine) : null,
     });
     writeExposureNotice(exposure);
+    if (shouldWarnOnAuthGrant({ profile: input.profile, ...input.patch })) noteSubagentRunnerDeprecated('mcp-grant');
     console.log(JSON.stringify({ status: result.dry_run ? 'preview' : 'granted', grant: result.grant, before: result.before,
       ...(exposure ? { warnings: renderedExposure(exposure) } : {}),
       spending: result.grant.budgetUsdPerDay === null ? { mode: 'unlimited' } : { mode: 'daily_cap', usd: result.grant.budgetUsdPerDay },
