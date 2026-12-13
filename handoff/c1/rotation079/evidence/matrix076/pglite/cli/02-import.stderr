@@ -1,0 +1,9 @@
+[gbrain phase] import.collect_files start dir=/var/tmp/c1r3/homes076/corpus strategy=markdown
+[gbrain phase] import.collect_files done 3ms files=7
+Found 7 markdown files
+[import.files] start
+[import.files] 7/7 (100%) imported=7 skipped=0 errors=0
+[import.files] 7/7 (100%) done
+[extract.stale] start
+[extract.stale] 7/7 (100%)
+[extract.stale] 7/7 (100%) done

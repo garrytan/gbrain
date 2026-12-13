@@ -1,0 +1,59 @@
+{
+  "candidate_probe_head": "4d96cfdec7a2a3d2ebfe1ee7ec20e68aad0630da",
+  "source_commit": "15be033addb31e023bcd8ef3fcb539496a1d3a10",
+  "scope": "fresh isolated Rust homes, local deterministic Ollama-compatible fake embedder; CLI and stdio MCP search/query/get only",
+  "results": {
+    "cli": {
+      "search": {
+        "exit": 0,
+        "elapsed_ms": 483,
+        "first_slug": "notes/tides",
+        "trust_tier": "operator_curated",
+        "origin": "import"
+      },
+      "query": {
+        "exit": 0,
+        "elapsed_ms": 535,
+        "first_slug": "notes/bicycle",
+        "trust_tier": "operator_curated",
+        "origin": "import"
+      },
+      "get": {
+        "exit": 0,
+        "elapsed_ms": 441,
+        "contains_bicycle_text": true
+      }
+    },
+    "mcp": {
+      "search": {
+        "exit": 0,
+        "elapsed_ms": 31,
+        "first_slug": "notes/tides",
+        "trust_tier": "agent_written",
+        "origin": "mcp:put_page"
+      },
+      "query": {
+        "exit": 0,
+        "elapsed_ms": 85,
+        "first_slug": "notes/bicycle",
+        "trust_tier": "agent_written",
+        "origin": "mcp:put_page",
+        "degraded_reason": "keyword_relaxed_carried"
+      },
+      "get": {
+        "exit": 0,
+        "elapsed_ms": 7,
+        "slug": "notes/bicycle",
+        "trust_tier": "agent_written",
+        "origin": "mcp:put_page"
+      }
+    }
+  },
+  "not_claimed": "No SQL/PGLite/Postgres output comparison was performed; this is not a parity claim.",
+  "nonselected_observation": {
+    "step": "CLI embed",
+    "exit": 1,
+    "reason": "Rust engine lacks raw_sql/executeRaw; query still used the local fake embedder and passed."
+  },
+  "evidence_root": "/code/.generated_artifacts/c1-079/matrix079-rust"
+}

@@ -1,0 +1,3 @@
+Error [engine_capability_missing]: This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.
+Fix: Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.
+Docs: https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell

@@ -1,0 +1,1 @@
+[recall] no entity or fact text matched 'green tea'. To rank facts against it as a question: gbrain recall --question "green tea"

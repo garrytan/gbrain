@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-page-trust-seeded.test.ts:
+(pass) readPageTrustRows on a seeded store > a seeded copy refuses by name before it reads a row [0.76ms]
+
+test/engine-parity/page-trust-rows.test.ts:
+
+ 1 pass
+ 3 filtered out
+ 0 fail
+ 2 expect() calls
+Ran 1 test across 2 files. [446.00ms]

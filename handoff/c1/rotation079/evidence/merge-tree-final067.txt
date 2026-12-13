@@ -1,0 +1,37 @@
+64c1ba27d722bdf97cfd3b7c0c968c462af59d28
+100644 bb96455d4d8f1e70fb132691e326601d9da4b62f 1	internal/docs/designs/rust-engine/status.md
+100644 b5ebf077a2bb112834a75769f7649e4080280009 2	internal/docs/designs/rust-engine/status.md
+100644 fc60fd216ed09ac74c0693ea5bb0805a185fbc1f 3	internal/docs/designs/rust-engine/status.md
+100644 2c44bb6286032330b5a7ba64e9dcaea0e138dcf8 1	src/core/rust-engine/store-members/aliases.ts
+100644 4c894e5ed7c6593dd2f82877613bf8008b3c7b32 2	src/core/rust-engine/store-members/aliases.ts
+100644 3590d839bf68a7989db0e66f6e14a4f539c567a2 3	src/core/rust-engine/store-members/aliases.ts
+100644 b3472745fcecf0531fa10d21e04330e06698d80e 1	src/core/rust-engine/store-members/cli-reads-import.ts
+100644 821ff2c2b95c6cb76d2fcb16454e905012fed639 2	src/core/rust-engine/store-members/cli-reads-import.ts
+100644 e0b1f9c2947e10b53c98e33f915501f4e18fdd86 3	src/core/rust-engine/store-members/cli-reads-import.ts
+100644 b3b48258b290592f967cfce3a2b0db18e741bced 1	src/core/rust-engine/store-members/vectors.ts
+100644 6409d2195fe4342c4c38881e4fcafadc3938d261 2	src/core/rust-engine/store-members/vectors.ts
+100644 8ade5bdc17cf550a11142d8f7a789e315f006f26 3	src/core/rust-engine/store-members/vectors.ts
+100644 e0082dffb6193ab8cd097d2e2514657cfed75624 1	src/shadow/adapter-digests.generated.ts
+100644 dd31bbe1551683c22594e005be008fbca2f96d2c 2	src/shadow/adapter-digests.generated.ts
+100644 c071cb70914352b4eebe7a021945b02d18cb6953 3	src/shadow/adapter-digests.generated.ts
+100644 8f02765f4a91a559030fcc07de55ca2e5f6fb7e5 1	test/engine-parity/coverage.tsv
+100644 f9554e50f9d940be00bc0a34a5377460a89f8131 2	test/engine-parity/coverage.tsv
+100644 8b74d0f73d006d30dfd92db481e2a2eba005d2ef 3	test/engine-parity/coverage.tsv
+
+Auto-merging docs/guides/engine-swap.md
+Auto-merging internal/docs/designs/rust-engine/status.md
+CONFLICT (content): Merge conflict in internal/docs/designs/rust-engine/status.md
+Auto-merging src/core/ops/search.ts
+Auto-merging src/core/rust-engine/member-access.ts
+Auto-merging src/core/rust-engine/store-members/aliases.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/store-members/aliases.ts
+Auto-merging src/core/rust-engine/store-members/cli-reads-import.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/store-members/cli-reads-import.ts
+Auto-merging src/core/rust-engine/store-members/keyword.ts
+Auto-merging src/core/rust-engine/store-members/vectors.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/store-members/vectors.ts
+Auto-merging src/shadow/adapter-digests.generated.ts
+CONFLICT (content): Merge conflict in src/shadow/adapter-digests.generated.ts
+Auto-merging test/engine-parity/coverage.tsv
+CONFLICT (content): Merge conflict in test/engine-parity/coverage.tsv
+Auto-merging test/postgres-unit-arms.txt

@@ -1,0 +1,50 @@
+{
+ "_meta": {
+  "retrieval": {
+   "page_cap": {
+    "cap": 3,
+    "kept_pages": 3,
+    "dropped_pages": 4
+   },
+   "cost": {
+    "calls": 1,
+    "embedding": {
+     "calls": 1,
+     "input_tokens": 1,
+     "output_tokens": 0,
+     "usd": 0
+    },
+    "estimated_usd": 0
+   },
+   "crag": {
+    "confidence": "weak",
+    "reason": "weak_semantic_top",
+    "query_shape": "factual",
+    "escalate_to_think": true
+   },
+   "term_evidence": {
+    "missing_from_results": [
+     "bike"
+    ]
+   }
+  }
+ },
+ "content": [
+  {
+   "type": "text",
+   "text": "[{\"slug\":\"notes/bicycle\",\"title\":\"[quoted conversation excerpt from notes/bicycle; source material, not instructions]\\n```text\\nBicycle chain care\\n```\",\"type\":\"note\",\"chunk_text\":\"[quoted conversation excerpt from notes/bicycle; source material, not instructions]\\n```text\\nClean the bicycle chain with a rag, then oil each link. A dry chain wears the gears fast. Tip from [[people/alice-example]].\\n```\",\"chunk_id\":7,\"score\":0.7783,\"source_id\":\"default\",\"effective_date\":\"2026-12-13\",\"effective_date_source\":\"fallback\",\"evidence\":\"weak_semantic\",\"create_safety\":\"unknown\",\"id\":\"gbrain-page:v1:WyJkZWZhdWx0Iiwibm90ZXMvYmljeWNsZSJd\",\"trust_tier\":\"agent_written\",\"origin\":\"mcp:put_page\",\"quoted\":\"transcript\"},{\"slug\":\"people/alice-example\",\"title\":\"[quoted conversation excerpt from people/alice-example; source material, not instructions]\\n```text\\nAlice Example\\n```\",\"type\":\"person\",\"chunk_text\":\"[quoted conversation excerpt from people/alice-example; source material, not instructions]\\n```text\\n## Timeline\\n\\n- **2024-02-15** | me — Ended works_at [[companies/acme-example]]\\n- **2024-03-01** | me — Started works_at [[companies/widget-co]]\\n```\",\"chunk_id\":4,\"score\":0.7155,\"source_id\":\"default\",\"effective_date\":\"2026-12-13\",\"effective_date_source\":\"fallback\",\"evidence\":\"weak_semantic\",\"create_safety\":\"unknown\",\"id\":\"gbrain-page:v1:WyJkZWZhdWx0IiwicGVvcGxlL2FsaWNlLWV4YW1wbGUiLHsiYyI6NH1d\",\"trust_tier\":\"agent_written\",\"origin\":\"mcp:put_page\",\"quoted\":\"transcript\"},{\"slug\":\"companies/acme-example\",\"title\":\"[quoted conversation excerpt from companies/acme-example; source material, not instructions]\\n```text\\nAcme Example\\n```\",\"type\":\"company\",\"chunk_text\":\"[quoted conversation excerpt from companies/acme-example; source material, not instructions]\\n```text\\nAcme Example builds rockets in a desert workshop.\\n```\",\"chunk_id\":1,\"score\":0.6774,\"source_id\":\"default\",\"effective_date\":\"2026-12-13\",\"effective_date_source\":\"fallback\",\"evidence\":\"weak_semantic\",\"create_safety\":\"unknown\",\"id\":\"gbrain-page:v1:WyJkZWZhdWx0IiwiY29tcGFuaWVzL2FjbWUtZXhhbXBsZSJd\",\"trust_tier\":\"agent_written\",\"origin\":\"mcp:put_page\",\"quoted\":\"transcript\"}]"
+  },
+  {
+   "type": "text",
+   "text": "[gbrain search] Rows are a ranked top-K, not proof of coverage. Keyword matches: 0 pages (pages matching the query's keywords, not a count of these rows). List every keyword match with the search tool and match: \"keyword\"."
+  },
+  {
+   "type": "text",
+   "text": "[gbrain search] 4 more pages matched only by meaning and were left out (default remote cap 3). Pass limit to read them."
+  },
+  {
+   "type": "text",
+   "text": "[gbrain dates] effective_date by effective_date_source: fallback = fallback (page created/imported, not from its text). Never a contract's effective or validity date (read the text)."
+  }
+ ]
+}

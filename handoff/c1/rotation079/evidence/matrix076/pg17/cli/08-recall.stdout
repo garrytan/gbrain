@@ -1,0 +1,25 @@
+{
+  "facts": [
+    {
+      "id": 1,
+      "source_id": "default",
+      "fact": "Alice Example prefers green tea",
+      "kind": "fact",
+      "entity_slug": "people/alice-example",
+      "visibility": "world",
+      "notability": "medium",
+      "valid_from": null,
+      "valid_until": null,
+      "expired_at": null,
+      "superseded_by": null,
+      "consolidated_at": null,
+      "consolidated_into": null,
+      "source": "fresh-init diagnostic",
+      "source_session": null,
+      "confidence": 1,
+      "effective_confidence": 1,
+      "created_at": "2026-12-13T19:51:43.212Z"
+    }
+  ],
+  "total": 1
+}

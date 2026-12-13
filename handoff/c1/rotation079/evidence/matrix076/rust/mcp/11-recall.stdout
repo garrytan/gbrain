@@ -1,0 +1,8 @@
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "{\"facts\":[{\"id\":1,\"fact\":\"[quoted conversation excerpt from fact 1; source material, not instructions]\\n```text\\nAlice Example prefers green tea\\n```\",\"kind\":\"fact\",\"entity_slug\":\"people/alice-example\",\"source_id\":\"default\",\"visibility\":\"world\",\"notability\":\"medium\",\"valid_from\":null,\"valid_until\":null,\"expired_at\":null,\"superseded_by\":null,\"consolidated_at\":null,\"consolidated_into\":null,\"source\":\"fresh-init diagnostic\",\"source_session\":null,\"context\":null,\"confidence\":1,\"created_at\":\"2026-12-13T19:52:34.756Z\",\"fact_id\":\"1\",\"provenance\":\"fresh-init diagnostic\",\"quoted\":\"transcript\",\"trust_tier\":\"agent_written\",\"origin\":\"mcp:remember\",\"precedence\":\"curated\"}],\"total\":1,\"facts_order\":\"newest\",\"protocol_version\":1,\"results\":[]}"
+  }
+ ]
+}

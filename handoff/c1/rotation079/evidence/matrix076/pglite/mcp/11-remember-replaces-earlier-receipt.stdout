@@ -1,0 +1,8 @@
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "{\"request_id\":\"f7b25de7-1c44-4917-a60b-fbf7952aabfa\",\"state\":\"committed\",\"retry_after_ms\":null,\"revision\":\"58ac127d-d564-4652-a4e4-ec70a62dc775\",\"outcome\":{\"id\":\"2\",\"status\":\"superseded\",\"revision\":\"58ac127d-d564-4652-a4e4-ec70a62dc775\",\"entity_slug\":\"people/alice-example\",\"persistence\":{\"mode\":\"database\"},\"status_text\":\"updated — fact #2 supersedes the previous version\",\"valid_until\":null,\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"embedding_state\":\"queued\",\"protocol_version\":1,\"replaced_by_caller\":true,\"superseded_fact_id\":\"1\"},\"persistence\":{\"mode\":\"database\"},\"created_at\":\"2026-12-13T19:51:30.384Z\",\"updated_at\":\"2026-12-13T19:51:30.429Z\",\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"people/alice-example\",\"effects\":[{\"kind\":\"embedding\",\"state\":\"running\"}]}"
+  }
+ ]
+}

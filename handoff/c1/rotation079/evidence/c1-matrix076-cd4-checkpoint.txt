@@ -1,0 +1,68 @@
+# C1 matrix076 checkpoint — cd4fab5fca
+
+## Composition
+
+- Isolated probe head: `27861b67ef55392c97c2baf16e655f08b612a0f7`
+- Landed journal checkpoint: `cd4fab5fca4da0f7cf371fc5a311e7023103f3df`
+- Retained ancestors: queue `3410366f7996ac5baae4ac65efe28f339350de82`; carry `520df2313a6c0b73a95eba3de3b8a7cd01aa652c`
+- Matching rebuilt native addon SHA-256: `b697d15ebda1379998d3a8a9793b18bb46a294380a83472c26ccaa52ecc9929c`
+
+## Full fresh Rust matrix
+
+CLI: init PASS, import PASS, embed FAIL (`executeRaw/raw_sql`), search/query/get FAIL (`readPageTrustRows/pages`), remember FAIL, recall PASS.
+
+MCP: init/connect PASS; import call and receipt transport PASS but receipt is terminal PARTIAL (6 committed, 1 failed); search/query/get FAIL (`readPageTrustRows/pages`); normal remember and its receipt PASS/committed; earlier-version replacement remember FAIL (`readReplacementTarget/facts`); recall PASS.
+
+The incomplete initial combined runner completed fresh PGLite and PG17 before PG16's local service was unavailable. The requested fresh Rust arm then completed independently in the same new matrix076 root. This does not replace prior PG16 SQL evidence.
+
+## Import root frame
+
+The only failed import child is `people/alice-example`, with `executeRaw/raw_sql`.
+
+A scratch-only cd4 diagnostic captured the concrete refused statement and stack:
+
+```
+INSERT INTO timeline_entries (page_id,date,source,summary,detail) ...
+at pipelined (src/core/page-state/transactions.ts:475:50)
+at async guardFenceRows (src/core/trust/fence-guard.ts:77:9)
+at async <anonymous> (src/core/persistence/canonical-projections.ts:818:26)
+at async <anonymous> (src/core/persistence/canonical-projections.ts:839:109)
+at async <anonymous> (src/core/persistence/page-prepare.ts:1407:87)
+at async <anonymous> (src/core/persistence/valid-time-advisory.ts:23:27)
+```
+
+Root code is `src/core/persistence/canonical-projections.ts:607-610`, `insertCanonicalTimeline`. This persistence stop is journal-owned. It remains after cd4; no expectation was changed.
+
+## Get root frame
+
+`get_page` reaches the concrete next stop:
+
+```
+at loadPageTrust (src/core/eligibility/stamp.ts:47:61)
+at pageTrustForRead (src/core/ops/get-page-projection.ts:230:24)
+```
+
+Member: `readPageTrustRows`, capability `pages`. This is a page/read member stop, not a journal change.
+
+## Remember root frame
+
+CLI remember first reaches `runPersistenceEffects` at `src/core/persistence/effects.ts:954`, which calls `requireLegacyPart5Sql(engine, 'hasRearmableTargets')`. Rust assigns `hasRearmableTargets` to `persistence_journal` at `src/core/rust-engine/members/persistence.ts:27`; it rejects before the operation can settle.
+
+The CLI diagnostic additionally records downstream raw-SQL refusals such as `findCrossEntityDuplicates` at `src/core/facts/cross-entity-duplicate.ts:184:36`, but the named first gate reported to the operation is `hasRearmableTargets`.
+
+## Guard fix verification
+
+Both requested guard commands now pass at cd4:
+
+- `bun run check:engine-sql-dynamic`: `ok (300 files)`
+- `bun run check:core-world-reads`: `ok (load_config 108, process_env 594, fs_import 606, module_collection 272, spawn_import 123, process_global 58, als_store 63)`
+
+No guard finding persists.
+
+## Raw evidence
+
+- Matrix command log: `/var/tmp/c1r3/matrix076-rust-run.log`
+- Matrix outputs: `/var/tmp/c1r3/matrix076/rust`
+- Import and get scratch stack: `/var/tmp/c1r3/stack076-targeted.stderr`
+- Remember diagnostic: `/var/tmp/c1r3/stack076-remember.json`
+- Guard logs: `/var/tmp/c1r3/guard076`

@@ -1,0 +1,50 @@
+# C1 matrix075 — exact root refusal and inherited guard results
+
+## Root refusal (new scratch-only one-page MCP reproduction)
+
+The failed `put_page` reaches the concrete raw-SQL caller:
+
+- `src/core/persistence/canonical-projections.ts:607-610`
+- Function: `insertCanonicalTimeline(tx, pageId, entries)`
+- Statement: `INSERT INTO timeline_entries ... SELECT ... jsonb_to_recordset(...) ... ON CONFLICT ... DO NOTHING`
+
+The diagnostic refusal output includes that SQL prefix, followed by:
+
+```
+at pipelined (.../src/core/page-state/transactions.ts:475:50)
+at async guardFenceRows (.../src/core/trust/fence-guard.ts:77:9)
+at async <anonymous> (.../src/core/persistence/canonical-projections.ts:818:26)
+at async <anonymous> (.../src/core/persistence/canonical-projections.ts:839:109)
+at async <anonymous> (.../src/core/persistence/page-prepare.ts:1407:87)
+at async pipelined (.../src/core/page-state/transactions.ts:475:50)
+at async <anonymous> (.../src/core/persistence/page-prepare.ts:1400:32)
+at async <anonymous> (.../src/core/persistence/valid-time-advisory.ts:23:27)
+```
+
+This is a current probe result, not an inference from the wrapper. The page uses canonical timeline projection. The refusal occurs before the landed typed `readValidTimeAdvisoryRow` at valid-time-advisory.ts:25.
+
+Raw evidence:
+- `/var/tmp/c1r3/stack075-single-import.stderr`
+- `/var/tmp/c1r3/stack075-single-import.stdout`
+
+## Inherited guards
+
+The requested current guard commands fail outside the a262 journal change:
+
+### Dynamic SQL: 7 failures
+
+- `src/core/engine-sql/facts-purge.ts`: lines 215, 219, 231, 234 (composed literal `$n` placeholders)
+- `src/core/engine-sql/persistence-idle-probe.ts`: line 28 (`trustedSql(REFRESH_BARRIER_MAX_WAIT_EXPR_SQL)` not treated as constant)
+- `src/core/engine-sql/persistence-owner-scans.ts`: line 56 (composed literal `$n` placeholder)
+- `src/core/engine-sql/persistence-state.ts`: line 68 (composed literal `$n` placeholder)
+
+### Core world reads: 1 failure
+
+- `src/core/engine-capability-refusal.ts`: `module_collection`, baseline 0, actual 1.
+
+All eight guard inputs (the four dynamic files, core-world failure file, both scanners, and baseline) have identical blob IDs at `1508...` and `a262...`; the failures are inherited, not introduced by the landed journal range.
+
+## Guard test case results
+
+- `bun test test/scripts/engine-sql-dynamic.test.ts`: 22 pass, 0 fail.
+- `bun test test/scripts/check-core-world-reads.test.ts`: 7 pass, 0 fail.

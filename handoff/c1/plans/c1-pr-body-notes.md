@@ -273,3 +273,42 @@ The first post-fix aggregate at48a7completed188seconds110/1/1:twofurtherBunmatch
 ## Final EMBER-c1-057 CHECKPOINT
 
 Finalpushedaf36671a241ebe757cf3afe9bccc9a7433e19f83 aggregate111pass/0fail/1skip,185seconds,typecheck18seconds,GBRAIN_VERIFY_TIMEOUT600supportednoedit. All112finished. check:regen-allpassed. Exactapprovedcensusata4062875pass53skip47todo5inheritedfail;test-onlycompilefixesaftercensusnotrerun,productionbyteidentical. Twofailedcompilegateattemptsremainrecorded. BothPGclustersstoppedandtemporarytrustremovedverified. NoPR,noactualbranchmerge,noSlack,nativeRustormemberchange;0VMsstarted0left. Namedchronologylossverbatimpreservedabove.
+# C1 carry PR notes
+
+## Current evidence boundary
+Carry endpoint slice head: c39fc3a395. Current pushed carry: 520df2313a6c0b73a95eba3de3b8a7cd01aa652c.
+Slice 1 is pushed, not accepted. Slice 2 must wait for acceptance.
+
+## Named secret-scan item pending 7b sync
+EMBER-c1-070: no extra pins and no carry fix. Main independently reproduced nine findings against master policy and verified that five extra findings come from carry's older copies of 7b-owned files. Current 7b head 4d50c4df79 rewrites the flagged formatting/constant/field order; no credential findings there. Keep this item until main relays the 7b sync; do not merge 7b independently.
+- rust/crates/gbrain-store/src/facts/conversation_reads.rs:674 — env.kv (scanner added-line185), JSON source_session expression.
+- rust/crates/gbrain-store/src/persistence/failed_write_scans.rs:89 — env.kv, JSON batch_key expression.
+- rust/crates/gbrain-store/src/trust/belief_purge_mirror.rs:216 — env.kv, JSON subject_key expression.
+- rust/crates/gbrain-store/tests/repair_scans_7375.rs:17 — env.kv.rust, fixed fixture principal identity.
+- test/part7b-74-b-callers.test.ts:53 — env.kv, fixed fixture source_session expression.
+The three known fixture locations remain the separate base-pin PR route owned by main. Carry already adopts exact pin commits. The prior scanner reads origin/master31059ba37177c502280c911d0b6c1e02bc70c593 under --policy-from base; its nine findings comprise four at the three known locations plus five extra.
+
+## Named doctor limit
+fact_take_vectors retains raw source-list and fact-vector aggregate reads in src/commands/doctor/checks/vector-coverage.ts:44,46. Carry owns this deferred limit. README records it; source-list-only routing does not reach PGLite output.
+
+## Journal provisional probe boundary
+Probe journal1508dc619a only. Label journal-owned stops provisional pending LINK-STATUS-1. No MCP import/remember expected-stop edits from this probe. Wait for main to relay pushed VALID-TIME-1, LINK-STATUS-1 and LINKS-REARM-1, then remeasure MCP import/remember on that journal head plus carry plus queue.
+
+## Journal LINKS-WORKER-1 (EMBER-c1-072, corrected 073/077)
+EMBER-c1-077: remember is not a mention-link operation. Do not label CLI/MCP remember with LINKS-WORKER-1. Report its own member/file:line. Earlier-version replacement refusal is journal-owned remember-supersede work after LINKS-A. CLI hasRearmableTargets remains a separate journal gate. Journal order GUARD-FIX-2 -> carry2ceb sync -> ORDER-MODEL -> LINKS-A; do not wait.
+EMBER-c1-073 correction: journal reports its unpushed write fixes commit pages but Rust mention-link effects stay queued because the background effect worker refuses at effects.ts:954 requireLegacyPart5Sql (member hasRearmableTargets, engine_capability_missing/raw_sql), before any effect runs. This is a capability gate, not a raw statement. Journal owns the fix. Never claim Rust links settle. Wait for main's pushed-head relay before remeasuring or changing expected stops; record queued links as provisional with this finding.
+
+## PR 11505 integration warning (EMBER-c1-074)
+PR https://github.com/garrytan/gbrain/pull/11505 is parked by Minder, not held for a Garry A/B; do not adopt without main relay. The readPageTrustRows decision belongs to main. Merge-tree with public head b6d99c1230 auto-merges src/core/ops/search.ts but introduces up-front requireLegacyPart5Sql(ctx.engine, 'search'/'query') guards. Those guards would refuse Rust MCP endpoints that carry now serves. EMBER-c1-076: backup head892164f70e (vorflux/11505-a1-local) removes those guards and uses src/core/search/rust-search-op.ts runSearchOp, preserving policy and holding writes until the call answers. The re-cut after PR11629 uses the backup version. Check search/query behavior against whichever PR11505 head actually lands; do not assume b6d99c1230.
+Six content conflicts at b6d99c1230: internal/docs/designs/rust-engine/status.md; src/core/rust-engine/store-members/aliases.ts; src/core/rust-engine/store-members/cli-reads-import.ts; src/core/rust-engine/store-members/vectors.ts; src/shadow/adapter-digests.generated.ts; test/engine-parity/coverage.tsv. Recheck all six against the head that lands. The member-access.ts hunk auto-merges at b6d99c1230; that head does not touch src/core/search/retrieval-coverage.ts.
+
+## Read-only PR 11505 adapter estimate (EMBER-c1-074)
+Detached scratch only: exact readPageTrustRows adapter +17/-1 in cli-reads-import.ts, plus one READ_MEMBERS entry. PR tests: test/engine-parity/page-trust-rows.test.ts (1/0, native compared) and test/rust-engine-page-trust-seeded.test.ts (3/0). Cloned seeded Rust CLI search/get succeed; query succeeds with degraded embed_timeout. No SQL parity claim. Full-tree merge-tree still conflicts in cli-reads-import.ts and other existing paths. Nothing adopted or pushed.
+
+## Pending privacy review
+EMBER-c1-066 slice2 authorizes grant-aware remote saved-facts admission, no new member, <=220 production lines, after slice1 acceptance. Reuse existing facts world-plus-grant admission; do not copy grant rules. When implemented, explicitly name it for Garry's same-day privacy review and the cross-family reviewer. This access-logic change is NOT implemented yet.
+
+## EMBER-c1-078 ownership correction and 079 rotation
+All five gate failures are carry-owned C1 history, not queue/journal ownership. Queue branches carry16960f7573; journal contains carryaf36671a24. Carry7bbasecb7f780e47 is132commitsbehind4d50c4df79. Three7bfixes:e551d59db1(no-valid allowlist),7f255178c3(refusal),ff090c4f93(refreshaudit). Carrytouchesrefusal2503be3d0d,6ee719e103,e4448cc166,6ab0e672f9,9289ad9594;refresh311f92eafc;CLI366665c6b0. Fold-hook source regression needsbisect. Whoami capabilitytext andsalience digits are byte-identical findings, NOT normalizationtargets.
+Successor owns078(b) read-only7bmerge measurement andintroducingcarrybisects, then078(c)grantaware savedfacts220line privacy slice. Neither started by this rotation; an exploration task for(b)wasqueuedthen canceled before execution at079. Nevermerge7bintocarrywithoutrelay.
+078(a)adopted15be033add: exactreadPageTrustRows adapter+17/-1 plusoneREAD_MEMBERSline fromPR11505b6d99c, exacttwotests. Whichever ofC1orPR11505landsseconddropstheduplicate. NoPRoperationauthorized.

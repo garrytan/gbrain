@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-page-trust-seeded.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+SyntaxError: Export named 'readPageTrustRows' not found in module '/code/wt/carry/src/core/rust-engine/store-members/cli-reads-import.ts'.
+-------------------------------
+
+
+test/engine-parity/page-trust-rows.test.ts:
+
+ 0 pass
+ 1 filtered out
+ 1 fail
+ 1 error
+Ran 1 test across 2 files. [450.00ms]

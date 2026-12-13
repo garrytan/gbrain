@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-page-trust-seeded.test.ts:
+(pass) readPageTrustRows on a seeded store > the shadow runner's comparison-only copy refuses too: a flag it cannot see would read as a divergence [0.81ms]
+
+test/engine-parity/page-trust-rows.test.ts:
+
+ 1 pass
+ 3 filtered out
+ 0 fail
+ 3 expect() calls
+Ran 1 test across 2 files. [469.00ms]

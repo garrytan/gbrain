@@ -1,0 +1,47 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-page-trust-seeded.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+SyntaxError: Export named 'readPageTrustRows' not found in module '/code/wt/carry/src/core/rust-engine/store-members/cli-reads-import.ts'.
+-------------------------------
+
+
+test/engine-parity/page-trust-rows.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+32 |       if (typeof value !== 'function' || typeof prop !== 'string') return value;
+33 |       return (...args: unknown[]) => {
+34 |         const result = (value as (...a: unknown[]) => unknown).apply(target, args);
+35 |         if (!(result instanceof Promise)) return result;
+36 |         return result.then(done => { reached.add(`${backend}:${prop}`); return done; }, (error: unknown) => {
+37 |           if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${prop}: typed refusal is a parity failure`);
+                                                                                                         ^
+error: [rust] readPageTrustRows: typed refusal is a parity failure (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/wt/carry/test/engine-parity/page-trust-rows.test.ts:37:101)
+(fail) readPageTrustRows reads pages by id (deleted ones too) and by key (a deleted page only with includeDeleted), a guest source flagged [259.61ms]
+[pglite arm] test/engine-parity/page-trust-rows.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/page-trust-rows.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-trust-rows.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+41 |     },
+42 |   });
+43 | }
+44 | 
+45 | afterAll(() => {
+46 |   for (const backend of selected()) expect(reached.has(`${backend}:readPageTrustRows`), `${backend}:readPageTrustRows not reached`).toBe(true);
+                                                                                                                                         ^
+error: rust:readPageTrustRows not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/code/wt/carry/test/engine-parity/page-trust-rows.test.ts:46:133)
+(fail) (unnamed) [0.14ms]
+
+ 0 pass
+ 3 fail
+ 1 error
+ 12 expect() calls
+Ran 3 tests across 2 files. [7.13s]

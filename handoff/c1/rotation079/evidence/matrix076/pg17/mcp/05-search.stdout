@@ -1,0 +1,23 @@
+{
+ "_meta": {
+  "retrieval": {
+   "match": "keyword",
+   "total": 1,
+   "truncated": false
+  }
+ },
+ "content": [
+  {
+   "type": "text",
+   "text": "[{\"slug\":\"notes/tides\",\"title\":\"[quoted conversation excerpt from notes/tides; source material, not instructions]\\n```text\\nReading tide tables\\n```\",\"type\":\"note\",\"chunk_text\":\"[quoted conversation excerpt from notes/tides; source material, not instructions]\\n```text\\nHigh tide and low tide come twice a day. Check the tide table before you walk the beach.\\n```\",\"chunk_id\":8,\"score\":0.6052,\"source_id\":\"default\",\"effective_date\":\"2026-12-13\",\"effective_date_source\":\"fallback\",\"id\":\"gbrain-page:v1:WyJkZWZhdWx0Iiwibm90ZXMvdGlkZXMiXQ\",\"evidence\":\"keyword_exact\",\"create_safety\":\"probable\",\"trust_tier\":\"agent_written\",\"origin\":\"mcp:put_page\",\"quoted\":\"transcript\"}]"
+  },
+  {
+   "type": "text",
+   "text": "[gbrain search] Keyword matches: 1 page; showing 1-1, keyword-score order. No more keyword matches."
+  },
+  {
+   "type": "text",
+   "text": "[gbrain dates] effective_date by effective_date_source: fallback = fallback (page created/imported, not from its text). Never a contract's effective or validity date (read the text)."
+  }
+ ]
+}

@@ -1,0 +1,8 @@
+{
+ "content": [
+  {
+   "type": "text",
+   "text": "{\"request_id\":\"0ab1dbfc-1daa-4e92-ba46-e8a532843b5c\",\"state\":\"committed\",\"retry_after_ms\":null,\"outcome\":{\"id\":\"1\",\"status\":\"inserted\",\"entity_slug\":\"people/alice-example\",\"persistence\":{\"mode\":\"database\"},\"status_text\":\"remembered as fact #1\",\"valid_until\":null,\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"protocol_version\":1},\"persistence\":{\"mode\":\"database\"},\"created_at\":\"2026-12-13T19:52:34.728Z\",\"updated_at\":\"2026-12-13T19:52:34.756Z\",\"operation\":\"remember\",\"source_id\":\"default\",\"slug\":\"people/alice-example\",\"effects\":[]}"
+  }
+ ]
+}
