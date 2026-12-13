@@ -1,0 +1,2 @@
+$ bun scripts/check-readme-append.ts
+check-readme-append: ok (README.md unchanged since merge base)

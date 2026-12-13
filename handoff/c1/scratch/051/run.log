@@ -1,0 +1,20 @@
+2043 |             if (errorData.elicitations) {
+2044 |                 return new UrlElicitationRequiredError(errorData.elicitations, message);
+2045 |             }
+2046 |         }
+2047 |         // Default to generic McpError
+2048 |         return new McpError(code, message, data);
+                      ^
+McpError: MCP error -32000: Connection closed
+ code: -32000,
+ data: undefined,
+
+      at fromError (/code/garrytan/gbrain/node_modules/@modelcontextprotocol/sdk/dist/esm/types.js:2048:16)
+      at _onclose (/code/garrytan/gbrain/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/protocol.js:267:32)
+      at <anonymous> (/code/garrytan/gbrain/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/protocol.js:227:18)
+      at <anonymous> (/code/garrytan/gbrain/node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js:85:22)
+      at emit (node:events:103:22)
+      at #maybeClose (node:child_process:841:16)
+      at #handleOnExit (node:child_process:571:72)
+
+Bun v1.4.5 (Linux x64)

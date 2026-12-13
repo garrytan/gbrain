@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-shared-evidence.test.ts:
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [9.66ms]
+(pass) doctor capability evidence > builds the fixed unknown warning only for a capability refusal [3.57ms]
+(pass) doctor capability evidence > memory_writeback refusal stays unknown while ordinary fallback preserves its old off result [10.51ms]
+(pass) doctor capability evidence > unattended maintenance refusal is unknown while ordinary config fallback remains its legacy result [9.06ms]
+
+ 4 pass
+ 0 fail
+ 21 expect() calls
+Ran 4 tests across 1 file. [711.00ms]

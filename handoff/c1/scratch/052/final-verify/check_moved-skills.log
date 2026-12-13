@@ -1,0 +1,2 @@
+$ bun scripts/check-moved-skills.ts
+GBRAIN_CHECK_SKIPPED: skills/moved-skills.json names no destination yet

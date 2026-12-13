@@ -1,0 +1,105 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-git-evidence.test.ts:
+  Setting up brain schema (v350)...
+60 |       if (property === 'readDoctorSources') return async () => { throw capabilityMissing('raw_sql', 'roots_live_ordered', 'unknown'); };
+61 |       const value = Reflect.get(target, property, receiver);
+62 |       return typeof value === 'function' ? value.bind(target) : value;
+63 |     },
+64 |   }) as unknown as BrainEngine)) as Check[];
+65 |   expect(checks.map(check => check.name)).toEqual(gitWriterEntry.emits);
+                                               ^
+error: expect(received).toEqual(expected)
+
+- [
+-   "checkout_lagging",
+-   "dirty_age",
+-   "commits_outside_source_root",
+-   "quarantined_changes",
+- ]
++ []
+
+- Expected  - 6
++ Received  + 1
+
+      at <anonymous> (/code/c1-056-git/test/c1-doctor-git-evidence.test.ts:65:43)
+(fail) checkout source refusal does not say zero checkouts [5.03ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support late doctor Git evidence yet (it needs the raw_sql capability).
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=late doctor Git evidence capability=raw_sql outcome=unknown written=unknown",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/c1-056-git/src/core/ops/contract.ts:206:13)
+      at <anonymous> (/code/c1-056-git/test/c1-doctor-git-evidence.test.ts:32:78)
+      at sourceRoots (/code/c1-056-git/src/commands/doctor/checks/git-convergence.ts:316:32)
+      at gitConvergenceCheck (/code/c1-056-git/src/commands/doctor/checks/git-convergence.ts:329:23)
+      at runGitConvergence (/code/c1-056-git/src/commands/doctor/checks/git-convergence.ts:514:23)
+      at <anonymous> (/code/c1-056-git/test/c1-doctor-git-evidence.test.ts:70:44)
+(fail) git convergence late mirror evidence warns while the independent marker still runs [1.34ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support late doctor Git evidence yet (it needs the raw_sql capability).
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=late doctor Git evidence capability=raw_sql outcome=unknown written=unknown",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/c1-056-git/src/core/ops/contract.ts:206:13)
+      at <anonymous> (/code/c1-056-git/test/c1-doctor-git-evidence.test.ts:32:78)
+      at sourceRoots (/code/c1-056-git/src/commands/doctor/checks/git-convergence.ts:316:32)
+      at repositories (/code/c1-056-git/src/commands/doctor/checks/foreign-writers.ts:131:49)
+      at runForeignWriters (/code/c1-056-git/src/commands/doctor/checks/foreign-writers.ts:330:36)
+      at <anonymous> (/code/c1-056-git/test/c1-doctor-git-evidence.test.ts:76:45)
+(fail) foreign writer pending-effect refusal cannot report no foreign writers [1.00ms]
+
+ 0 pass
+ 3 fail
+ 1 expect() calls
+Ran 3 tests across 1 file. [2.33s]

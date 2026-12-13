@@ -1,0 +1,2 @@
+$ bash scripts/check-cli-executable.sh
+OK: src/cli.ts is git-tracked as executable (100755)

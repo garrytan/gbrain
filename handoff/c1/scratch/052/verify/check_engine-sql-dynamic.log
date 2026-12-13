@@ -1,0 +1,11 @@
+$ bun scripts/check-engine-sql-dynamic.ts
+FAIL: src/core/engine-sql/retrieval-state.ts:7 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+FAIL: src/core/engine-sql/retrieval-state.ts:41 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+FAIL: src/core/engine-sql/retrieval-state.ts:42 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+Why:  engine-sql binds every value as a parameter and splices only constant text; composed $n, expanded IN lists and raw interpolation are how injection and unbounded prepared-statement caches start (CQ3 / EO8).
+See:  docs/ci-guards.md#engine-sql-dynamic-sql
+check-engine-sql-dynamic: 3 violation(s)
+error: script "check:engine-sql-dynamic" exited with code 1

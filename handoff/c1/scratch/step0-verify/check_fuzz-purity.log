@@ -1,0 +1,2 @@
+$ bash scripts/check-fuzz-purity.sh
+[check-fuzz-purity] OK — 2 pure-fuzz target(s) verified clean.

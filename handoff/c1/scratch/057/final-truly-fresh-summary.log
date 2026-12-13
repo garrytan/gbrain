@@ -1,0 +1,46 @@
+{
+  "base": "/var/tmp/c1/057/final-fresh-cd5anyh8",
+  "head": "a406a0de4698899103a2c807de9a94d63c86dcac",
+  "results": [
+    {
+      "arm": "rust",
+      "step": "init",
+      "rc": 0,
+      "stdout_bytes": 7948,
+      "stderr_bytes": 684
+    },
+    {
+      "arm": "rust",
+      "step": "doctor",
+      "rc": 1,
+      "stdout_bytes": 186444,
+      "stderr_bytes": 559,
+      "checks": 316,
+      "warnings": 189,
+      "failures": [
+        "minions_migration"
+      ],
+      "complete": false,
+      "fallback": false
+    },
+    {
+      "arm": "pglite",
+      "step": "init",
+      "rc": 0,
+      "stdout_bytes": 7935,
+      "stderr_bytes": 868
+    },
+    {
+      "arm": "pglite",
+      "step": "doctor",
+      "rc": 0,
+      "stdout_bytes": 102703,
+      "stderr_bytes": 559,
+      "checks": 314,
+      "warnings": 0,
+      "failures": [],
+      "complete": true,
+      "fallback": false
+    }
+  ]
+}

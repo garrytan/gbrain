@@ -1,0 +1,2 @@
+$ bash scripts/check-trailing-newline.sh
+trailing-newline check: ok (10501 files)

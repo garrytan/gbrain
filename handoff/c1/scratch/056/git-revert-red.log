@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-doctor-served-routes.test.ts:
+  Setting up brain schema (v350)...
+(pass) doctor served source routes retain source ordering and archived filters [129.88ms]
+[pglite arm] test/engine-parity/c1-doctor-served-routes.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-doctor-served-routes.test.ts: 0 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+ 4 expect() calls
+Ran 1 test across 1 file. [2.50s]

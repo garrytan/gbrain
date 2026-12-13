@@ -1,0 +1,20 @@
+bun test v1.4.5 (a7733435c)
+
+test/test-reads-source-smell.test.ts:
+(pass) #3665 — tests that read src/ text need a tagged justification > every test-reads-source-ok marker carries a category tag [0.43ms]
+(pass) #3665 — tests that read src/ text need a tagged justification > no new unjustified src/ read sites (per-file exact-count ratchet) [0.05ms]
+(pass) #3665 — tests that read src/ text need a tagged justification > the ratchet only shrinks (stale counts must be lowered) [0.03ms]
+(pass) source-read detector fixtures > detects same-line literal path [0.16ms]
+(pass) source-read detector fixtures > detects multi-line read call [0.11ms]
+(pass) source-read detector fixtures > detects join(...) with a 'src' segment [0.07ms]
+(pass) source-read detector fixtures > detects Bun.file(...) [0.10ms]
+(pass) source-read detector fixtures > detects readFile and fs.promises.readFile [0.06ms]
+(pass) source-read detector fixtures > detects constant holding a src path, followed transitively [0.13ms]
+(pass) source-read detector fixtures > a tagged marker justifies the read; non-src reads are not sites [0.14ms]
+(pass) source-read detector fixtures > an untagged new read fails with the full diagnostic [0.13ms]
+(pass) source-read detector fixtures > a new pin in a grandfathered file fails; a dropped count is stale [0.09ms]
+
+ 12 pass
+ 0 fail
+ 24 expect() calls
+Ran 12 tests across 1 file. [2.75s]

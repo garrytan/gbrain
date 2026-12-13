@@ -1,0 +1,3 @@
+$ bash scripts/check-gateway-routed-no-direct-anthropic.sh
+OK: gateway-routed files have no direct Anthropic SDK construction
+    (guarded: src/core/cycle/synthesize.ts src/core/think/index.ts)

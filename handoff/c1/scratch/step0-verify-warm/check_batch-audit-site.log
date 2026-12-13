@@ -1,0 +1,2 @@
+$ bash scripts/check-batch-audit-site.sh
+OK: all auditSite literals match BATCH_AUDIT_SITES enum

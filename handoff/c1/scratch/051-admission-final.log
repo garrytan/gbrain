@@ -1,0 +1,112 @@
+bun test v1.4.5 (a7733435c)
+
+test/rust-engine-member-access.test.ts:
+19 |     for (const member of served) {
+20 |       const sets = [READ_MEMBERS.has(member), WRITE_MEMBERS.has(member), SELF_ADMITTED_MEMBERS.has(member)].filter(Boolean).length;
+21 |       if (sets === 0) unlisted.push(member);
+22 |       if (sets > 1) twice.push(member);
+23 |     }
+24 |     expect({ unlisted, twice }).toEqual({ unlisted: [], twice: [] });
+                                     ^
+error: expect(received).toEqual(expected)
+
+  {
+    "twice": [],
+-   "unlisted": [],
++   "unlisted": [
++     "readMentionIndexStatus",
++     "recountMentionIndexStatus",
++     "countMentionDueSince",
++     "countIndexDuePagesTyped",
++     "insertAccessReadLogRows",
++     "pruneAccessReadLogRows",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 8
+
+      at <anonymous> (/var/tmp/c1/051-test/stack/test/rust-engine-member-access.test.ts:24:33)
+(fail) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.91ms]
+24 |     expect({ unlisted, twice }).toEqual({ unlisted: [], twice: [] });
+25 |   });
+26 | 
+27 |   test('every listed member is a served member of the engine', () => {
+28 |     const stale = [...READ_MEMBERS, ...WRITE_MEMBERS, ...SELF_ADMITTED_MEMBERS].filter((member) => !served.includes(member));
+29 |     expect(stale).toEqual([]);
+                       ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "hasRearmableTargets",
++   "readSourceMovementRows",
++   "readLiveSyncJobId",
++   "listReservationsAfter",
++   "listSourceBindingsForMovement",
++   "listHostCheckoutBindings",
++   "listOwnerRecoveryHeads",
++   "listOverdueHeldWrites",
++   "readRefreshBarrierMaxWaitMs",
++   "worktreeRecoveryBlocked",
++   "listManagedSyncBacklogHeaders",
++   "readStoredConfigValue",
++   "listUnreviewedJobs",
++   "getJob",
++   "listJobs",
++   "readJobInsight",
++   "readJobSpendTree",
++   "readJobStats",
++   "readQueueFamilyStats",
++   "countTtlCancelledByName",
++   "readWaitingScopeState",
++   "countLeasePressure",
++   "countRecentCompletedJobs",
++   "listRecentFailedJobErrors",
++   "hasOverdueWatchdogSuspect",
++   "requireSynchronousCommit",
++   "findActiveSingleFact",
++   "findActiveUnlinkedFactCopy",
++   "listSingleFactMetadata",
++   "readAdmissionSource",
++   "readJournalLimitRows",
++   "readWriteRequestsByRequestIds",
++   "readCounterRows",
++   "readAdmissionRate",
++   "sharedSkillPackTablePresent",
++   "listNotifierHostSourceRows",
++   "holdsNotifierLease",
++   "claimNotifierLease",
++   "releaseNotifierLease",
++   "promoteDelayedJobs",
++   "deleteTerminalJob",
++   "claimNextJob",
++   "renewJobLease",
++   "completeJob",
++   "failJob",
++   "cancelJobs",
++   "pauseJob",
++   "resumeJob",
++   "failEffectRow",
++   "retireSupersededFact",
++   "releaseUnpublishedClaim",
++   "startWriteRequestPublication",
++   "lockOverdueHold",
++   "lockPublicationSource",
++   "lockWriteRequestForPublication",
++ ]
+
+- Expected  - 1
++ Received  + 57
+
+      at <anonymous> (/var/tmp/c1/051-test/stack/test/rust-engine-member-access.test.ts:29:19)
+(fail) Rust engine member access > every listed member is a served member of the engine [2.30ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.26ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.06ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.06ms]
+
+ 3 pass
+ 2 fail
+ 9 expect() calls
+Ran 5 tests across 1 file. [221.00ms]
+admission rc=1

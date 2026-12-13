@@ -1,0 +1,4 @@
+$ bash scripts/check-plugin-tree.sh
+generate-plugin-tree: 2 persona variant(s) → /tmp/gbrain-plugin-tree-6CudGw/plugin-variants
+generate-plugin-tree: 72 skills, 156 files → /tmp/gbrain-plugin-tree-6CudGw/plugin
+check-plugin-tree: OK (committed plugin/ + plugin-variants/ trees match the generator)

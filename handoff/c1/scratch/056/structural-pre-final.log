@@ -1,0 +1,2 @@
+FAIL: scripts/structural-suites.tsv is stale (test suites changed shape).
+      Regenerate and commit: bun scripts/classify-tests.ts

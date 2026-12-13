@@ -1,0 +1,2 @@
+$ bun scripts/build-rust-engine-status.ts
+wrote /code/garrytan/gbrain/internal/docs/designs/rust-engine/status.md

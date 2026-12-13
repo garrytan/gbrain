@@ -1,0 +1,2 @@
+$ bash scripts/check-compile-autoload.sh
+OK: every bun build --compile invocation carries --no-compile-autoload-bunfig; lazy help modules are literal imports

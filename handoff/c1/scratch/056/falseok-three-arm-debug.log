@@ -1,0 +1,60 @@
++ set -uo pipefail
++ repo=/code/c1-056-falseok
++ base=14e042b9becc2805645b8d56735c2d6373374c23
++ out=/var/tmp/c1/056/falseok-three-arm-proof.log
++ files=(src/commands/doctor/skill-checks.ts src/commands/doctor/checks/data-integrity.ts src/commands/doctor/checks/queue-assets.ts src/commands/doctor/checks/local-edit-adoptions.ts)
++ titles=(skill-preconditions-refusal-never-means-empty-corpus skill-precondition-ordinary-accessor-defaults-unchanged modality-refusal-is-unknown-not-old-schema unified-enabled-refusal-is-unknown-not-pre-migration image-census-refusal-emits-image-warning-and-retains-ocr ocr-counter-refusal-is-not-ocr-not-in-use local-edit-adoption-capability-refusal-is-warning-not-ok local-edit-adoption-ordinary-error-stays-informational)
+++ mktemp -d /var/tmp/c1/056/falseok-proof.XXXXXX
++ backup=/var/tmp/c1/056/falseok-proof.nn03QO
++ for file in "${files[@]}"
+++ dirname src/commands/doctor/skill-checks.ts
++ mkdir -p /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor
++ cp /code/c1-056-falseok/src/commands/doctor/skill-checks.ts /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/skill-checks.ts
++ for file in "${files[@]}"
+++ dirname src/commands/doctor/checks/data-integrity.ts
++ mkdir -p /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/checks
++ cp /code/c1-056-falseok/src/commands/doctor/checks/data-integrity.ts /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/checks/data-integrity.ts
++ for file in "${files[@]}"
+++ dirname src/commands/doctor/checks/queue-assets.ts
++ mkdir -p /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/checks
++ cp /code/c1-056-falseok/src/commands/doctor/checks/queue-assets.ts /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/checks/queue-assets.ts
++ for file in "${files[@]}"
+++ dirname src/commands/doctor/checks/local-edit-adoptions.ts
++ mkdir -p /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/checks
++ cp /code/c1-056-falseok/src/commands/doctor/checks/local-edit-adoptions.ts /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/checks/local-edit-adoptions.ts
++ trap restore_current_trap EXIT
++ :
+++ test -f /var/tmp/addons/c1-merge-dfa5.node
+++ echo present
++ printf 'addon=%s\n' present
+++ pg_isready -h 127.0.0.1 -p 55432 -d gbrain_c1_test
+++ echo ready
+++ pg_isready -h 127.0.0.1 -p 55433 -d gbrain_c1_test
+++ echo ready
++ printf 'pg17=%s pg16=%s\n' ready ready
++ stage=baseline-owned-production
++ expect=red
++ install_base
++ for file in "${files[@]}"
++ git -C /code/c1-056-falseok show 14e042b9becc2805645b8d56735c2d6373374c23:src/commands/doctor/skill-checks.ts
++ for file in "${files[@]}"
++ git -C /code/c1-056-falseok show 14e042b9becc2805645b8d56735c2d6373374c23:src/commands/doctor/checks/data-integrity.ts
++ for file in "${files[@]}"
++ git -C /code/c1-056-falseok show 14e042b9becc2805645b8d56735c2d6373374c23:src/commands/doctor/checks/queue-assets.ts
++ for file in "${files[@]}"
++ git -C /code/c1-056-falseok show 14e042b9becc2805645b8d56735c2d6373374c23:src/commands/doctor/checks/local-edit-adoptions.ts
++ run_all_arms
++ local failed=0
++ run_arm pglite 0
+/var/tmp/c1/056/run-falseok-three-arm-proof.sh: line 45: arm: unbound variable
++ restore_current_trap
++ restore_current
++ for file in "${files[@]}"
++ cp /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/skill-checks.ts /code/c1-056-falseok/src/commands/doctor/skill-checks.ts
++ for file in "${files[@]}"
++ cp /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/checks/data-integrity.ts /code/c1-056-falseok/src/commands/doctor/checks/data-integrity.ts
++ for file in "${files[@]}"
++ cp /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/checks/queue-assets.ts /code/c1-056-falseok/src/commands/doctor/checks/queue-assets.ts
++ for file in "${files[@]}"
++ cp /var/tmp/c1/056/falseok-proof.nn03QO/src/commands/doctor/checks/local-edit-adoptions.ts /code/c1-056-falseok/src/commands/doctor/checks/local-edit-adoptions.ts
++ rm -rf /var/tmp/c1/056/falseok-proof.nn03QO

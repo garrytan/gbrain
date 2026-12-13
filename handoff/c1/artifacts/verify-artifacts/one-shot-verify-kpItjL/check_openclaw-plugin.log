@@ -1,0 +1,5 @@
+$ bun scripts/generate-openclaw-context-engine-plugin.ts --check
+Slim OpenClaw context-engine plugin is out of date:
+  - Drift in index.js (on disk: 662999 B, generated: 663033 B)
+Run: bun run build:openclaw-plugin
+error: script "check:openclaw-plugin" exited with code 1

@@ -1,0 +1,4 @@
+   // Engine-backed precondition context. Read-only COUNT/getConfig queries;
+         const rows = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
+         const rows = await engine.executeRaw<{ id: string }>(`SELECT id FROM sources ORDER BY id`);
+             ORDER BY s.id`,

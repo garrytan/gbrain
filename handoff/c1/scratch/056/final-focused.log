@@ -1,0 +1,472 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-shared-evidence.test.ts:
+  Setting up brain schema (v350)...
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [2.04ms]
+(pass) doctor capability evidence > builds the fixed unknown warning only for a capability refusal [0.76ms]
+(pass) doctor capability evidence > memory_writeback refusal stays unknown while ordinary fallback preserves its old off result [8.03ms]
+(pass) doctor capability evidence > unattended maintenance refusal is unknown while ordinary config fallback remains its legacy result [92.60ms]
+
+test/doctor-memory-writeback.test.ts:
+  Setting up brain schema (v350)...
+(pass) memory_writeback doctor check > off (default) → quiet ok naming the enable command; audience and postures still reported [7.25ms]
+(pass) memory_writeback doctor check > unrecognized mode → warn with the fix; garbage never enables [3.53ms]
+(pass) memory_writeback doctor check > enabled → ok with resolved bundle + BOTH visibility postures + audience reasons + counter honesty note [22.65ms]
+(pass) memory_writeback doctor check > #5671 explicit private default + HTTP harness receipt → warn naming the remote read-back consequence (on and off) [8.73ms]
+(pass) memory_writeback doctor check > #5671 a declared shared brain keeps private-for-remote quietly (intended posture); world never warns [4.70ms]
+(pass) memory_writeback doctor check > instruction block: current → ok probe; config change → drift warn naming the re-run (OV-A3) [5.81ms]
+(pass) memory_writeback doctor check > AGENTS.override.md present → warn: the codex block is dead (OV-A4) [3.29ms]
+(pass) memory_writeback doctor check > engine-free run (null engine) → honest file-mirror report, never a throw [0.76ms]
+(pass) memory_writeback doctor check > plane drift (DB on, file mirror silent) → warn naming the re-sync — the Stop hook reads the wrong truth [2.04ms]
+(pass) memory_writeback doctor check > a FAILED receipt target warns even when the live probe looks current — the smoke-rollback strip-failure survivor (codex re-review) [6.23ms]
+(pass) memory_writeback doctor check > off but an instruction block is still installed → warn naming the converge command (red-team review) [3.49ms]
+(pass) memory_writeback doctor check > #5557 harvest failures: mostly failed harvests warn with the top error reason [3.84ms]
+(pass) memory_writeback doctor check > #5557 harvest failures: a small failure share stays ok [2.93ms]
+(pass) memory_writeback doctor check > #5557 harvest failures: exactly 20% failed stays ok [2.09ms]
+(pass) memory_writeback doctor check > #5557 harvest failures: exactly 10 finished harvests is enough to judge [2.74ms]
+(pass) memory_writeback doctor check > #5557 harvest failures: too few harvests to judge stays ok [2.69ms]
+(pass) memory_writeback doctor check: capture-lane notices (#6268, #6316) > #6268 a held session file (source never resolved) → warn naming --assign-corpus preview then --apply; the default-off path reports it too [3.23ms]
+(pass) memory_writeback doctor check: capture-lane notices (#6268, #6316) > #6316 OpenClaw compactions that never banked → warn with the top skip; one banked compaction clears it [3.60ms]
+
+test/maintenance-unattended.test.ts:
+(pass) the unattended step list > free and filesystem phases only, plus the bookkeeping GC; never the purge or a paid phase [0.35ms]
+(pass) the unattended step list > the --safe list is free or filesystem tier [0.06ms]
+(pass) the unattended step list > a keyed brain keeps extract_facts with its embedding deferred; the System One slot holds it [0.09ms]
+  Setting up brain schema (v350)...
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] 1 done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) unattended upkeep (pglite, repo-less) > maintain --unattended removes GC rows past retention while a page soft-deleted 100h ago survives [307.36ms]
+Error [preview_changed]: A purge needs --expect <hash> from the preview; nothing was deleted.
+Fix: gbrain maintain --purge
+Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/repair.md#preview-changed
+Error [preview_changed]: The purge set changed since the preview (expected stale0hash00, now 0b4b0b71b5ff); nothing was deleted.
+Fix: gbrain maintain --purge
+Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/repair.md#preview-changed
+(pass) unattended upkeep (pglite, repo-less) > maintain --purge previews, refuses a missing or stale hash, and purges exactly the previewed set [191.28ms]
+(pass) unattended upkeep (pglite, repo-less) > maintain --purge --expect purges the previewed page, not a same-slug page in another source that became eligible after the preview [77.91ms]
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] 1 done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) unattended upkeep (pglite, repo-less) > stamp honesty: a keyed brain keeps last_full_cycle_at and last_source_cycle_at [101.88ms]
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) unattended upkeep (pglite, repo-less) > a 3-source brain runs each global step once per window and each source step once per source [154.45ms]
+(pass) unattended upkeep (pglite, repo-less) > error contract, one test per row > lock held by another cycle: cycle_already_running, exit 0, wait [10.41ms]
+(pass) unattended upkeep (pglite, repo-less) > error contract, one test per row > engine degraded: engine_degraded, exit 0, report [1.09ms]
+(pass) unattended upkeep (pglite, repo-less) > error contract, one test per row > migrations pending: migrations_pending, exit 0, run the migrate fix [1.53ms]
+(pass) unattended upkeep (pglite, repo-less) > error contract, one test per row > low write capacity: the capacity code, exit 0, tell_user_to_run [1.22ms]
+(pass) unattended upkeep (pglite, repo-less) > error contract, one test per row > maintenance.auto=false: maintenance_disabled, exit 0, no fix [1.15ms]
+(pass) unattended upkeep (pglite, repo-less) > error contract, one test per row > autopilot owns upkeep: maintenance_owned_by_autopilot, exit 0, no fix [1.19ms]
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) unattended upkeep (pglite, repo-less) > error contract, one test per row > a step failed: its own code, exit 1; three runs in a row back it off and doctor warns [99.93ms]
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) unattended upkeep (pglite, repo-less) > error contract, one test per row > a cycle that threw three times reads failing until the next clean run clears it [46.83ms]
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) unattended upkeep (pglite, repo-less) > error contract, one test per row > a failing step that is held back afterwards no longer keeps doctor failing [75.34ms]
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] 1 done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) unattended upkeep (pglite, repo-less) > decision D: the embedding cap > embed_daily_usd 0: zero gateway calls, extract_facts included [108.05ms]
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] 1 done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) unattended upkeep (pglite, repo-less) > decision D: the embedding cap > at the default $1 cap the step stops, and doctor shows the spend [39.25ms]
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] 1 done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) unattended upkeep (pglite, repo-less) > decision D: the embedding cap > under the cap the backlog is embedded and the spend recorded [223.32ms]
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] 1 done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+[cycle.resolve_symbol_edges] start
+[cycle.resolve_symbol_edges] done
+[cycle.orphans] start
+[orphans.scan] start
+[orphans.scan] done
+[cycle.orphans] done
+[cycle.bookkeeping_gc] start
+[cycle.bookkeeping_gc] done
+[extract.stale] start
+[extract.stale] 2/2 (100%)
+[extract.stale] 2/2 (100%) done
+[cycle.extract_facts] start
+[cycle.extract_facts] done
+[cycle.recompute_emotional_weight] start
+[cycle.recompute_emotional_weight] 1 done
+[cycle.consolidate] start
+[cycle.consolidate] done
+[cycle.schema_suggest] start
+[cycle.schema_suggest] done
+(pass) unattended upkeep (pglite, repo-less) > review fixes: the embed step and fact deferral > an edited fact on a keyed brain is replaced, not only expired, when upkeep defers its embedding [268.87ms]
+(pass) unattended upkeep (pglite, repo-less) > review fixes: the embed step and fact deferral > two overlapping runs embed once: the second skips the embed step instead of spending the cap again [361.33ms]
+(pass) unattended upkeep (pglite, repo-less) > review fixes: the embed step and fact deferral > the ledger holds the rest of the cap while the step spends, so a run killed mid-step cannot spend it again [57.94ms]
+(pass) unattended upkeep (pglite, repo-less) > review fixes: the embed step and fact deferral > the embed step does not start once the run budget is spent [126.96ms]
+(pass) unattended upkeep (pglite, repo-less) > a purge limited to the previewed pages leaves a page that became eligible afterwards [45.04ms]
+(pass) unattended upkeep (pglite, repo-less) > doctor states with a fixed clock > ok [4.46ms]
+(pass) unattended upkeep (pglite, repo-less) > doctor states with a fixed clock > info on a brain under 48h old with no run [5.82ms]
+(pass) unattended upkeep (pglite, repo-less) > doctor states with a fixed clock > off [3.98ms]
+(pass) unattended upkeep (pglite, repo-less) > doctor states with a fixed clock > autopilot owns [3.10ms]
+(pass) unattended upkeep (pglite, repo-less) > doctor states with a fixed clock > warn overdue, with a free fix on a keyless brain [3.08ms]
+(pass) unattended upkeep (pglite, repo-less) > doctor states with a fixed clock > warn after 3 failures [3.29ms]
+(pass) unattended upkeep (pglite, repo-less) > doctor states with a fixed clock > maintain --status --json shape [3.38ms]
+(pass) unattended upkeep (pglite, repo-less) > doctor states with a fixed clock > cycle_freshness asks consent: [] on a keyless brain [6.66ms]
+
+ 55 pass
+ 0 fail
+ 250 expect() calls
+Ran 55 tests across 3 files. [8.27s]

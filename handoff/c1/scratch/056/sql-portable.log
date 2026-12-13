@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) doctor Route B capability evidence > legacy job authority preserves its production SQL bytes [0.51ms]
+(pass) doctor Route B capability evidence > legacy token grants preserves its production SQL bytes [0.08ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token preserves its production SQL bytes [0.04ms]
+(pass) doctor Route B capability evidence > memory proposals preserves its production SQL bytes [0.03ms]
+(pass) doctor Route B capability evidence > auto chronicle preserves its production SQL bytes [0.04ms]
+(pass) doctor Route B capability evidence > wakeshift preserves its production SQL bytes [0.03ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous preserves its production SQL bytes [0.04ms]
+
+ 7 pass
+ 18 filtered out
+ 0 fail
+ 7 expect() calls
+Ran 7 tests across 1 file. [592.00ms]

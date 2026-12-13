@@ -1,0 +1,2 @@
+$ bash scripts/check-wasm-embedded.sh
+[check-wasm-embedded] OK — compiled binary produced real semantic chunks.

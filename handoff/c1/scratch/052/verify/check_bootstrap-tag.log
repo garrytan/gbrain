@@ -1,0 +1,2 @@
+$ bash scripts/check-bootstrap-tag.sh
+check-bootstrap-tag: ok (2 doc(s) on the 'stable' distribution ref)

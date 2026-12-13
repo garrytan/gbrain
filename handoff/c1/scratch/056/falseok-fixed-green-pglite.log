@@ -1,0 +1,80 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > skill-preconditions-refusal-never-means-empty-corpus [3.78ms]
+
+ 1 pass
+ 7 filtered out
+ 0 fail
+ 7 expect() calls
+Ran 1 test across 1 file. [927.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > skill-precondition-ordinary-accessor-defaults-unchanged [3.58ms]
+
+ 1 pass
+ 7 filtered out
+ 0 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [548.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > modality-refusal-is-unknown-not-old-schema [1.17ms]
+
+ 1 pass
+ 7 filtered out
+ 0 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [613.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > unified-enabled-refusal-is-unknown-not-pre-migration [0.85ms]
+
+ 1 pass
+ 7 filtered out
+ 0 fail
+ 5 expect() calls
+Ran 1 test across 1 file. [550.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > image-census-refusal-emits-image-warning-and-retains-ocr [1.16ms]
+
+ 1 pass
+ 7 filtered out
+ 0 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [549.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > ocr-counter-refusal-is-not-ocr-not-in-use [1.93ms]
+
+ 1 pass
+ 7 filtered out
+ 0 fail
+ 5 expect() calls
+Ran 1 test across 1 file. [568.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > local-edit-adoption-capability-refusal-is-warning-not-ok [0.83ms]
+
+ 1 pass
+ 7 filtered out
+ 0 fail
+ 6 expect() calls
+Ran 1 test across 1 file. [553.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > local-edit-adoption-ordinary-error-stays-informational [0.69ms]
+
+ 1 pass
+ 7 filtered out
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [528.00ms]

@@ -1,0 +1,2 @@
+$ bash scripts/check-worker-lock-renewal-shape.sh
+lock-renewal shape OK (src/core/minions/worker.ts)

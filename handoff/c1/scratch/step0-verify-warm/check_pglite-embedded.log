@@ -1,0 +1,2 @@
+$ bash scripts/check-pglite-embedded.sh
+[check-pglite-embedded] OK — compiled binary served a PGLite query (assets embedded).

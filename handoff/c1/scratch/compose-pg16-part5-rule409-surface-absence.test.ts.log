@@ -1,0 +1,79 @@
+bun test v1.4.5 (a7733435c)
+
+test/part5-rule409-surface-absence.test.ts:
+(pass) Rule409 historical surface fixture is complete, unique, and sorted [0.48ms]
+159 | 
+160 | test('Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists', () => {
+161 |   const currentMethods = new Set(interfaceMethods());
+162 |   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
+163 | 
+164 |   expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART8_82_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED, ...C1_JOURNAL_ALLOWED])].sort());
+                             ^
+error: expect(received).toEqual(expected)
+
+@@ -1,15 +1,18 @@
+  [
+    "admitJob",
+    "advanceEffectRow",
+    "bumpPageRetrievals",
++   "claimNextJob",
+    "claimNotifierLease",
+    "countChunksBySource",
++   "countLeasePressure",
+    "countLivePagesBySource",
+    "countPageChunks",
+    "countPendingProjectionPages",
+    "countRecentChronicleReservations",
++   "deleteTerminalJob",
+    "detachPageOrigin",
+    "findPagesByTitles",
+    "hasGuestSource",
+    "hasPendingAutoChronicleRow",
+    "hasRearmableTargets",
+@@ -25,10 +28,11 @@
+    "listExactRescanChunks",
+    "listFactQuotedPageMatches",
+    "listFactsForPage",
+    "listFileClaimCandidates",
+    "listFileRowsForVerify",
++   "listJobs",
+    "listLiveSlugOrigins",
+    "listMentionSourceIds",
+    "listNotifierHostSourceRows",
+    "listPathTwinSlugs",
+    "listQualifiedSymbolNames",
+@@ -38,10 +42,11 @@
+    "listSynthesisPageBodies",
+    "maxFenceRowNum",
+    "parkEffectRow",
+    "probeTargetRows",
+    "projectionRebuildProgress",
++   "promoteDelayedJobs",
+    "pruneSatisfiedWantedMarkers",
+    "rankEntities",
+    "readAdmittedPageRefs",
+    "readChatUsage",
+    "readChronicleBackfillBatch",
+@@ -79,10 +84,11 @@
+    "readTextMentionPages",
+    "readWindowChunk",
+    "recordNotifierSyncerHost",
+    "releaseNotifierLease",
+    "renameSource",
++   "renewJobLease",
+    "requeueEffectRow",
+    "reserveChronicleJudgeSlot",
+    "retryBusyEffectRow",
+    "retryEffectRow",
+    "scrubGenerationPageRows",
+
+- Expected  - 0
++ Received  + 6
+
+      at <anonymous> (/code/c1-stacktop-probe/test/part5-rule409-surface-absence.test.ts:164:24)
+(fail) Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists [83.94ms]
+
+ 1 pass
+ 1 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [663.00ms]

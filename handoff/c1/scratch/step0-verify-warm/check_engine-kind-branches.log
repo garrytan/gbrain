@@ -1,0 +1,2 @@
+$ bun scripts/check-engine-kind-branches.ts
+check-engine-kind-branches: ok (384 sites in 222 files: kind_compare 384, kind_case 0)

@@ -1,0 +1,6 @@
+STALE Rust engine status page (internal/docs/designs/rust-engine/status.md) (check: bun scripts/build-rust-engine-status.ts --check)
+  | internal/docs/designs/rust-engine/status.md is stale. Run: bun run build:rust-engine-status
+regen:all --check: 1 generated artifact(s) stale: Rust engine status page (internal/docs/designs/rust-engine/status.md)
+Why: a committed artifact no longer matches its generator, so CI fails the freshness gate.
+Fix: bun run regen:all   (then commit the changed files it lists)
+Docs: docs/RELEASING.md#generated-artifacts

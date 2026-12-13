@@ -1,0 +1,28 @@
+bun test v1.4.5 (a7733435c)
+
+test/sync-exits-l4-6712.test.ts:
+(pass) #6712 PR 2 L4: the fault table and source_changed routing > purged_content and write_gate_rejected are page holds a person settles, not unknown systemic codes [0.84ms]
+(pass) #6712 PR 2 L4: the fault table and source_changed routing > source_changed routes by its recorded reason [1.35ms]
+(pass) #6712 PR 2 L4: --since > one parser: an age becomes one concrete instant, ISO is normalized, anything else refuses [0.50ms]
+(pass) #6712 PR 2 L4: --since > repair file-drift --since parses to the instant the preview and apply command carry, and narrows only --all-drifted [2.70ms]
+  Setting up brain schema (v350)...
+(pass) #6712 PR 2 L4 holds and soak counters (pglite) > escalation needs failed attempts AND a day since the path was first held; a live editor and an image never escalate [19.42ms]
+(pass) #6712 PR 2 L4 holds and soak counters (pglite) > an attempt that races a newer hold leaves the newer hold as written (it never restores the record it read) [3.19ms]
+(pass) #6712 PR 2 L4 holds and soak counters (pglite) > the soak sweep counts a hold that needs a person once (file_drift as a content decision); counters sum per day and doctor reports both lines [42.12ms]
+(pass) #6712 PR 2 L4 holds and soak counters (pglite) > the sweep counts what status calls needs_human (a manual fence) and is never starved by holds that stay the agent's [277.80ms]
+(pass) #6712 PR 2 L4 holds and soak counters (pglite) > a plain scheduler run is not an intervention; a recovery flag is [0.21ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) #6712 PR 2 L4 holds and soak counters (postgres) > escalation needs failed attempts AND a day since the path was first held; a live editor and an image never escalate [33.21ms]
+(pass) #6712 PR 2 L4 holds and soak counters (postgres) > an attempt that races a newer hold leaves the newer hold as written (it never restores the record it read) [8.17ms]
+(pass) #6712 PR 2 L4 holds and soak counters (postgres) > the soak sweep counts a hold that needs a person once (file_drift as a content decision); counters sum per day and doctor reports both lines [30.21ms]
+(pass) #6712 PR 2 L4 holds and soak counters (postgres) > the sweep counts what status calls needs_human (a manual fence) and is never starved by holds that stay the agent's [1848.03ms]
+(pass) #6712 PR 2 L4 holds and soak counters (postgres) > a plain scheduler run is not an intervention; a recovery flag is [0.11ms]
+  Setting up brain schema (v350)...
+[sync] 1 live page(s) of default have no canonical file (ghost pages, e.g. notes/gone); sync leaves them in place. Preview with gbrain repair ghost-pages --source default (read-only), or restore the files and sync.
+(pass) #6712 PR 2 L4: ghost pages after a managed sync > a page whose file left the checkout is counted with the repair ghost-pages preview, and sync never deletes it [2653.94ms]
+
+ 15 pass
+ 0 fail
+ 117 expect() calls
+Ran 15 tests across 1 file. [9.30s]

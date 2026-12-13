@@ -1,0 +1,4 @@
+src/commands/doctor/checks/unscoped-multi-user-token.ts 78ms
+test/c1-doctor-falseok-evidence.test.ts 26ms
+test/c1-doctor-crasher-evidence.test.ts 41ms
+test/c1-doctor-git-evidence.test.ts 11ms

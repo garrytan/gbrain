@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) doctor Route B capability evidence > legacy job authority entry reports typed refusal as literal unknown [1.09ms]
+(pass) doctor Route B capability evidence > legacy token grants entry reports typed refusal as literal unknown [0.39ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token entry reports typed refusal as literal unknown [0.65ms]
+(pass) doctor Route B capability evidence > memory proposals entry reports typed refusal as literal unknown [0.42ms]
+(pass) doctor Route B capability evidence > auto chronicle entry reports typed refusal as literal unknown [0.99ms]
+(pass) doctor Route B capability evidence > wakeshift entry reports typed refusal as literal unknown [0.61ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous entry reports typed refusal as literal unknown [0.17ms]
+(pass) doctor Route B capability evidence > legacy job authority preserves its production SQL bytes [9.51ms]
+(pass) doctor Route B capability evidence > legacy token grants preserves its production SQL bytes [1.66ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token preserves its production SQL bytes [1.39ms]
+(pass) doctor Route B capability evidence > memory proposals preserves its production SQL bytes [1.67ms]
+(pass) doctor Route B capability evidence > auto chronicle preserves its production SQL bytes [1.43ms]
+(pass) doctor Route B capability evidence > wakeshift preserves its production SQL bytes [1.36ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous preserves its production SQL bytes [1.39ms]
+(pass) doctor Route B capability evidence > ordinary error preservation: direct routes still throw their exact error [0.35ms]
+(pass) doctor Route B capability evidence > late refusal does not erase a known legacy authority failure [1.01ms]
+
+ 16 pass
+ 0 fail
+ 62 expect() calls
+Ran 16 tests across 1 file. [630.00ms]

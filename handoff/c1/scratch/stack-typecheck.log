@@ -1,0 +1,2 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+test/helpers/postgres-engine-sql-cases.ts(938,3): error TS1117: An object literal cannot have multiple properties with the same name.

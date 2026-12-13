@@ -1,0 +1,3 @@
+Late preserved findings now carry details.reason=engine_capability_missing, literal health/count unknown, and literal unknown-not-zero message text.
+Legacy late authority reads omit unobserved active_ids/terminal_keyed instead of fabricating empty arrays/maps.
+Added exact late STDIO config refusal after a known credential exposure; focused late cases pass.

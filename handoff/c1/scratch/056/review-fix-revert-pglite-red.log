@@ -1,0 +1,60 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-shared-evidence.test.ts:
+  Setting up brain schema (v350)...
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [2.17ms]
+(pass) doctor capability evidence > builds the fixed unknown warning only for a capability refusal [0.86ms]
+(pass) doctor capability evidence > memory_writeback refusal stays unknown while ordinary fallback preserves its old off result [8.39ms]
+(pass) doctor capability evidence > an earlier capability refusal cannot classify a later ordinary error as a refusal [0.71ms]
+139 |     await withEnv({ GBRAIN_HOME: home }, async () => {
+140 |       await engine.setConfig('memory.auto_writeback', 'salient');
+141 |       const flappy = flappyConfig(engine);
+142 |       expect((await resolveWritebackConfig(flappy)).mode).toBe('salient');
+143 |       const result = await buildMemoryWritebackCheck(flappy);
+144 |       expect(result.details).toMatchObject({ mode: 'salient' });
+                                   ^
+error: expect(received).toMatchObject(expected)
+
+  {
+-   "mode": "salient",
++   "audience": "unknown",
++   "audience_reasons": [
++     "brain.audience unreadable (config read failed)",
++   ],
++   "backstop_visibility": "private",
++   "capture_lanes": {
++     "compact": "hold",
++     "session_end": "hold",
++     "writeback": "hold",
++   },
++   "corpus_source_holds": {
++     "legacy_unstamped": 0,
++     "sessions": 0,
++     "unresolved": 0,
++   },
++   "counters_note": "local, append-only, loss-tolerant observability over the last 7d — never a source of truth",
++   "cross_lane_duplicates_7d": 0,
++   "instruction_visibility": "world",
++   "mode": "off",
++   "mode_valid": true,
++   "near_duplicates_shadow_7d": 0,
++   "nudge_shown": false,
++   "read_error": true,
++   "transient_ttl": "3d",
++   "ttl_valid": true,
++   "visibility_note": "world = readable by agents authorized on THIS brain, not the public internet",
+  }
+
+- Expected  - 1
++ Received  + 26
+
+      at <anonymous> (/code/c1-056-shared/test/c1-doctor-shared-evidence.test.ts:144:30)
+      at async withEnv (/code/c1-056-shared/test/helpers/with-env.ts:73:18)
+      at async <anonymous> (/code/c1-056-shared/test/c1-doctor-shared-evidence.test.ts:139:11)
+(fail) doctor capability evidence > memory_writeback keeps the original engine last-known-good config through an ordinary read failure [3.41ms]
+(pass) doctor capability evidence > unattended maintenance refusal is unknown while ordinary config fallback remains its legacy result [82.86ms]
+
+ 5 pass
+ 1 fail
+ 26 expect() calls
+Ran 6 tests across 1 file. [2.40s]

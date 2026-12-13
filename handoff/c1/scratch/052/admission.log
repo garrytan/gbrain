@@ -1,0 +1,27 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.76ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [2.09ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.20ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.06ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.04ms]
+ 5 pass
+ 0 fail
+== 55432
+(pass) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.74ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [2.10ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.25ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.06ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.05ms]
+ 5 pass
+ 0 fail
+== 55433
+(pass) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.75ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [2.10ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.25ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.06ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.05ms]
+ 5 pass
+ 0 fail

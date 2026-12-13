@@ -1,0 +1,2 @@
+$ bun scripts/check-recipe-pricing.ts
+check:recipe-pricing: every recipe model is priced or marked unpriced (26 recipes).

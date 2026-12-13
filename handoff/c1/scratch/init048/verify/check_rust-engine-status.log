@@ -1,0 +1,2 @@
+$ bun scripts/build-rust-engine-status.ts --check
+rust-engine status.md: up to date

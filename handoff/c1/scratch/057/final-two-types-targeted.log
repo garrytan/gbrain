@@ -1,0 +1,18 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [2.16ms]
+(pass) checkout_lagging complete entry reports the immutable fetched upstream commit [144.28ms]
+ 2 pass
+ 0 fail
+== 55432
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [1.65ms]
+(pass) checkout_lagging complete entry reports the immutable fetched upstream commit [112.34ms]
+ 2 pass
+ 0 fail
+== 55433
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [1.83ms]
+(pass) checkout_lagging complete entry reports the immutable fetched upstream commit [111.44ms]
+ 2 pass
+ 0 fail

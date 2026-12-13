@@ -1,0 +1,12 @@
+$ bash scripts/check-key-files-current-state.sh
+WARN: docs/architecture/key-files/agent-policy.md has 1 prose history marker(s) ('pre-fix' / ', then v0.' / 'superseded by'). Prefer current-state phrasing.
+WARN: docs/architecture/key-files/commands-2.md has 1 prose history marker(s) ('pre-fix' / ', then v0.' / 'superseded by'). Prefer current-state phrasing.
+WARN: docs/architecture/key-files/core-cycle.md has 2 prose history marker(s) ('pre-fix' / ', then v0.' / 'superseded by'). Prefer current-state phrasing.
+WARN: docs/architecture/key-files/core-fence-repair.md has 2 prose history marker(s) ('pre-fix' / ', then v0.' / 'superseded by'). Prefer current-state phrasing.
+WARN: docs/architecture/key-files/core-persistence-facts.md has 1 prose history marker(s) ('pre-fix' / ', then v0.' / 'superseded by'). Prefer current-state phrasing.
+WARN: docs/architecture/key-files/core-persistence-request-indexes.md has 1 prose history marker(s) ('pre-fix' / ', then v0.' / 'superseded by'). Prefer current-state phrasing.
+WARN: docs/architecture/key-files/core-utilities-2.md has 2 prose history marker(s) ('pre-fix' / ', then v0.' / 'superseded by'). Prefer current-state phrasing.
+WARN: docs/architecture/key-files/graph-and-facts.md has 1 prose history marker(s) ('pre-fix' / ', then v0.' / 'superseded by'). Prefer current-state phrasing.
+WARN: docs/architecture/key-files/hindsight.md has 1 prose history marker(s) ('pre-fix' / ', then v0.' / 'superseded by'). Prefer current-state phrasing.
+WARN: docs/architecture/key-files/security.md has 1 prose history marker(s) ('pre-fix' / ', then v0.' / 'superseded by'). Prefer current-state phrasing.
+check-key-files-current-state: ok (reference docs history-free; entry and subsystem docs within caps)

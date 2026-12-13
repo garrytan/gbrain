@@ -1,0 +1,4 @@
+$ bash scripts/check-bootstrap-templates.sh
+WARN: non-consent question-bank key(s) used by no template (warn-only):
+        AGENT_EMOJI
+check-bootstrap-templates: ok

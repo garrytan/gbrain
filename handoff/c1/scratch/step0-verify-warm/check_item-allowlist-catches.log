@@ -1,0 +1,2 @@
+$ bun scripts/check-item-allowlist-catches.ts
+OK: item allowlist catches match scripts/item-allowlist-catches-baseline.tsv (36 site(s) in 33 file(s))

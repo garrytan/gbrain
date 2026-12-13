@@ -1,0 +1,15 @@
+pglite rc=1
+55432 rc=1
+55433 rc=1
+== pglite
+(fail) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [168.49ms]
+ 0 pass
+ 1 fail
+== 55432
+(fail) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [135.32ms]
+ 0 pass
+ 1 fail
+== 55433
+(fail) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [138.23ms]
+ 0 pass
+ 1 fail

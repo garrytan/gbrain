@@ -1,0 +1,2 @@
+$ bash scripts/check-eval-glossary-fresh.sh
+✓ internal/docs/eval/METRIC_GLOSSARY.md is fresh

@@ -1,0 +1,11 @@
+$ bun test --timeout 60000 test/docs-repo-paths.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/docs-repo-paths.test.ts:
+(pass) documented scripts/ and test/ paths > every documented path exists [6.54ms]
+(pass) documented scripts/ and test/ paths > allowlist entries are still needed [1.84ms]
+
+ 2 pass
+ 0 fail
+ 1 expect() calls
+Ran 2 tests across 1 file. [161.00ms]

@@ -1,0 +1,2 @@
+$ bun scripts/check-schema-migration-order.ts
+✓ schema migration order: 0 new migration(s) above origin/master's latest v350

@@ -1,0 +1,6 @@
+FAIL [postgres_arm_list_invalid]: test/postgres-unit-arms.txt:210: test/engine-parity/c1-carry-doctor-soak.test.ts is out of sorted order (insert it after the last path that sorts before it)
+  Why: unit-postgres-arms and the race hunt read every row; a bad row drops or duplicates an arm.
+  Fix: correct that line of test/postgres-unit-arms.txt
+  Docs: docs/TESTING.md#postgres-arm-lanes
+
+1 Postgres-arm lane problem(s).

@@ -1,0 +1,2 @@
+$ bash scripts/check-admin-embedded.sh
+[check:admin-embedded] OK

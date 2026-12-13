@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-git-evidence.test.ts:
+  Setting up brain schema (v350)...
+(pass) ordinary served-source failures still throw instead of becoming capability warnings [1.01ms]
+(pass) SQL engine source-root statement remains literal and unchanged [0.17ms]
+(pass) git convergence late mirror evidence warns while the independent marker still runs [8.78ms]
+(pass) foreign writer pending-effect refusal cannot report no foreign writers [3.08ms]
+
+ 4 pass
+ 1 filtered out
+ 0 fail
+ 5 expect() calls
+Ran 4 tests across 1 file. [2.29s]

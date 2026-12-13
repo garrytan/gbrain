@@ -1,0 +1,9 @@
+$ bun scripts/check-function-size.ts
+FAIL: src/commands/doctor/checks/memory-writeback.ts:329 buildMemoryWritebackCheck is 309 lines, over the 300-line limit (no baseline row)
+      key: src/commands/doctor/checks/memory-writeback.ts	buildMemoryWritebackCheck
+Why:  functions over 300 lines may not appear or grow; the baseline only shrinks (W5 ratchet).
+Fix:  extract cohesive blocks into named helpers or sibling modules (phase / stage / handler-table pattern);
+      a justified exception edits scripts/function-size-baseline.tsv with an issue/TODO id in the justification.
+See:  docs/TESTING.md#function-size-ratchet
+function-size: 1 violation(s); 49 over-limit function(s), 48 baseline row(s), base: merge-base with origin/master, 4.3s
+error: script "check:function-size" exited with code 1

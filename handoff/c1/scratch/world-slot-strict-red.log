@@ -1,0 +1,18 @@
+pglite rc=1
+55432 rc=1
+55433 rc=1
+== pglite
+(fail) world slot reads keep private and other-source rows hidden for an anonymous caller [172.18ms]
+(fail) anonymous remote recall returns the same readable claim as CLI recall [228.82ms]
+ 0 pass
+ 2 fail
+== 55432
+(fail) world slot reads keep private and other-source rows hidden for an anonymous caller [125.59ms]
+(fail) anonymous remote recall returns the same readable claim as CLI recall [150.93ms]
+ 0 pass
+ 2 fail
+== 55433
+(fail) world slot reads keep private and other-source rows hidden for an anonymous caller [118.81ms]
+(fail) anonymous remote recall returns the same readable claim as CLI recall [144.90ms]
+ 0 pass
+ 2 fail

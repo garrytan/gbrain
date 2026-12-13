@@ -1,0 +1,4 @@
+{"arm": "rust", "command": ["init", "--rust", "--no-embedding", "--non-interactive", "--json"], "rc": 0, "stdout_bytes": 140, "stderr_bytes": 0}
+{"arm": "rust", "command": ["doctor", "--json"], "rc": 1, "stdout_bytes": 186423, "stderr_bytes": 486}
+{"arm": "pglite", "command": ["init", "--pglite", "--db-only", "--no-embedding", "--non-interactive", "--json"], "rc": 0, "stdout_bytes": 6705, "stderr_bytes": 412}
+{"arm": "pglite", "command": ["doctor", "--json"], "rc": 0, "stdout_bytes": 102542, "stderr_bytes": 486}

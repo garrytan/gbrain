@@ -1,0 +1,30 @@
+pglite rc=1
+55432 rc=1
+55433 rc=1
+== pglite
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [171.23ms]
+(fail) anonymous remote recall returns the same readable claim as CLI recall [198.89ms]
+(pass) world slot boundary retains named refusal for member widening [96.01ms]
+(pass) world slot boundary retains named refusal for private grants [110.05ms]
+(pass) world slot boundary retains named refusal for lineage [106.17ms]
+(pass) world slot boundary retains named refusal for sibling pool [85.27ms]
+ 5 pass
+ 1 fail
+== 55432
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [124.99ms]
+(fail) anonymous remote recall returns the same readable claim as CLI recall [122.76ms]
+(pass) world slot boundary retains named refusal for member widening [55.48ms]
+(pass) world slot boundary retains named refusal for private grants [50.70ms]
+(pass) world slot boundary retains named refusal for lineage [58.36ms]
+(pass) world slot boundary retains named refusal for sibling pool [45.32ms]
+ 5 pass
+ 1 fail
+== 55433
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [124.51ms]
+(fail) anonymous remote recall returns the same readable claim as CLI recall [141.13ms]
+(pass) world slot boundary retains named refusal for member widening [54.31ms]
+(pass) world slot boundary retains named refusal for private grants [51.43ms]
+(pass) world slot boundary retains named refusal for lineage [57.19ms]
+(pass) world slot boundary retains named refusal for sibling pool [45.42ms]
+ 5 pass
+ 1 fail

@@ -1,0 +1,2 @@
+$ bun scripts/generate-cli-reference.ts --check
+✓ docs/CLI_REFERENCE.md is fresh

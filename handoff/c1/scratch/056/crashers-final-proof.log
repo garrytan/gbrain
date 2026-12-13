@@ -1,0 +1,54 @@
+baseline-red pglite rc=1
+
+ 15 pass
+ 10 fail
+ 16 expect() calls
+Ran 25 tests across 1 file. [603.00ms]
+baseline-red pg17 rc=1
+
+ 15 pass
+ 10 fail
+ 16 expect() calls
+Ran 25 tests across 1 file. [603.00ms]
+baseline-red pg16 rc=1
+
+ 15 pass
+ 10 fail
+ 16 expect() calls
+Ran 25 tests across 1 file. [601.00ms]
+green pglite rc=0
+
+ 25 pass
+ 0 fail
+ 67 expect() calls
+Ran 25 tests across 1 file. [597.00ms]
+green pg17 rc=0
+
+ 25 pass
+ 0 fail
+ 67 expect() calls
+Ran 25 tests across 1 file. [611.00ms]
+green pg16 rc=0
+
+ 25 pass
+ 0 fail
+ 67 expect() calls
+Ran 25 tests across 1 file. [601.00ms]
+plain-revert-red pglite rc=1
+
+ 15 pass
+ 10 fail
+ 16 expect() calls
+Ran 25 tests across 1 file. [602.00ms]
+plain-revert-red pg17 rc=1
+
+ 15 pass
+ 10 fail
+ 16 expect() calls
+Ran 25 tests across 1 file. [599.00ms]
+plain-revert-red pg16 rc=1
+
+ 15 pass
+ 10 fail
+ 16 expect() calls
+Ran 25 tests across 1 file. [599.00ms]

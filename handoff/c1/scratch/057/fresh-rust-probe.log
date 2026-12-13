@@ -1,0 +1,2059 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-carry-fresh-rust-doctor.test.ts:
+{
+  "priority_counts": {
+    "p0_failures": 0,
+    "p0_warnings": 1,
+    "p0_unknown": 39,
+    "hygiene_failures": 0,
+    "hygiene_warnings": 35,
+    "hygiene_unknown": 118
+  },
+  "alert": {
+    "level": "unknown",
+    "items": [],
+    "unknown": [
+      {
+        "code": "doctor_alert_unknown",
+        "check": "schema_missing_tables",
+        "reason": "errored",
+        "budget_ms": null,
+        "message": "schema_missing_tables could not be checked, so its health is unknown, not clear. Measure it with gbrain doctor --only schema_missing_tables --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+        "fix": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "schema_missing_tables",
+            "--budget-ms",
+            "0",
+            "--json",
+            "--brain",
+            "host"
+          ],
+          "command": "gbrain doctor --only schema_missing_tables --budget-ms 0 --json --brain host",
+          "consent": [],
+          "actor": "agent",
+          "next": "run",
+          "why": "Measures only this check now, with no overall budget; read-only.",
+          "verify": {
+            "argv": [
+              "gbrain",
+              "doctor",
+              "--only",
+              "schema_missing_tables",
+              "--json",
+              "--brain",
+              "host"
+            ]
+          },
+          "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+          "requires_exclusive": false
+        }
+      },
+      {
+        "code": "doctor_alert_unknown",
+        "check": "persistence_terminal_failures",
+        "reason": "errored",
+        "budget_ms": null,
+        "message": "persistence_terminal_failures could not be checked, so its health is unknown, not clear. Measure it with gbrain doctor --only persistence_terminal_failures --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+        "fix": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "persistence_terminal_failures",
+            "--budget-ms",
+            "0",
+            "--json",
+            "--brain",
+            "host"
+          ],
+          "command": "gbrain doctor --only persistence_terminal_failures --budget-ms 0 --json --brain host",
+          "consent": [],
+          "actor": "agent",
+          "next": "run",
+          "why": "Measures only this check now, with no overall budget; read-only.",
+          "verify": {
+            "argv": [
+              "gbrain",
+              "doctor",
+              "--only",
+              "persistence_terminal_failures",
+              "--json",
+              "--brain",
+              "host"
+            ]
+          },
+          "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+          "requires_exclusive": false
+        }
+      },
+      {
+        "code": "doctor_alert_unknown",
+        "check": "persistence_write_stall",
+        "reason": "errored",
+        "budget_ms": null,
+        "message": "persistence_write_stall could not be checked, so its health is unknown, not clear. Measure it with gbrain doctor --only persistence_write_stall --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+        "fix": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "persistence_write_stall",
+            "--budget-ms",
+            "0",
+            "--json",
+            "--brain",
+            "host"
+          ],
+          "command": "gbrain doctor --only persistence_write_stall --budget-ms 0 --json --brain host",
+          "consent": [],
+          "actor": "agent",
+          "next": "run",
+          "why": "Measures only this check now, with no overall budget; read-only.",
+          "verify": {
+            "argv": [
+              "gbrain",
+              "doctor",
+              "--only",
+              "persistence_write_stall",
+              "--json",
+              "--brain",
+              "host"
+            ]
+          },
+          "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+          "requires_exclusive": false
+        }
+      },
+      {
+        "code": "doctor_alert_unknown",
+        "check": "runtime_build_skew",
+        "reason": "errored",
+        "budget_ms": null,
+        "message": "runtime_build_skew could not be checked, so its health is unknown, not clear. Measure it with gbrain doctor --only runtime_build_skew --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+        "fix": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "runtime_build_skew",
+            "--budget-ms",
+            "0",
+            "--json",
+            "--brain",
+            "host"
+          ],
+          "command": "gbrain doctor --only runtime_build_skew --budget-ms 0 --json --brain host",
+          "consent": [],
+          "actor": "agent",
+          "next": "run",
+          "why": "Measures only this check now, with no overall budget; read-only.",
+          "verify": {
+            "argv": [
+              "gbrain",
+              "doctor",
+              "--only",
+              "runtime_build_skew",
+              "--json",
+              "--brain",
+              "host"
+            ]
+          },
+          "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+          "requires_exclusive": false
+        }
+      },
+      {
+        "code": "doctor_alert_unknown",
+        "check": "managed_sync_blocked",
+        "reason": "errored",
+        "budget_ms": null,
+        "message": "managed_sync_blocked could not be checked, so its health is unknown, not clear. Measure it with gbrain doctor --only managed_sync_blocked --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+        "fix": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "managed_sync_blocked",
+            "--budget-ms",
+            "0",
+            "--json",
+            "--brain",
+            "host"
+          ],
+          "command": "gbrain doctor --only managed_sync_blocked --budget-ms 0 --json --brain host",
+          "consent": [],
+          "actor": "agent",
+          "next": "run",
+          "why": "Measures only this check now, with no overall budget; read-only.",
+          "verify": {
+            "argv": [
+              "gbrain",
+              "doctor",
+              "--only",
+              "managed_sync_blocked",
+              "--json",
+              "--brain",
+              "host"
+            ]
+          },
+          "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+          "requires_exclusive": false
+        }
+      },
+      {
+        "code": "doctor_alert_unknown",
+        "check": "managed_sync_not_moving",
+        "reason": "errored",
+        "budget_ms": null,
+        "message": "managed_sync_not_moving could not be checked, so its health is unknown, not clear. Measure it with gbrain doctor --only managed_sync_not_moving --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+        "fix": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "managed_sync_not_moving",
+            "--budget-ms",
+            "0",
+            "--json",
+            "--brain",
+            "host"
+          ],
+          "command": "gbrain doctor --only managed_sync_not_moving --budget-ms 0 --json --brain host",
+          "consent": [],
+          "actor": "agent",
+          "next": "run",
+          "why": "Measures only this check now, with no overall budget; read-only.",
+          "verify": {
+            "argv": [
+              "gbrain",
+              "doctor",
+              "--only",
+              "managed_sync_not_moving",
+              "--json",
+              "--brain",
+              "host"
+            ]
+          },
+          "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+          "requires_exclusive": false
+        }
+      },
+      {
+        "code": "doctor_alert_unknown",
+        "check": "global_maintenance_stalled",
+        "reason": "errored",
+        "budget_ms": null,
+        "message": "global_maintenance_stalled could not be checked, so its health is unknown, not clear. Measure it with gbrain doctor --only global_maintenance_stalled --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+        "fix": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "global_maintenance_stalled",
+            "--budget-ms",
+            "0",
+            "--json",
+            "--brain",
+            "host"
+          ],
+          "command": "gbrain doctor --only global_maintenance_stalled --budget-ms 0 --json --brain host",
+          "consent": [],
+          "actor": "agent",
+          "next": "run",
+          "why": "Measures only this check now, with no overall budget; read-only.",
+          "verify": {
+            "argv": [
+              "gbrain",
+              "doctor",
+              "--only",
+              "global_maintenance_stalled",
+              "--json",
+              "--brain",
+              "host"
+            ]
+          },
+          "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+          "requires_exclusive": false
+        }
+      },
+      {
+        "code": "doctor_alert_unknown",
+        "check": "jsonb_integrity",
+        "reason": "errored",
+        "budget_ms": null,
+        "message": "jsonb_integrity could not be checked, so its health is unknown, not clear. Measure it with gbrain doctor --only jsonb_integrity --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+        "fix": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "jsonb_integrity",
+            "--budget-ms",
+            "0",
+            "--json",
+            "--brain",
+            "host"
+          ],
+          "command": "gbrain doctor --only jsonb_integrity --budget-ms 0 --json --brain host",
+          "consent": [],
+          "actor": "agent",
+          "next": "run",
+          "why": "Measures only this check now, with no overall budget; read-only.",
+          "verify": {
+            "argv": [
+              "gbrain",
+              "doctor",
+              "--only",
+              "jsonb_integrity",
+              "--json",
+              "--brain",
+              "host"
+            ]
+          },
+          "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+          "requires_exclusive": false
+        }
+      },
+      {
+        "code": "doctor_alert_unknown",
+        "check": "rls",
+        "reason": "errored",
+        "budget_ms": null,
+        "message": "rls could not be checked, so its health is unknown, not clear. Measure it with gbrain doctor --only rls --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+        "fix": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "rls",
+            "--budget-ms",
+            "0",
+            "--json",
+            "--brain",
+            "host"
+          ],
+          "command": "gbrain doctor --only rls --budget-ms 0 --json --brain host",
+          "consent": [],
+          "actor": "agent",
+          "next": "run",
+          "why": "Measures only this check now, with no overall budget; read-only.",
+          "verify": {
+            "argv": [
+              "gbrain",
+              "doctor",
+              "--only",
+              "rls",
+              "--json",
+              "--brain",
+              "host"
+            ]
+          },
+          "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+          "requires_exclusive": false
+        }
+      },
+      {
+        "code": "doctor_alert_unknown",
+        "check": "dream_paid_loop",
+        "reason": "errored",
+        "budget_ms": null,
+        "message": "dream_paid_loop could not be checked, so its health is unknown, not clear. Measure it with gbrain doctor --only dream_paid_loop --budget-ms 0 --json --brain host, run the full tier (gbrain doctor --alert --tier standard --json) or raise the alert budget (--budget-ms).",
+        "fix": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "dream_paid_loop",
+            "--budget-ms",
+            "0",
+            "--json",
+            "--brain",
+            "host"
+          ],
+          "command": "gbrain doctor --only dream_paid_loop --budget-ms 0 --json --brain host",
+          "consent": [],
+          "actor": "agent",
+          "next": "run",
+          "why": "Measures only this check now, with no overall budget; read-only.",
+          "verify": {
+            "argv": [
+              "gbrain",
+              "doctor",
+              "--only",
+              "dream_paid_loop",
+              "--json",
+              "--brain",
+              "host"
+            ]
+          },
+          "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/troubleshooting.md#doctor-alert",
+          "requires_exclusive": false
+        }
+      }
+    ],
+    "docs": "docs/guides/troubleshooting.md#doctor-alert"
+  },
+  "checks": [
+    {
+      "name": "resolver_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "retrieval_reflex_health",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "volunteer_channels",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "memory_verbs_usage",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "skill_conformance",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "skill_brain_first",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "skills_manifest_integrity",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "skill_currency",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "skill_preconditions",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "skill_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "skill_save_hooks",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "skill_follow_health",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "memorable_relay_health",
+      "status": "ok",
+      "priority": "hygiene",
+      "reason": "disabled"
+    },
+    {
+      "name": "memory_writeback",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "connectors",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "dream_paid_loop",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "minions_migration",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "self_upgrade_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "bun_runtime",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "sync_failures",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "nightly_quality_probe_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "extract_health",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "conversation_facts_backlog",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "extract_atoms_backlog",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "atom_provenance_drift",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "conversation_format_coverage",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "progressive_batch_audit_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "conversation_parser_probe_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "home_dir_in_worktree",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "npm_squat",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "default_source_local_path",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "embedding_key_source",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "provider_consent",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "harness_wiring",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "missing",
+      "reason": "no_harness_detected"
+    },
+    {
+      "name": "agent_contract",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "rust_engine_addon",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "connection",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "persistence_capacity",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "persistence_terminal_failures",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "managed_sync_not_moving",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "managed_sync_blocked",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "sync_admission_restricted",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "persistence_compaction",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "sync_soak_counters",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "serve_build_drift",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "schema_pack_consistency",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."
+    },
+    {
+      "name": "embedding_state",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "disabled_by_choice",
+      "reason": "embeddings_disabled"
+    },
+    {
+      "name": "links_extraction_lag",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "partial_embedding",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "sync_landing_gaps",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "pgvector",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "pages_upsert_arbiter",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "text_projection_readiness",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "persistence_counter_drift",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "parked_effects",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "worktree_refresh_stuck",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "managed_guard_schema_drift",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "publication_refusals",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "links_link_source_check",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "derived_visibility",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "git_index_lag",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "db_ahead_of_git",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "strict_facts_outside_git",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "owner_host_stale",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "uncommitted_sync_deletions",
+      "status": "ok",
+      "priority": "p0",
+      "readiness_state": "not_applicable",
+      "reason": "not_managed"
+    },
+    {
+      "name": "access_readers_malformed",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "access_unknown_readers",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "access_recent_narrowings",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "access_page_readers_backfill",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "access_policy_pending",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "access_policy_widening_held",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "access_policy_invalid",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "access_policy_store_mismatch",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "unlabeled_people_folders",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "open_shared_pages",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "unscoped_shared_reads",
+      "status": "ok",
+      "priority": "p0",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "shared_stdio_binding",
+      "status": "ok",
+      "priority": "p0",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "access_may_act_for_wildcard",
+      "status": "ok",
+      "priority": "p0",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "access_owner_reads_restricted",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "access_raw_only_rules",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "access_audience_members",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "access_members_read_lineage",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "access_labelled_only_members",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "access_pages_read_by_nobody",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "access_shared_source_unread",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "access_disabled_member_credentials",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "attest_read_shared_scope",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "guest_source",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "rls",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "function_search_path",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "guard_ledger_checks",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "owner_only_marks_triggers",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "database_encoding",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "schema_version",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "schema_columns",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "schema_missing_tables",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "schema_function_bodies",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "schema_pack_active",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "rls_event_trigger",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "embeddings",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "disabled_by_choice"
+    },
+    {
+      "name": "embedding_provider",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "disabled_by_choice"
+    },
+    {
+      "name": "embedding_column_registry",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "embedding_env_override",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "embedding_migration_state",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "embedding_identity_unqualified",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "supersession_calibration",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "fact_admission_floors",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "chat_fallback_chain",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "behavior_changes",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "graph_coverage",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "brain_score",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "orphan_ratio",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "stale_mentions",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "timeline_orphans",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "slug_collisions",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "segmented_tiling",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "timeline_history",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "privacy_label_ignored",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "safe_index_pending",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "credential_projection_pending",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "connector_checkpoints",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "persistence_request_indexes",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "persistence_request_growth",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "persistence_write_stall",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "lost_caller_writes",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "persistence_session_timeouts",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "connector_held_items",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "git_held_files",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "frontmatter_hook",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "url_source_origin",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "orphan_persistence_bindings",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "foreign_ownership_marker",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "coordination_lock_location",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "unbound_source",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "dream_write_deferred",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "embedding_restamp_stalled",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "writer_version",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "segmented_storage",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "self_capture",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "vector_plan",
+      "status": "ok",
+      "priority": "hygiene",
+      "reason": "pglite"
+    },
+    {
+      "name": "keyword_plan",
+      "status": "ok",
+      "priority": "hygiene",
+      "reason": "pglite"
+    },
+    {
+      "name": "stale_embedding_effects",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "google_file_modes",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "google_calendar_readable",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "google_api_access",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "atom_retirements_restorable",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "atom_fence_rows",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "generation_retirements",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "generation_held",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "generation_pending",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "extractor_facts_expired",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "unwithdrawn_facts",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "purged_page_facts",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "conversation_label_facts",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "conversation_outcomes_stale",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "captured_facts_active",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "agent_session_facts",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "facts_redaction_marker",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "fact_bulk_dates",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "loop_facts_drift",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "people_promotions_pending",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "ontology_facts_fenced",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "stale_frontmatter_keys",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "maintenance_write_drift",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "extraction_date_grounding",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "integrity",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "jsonb_integrity",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "takes_weight_grid",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "child_table_orphans",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "raw_provenance",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "source_config_shape",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "whoknows_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "cross_modal_modality_backfill",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "unified_multimodal_coverage",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "markdown_body_completeness",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "oversized_pages",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "scraper_junk_pages",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "content_sanity_audit_recent",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "quarantined_pages",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "flagged_pages",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "unverified_extractions",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "frontmatter_integrity",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "frontmatter_repairable",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "eval_capture",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "contradictions",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "facts_extraction_health",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "effective_date_health",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "salience_health",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "queue_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "subagent_capability",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "facts_health",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "global_maintenance_timeouts",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "global_maintenance_stalled",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "unattended_maintenance",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "transcript_archive_freshness",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "embed_backfill_stalled",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "content_drift_sweep",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "connector_account_mismatch",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "legacy_job_authority",
+      "status": "warn",
+      "priority": "p0",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "legacy_token_grant_shape",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "legacy_token_grant_drift",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "legacy_token_null_scope",
+      "status": "warn",
+      "priority": "p0",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "grant_new_ops_available",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "unscoped_multi_user_token",
+      "status": "warn",
+      "priority": "p0",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "image_assets",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "ocr_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "image_embedding_coverage",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "sync_freshness",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "backup_coverage",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "sync_consolidation",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "cycle_freshness",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "content_hash_duplicates",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "code_chunk_metadata",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "undeclared_db_only_pages",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "db_only_collector_collision",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "managed_sync_latency",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "commit_notifier",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "foreign_writers",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "decide_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "learning_note",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "first_session_suggestion",
+      "status": "ok",
+      "priority": "hygiene",
+      "reason": "not_new_install"
+    },
+    {
+      "name": "memory_proposals_pending",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "policy_valid",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "policy_served_mismatch",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "policy_hook_missing",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "rules_regression",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "unlinked_facts",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "edge_validity",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "auto_chronicle",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "chronicle_config_invalid",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "chronicle_duplicate_events",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "auto_chronicle_default_on",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "ok"
+    },
+    {
+      "name": "facts_drain",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "wakeshift",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "fact_take_vectors",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "disabled_by_choice"
+    },
+    {
+      "name": "planner_stats_stale",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "retrieval_feedback_health",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "transcript_secret_exposure",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "revision_backfill",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "belief_ledger_coverage",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "disabled_by_choice"
+    },
+    {
+      "name": "trust_tiers",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "provenance_stamp_drift",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "trust_scan",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "trust_sources_unclaimed",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "trust_release_unpreviewed_fields",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "write_gate_hold_ambiguous",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "write_gate_holds_stranded",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "core_memory",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "compiled_context_withdrawal_stale",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "compiled_context_withdrawal_hygiene",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "two_consumers_on_host",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "consumers_without_heartbeat",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "host_identity_mismatch",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "session_lane_budget",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "runtime_build_skew",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "cli_socket_refusals",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "extract_atoms_held_failed",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "model_batches_stuck",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "conversation_detection_ambiguous",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "extraction_input_truncated",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "derivation_unpriced_model",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "ghost_pages",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "origin_twins",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "slug_path_mismatch",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "rename_identity_downgrades",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "legacy_slug_spellings",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "purge_parked_pages",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "derived_origin_parked",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "purge_mirror",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "derivation_purge_sweeps",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "missing_recorded_files",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "unindexed_files",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "not_applicable"
+    },
+    {
+      "name": "sync_overwritten_db_edits",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "sync_rows_behind_checkpoint",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "sync_config_keys",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "person_title_duplicates",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "entity_duplicates",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "dedupe_auto_links",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "local_edit_adoptions",
+      "status": "warn",
+      "priority": "hygiene",
+      "reason": "engine_capability_missing"
+    },
+    {
+      "name": "outside_content_fences",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "embedding_plane_disagreement",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "mcp_request_log_retention",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "storage_manifest",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "facts_undated_lines",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "secret_store",
+      "status": "warn",
+      "priority": "p0"
+    },
+    {
+      "name": "owner_identity",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "fence_integrity",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "search_mode",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "synopsis_tier_coverage",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "hidden_by_search_policy",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "eval_drift",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "reranker_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "batch_retry_health",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "wedged_queue",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "orphaned_private_queue",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "autopilot_fanout_concurrency",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "google_oauth",
+      "status": "ok",
+      "priority": "p0"
+    },
+    {
+      "name": "graph_signals_coverage",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "junk_entity_hubs",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "brainstorm_health",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "link_resolution_opportunity",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "embedding_width_consistency",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "facts_embedding_width_consistency",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "source_routing_health",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "oauth_confidential_client_health",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "oauth_client_scope_health",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "autopilot_lock_scope",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "stale_locks",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "cycle_phase_scope",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "embed_staleness",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "disabled_by_choice"
+    },
+    {
+      "name": "entity_link_coverage",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "timeline_coverage",
+      "status": "warn",
+      "priority": "hygiene"
+    },
+    {
+      "name": "takes_count",
+      "status": "ok",
+      "priority": "hygiene",
+      "readiness_state": "disabled_by_choice"
+    },
+    {
+      "name": "pack_upgrade_available",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "type_proliferation",
+      "status": "ok",
+      "priority": "hygiene"
+    },
+    {
+      "name": "dangling_aliases",
+      "status": "ok",
+      "priority": "hygiene"
+    }
+  ]
+}
+94 |     });
+95 |     console.error(JSON.stringify({ priority_counts: run.report.priority_counts, unknown_scores: (run.report as Report & { unknown_scores?: string[] }).unknown_scores, alert: (run.report as Report & { alert?: unknown }).alert, checks: run.report.checks.map(c => ({ name: c.name, status: c.status, priority: c.priority, readiness_state: c.readiness_state, reason: c.details?.reason })) }, null, 2));
+96 |     const conn = byName(run.report, 'connection');
+97 |     expect(conn?.status).not.toBe('fail');
+98 |     expect(run.report.checks.filter((c) => c.status === 'fail').map((c) => c.name)).toEqual([]);
+99 |     expect(run.report.priority_counts.p0_failures + run.report.priority_counts.p0_warnings + run.report.priority_counts.p0_unknown).toBe(0);
+                                                                                                                                         ^
+error: expect(received).toBe(expected)
+
+Expected: 0
+Received: 40
+
+      at <anonymous> (/code/c1-057-census/test/c1-carry-fresh-rust-doctor.test.ts:99:133)
+(fail) C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dead database > the connection is not a failure, nothing names db-repair, and the run is not a pass [2499.17ms]
+(pass) C1 carry: doctor on SQL brains is unchanged > a fresh db-only PGLite brain emits no engine_db_checks and its connection check passes [6781.08ms]
+(pass) C1 carry: doctor on SQL brains is unchanged > a Postgres brain whose server refuses the connection keeps master's connection check and db-repair fix [1212.03ms]
+
+ 2 pass
+ 1 fail
+ 15 expect() calls
+Ran 3 tests across 1 file. [10.72s]

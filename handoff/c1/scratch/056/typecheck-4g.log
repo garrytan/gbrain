@@ -1,0 +1,28 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+src/commands/doctor/checks/memory-writeback.ts(359,45): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(361,30): error TS18047: 'observedEngine' is possibly 'null'.
+src/commands/doctor/checks/memory-writeback.ts(362,50): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(363,63): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(379,69): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(408,47): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(443,67): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(445,81): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(449,81): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(467,65): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(468,54): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(470,55): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(474,55): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.
+src/commands/doctor/checks/memory-writeback.ts(601,63): error TS2345: Argument of type 'BrainEngine | null' is not assignable to parameter of type 'BrainEngine'.
+  Type 'null' is not assignable to type 'BrainEngine'.

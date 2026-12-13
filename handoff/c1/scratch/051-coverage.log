@@ -1,0 +1,12 @@
+569 |     }
+570 |   }
+571 |   const unassigned = methods.filter((m) => !family.has(m));
+572 |   const stale = [...family.keys()].filter((m) => !methods.includes(m));
+573 |   if (unassigned.length || stale.length) {
+574 |     throw new Error(`engine-parity coverage: FAMILIES out of date. Unassigned: ${unassigned.join(', ') || '-'}; not in BrainEngine: ${stale.join(', ') || '-'}`);
+                    ^
+error: engine-parity coverage: FAMILIES out of date. Unassigned: readMentionIndexStatus, recountMentionIndexStatus, countMentionDueSince, countIndexDuePagesTyped, insertAccessReadLogRows, pruneAccessReadLogRows; not in BrainEngine: -
+      at buildCoverage (/code/garrytan/gbrain/test/engine-parity/coverage.ts:574:15)
+      at /code/garrytan/gbrain/test/engine-parity/coverage.ts:628:18
+
+Bun v1.4.5 (Linux x64)

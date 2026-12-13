@@ -1,0 +1,2 @@
+$ bun scripts/check-skill-health.ts
+OK: skill health (1625 gbrain invocations in 115 files; flags checked for all; 514 name a subcommand of 45 command(s) that declare none, so only their flags were checked (scripts/skill-drift-undeclared-subcommands.txt); 76 skills within budget)

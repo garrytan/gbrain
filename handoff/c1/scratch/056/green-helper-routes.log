@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-shared-evidence.test.ts:
+  Setting up brain schema (v350)...
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [2.12ms]
+(pass) doctor capability evidence > builds the fixed unknown warning only for a capability refusal [0.77ms]
+(pass) doctor capability evidence > memory_writeback refusal stays unknown while ordinary fallback preserves its old off result [8.05ms]
+85 |   test('unattended maintenance refusal is unknown while ordinary config fallback remains its legacy result', async () => {
+86 |     const refused = await checkUnattendedMaintenance(intercept(engine, 'maintenance.auto', capabilityRefusal));
+87 |     expect(refused).toMatchObject({ status: 'warn', details: { evidence_reason: 'engine_capability_missing' } });
+88 |     expect(refused.message).toContain('unattended_maintenance could not be checked (engine_capability_missing); the result is unknown, not zero.');
+89 |     const fallback = await checkUnattendedMaintenance(intercept(engine, 'maintenance.auto', ordinaryError));
+90 |     expect(fallback.status).toBe('not_applicable');
+                                 ^
+error: expect(received).toBe(expected)
+
+Expected: "not_applicable"
+Received: "ok"
+
+      at <anonymous> (/code/c1-056-shared/test/c1-doctor-shared-evidence.test.ts:90:29)
+(fail) doctor capability evidence > unattended maintenance refusal is unknown while ordinary config fallback remains its legacy result [85.24ms]
+
+ 3 pass
+ 1 fail
+ 16 expect() calls
+Ran 4 tests across 1 file. [2.40s]

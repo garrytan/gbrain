@@ -1,0 +1,15 @@
+bun test v1.4.5 (a7733435c)
+
+test/shared-exposure-serves.test.ts:
+  Setting up brain schema (v350)...
+(pass) one-person brain > doctor: not applicable when the member count says one person [52.17ms]
+(pass) one-person brain > doctor: not applicable when access.serves is one, even with a wired bot harness (R94) [43.77ms]
+(pass) one-person brain > the notice is silent for every subject when the brain serves one person [0.29ms]
+(pass) brain that serves several people > doctor warns and its fix binds the credential to a member [44.71ms]
+(pass) brain that serves several people > the fix text leads with binding and names a source rescope only as an unbound narrowing [0.41ms]
+(pass) install routes on a one-person brain > auth create and setup openclaw (a bot harness on the owner brain, R94) stay silent [14939.79ms]
+
+ 6 pass
+ 0 fail
+ 32 expect() calls
+Ran 6 tests across 1 file. [23.03s]

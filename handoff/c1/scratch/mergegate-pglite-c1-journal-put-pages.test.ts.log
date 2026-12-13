@@ -1,0 +1,63 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-journal-put-pages.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: C1 journal reads a put_pages batch makes > readWriteRequestsByRequestIds reads only the principal rows under the ids [168.09ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > readWriteRequestsByRequestIds reads every uuid spelling Postgres accepts and refuses text that is not one [87.10ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > readWriteRequestsByRequestIds refuses a NUL byte in the principal or an id with 22021, before any uuid check [82.54ms]
+447 |         } finally {
+448 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+449 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+450 |         }
+451 |         const missing = opts.methods.filter((m) => !calls.has(m));
+452 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "readWriteRequestsByRequestIds",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/c1-stacktop-probe/test/engine-parity/harness.ts:452:73)
+(fail) engine parity: C1 journal reads a put_pages batch makes > a put_pages poll and a resized replay read the batch of their own caller only [59.83ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > readAdmissionSource reads the source row and its guest row as the admission statement does [106.82ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > readAdmissionSource returns config kind and role with the stored number's digits [107.42ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > readAdmissionSource refuses a source id with a NUL byte with 22021 [76.60ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > the knowledge guard reads the shared skillpack table and roots, and refuses a skills/ write in a pack source [107.65ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > admitBatch admits a page group once, replays it, and refuses a lifecycle id, a changed intent or a replaced source [155.45ms]
+(pass) engine parity: C1 journal reads a put_pages batch makes > the consumer heartbeat a write starts renews and stops without a failure [96.70ms]
+370 | });
+371 | 
+372 | test('the Rust arm compares every C1 put_pages journal case, refusing none', () => {
+373 |   if (!rustArmRequested()) return;
+374 |   const tally = rustArmTally('test/engine-parity/c1-journal-put-pages.test.ts');
+375 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 10,
++   "compared": 9,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/c1-stacktop-probe/test/engine-parity/c1-journal-put-pages.test.ts:375:90)
+(fail) the Rust arm compares every C1 put_pages journal case, refusing none [0.25ms]
+[pglite arm] test/engine-parity/c1-journal-put-pages.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-journal-put-pages.test.ts: 9 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 2 fail
+ 108 expect() calls
+Ran 11 tests across 1 file. [3.46s]

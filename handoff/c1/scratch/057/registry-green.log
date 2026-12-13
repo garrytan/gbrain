@@ -1,0 +1,19 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-registry-golden.test.ts:
+(pass) doctor check registry golden (AST, master order) > buildChecks: ordered names + categories match the golden [665.04ms]
+(pass) doctor check registry golden (AST, master order) > doctorReportRemote: ordered names + categories match the golden [15.25ms]
+(pass) doctor check registry golden (AST, master order) > buildChecks: connection precedes every DB check and both early returns are pinned [22.93ms]
+(pass) doctor check registry golden (AST, master order) > every runtime doctor golden emits registry names in registry order (extractor recall) [27.77ms]
+
+test/doctor-registry.test.ts:
+(pass) doctor check registry contract > every entry name and emitted check is categorized in doctor-categories.ts [0.87ms]
+(pass) doctor check registry contract > an uncategorized entry fails with FAIL / Why / Fix / See text (bad fixture) [0.18ms]
+(pass) doctor check registry contract > emits[] lists exactly the checks each entry's run can push, and name is one of them [0.54ms]
+(pass) doctor check registry contract > the runtime registry is the statically walked registry, in order [0.34ms]
+(pass) doctor check registry contract > only the two gates stop, right where master's buildChecks returned early [0.46ms]
+
+ 9 pass
+ 0 fail
+ 1561 expect() calls
+Ran 9 tests across 2 files. [1.62s]

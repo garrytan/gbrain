@@ -1,0 +1,2 @@
+$ bash scripts/check-system-of-record.sh
+OK: no direct derived-table writes outside the reconcile layer in src/ + scripts/

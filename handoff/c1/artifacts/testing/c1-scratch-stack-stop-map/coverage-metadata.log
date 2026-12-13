@@ -1,0 +1,38 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [752.55ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [557.56ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [24.23ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [25.90ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [24.75ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [20.93ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [24.43ms]
+86 |     expect(() => buildCoverage(methods.filter(name => name !== 'readPeoplePromotionReceipt'))).toThrow('not in BrainEngine: readPeoplePromotionReceipt');
+87 |   });
+88 | 
+89 |   test('every parity case declares at least one method, with no duplicates', () => {
+90 |     for (const decl of parityDeclarations()) {
+91 |       expect({ name: decl.name, empty: decl.methods.length === 0 }).toEqual({ name: decl.name, empty: false });
+                                                                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "empty": false,
++   "empty": true,
+    "name": "buffered access reads persist and retention pruning uses typed members",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/coverage.test.ts:91:69)
+(fail) engine parity coverage list > every parity case declares at least one method, with no duplicates [302.37ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.56ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.17ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.17ms]
+
+ 10 pass
+ 1 fail
+ 693 expect() calls
+Ran 11 tests across 1 file. [2.25s]

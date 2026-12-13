@@ -1,0 +1,2 @@
+$ bun scripts/check-ai-sdk-importers.ts
+check-ai-sdk-importers: ok (3 allowlisted importer(s))

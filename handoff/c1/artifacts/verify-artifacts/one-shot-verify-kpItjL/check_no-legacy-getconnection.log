@@ -1,0 +1,2 @@
+$ bash scripts/check-no-legacy-getconnection.sh
+check-no-legacy-getconnection: ok (no new singleton callers)

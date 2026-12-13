@@ -1,0 +1,2 @@
+$ bun scripts/check-migration-projection.ts
+check-migration-projection: ok (345 migrations, 2 baseline rows)

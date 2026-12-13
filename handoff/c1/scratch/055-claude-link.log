@@ -1,0 +1,483 @@
+Generating .agents/ skill docs...
+bun install v1.4.5 (a7733435c)
+
+Checked 137 installs across 279 packages (no changes) [27.00ms]
+$ bun run scripts/gen-skill-docs.ts --host codex --model "gpt-6-astra" --implicit-model
+GENERATED: .agents/skills/gstack/SKILL.md
+GENERATED: .agents/skills/gstack/agents/openai.yaml
+GENERATED: .agents/skills/gstack-spec/SKILL.md
+GENERATED: .agents/skills/gstack-spec/agents/openai.yaml
+GENERATED: .agents/skills/gstack-spec/sections/preamble.md
+GENERATED: .agents/skills/gstack-learn/SKILL.md
+GENERATED: .agents/skills/gstack-learn/agents/openai.yaml
+GENERATED: .agents/skills/gstack-learn/sections/preamble.md
+GENERATED: .agents/skills/gstack-devex-review/SKILL.md
+GENERATED: .agents/skills/gstack-devex-review/agents/openai.yaml
+GENERATED: .agents/skills/gstack-devex-review/sections/preamble.md
+GENERATED: .agents/skills/gstack-ios-sync/SKILL.md
+GENERATED: .agents/skills/gstack-ios-sync/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ios-sync/sections/preamble.md
+GENERATED: .agents/skills/gstack-document-generate/SKILL.md
+GENERATED: .agents/skills/gstack-document-generate/agents/openai.yaml
+GENERATED: .agents/skills/gstack-document-generate/sections/preamble.md
+GENERATED: .agents/skills/gstack-design-shotgun/SKILL.md
+GENERATED: .agents/skills/gstack-design-shotgun/agents/openai.yaml
+GENERATED: .agents/skills/gstack-design-shotgun/sections/preamble.md
+GENERATED: .agents/skills/gstack-design-shotgun/assets/variant-switcher.js
+GENERATED: .agents/skills/gstack-make-pdf/SKILL.md
+GENERATED: .agents/skills/gstack-make-pdf/agents/openai.yaml
+GENERATED: .agents/skills/gstack-context-save/SKILL.md
+GENERATED: .agents/skills/gstack-context-save/agents/openai.yaml
+GENERATED: .agents/skills/gstack-pair-agent/SKILL.md
+GENERATED: .agents/skills/gstack-pair-agent/agents/openai.yaml
+GENERATED: .agents/skills/gstack-pair-agent/sections/preamble.md
+GENERATED: .agents/skills/gstack-upgrade/SKILL.md
+GENERATED: .agents/skills/gstack-upgrade/agents/openai.yaml
+GENERATED: .agents/skills/gstack-test-audit/SKILL.md
+GENERATED: .agents/skills/gstack-test-audit/agents/openai.yaml
+GENERATED: .agents/skills/gstack-test-audit/sections/preamble.md
+GENERATED: .agents/skills/gstack-deslop-shared-libs/SKILL.md
+GENERATED: .agents/skills/gstack-deslop-shared-libs/agents/openai.yaml
+GENERATED: .agents/skills/gstack-skillify/SKILL.md
+GENERATED: .agents/skills/gstack-skillify/agents/openai.yaml
+GENERATED: .agents/skills/gstack-skillify/sections/preamble.md
+GENERATED: .agents/skills/gstack-write-skill/SKILL.md
+GENERATED: .agents/skills/gstack-write-skill/agents/openai.yaml
+GENERATED: .agents/skills/gstack-write-skill/sections/preamble.md
+GENERATED: .agents/skills/gstack-plan-ceo-review/SKILL.md
+GENERATED: .agents/skills/gstack-plan-ceo-review/agents/openai.yaml
+GENERATED: .agents/skills/gstack-plan-ceo-review/sections/preamble.md
+GENERATED: .agents/skills/gstack-benchmark/SKILL.md
+GENERATED: .agents/skills/gstack-benchmark/agents/openai.yaml
+GENERATED: .agents/skills/gstack-runaway-stopper/SKILL.md
+GENERATED: .agents/skills/gstack-runaway-stopper/agents/openai.yaml
+GENERATED: .agents/skills/gstack-qa-only/SKILL.md
+GENERATED: .agents/skills/gstack-qa-only/agents/openai.yaml
+GENERATED: .agents/skills/gstack-qa-only/sections/preamble.md
+GENERATED: .agents/skills/gstack-benchmark-models/SKILL.md
+GENERATED: .agents/skills/gstack-benchmark-models/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ship/SKILL.md
+GENERATED: .agents/skills/gstack-ship/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ship/sections/preamble.md
+GENERATED: .agents/skills/gstack-digital-twin/SKILL.md
+GENERATED: .agents/skills/gstack-digital-twin/agents/openai.yaml
+GENERATED: .agents/skills/gstack-modernize/SKILL.md
+GENERATED: .agents/skills/gstack-modernize/agents/openai.yaml
+GENERATED: .agents/skills/gstack-modernize/sections/preamble.md
+GENERATED: .agents/skills/gstack-canary/SKILL.md
+GENERATED: .agents/skills/gstack-canary/agents/openai.yaml
+GENERATED: .agents/skills/gstack-canary/sections/preamble.md
+GENERATED: .agents/skills/gstack-freeze/SKILL.md
+GENERATED: .agents/skills/gstack-freeze/agents/openai.yaml
+GENERATED: .agents/skills/gstack-guard/SKILL.md
+GENERATED: .agents/skills/gstack-guard/agents/openai.yaml
+GENERATED: .agents/skills/gstack-design-taste/SKILL.md
+GENERATED: .agents/skills/gstack-design-taste/agents/openai.yaml
+GENERATED: .agents/skills/gstack-scrape/SKILL.md
+GENERATED: .agents/skills/gstack-scrape/agents/openai.yaml
+GENERATED: .agents/skills/gstack-plan-devex-review/SKILL.md
+GENERATED: .agents/skills/gstack-autoplan/plan-devex-review.md
+GENERATED: .agents/skills/gstack-plan-devex-review/agents/openai.yaml
+GENERATED: .agents/skills/gstack-plan-devex-review/sections/preamble.md
+GENERATED: .agents/skills/gstack-eval-plan/SKILL.md
+GENERATED: .agents/skills/gstack-eval-plan/agents/openai.yaml
+GENERATED: .agents/skills/gstack-eval-plan/sections/preamble.md
+GENERATED: .agents/skills/gstack-plan-tune/SKILL.md
+GENERATED: .agents/skills/gstack-plan-tune/agents/openai.yaml
+GENERATED: .agents/skills/gstack-plan-tune/sections/preamble.md
+GENERATED: .agents/skills/gstack-context-restore/SKILL.md
+GENERATED: .agents/skills/gstack-context-restore/agents/openai.yaml
+GENERATED: .agents/skills/gstack-setup-gbrain/SKILL.md
+GENERATED: .agents/skills/gstack-setup-gbrain/agents/openai.yaml
+GENERATED: .agents/skills/gstack-setup-gbrain/sections/preamble.md
+GENERATED: .agents/skills/gstack-claude-code/SKILL.md
+GENERATED: .agents/skills/gstack-claude-code/agents/openai.yaml
+GENERATED: .agents/skills/gstack-claude-code/sections/preamble.md
+GENERATED: .agents/skills/gstack-office-hours/SKILL.md
+GENERATED: .agents/skills/gstack-office-hours/agents/openai.yaml
+GENERATED: .agents/skills/gstack-office-hours/sections/preamble.md
+GENERATED: .agents/skills/gstack-captain/SKILL.md
+GENERATED: .agents/skills/gstack-captain/agents/openai.yaml
+GENERATED: .agents/skills/gstack-captain/sections/preamble.md
+GENERATED: .agents/skills/gstack-plan-eng-review/SKILL.md
+GENERATED: .agents/skills/gstack-autoplan/plan-eng-review.md
+GENERATED: .agents/skills/gstack-plan-eng-review/agents/openai.yaml
+GENERATED: .agents/skills/gstack-plan-eng-review/sections/preamble.md
+GENERATED: .agents/skills/gstack-ios-fix/SKILL.md
+GENERATED: .agents/skills/gstack-ios-fix/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ios-fix/sections/preamble.md
+GENERATED: .agents/skills/gstack-ios-clean/SKILL.md
+GENERATED: .agents/skills/gstack-ios-clean/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ios-clean/sections/preamble.md
+GENERATED: .agents/skills/gstack-sync-gbrain/SKILL.md
+GENERATED: .agents/skills/gstack-sync-gbrain/agents/openai.yaml
+GENERATED: .agents/skills/gstack-sync-gbrain/sections/preamble.md
+GENERATED: .agents/skills/gstack-port/SKILL.md
+GENERATED: .agents/skills/gstack-port/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ci-audit/SKILL.md
+GENERATED: .agents/skills/gstack-ci-audit/agents/openai.yaml
+GENERATED: .agents/skills/gstack-retro/SKILL.md
+GENERATED: .agents/skills/gstack-retro/agents/openai.yaml
+GENERATED: .agents/skills/gstack-retro/sections/preamble.md
+GENERATED: .agents/skills/gstack-autoplan/SKILL.md
+GENERATED: .agents/skills/gstack-autoplan/agents/openai.yaml
+GENERATED: .agents/skills/gstack-autoplan/sections/preamble.md
+GENERATED: .agents/skills/gstack-design-html/SKILL.md
+GENERATED: .agents/skills/gstack-design-html/agents/openai.yaml
+GENERATED: .agents/skills/gstack-design-html/sections/preamble.md
+GENERATED: .agents/skills/gstack-design-motion/SKILL.md
+GENERATED: .agents/skills/gstack-design-motion/agents/openai.yaml
+GENERATED: .agents/skills/gstack-design-motion/sections/preamble.md
+GENERATED: .agents/skills/gstack-browse/SKILL.md
+GENERATED: .agents/skills/gstack-browse/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ios-design-review/SKILL.md
+GENERATED: .agents/skills/gstack-ios-design-review/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ios-design-review/sections/preamble.md
+GENERATED: .agents/skills/gstack-open-gstack-browser/SKILL.md
+GENERATED: .agents/skills/gstack-open-gstack-browser/agents/openai.yaml
+GENERATED: .agents/skills/gstack-diagram/SKILL.md
+GENERATED: .agents/skills/gstack-diagram/agents/openai.yaml
+GENERATED: .agents/skills/gstack-design-consultation/SKILL.md
+GENERATED: .agents/skills/gstack-design-consultation/agents/openai.yaml
+GENERATED: .agents/skills/gstack-design-consultation/sections/preamble.md
+GENERATED: .agents/skills/gstack-unfreeze/SKILL.md
+GENERATED: .agents/skills/gstack-unfreeze/agents/openai.yaml
+GENERATED: .agents/skills/gstack-setup-browser-cookies/SKILL.md
+GENERATED: .agents/skills/gstack-setup-browser-cookies/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ios-qa/SKILL.md
+GENERATED: .agents/skills/gstack-ios-qa/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ios-qa/sections/preamble.md
+GENERATED: .agents/skills/gstack-build-check/SKILL.md
+GENERATED: .agents/skills/gstack-build-check/agents/openai.yaml
+GENERATED: .agents/skills/gstack-health/SKILL.md
+GENERATED: .agents/skills/gstack-health/agents/openai.yaml
+GENERATED: .agents/skills/gstack-health/sections/preamble.md
+GENERATED: .agents/skills/gstack-document-release/SKILL.md
+GENERATED: .agents/skills/gstack-document-release/agents/openai.yaml
+GENERATED: .agents/skills/gstack-document-release/sections/preamble.md
+GENERATED: .agents/skills/gstack-plan-design-review/SKILL.md
+GENERATED: .agents/skills/gstack-autoplan/plan-design-review.md
+GENERATED: .agents/skills/gstack-plan-design-review/agents/openai.yaml
+GENERATED: .agents/skills/gstack-plan-design-review/sections/preamble.md
+GENERATED: .agents/skills/gstack-ubicloud/SKILL.md
+GENERATED: .agents/skills/gstack-ubicloud/agents/openai.yaml
+GENERATED: .agents/skills/gstack-ubicloud/sections/preamble.md
+GENERATED: .agents/skills/gstack-setup-deploy/SKILL.md
+GENERATED: .agents/skills/gstack-setup-deploy/agents/openai.yaml
+GENERATED: .agents/skills/gstack-setup-deploy/sections/preamble.md
+GENERATED: .agents/skills/gstack-land-and-deploy/SKILL.md
+GENERATED: .agents/skills/gstack-land-and-deploy/agents/openai.yaml
+GENERATED: .agents/skills/gstack-land-and-deploy/sections/preamble.md
+GENERATED: .agents/skills/gstack-review/SKILL.md
+GENERATED: .agents/skills/gstack-review/agents/openai.yaml
+GENERATED: .agents/skills/gstack-review/sections/preamble.md
+GENERATED: .agents/skills/gstack-review/references/blocker-gate.md
+GENERATED: .agents/skills/gstack-review/references/secondary-flows.md
+GENERATED: .agents/skills/gstack-review/references/specialist-dispatch.md
+GENERATED: .agents/skills/gstack-careful/SKILL.md
+GENERATED: .agents/skills/gstack-careful/agents/openai.yaml
+GENERATED: .agents/skills/gstack-design-review/SKILL.md
+GENERATED: .agents/skills/gstack-design-review/agents/openai.yaml
+GENERATED: .agents/skills/gstack-design-review/sections/preamble.md
+GENERATED: .agents/skills/gstack-landing-report/SKILL.md
+GENERATED: .agents/skills/gstack-landing-report/agents/openai.yaml
+GENERATED: .agents/skills/gstack-landing-report/sections/preamble.md
+GENERATED: .agents/skills/gstack-qa/SKILL.md
+GENERATED: .agents/skills/gstack-qa/agents/openai.yaml
+GENERATED: .agents/skills/gstack-qa/sections/preamble.md
+GENERATED: .agents/skills/gstack-qa/templates/functional-report-template.md
+GENERATED: .agents/skills/gstack-qa/references/worst-case-values.md
+GENERATED: .agents/skills/gstack-autoplan/sections/ceo-only.md
+GENERATED: .agents/skills/gstack-autoplan/sections/ceo-phase.md
+GENERATED: .agents/skills/gstack-autoplan/sections/design-phase.md
+GENERATED: .agents/skills/gstack-autoplan/sections/dx-phase.md
+GENERATED: .agents/skills/gstack-autoplan/sections/eng-phase.md
+GENERATED: .agents/skills/gstack-autoplan/sections/gate-and-completion.md
+GENERATED: .agents/skills/gstack-autoplan/sections/intake-and-preflight.md
+GENERATED: .agents/skills/gstack-autoplan/sections/phase-close.md
+GENERATED: .agents/skills/gstack-autoplan/sections/tasks-aggregator.md
+GENERATED: .agents/skills/gstack-autoplan/sections/unattended.md
+GENERATED: .agents/skills/gstack-design-review/sections/build-loop.md
+GENERATED: .agents/skills/gstack-design-review/sections/craft-audit.md
+GENERATED: .agents/skills/gstack-design-review/sections/motion-review.md
+GENERATED: .agents/skills/gstack-design-review/sections/outside-voices.md
+GENERATED: .agents/skills/gstack-design-review/sections/test-bootstrap.md
+GENERATED: .agents/skills/gstack-learn/sections/taste.md
+GENERATED: .agents/skills/gstack-office-hours/sections/alternatives.md
+GENERATED: .agents/skills/gstack-office-hours/sections/design-and-handoff.md
+GENERATED: .agents/skills/gstack-office-hours/sections/landscape.md
+GENERATED: .agents/skills/gstack-office-hours/sections/phase-2a-startup-diagnostic.md
+GENERATED: .agents/skills/gstack-office-hours/sections/phase-2b-builder-brainstorm.md
+GENERATED: .agents/skills/gstack-office-hours/sections/phase-2c-pivot-discovery.md
+GENERATED: .agents/skills/gstack-office-hours/sections/preflight.md
+GENERATED: .agents/skills/gstack-office-hours/sections/premises.md
+GENERATED: .agents/skills/gstack-office-hours/sections/second-opinion.md
+GENERATED: .agents/skills/gstack-office-hours/sections/third-party-actions.md
+GENERATED: .agents/skills/gstack-office-hours/sections/visual-design.md
+GENERATED: .agents/skills/gstack-plan-ceo-review/sections/checklist.md
+GENERATED: .agents/skills/gstack-plan-ceo-review/sections/review-sections.md
+GENERATED: .agents/skills/gstack-plan-eng-review/sections/checklist.md
+GENERATED: .agents/skills/gstack-plan-eng-review/sections/review-sections.md
+GENERATED: .agents/skills/gstack-qa-only/sections/exploratory.md
+GENERATED: .agents/skills/gstack-qa-only/sections/reporting.md
+GENERATED: .agents/skills/gstack-qa/sections/browser-setup.md
+GENERATED: .agents/skills/gstack-qa/sections/browser-verify.md
+GENERATED: .agents/skills/gstack-qa/sections/exploratory.md
+GENERATED: .agents/skills/gstack-qa/sections/fix-loop-and-report.md
+GENERATED: .agents/skills/gstack-qa/sections/qa-patterns.md
+GENERATED: .agents/skills/gstack-qa/sections/scope.md
+GENERATED: .agents/skills/gstack-qa/sections/system-functional.md
+GENERATED: .agents/skills/gstack-qa/sections/test-bootstrap.md
+GENERATED: .agents/skills/gstack-qa/sections/worst-case.md
+GENERATED: .agents/skills/gstack-review/sections/edge-case-audit.md
+GENERATED: .agents/skills/gstack-review/sections/full-workflow.md
+GENERATED: .agents/skills/gstack-review/sections/plan-completion.md
+GENERATED: .agents/skills/gstack-review/sections/review-army.md
+GENERATED: .agents/skills/gstack-review/sections/shared-code-reuse.md
+GENERATED: .agents/skills/gstack-ship/sections/adversarial.md
+GENERATED: .agents/skills/gstack-ship/sections/apple-release.md
+GENERATED: .agents/skills/gstack-ship/sections/budget-handoff.md
+GENERATED: .agents/skills/gstack-ship/sections/capy-pr.md
+GENERATED: .agents/skills/gstack-ship/sections/changelog.md
+GENERATED: .agents/skills/gstack-ship/sections/documentation.md
+GENERATED: .agents/skills/gstack-ship/sections/greptile-early.md
+GENERATED: .agents/skills/gstack-ship/sections/greptile.md
+GENERATED: .agents/skills/gstack-ship/sections/handoff.md
+GENERATED: .agents/skills/gstack-ship/sections/measure.md
+GENERATED: .agents/skills/gstack-ship/sections/plan-completion.md
+GENERATED: .agents/skills/gstack-ship/sections/pr-body.md
+GENERATED: .agents/skills/gstack-ship/sections/preflight.md
+GENERATED: .agents/skills/gstack-ship/sections/release-prep.md
+GENERATED: .agents/skills/gstack-ship/sections/review-army.md
+GENERATED: .agents/skills/gstack-ship/sections/shared-code-reuse.md
+GENERATED: .agents/skills/gstack-ship/sections/test-coverage.md
+GENERATED: .agents/skills/gstack-ship/sections/tests.md
+GENERATED: .agents/skills/gstack-ship/sections/verify-and-push.md
+GENERATED: .agents/skills/gstack/references/preamble-full.md
+
+Token Budget (codex host)
+════════════════════════════════════════════════════════════
+  gstack-plan-ceo-review/sections/review-sections.md  1897 lines  ~ 32098 tokens
+  gstack-plan-eng-review/sections/review-sections.md  1752 lines  ~ 29397 tokens
+  gstack-plan-devex-review        1724 lines  ~ 26616 tokens
+  gstack-plan-design-review       1452 lines  ~ 25576 tokens
+  gstack-land-and-deploy          1448 lines  ~ 23308 tokens
+  gstack-setup-gbrain             1370 lines  ~ 17607 tokens
+  gstack-spec                     1080 lines  ~ 16731 tokens
+  gstack-design-consultation      1048 lines  ~ 20696 tokens
+  gstack-design-review            1047 lines  ~ 20911 tokens
+  gstack-document-release          994 lines  ~ 15014 tokens
+  gstack-retro                     969 lines  ~ 14234 tokens
+  gstack-design-html               881 lines  ~ 13697 tokens
+  gstack-office-hours/sections/design-and-handoff.md   868 lines  ~ 12713 tokens
+  gstack-devex-review              845 lines  ~ 14530 tokens
+  gstack-design-shotgun            803 lines  ~ 11601 tokens
+  gstack-plan-tune                 718 lines  ~  9714 tokens
+  gstack-sync-gbrain               668 lines  ~  9893 tokens
+  gstack-review/sections/full-workflow.md   663 lines  ~ 11237 tokens
+  gstack-ship/sections/review-army.md   582 lines  ~ 11633 tokens
+  gstack-browse                    568 lines  ~ 12805 tokens
+  gstack-document-generate         512 lines  ~  4859 tokens
+  gstack-ship/sections/tests.md    500 lines  ~  9173 tokens
+  gstack-skillify                  494 lines  ~  5045 tokens
+  gstack-ship/sections/test-coverage.md   489 lines  ~  9621 tokens
+  gstack-design-motion             451 lines  ~  9462 tokens
+  gstack-pair-agent                450 lines  ~  5584 tokens
+  gstack-eval-plan                 434 lines  ~  7829 tokens
+  gstack-benchmark                 427 lines  ~  7592 tokens
+  gstack-captain                   424 lines  ~  7236 tokens
+  gstack-upgrade                   420 lines  ~  6869 tokens
+  gstack-health                    402 lines  ~  4755 tokens
+  gstack-canary                    398 lines  ~  6990 tokens
+  gstack-claude-code               393 lines  ~  5059 tokens
+  gstack-ship/sections/pr-body.md   374 lines  ~  7153 tokens
+  gstack-ship/sections/plan-completion.md   363 lines  ~  6364 tokens
+  gstack-ship/sections/adversarial.md   352 lines  ~  7538 tokens
+  gstack-scrape                    342 lines  ~  6111 tokens
+  gstack-make-pdf                  336 lines  ~  4813 tokens
+  gstack-open-gstack-browser       334 lines  ~  4408 tokens
+  gstack-ios-qa                    315 lines  ~  4501 tokens
+  gstack-ship/sections/verify-and-push.md   314 lines  ~  4962 tokens
+  gstack-review/sections/edge-case-audit.md   312 lines  ~  7178 tokens
+  gstack-setup-deploy              304 lines  ~  4697 tokens
+  gstack-autoplan/sections/intake-and-preflight.md   302 lines  ~  4728 tokens
+  gstack-ship/sections/preflight.md   300 lines  ~  5469 tokens
+  gstack-office-hours/sections/visual-design.md   287 lines  ~  5509 tokens
+  gstack-qa-only                   271 lines  ~  4398 tokens
+  gstack-ubicloud                  264 lines  ~  3786 tokens
+  gstack-context-restore           259 lines  ~  3754 tokens
+  gstack-review/sections/plan-completion.md   253 lines  ~  4686 tokens
+  gstack-qa/sections/qa-patterns.md   240 lines  ~  3341 tokens
+  gstack-test-audit                227 lines  ~  4067 tokens
+  gstack-design-review/sections/test-bootstrap.md   208 lines  ~  4053 tokens
+  gstack-diagram                   205 lines  ~  3136 tokens
+  gstack-deslop-shared-libs        204 lines  ~  3310 tokens
+  gstack-autoplan/sections/ceo-phase.md   202 lines  ~  3498 tokens
+  gstack-landing-report            199 lines  ~  2448 tokens
+  gstack-benchmark-models          194 lines  ~  2991 tokens
+  gstack-office-hours/sections/phase-2a-startup-diagnostic.md   194 lines  ~  4179 tokens
+  gstack-modernize                 193 lines  ~  2927 tokens
+  gstack                           168 lines  ~  3600 tokens
+  gstack-runaway-stopper           162 lines  ~  2893 tokens
+  gstack-ship/sections/release-prep.md   161 lines  ~  2776 tokens
+  gstack-ship/sections/documentation.md   159 lines  ~  3225 tokens
+  gstack-office-hours/sections/second-opinion.md   157 lines  ~  3268 tokens
+  gstack-autoplan/sections/dx-phase.md   150 lines  ~  2555 tokens
+  gstack-qa                        147 lines  ~  2611 tokens
+  gstack-qa/sections/fix-loop-and-report.md   145 lines  ~  2483 tokens
+  gstack-design-review/sections/outside-voices.md   144 lines  ~  2969 tokens
+  gstack-autoplan/sections/eng-phase.md   142 lines  ~  2627 tokens
+  gstack-build-check               141 lines  ~  2269 tokens
+  gstack-design-taste              140 lines  ~  3007 tokens
+  gstack-qa/sections/worst-case.md   140 lines  ~  2420 tokens
+  gstack-autoplan/sections/gate-and-completion.md   139 lines  ~  2545 tokens
+  gstack-office-hours              137 lines  ~  2477 tokens
+  gstack-plan-ceo-review           134 lines  ~  2279 tokens
+  gstack-port                      132 lines  ~  3251 tokens
+  gstack-ios-design-review         132 lines  ~  1824 tokens
+  gstack-plan-eng-review           131 lines  ~  2609 tokens
+  gstack-design-review/sections/build-loop.md   126 lines  ~  1883 tokens
+  gstack-ios-clean                 124 lines  ~  1541 tokens
+  gstack-autoplan/sections/design-phase.md   123 lines  ~  2198 tokens
+  gstack-ship                      121 lines  ~  2561 tokens
+  gstack-ios-fix                   119 lines  ~  1430 tokens
+  gstack-setup-browser-cookies     118 lines  ~  2499 tokens
+  gstack-ios-sync                  116 lines  ~  1642 tokens
+  gstack-review                    115 lines  ~  2289 tokens
+  gstack-qa/sections/browser-setup.md   115 lines  ~  2888 tokens
+  gstack-autoplan                  114 lines  ~  2301 tokens
+  gstack-digital-twin              112 lines  ~  2467 tokens
+  gstack-learn/sections/taste.md   112 lines  ~  2953 tokens
+  gstack-context-save              110 lines  ~  1417 tokens
+  gstack-qa-only/sections/exploratory.md   108 lines  ~  2142 tokens
+  gstack-ci-audit                  102 lines  ~  1932 tokens
+  gstack-ship/sections/apple-release.md   101 lines  ~  4556 tokens
+  gstack-careful                    97 lines  ~  1316 tokens
+  gstack-ship/sections/greptile.md    96 lines  ~  1596 tokens
+  gstack-write-skill                94 lines  ~  1370 tokens
+  gstack-review/sections/shared-code-reuse.md    94 lines  ~  1896 tokens
+  gstack-qa/sections/exploratory.md    93 lines  ~  2003 tokens
+  gstack-learn                      92 lines  ~  1508 tokens
+  gstack-qa/sections/test-bootstrap.md    89 lines  ~  1909 tokens
+  gstack-ship/sections/budget-handoff.md    85 lines  ~  1780 tokens
+  gstack-office-hours/sections/landscape.md    84 lines  ~  1601 tokens
+  gstack-qa-only/sections/reporting.md    79 lines  ~  1220 tokens
+  gstack-freeze                     76 lines  ~  1134 tokens
+  gstack-office-hours/sections/preflight.md    76 lines  ~  1249 tokens
+  gstack-autoplan/sections/tasks-aggregator.md    73 lines  ~  1110 tokens
+  gstack-autoplan/sections/phase-close.md    71 lines  ~  1276 tokens
+  gstack-ship/sections/measure.md    67 lines  ~  1116 tokens
+  gstack-ship/sections/changelog.md    63 lines  ~   846 tokens
+  gstack-qa/sections/system-functional.md    62 lines  ~   985 tokens
+  gstack-ship/sections/greptile-early.md    61 lines  ~  1053 tokens
+  gstack-design-review/sections/craft-audit.md    59 lines  ~  1670 tokens
+  gstack-guard                      56 lines  ~   895 tokens
+  gstack-ship/sections/capy-pr.md    54 lines  ~  1193 tokens
+  gstack-office-hours/sections/phase-2b-builder-brainstorm.md    45 lines  ~   890 tokens
+  gstack-autoplan/sections/ceo-only.md    42 lines  ~   541 tokens
+  gstack-office-hours/sections/third-party-actions.md    39 lines  ~  1548 tokens
+  gstack-plan-ceo-review/sections/checklist.md    38 lines  ~   490 tokens
+  gstack-ship/sections/shared-code-reuse.md    38 lines  ~   679 tokens
+  gstack-office-hours/sections/alternatives.md    37 lines  ~   441 tokens
+  gstack-plan-eng-review/sections/checklist.md    37 lines  ~   463 tokens
+  gstack-unfreeze                   35 lines  ~   573 tokens
+  gstack-office-hours/sections/phase-2c-pivot-discovery.md    33 lines  ~   792 tokens
+  gstack-ship/sections/handoff.md    32 lines  ~   550 tokens
+  gstack-qa/sections/browser-verify.md    31 lines  ~   497 tokens
+  gstack-design-review/sections/motion-review.md    30 lines  ~   766 tokens
+  gstack-qa/sections/scope.md       24 lines  ~   397 tokens
+  gstack-office-hours/sections/premises.md    23 lines  ~   282 tokens
+  gstack-autoplan/sections/unattended.md    15 lines  ~   259 tokens
+  gstack-review/sections/review-army.md     4 lines  ~    29 tokens
+────────────────────────────────────────────────────────────
+  TOTAL                          41240 lines  ~690400 tokens
+
+GENERATED: gstack/llms.txt
+GENERATED: agents-digest/gstack-AGENTS.md
+[gen-agents-digest] agents-digest/gstack-AGENTS.md: 1802 bytes (budget 2048)
+GENERATED: bin/gstack-doctor-components.sh
+browserType.launch: Executable doesn't exist at /home/ubuntu/.cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell
+╔════════════════════════════════════════════════════════════╗
+║ Looks like Playwright was just installed or updated.       ║
+║ Please run the following command to download new browsers: ║
+║                                                            ║
+║     npx playwright install                                 ║
+║                                                            ║
+║ <3 Playwright Team                                         ║
+╚════════════════════════════════════════════════════════════╝
+Installing Playwright Chromium...
+Removing unused browser at /home/ubuntu/.cache/ms-playwright/chromium-1208
+Removing unused browser at /home/ubuntu/.cache/ms-playwright/chromium_headless_shell-1208
+Downloading Chrome for Testing 159.0.8154.6 (playwright chromium v1255) from https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-linux64.zip
+|                                                                                |   0% of 199.3 MiB
+|■■■■■■■■                                                                        |  10% of 199.3 MiB
+|■■■■■■■■■■■■■■■■                                                                |  20% of 199.3 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■                                                        |  30% of 199.3 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                                |  40% of 199.3 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                        |  50% of 199.3 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                |  60% of 199.3 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                        |  70% of 199.3 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                |  80% of 199.3 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■        |  90% of 199.3 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■| 100% of 199.3 MiB
+Chrome for Testing 159.0.8154.6 (playwright chromium v1255) downloaded to /home/ubuntu/.cache/ms-playwright/chromium-1255
+Downloading FFmpeg (playwright ffmpeg v1013) from https://cdn.playwright.dev/dbazure/download/playwright/builds/ffmpeg/1013/ffmpeg-linux.zip
+|                                                                                |   0% of 2.2 MiB
+|■■■■■■■■                                                                        |  10% of 2.2 MiB
+|■■■■■■■■■■■■■■■■                                                                |  20% of 2.2 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■                                                        |  30% of 2.2 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                                |  40% of 2.2 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                        |  50% of 2.2 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                |  60% of 2.2 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                        |  70% of 2.2 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                |  80% of 2.2 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■        |  90% of 2.2 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■| 100% of 2.2 MiB
+FFmpeg (playwright ffmpeg v1013) downloaded to /home/ubuntu/.cache/ms-playwright/ffmpeg-1013
+Downloading Chrome Headless Shell 159.0.8154.6 (playwright chromium-headless-shell v1255) from https://cdn.playwright.dev/builds/cft/159.0.8154.6/linux64/chrome-headless-shell-linux64.zip
+|                                                                                |   0% of 125.7 MiB
+|■■■■■■■■                                                                        |  10% of 125.7 MiB
+|■■■■■■■■■■■■■■■■                                                                |  20% of 125.7 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■                                                        |  30% of 125.7 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                                |  40% of 125.7 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                        |  50% of 125.7 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                                |  60% of 125.7 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                        |  70% of 125.7 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■                |  80% of 125.7 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■        |  90% of 125.7 MiB
+|■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■■| 100% of 125.7 MiB
+Chrome Headless Shell 159.0.8154.6 (playwright chromium-headless-shell v1255) downloaded to /home/ubuntu/.cache/ms-playwright/chromium_headless_shell-1255
+Installing color-emoji font (fonts-noto-color-emoji) so make-pdf emoji render (set GSTACK_SKIP_FONTS=1 to skip)...
+  Installed a color-emoji font. The next make-pdf render will show emoji.
+  If a gstack browser is running in another project, restart it to pick up the font.
+  symlinked /home/ubuntu/.claude/skills/gstack -> /home/ubuntu/.local/share/gstack
+  linked skills: autoplan benchmark-models benchmark browse build-check canary careful ci-audit codex context-restore context-save design-consultation design-html design-motion design-review design-shotgun design-taste deslop-shared-libs devex-review diagram digital-twin document-generate document-release eval-plan freeze gstack-upgrade guard health ios-clean ios-design-review ios-fix ios-qa ios-sync land-and-deploy landing-report learn make-pdf modernize office-hours open-gstack-browser pair-agent plan-ceo-review plan-design-review plan-devex-review plan-eng-review plan-tune port qa-only qa retro review runaway-stopper scrape setup-browser-cookies setup-deploy setup-gbrain gstack-ship skillify spec sync-gbrain test-audit ubicloud unfreeze write-skill
+  linked root skill alias: gstack
+gstack ready (claude).
+  browse: /home/ubuntu/.local/share/gstack/browse/dist/browse
+  browser: gstack browser (fallback). Install Aside for the primary path: aside.com (macOS 15+)
+gbrain detected — rendering brain-aware Claude SKILL.md into /home/ubuntu/.gstack/render/claude (~250 token overhead per planning skill; source checkout stays clean)...
+GENERATED: agents-digest/gstack-AGENTS.md
+[gen-agents-digest] agents-digest/gstack-AGENTS.md: 1802 bytes (budget 2048)
+GENERATED: bin/gstack-doctor-components.sh
+
+Plan-tune cathedral hooks not installed (non-interactive setup).
+Install with: ./setup --plan-tune-hooks
+  (or set GSTACK_PLAN_TUNE_HOOKS=yes, or run the commands below)
+  /home/ubuntu/.local/share/gstack/bin/gstack-settings-hook add-event --event PostToolUse \
+    --matcher '(AskUserQuestion|mcp__.*__AskUserQuestion)' \
+    --command /home/ubuntu/.claude/skills/gstack/hosts/claude/hooks/question-log-hook --source plan-tune-cathedral --timeout 5
+  /home/ubuntu/.local/share/gstack/bin/gstack-settings-hook add-event --event PreToolUse \
+    --matcher '(AskUserQuestion|mcp__.*__AskUserQuestion)' \
+    --command /home/ubuntu/.claude/skills/gstack/hosts/claude/hooks/question-preference-hook --source plan-tune-cathedral --timeout 5
+
+Tip: gstack can block pushes containing credentials (per-repo git hook).
+     Enable once: gstack-config set redact_prepush_hook true — /gstack-ship
+     installs the hook automatically in every repo you ship from.
+
+Install summary:
+  HOST      TIER             SCOPE    RESULT     VERSION                     DESTINATION  (source)
+  claude    full             global   unchanged  1.111.0.0                   ~/.claude/skills  (source: ~/.local/share/gstack)
+Installed full pack (66 skills: core + all opt-in packs).
+  Return to Core-10 default: ./setup --pack core
+gstack ready (claude)

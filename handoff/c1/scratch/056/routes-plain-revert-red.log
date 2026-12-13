@@ -1,0 +1,113 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-shared-evidence.test.ts:
+  Setting up brain schema (v350)...
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [2.06ms]
+(pass) doctor capability evidence > builds the fixed unknown warning only for a capability refusal [0.76ms]
+73 |     await withEnv({ GBRAIN_HOME: home }, async () => {
+74 |       await engine.setConfig('memory.auto_writeback', 'off');
+75 |       mkdirSync(join(home, '.gbrain'), { recursive: true });
+76 |       writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ memory: { auto_writeback: 'off' } }));
+77 |       const refused = await buildMemoryWritebackCheck(intercept(engine, 'brain.audience', capabilityRefusal));
+78 |       expect(refused).toMatchObject({ status: 'warn', details: { audience: 'unknown', evidence_reason: 'engine_capability_missing' } });
+                           ^
+error: expect(received).toMatchObject(expected)
+
+  {
+    "details": {
+      "audience": "unknown",
+-     "evidence_reason": "engine_capability_missing",
++     "audience_reasons": [
++       "brain.audience unreadable (config read failed)",
++     ],
++     "backstop_visibility": "private",
++     "capture_lanes": {
++       "compact": "retire",
++       "session_end": "retire",
++       "writeback": "retire",
++     },
++     "counters_note": "local, append-only, loss-tolerant observability over the last 7d — never a source of truth",
++     "cross_lane_duplicates_7d": 0,
++     "instruction_visibility": "world",
++     "mode": "off",
++     "mode_valid": true,
++     "near_duplicates_shadow_7d": 0,
++     "nudge_shown": false,
++     "restart_after_off": [
++       "long-running `gbrain serve` processes (compaction harvest; `gbrain sources writer status --json` consumer_version is a hint, not proof, because an idle old worker leaves no receipt)",
++       "cron or autopilot sweeps (SessionEnd transcripts and the compaction backstop)",
++       "any OpenClaw gateway hosting the gbrain context engine (compaction rungs 2 and 3)",
++     ],
++     "transient_ttl": "3d",
++     "ttl_valid": true,
++     "visibility_note": "world = readable by agents authorized on THIS brain, not the public internet",
+    },
+-   "status": "warn",
++   "message": "ambient writeback off (explicit): every capture lane, SessionEnd transcripts included, retires banked session text. Enforcement is incomplete until workers started on an older gbrain restart (details.restart_after_off). Enable: gbrain config set memory.auto_writeback salient",
++   "name": "memory_writeback",
++   "status": "ok",
+  }
+
+- Expected  - 2
++ Received  + 27
+
+      at <anonymous> (/code/c1-056-shared/test/c1-doctor-shared-evidence.test.ts:78:23)
+      at async withEnv (/code/c1-056-shared/test/helpers/with-env.ts:73:18)
+      at async <anonymous> (/code/c1-056-shared/test/c1-doctor-shared-evidence.test.ts:73:11)
+(fail) doctor capability evidence > memory_writeback refusal stays unknown while ordinary fallback preserves its old off result [7.63ms]
+83 |     });
+84 |   });
+85 | 
+86 |   test('unattended maintenance refusal is unknown while ordinary config fallback remains its legacy result', async () => {
+87 |     const refused = await checkUnattendedMaintenance(intercept(engine, 'maintenance.auto', capabilityRefusal));
+88 |     expect(refused).toMatchObject({ status: 'warn', details: { evidence_reason: 'engine_capability_missing' } });
+                         ^
+error: expect(received).toMatchObject(expected)
+
+  {
+    "details": {
+-     "evidence_reason": "engine_capability_missing",
++     "embed_daily_cap_usd": null,
++     "embed_spend_today_usd": null,
++     "last_run": null,
++     "next_due_at": null,
++     "paid_phases_opt_in": [
++       "extract_atoms",
++       "synthesize_concepts",
++       "propose_takes",
++       "grade_takes",
++       "calibration_profile",
++       "edge_contradictions",
++       "synthesize_people",
++       "drift",
++       "standing_questions",
++       "chronicle",
++       "facts_drain",
++       "conversation_facts_backfill",
++       "enrich_thin",
++       "skillopt",
++       "embed",
++     ],
++     "pending_purge_count": 0,
++     "runner": null,
++     "state": "never",
++     "steps": 0,
+    },
+-   "status": "warn",
++   "message": "Free upkeep has not run on this brain yet; gbrain maintain --unattended runs it (no model calls, no page purge). Nothing deletes on its own.",
++   "name": "unattended_maintenance",
++   "readiness_state": "not_applicable",
++   "severity": "info",
++   "status": "ok",
+  }
+
+- Expected  - 2
++ Received  + 30
+
+      at <anonymous> (/code/c1-056-shared/test/c1-doctor-shared-evidence.test.ts:88:21)
+(fail) doctor capability evidence > unattended maintenance refusal is unknown while ordinary config fallback remains its legacy result [51.95ms]
+
+ 2 pass
+ 2 fail
+ 11 expect() calls
+Ran 4 tests across 1 file. [2.39s]

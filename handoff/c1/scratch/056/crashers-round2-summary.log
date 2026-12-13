@@ -1,0 +1,3 @@
+Synced from current main 7532c86 before editing.
+RED main current: 0 pass/2 fail; GREEN: 2/0; plain main-source revert: 0/2; restored GREEN: 2/0.
+Patch compares final private files directly against main current sources.

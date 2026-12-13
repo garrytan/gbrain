@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) unreadable stdio audience does not add an inferred installed-bot finding beside a proven credential finding [3.66ms]
+281 |         if (call === 2) return [{ n: 1 }];
+282 |         throw refusal;
+283 |       } };
+284 |       const [check] = await wakeshiftEntry.run(context(engine)) as Array<{ status: string; message: string; details: Record<string, unknown> }>;
+285 |       expect(check.status).toBe('warn');
+286 |       expect(check.message).toContain('every watch refuses');
+                                  ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "every watch refuses"
+Received: "wakeshift could not be checked (engine_capability_missing); the result is unknown, not zero."
+
+      at <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:286:29)
+      at async withEnv (/code/c1-056-crashers/test/helpers/with-env.ts:73:18)
+      at async <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:275:11)
+(fail) late wakeshift cron refusal retains the known terms-required finding [2.14ms]
+
+ 1 pass
+ 31 filtered out
+ 1 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [610.00ms]

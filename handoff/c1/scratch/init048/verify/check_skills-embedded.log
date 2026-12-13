@@ -1,0 +1,2 @@
+$ bash scripts/check-skills-embedded.sh
+[check-skills-embedded] OK — compiled binary serves 106 bundled skill files byte-identical to skills/.

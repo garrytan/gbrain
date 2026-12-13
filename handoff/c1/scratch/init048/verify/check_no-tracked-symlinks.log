@@ -1,0 +1,2 @@
+$ bash scripts/check-no-tracked-symlinks.sh
+check-no-tracked-symlinks: OK (no tracked symlinks)

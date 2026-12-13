@@ -1,0 +1,2 @@
+$ bash scripts/check-pin-doc-privacy.sh
+check-pin-doc-privacy: ok (3 pin doc(s))

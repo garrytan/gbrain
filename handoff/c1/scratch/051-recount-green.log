@@ -1,0 +1,27 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) revision tokens preserve equality, stable reads, canonical transitions and stale-write refusal [197.09ms]
+(pass) mention coverage reads typed source status without losing pending pages [129.64ms]
+(pass) buffered access reads persist and retention pruning uses typed members [76.94ms]
+(pass) mention recount is conditional and covers current and outdated status rows [101.70ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [74.81ms]
+ 5 pass
+ 0 fail
+== 55432
+(pass) revision tokens preserve equality, stable reads, canonical transitions and stale-write refusal [135.15ms]
+(pass) mention coverage reads typed source status without losing pending pages [97.79ms]
+(pass) buffered access reads persist and retention pruning uses typed members [50.76ms]
+(pass) mention recount is conditional and covers current and outdated status rows [70.90ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [62.25ms]
+ 5 pass
+ 0 fail
+== 55433
+(pass) revision tokens preserve equality, stable reads, canonical transitions and stale-write refusal [130.41ms]
+(pass) mention coverage reads typed source status without losing pending pages [102.49ms]
+(pass) buffered access reads persist and retention pruning uses typed members [50.23ms]
+(pass) mention recount is conditional and covers current and outdated status rows [73.22ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [50.43ms]
+ 5 pass
+ 0 fail

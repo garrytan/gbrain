@@ -1,0 +1,2 @@
+$ bun scripts/check-chunk-visibility.ts
+check-chunk-visibility: ok (135 covered, 67 baselined content_chunks readers)

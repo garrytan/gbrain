@@ -1,0 +1,72 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) engine parity: read-time slot ends on a failed slot read > a database error from listSlotRows leaves the rows as stored; a capability refusal reaches the caller [1
+(pass) engine parity: read-time slot ends on a failed slot read > recall and the recall op show an employer a later one ended as ended, as before the refusal was let thro
+(pass) slot windows end a shown slotted fact at the next value, read across the bare-basename key of its page [183.25ms]
+(pass) slot windows leave the bare-basename fact apart when another name-key page claims that basename [126.16ms]
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [149.07ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [177.04ms]
+(pass) world slot boundary retains named refusal for member widening [93.42ms]
+(pass) world slot boundary retains named refusal for private grants [92.74ms]
+(pass) world slot boundary retains named refusal for lineage [96.38ms]
+(pass) world slot change does not enable sibling world pools [82.74ms]
+(pass) recall shows a slotted fact closed at the next distinct slotted value [155.39ms]
+(pass) recall closes a slotted stint at an unslotted job change reported by someone else [120.25ms]
+(pass) an active-only recall drops the stints a later value or an unslotted change already ended [118.58ms]
+(pass) the slot reader closes a slotted fact at the next distinct slotted value [90.48ms]
+(pass) the slot reader closes a slotted stint at an unslotted job change reported by someone else [100.35ms]
+(pass) an active-only slot reader drops the stints that were already ended [98.13ms]
+(pass) a private unslotted change still closes a stint for the owner [98.74ms]
+(pass) a private unslotted change does not close a stint for a remote reader [123.92ms]
+(pass) fact pool key reads distinguish backed and unbacked entity slugs [138.22ms]
+(pass) fact embedding metadata reports the current configured column type [65.11ms]
+ 20 pass
+ 0 fail
+== 55432
+(pass) engine parity: read-time slot ends on a failed slot read > a database error from listSlotRows leaves the rows as stored; a capability refusal reaches the caller [1
+(pass) engine parity: read-time slot ends on a failed slot read > recall and the recall op show an employer a later one ended as ended, as before the refusal was let thro
+(pass) slot windows end a shown slotted fact at the next value, read across the bare-basename key of its page [149.39ms]
+(pass) slot windows leave the bare-basename fact apart when another name-key page claims that basename [104.69ms]
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [118.26ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [110.28ms]
+(pass) world slot boundary retains named refusal for member widening [56.56ms]
+(pass) world slot boundary retains named refusal for private grants [49.18ms]
+(pass) world slot boundary retains named refusal for lineage [54.05ms]
+(pass) world slot change does not enable sibling world pools [45.70ms]
+(pass) recall shows a slotted fact closed at the next distinct slotted value [114.84ms]
+(pass) recall closes a slotted stint at an unslotted job change reported by someone else [96.24ms]
+(pass) an active-only recall drops the stints a later value or an unslotted change already ended [77.01ms]
+(pass) the slot reader closes a slotted fact at the next distinct slotted value [62.37ms]
+(pass) the slot reader closes a slotted stint at an unslotted job change reported by someone else [63.67ms]
+(pass) an active-only slot reader drops the stints that were already ended [65.52ms]
+(pass) a private unslotted change still closes a stint for the owner [65.23ms]
+(pass) a private unslotted change does not close a stint for a remote reader [84.03ms]
+(pass) fact pool key reads distinguish backed and unbacked entity slugs [104.30ms]
+(pass) fact embedding metadata reports the current configured column type [38.52ms]
+ 20 pass
+ 0 fail
+== 55433
+(pass) engine parity: read-time slot ends on a failed slot read > a database error from listSlotRows leaves the rows as stored; a capability refusal reaches the caller [1
+(pass) engine parity: read-time slot ends on a failed slot read > recall and the recall op show an employer a later one ended as ended, as before the refusal was let thro
+(pass) slot windows end a shown slotted fact at the next value, read across the bare-basename key of its page [147.34ms]
+(pass) slot windows leave the bare-basename fact apart when another name-key page claims that basename [105.41ms]
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [123.26ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [119.14ms]
+(pass) world slot boundary retains named refusal for member widening [55.95ms]
+(pass) world slot boundary retains named refusal for private grants [50.99ms]
+(pass) world slot boundary retains named refusal for lineage [55.84ms]
+(pass) world slot change does not enable sibling world pools [46.44ms]
+(pass) recall shows a slotted fact closed at the next distinct slotted value [115.93ms]
+(pass) recall closes a slotted stint at an unslotted job change reported by someone else [95.39ms]
+(pass) an active-only recall drops the stints a later value or an unslotted change already ended [74.62ms]
+(pass) the slot reader closes a slotted fact at the next distinct slotted value [58.93ms]
+(pass) the slot reader closes a slotted stint at an unslotted job change reported by someone else [64.60ms]
+(pass) an active-only slot reader drops the stints that were already ended [64.66ms]
+(pass) a private unslotted change still closes a stint for the owner [71.54ms]
+(pass) a private unslotted change does not close a stint for a remote reader [82.58ms]
+(pass) fact pool key reads distinguish backed and unbacked entity slugs [107.37ms]
+(pass) fact embedding metadata reports the current configured column type [38.93ms]
+ 20 pass
+ 0 fail

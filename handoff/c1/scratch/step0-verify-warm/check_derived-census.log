@@ -1,0 +1,2 @@
+$ bun scripts/check-derived-census.ts
+check-derived-census: ok (30 reviewed rows)

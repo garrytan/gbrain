@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+254 |       const [check] = await unscopedMultiUserTokenEntry.run({ ...context(engine), remote: false }) as Array<{ details: { flagged: Array<{ subject: { kind: string } }> }> >;
+                                                                                                                                                                              ^
+error: Unexpected >
+    at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:254:169
+-------------------------------
+
+
+ 0 pass
+ 1 fail
+ 1 error
+Ran 1 test across 1 file. [97.00ms]

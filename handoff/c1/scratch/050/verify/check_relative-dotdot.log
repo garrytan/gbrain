@@ -1,0 +1,2 @@
+$ node scripts/check-relative-dotdot.mjs
+OK: no prefix-only `..` containment checks

@@ -1,0 +1,38 @@
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=2, timeout=120s, logs=/var/tmp/c1/052/verify)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): check:search-path 25s, typecheck 19s, check:test-placeholders 8s, check:newlines 8s, check:regen-all 7s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 2/112 checks did not pass
+Failed: check:silent-read-catches check:engine-sql-dynamic
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- check:silent-read-catches (rc=1) ---
+$ bun scripts/check-silent-read-catches.ts
+FAIL: src/core/mentions/coverage.ts#readMentionCoverage promise_catch_empty: baseline 1, actual 2
+      Fix:  catch_empty / promise_catch_empty: return a typed degraded marker instead of the empty value (call rethrowCapabilityRefusal(err) first); in a doctor check use checkError(name, what, err); where an empty answer is truly right, catch only that error and add `// silent-read-ok: <reason>` on the catch line or the line above
+            capability_refusal_swallowed: let the refusal through before the fallback: `rethrowCapabilityRefusal(err)` as the handler's first statement, or `if (isEngineCapabilityRefusal(err)) throw err`; where the fallback is right on every engine, add `// capability-refusal-ok: <reason>` on the catch line or the line above
+      If the site must stay until its area is converted: raise the row (or add it) in this PR with a note column saying why.
+Why:  a catch that turns a failed read into an empty answer (or a Rust capability refusal into a quiet default) reads as "nothing found" or "healthy"; these sites only fall, and the Rust engine copies every one that stays.
+See:  docs/ci-guards.md#silent-read-catches
+check-silent-read-catches: 1 violation(s)
+error: script "check:silent-read-catches" exited with code 1
+
+--- check:engine-sql-dynamic (rc=1) ---
+$ bun scripts/check-engine-sql-dynamic.ts
+FAIL: src/core/engine-sql/retrieval-state.ts:7 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+FAIL: src/core/engine-sql/retrieval-state.ts:41 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+FAIL: src/core/engine-sql/retrieval-state.ts:42 literal $<digit> placeholder in a composed SQL string
+      Fix: drop the hand-written $n: interpolate the value in sqlFragment and let renderFragment number it
+Why:  engine-sql binds every value as a parameter and splices only constant text; composed $n, expanded IN lists and raw interpolation are how injection and unbounded prepared-statement caches start (CQ3 / EO8).
+See:  docs/ci-guards.md#engine-sql-dynamic-sql
+check-engine-sql-dynamic: 3 violation(s)
+error: script "check:engine-sql-dynamic" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=104s | pass=109 fail=2 skip=1
+[verify-parallel] per-check logs kept in /var/tmp/c1/052/verify (outcomes.tsv lists every check)

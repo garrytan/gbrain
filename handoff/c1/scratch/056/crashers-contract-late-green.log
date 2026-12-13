@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) doctor Route B capability evidence > late unscoped refusal warns only when no known finding exists [1.79ms]
+(pass) late authority refusal retains the known blocking fail and marks supporting evidence unknown [1.40ms]
+(pass) late unscoped refusal retains a preceding credential exposure finding [0.92ms]
+(pass) late wakeshift member refusal retains an already-known dead-watch warning [2.71ms]
+(pass) late unscoped stdio configuration refusal retains the credential finding with standard unknown evidence [0.30ms]
+
+ 5 pass
+ 24 filtered out
+ 0 fail
+ 12 expect() calls
+Ran 5 tests across 1 file. [619.00ms]

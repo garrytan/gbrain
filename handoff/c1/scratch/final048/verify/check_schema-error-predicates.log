@@ -1,0 +1,2 @@
+$ bun scripts/check-schema-error-predicates.ts
+check-schema-error-predicates: ok (src/, helper src/core/utils.ts, 9 allowlisted)

@@ -1,0 +1,31 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-doctor-served-routes.test.ts:
+  Setting up brain schema (v350)...
+19 | const DATE = '2020-01-02T03:04:05 +0000';
+20 | const doctorCtx = (engine: unknown) => ({ engine, args: [], jsonOutput: true, fastMode: false, doFix: false, dryRun: false, progress: { heartbeat() {} } }) as never;
+21 | const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_AUTHOR_DATE: DATE, GIT_COMMITTER_DATE: DATE } }).toString();
+22 | async function strict<T>(run: () => Promise<T>): Promise<T> {
+23 |   try { return await run(); } catch (error) {
+24 |     if (isEngineCapabilityRefusal(error)) throw new Error(`strict doctor parity refused: ${(error as { message?: string }).message}`);
+                                                         ^
+error: [rust] strict doctor parity refused: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at strict (/code/c1-056-git/test/engine-parity/c1-doctor-served-routes.test.ts:24:53)
+(fail) checkout_lagging complete entry reports the immutable fetched upstream commit [142.43ms]
+19 | const DATE = '2020-01-02T03:04:05 +0000';
+20 | const doctorCtx = (engine: unknown) => ({ engine, args: [], jsonOutput: true, fastMode: false, doFix: false, dryRun: false, progress: { heartbeat() {} } }) as never;
+21 | const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GIT_AUTHOR_DATE: DATE, GIT_COMMITTER_DATE: DATE } }).toString();
+22 | async function strict<T>(run: () => Promise<T>): Promise<T> {
+23 |   try { return await run(); } catch (error) {
+24 |     if (isEngineCapabilityRefusal(error)) throw new Error(`strict doctor parity refused: ${(error as { message?: string }).message}`);
+                                                         ^
+error: [rust] strict doctor parity refused: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at strict (/code/c1-056-git/test/engine-parity/c1-doctor-served-routes.test.ts:24:53)
+(fail) rules_regression complete entry reports a failed confirmed rule and owner-only page [141.66ms]
+[pglite arm] test/engine-parity/c1-doctor-served-routes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-doctor-served-routes.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 2 fail
+ 9 expect() calls
+Ran 2 tests across 1 file. [2.79s]

@@ -1,0 +1,156 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+26 |   return new Map(checks.map(check => [check.name, check]));
+27 | }
+28 | 
+29 | function expectCapabilityWarning(check: Check, name: string) {
+30 |   expect(check.name).toBe(name);
+31 |   expect(check.status).toBe('warn');
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "warn"
+Received: "ok"
+
+      at expectCapabilityWarning (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:31:24)
+      at <anonymous> (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:52:5)
+(fail) doctor false-ok capability evidence > skill-preconditions-refusal-never-means-empty-corpus [3.40ms]
+
+ 0 pass
+ 7 filtered out
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [946.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > skill-precondition-ordinary-accessor-defaults-unchanged [3.32ms]
+
+ 1 pass
+ 7 filtered out
+ 0 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [540.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+26 |   return new Map(checks.map(check => [check.name, check]));
+27 | }
+28 | 
+29 | function expectCapabilityWarning(check: Check, name: string) {
+30 |   expect(check.name).toBe(name);
+31 |   expect(check.status).toBe('warn');
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "warn"
+Received: "ok"
+
+      at expectCapabilityWarning (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:31:24)
+      at <anonymous> (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:73:5)
+(fail) doctor false-ok capability evidence > modality-refusal-is-unknown-not-old-schema [0.97ms]
+
+ 0 pass
+ 7 filtered out
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [529.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+26 |   return new Map(checks.map(check => [check.name, check]));
+27 | }
+28 | 
+29 | function expectCapabilityWarning(check: Check, name: string) {
+30 |   expect(check.name).toBe(name);
+31 |   expect(check.status).toBe('warn');
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "warn"
+Received: "ok"
+
+      at expectCapabilityWarning (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:31:24)
+      at <anonymous> (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:89:5)
+(fail) doctor false-ok capability evidence > unified-enabled-refusal-is-unknown-not-pre-migration [1.00ms]
+
+ 0 pass
+ 7 filtered out
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [554.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+25 | function checksByName(checks: Check[]): Map<string, Check> {
+26 |   return new Map(checks.map(check => [check.name, check]));
+27 | }
+28 | 
+29 | function expectCapabilityWarning(check: Check, name: string) {
+30 |   expect(check.name).toBe(name);
+              ^
+TypeError: undefined is not an object (evaluating 'check.name')
+      at expectCapabilityWarning (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:30:10)
+      at <anonymous> (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:100:5)
+(fail) doctor false-ok capability evidence > image-census-refusal-emits-image-warning-and-retains-ocr [1.17ms]
+
+ 0 pass
+ 7 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [529.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+25 | function checksByName(checks: Check[]): Map<string, Check> {
+26 |   return new Map(checks.map(check => [check.name, check]));
+27 | }
+28 | 
+29 | function expectCapabilityWarning(check: Check, name: string) {
+30 |   expect(check.name).toBe(name);
+              ^
+TypeError: undefined is not an object (evaluating 'check.name')
+      at expectCapabilityWarning (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:30:10)
+      at <anonymous> (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:113:5)
+(fail) doctor false-ok capability evidence > ocr-counter-refusal-is-not-ocr-not-in-use [2.08ms]
+
+ 0 pass
+ 7 filtered out
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [542.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+26 |   return new Map(checks.map(check => [check.name, check]));
+27 | }
+28 | 
+29 | function expectCapabilityWarning(check: Check, name: string) {
+30 |   expect(check.name).toBe(name);
+31 |   expect(check.status).toBe('warn');
+                            ^
+error: expect(received).toBe(expected)
+
+Expected: "warn"
+Received: "ok"
+
+      at expectCapabilityWarning (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:31:24)
+      at <anonymous> (/code/c1-056-falseok/test/c1-doctor-falseok-evidence.test.ts:121:5)
+(fail) doctor false-ok capability evidence > local-edit-adoption-capability-refusal-is-warning-not-ok [0.83ms]
+
+ 0 pass
+ 7 filtered out
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [534.00ms]
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > local-edit-adoption-ordinary-error-stays-informational [0.62ms]
+
+ 1 pass
+ 7 filtered out
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [534.00ms]

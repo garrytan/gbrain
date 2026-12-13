@@ -1,0 +1,4 @@
+17	4	src/commands/doctor/checks/foreign-writers.ts
+28	10	src/commands/doctor/checks/git-convergence.ts
+9	1	src/commands/doctor/checks/git-writer.ts
+13	1	src/commands/doctor/checks/rules-regression.ts

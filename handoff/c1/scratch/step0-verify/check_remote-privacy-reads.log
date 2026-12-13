@@ -1,0 +1,2 @@
+$ bun scripts/check-remote-privacy-reads.ts
+check-remote-privacy-reads: ok

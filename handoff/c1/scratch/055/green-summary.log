@@ -1,0 +1,27 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) doctor counters preserve nonzero multi-day totals and operation/window isolation [125.81ms]
+(pass) doctor counters distinguish absent days from malformed stored counter values [76.32ms]
+(pass) doctor counters preserve null first-record errors instead of reporting zero [74.84ms]
+(pass) doctor counters preserve empty checkpoint-array errors instead of reporting zero [75.95ms]
+(pass) doctor counter Rust cases complete comparisons without refused or diverged cases [0.17ms]
+ 5 pass
+ 0 fail
+== 55432
+(pass) doctor counters preserve nonzero multi-day totals and operation/window isolation [92.28ms]
+(pass) doctor counters distinguish absent days from malformed stored counter values [44.53ms]
+(pass) doctor counters preserve null first-record errors instead of reporting zero [46.05ms]
+(pass) doctor counters preserve empty checkpoint-array errors instead of reporting zero [45.81ms]
+(pass) doctor counter Rust cases complete comparisons without refused or diverged cases [0.10ms]
+ 5 pass
+ 0 fail
+== 55433
+(pass) doctor counters preserve nonzero multi-day totals and operation/window isolation [90.73ms]
+(pass) doctor counters distinguish absent days from malformed stored counter values [46.57ms]
+(pass) doctor counters preserve null first-record errors instead of reporting zero [48.40ms]
+(pass) doctor counters preserve empty checkpoint-array errors instead of reporting zero [45.66ms]
+(pass) doctor counter Rust cases complete comparisons without refused or diverged cases [0.12ms]
+ 5 pass
+ 0 fail

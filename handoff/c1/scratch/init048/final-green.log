@@ -1,0 +1,18 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) fresh init --rust records selected setup migration 0.53.0 complete [1279.58ms]
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [234.86ms]
+ 2 pass
+ 0 fail
+== 55432
+(pass) fresh init --rust records selected setup migration 0.53.0 complete [1662.40ms]
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [193.49ms]
+ 2 pass
+ 0 fail
+== 55433
+(pass) fresh init --rust records selected setup migration 0.53.0 complete [1332.89ms]
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [178.78ms]
+ 2 pass
+ 0 fail

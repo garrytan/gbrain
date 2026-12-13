@@ -1,0 +1,2 @@
+$ bash scripts/check-schema-fresh.sh
+✓ generated schema chain is fresh (schema.sql regions, schema-embedded, pglite-schema template)

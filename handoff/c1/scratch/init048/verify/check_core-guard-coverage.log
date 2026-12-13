@@ -1,0 +1,2 @@
+$ node scripts/check-core-guard-coverage.mjs
+check-core-guard-coverage: OK

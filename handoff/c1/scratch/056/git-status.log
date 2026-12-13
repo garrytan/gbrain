@@ -1,0 +1,7 @@
+ M src/commands/doctor/checks/foreign-writers.ts
+ M src/commands/doctor/checks/git-convergence.ts
+ M src/commands/doctor/checks/git-writer.ts
+ M src/commands/doctor/checks/rules-regression.ts
+?? src/commands/doctor/capability-evidence.ts
+?? test/c1-doctor-git-evidence.test.ts
+?? test/engine-parity/c1-doctor-served-routes.test.ts

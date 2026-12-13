@@ -1,0 +1,2 @@
+$ bash scripts/check-shared-tree-git.sh
+✓ shared-tree git: no unsafe git commands in skills, recipes, templates, docs, plugin trees or agent docs

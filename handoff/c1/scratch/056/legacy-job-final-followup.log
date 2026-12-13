@@ -1,0 +1,2 @@
+Final authority follow-up: supporting queued-spend refusal preserves known fail with standard reason/unknown/not-zero evidence; terminal-only refusal retains active_ids and omits unobserved terminal fields.
+Targeted tests: 2 pass / 0 fail (late queued-spend and terminal authority). No full suite rerun by instruction.

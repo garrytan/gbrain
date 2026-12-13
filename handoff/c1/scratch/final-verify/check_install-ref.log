@@ -1,0 +1,2 @@
+$ bun scripts/check-install-ref.ts
+check-install-ref: ok (every install surface names stable)

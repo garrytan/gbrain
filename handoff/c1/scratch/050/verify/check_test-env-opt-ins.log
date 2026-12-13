@@ -1,0 +1,2 @@
+$ bun scripts/check-test-env-opt-ins.ts
+✓ test env opt-ins: no test gates execution on a GBRAIN_* name the operator-env scrub strips; no matrix file changes GBRAIN_PGLITE_SNAPSHOT at module scope

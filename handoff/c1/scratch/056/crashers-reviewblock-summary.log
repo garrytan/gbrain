@@ -1,0 +1,3 @@
+Review-blocker follow-up: invalid info status removed; known findings survive later typed capability refusals.
+Proof baseline and plain-revert: 15 pass / 13 targeted fail. Restored: 28 pass / 0 fail.
+Focused PG17 55432: 28 pass / 0 fail. Focused PG16 55433: 28 pass / 0 fail. Tests use synthetic entry engines; DATABASE_URL arms verify test process configuration but do not exercise a live database.

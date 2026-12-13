@@ -1,0 +1,2 @@
+$ bash scripts/check-tool-catalog-fresh.sh
+✓ docs/TOOL_CATALOG.md is fresh

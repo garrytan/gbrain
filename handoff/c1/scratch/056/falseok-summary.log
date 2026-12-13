@@ -1,0 +1,26 @@
+focused tests:
+(skip) a stale editor save ending in a non-ASCII character is caught on a SQL_ASCII database
+(skip) a stale editor save ending in a non-ASCII character is caught on a LATIN1 database
+
+ 60 pass
+ 2 skip
+ 0 fail
+ 424 expect() calls
+Ran 62 tests across 3 files. [94.19s]
+
+revert red:
+
+ 2 pass
+ 6 fail
+ 13 expect() calls
+Ran 8 tests across 1 file. [772.00ms]
+revert_test_exit=1
+
+production lines:
+23	12	src/commands/doctor/checks/data-integrity.ts
+7	0	src/commands/doctor/checks/local-edit-adoptions.ts
+9	2	src/commands/doctor/checks/queue-assets.ts
+17	7	src/commands/doctor/skill-checks.ts
+
+helper support only:
+?? src/commands/doctor/capability-evidence.ts

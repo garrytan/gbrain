@@ -1,0 +1,5 @@
+Chronology: implementation predated expanded proof suite (recorded honestly).
+Current expanded focused suite: 25 pass / 0 fail.
+Baseline RED and plain-revert RED records are under crashers-{baseline-red,plain-revert-red}.log; both show 7 targeted route failures.
+Restored GREEN is under crashers-restored-green.log.
+PGLite arm passed; requested postgres three-arm script was stopped when unrelated global test discovery ran on its postgres invocation, so it is not claimed as a route proof.

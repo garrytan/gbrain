@@ -1,0 +1,2 @@
+[build:openclaw-plugin] Wrote /code/garrytan/gbrain/plugins/gbrain-context-engine: 3 files, 652.2 KB (667823 bytes), index.js=647.5 KB
+[build:openclaw-plugin] External imports: crypto, fs, fs/promises, net, node:async_hooks, node:child_process, node:crypto, node:fs, node:fs/promises, node:net, node:os, node:path, node:tls, node:util, openclaw/plugin-sdk/core, openclaw/plugin-sdk/session-transcript-runtime, os, path, perf_hooks, stream, tls

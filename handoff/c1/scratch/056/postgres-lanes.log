@@ -1,0 +1,8 @@
+$ bun scripts/check-postgres-lane-coverage.ts
+FAIL [postgres_arm_list_stale]: the test/postgres-unit-arms.txt row test/c1-doctor-shared-evidence.test.ts names a file with no DATABASE_URL-gated arm
+  Why: unit-postgres-arms would run it without any PostgreSQL arm (or fail on the missing path), so the row proves nothing.
+  Fix: delete the test/c1-doctor-shared-evidence.test.ts line from test/postgres-unit-arms.txt
+  Docs: docs/TESTING.md#postgres-arm-lanes
+
+1 Postgres-arm lane problem(s).
+error: script "check:postgres-lanes" exited with code 1

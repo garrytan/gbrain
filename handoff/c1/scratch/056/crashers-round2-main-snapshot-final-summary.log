@@ -1,0 +1,3 @@
+Base snapshot: /code/garrytan/gbrain current HEAD 7532c86, copied before edit.
+New tests written first against that current production: RED 0/2; fixed GREEN 2/0; plain source-only revert RED 0/2; restored GREEN 2/0.
+Only production diffs are unscoped-multi-user-token.ts and wakeshift.ts; test should be appended to current main test retaining portable SQL hash and catch-line rationale comments.

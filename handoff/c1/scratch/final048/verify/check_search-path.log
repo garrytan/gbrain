@@ -1,0 +1,2 @@
+$ bash scripts/check-search-path.sh
+OK: every plpgsql function definition under src/ pins search_path, ending in pg_temp

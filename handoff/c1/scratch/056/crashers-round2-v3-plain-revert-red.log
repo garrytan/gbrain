@@ -1,0 +1,41 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+250 |           if (call === 3) return [];
+251 |           return [{ source_id: 'first', chat_pages: 2, channels: 2 }];
+252 |         },
+253 |       };
+254 |       const [check] = await unscopedMultiUserTokenEntry.run({ ...context(engine), remote: false }) as { details: { flagged: Array<{ subject: { kind: string } }> } }[];
+255 |       expect(check.details.flagged).toHaveLength(1);
+                                          ^
+error: expect(received).toHaveLength(expected)
+
+Expected length: 1
+Received length: 2
+
+      at <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:255:37)
+      at async withEnv (/code/c1-056-crashers/test/helpers/with-env.ts:73:18)
+      at async <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:237:11)
+(fail) unreadable stdio audience does not add an inferred installed-bot finding beside a proven credential finding [4.52ms]
+281 |         if (call === 2) return [{ n: 1 }];
+282 |         throw refusal;
+283 |       } };
+284 |       const [check] = await wakeshiftEntry.run(context(engine)) as Array<{ status: string; message: string; details: Record<string, unknown> }>;
+285 |       expect(check.status).toBe('warn');
+286 |       expect(check.message).toContain('every watch refuses');
+                                  ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "every watch refuses"
+Received: "wakeshift could not be checked (engine_capability_missing); the result is unknown, not zero."
+
+      at <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:286:29)
+      at async withEnv (/code/c1-056-crashers/test/helpers/with-env.ts:73:18)
+      at async <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:275:11)
+(fail) late wakeshift cron refusal retains the known terms-required finding [2.17ms]
+
+ 0 pass
+ 31 filtered out
+ 2 fail
+ 3 expect() calls
+Ran 2 tests across 1 file. [612.00ms]

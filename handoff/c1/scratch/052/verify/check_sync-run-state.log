@@ -1,0 +1,2 @@
+$ bun scripts/check-sync-run-state.ts
+OK: SyncRun mutable fields accessed only as run.<field> (12 fields, 26 files).

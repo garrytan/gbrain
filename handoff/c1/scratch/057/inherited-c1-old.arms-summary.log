@@ -1,0 +1,16 @@
+pglite rc=1
+55432 rc=1
+55433 rc=1
+== pglite
+# Unhandled error between tests
+# Unhandled error between tests
+ 0 pass
+ 2 fail
+== 55432
+# Unhandled error between tests
+ 0 pass
+ 1 fail
+== 55433
+# Unhandled error between tests
+ 0 pass
+ 1 fail

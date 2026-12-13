@@ -1,0 +1,9 @@
+$ bun scripts/regen-all.ts --check
+STALE structural suites manifest (check: bun scripts/classify-tests.ts --check)
+  | FAIL: scripts/structural-suites.tsv is stale (test suites changed shape).
+  |       Regenerate and commit: bun scripts/classify-tests.ts
+regen:all --check: 1 generated artifact(s) stale: structural suites manifest
+Why: a committed artifact no longer matches its generator, so CI fails the freshness gate.
+Fix: bun run regen:all   (then commit the changed files it lists)
+Docs: docs/RELEASING.md#generated-artifacts
+error: script "check:regen-all" exited with code 1

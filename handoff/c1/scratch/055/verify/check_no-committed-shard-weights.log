@@ -1,0 +1,2 @@
+$ bun scripts/check-no-committed-shard-weights.ts
+ok: no committed shard-weight JSON files under scripts/

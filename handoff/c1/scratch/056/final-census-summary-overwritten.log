@@ -1,0 +1,19 @@
+Command: isolated census run using scripts/ci-census-tests.sh selection plus accepted carry tests and five new C1 doctor files, deduplicated/sorted; DATABASE_URL and GBRAIN_DATABASE_URL unset; bun test --timeout=120000 --max-concurrency=4.
+CENSUS_FILE_COUNT=213
+CENSUS_EXIT_CODE=123
+
+Result: 2869 pass, 53 skip, 47 todo, 12 fail, 27074 expect() calls; 2981 tests across 213 files in 497.79s.
+
+Failures:
+1. C1 carry: engine_db_checks is not a doctor check name > a Rust brain: --only engine_db_checks refuses the same way; a full run still reports the note
+2. C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dead database > the connection is not a failure, nothing names db-repair, and the run is not a pass
+3. doctor check registry golden (AST, master order) > buildChecks: ordered names + categories match the golden
+4. doctor check registry golden (AST, master order) > every runtime doctor golden emits registry names in registry order (extractor recall)
+5. doctor check registry contract > emits[] lists exactly the checks each entry's run can push, and name is one of them
+6. R8 — only reviewed temporal and user-retraction writers may write valid_until > every src/ TypeScript file that writes valid_until is on the allow-list
+7. slim standalone plugins/gbrain-context-engine/ artifact > rebuilds deterministically and matches committed files byte-for-byte
+8. every open-state list of write requests either names deferred or is a recorded decision
+9. #3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves
+10. rename write paths rethrow an unrelated schema error (1.1) > moveSlugBindings: a missing column on facts throws; missing facts / page_aliases tables are skipped
+11. #3665 — tests that read src/ text need a tagged justification > no new unjustified src/ read sites (per-file exact-count ratchet)
+12. write attribution inventory > every direct writer is either attributed or listed as unattributed until Foundations 2

@@ -1,0 +1,2 @@
+$ bash scripts/check-schema-migrations-fresh.sh
+✓ src/core/schema-migrations/registry.generated.ts and latest.generated.ts are fresh

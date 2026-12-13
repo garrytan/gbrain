@@ -1,0 +1,2 @@
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=2, timeout=120s, logs=/var/tmp/c1/055/verify)

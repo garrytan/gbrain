@@ -1,0 +1,2 @@
+$ bash scripts/check-worker-pool-atomicity.sh
+OK: worker-pool atomicity invariant intact

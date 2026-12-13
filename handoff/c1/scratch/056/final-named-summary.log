@@ -1,0 +1,90 @@
+pglite c1-doctor-crasher-evidence rc=0
+
+ 25 pass
+ 0 fail
+ 67 expect() calls
+Ran 25 tests across 1 file. [602.00ms]
+pglite c1-doctor-falseok-evidence rc=0
+
+ 8 pass
+ 0 fail
+ 38 expect() calls
+Ran 8 tests across 1 file. [519.00ms]
+pglite c1-doctor-git-evidence rc=0
+ 1 pass
+ 4 filtered out
+ 0 fail
+ 13 expect() calls
+Ran 1 test across 1 file. [2.28s]
+pglite c1-doctor-shared-evidence rc=0
+
+ 4 pass
+ 0 fail
+ 22 expect() calls
+Ran 4 tests across 1 file. [2.40s]
+pglite engine-parity/c1-doctor-served-routes rc=0
+
+ 2 pass
+ 0 fail
+ 11 expect() calls
+Ran 2 tests across 1 file. [2.61s]
+pg17 c1-doctor-crasher-evidence rc=0
+
+ 25 pass
+ 0 fail
+ 67 expect() calls
+Ran 25 tests across 1 file. [604.00ms]
+pg17 c1-doctor-falseok-evidence rc=0
+
+ 8 pass
+ 0 fail
+ 38 expect() calls
+Ran 8 tests across 1 file. [514.00ms]
+pg17 c1-doctor-git-evidence rc=0
+ 1 pass
+ 4 filtered out
+ 0 fail
+ 13 expect() calls
+Ran 1 test across 1 file. [2.31s]
+pg17 c1-doctor-shared-evidence rc=0
+
+ 4 pass
+ 0 fail
+ 22 expect() calls
+Ran 4 tests across 1 file. [2.53s]
+pg17 engine-parity/c1-doctor-served-routes rc=0
+
+ 2 pass
+ 0 fail
+ 22 expect() calls
+Ran 2 tests across 1 file. [4.64s]
+pg16 c1-doctor-crasher-evidence rc=0
+
+ 25 pass
+ 0 fail
+ 67 expect() calls
+Ran 25 tests across 1 file. [596.00ms]
+pg16 c1-doctor-falseok-evidence rc=0
+
+ 8 pass
+ 0 fail
+ 38 expect() calls
+Ran 8 tests across 1 file. [512.00ms]
+pg16 c1-doctor-git-evidence rc=0
+ 1 pass
+ 4 filtered out
+ 0 fail
+ 13 expect() calls
+Ran 1 test across 1 file. [2.26s]
+pg16 c1-doctor-shared-evidence rc=0
+
+ 4 pass
+ 0 fail
+ 22 expect() calls
+Ran 4 tests across 1 file. [5.36s]
+pg16 engine-parity/c1-doctor-served-routes rc=0
+
+ 2 pass
+ 0 fail
+ 22 expect() calls
+Ran 2 tests across 1 file. [7.57s]

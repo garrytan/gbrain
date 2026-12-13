@@ -1,0 +1,18 @@
+pglite rc=1
+55432 rc=1
+55433 rc=1
+== pglite
+(fail) mention coverage reads typed source status without losing pending pages [100.88ms]
+(fail) buffered access reads persist and retention pruning uses typed members [45.14ms]
+ 0 pass
+ 2 fail
+== 55432
+(fail) mention coverage reads typed source status without losing pending pages [64.08ms]
+(fail) buffered access reads persist and retention pruning uses typed members [15.13ms]
+ 0 pass
+ 2 fail
+== 55433
+(fail) mention coverage reads typed source status without losing pending pages [64.14ms]
+(fail) buffered access reads persist and retention pruning uses typed members [17.68ms]
+ 0 pass
+ 2 fail

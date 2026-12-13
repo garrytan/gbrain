@@ -1,0 +1,2 @@
+$ bash scripts/check-vendor-postgres.sh
+check-vendor-postgres: vendor/postgres matches upstream plus patches/postgres@3.4.9.patch

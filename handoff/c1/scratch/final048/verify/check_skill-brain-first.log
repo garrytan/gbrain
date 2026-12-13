@@ -1,0 +1,2 @@
+$ bash scripts/check-skill-brain-first.sh
+OK: skill_brain_first check passes against this repo's skills/

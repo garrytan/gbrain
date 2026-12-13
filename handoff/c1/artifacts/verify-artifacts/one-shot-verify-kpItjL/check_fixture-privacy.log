@@ -1,0 +1,2 @@
+$ bash scripts/check-fixture-privacy.sh
+[check-fixture-privacy] OK: no banned tokens found in test/fixtures/conversation-formats test/fixtures/transcripts test/fixtures/longmemeval-mixedcase.jsonl evals docs/test-audit internal/docs/test-audit

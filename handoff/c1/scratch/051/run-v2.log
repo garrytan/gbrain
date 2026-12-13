@@ -1,0 +1,17 @@
+2043 |             if (errorData.elicitations) {
+2044 |                 return new UrlElicitationRequiredError(errorData.elicitations, message);
+2045 |             }
+2046 |         }
+2047 |         // Default to generic McpError
+2048 |         return new McpError(code, message, data);
+                      ^
+McpError: MCP error -32001: Request timed out
+ code: -32001,
+ data: {
+  timeout: 60000,
+},
+
+      at fromError (/code/garrytan/gbrain/node_modules/@modelcontextprotocol/sdk/dist/esm/types.js:2048:16)
+      at timeoutHandler (/code/garrytan/gbrain/node_modules/@modelcontextprotocol/sdk/dist/esm/shared/protocol.js:741:58)
+
+Bun v1.4.5 (Linux x64)

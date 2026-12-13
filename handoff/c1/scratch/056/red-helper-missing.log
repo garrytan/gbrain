@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-shared-evidence.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+error: Cannot find module '../src/commands/doctor/capability-evidence.ts' from '/code/c1-056-shared/test/c1-doctor-shared-evidence.test.ts'
+-------------------------------
+
+
+ 0 pass
+ 1 fail
+ 1 error
+Ran 1 test across 1 file. [180.00ms]

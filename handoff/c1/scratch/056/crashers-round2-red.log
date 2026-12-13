@@ -1,0 +1,40 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+248 |           if (call === 1 || call === 2 || call === 3) return [];
+249 |           return [{ source_id: 'default', chat_pages: 2, channels: 2 }];
+250 |         },
+251 |       };
+252 |       const [check] = await unscopedMultiUserTokenEntry.run({ ...context(engine), remote: false });
+253 |       expect(check.status).not.toBe('warn');
+                                     ^
+error: expect(received).not.toBe(expected)
+
+Expected: not "warn"
+
+      at <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:253:32)
+      at async withEnv (/code/c1-056-crashers/test/helpers/with-env.ts:73:18)
+      at async <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:237:11)
+(fail) unreadable stdio audience does not invent an installed-bot exposure or fix [2.64ms]
+280 |         if (call === 2) return [{ n: 1 }];
+281 |         throw refusal;
+282 |       } };
+283 |       const [check] = await wakeshiftEntry.run(context(engine)) as Array<{ status: string; message: string; details: Record<string, unknown> }>;
+284 |       expect(check.status).toBe('warn');
+285 |       expect(check.message).toContain('every watch refuses');
+                                  ^
+error: expect(received).toContain(expected)
+
+Expected to contain: "every watch refuses"
+Received: "wakeshift could not be checked (engine_capability_missing); the result is unknown, not zero."
+
+      at <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:285:29)
+      at async withEnv (/code/c1-056-crashers/test/helpers/with-env.ts:73:18)
+      at async <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:274:11)
+(fail) late wakeshift cron refusal retains the known terms-required finding [2.26ms]
+
+ 0 pass
+ 31 filtered out
+ 2 fail
+ 3 expect() calls
+Ran 2 tests across 1 file. [611.00ms]

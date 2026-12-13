@@ -1,0 +1,2 @@
+$ bun scripts/check-dynamic-ci.ts
+check-dynamic-ci: ok (38 workflows)

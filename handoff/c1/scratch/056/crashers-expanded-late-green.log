@@ -1,0 +1,33 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) doctor Route B capability evidence > legacy job authority entry reports typed refusal as literal unknown [1.03ms]
+(pass) doctor Route B capability evidence > legacy token grants entry reports typed refusal as literal unknown [0.39ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token entry reports typed refusal as literal unknown [0.69ms]
+(pass) doctor Route B capability evidence > memory proposals entry reports typed refusal as literal unknown [0.39ms]
+(pass) doctor Route B capability evidence > auto chronicle entry reports typed refusal as literal unknown [0.97ms]
+(pass) doctor Route B capability evidence > wakeshift entry reports typed refusal as literal unknown [0.65ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous entry reports typed refusal as literal unknown [0.17ms]
+(pass) doctor Route B capability evidence > legacy job authority preserves its production SQL bytes [2.59ms]
+(pass) doctor Route B capability evidence > legacy token grants preserves its production SQL bytes [1.78ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token preserves its production SQL bytes [1.56ms]
+(pass) doctor Route B capability evidence > memory proposals preserves its production SQL bytes [1.77ms]
+(pass) doctor Route B capability evidence > auto chronicle preserves its production SQL bytes [1.51ms]
+(pass) doctor Route B capability evidence > wakeshift preserves its production SQL bytes [1.52ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous preserves its production SQL bytes [1.41ms]
+(pass) doctor Route B capability evidence > legacy job authority preserves ordinary error identity [0.14ms]
+(pass) doctor Route B capability evidence > legacy token grants preserves ordinary error identity [0.03ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token preserves ordinary error identity [0.05ms]
+(pass) doctor Route B capability evidence > memory proposals preserves ordinary error identity [0.10ms]
+(pass) doctor Route B capability evidence > auto chronicle preserves ordinary error identity [0.05ms]
+(pass) doctor Route B capability evidence > wakeshift preserves ordinary error identity [0.05ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous preserves its established ordinary-error fallback [0.99ms]
+(pass) doctor Route B capability evidence > enabled chronicle ledger refusal leaves independent config and acknowledgement checks visible [0.23ms]
+(pass) doctor Route B capability evidence > disabled wakeshift pending-forget refusal remains unknown rather than disabled-by-choice [0.11ms]
+(pass) doctor Route B capability evidence > late unscoped refusal warns only when no known finding exists [0.39ms]
+(pass) doctor Route B capability evidence > late refusal does not erase a known legacy authority failure [0.94ms]
+
+ 25 pass
+ 0 fail
+ 74 expect() calls
+Ran 25 tests across 1 file. [628.00ms]

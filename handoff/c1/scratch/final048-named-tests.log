@@ -1,0 +1,34 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) fresh init --rust records selected setup migration 0.53.0 complete [1228.83ms]
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [201.43ms]
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [209.04ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [259.88ms]
+(pass) world slot boundary retains named refusal for member widening [116.70ms]
+(pass) world slot boundary retains named refusal for private grants [98.26ms]
+(pass) world slot boundary retains named refusal for lineage [101.16ms]
+(pass) world slot change does not enable sibling world pools [93.10ms]
+ 8 pass
+ 0 fail
+== 55432
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [155.05ms]
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [154.07ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [173.04ms]
+(pass) world slot boundary retains named refusal for member widening [66.67ms]
+(pass) world slot boundary retains named refusal for private grants [64.86ms]
+(pass) world slot boundary retains named refusal for lineage [60.32ms]
+(pass) world slot change does not enable sibling world pools [52.85ms]
+ 7 pass
+ 0 fail
+== 55433
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [185.94ms]
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [153.90ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [164.50ms]
+(pass) world slot boundary retains named refusal for member widening [71.46ms]
+(pass) world slot boundary retains named refusal for private grants [56.75ms]
+(pass) world slot boundary retains named refusal for lineage [65.94ms]
+(pass) world slot change does not enable sibling world pools [52.57ms]
+ 7 pass
+ 0 fail

@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-registry-golden.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+error: Cannot find module '@ai-sdk/provider-utils' from '/code/c1-057-census/src/core/ai/gateway.ts'
+-------------------------------
+
+
+test/doctor-registry.test.ts:
+
+# Unhandled error between tests
+-------------------------------
+-------------------------------
+
+
+ 0 pass
+ 2 fail
+ 2 errors
+Ran 2 tests across 2 files. [31.00ms]

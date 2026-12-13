@@ -1,0 +1,2 @@
+$ bash scripts/check-file-url-pathname.sh
+check-file-url-pathname: ok

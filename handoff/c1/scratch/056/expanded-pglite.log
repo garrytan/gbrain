@@ -1,0 +1,107 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-doctor-served-routes.test.ts:
+  Setting up brain schema (v350)...
+46 | 
+47 | parityTest('checkout_lagging complete entry reports the immutable fetched upstream commit', { methods: ['readDoctorSources'] }, async (engine, backend) => {
+48 |   await createSource(engine, backend, 'checkout-source', {}, CHECKOUT);
+49 |   const checks = await gitWriterEntry.run(doctorCtx(engine));
+50 |   expect(checks.map(check => check.name)).toEqual(gitWriterEntry.emits);
+51 |   expect(checks.find(check => check.name === 'checkout_lagging')).toMatchObject({ status: 'warn', details: { checkouts: [{ root: CHECKOUT, source_ids: ['checkout-source'], behind: 1, fetched: false }] } });
+                                                                       ^
+error: [pglite] expect(received).toMatchObject(expected)
+
+  {
+    "details": {
+      "checkouts": [
+        {
+          "behind": 1,
+-         "fetched": false,
++         "oldest_missing_at": "2020-01-02T03:04:05.000Z",
+          "root": "/var/tmp/c1-056-doctor-served-routes/checkout",
+          "source_ids": [
+            "checkout-source",
+          ],
+        },
+      ],
++     "fetched": false,
++     "warn_after_minutes": 60,
+    },
++   "fix": {
++     "actor": "agent",
++     "argv": [
++       "gbrain",
++       "git",
++       "commit-push",
++       "--pull",
++       "--path",
++       "/var/tmp/c1-056-doctor-served-routes/checkout",
++     ],
++     "consent": [],
++     "requires_exclusive": false,
++     "verify": {
++       "argv": [
++         "gbrain",
++         "doctor",
++         "--only",
++         "checkout_lagging",
++         "--json",
++       ],
++     },
++     "why": "/var/tmp/c1-056-doctor-served-routes/checkout lacks 1 upstream commit(s); the pull takes the checkout's commit lock and never rebases, stashes or overwrites a local edit.",
++   },
++   "message": "Git checkouts are behind their upstream: /var/tmp/c1-056-doctor-served-routes/checkout: 1 commit(s), the oldest from 2020-01-02T03:04:05.000Z. Writers there edit files older than the remote's, and a commit made around gbrain can revert the newer remote work. The locked pull fast-forwards (or merges in memory) and never moves a file with a local edit; it names any file that blocks it. This compares with the last fetch.",
++   "name": "checkout_lagging",
+    "status": "warn",
+  }
+
+- Expected  - 1
++ Received  + 28
+
+      at <anonymous> (/code/c1-056-git/test/engine-parity/c1-doctor-served-routes.test.ts:51:67)
+      at async <anonymous> (/code/c1-056-git/test/engine-parity/harness.ts:443:25)
+(fail) checkout_lagging complete entry reports the immutable fetched upstream commit [99.30ms]
+  Standing rule (team): The c1 doctor route uses the green signal.
+1 | import{b as ne,e as r,f as h,g as d,h as p,i as re,j as y}from"./chunk-QY3QWFKW.js";var dn={};ne(dn,{ABSTIME:()=>xt,ACLITEM:()=>Ot,BIT:()=>Vt,BOOL:()=>fe,BPCHAR:()=>Ge,BYTEA:()=>me,CHAR:()=>mt,CID:()=>gt,CIDR:()=>It,CIRCLE:()=>Et,DATE:()=>Qe,FLOAT4:()=>Ve,FLOAT8:()=>Fe,GTSVECTOR:()=>Zt,INET:()=>Nt,INT2:()=>ke,INT4:()=>Ue,INT8:()=>ye,INTERVAL:()=>Ut,JSON:()=>be,JSONB:()=>_e,MACADDR:()=>Pt,MACADDR8:()=>Ct,MONEY:()=>Tt,NUMERIC:()=>Gt,OID:()=>Le,PATH:()=>Bt,PG_DEPENDENCIES:()=>Jt,PG_LSN:()=>Wt,PG_NDISTINCT:()=>Kt,PG_NODE_TREE:()=>At,POLYGON:()=>Dt,REFCURSOR:()=>vt,REGCLASS:()=>zt,REGCONFIG:()=>en,REGDICTIONARY:()=>tn,REGNAMESPACE:()=>nn,REGOPER:()=>Ht,REGOPERATOR:()=>_t,REGPROC:()=>yt,REGPROCEDURE:()=>Qt,REGROLE:()=>rn,REGTYPE:()=>Yt,RELTIME:()=>Mt,SMGR:()=>St,TEXT:()=>he,TID:()=>ht,TIME:()=>kt,TIMESTAMP:()=>He,TIMESTAMPTZ:()=>ge,TIMETZ:()=>Lt,TINTERVAL:()=>Rt,TSQUERY:()=>Xt,TSVECTOR:()=>$t,TXID_SNAPSHOT:()=>qt,UUID:()=>jt,VARBIT:()=>Ft,VARCHAR:()=>ve,XID:()=>bt,XML:()=>wt,arrayParser:()=>pn,arraySerializer:()=>Y
+
+error: [pglite] null value in column "type" of relation "pages" violates not-null constraint
+     length: 676,
+   severity: "ERROR",
+     detail: "Failing row contains (3, default, notes/c1-red-signal, null, markdown, null, null, , {}, e897b4a168b60f5c81ba6dd9ad6b38e4465e53e7a9428501f8bf03f5c08a8027, 0, 2026-12-13 14:22:00.882+00, 2026-12-13 14:22:00.882+00, null, null, null, null, null, null, null, null, null, null, 3, , fa2735cc-ea52-4a20-8db2-884d6d0fb298, null, null, 0, null, null, null, null, null, null, null, null, null, null, null, unknown, null, inline, null, null, null, 0, null, null, null, null, null, null, null, null, null, null, null, null).",
+       hint: undefined,
+   position: undefined,
+ internalPosition: undefined,
+ internalQuery: undefined,
+      where: undefined,
+     schema: "public",
+      table: "pages",
+   dataType: undefined,
+ constraint: undefined,
+       file: "execMain.c",
+    routine: "ExecConstraints",
+      query: "\n      WITH ins AS (\n      INSERT INTO pages (source_id, slug, type, page_kind, title, compiled_truth, timeline, frontmatter, content_hash, updated_at, effective_date, effective_date_source, import_filename, chunker_version, source_path, source_kind, source_uri, ingested_via, ingested_at, content_author, content_author_hash)\n      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), $10, $11, $12, $13::smallint, $14, $15, $16, $17, $18, $19, $20)\n      ON CONFLICT (source_id, slug) DO UPDATE SET\n        type = EXCLUDED.type,\n        page_kind = EXCLUDED.page_kind,\n        title = EXCLUDED.title,\n        compiled_truth = EXCLUDED.compiled_truth,\n        timeline = EXCLUDED.timeline,\n        frontmatter = EXCLUDED.frontmatter,\n        content_hash = EXCLUDED.content_hash,\n        updated_at = now(),\n        deleted_at = NULL,\n        effective_date        = COALESCE(EXCLUDED.effective_date,        pages.effective_date),\n        effective_date_source = COALESCE(EXCLUDED.effective_date_source, pages.effective_date_source),\n        import_filename       = COALESCE(EXCLUDED.import_filename,       pages.import_filename),\n        chunker_version       = CASE WHEN pages.compiled_truth IS NOT DISTINCT FROM EXCLUDED.compiled_truth\n    AND pages.timeline IS NOT DISTINCT FROM EXCLUDED.timeline THEN pages.chunker_version\n    WHEN pages.chunker_version < 0 OR (CASE WHEN pages.body_storage = 'segmented' THEN pages.body_flags->>'has_protected' IS DISTINCT FROM 'false'\n    ELSE (COALESCE(pages.compiled_truth, '') ~ '<!--- gbrain:(facts|takes):(begin|end) -->' OR COALESCE(pages.timeline, '') ~ '<!--- gbrain:(facts|takes):(begin|end) -->') END)\n      OR COALESCE(EXCLUDED.compiled_truth, '') ~ '<!--- gbrain:(facts|takes):(begin|end) -->' OR COALESCE(EXCLUDED.timeline, '') ~ '<!--- gbrain:(facts|takes):(begin|end) -->' THEN -1\n    ELSE LEAST(COALESCE(pages.chunker_version, 0), 3) END,\n        source_path           = COALESCE(EXCLUDED.source_path,           pages.source_path),\n        database_only_reason  = CASE WHEN EXCLUDED.source_path IS NOT NULL AND pages.database_only_reason IN ('detached', 'origin_twin', 'mirror_read_only') THEN NULL ELSE pages.database_only_reason END,\n        source_kind           = COALESCE(EXCLUDED.source_kind,           pages.source_kind),\n        source_uri            = COALESCE(EXCLUDED.source_uri,            pages.source_uri),\n        ingested_via          = COALESCE(EXCLUDED.ingested_via,          pages.ingested_via),\n        ingested_at           = COALESCE(EXCLUDED.ingested_at,           pages.ingested_at),\n        -- GST-4056: this write declares its author (a NULL hash) or sets it exactly; the pages_content_author trigger settles it (content-author-schema.ts).\n        content_author        = $21::text,\n        content_author_hash   = $22::text\n      RETURNING knowledge_revision, text_projection_revision, id, source_id, slug, type, title, compiled_truth, timeline, frontmatter, content_hash, created_at, updated_at, effective_date, effective_date_source, import_filename, source_kind, source_uri, ingested_via, ingested_at\n      ), bound AS (\n      UPDATE write_gate_holds h SET page_id = ins.id FROM ins\n      WHERE ins.created_at = ins.updated_at AND h.source_id = ins.source_id AND h.slug = ins.slug AND h.page_id IS NULL AND h.page_candidates IS NULL\n        AND h.created_at <= ins.created_at\n        AND NOT EXISTS (\n          WITH RECURSIVE reach(s) AS (SELECT h.slug UNION SELECT n.t FROM reach x JOIN LATERAL (\n            SELECT a.canonical_slug AS t FROM slug_aliases a WHERE a.source_id = h.source_id AND a.alias_slug = x.s\n            UNION SELECT r.new_slug FROM slug_rename_history r WHERE r.source_id = h.source_id AND r.old_slug = x.s) n ON true)\n          SELECT 1 FROM reach JOIN pages q ON q.source_id = h.source_id AND q.slug = reach.s WHERE reach.s <> h.slug AND q.id <> ins.id)\n      RETURNING h.id)\n      SELECT * FROM ins\n    ",
+     params: [
+  "default", "notes/c1-red-signal", undefined, "markdown", undefined, undefined, "", "{}",
+  "e897b4a168b60f5c81ba6dd9ad6b38e4465e53e7a9428501f8bf03f5c08a8027", null, null, null,
+  0, null, null, null, null, null, null, null, null, null
+],
+ queryOptions: undefined,
+       code: "23502"
+
+      at Oe (/code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/chunk-ACJ7KGEC.js:1:17620)
+      at parse (/code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/chunk-ACJ7KGEC.js:1:13757)
+      at /code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/index.js:3:281689
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at unknown:1:1
+      at execProtocolRawSync (/code/garrytan/gbrain/node_modules/@electric-sql/pglite/dist/index.js:3:274446)
+(fail) rules_regression complete entry reports a failed confirmed rule and owner-only page [509.76ms]
+[pglite arm] test/engine-parity/c1-doctor-served-routes.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 0 pass
+ 2 fail
+ 5 expect() calls
+Ran 2 tests across 1 file. [3.26s]

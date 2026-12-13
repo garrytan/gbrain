@@ -1,0 +1,15 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > rebuilds deterministically and matches committed files byte-for-byte [76.50ms]
+ 1 pass
+ 0 fail
+== 55432
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > rebuilds deterministically and matches committed files byte-for-byte [77.69ms]
+ 1 pass
+ 0 fail
+== 55433
+(pass) slim standalone plugins/gbrain-context-engine/ artifact > rebuilds deterministically and matches committed files byte-for-byte [79.59ms]
+ 1 pass
+ 0 fail

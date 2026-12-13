@@ -1,0 +1,2 @@
+$ bun scripts/check-durable-flush.ts
+check-durable-flush: ok (src/, helper src/core/fs-durable.ts, 0 allowlisted)

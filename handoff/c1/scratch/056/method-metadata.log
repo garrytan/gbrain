@@ -1,0 +1,29 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/coverage.test.ts:
+86 |     expect(() => buildCoverage(methods.filter(name => name !== 'readPeoplePromotionReceipt'))).toThrow('not in BrainEngine: readPeoplePromotionReceipt');
+87 |   });
+88 | 
+89 |   test('every parity case declares at least one method, with no duplicates', () => {
+90 |     for (const decl of parityDeclarations()) {
+91 |       expect({ name: decl.name, empty: decl.methods.length === 0 }).toEqual({ name: decl.name, empty: false });
+                                                                         ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "empty": false,
++   "empty": true,
+    "name": "buffered access reads persist and retention pruning uses typed members",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/coverage.test.ts:91:69)
+(fail) engine parity coverage list > every parity case declares at least one method, with no duplicates [416.62ms]
+
+ 0 pass
+ 10 filtered out
+ 1 fail
+ 265 expect() calls
+Ran 1 test across 1 file. [1230.00ms]

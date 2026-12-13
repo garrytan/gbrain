@@ -1,0 +1,4 @@
+$ bun src/cli.ts eval conversation-parser test/fixtures/conversation-formats/all.jsonl --no-llm
+[eval conversation-parser] 32/32 fixtures passed
+[eval conversation-parser] recall_mean=1.000 participants_recall_mean=1.000
+[eval conversation-parser] pattern_coverage: _no_match=8, python-dict-utterance=2, imessage-slack=2, bold-paren-time-12h=1, telegram-bracket=2, whatsapp-iso=2, whatsapp-us=2, signal-export=1, irc-classic=1, irc-weechat=1, matrix-element=1, teams-export=1, bold-name-no-time=2, bold-time-dash=2, markdown-heading-turn=2, chatgpt-export-you-chatgpt=2

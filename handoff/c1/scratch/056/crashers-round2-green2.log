@@ -1,0 +1,26 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+251 |       };
+252 |       const [check] = await unscopedMultiUserTokenEntry.run({ ...context(engine), remote: false });
+253 |       expect(check.message).not.toContain('openclaw');
+254 |       expect(check).not.toHaveProperty('fix');
+255 |       expect(check).toMatchObject({ status: 'warn', details: { reason: 'engine_capability_missing' } });
+256 |       expect(check.message).not.toContain('could not be checked');
+                                      ^
+error: expect(received).not.toContain(expected)
+
+Expected to not contain: "could not be checked"
+Received: "unscoped_multi_user_token could not be checked (engine_capability_missing); the result is unknown, not zero."
+
+      at <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:256:33)
+      at async withEnv (/code/c1-056-crashers/test/helpers/with-env.ts:73:18)
+      at async <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:237:11)
+(fail) unreadable stdio audience does not invent an installed-bot exposure or fix [2.59ms]
+(pass) late wakeshift cron refusal retains the known terms-required finding [2.18ms]
+
+ 1 pass
+ 31 filtered out
+ 1 fail
+ 8 expect() calls
+Ran 2 tests across 1 file. [617.00ms]

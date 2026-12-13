@@ -1,0 +1,2 @@
+$ node scripts/check-origin-assignment.mjs
+check-origin-assignment: clean (every page origin write goes through the origin guard)

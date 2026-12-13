@@ -1,0 +1,2 @@
+$ bun scripts/check-write-gate-regex.ts
+write-gate regex safety: 35 patterns bounded (max match <= 480 chars).

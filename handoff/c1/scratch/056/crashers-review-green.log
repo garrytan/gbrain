@@ -1,0 +1,91 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) doctor Route B capability evidence > legacy job authority entry reports typed refusal as literal unknown [1.09ms]
+(pass) doctor Route B capability evidence > legacy token grants entry reports typed refusal as literal unknown [0.43ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token entry reports typed refusal as literal unknown [0.72ms]
+(pass) doctor Route B capability evidence > memory proposals entry reports typed refusal as literal unknown [0.43ms]
+(pass) doctor Route B capability evidence > auto chronicle entry reports typed refusal as literal unknown [0.98ms]
+(pass) doctor Route B capability evidence > wakeshift entry reports typed refusal as literal unknown [0.71ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous entry reports typed refusal as literal unknown [0.17ms]
+46 | 
+47 |   test.each(routes)('%s preserves its production SQL bytes', (_label, _entry, file) => {
+48 |     const current = readFileSync(`src/commands/doctor/checks/${file}`, 'utf8');
+49 |     const pinned = readFileSync(`/var/tmp/c1/056/base-${file}`, 'utf8');
+50 |     expect(createHash('sha256').update(pinned).digest('hex')).toBe(createHash('sha256').update(Bun.spawnSync(['git', 'show', `${baseline}:src/commands/doctor/checks/${file}`]).stdout).digest('hex'));
+51 |     expect(sqlLiterals(current)).toEqual(sqlLiterals(pinned));
+                                      ^
+error: expect(received).toEqual(expected)
+
+  [
+    
+  "`SELECT id FROM minion_jobs WHERE status = 'waiting' AND spend_authorization IS NOT NULL
+          AND updated_at < now() - ($1::double precision * interval '1 millisecond') ORDER BY id`"
+  ,
+    
+  "`SELECT id, status, submission_authority, submission_authority IS NULL AS legacy_authority_is_null
+         FROM minion_jobs WHERE ${UNREVIEWED_LIVE_JOBS_WHERE} ORDER BY id`"
+  ,
+    
+  "`SELECT name, CASE WHEN spend_authorization IS NOT NULL THEN spend_authorization->>'kind'
+                         WHEN ${legacy} THEN 'legacy_default' ELSE 'unrecorded' END AS basis, count(*) AS n
+         FROM minion_jobs WHERE status IN ('waiting','delayed','paused','waiting-children')
+        GROUP BY 1, 2`"
+  ,
+    
+  "`SELECT status, count(*) AS count FROM minion_jobs
+-       WHERE submission_authority IS NULL AND idempotency_key IS NOT NULL
+-         AND status IN ('completed','failed','dead','cancelled')
+-       GROUP BY status ORDER BY status`"
++         WHERE submission_authority IS NULL AND idempotency_key IS NOT NULL
++           AND status IN ('completed','failed','dead','cancelled')
++         GROUP BY status ORDER BY status`"
+  ,
+  ]
+
+- Expected  - 3
++ Received  + 3
+
+      at <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:51:34)
+(fail) doctor Route B capability evidence > legacy job authority preserves its production SQL bytes [2.43ms]
+(pass) doctor Route B capability evidence > legacy token grants preserves its production SQL bytes [1.66ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token preserves its production SQL bytes [1.74ms]
+(pass) doctor Route B capability evidence > memory proposals preserves its production SQL bytes [1.40ms]
+(pass) doctor Route B capability evidence > auto chronicle preserves its production SQL bytes [1.59ms]
+(pass) doctor Route B capability evidence > wakeshift preserves its production SQL bytes [1.49ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous preserves its production SQL bytes [1.45ms]
+(pass) doctor Route B capability evidence > legacy job authority preserves ordinary error identity [0.14ms]
+(pass) doctor Route B capability evidence > legacy token grants preserves ordinary error identity [0.03ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token preserves ordinary error identity [0.06ms]
+(pass) doctor Route B capability evidence > memory proposals preserves ordinary error identity [0.09ms]
+(pass) doctor Route B capability evidence > auto chronicle preserves ordinary error identity [0.05ms]
+(pass) doctor Route B capability evidence > wakeshift preserves ordinary error identity [0.05ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous preserves its established ordinary-error fallback [0.98ms]
+(pass) doctor Route B capability evidence > enabled chronicle ledger refusal leaves independent config and acknowledgement checks visible [0.20ms]
+(pass) doctor Route B capability evidence > disabled wakeshift pending-forget refusal remains unknown rather than disabled-by-choice [0.10ms]
+(pass) doctor Route B capability evidence > late unscoped refusal warns only when no known finding exists [0.68ms]
+(pass) doctor Route B capability evidence > late refusal does not erase a known legacy authority failure [0.96ms]
+(pass) late authority refusal retains the known blocking fail and marks supporting evidence unknown [0.19ms]
+132 |     if (call === 3) return [];
+133 |     if (call === 4) return [{ source_id: 'default', chat_pages: 2, channels: 2 }];
+134 |     throw refusal;
+135 |   } };
+136 |   const [check] = await unscopedMultiUserTokenEntry.run(context(engine)) as Array<{ status: string; details: Record<string, unknown> }>;
+137 |   expect(check.status).toBe('warn');
+                             ^
+error: expect(received).toBe(expected)
+
+Expected: "warn"
+Received: "ok"
+
+      at <anonymous> (/code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:137:24)
+(fail) late unscoped refusal retains a preceding credential exposure finding [0.22ms]
+
+2 tests failed:
+(fail) doctor Route B capability evidence > legacy job authority preserves its production SQL bytes [2.43ms]
+(fail) late unscoped refusal retains a preceding credential exposure finding [0.22ms]
+
+ 25 pass
+ 2 fail
+ 77 expect() calls
+Ran 27 tests across 1 file. [623.00ms]

@@ -1,0 +1,84 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > skill-preconditions-refusal-never-means-empty-corpus [6.32ms]
+(pass) doctor false-ok capability evidence > skill-precondition-ordinary-accessor-defaults-unchanged [0.71ms]
+(pass) doctor false-ok capability evidence > modality-refusal-is-unknown-not-old-schema [0.45ms]
+(pass) doctor false-ok capability evidence > unified-enabled-refusal-is-unknown-not-pre-migration [0.14ms]
+(pass) doctor false-ok capability evidence > image-census-refusal-emits-image-warning-and-retains-ocr [0.60ms]
+(pass) doctor false-ok capability evidence > ocr-counter-refusal-is-not-ocr-not-in-use [2.45ms]
+(pass) doctor false-ok capability evidence > local-edit-adoption-capability-refusal-is-warning-not-ok [0.28ms]
+(pass) doctor false-ok capability evidence > local-edit-adoption-ordinary-error-stays-informational [0.10ms]
+
+test/adopt-local-edit.test.ts:
+  Setting up brain schema (v350)...
+[backup] checked 1 asset(s): 0 without a git remote (computed_by=serve)
+(pass) an add_timeline_entry onto an uncommitted body edit adopts the edit in its own commit, then lands on top [2176.72ms]
+(pass) a capture onto an uncommitted body edit adopts the edit, then lands on top [1581.34ms]
+(pass) a remember onto an uncommitted body edit adopts the edit, then lands on top [2085.10ms]
+(pass) protected frontmatter drift keeps the refusal [976.95ms]
+(pass) a file that does not parse keeps the refusal [894.43ms]
+(pass) a two-sided edit (HEAD moved past the database) keeps the refusal [933.18ms]
+(pass) put_page keeps the refusal, blind and with expected_revision [995.08ms]
+(pass) with the flag off the refusal is unchanged [926.44ms]
+(pass) with the flag on for another source only the refusal is unchanged [916.03ms]
+(pass) a file still changing is not adopted until it settles, then lands [3357.39ms]
+(pass) a file that never settles within the bound keeps the refusal [1731.20ms]
+(pass) a file changed between the adoption's preparation and publication ends raw_file_changed with nothing written [985.82ms]
+(pass) a local edit that is not valid UTF-8 keeps the refusal and its exact bytes [1049.08ms]
+(pass) an adoption still blocked on the worktree lock when the caller gives up is cancelled, never published later [13153.28ms]
+(pass) a commit that moves HEAD past the database before the adoption publishes keeps the refusal and the newer commit [1121.92ms]
+(pass) a checkout whose HEAD git cannot read keeps the refusal instead of adopting as if it had no repository [979.34ms]
+(pass) a caller cancelled while its adoption waits for the file to settle has nothing adopted [6937.09ms]
+(pass) doctor local_edit_adoptions reports the adoptions of the last 24 h per source [1767.14ms]
+  Setting up brain schema (v350)...
+(pass) a repo-less brain adopts the edit into the database alone [2653.67ms]
+(pass) #8755 a: a write to another page on the same worktree is not held for the full quiet bound behind an adoption whose file never settles [1194.58ms]
+(pass) #8755 b: a publication that fails after the adoption's commit is recovered: the adoption commits once and the caller lands [2111.70ms]
+(pass) #8755 c: conflict markers keep the refusal: an unmerged path, and a merge in progress [1182.97ms]
+(pass) #8755 d: a stale editor save keeps the refusal: the earlier revision as it was, and one missing the row gbrain added [1436.70ms]
+(pass) #8755 e: a file over the page size limit keeps the refusal, and the adoption never reads it [1342.76ms]
+(pass) #8755 j: an empty persistence.adopt_quiet_ms reads as the default window, not as no wait [6764.32ms]
+(pass) #8755 l: doctor local_edit_adoptions still counts an adoption whose receipt was compacted [1752.41ms]
+  Setting up brain schema (v350)...
+(pass) #8755 k: a repo-less-looking source inside an enclosing repository whose HEAD git cannot read keeps the refusal [1842.91ms]
+(pass) #8755 h: an adoption names its caller's claim, and one whose caller no longer holds it publishes nothing [1717.86ms]
+(pass) #8755 m: a caller cancelled after its adoption prepared has nothing adopted [1173.14ms]
+(pass) #8755 n: a conflict or a merge that starts after the adoption prepared keeps the refusal and the index [1338.15ms]
+(pass) #8755 o: an adoption whose caller names no claim token ends write_claim_lost, not a database error [1339.94ms]
+(pass) #8755 p: a stale editor save matches an earlier revision whose edges hold whitespace beyond space, tab and newline [1152.37ms]
+(pass) a stale editor save matches an earlier revision that ends in a non-ASCII character [1170.33ms]
+(skip) a stale editor save ending in a non-ASCII character is caught on a SQL_ASCII database
+(skip) a stale editor save ending in a non-ASCII character is caught on a LATIN1 database
+(pass) #8824: an adoption whose commit landed before its caller's claim ended is published by the consumer, naming that commit [3919.04ms]
+(pass) #8767: a terminal failure after the adoption's commit leaves a receipt naming that commit [1280.20ms]
+(pass) #8869: adoption recovery reads its commit ledger before the recovery transaction, never inside it [1313.10ms]
+(pass) #8869: a HEAD that moves after the adoption proof was read leaves the recovery pending with no file touched; a fresh recovery names the commit [1459.14ms]
+(pass) #8824: an adoption whose commit line never reached the ledger is still published, proved by its intent line [3753.78ms]
+(pass) #8824: an intent line proves no landed adoption without its commit, or on another parent, or with another message [1378.48ms]
+(pass) #8826: a cherry-pick -n of another path leaves no marker, and neither the adoption nor its caller commits the picked path [2104.80ms]
+(pass) #8826: a bisect, or a squash merge stopped on a conflict in another path, keeps the refusal [1434.87ms]
+
+test/doctor-skill-checks.test.ts:
+(pass) skillsManifestIntegrityCheck > no manifest file -> ok / not-applicable [0.55ms]
+(pass) skillsManifestIntegrityCheck > corrupt manifest JSON -> ok "skipped" — NEVER warn [0.16ms]
+(pass) skillsManifestIntegrityCheck > fresh manifest, untouched tree -> ok naming the tracked count [0.42ms]
+(pass) skillsManifestIntegrityCheck > a tampered file -> warn listing it in details.modified [0.23ms]
+(pass) skillsManifestIntegrityCheck > >5 drifted files -> sample truncates with "+N more" [0.31ms]
+(pass) skillCurrencyCheck > workspace === gbrain repo root -> ok / not applicable [0.34ms]
+(pass) skillCurrencyCheck > workspace missing bundled skills -> warn recommending `gbrain skillpack sync` [25.86ms]
+(pass) skillCurrencyCheck > skills the spring-loaded index already lists are not reported as missing or sent to `gbrain skillpack sync` [47.31ms]
+(pass) skillCurrencyCheck > a managed workspace is pointed at import_skill_proposal, never at `gbrain skillpack sync` [15.62ms]
+  Setting up brain schema (v350)...
+(pass) skillPreconditionsCheck > null engine -> ok skip (no connected brain) [0.44ms]
+(pass) skillPreconditionsCheck > #4278 bare `source` met by a populated default-only brain [21.56ms]
+
+2 tests skipped:
+(skip) a stale editor save ending in a non-ASCII character is caught on a SQL_ASCII database
+(skip) a stale editor save ending in a non-ASCII character is caught on a LATIN1 database
+
+ 60 pass
+ 2 skip
+ 0 fail
+ 424 expect() calls
+Ran 62 tests across 3 files. [94.19s]

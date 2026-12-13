@@ -1,0 +1,5 @@
+src/commands/doctor/checks/git-convergence.ts 170ms
+src/commands/doctor/checks/git-writer.ts 39ms
+src/commands/doctor/checks/foreign-writers.ts 66ms
+src/commands/doctor/checks/rules-regression.ts 13ms
+src/commands/doctor/capability-evidence.ts 5ms

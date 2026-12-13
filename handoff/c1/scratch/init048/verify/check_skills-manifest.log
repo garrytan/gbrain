@@ -1,0 +1,2 @@
+$ bash scripts/check-skills-manifest-fresh.sh
+✓ skills/skills.lock.json is fresh

@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) unreadable stdio audience does not invent an installed-bot exposure or fix [2.49ms]
+(pass) late wakeshift cron refusal retains the known terms-required finding [2.26ms]
+
+ 2 pass
+ 31 filtered out
+ 0 fail
+ 7 expect() calls
+Ran 2 tests across 1 file. [609.00ms]

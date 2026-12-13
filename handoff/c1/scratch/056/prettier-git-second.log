@@ -1,0 +1,3 @@
+src/commands/doctor/checks/git-convergence.ts 181ms (unchanged)
+src/commands/doctor/checks/foreign-writers.ts 89ms (unchanged)
+src/commands/doctor/checks/rules-regression.ts 18ms (unchanged)

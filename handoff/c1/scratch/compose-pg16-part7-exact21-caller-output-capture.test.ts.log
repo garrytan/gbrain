@@ -1,0 +1,24 @@
+bun test v1.4.5 (a7733435c)
+
+test/part7-exact21-caller-output-capture.test.ts:
+(pass) settleFactsReconcile delegates to the typed member with the master argument vector [0.62ms]
+(pass) lockReconcileRevision passes the typed boolean through unchanged [0.20ms]
+(pass) selectFactsReconcileDrain passes the typed slugs through unchanged [0.32ms]
+(pass) selectFactsReconcileDrain forwards the empty default options object [0.11ms]
+(pass) expireGonePageFacts delegates to the typed member with the paired source id and slug vectors [0.12ms]
+(pass) holdingHome reaches heldEntityPageDeleted with the master argument vector [5.83ms]
+(pass) heldFactTarget reaches heldTargetPageLive with the master argument vector [0.24ms]
+(pass) moveRuledSharedHeld reaches heldMoveDue with the master argument vector and moves nothing when not due [0.25ms]
+(pass) writeAgentWriteback takes the typed advisory lock with the master key and writes through one transaction [0.33ms]
+(pass) expireSuperseded reaches linkSupersededFact with the master argument vector inside its maintenance transaction [1.23ms]
+(pass) recordFactWithdrawal reaches expireFactsByWithdrawal with the master argument vector [1.18ms]
+(pass) redactGitEffectReasons and stripPageGitNotes reach setPurgeEffectData with the effect id and the redacted data [0.53ms]
+(pass) expireBatch reaches lockApprovedFacts then expireApprovedFacts with the master argument vectors [0.77ms]
+(pass) clearBatch reaches replaceVersionChangeReasons with the master argument vector and keeps the unapproved ids changed [0.34ms]
+(pass) the 7.4/7.5 master callers reach their typed members with the master argument vectors [0.22ms]
+(pass) the 7.4/7.5 master callers no longer hold their converted raw statements [0.16ms]
+
+ 16 pass
+ 0 fail
+ 44 expect() calls
+Ran 16 tests across 1 file. [437.00ms]

@@ -1,0 +1,110 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > skill-preconditions-refusal-never-means-empty-corpus [3.53ms]
+(pass) doctor false-ok capability evidence > skill-precondition-ordinary-accessor-defaults-unchanged [0.66ms]
+(pass) doctor false-ok capability evidence > modality-refusal-is-unknown-not-old-schema [0.53ms]
+(pass) doctor false-ok capability evidence > unified-enabled-refusal-is-unknown-not-pre-migration [0.16ms]
+(pass) doctor false-ok capability evidence > image-census-refusal-emits-image-warning-and-retains-ocr [0.65ms]
+(pass) doctor false-ok capability evidence > ocr-counter-refusal-is-not-ocr-not-in-use [0.68ms]
+(pass) doctor false-ok capability evidence > local-edit-adoption-capability-refusal-is-warning-not-ok [0.28ms]
+(pass) doctor false-ok capability evidence > local-edit-adoption-ordinary-error-stays-informational [0.10ms]
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) doctor Route B capability evidence > legacy job authority entry reports typed refusal as literal unknown [0.84ms]
+(pass) doctor Route B capability evidence > legacy token grants entry reports typed refusal as literal unknown [0.39ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-057-census/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > unscoped multi-user token entry reports typed refusal as literal unknown [0.81ms]
+(pass) doctor Route B capability evidence > memory proposals entry reports typed refusal as literal unknown [0.44ms]
+(pass) doctor Route B capability evidence > auto chronicle entry reports typed refusal as literal unknown [0.96ms]
+(pass) doctor Route B capability evidence > wakeshift entry reports typed refusal as literal unknown [0.72ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous entry reports typed refusal as literal unknown [0.18ms]
+(pass) doctor Route B capability evidence > legacy job authority preserves its production SQL bytes [0.20ms]
+(pass) doctor Route B capability evidence > legacy token grants preserves its production SQL bytes [0.05ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token preserves its production SQL bytes [0.05ms]
+(pass) doctor Route B capability evidence > memory proposals preserves its production SQL bytes [0.02ms]
+(pass) doctor Route B capability evidence > auto chronicle preserves its production SQL bytes [0.02ms]
+(pass) doctor Route B capability evidence > wakeshift preserves its production SQL bytes [0.03ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous preserves its production SQL bytes [0.02ms]
+(pass) doctor Route B capability evidence > legacy job authority preserves ordinary error identity [0.10ms]
+(pass) doctor Route B capability evidence > legacy token grants preserves ordinary error identity [0.03ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token preserves ordinary error identity [0.03ms]
+(pass) doctor Route B capability evidence > memory proposals preserves ordinary error identity [0.06ms]
+(pass) doctor Route B capability evidence > auto chronicle preserves ordinary error identity [0.06ms]
+(pass) doctor Route B capability evidence > wakeshift preserves ordinary error identity [0.04ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous preserves its established ordinary-error fallback [0.96ms]
+(pass) doctor Route B capability evidence > enabled chronicle ledger refusal leaves independent config and acknowledgement checks visible [0.16ms]
+(pass) doctor Route B capability evidence > disabled wakeshift pending-forget refusal remains unknown rather than disabled-by-choice [0.11ms]
+(pass) doctor Route B capability evidence > late unscoped refusal warns only when no known finding exists [0.63ms]
+(pass) doctor Route B capability evidence > late refusal does not erase a known legacy authority failure [0.81ms]
+(pass) late authority refusal retains the known blocking fail and marks supporting evidence unknown [0.22ms]
+(pass) late unscoped refusal retains a preceding credential exposure finding [0.85ms]
+(pass) late wakeshift member refusal retains an already-known dead-watch warning [1.74ms]
+(pass) late unscoped stdio configuration refusal retains the credential finding with standard unknown evidence [0.35ms]
+(pass) late queued-spend refusal retains known authority failure with standard unknown evidence [0.19ms]
+(pass) terminal authority refusal retains successfully read active IDs without a terminal zero [0.19ms]
+(pass) unreadable stdio audience does not add an inferred installed-bot finding beside a proven credential finding [0.92ms]
+(pass) late wakeshift cron refusal retains the known terms-required finding [0.70ms]
+
+test/test-reads-source-smell.test.ts:
+(pass) #3665 — tests that read src/ text need a tagged justification > every test-reads-source-ok marker carries a category tag [0.13ms]
+272 |   test('every test-reads-source-ok marker carries a category tag', () => {
+273 |     expect(corpus.untagged, corpus.untagged.join('\n\n')).toEqual([]);
+274 |   });
+275 | 
+276 |   test('no new unjustified src/ read sites (per-file exact-count ratchet)', () => {
+277 |     expect(corpus.fresh, corpus.fresh.join('\n\n')).toEqual([]);
+                                                          ^
+error: test-reads-source: test/c1-doctor-git-evidence.test.ts:87 reads src/ text without a tagged justification.
+  count: expected at most 0 unjustified read site(s) in this file, found 1.
+  reason: a source-text assertion pins spelling, not behavior.
+  remedy: assert runtime behavior instead, or add // test-reads-source-ok[<category>]: <why> on the read or within the 3 lines above.
+  rerun: bun test test/test-reads-source-smell.test.ts
+  docs: docs/TESTING.md#source-reads-in-tests
+
+- []
++ [
++   
++ "test-reads-source: test/c1-doctor-git-evidence.test.ts:87 reads src/ text without a tagged justification.
++   count: expected at most 0 unjustified read site(s) in this file, found 1.
++   reason: a source-text assertion pins spelling, not behavior.
++   remedy: assert runtime behavior instead, or add // test-reads-source-ok[<category>]: <why> on the read or within the 3 lines above.
++   rerun: bun test test/test-reads-source-smell.test.ts
++   docs: docs/TESTING.md#source-reads-in-tests"
++ ,
++ ]
+
+- Expected  - 1
++ Received  + 10
+
+      at <anonymous> (/code/c1-057-census/test/test-reads-source-smell.test.ts:277:53)
+(fail) #3665 — tests that read src/ text need a tagged justification > no new unjustified src/ read sites (per-file exact-count ratchet) [0.25ms]
+(pass) #3665 — tests that read src/ text need a tagged justification > the ratchet only shrinks (stale counts must be lowered) [0.03ms]
+(pass) source-read detector fixtures > detects same-line literal path [0.12ms]
+(pass) source-read detector fixtures > detects multi-line read call [0.05ms]
+(pass) source-read detector fixtures > detects join(...) with a 'src' segment [0.04ms]
+(pass) source-read detector fixtures > detects Bun.file(...) [0.10ms]
+(pass) source-read detector fixtures > detects readFile and fs.promises.readFile [0.06ms]
+(pass) source-read detector fixtures > detects constant holding a src path, followed transitively [0.05ms]
+(pass) source-read detector fixtures > a tagged marker justifies the read; non-src reads are not sites [0.09ms]
+(pass) source-read detector fixtures > an untagged new read fails with the full diagnostic [0.13ms]
+(pass) source-read detector fixtures > a new pin in a grandfathered file fails; a dropped count is stale [0.10ms]
+
+2 tests failed:
+(fail) doctor Route B capability evidence > unscoped multi-user token entry reports typed refusal as literal unknown [0.81ms]
+(fail) #3665 — tests that read src/ text need a tagged justification > no new unjustified src/ read sites (per-file exact-count ratchet) [0.25ms]
+
+ 51 pass
+ 2 fail
+ 146 expect() calls
+Ran 53 tests across 3 files. [3.21s]

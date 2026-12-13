@@ -1,0 +1,11 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) doctor capability evidence stays unknown > each approved crasher warns with literal unknown instead of inventing an empty result [4.05ms]
+(pass) doctor capability evidence stays unknown > ordinary errors still propagate where the original route propagated them [0.19ms]
+(pass) doctor capability evidence stays unknown > a known authority failure survives an optional queued-spend refusal [0.97ms]
+
+ 3 pass
+ 0 fail
+ 41 expect() calls
+Ran 3 tests across 1 file. [653.00ms]

@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-shared-evidence.test.ts:
+  Setting up brain schema (v350)...
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [2.27ms]
+(pass) doctor capability evidence > builds the fixed unknown warning only for a capability refusal [0.86ms]
+(pass) doctor capability evidence > memory_writeback refusal stays unknown while ordinary fallback preserves its old off result [9.12ms]
+(pass) doctor capability evidence > an earlier capability refusal cannot classify a later ordinary error as a refusal [0.92ms]
+(pass) doctor capability evidence > memory_writeback reports its actual later ordinary outer error after a swallowed refusal [1.12ms]
+(pass) doctor capability evidence > writeback config keeps its original-engine last-known-good bundle through an ordinary read failure [0.90ms]
+(pass) doctor capability evidence > unattended maintenance refusal is unknown while ordinary config fallback remains its legacy result [87.39ms]
+
+ 7 pass
+ 0 fail
+ 29 expect() calls
+Ran 7 tests across 1 file. [2.41s]

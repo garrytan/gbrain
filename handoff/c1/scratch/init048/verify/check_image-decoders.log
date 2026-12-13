@@ -1,0 +1,2 @@
+$ bash scripts/check-image-decoders-embedded.sh
+[check-image-decoders-embedded] HEIC + AVIF decoders embed and decode correctly in compiled binary.

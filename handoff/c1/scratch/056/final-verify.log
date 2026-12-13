@@ -1,0 +1,4 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=1, timeout=120s, logs=/var/tmp/gbrain-verify-kpItjL)
+error: script "verify" was terminated by signal SIGTERM (Polite quit request)

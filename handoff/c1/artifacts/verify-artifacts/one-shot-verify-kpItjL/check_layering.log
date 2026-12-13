@@ -1,0 +1,2 @@
+$ bun scripts/check-layering.ts
+check-layering: ok (src/core/engine-sql, src/core/schema-migrations, src/core/persistence)

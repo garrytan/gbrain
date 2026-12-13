@@ -1,0 +1,2 @@
+$ bash scripts/check-test-isolation.sh
+check-test-isolation: OK (6648 non-serial unit files scanned)

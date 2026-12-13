@@ -1,0 +1,16 @@
+Chronology: production implementation preceded the expanded eight-title test. The baseline red is post-hoc discrimination with the helper available; it is not claimed as test-first.
+Each stage and arm independently executed all eight named assertions; no loop stopped on first failure.
+stage=baseline-owned-production arm=pglite pass=2 fail=6
+stage=baseline-owned-production arm=rust-pg17 pass=2 fail=6
+stage=baseline-owned-production arm=rust-pg16 pass=2 fail=6
+stage=fixed-green arm=pglite pass=8 fail=0
+stage=fixed-green arm=rust-pg17 pass=8 fail=0
+stage=fixed-green arm=rust-pg16 pass=8 fail=0
+stage=plain-revert-red arm=pglite pass=2 fail=6
+stage=plain-revert-red arm=rust-pg17 pass=2 fail=6
+stage=plain-revert-red arm=rust-pg16 pass=2 fail=6
+stage=restored-green arm=pglite pass=8 fail=0
+stage=restored-green arm=rust-pg17 pass=8 fail=0
+stage=restored-green arm=rust-pg16 pass=8 fail=0
+Exact SQL literal assertions: skill pages count; modality content_chunks predicate; image files census predicate; local edit persistence_requests predicate.
+No /tmp fixture path remains; fixtures use /var/tmp/c1/056.

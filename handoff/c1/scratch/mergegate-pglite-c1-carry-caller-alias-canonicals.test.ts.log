@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-caller-alias-canonicals.test.ts:
+  Setting up brain schema (v350)...
+(pass) aliasCanonicalRefs hides every page the caller may not read, with non-vacuous unfiltered rows [282.19ms]
+(pass) aliasCanonicalRefs lineage keeps its exact refusal and SQL visibility [161.76ms]
+(pass) the Rust arm compares the caller case and refuses only lineage [0.15ms]
+[pglite arm] test/engine-parity/c1-carry-caller-alias-canonicals.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-caller-alias-canonicals.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 12 expect() calls
+Ran 3 tests across 1 file. [2.66s]

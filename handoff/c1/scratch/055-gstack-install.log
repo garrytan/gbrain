@@ -1,0 +1,5 @@
+GIT: cloned /home/ubuntu/.local/share/gstack at f14f1966
+BUN: ok (1.4.5 >= 1.4.2 at /home/ubuntu/.bun/bin/bun)
+export GSTACK_HOST=vorflux
+export GSTACK_PREGATE_CI_CARRY=1
+VORFLUX_INSTALL: ok git=cloned bun=ok

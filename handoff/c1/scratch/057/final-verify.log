@@ -1,0 +1,34 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=1, timeout=600s, logs=/var/tmp/gbrain-verify-y9YSno)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): typecheck 149s, check:search-path 25s, check:newlines 9s, check:test-placeholders 8s, check:regen-all 8s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 1/112 checks did not pass
+Failed: typecheck
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- typecheck (rc=2) ---
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+test/c1-doctor-crasher-evidence.test.ts(73,20): error TS2352: Conversion of type '{ executeRaw: (query: string) => Promise<never>; getConfig: () => Promise<null>; capabilities: Set<unknown>; }' to type '{ getConfig: (key: string) => Promise<string | null>; executeRaw: () => Promise<never>; }' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Types of property 'executeRaw' are incompatible.
+    Type '(query: string) => Promise<never>' is not comparable to type '() => Promise<never>'.
+      Target signature provides too few arguments. Expected 1 or more, but got 0.
+test/c1-doctor-crasher-evidence.test.ts(255,23): error TS2352: Conversion of type 'Check[] | unique symbol' to type '{ details: { flagged: { subject: { kind: string; }; }[]; }; }[]' may be a mistake because neither type sufficiently overlaps with the other. If this was intentional, convert the expression to 'unknown' first.
+  Type 'typeof import("/code/garrytan/gbrain/src/commands/doctor/context").STOP_DOCTOR' is not comparable to type '{ details: { flagged: { subject: { kind: string; }; }[]; }; }[]'.
+test/c1-doctor-shared-evidence.test.ts(111,26): error TS2454: Variable 'rejected' is used before being assigned.
+test/engine-parity/c1-doctor-served-routes.test.ts(59,17): error TS2339: Property 'map' does not exist on type 'Check[] | unique symbol'.
+  Property 'map' does not exist on type 'unique symbol'.
+test/engine-parity/c1-doctor-served-routes.test.ts(59,21): error TS7006: Parameter 'check' implicitly has an 'any' type.
+test/engine-parity/c1-doctor-served-routes.test.ts(60,17): error TS2339: Property 'find' does not exist on type 'Check[] | unique symbol'.
+  Property 'find' does not exist on type 'unique symbol'.
+test/engine-parity/c1-doctor-served-routes.test.ts(60,22): error TS7006: Parameter 'check' implicitly has an 'any' type.
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=317s | pass=110 fail=1 skip=1
+[verify-parallel] per-check logs kept in /var/tmp/gbrain-verify-y9YSno (outcomes.tsv lists every check)
+error: script "verify" exited with code 1
+
+FINAL_VERIFY_EXIT_CODE=1

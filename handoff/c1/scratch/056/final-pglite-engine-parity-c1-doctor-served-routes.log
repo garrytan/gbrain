@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-doctor-served-routes.test.ts:
+  Setting up brain schema (v350)...
+(pass) checkout_lagging complete entry reports the immutable fetched upstream commit [100.89ms]
+(pass) rules_regression complete entry reports a failed confirmed rule and owner-only page [106.72ms]
+[pglite arm] test/engine-parity/c1-doctor-served-routes.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+
+ 2 pass
+ 0 fail
+ 11 expect() calls
+Ran 2 tests across 1 file. [2.61s]

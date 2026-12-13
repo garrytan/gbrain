@@ -1,0 +1,10 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+(pass) unreadable stdio audience does not add an inferred installed-bot finding beside a proven credential finding [3.65ms]
+
+ 1 pass
+ 32 filtered out
+ 0 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [612.00ms]

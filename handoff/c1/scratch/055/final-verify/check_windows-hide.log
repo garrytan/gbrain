@@ -1,0 +1,2 @@
+$ bun scripts/check-windows-hide.ts
+check-windows-hide: ok (src/, seam src/core/spawn.ts, 1 allowlisted opt-out, 8 not yet migrated)

@@ -1,0 +1,2 @@
+$ bash scripts/check-no-double-retry.sh
+OK: no withRetry(...engine.batch...) double-retry patterns in src/

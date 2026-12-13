@@ -1,0 +1,3 @@
+wrote src/shadow/adapter-digests.generated.ts
+$ bun scripts/regen-all.ts --check
+regen:all --check: all 26 generated artifacts fresh.

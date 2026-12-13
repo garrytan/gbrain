@@ -1,0 +1,65 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-registry-golden.test.ts:
+47 |   for (const root of ROOTS) {
+48 |     test(`${root.fn}: ordered names + categories match the golden`, async () => {
+49 |       const registry = await expectNormalizerStable(() => extractDoctorRegistry(root.file, root.fn), REGISTRY);
+50 |       expect(registry.unresolved).toEqual([]);
+51 |       expect(registry.names.length).toBeGreaterThan(0);
+52 |       expect(registry.names.filter((n) => categoryOf(n) === 'uncategorized')).toEqual([]);
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "${name}",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/c1-057-census/test/doctor-registry-golden.test.ts:52:79)
+(fail) doctor check registry golden (AST, master order) > buildChecks: ordered names + categories match the golden [617.88ms]
+(pass) doctor check registry golden (AST, master order) > doctorReportRemote: ordered names + categories match the golden [15.50ms]
+(pass) doctor check registry golden (AST, master order) > buildChecks: connection precedes every DB check and both early returns are pinned [21.70ms]
+(pass) doctor check registry golden (AST, master order) > every runtime doctor golden emits registry names in registry order (extractor recall) [22.83ms]
+
+test/doctor-registry.test.ts:
+(pass) doctor check registry contract > every entry name and emitted check is categorized in doctor-categories.ts [0.89ms]
+(pass) doctor check registry contract > an uncategorized entry fails with FAIL / Why / Fix / See text (bad fixture) [0.16ms]
+FAIL: entry gitWriterEntry declares emits ["checkout_lagging","dirty_age","commits_outside_source_root","quarantined_changes"] but its run pushes ["${name}","checkout_lagging","dirty_age","commits_outside_source_root","quarantined_changes"]
+Why: emits[] is checked against an AST walk of run, which only sees checks.push({ name: '<literal>', ... }) inside run itself.
+Fix: build const checks: Check[] = [] in run and call checks.push({ name: '<literal>', ... }) directly (no helper, no returned array literal), or correct emits.
+See: test/helpers/doctor-registry-ast.ts, CONTRIBUTING.md#where-does-my-change-go
+76 |       if (JSON.stringify(e.emits) !== JSON.stringify(e.names)) {
+77 |         console.error(
+78 |           `FAIL: entry ${e.entry} declares emits ${JSON.stringify(e.emits)} but its run pushes ${JSON.stringify(e.names)}\nWhy: emits[] is checked against an AST walk of run, which only sees checks.push({ name: '<literal>', ... }) inside run itself.\nFix: build const checks: Check[] = [] in run and call checks.push({ name: '<literal>', ... }) directly (no helper, no returned array literal), or correct emits.\nSee: test/helpers/doctor-registry-ast.ts, CONTRIBUTING.md#where-does-my-change-go`,
+79 |         );
+80 |       }
+81 |       expect({ entry: e.entry, emits: e.emits }).toEqual({ entry: e.entry, emits: e.names });
+                                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+    "emits": [
+-     "${name}",
+      "checkout_lagging",
+      "dirty_age",
+      "commits_outside_source_root",
+      "quarantined_changes",
+    ],
+    "entry": "gitWriterEntry",
+  }
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/code/c1-057-census/test/doctor-registry.test.ts:81:50)
+(fail) doctor check registry contract > emits[] lists exactly the checks each entry's run can push, and name is one of them [0.60ms]
+(pass) doctor check registry contract > the runtime registry is the statically walked registry, in order [0.29ms]
+(pass) doctor check registry contract > only the two gates stop, right where master's buildChecks returned early [0.45ms]
+
+ 7 pass
+ 2 fail
+ 1419 expect() calls
+Ran 9 tests across 2 files. [1.57s]

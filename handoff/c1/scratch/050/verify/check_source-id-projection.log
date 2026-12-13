@@ -1,0 +1,2 @@
+$ bash scripts/check-source-id-projection.sh
+OK: all rowToPage feeder projections include source_id

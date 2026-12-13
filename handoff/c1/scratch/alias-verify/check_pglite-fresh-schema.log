@@ -1,0 +1,7 @@
+$ bash scripts/check-pglite-fresh-schema.sh
+  Setting up brain schema (v350)...
+  v142: takes.embedding resized to vector(1531); existing take vectors cleared
+  Setting up brain schema (v350)...
+  v142: takes.embedding resized to vector(777); existing take vectors cleared
+Wrote /var/tmp/tmp.E4IJblZQst (schema v350, 345 migrations per replay)
+✓ fresh PGLite schema matches cold replay

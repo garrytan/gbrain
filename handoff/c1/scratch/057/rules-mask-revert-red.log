@@ -1,0 +1,15 @@
+pglite rc=1
+55432 rc=1
+55433 rc=1
+== pglite
+(fail) served rule source refusal propagates unchanged without a new warning mask [3.44ms]
+ 0 pass
+ 1 fail
+== 55432
+(fail) served rule source refusal propagates unchanged without a new warning mask [3.53ms]
+ 0 pass
+ 1 fail
+== 55433
+(fail) served rule source refusal propagates unchanged without a new warning mask [3.43ms]
+ 0 pass
+ 1 fail

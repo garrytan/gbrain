@@ -1,0 +1,2 @@
+$ bun src/cli.ts check-resolvable --strict --skills-dir skills/
+resolver_health: OK — 76 skills, all reachable

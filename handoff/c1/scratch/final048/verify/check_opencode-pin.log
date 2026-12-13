@@ -1,0 +1,2 @@
+$ bash scripts/check-opencode-pin.sh
+check-opencode-pin: ok (npm mode, opencode 1.18.18)

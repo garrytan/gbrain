@@ -1,0 +1,2 @@
+$ bun scripts/check-skills-lock-history.ts
+✓ skills/skills.lock.history.json covers the lock and keeps every committed entry

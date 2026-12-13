@@ -1,0 +1,5 @@
+$ bash scripts/check-no-pii-in-agent-voice.sh
+WARN: AGENT_VOICE_PII_BLOCKLIST env var is unset; running shape-only PII scan.
+      For full enforcement, set the env var to a pipe-separated word list.
+      See recipes/agent-voice/code/lib/personas/private-name-blocklist.json.
+OK: agent-voice surface is clean (shape + path + operator blocklist)

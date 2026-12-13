@@ -1,0 +1,2 @@
+$ bun scripts/generate-tool-reference.ts --check
+✓ docs/mcp/TOOL_REFERENCE.md is fresh

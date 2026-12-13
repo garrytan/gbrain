@@ -1,0 +1,2 @@
+$ bun scripts/check-behavior-since.ts
+check-behavior-since: ok (no since: 'TBD' row in src/core/behavior-change-notice.ts)

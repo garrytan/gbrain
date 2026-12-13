@@ -1,0 +1,180 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-crasher-evidence.test.ts:
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > legacy job authority entry reports typed refusal as literal unknown [0.96ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > legacy token grants entry reports typed refusal as literal unknown [0.39ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > unscoped multi-user token entry reports typed refusal as literal unknown [0.63ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > memory proposals entry reports typed refusal as literal unknown [0.40ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > auto chronicle entry reports typed refusal as literal unknown [0.79ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > wakeshift entry reports typed refusal as literal unknown [0.67ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > write gate hold ambiguous entry reports typed refusal as literal unknown [0.21ms]
+(pass) doctor Route B capability evidence > legacy job authority preserves its production SQL bytes [2.52ms]
+(pass) doctor Route B capability evidence > legacy token grants preserves its production SQL bytes [1.92ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token preserves its production SQL bytes [1.66ms]
+(pass) doctor Route B capability evidence > memory proposals preserves its production SQL bytes [1.50ms]
+(pass) doctor Route B capability evidence > auto chronicle preserves its production SQL bytes [1.46ms]
+(pass) doctor Route B capability evidence > wakeshift preserves its production SQL bytes [1.51ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous preserves its production SQL bytes [1.38ms]
+(pass) doctor Route B capability evidence > legacy job authority preserves ordinary error identity [0.12ms]
+(pass) doctor Route B capability evidence > legacy token grants preserves ordinary error identity [0.02ms]
+(pass) doctor Route B capability evidence > unscoped multi-user token preserves ordinary error identity [0.05ms]
+(pass) doctor Route B capability evidence > memory proposals preserves ordinary error identity [0.12ms]
+(pass) doctor Route B capability evidence > auto chronicle preserves ordinary error identity [0.05ms]
+(pass) doctor Route B capability evidence > wakeshift preserves ordinary error identity [0.05ms]
+(pass) doctor Route B capability evidence > write gate hold ambiguous preserves its established ordinary-error fallback [1.04ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > enabled chronicle ledger refusal leaves independent config and acknowledgement checks visible [0.23ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > disabled wakeshift pending-forget refusal remains unknown rather than disabled-by-choice [0.18ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) doctor Route B capability evidence > late unscoped refusal warns only when no known finding exists [0.51ms]
+(pass) doctor Route B capability evidence > late refusal does not erase a known legacy authority failure [0.94ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) late authority refusal retains the known blocking fail and marks supporting evidence unknown [0.17ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) late unscoped refusal retains a preceding credential exposure finding [1.01ms]
+ 8 | import { memoryProposalsEntry } from '../src/commands/doctor/checks/memory-proposals.ts';
+ 9 | import { autoChronicleEntry } from '../src/commands/doctor/checks/auto-chronicle.ts';
+10 | import { wakeshiftEntry } from '../src/commands/doctor/checks/wakeshift.ts';
+11 | import { writeGateHoldAmbiguousEntry } from '../src/commands/doctor/checks/write-gate-hold-ambiguous.ts';
+12 | 
+13 | const refusal = Object.assign(new Error('not served'), { code: 'engine_capability_missing' });
+                                       ^
+error: not served
+ code: "engine_capability_missing"
+
+      at /code/c1-056-crashers/test/c1-doctor-crasher-evidence.test.ts:13:35
+(fail) late wakeshift member refusal retains an already-known dead-watch warning [1.92ms]
+
+ 15 pass
+ 13 fail
+ 23 expect() calls
+Ran 28 tests across 1 file. [625.00ms]
+baseline_rc=1

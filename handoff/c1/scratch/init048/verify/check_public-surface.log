@@ -1,0 +1,3 @@
+$ bun scripts/check-public-surface.ts
+check-public-surface: stable ref refs/tags/stable is unavailable (a shallow clone or a missing tag), so every entry counts as on stable
+check-public-surface: ok against origin/master (0 deprecation record(s), 0 new behaviour-change row(s))

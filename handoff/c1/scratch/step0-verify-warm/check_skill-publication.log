@@ -1,0 +1,2 @@
+$ bun scripts/check-skill-publication.ts
+OK: 189 bundled SKILL.md file(s) pass the shared-skill publication parser.

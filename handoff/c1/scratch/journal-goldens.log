@@ -1,0 +1,32 @@
+bun test v1.4.5 (a7733435c)
+
+test/postgres-rls-scope-inventory.test.ts:
+(pass) EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [271.13ms]
+
+test/engine-sql-sql-text.test.ts:
+(pass) EO8 classification > every PostgresEngine prototype member is classified exactly once [6.25ms]
+(pass) EO8 classification > every in-scope method has at least one case and every case targets an in-scope method [0.96ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > pages: every method completes and its SQL text matches master [13.25ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > links: every method completes and its SQL text matches master [11.92ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > tags: every method completes and its SQL text matches master [0.96ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > timeline: every method completes and its SQL text matches master [2.14ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > sources: every method completes and its SQL text matches master [0.77ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > files: every method completes and its SQL text matches master [0.30ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > chunks: every method completes and its SQL text matches master [8.15ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > facts: every method completes and its SQL text matches master [4.66ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > takes: every method completes and its SQL text matches master [2.93ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > salience: every method completes and its SQL text matches master [2.69ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > code-edges: every method completes and its SQL text matches master [1.42ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > cjk-search: every method completes and its SQL text matches master [1.81ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > driver facts (tagged vs unsafe, param count, unsafe options) match master [28.22ms]
+
+test/export-surface-golden.test.ts:
+(pass) export-surface golden > runtime export names per subpath and engine prototype methods match master [287.05ms]
+(pass) export-surface golden > .d.ts-level type surface per subpath matches master [30480.91ms]
+(pass) export-surface golden > every registered error code (RegistryCode) is still registered [0.66ms]
+(pass) export-surface golden > external consumer fixture imports every subpath through the package name [3.97ms]
+
+ 20 pass
+ 0 fail
+ 151 expect() calls
+Ran 20 tests across 3 files. [31.48s]

@@ -1,0 +1,18 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) checkout_lagging complete entry reports the immutable fetched upstream commit [144.12ms]
+(pass) rules_regression complete entry reports a failed confirmed rule and owner-only page [144.84ms]
+ 2 pass
+ 0 fail
+== 55432
+(pass) checkout_lagging complete entry reports the immutable fetched upstream commit [112.57ms]
+(pass) rules_regression complete entry reports a failed confirmed rule and owner-only page [96.13ms]
+ 2 pass
+ 0 fail
+== 55433
+(pass) checkout_lagging complete entry reports the immutable fetched upstream commit [113.10ms]
+(pass) rules_regression complete entry reports a failed confirmed rule and owner-only page [98.81ms]
+ 2 pass
+ 0 fail

@@ -1,0 +1,24 @@
+pglite rc=1
+55432 rc=1
+55433 rc=1
+== pglite
+(pass) mention coverage reads typed source status without losing pending pages [148.96ms]
+(pass) buffered access reads persist and retention pruning uses typed members [75.38ms]
+(fail) mention recount is conditional and covers current and outdated status rows [101.95ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [76.72ms]
+ 3 pass
+ 1 fail
+== 55432
+(pass) mention coverage reads typed source status without losing pending pages [103.41ms]
+(pass) buffered access reads persist and retention pruning uses typed members [49.29ms]
+(fail) mention recount is conditional and covers current and outdated status rows [67.43ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [50.78ms]
+ 3 pass
+ 1 fail
+== 55433
+(pass) mention coverage reads typed source status without losing pending pages [104.53ms]
+(pass) buffered access reads persist and retention pruning uses typed members [48.93ms]
+(fail) mention recount is conditional and covers current and outdated status rows [72.41ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [62.38ms]
+ 3 pass
+ 1 fail

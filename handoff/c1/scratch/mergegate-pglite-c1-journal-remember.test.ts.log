@@ -1,0 +1,38 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-journal-remember.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: C1 journal reads before a remember admits > getWriteRequest finds the admitted request for its principal and request id only [135.58ms]
+(pass) engine parity: C1 journal reads before a remember admits > assertPageRequestIdentity refuses only a local writer request id that a topology change used [77.88ms]
+(pass) engine parity: C1 journal reads before a remember admits > getWriteRequestProgress, the write wait's poll, returns a queued request's progress columns and null for an unknown id [84.28ms]
+(pass) engine parity: C1 journal reads before a remember admits > isFactWithdrawn, remember's forget check, matches a forgotten claim by source, visibility and subject [114.20ms]
+(pass) engine parity: C1 journal reads before a remember admits > readJournalLimitRows reads the limit keys, then the largest page stored in segments [197.85ms]
+(pass) engine parity: C1 journal reads before a remember admits > a full lifetime-id cap refuses a write with the quota contract, and readAdmissionRate reads the first id alone [103.44ms]
+(pass) engine parity: C1 journal reads before a remember admits > a local writer over its outstanding cap is refused naming the top source, the byte-first source on a tie [167.21ms]
+(pass) engine parity: C1 journal reads before a remember admits > a managed sync job is admitted past the brain or principal cap by the writes held for its import [126.11ms]
+(pass) engine parity: C1 journal reads before a remember admits > admitWrite admits a local remember once, replays it, and refuses a lifecycle id or a replaced source [112.13ms]
+(pass) engine parity: C1 journal reads before a remember admits > a local remember refuses a missing source or the storage shelf from the source row, before it admits [99.47ms]
+(pass) engine parity: C1 journal reads before a remember admits > decideSingleFact finds the active copy of a claim and reads its candidates' fence metadata [121.34ms]
+(pass) engine parity: C1 journal reads before a remember admits > findActiveUnlinkedFactCopy, remember's linking read, finds the newest active copy of a claim with no entity [189.51ms]
+(pass) engine parity: C1 journal reads before a remember admits > a remember with an entity links the unlinked copy of its claim when it prepares and when it validates [145.64ms]
+(pass) engine parity: C1 journal reads before a remember admits > a prepared remember re-reads the embedding config inside its publication transaction and refuses a changed generation [105.04ms]
+(pass) engine parity: the preparation-attempt floor on a brain without managed mode > floorPreparationAttempts raises queued and running requests to the limit and leaves the rest [187.47ms]
+(pass) engine parity: the preparation-attempt floor on a brain without managed mode > a floored request is finished preparation_stalled at its next claim, with the same receipt on every engine [95.58ms]
+(pass) engine parity: the preparation-attempt floor on a brain without managed mode > a preparation that outlives the ceiling is floored, and the next claim ends it preparation_stalled [10570.91ms]
+(pass) admitWrite runs the graduation gate on PGLite and Postgres and never reaches it on Rust [86.42ms]
+(pass) a remember preparation reads the embedding config with no deadline, even after its clock has run out [93.60ms]
+(pass) findActiveUnlinkedFactCopy sends master's statement and binds in each of its three forms [0.41ms]
+(pass) engine parity: a remember retires the fact it supersedes > retireSupersededFact expires and links only the source's unexpired old fact, and keeps its end without an until [137.31ms]
+(pass) engine parity: a remember retires the fact it supersedes > a second remember that replaces a fact retires it in the remember transaction, and a throw after apply keeps both facts [170.85ms]
+(pass) engine parity: a remember retires the fact it supersedes > a remember with an entity links the unlinked copy of its claim, with the same receipt and rows, and swallows no error [114.94ms]
+(pass) engine parity: a remember retires the fact it supersedes > the shadow follows a superseding remember as master did: the facts relation dirty, nothing invalid and nothing lost [142.20ms]
+(pass) engine parity: a remember retires the fact it supersedes > a supersede that refuses inside the remember transaction keeps no new fact and leaves the old fact as it was [176.40ms]
+(pass) retireSupersededFact sends master's supersede statement and binds, with and without an until [0.20ms]
+(pass) the Rust arm compares every C1 journal read case, refusing none [0.06ms]
+[pglite arm] test/engine-parity/c1-journal-remember.test.ts: 21 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-journal-remember.test.ts: 21 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 27 pass
+ 0 fail
+ 206 expect() calls
+Ran 27 tests across 1 file. [16.07s]

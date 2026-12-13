@@ -1,0 +1,12 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/page-trust-rows.test.ts:
+  Setting up brain schema (v350)...
+(pass) readPageTrustRows reads pages by id (deleted ones too) and by key (a deleted page only with includeDeleted), a guest source flagged [192.57ms]
+[pglite arm] test/engine-parity/page-trust-rows.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/page-trust-rows.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 0 fail
+ 11 expect() calls
+Ran 1 test across 1 file. [2.74s]

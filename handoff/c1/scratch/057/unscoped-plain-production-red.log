@@ -1,0 +1,83 @@
+bun test v1.4.5 (a7733435c)
+
+test/doctor-registry-golden.test.ts:
+47 |   for (const root of ROOTS) {
+48 |     test(`${root.fn}: ordered names + categories match the golden`, async () => {
+49 |       const registry = await expectNormalizerStable(() => extractDoctorRegistry(root.file, root.fn), REGISTRY);
+50 |       expect(registry.unresolved).toEqual([]);
+51 |       expect(registry.names.length).toBeGreaterThan(0);
+52 |       expect(registry.names.filter((n) => categoryOf(n) === 'uncategorized')).toEqual([]);
+                                                                                   ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "${name}",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/c1-057-census/test/doctor-registry-golden.test.ts:52:79)
+(fail) doctor check registry golden (AST, master order) > buildChecks: ordered names + categories match the golden [655.02ms]
+(pass) doctor check registry golden (AST, master order) > doctorReportRemote: ordered names + categories match the golden [15.15ms]
+(pass) doctor check registry golden (AST, master order) > buildChecks: connection precedes every DB check and both early returns are pinned [22.57ms]
+71 |     for (const f of files) {
+72 |       const golden = (JSON.parse(readFileSync(join(dir, f), 'utf-8')) as { golden: unknown }).golden as
+73 |         | { report?: { checks?: Array<{ name: string }> } }
+74 |         | Array<{ name: string }>;
+75 |       const emitted = (Array.isArray(golden) ? golden : golden.report?.checks ?? []).map((c) => c.name);
+76 |       expect({ f, missing: emitted.filter((n) => !names.includes(n)) }).toEqual({ f, missing: [] });
+                                                                             ^
+error: expect(received).toEqual(expected)
+
+  {
+    "f": "json-postgres-fresh.json",
+-   "missing": [],
++   "missing": [
++     "unscoped_multi_user_token",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/c1-057-census/test/doctor-registry-golden.test.ts:76:73)
+(fail) doctor check registry golden (AST, master order) > every runtime doctor golden emits registry names in registry order (extractor recall) [21.97ms]
+
+test/doctor-registry.test.ts:
+(pass) doctor check registry contract > every entry name and emitted check is categorized in doctor-categories.ts [0.86ms]
+(pass) doctor check registry contract > an uncategorized entry fails with FAIL / Why / Fix / See text (bad fixture) [0.16ms]
+FAIL: entry unscopedMultiUserTokenEntry declares emits ["unscoped_multi_user_token"] but its run pushes []
+Why: emits[] is checked against an AST walk of run, which only sees checks.push({ name: '<literal>', ... }) inside run itself.
+Fix: build const checks: Check[] = [] in run and call checks.push({ name: '<literal>', ... }) directly (no helper, no returned array literal), or correct emits.
+See: test/helpers/doctor-registry-ast.ts, CONTRIBUTING.md#where-does-my-change-go
+76 |       if (JSON.stringify(e.emits) !== JSON.stringify(e.names)) {
+77 |         console.error(
+78 |           `FAIL: entry ${e.entry} declares emits ${JSON.stringify(e.emits)} but its run pushes ${JSON.stringify(e.names)}\nWhy: emits[] is checked against an AST walk of run, which only sees checks.push({ name: '<literal>', ... }) inside run itself.\nFix: build const checks: Check[] = [] in run and call checks.push({ name: '<literal>', ... }) directly (no helper, no returned array literal), or correct emits.\nSee: test/helpers/doctor-registry-ast.ts, CONTRIBUTING.md#where-does-my-change-go`,
+79 |         );
+80 |       }
+81 |       expect({ entry: e.entry, emits: e.emits }).toEqual({ entry: e.entry, emits: e.names });
+                                                      ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "emits": [],
++   "emits": [
++     "unscoped_multi_user_token",
++   ],
+    "entry": "unscopedMultiUserTokenEntry",
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/c1-057-census/test/doctor-registry.test.ts:81:50)
+(fail) doctor check registry contract > emits[] lists exactly the checks each entry's run can push, and name is one of them [0.52ms]
+(pass) doctor check registry contract > the runtime registry is the statically walked registry, in order [0.34ms]
+(pass) doctor check registry contract > only the two gates stop, right where master's buildChecks returned early [0.43ms]
+
+ 6 pass
+ 3 fail
+ 308 expect() calls
+Ran 9 tests across 2 files. [1.60s]

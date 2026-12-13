@@ -1,0 +1,14 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-journal-effects.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: C1 journal effect worker probes > hasRearmableTargets is true only for a target parked under the mirror code once the mirror committed [320.91ms]
+(pass) engine parity: C1 journal effect worker probes > rearmWithheldTargets queues the withheld targets again in the caller transaction and keeps the other parks [148.76ms]
+(pass) the Rust arm compares every C1 journal effect case, refusing none [0.22ms]
+[pglite arm] test/engine-parity/c1-journal-effects.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-journal-effects.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 25 expect() calls
+Ran 3 tests across 1 file. [2.82s]

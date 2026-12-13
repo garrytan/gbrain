@@ -1,0 +1,26 @@
+pglite rc=0
+55432 rc=1
+55433 rc=1
+== pglite
+(pass) doctor capability evidence > observes only typed sync and async refusals while preserving values, errors, and stable methods [2.04ms]
+(pass) doctor Route B capability evidence > enabled chronicle ledger refusal leaves independent config and acknowledgement checks visible [7.48ms]
+(pass) unreadable stdio audience does not add an inferred installed-bot finding beside a proven credential finding [3.09ms]
+(pass) checkout_lagging complete entry reports the immutable fetched upstream commit [143.21ms]
+ 4 pass
+ 0 fail
+== 55432
+(fail) (unnamed) [9.55ms]
+(fail) (unnamed) [0.09ms]
+(pass) doctor Route B capability evidence > enabled chronicle ledger refusal leaves independent config and acknowledgement checks visible [1.55ms]
+(pass) unreadable stdio audience does not add an inferred installed-bot finding beside a proven credential finding [3.01ms]
+(fail) (unnamed) [4.17ms]
+ 2 pass
+ 3 fail
+== 55433
+(fail) (unnamed) [9.89ms]
+(fail) (unnamed) [0.12ms]
+(pass) doctor Route B capability evidence > enabled chronicle ledger refusal leaves independent config and acknowledgement checks visible [1.59ms]
+(pass) unreadable stdio audience does not add an inferred installed-bot finding beside a proven credential finding [3.04ms]
+(fail) (unnamed) [4.35ms]
+ 2 pass
+ 3 fail

@@ -1,0 +1,15 @@
+pglite rc=1
+55432 rc=1
+55433 rc=1
+== pglite
+(fail) served checkout refusal propagates unchanged without new warning routes [1.07ms]
+ 0 pass
+ 1 fail
+== 55432
+(fail) served checkout refusal propagates unchanged without new warning routes [1.23ms]
+ 0 pass
+ 1 fail
+== 55433
+(fail) served checkout refusal propagates unchanged without new warning routes [1.35ms]
+ 0 pass
+ 1 fail

@@ -1,0 +1,2 @@
+$ bun scripts/check-skill-refs.mjs
+check-skill-refs: OK (246 files scanned, 0 warning(s))

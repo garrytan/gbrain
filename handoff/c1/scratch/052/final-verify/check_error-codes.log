@@ -1,0 +1,2 @@
+$ bun scripts/build-error-codes.ts --check
+error-codes docs: up to date

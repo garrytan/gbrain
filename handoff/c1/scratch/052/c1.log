@@ -1,0 +1,51 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) fresh init --rust records selected setup migration 0.53.0 complete [1185.45ms]
+(pass) revision tokens preserve equality, stable reads, canonical transitions and stale-write refusal [204.46ms]
+(pass) mention coverage reads typed source status without losing pending pages [132.12ms]
+(pass) buffered access reads persist and retention pruning uses typed members [74.07ms]
+(pass) mention recount is conditional and covers current and outdated status rows [96.77ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [74.16ms]
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [167.55ms]
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [186.91ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [218.36ms]
+(pass) world slot boundary retains named refusal for member widening [91.95ms]
+(pass) world slot boundary retains named refusal for private grants [85.29ms]
+(pass) world slot boundary retains named refusal for lineage [86.65ms]
+(pass) world slot change does not enable sibling world pools [78.19ms]
+ 13 pass
+ 0 fail
+== 55432
+(pass) fresh init --rust records selected setup migration 0.53.0 complete [1180.82ms]
+(pass) revision tokens preserve equality, stable reads, canonical transitions and stale-write refusal [127.40ms]
+(pass) mention coverage reads typed source status without losing pending pages [96.71ms]
+(pass) buffered access reads persist and retention pruning uses typed members [47.87ms]
+(pass) mention recount is conditional and covers current and outdated status rows [71.91ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [60.62ms]
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [147.57ms]
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [144.53ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [147.37ms]
+(pass) world slot boundary retains named refusal for member widening [57.93ms]
+(pass) world slot boundary retains named refusal for private grants [51.47ms]
+(pass) world slot boundary retains named refusal for lineage [53.20ms]
+(pass) world slot change does not enable sibling world pools [47.33ms]
+ 13 pass
+ 0 fail
+== 55433
+(pass) fresh init --rust records selected setup migration 0.53.0 complete [1168.87ms]
+(pass) revision tokens preserve equality, stable reads, canonical transitions and stale-write refusal [136.56ms]
+(pass) mention coverage reads typed source status without losing pending pages [97.42ms]
+(pass) buffered access reads persist and retention pruning uses typed members [47.69ms]
+(pass) mention recount is conditional and covers current and outdated status rows [70.31ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [51.82ms]
+(pass) setup 0.53.0 preserves sorted active source identities and a nonempty canonical root [152.64ms]
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [143.03ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [141.19ms]
+(pass) world slot boundary retains named refusal for member widening [56.05ms]
+(pass) world slot boundary retains named refusal for private grants [49.99ms]
+(pass) world slot boundary retains named refusal for lineage [52.91ms]
+(pass) world slot change does not enable sibling world pools [48.57ms]
+ 13 pass
+ 0 fail

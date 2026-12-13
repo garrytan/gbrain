@@ -1,0 +1,2 @@
+$ bun scripts/check-changelog-headings.ts
+check-changelog-headings: ok (every release heading on origin/master is present; 3 newer release heading(s) on origin/master are not on this branch yet)

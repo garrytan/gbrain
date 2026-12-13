@@ -1,0 +1,22 @@
+gstack-capy-skill: wrapper 5 (/home/ubuntu/.local/share/gstack/capy/skill/gstack/scripts/install.sh)
+required: claude codex patch runtime pins state-root privacy cores revision floor wrapper
+PASS claude global current (1.111.0.0) at /home/ubuntu/.claude/skills
+PASS codex global current (1.111.0.0) at /home/ubuntu/.codex/skills
+PASS patch lean default (gstack-review/sections/preamble.md)
+PASS codex-cli codex-cli 0.177.4; model gpt-6.3-astra; authenticated (paid probe not run; add --live)
+PASS browse-bundle browse/dist built and launches
+SKIP browser (lazy; gstack-browser-ensure installs on first use)
+SKIP helpers (not needed; --for review-voice certifies them)
+PASS runtime bun 1.4.4 at /home/ubuntu/.gstack/runtimes/bun/1.4.4/bun (floor 1.3.3, supported minimum 1.4.2)
+SKIP pins (planning-only; repo pins differ: node 24.23.0 outside CI 24.18.0 (.github/workflows/e2e.yml:1005), launch bun 1.4.4)
+PASS state-root /home/ubuntu/.gstack durable=no (selected by default; GSTACK_EPHEMERAL=1: learnings and logs vanish with this machine; set GSTACK_STATE_ROOT for a durable root)
+PASS privacy telemetry=off artifacts_sync=off codex_reviews=enabled update_check=true
+PASS cores 8 test_backend=local
+PASS revision 1.111.0.0 (f14f1966) (>= supported minimum 1.91.113.0)
+PASS floor 1.105.3.0 declared by /code/garrytan/gbrain/.gstack/ship-policy.json (installed 1.111.0.0)
+PASS wrapper 5 (/home/ubuntu/.local/share/gstack/capy/skill/gstack/scripts/install.sh; minimum 3)
+gstack-capy-install: total: 1s
+GSTACK_LAUNCH: PATH=/home/ubuntu/.gstack/runtimes/bun/1.4.4:$PATH GSTACK_SESSION_KIND=unattended GSTACK_STATE_ROOT=/home/ubuntu/.gstack GSTACK_EPHEMERAL=1 GSTACK_CAPY=1 GSTACK_INSTALL_VERDICT=/home/ubuntu/.gstack/install-verdicts/d72cc3eee7e40a31206789ce107673648b75651237c4f9749869b71a6746e144/bb3a478498950b5fba5143af74729fcdd700ad39de2bda7433902126a92badd3.json
+GSTACK_LAUNCH_PATH: /home/ubuntu/.gstack/runtimes/bun/1.4.4
+GSTACK_LAUNCH_FILE: /home/ubuntu/.gstack/install-verdicts/d72cc3eee7e40a31206789ce107673648b75651237c4f9749869b71a6746e144/bb3a478498950b5fba5143af74729fcdd700ad39de2bda7433902126a92badd3.env
+gstack: ok 1.111.0.0 for=autoplan (pins: skipped (planning-only))

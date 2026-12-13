@@ -1,0 +1,2 @@
+$ bash scripts/check-retired-phrases.sh
+✓ retired phrases: none in CLAUDE.md, AGENTS.md, CONTRIBUTING.md, docs/ or skills/ (historical records exempt)

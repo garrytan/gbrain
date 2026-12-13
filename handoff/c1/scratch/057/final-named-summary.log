@@ -1,0 +1,30 @@
+pglite rc=0
+55432 rc=0
+55433 rc=0
+== pglite
+(pass) doctor check registry golden (AST, master order) > buildChecks: ordered names + categories match the golden [672.68ms]
+(pass) doctor check registry golden (AST, master order) > every runtime doctor golden emits registry names in registry order (extractor recall) [29.94ms]
+(pass) C1 carry: engine_db_checks is not a doctor check name > a Rust brain: no full-report entry manufactures engine_db_checks [3326.98ms]
+(pass) #3665 — tests that read src/ text need a tagged justification > no new unjustified src/ read sites (per-file exact-count ratchet) [0.11ms]
+(pass) doctor check registry contract > emits[] lists exactly the checks each entry's run can push, and name is one of them [5.23ms]
+(pass) C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dead database > the connection is not a failure, nothing names db-repair, and the run is not a p
+ 6 pass
+ 0 fail
+== 55432
+(pass) doctor check registry golden (AST, master order) > buildChecks: ordered names + categories match the golden [716.33ms]
+(pass) doctor check registry golden (AST, master order) > every runtime doctor golden emits registry names in registry order (extractor recall) [33.05ms]
+(pass) C1 carry: engine_db_checks is not a doctor check name > a Rust brain: no full-report entry manufactures engine_db_checks [3313.81ms]
+(pass) #3665 — tests that read src/ text need a tagged justification > no new unjustified src/ read sites (per-file exact-count ratchet) [0.11ms]
+(pass) doctor check registry contract > emits[] lists exactly the checks each entry's run can push, and name is one of them [0.82ms]
+(pass) C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dead database > the connection is not a failure, nothing names db-repair, and the run is not a p
+ 6 pass
+ 0 fail
+== 55433
+(pass) doctor check registry golden (AST, master order) > buildChecks: ordered names + categories match the golden [630.58ms]
+(pass) doctor check registry golden (AST, master order) > every runtime doctor golden emits registry names in registry order (extractor recall) [26.26ms]
+(pass) C1 carry: engine_db_checks is not a doctor check name > a Rust brain: no full-report entry manufactures engine_db_checks [3423.46ms]
+(pass) #3665 — tests that read src/ text need a tagged justification > no new unjustified src/ read sites (per-file exact-count ratchet) [0.13ms]
+(pass) doctor check registry contract > emits[] lists exactly the checks each entry's run can push, and name is one of them [0.78ms]
+(pass) C1 carry: doctor on a fresh Rust brain names the Rust limit, not a dead database > the connection is not a failure, nothing names db-repair, and the run is not a p
+ 6 pass
+ 0 fail

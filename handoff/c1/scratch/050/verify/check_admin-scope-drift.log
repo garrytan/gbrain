@@ -1,0 +1,2 @@
+$ bash scripts/check-admin-scope-drift.sh
+[check-admin-scope-drift] ok: 11 scopes match

@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/c1-doctor-falseok-evidence.test.ts:
+(pass) doctor false-ok capability evidence > skill-preconditions-refusal-never-means-empty-corpus [3.69ms]
+(pass) doctor false-ok capability evidence > skill-precondition-ordinary-accessor-defaults-unchanged [0.70ms]
+(pass) doctor false-ok capability evidence > modality-refusal-is-unknown-not-old-schema [0.52ms]
+(pass) doctor false-ok capability evidence > unified-enabled-refusal-is-unknown-not-pre-migration [0.15ms]
+(pass) doctor false-ok capability evidence > image-census-refusal-emits-image-warning-and-retains-ocr [0.59ms]
+(pass) doctor false-ok capability evidence > ocr-counter-refusal-is-not-ocr-not-in-use [0.72ms]
+(pass) doctor false-ok capability evidence > local-edit-adoption-capability-refusal-is-warning-not-ok [0.25ms]
+(pass) doctor false-ok capability evidence > local-edit-adoption-ordinary-error-stays-informational [0.09ms]
+
+ 8 pass
+ 0 fail
+ 38 expect() calls
+Ran 8 tests across 1 file. [514.00ms]
