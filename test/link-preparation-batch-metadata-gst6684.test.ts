@@ -20,6 +20,8 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { extractBodyLinks, extractFrontmatterLinks, makeResolver } from '../src/core/link-extraction.ts';
+import { createLinkTargetMetadataLoader } from '../src/core/link-target-metadata.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
 import { prepareAutomaticLinks } from '../src/core/persistence/links-preparation.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -511,6 +513,86 @@ for (const backend of testBackends()) {
       expect(localGetPageCalls).toBeLessThanOrEqual(4);
       expect(localResult.auto_links?.errors ?? 0).toBe(0);
       expect(localResult.auto_links?.created).toBe(12);
+    });
+
+    test('falls back cleanly to getPage on missing needs_rederive, missing truth_lead, or engine_capability_missing', async () => {
+      await seedPage(engine, 'default', 'fb/sub/target-one', { title: 'Fallback Target' });
+      const cases: Array<[string, Error]> = [
+        ['missing needs_rederive', Object.assign(new Error('relation "needs_rederive" does not exist'), { code: '42P01' })],
+        ['missing truth_lead', Object.assign(new Error('column p.truth_lead does not exist'), { code: '42703' })],
+        ['engine_capability_missing', Object.assign(new Error('This brain engine does not support readReflexPages yet'), { code: 'engine_capability_missing' })],
+      ];
+      for (const [label, err] of cases) {
+        const stub = Object.create(engine) as BrainEngine;
+        stub.readReflexPages = async () => { throw err; };
+        const resolver = makeResolver(stub, { mode: 'live', sourceId: 'default' });
+        const body = await extractBodyLinks('fb/origin', 'See [Target](sub/target-one.md).', 'note', resolver, {});
+        expect(body.links.map(l => l.candidate.targetSlug), label).toContain('fb/sub/target-one');
+        const fm = await extractFrontmatterLinks('fb/origin', 'note', { related: ['fb/sub/target-one'] }, resolver, false);
+        expect(fm.candidates.map(c => c.targetSlug), label).toContain('fb/sub/target-one');
+      }
+
+      // Unexpected DB error (not a fallback schema/capability error) still propagates.
+      const boomStub = Object.create(engine) as BrainEngine;
+      boomStub.readReflexPages = async () => { throw new Error('unexpected read failure'); };
+      const boomResolver = makeResolver(boomStub, { mode: 'live', sourceId: 'default' });
+      await expect(
+        extractFrontmatterLinks('fb/origin', 'note', { related: ['fb/sub/target-one'] }, boomResolver, false),
+      ).rejects.toThrow('unexpected read failure');
+    });
+
+    test('ensureBasenameIndex swallows generic errors while rethrowing preparation_deadline', async () => {
+      const generic = makeResolver(engine, {
+        mode: 'live',
+        sourceId: 'default',
+        basenameIndex: async () => { throw new Error('transient index error'); },
+      });
+      expect(await generic.resolveBasenameMatches!('target-one')).toEqual([]);
+      const body = await extractBodyLinks('fb/origin', 'See [Target](sub/target-one.md).', 'note', generic, {});
+      expect(body.links.map(l => l.candidate.targetSlug)).toContain('sub/target-one');
+
+      const deadline = makeResolver(engine, {
+        mode: 'live',
+        sourceId: 'default',
+        basenameIndex: async () => { throw Object.assign(new Error('deadline hit'), { code: 'preparation_deadline' }); },
+      });
+      await expect(deadline.resolveBasenameMatches!('target-one')).rejects.toMatchObject({ code: 'preparation_deadline' });
+    });
+
+    test('global_basename frontmatter exact or dir-hinted hits do not eagerly build basename index or load distraction buckets', async () => {
+      await seedPage(engine, 'default', 'people/exact-hit', { type: 'person', title: 'Exact Hit' });
+      for (let i = 1; i <= 5; i++) {
+        await seedPage(engine, 'default', `distract-${i}/exact-hit`, { title: `Distract ${i}` });
+      }
+      let basenameIndexBuilt = 0;
+      const resolver = makeResolver(engine, {
+        mode: 'live',
+        sourceId: 'default',
+        basenameIndex: async () => {
+          basenameIndexBuilt++;
+          return new Map([['exact-hit', ['people/exact-hit', 'distract-1/exact-hit', 'distract-2/exact-hit']]]);
+        },
+      });
+      const fm = await extractFrontmatterLinks(
+        'notes/fm-hit',
+        'note',
+        { related: ['people/exact-hit'] },
+        resolver,
+        true,
+      );
+      expect(fm.candidates.map(c => c.targetSlug)).toEqual(['people/exact-hit']);
+      expect(basenameIndexBuilt).toBe(0);
+
+      // Bounded cache in long-running batch mode evicts stale entries once cap is reached.
+      let getCalls = 0;
+      const countingStub = Object.create(engine) as BrainEngine;
+      countingStub.getPage = async (...args) => { getCalls++; return engine.getPage(...args); };
+      const bounded = createLinkTargetMetadataLoader(countingStub, 2);
+      await bounded.get('people/exact-hit', 'default');
+      await bounded.get('distract-1/exact-hit', 'default');
+      await bounded.get('distract-2/exact-hit', 'default'); // hits cap=2 -> clears cache before storing distract-2
+      await bounded.get('people/exact-hit', 'default'); // evicted -> fetches again
+      expect(getCalls).toBe(4);
     });
   });
 }

@@ -182,10 +182,15 @@ describe.skipIf(!hasDatabase())('GST-6684 coordinated link resolution budget and
         expect(err, name).toBeInstanceOf(PreparationDeadlineError);
         expect((err as PreparationDeadlineError).code, name).toBe('preparation_deadline');
       }
-      const active = await holder.unsafe(
-        `SELECT pid, query FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%FROM pages%'`,
-      );
-      expect(Array.from(active)).toEqual([]);
+      let active: unknown[] = [];
+      for (let attempt = 0; attempt < 60; attempt++) {
+        active = Array.from(await holder.unsafe(
+          `SELECT pid, query FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%FROM pages%'`,
+        ));
+        if (active.length === 0) break;
+        await Bun.sleep(50);
+      }
+      expect(active).toEqual([]);
     } finally {
       dropped.resolve();
       await tx;

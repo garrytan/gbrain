@@ -25,14 +25,30 @@ export function rethrowInterruptedLinkRead(error: unknown) {
     || err?.code === 'CONNECTION_CLOSED' || isConnectionEndedError(error)) throw error;
 }
 
-export function createLinkTargetMetadataLoader(engine: BrainEngine) {
+function isUnsupportedBatchMetadataError(error: unknown): boolean {
+  const err = error as { code?: string } | null;
+  return err?.code === 'engine_capability_missing'
+    || isMissingSchemaObject(error, 'table', 'needs_rederive')
+    || isMissingSchemaObject(error, 'column', 'truth_lead');
+}
+
+export function createLinkTargetMetadataLoader(engine: BrainEngine, maxCacheEntries?: number) {
   const cache = new Map<string, LinkTargetPageMeta | null>();
   const live = new Map<string, string | null>();
   const needsPage = new Set<string>();
   let canBatch = typeof engine.readReflexPages === 'function' && typeof engine.readSiblingGroupRows === 'function';
 
+  function trimCache() {
+    if (maxCacheEntries && cache.size >= maxCacheEntries) {
+      cache.clear();
+      live.clear();
+      needsPage.clear();
+    }
+  }
+
   async function preload(sourceId: string, slugs: Iterable<string>) {
     if (!canBatch) return;
+    trimCache();
     const pending = [...new Set(slugs)].filter(slug => !cache.has(key(sourceId, slug)) && !needsPage.has(key(sourceId, slug)));
     for (let i = 0; i < pending.length; i += CHUNK_SIZE) {
       const chunk = pending.slice(i, i + CHUNK_SIZE);
@@ -41,14 +57,23 @@ export function createLinkTargetMetadataLoader(engine: BrainEngine) {
         rows = await engine.readReflexPages({ sourceIds: [sourceId], privacy: 'none' }, { kind: 'slugs', slugs: chunk });
       } catch (error) {
         rethrowInterruptedLinkRead(error);
-        if (!isMissingSchemaObject(error, 'table', 'needs_rederive')) throw error;
+        if (!isUnsupportedBatchMetadataError(error)) throw error;
         canBatch = false;
         return;
       }
       for (const row of rows) cache.set(key(row.source_id, row.slug), metadata(row));
       const missing = chunk.filter(slug => !cache.has(key(sourceId, slug)));
       if (!missing.length) continue;
-      const hidden = new Set((await engine.readSiblingGroupRows(sourceId, missing)).map(row => row.slug));
+      let siblingRows: Array<{ slug: string }>;
+      try {
+        siblingRows = await engine.readSiblingGroupRows(sourceId, missing);
+      } catch (error) {
+        rethrowInterruptedLinkRead(error);
+        if (!isUnsupportedBatchMetadataError(error)) throw error;
+        canBatch = false;
+        return;
+      }
+      const hidden = new Set(siblingRows.map(row => row.slug));
       for (const slug of missing) {
         const id = key(sourceId, slug);
         if (hidden.has(slug)) needsPage.add(id);
@@ -65,7 +90,10 @@ export function createLinkTargetMetadataLoader(engine: BrainEngine) {
     if (id && cache.has(id)) return cache.get(id)!;
     const page = await engine.getPage(slug, sourceId ? { sourceId } : undefined);
     const meta = page ? metadata(page) : null;
-    if (id) cache.set(id, meta);
+    if (id) {
+      trimCache();
+      cache.set(id, meta);
+    }
     return meta;
   }
 
@@ -184,20 +212,16 @@ export async function preloadFrontmatterTargets(batch: ResolverBatchHooks, targe
   normalizeBasename: (s: string) => string) {
   const entries = [...targets];
   const bySource = new Map<string, Set<string>>();
-  for (const { qualified, linkTarget, mapping, allowBasename, canonicalAttendance, lookupValue } of entries) {
+  for (const { qualified, linkTarget, mapping, canonicalAttendance } of entries) {
+    if (canonicalAttendance) continue;
     const sourceId = qualified?.sourceId ?? batch.sourceId;
     const slugs = bySource.get(sourceId) ?? new Set<string>();
     bySource.set(sourceId, slugs);
     const name = qualified?.slug ?? linkTarget.trim();
-    if (!canonicalAttendance) {
-      for (const slug of exactSlugCandidates(name)) slugs.add(slug);
-      if (qualified) continue;
-      const hints = Array.isArray(mapping.dirHint) ? mapping.dirHint : [mapping.dirHint];
-      for (const slug of hintedSlugCandidates(name, hints, normalizeBasename)) slugs.add(slug);
-    }
-    if (allowBasename && (!canonicalAttendance || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
-      for (const slug of await batch.basenameCandidates(name)) slugs.add(slug);
-    }
+    for (const slug of exactSlugCandidates(name)) slugs.add(slug);
+    if (qualified) continue;
+    const hints = Array.isArray(mapping.dirHint) ? mapping.dirHint : [mapping.dirHint];
+    for (const slug of hintedSlugCandidates(name, hints, normalizeBasename)) slugs.add(slug);
   }
   for (const [sourceId, slugs] of bySource) await batch.preloadSlugs(slugs, sourceId);
   return entries;

@@ -1795,7 +1795,7 @@ export function makeResolver(
     return idx;
   }
 
-  const loader = createLinkTargetMetadataLoader(engine);
+  const loader = createLinkTargetMetadataLoader(engine, opts.mode === 'batch' ? 4096 : undefined);
   const basenameCandidates = async (name: string) => queryBasenameIndex(await ensureBasenameIndex(), name);
   const liveBasenameMatches = async (name: string, filter?: (slug: string) => boolean): Promise<string[]> => {
     if (!filter && basenameMatches.has(name)) return [...basenameMatches.get(name)!];
