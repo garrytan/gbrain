@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1466/1673
+# covered: 1467/1673
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -254,7 +254,7 @@
 # trust: 6/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 29/45
+# persistence_journal: 30/45
 # facts_recall: 2/2
 # facts_trust: 3/7
 # purge_plan: 0/3
@@ -432,8 +432,8 @@ readSupersessionReplacement	part7b_72	yes	2	no	yes	yes	serves
 readTakeRowTierByClaim	part7b_72	yes	4	no	yes	yes	serves
 readTrustGeneration	part7b_72	yes	2	no	yes	yes	serves
 readWithdrawalAnchor	part7b_72	yes	2	no	yes	yes	serves
-readRepairCursor	part7b_7375_repair	yes	1	no	yes	yes	serves
-writeRepairCursor	part7b_7375_repair	yes	1	no	yes	yes	serves
+readRepairCursor	part7b_7375_repair	yes	2	no	yes	yes	serves
+writeRepairCursor	part7b_7375_repair	yes	2	no	yes	yes	serves
 deleteRepairCursor	part7b_7375_repair	yes	1	no	yes	yes	serves
 readJournalCounterTotals	part7b_7375_repair	yes	1	no	yes	yes	serves
 listRequestStates	part7b_7375_repair	yes	1	no	yes	yes	serves
@@ -720,7 +720,7 @@ listOwedPurgeRecords	retention_purge_direct	yes	1	no	yes	yes	serves
 pruneOwedPurgeRecords	retention_purge_direct	yes	1	no	yes	yes	serves
 pruneOriginParkRecords	retention_purge_direct	yes	1	no	yes	yes	serves
 prunePurgeParkRecords	retention_purge_direct	yes	1	no	yes	yes	serves
-recordPurgeFailureRecord	retention_purge_direct	yes	1	no	yes	yes	serves
+recordPurgeFailureRecord	retention_purge_direct	yes	2	no	yes	yes	serves
 markPurgeParksInactive	retention_purge_direct	yes	1	no	yes	yes	serves
 listReleasedPurgeOrigins	retention_purge_direct	yes	1	no	yes	yes	serves
 listRederiveHeldConceptIds	retention_purge_direct	yes	2	no	yes	yes	serves
@@ -822,7 +822,7 @@ endWakeWatches	wake_watch_state_direct	yes	1	no	yes	yes	serves
 settleWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
 claimWakeForgets	wake_forgets_direct	yes	4	no	yes	yes	serves
 queueWakeForget	wake_forgets_direct	yes	2	no	yes	yes	serves
-readOpCheckpointDoc	source_checkpoint_reads_direct	yes	8	no	yes	yes	serves
+readOpCheckpointDoc	source_checkpoint_reads_direct	yes	11	no	yes	yes	serves
 listSourceIds	source_checkpoint_reads_direct	yes	1	no	yes	yes	serves
 insertCanonicalTimelineRows	timeline_stored_direct	yes	2	no	yes	yes	serves
 listStoredTimelineRows	timeline_stored_direct	yes	3	no	yes	yes	serves
@@ -977,14 +977,14 @@ continueDerivationSweep	derivation_sweep_direct	yes	3	no	yes	yes	serves
 listWantedPages	wanted_pages_direct	yes	9	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	1	no	yes	yes	serves
-stampEffectClaim	effect_claim_stamp_direct	yes	6	no	yes	yes	serves
-selectClaimableEffect	effect_settle_direct	yes	4	no	yes	yes	serves
+stampEffectClaim	effect_claim_stamp_direct	yes	14	no	yes	yes	serves
+selectClaimableEffect	effect_settle_direct	yes	13	no	yes	yes	serves
 advanceEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
-retryBusyEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
-requeueEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
-parkEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
-readMirrorGateRows	effect_settle_direct	yes	2	no	yes	yes	serves
+retryBusyEffectRow	effect_settle_direct	yes	3	no	yes	yes	serves
+requeueEffectRow	effect_settle_direct	yes	3	no	yes	yes	serves
+parkEffectRow	effect_settle_direct	yes	3	no	yes	yes	serves
+readMirrorGateRows	effect_settle_direct	yes	11	no	yes	yes	serves
 probeNoopEmbeddingSettle	embedding_noop_settle	yes	2	no	yes	yes	serves
 lockNoopEmbeddingWindow	embedding_noop_settle	yes	2	no	yes	yes	serves
 readNoopEmbeddingCandidates	embedding_noop_settle	yes	2	no	yes	yes	serves
@@ -1033,7 +1033,7 @@ expireFactRows	fact_preimages_direct	yes	2	no	yes	yes	serves
 expireFactSuperseded	fact_expiry_direct	yes	1	no	yes	yes	serves
 expireFactAtDate	fact_expiry_direct	yes	4	no	yes	yes	serves
 insertWithdrawalEffects	remirror_effects_direct	yes	3	no	yes	yes	serves
-insertRemirrorEffects	remirror_effects_direct	yes	9	no	yes	yes	serves
+insertRemirrorEffects	remirror_effects_direct	yes	19	no	yes	yes	serves
 readRemirrorEffects	remirror_effects_direct	yes	5	no	yes	yes	serves
 readTopologyChangeDigest	topology_receipts_direct	yes	3	no	yes	yes	serves
 insertTopologyChange	topology_receipts_direct	yes	9	no	yes	yes	serves
@@ -1050,7 +1050,7 @@ readWriteWatermarkRow	source_watermarks_direct	yes	3	no	yes	yes	serves
 readSourceCheckoutRoot	source_watermarks_direct	yes	5	no	yes	yes	serves
 readUnembeddedPageSummary	source_watermarks_direct	yes	4	no	yes	yes	serves
 listHostConsumerRows	source_watermarks_direct	yes	3	no	yes	yes	refuses:persistence_journal
-insertWriteRequestGroup	source_watermarks_direct	yes	23	no	yes	yes	serves
+insertWriteRequestGroup	source_watermarks_direct	yes	35	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	3	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	2	no	yes	yes	serves
 selectClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
@@ -1114,11 +1114,11 @@ listPurgePagesById	purge_plan_reads_direct	yes	1	no	yes	yes	serves
 listPurgeMatchCandidates	purge_plan_reads_direct	yes	1	no	yes	yes	serves
 listRequestsCarryingClaim	purge_plan_reads_direct	yes	2	no	yes	yes	serves
 writerReleaseStore	writer_release_direct	yes	11	no	yes	yes	serves
-groupPublishStore	group_publish_direct	yes	2	no	yes	yes	serves
+groupPublishStore	group_publish_direct	yes	6	no	yes	yes	serves
 listWriteRequestsByRequestIds	journal_group_direct	yes	4	no	yes	yes	serves
 listWriteRequestRows	journal_group_direct	yes	1	no	yes	yes	serves
 cancelWriteRow	journal_group_direct	yes	1	no	yes	yes	serves
-persistenceUpkeepStore	persistence_upkeep_direct	yes	2	no	yes	yes	serves
+persistenceUpkeepStore	persistence_upkeep_direct	yes	4	no	yes	yes	serves
 listDerivedStreamSlugs	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listMissingPreimages	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 redactPurgedBeliefKeys	belief_purge_ledger_direct	yes	3	no	yes	yes	serves
@@ -1170,9 +1170,9 @@ recordSyncConversion	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readLiveSyncPassRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 writeSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
-runSyncStatement	named_sync_statements	yes	2	no	yes	yes	serves
+runSyncStatement	named_sync_statements	yes	4	no	yes	yes	serves
 topologyStore	source_topology_store	yes	1	no	yes	yes	serves
-gitDurabilityStore	git_durability_store	yes	2	no	yes	yes	serves
+gitDurabilityStore	git_durability_store	yes	3	no	yes	yes	serves
 readWorktreeAdmission	worktree_admission	yes	3	no	yes	yes	serves
 completeSyncedRefresh	worktree_admission	yes	3	no	yes	yes	serves
 hasDeferralRoom	worktree_admission	yes	2	no	yes	yes	refuses:managed_persistence
@@ -1181,16 +1181,16 @@ countHeldBehindImport	worktree_admission	yes	3	no	yes	yes	serves
 listSourceCheckpointRecords	fence_checkpoint_writes	yes	1	no	yes	yes	serves
 insertOpCheckpointIfAbsent	fence_checkpoint_writes	yes	1	no	yes	yes	serves
 upsertFenceTrendRunRecord	fence_checkpoint_writes	yes	1	no	yes	yes	serves
-listFenceCandidateRecords	fence_census	yes	2	no	yes	yes	serves
+listFenceCandidateRecords	fence_census	yes	3	no	yes	yes	serves
 listDerivedOriginParks	fence_census	yes	1	no	yes	yes	serves
-listFenceCensusSources	fence_census	yes	3	no	yes	yes	serves
+listFenceCensusSources	fence_census	yes	5	no	yes	yes	serves
 readFencePassHorizon	fence_census	yes	1	no	yes	yes	serves
 listFenceCensusPagesById	fence_census	yes	1	no	yes	yes	serves
 listFenceCensusPagesUpdated	fence_census	yes	1	no	yes	yes	serves
 listLiveFencePageIds	fence_census	yes	1	no	yes	yes	serves
-readFenceScanRecord	fence_census	yes	1	no	yes	yes	serves
-writeFenceScanRecord	fence_census	yes	1	no	yes	yes	serves
-upsertFenceCandidatePart	fence_census	yes	2	no	yes	yes	serves
+readFenceScanRecord	fence_census	yes	2	no	yes	yes	serves
+writeFenceScanRecord	fence_census	yes	2	no	yes	yes	serves
+upsertFenceCandidatePart	fence_census	yes	3	no	yes	yes	serves
 clearFenceCandidateParts	fence_census	yes	1	no	yes	yes	serves
 readFenceTrendRecords	fence_census	yes	2	no	yes	yes	serves
 listMalformedReaderPages	access_control	yes	2	no	yes	yes	serves
@@ -1281,8 +1281,8 @@ writeOpCheckpointKeys	persistence_journal	yes	1	no	yes	yes	serves
 appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
 readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
-writeOpCheckpointRecords	persistence_journal	yes	5	no	yes	yes	serves
-readOpCheckpointRecord	persistence_journal	yes	11	no	yes	yes	serves
+writeOpCheckpointRecords	persistence_journal	yes	6	no	yes	yes	serves
+readOpCheckpointRecord	persistence_journal	yes	12	no	yes	yes	serves
 readChronicleBackfillBatch	persistence_journal	yes	4	no	yes	yes	serves
 declarePersistence	persistence_journal	yes	1	no	yes	yes	refuses:transactions
 requireSynchronousCommit	persistence_journal	yes	1	no	yes	yes	refuses:transactions
@@ -1292,7 +1292,7 @@ readJournalLimitRows	persistence_journal	yes	1	no	yes	yes	refuses:persistence_jo
 readSourcePurgeEpoch	persistence_journal	yes	4	no	yes	yes	refuses:pages
 readWriteRequest	persistence_journal	yes	3	no	yes	yes	serves
 readWriteRequestsByRequestIds	persistence_journal	no	0	no	-	-	-
-readWriteRequestById	persistence_journal	yes	6	no	yes	yes	refuses:persistence_journal
+readWriteRequestById	persistence_journal	yes	8	no	yes	yes	refuses:persistence_journal
 readOAuthClientWriteGrant	persistence_journal	no	0	no	-	-	-
 readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
@@ -1301,7 +1301,7 @@ readAdmissionRate	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journ
 lockPersistenceCounters	persistence_journal	yes	14	no	yes	yes	refuses:persistence_journal
 insertWriteRequest	persistence_journal	yes	14	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
-stampWriteClaim	persistence_journal	yes	13	no	yes	yes	refuses:persistence_journal
+stampWriteClaim	persistence_journal	yes	15	no	yes	yes	refuses:persistence_journal
 lockWriteRequest	persistence_journal	yes	3	no	yes	yes	refuses:persistence_journal
 completeWriteRow	persistence_journal	yes	8	no	yes	yes	refuses:persistence_journal
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
@@ -1316,7 +1316,7 @@ deleteProjectionJob	persistence_journal	no	0	no	-	-	-
 readRequestEffects	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 renewEffectClaim	persistence_journal	no	0	no	-	-	-
 completeEffectRow	persistence_journal	no	0	no	-	-	-
-failEffectRow	persistence_journal	no	0	no	-	-	-
+failEffectRow	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 lockEffectGuard	persistence_journal	no	0	no	-	-	-
 readSegmentedGateEvidence	persistence_journal	no	0	no	-	-	-
 listSlotRows	facts_recall	yes	12	no	yes	yes	serves
@@ -1400,20 +1400,20 @@ filterPagesAtRevision	cli_reads_import	yes	1	no	yes	yes	serves
 listLinkPageMetadata	cli_reads_import	yes	1	no	yes	yes	serves
 listLinkPageMetadataForSlugs	cli_reads_import	yes	1	no	yes	yes	serves
 hasGuestSource	cli_reads_import	yes	2	no	yes	yes	serves
-connect	lifecycle	yes	1	yes	yes	yes	serves
-disconnect	lifecycle	yes	1	yes	yes	yes	serves
-reconnect	lifecycle	yes	1	no	yes	yes	serves
+connect	lifecycle	yes	23	yes	yes	yes	serves
+disconnect	lifecycle	yes	23	yes	yes	yes	serves
+reconnect	lifecycle	yes	23	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
 transaction	lifecycle	yes	113	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	119	yes	yes	yes	serves
+getPage	pages	yes	120	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	538	yes	yes	yes	serves
+putPage	pages	yes	539	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1963,7 +1963,7 @@ heldMoveDue	part7_facts_exact21	yes	1	no	yes	yes	serves
 lockAgentWritebackSetting	part7_facts_exact21	yes	1	no	yes	yes	serves
 linkSupersededFact	part7_facts_exact21	yes	2	no	yes	yes	serves
 expireFactsByWithdrawal	part7_facts_exact21	yes	1	no	yes	yes	serves
-setPurgeEffectData	part7_facts_exact21	yes	1	no	yes	yes	serves
+setPurgeEffectData	part7_facts_exact21	yes	2	no	yes	yes	serves
 lockApprovedFacts	part7_facts_exact21	yes	1	no	yes	yes	serves
 expireApprovedFacts	part7_facts_exact21	yes	1	no	yes	yes	serves
 replaceVersionChangeReasons	part7_facts_exact21	yes	1	no	yes	yes	serves
