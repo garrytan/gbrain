@@ -19,5 +19,5 @@ Parity (eval-harness-reads, part8-83-served, take-proposals): fix reverted (p8-r
 Full gbrain-store lib 1810 passed, 0 failed, 5 ignored. Integration `jobs` 15/0, `jobs_status` 15/0. tsc 0, check:regen-all 0, PCE alone 20/0.
 clippy (no -D warnings): one warning, collapsible_if at jobs.rs:1981, from 65a20c5ea4 in the part8 base; not in this diff.
 
-Gaps (not owned or no open key slot): link_temporal.rs:904 and link_queries.rs:513 hold scalar records only. persistence.rs:401 is `refuses:persistence_journal`. op_checkpoint.rs:685 and :785 are native-only endpoints. InboxRecord.payload is not owned.
+Gaps (not owned or no open key slot): link_temporal.rs:904 and link_queries.rs:513 hold scalar records only. jsonb_param (persistence.rs:398) decodes with serde_json and changes a reserved key on redactWriteRequestRow and stampLaneHeadClaim; master code, not changed by part 8; first item of the sweep. (Corrected: this line said "persistence.rs:401 is `refuses:persistence_journal`". Observed on redactWriteRequestRow: the Rust arm refuses the key with `invalid_argument`, see `../mf2red/STATUS.md`.) op_checkpoint.rs:685 and :785 are native-only endpoints. InboxRecord.payload is not owned.
 Jobs and requests are native-only tests: no all-arm typed writer, and the N-API binding (`serde_json::from_value`) can change the key before storage.
