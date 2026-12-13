@@ -66,3 +66,13 @@ not_served 9, fail 0, unexpected 0. Report: `results/restore-drill-5a8279cca5.md
    `auth register-client` on a Rust brain would make it unrestorable. Not run through the CLI.
 7. Forward risk: once fact extraction is served on Rust, every brain that extracts facts holds
    `~e` and refuses restore. Classify `~e` before extraction is served (a DECISION, not built).
+
+## Red tests and notes
+
+These files sit outside `test/`, so the unit runner does not pick them up. Run them by path after `bun run rust:build`.
+
+| File | Item | At master 5a8279cca5 |
+|---|---|---|
+| `rollback-after-writes.test.ts` + `.md` | rollback to PGLite after new writes on Rust | 3 pass, 1 red (the Rust writes are lost on PGLite, silently) |
+| `fingerprint-failback.test.ts` + `.md` | failback fingerprint check must read the live Rust pairs | 3 pass, 1 red (seam missing; option A chosen) |
+| `refused-families.md` | which test names each refused backup family | report only |
