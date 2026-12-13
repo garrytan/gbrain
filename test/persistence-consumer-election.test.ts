@@ -48,13 +48,13 @@ function row(over: Partial<ListedConsumer> = {}): ListedConsumer {
     version: '0.60.200.0', renewed_age_ms: 1_000, age_ms: 600_000, liveness: 'live', self: false, ...over };
 }
 
-function harness(opts: { rows?: () => ListedConsumer[] | Promise<ListedConsumer[]>; switchOn?: boolean; kind?: string; engineKind?: 'postgres' | 'pglite'; held?: () => string | null; now?: () => number } = {}) {
+function harness(opts: { rows?: () => ListedConsumer[] | Promise<ListedConsumer[]>; switchOn?: boolean; singleConsumer?: () => boolean | Promise<boolean>; makeStub?: () => ReturnType<typeof stubConsumer>; kind?: string; engineKind?: 'postgres' | 'pglite'; held?: () => string | null; now?: () => number } = {}) {
   const fake = fakeEngine(opts.engineKind);
   const made: ReturnType<typeof stubConsumer>[] = [];
   const logs: string[] = [];
-  const consumer = new WaiterOnlyConsumer(fake.engine, { engine: 'postgres' }, () => { const stub = stubConsumer(); made.push(stub); return stub.consumer; },
+  const consumer = new WaiterOnlyConsumer(fake.engine, { engine: 'postgres' }, () => { const stub = opts.makeStub ? opts.makeStub() : stubConsumer(); made.push(stub); return stub.consumer; },
     { kind: opts.kind ?? 'jobs', hostId: 'h', pollMs: 1_000_000, idleMaxMs: 1_000_000, phaseMs: 200, readConsumers: async () => opts.rows ? opts.rows() : [],
-      singleConsumer: async () => opts.switchOn ?? true, ceilingMs: async () => CEILING, heartbeatEveryMs: 1_000_000, log: line => logs.push(line), held: opts.held, now: opts.now });
+      singleConsumer: async () => opts.singleConsumer ? opts.singleConsumer() : (opts.switchOn ?? true), ceilingMs: async () => CEILING, heartbeatEveryMs: 1_000_000, log: line => logs.push(line), held: opts.held, now: opts.now });
   return { consumer, made, logs, fake };
 }
 
@@ -408,5 +408,337 @@ describe('WaiterOnlyConsumer mode machine', () => {
     expect(h.made[0]!.calls).toContain('wake:true');
     expect(h.consumer.status()).toMatchObject({ from_inner: true, consumer_election: { mode: 'full' } });
     await h.consumer.stop();
+  });
+  test('GST-6422: transient session-cap rejection on initial probe retries and settles to waiter_only once a healthy serve answers', async () => {
+    const capErrors = [
+      Object.assign(new Error('MaxClientsInSessionMode: max clients reached - in Session mode max clients are limited to pool_size'), { code: 'XX000' }),
+      Object.assign(new Error('sorry, too many clients already'), { code: '53300' }),
+    ];
+    for (const [label, failOn] of [['readConsumers', 'rows'], ['singleConsumer', 'switch']] as const) {
+      let attempts = 0;
+      const h = harness({
+        singleConsumer: async () => {
+          if (failOn === 'switch' && attempts < PROBE_TIMEOUT_MISSES - 1) throw capErrors[attempts++]!;
+          return true;
+        },
+        rows: () => {
+          if (failOn === 'rows' && attempts < PROBE_TIMEOUT_MISSES - 1) throw capErrors[attempts++]!;
+          return [row()];
+        },
+      });
+      h.consumer.start();
+      for (let i = 1; i < PROBE_TIMEOUT_MISSES; i++) {
+        await h.consumer.probeTick();
+        expect(h.consumer.mode, `${label} miss ${i}`).toBe('probing');
+        expect(h.made).toHaveLength(0);
+        expect(h.fake.heartbeatModes()).toEqual([]);
+      }
+      await h.consumer.probeTick();
+      expect(h.consumer.mode).toBe('waiter_only');
+      expect(h.consumer.electedOwner()?.pid).toBe(4242);
+      expect(h.made).toHaveLength(0);
+      expect(h.fake.heartbeatModes()).toEqual([]);
+      expect(h.logs.some(line => line.includes('reason=probe_failed'))).toBe(false);
+      await h.consumer.stop();
+    }
+  });
+  test('GST-6422: sustained session-cap rejection promotes after bounded misses and drains back after three consecutive healthy serve ticks', async () => {
+    const capErr = Object.assign(new Error('MaxClientsInSessionMode: max clients reached - in Session mode max clients are limited to pool_size'), { code: 'XX000' });
+    let phase: 'capped' | 'peer' | 'healthy' = 'capped';
+    const h = harness({
+      rows: () => {
+        if (phase === 'capped') throw capErr;
+        if (phase === 'peer') return [row({ mode: 'promoted', kind: 'sync', pid: 8, nonce: 'n8' })];
+        return [row()];
+      },
+    });
+    h.consumer.start();
+    for (let i = 1; i < PROBE_TIMEOUT_MISSES; i++) {
+      await h.consumer.probeTick();
+      expect(h.consumer.mode).toBe('probing');
+      expect(h.made).toHaveLength(0);
+    }
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('promoted');
+    expect(h.made).toHaveLength(1);
+    expect(h.made[0]!.calls).toEqual(['start']);
+    expect(h.fake.heartbeatModes()).toEqual(['promoted']);
+    expect(h.logs.filter(line => line.includes('reason=probe_failed') && line.includes('cause=pool_exhausted'))).toHaveLength(1);
+    // Another promoted peer never drains this consumer back.
+    phase = 'peer';
+    for (let i = 0; i < DRAIN_BACK_HEALTHY_TICKS + 1; i++) await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('promoted');
+    expect(h.made[0]!.calls).not.toContain('stop');
+    // A cap error mid-recovery resets the consecutive healthy streak.
+    phase = 'healthy';
+    await h.consumer.probeTick();
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('promoted');
+    phase = 'capped';
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('promoted');
+    phase = 'healthy';
+    await h.consumer.probeTick();
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('promoted');
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('waiter_only');
+    expect(h.made[0]!.calls).toContain('stop');
+    expect(h.consumer.electedOwner()?.pid).toBe(4242);
+    expect(h.logs.filter(line => line.includes('reason=drained_back'))).toHaveLength(1);
+    expect(h.fake.statements.filter(s => s.sql.startsWith('DELETE FROM persistence_consumers'))).toHaveLength(1);
+    await h.consumer.stop();
+  });
+  test('GST-6422: absent owner keeps liveness after brief or sustained session-cap rejection, and drains back if serve later arrives', async () => {
+    const capErr = Object.assign(new Error('MaxClientsInSessionMode: max clients reached - in Session mode max clients are limited to pool_size'), { code: 'XX000' });
+    // Brief spike followed by absent owner -> full immediately on the recovered tick.
+    let briefCapped = true;
+    const brief = harness({ rows: () => { if (briefCapped) { briefCapped = false; throw capErr; } return []; } });
+    brief.consumer.start();
+    await brief.consumer.probeTick();
+    expect(brief.consumer.mode).toBe('probing');
+    await brief.consumer.probeTick();
+    expect(brief.consumer.mode).toBe('full');
+    expect(brief.made).toHaveLength(1);
+    expect(brief.fake.heartbeatModes()).toEqual(['full']);
+    await brief.consumer.stop();
+
+    // Sustained spike followed by absent owner -> promoted keeps consuming; drains back only if a full serve later boots.
+    let state: 'capped' | 'absent' | 'serve' = 'capped';
+    const sustained = harness({
+      rows: () => {
+        if (state === 'capped') throw capErr;
+        if (state === 'absent') return [];
+        return [row()];
+      },
+    });
+    sustained.consumer.start();
+    for (let i = 0; i < PROBE_TIMEOUT_MISSES; i++) await sustained.consumer.probeTick();
+    expect(sustained.consumer.mode).toBe('promoted');
+    expect(sustained.made).toHaveLength(1);
+    state = 'absent';
+    for (let i = 0; i < DRAIN_BACK_HEALTHY_TICKS + 2; i++) await sustained.consumer.probeTick();
+    expect(sustained.consumer.mode).toBe('promoted');
+    expect(sustained.made[0]!.calls).not.toContain('stop');
+    // Once a full serve comes online and stays healthy, the promoted worker converges to waiter_only.
+    state = 'serve';
+    for (let i = 0; i < DRAIN_BACK_HEALTHY_TICKS; i++) await sustained.consumer.probeTick();
+    expect(sustained.consumer.mode).toBe('waiter_only');
+    expect(sustained.made[0]!.calls).toContain('stop');
+    await sustained.consumer.stop();
+  });
+  test('GST-6422: preserves single_consumer=false, schema/permission refusals, pause holds, shutdown, and mixed timeout+cap bounds', async () => {
+    const capErr = Object.assign(new Error('MaxClientsInSessionMode: max clients reached - in Session mode max clients are limited to pool_size'), { code: 'XX000' });
+    // single_consumer=false discovered after switch reads suffered sustained cap rejection: upgrades to full in place, never drains back.
+    let switchCapped = true;
+    const switchOff = harness({
+      singleConsumer: async () => { if (switchCapped) throw capErr; return false; },
+      rows: () => [row()],
+    });
+    switchOff.consumer.start();
+    for (let i = 0; i < PROBE_TIMEOUT_MISSES; i++) await switchOff.consumer.probeTick();
+    expect(switchOff.consumer.mode).toBe('promoted');
+    expect(switchOff.made).toHaveLength(1);
+    switchCapped = false;
+    await switchOff.consumer.probeTick();
+    expect(switchOff.consumer.mode).toBe('full');
+    expect(switchOff.made).toHaveLength(1);
+    for (let i = 0; i < DRAIN_BACK_HEALTHY_TICKS + 1; i++) await switchOff.consumer.probeTick();
+    expect(switchOff.consumer.mode).toBe('full');
+    expect(switchOff.made[0]!.calls).not.toContain('stop');
+    await switchOff.consumer.stop();
+
+    // Non-cap permission refusal still enters full on tick 1.
+    const refused = harness({ rows: () => { throw Object.assign(new Error('permission denied for table persistence_consumers'), { code: '42501' }); } });
+    refused.consumer.start();
+    await refused.consumer.probeTick();
+    expect(refused.consumer.mode).toBe('full');
+    expect(refused.logs.filter(line => line.includes('reason=probe_failed'))).toHaveLength(1);
+    await refused.consumer.stop();
+
+    // Held (paused) process never promotes on sustained cap rejection; once unpaused while still capped, promotes and later drains back.
+    let pause: string | null = 'Paused by the operator';
+    let heldCapped = true;
+    const paused = harness({ rows: () => { if (heldCapped) throw capErr; return [row()]; }, held: () => pause, kind: 'autopilot' });
+    paused.consumer.start();
+    for (let i = 0; i < PROBE_TIMEOUT_MISSES + 1; i++) await paused.consumer.probeTick();
+    expect(paused.consumer.mode).toBe('probing');
+    expect(paused.made).toHaveLength(0);
+    expect(paused.logs.filter(line => line.includes('reason=held_by_pause'))).toHaveLength(1);
+    pause = null;
+    await paused.consumer.probeTick();
+    expect(paused.consumer.mode).toBe('promoted');
+    heldCapped = false;
+    for (let i = 0; i < DRAIN_BACK_HEALTHY_TICKS; i++) await paused.consumer.probeTick();
+    expect(paused.consumer.mode).toBe('waiter_only');
+    await paused.consumer.stop();
+
+    // Shutdown (stop) during cap retry wait or in-flight cap rejection leaves zero consumers and zero statements.
+    const inFlight = Promise.withResolvers<ListedConsumer[]>();
+    let stopTick = 0;
+    const stopping = harness({ rows: () => (++stopTick === 1 ? Promise.reject(capErr) : inFlight.promise) });
+    stopping.consumer.start();
+    await stopping.consumer.probeTick();
+    expect(stopping.consumer.mode).toBe('probing');
+    const tick2 = stopping.consumer.probeTick();
+    const stopDone = stopping.consumer.stop();
+    inFlight.reject(capErr);
+    await tick2;
+    await stopDone;
+    expect(stopping.consumer.mode).toBe('probing');
+    expect(stopping.made).toHaveLength(0);
+    expect(stopping.fake.statements).toEqual([]);
+
+    // Mixed cap misses + timeout stays bounded at PROBE_TIMEOUT_MISSES and promotes (drains back once healthy serve returns).
+    let mixedTick = 0;
+    const mixed = harness({
+      rows: () => {
+        mixedTick++;
+        if (mixedTick < PROBE_TIMEOUT_MISSES) throw capErr;
+        if (mixedTick === PROBE_TIMEOUT_MISSES) return new Promise<ListedConsumer[]>(() => {});
+        return [row()];
+      },
+    });
+    mixed.consumer.start();
+    for (let i = 1; i < PROBE_TIMEOUT_MISSES; i++) {
+      await mixed.consumer.probeTick();
+      expect(mixed.consumer.mode).toBe('probing');
+    }
+    await mixed.consumer.probeTick();
+    expect(mixed.consumer.mode).toBe('promoted');
+    for (let i = 0; i < DRAIN_BACK_HEALTHY_TICKS; i++) await mixed.consumer.probeTick();
+    expect(mixed.consumer.mode).toBe('waiter_only');
+    await mixed.consumer.stop();
+
+    // Forced own-consumer while promoted upgrades to full in place and never drains back.
+    let fpCapped = true;
+    const fp = harness({ rows: () => { if (fpCapped) throw capErr; return [row()]; } });
+    fp.consumer.start();
+    for (let i = 0; i < PROBE_TIMEOUT_MISSES; i++) await fp.consumer.probeTick();
+    expect(fp.consumer.mode).toBe('promoted');
+    fpCapped = false;
+    forceOwnConsumer('no_delegate');
+    await fp.consumer.probeTick();
+    expect(fp.consumer.mode).toBe('full');
+    expect(fp.made).toHaveLength(1);
+    for (let i = 0; i < DRAIN_BACK_HEALTHY_TICKS + 1; i++) await fp.consumer.probeTick();
+    expect(fp.consumer.mode).toBe('full');
+    expect(fp.made[0]!.calls).not.toContain('stop');
+    await fp.consumer.stop();
+  });
+  test('GST-6422: no double-execution and no falsely completed work across transient cap, promotion, and drain-back', async () => {
+    const capErr = Object.assign(new Error('MaxClientsInSessionMode: max clients reached - in Session mode max clients are limited to pool_size'), { code: 'XX000' });
+    type ItemState = 'queued' | 'running' | 'committed';
+    interface Item { id: string; state: ItemState; owner: string | null; executions: number }
+    const queue = new Map<string, Item>([
+      ['w1', { id: 'w1', state: 'queued', owner: null, executions: 0 }],
+      ['w2', { id: 'w2', state: 'queued', owner: null, executions: 0 }],
+      ['w3', { id: 'w3', state: 'queued', owner: null, executions: 0 }],
+    ]);
+    let dbCapped = true;
+    const claim = (id: string, claimant: string): Item | null => {
+      if (dbCapped) throw capErr;
+      const item = queue.get(id);
+      if (!item || item.state !== 'queued') return null;
+      item.state = 'running';
+      item.owner = claimant;
+      return item;
+    };
+    const commit = (item: Item, claimant: string) => {
+      if (item.state !== 'running' || item.owner !== claimant) throw new Error('fenced');
+      item.executions++;
+      item.state = 'committed';
+    };
+
+    // Part 1: brief cap rejection -> waiter_only; item stays queued while capped, then serve alone executes w1 once.
+    const brief = harness({ rows: () => { if (dbCapped) throw capErr; return [row()]; } });
+    brief.consumer.start();
+    await brief.consumer.probeTick();
+    expect(brief.consumer.mode).toBe('probing');
+    expect(() => claim('w1', 'serve')).toThrow(capErr);
+    expect(queue.get('w1')!.state).toBe('queued');
+    expect(queue.get('w1')!.executions).toBe(0);
+    dbCapped = false;
+    await brief.consumer.probeTick();
+    expect(brief.consumer.mode).toBe('waiter_only');
+    expect(brief.made).toHaveLength(0);
+    const w1 = claim('w1', 'serve');
+    expect(w1).not.toBeNull();
+    commit(w1!, 'serve');
+    expect(queue.get('w1')).toMatchObject({ state: 'committed', owner: 'serve', executions: 1 });
+    await brief.consumer.stop();
+
+    // Part 2: sustained cap rejection -> promoted -> in-flight w2 settles before drainBack completes -> serve alone executes w3.
+    dbCapped = true;
+    const inFlightCommit = Promise.withResolvers<void>();
+    let inFlightItem: Item | null = null;
+    let workerStopping = false;
+    const promoted = harness({
+      rows: () => { if (dbCapped) throw capErr; return [row()]; },
+      makeStub: () => {
+        const calls: string[] = [];
+        const stub = {
+          start() { calls.push('start'); workerStopping = false; },
+          async stop() {
+            calls.push('stop');
+            workerStopping = true;
+            if (inFlightItem) {
+              await inFlightCommit.promise;
+              commit(inFlightItem, 'worker');
+              inFlightItem = null;
+            }
+          },
+          wake(own?: boolean) { calls.push(`wake:${own ?? false}`); },
+          async tick() {
+            calls.push('tick');
+            if (workerStopping || inFlightItem) return;
+            inFlightItem = claim('w2', 'worker') ?? claim('w3', 'worker');
+          },
+          holds: (id: string) => inFlightItem?.id === id,
+          foregroundCompletions: () => 0,
+          async onLane() { return LANE_BUSY; },
+          restartRequired: () => false,
+          oldestRootBarrierAgeMs: () => null,
+          status: () => ({ accepting: !workerStopping, active_preparations: inFlightItem ? 1 : 0, active_worktrees: 0, restart_required: false, from_inner: true }),
+        };
+        return { consumer: stub as unknown as PersistenceConsumer, calls };
+      },
+    });
+    promoted.consumer.start();
+    for (let i = 0; i < PROBE_TIMEOUT_MISSES; i++) await promoted.consumer.probeTick();
+    expect(promoted.consumer.mode).toBe('promoted');
+    expect(promoted.made).toHaveLength(1);
+    // Concurrent wake/probe never constructs a second inner consumer.
+    promoted.consumer.wake(true);
+    dbCapped = false;
+    await promoted.consumer.tick();
+    expect(promoted.made).toHaveLength(1);
+    expect(queue.get('w2')).toMatchObject({ state: 'running', owner: 'worker', executions: 0 });
+    expect(promoted.consumer.holds('w2')).toBe(true);
+    // Serve cannot double-claim w2 while worker holds it, and w2 is not falsely completed.
+    expect(claim('w2', 'serve')).toBeNull();
+    // Three healthy serve ticks trigger drainBack; drainBack waits for in-flight w2 to commit before deferring.
+    await promoted.consumer.probeTick();
+    await promoted.consumer.probeTick();
+    const draining = promoted.consumer.probeTick();
+    await Promise.resolve();
+    expect(queue.get('w2')).toMatchObject({ state: 'running', executions: 0 });
+    expect(promoted.consumer.mode).toBe('promoted');
+    inFlightCommit.resolve();
+    await draining;
+    expect(promoted.consumer.mode).toBe('waiter_only');
+    expect(queue.get('w2')).toMatchObject({ state: 'committed', owner: 'worker', executions: 1 });
+    // After drainBack, worker claims nothing new (w3 is handled exclusively by serve).
+    promoted.consumer.wake(true);
+    expect(queue.get('w3')).toMatchObject({ state: 'queued', executions: 0 });
+    const w3 = claim('w3', 'serve');
+    expect(w3).not.toBeNull();
+    commit(w3!, 'serve');
+    expect([...queue.values()].map(i => ({ id: i.id, state: i.state, executions: i.executions }))).toEqual([
+      { id: 'w1', state: 'committed', executions: 1 },
+      { id: 'w2', state: 'committed', executions: 1 },
+      { id: 'w3', state: 'committed', executions: 1 },
+    ]);
+    await promoted.consumer.stop();
   });
 });
