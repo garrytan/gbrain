@@ -9,3 +9,5 @@ Automatic link preparation now reads endpoint source, revision and update-time f
 Automatic link preparation now reads live renamed-page aliases through typed engine reads. Missing-table fallback and store failures keep their existing behavior.
 
 Remote page writes now read stored body sizes through typed engine reads, so Rust reaches admission without changing large-page revision or shrink refusals.
+
+Page publication now reads fact-fence retirement candidates through the existing typed engine read, including rows written in the current transaction.
