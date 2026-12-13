@@ -101,8 +101,8 @@ describe('engine parity: segmented page bodies', () => {
   ] as const) {
     for (const path of ['shell', 'flip'] as const) {
       parityTest(`reserved-name frontmatter floats survive segmented ${path} ${label}`,
-        { methods: ['createSegmentedPageShell', 'getPage', 'allocateBodyOccurrenceIds', 'openBodyStaging',
-          'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState'] }, async (engine) => {
+        { methods: path === 'shell' ? ['createSegmentedPageShell', 'getPage'] : ['createSegmentedPageShell', 'getPage',
+          'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState'] }, async (engine) => {
           const slug = `notes/reserved-float-${path}-${label}`;
           const meta = { ...pageMeta('Reserved float'), frontmatter };
           const { id: pageId } = await engine.createSegmentedPageShell(slug, path === 'shell' ? meta : pageMeta(), { sourceId: 'default' });
