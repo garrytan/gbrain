@@ -8,7 +8,8 @@ import {
 /** @import { LookupSuccess, LookupTarget, PollResult, RelayHistoryMessage } from './index.mjs' */
 
 export const DEFAULT_MAX_RESPONSES_PER_POLL = 20;
-const MAX_PENDING_FALLBACKS = 256;
+const MAX_DEFERRED_FAILED = 256;
+const MAX_TRACKED_STATE = 4096;
 
 /** @param {unknown} entry @param {LookupTarget} target */
 export function verifyExcerptEntry(entry, target) {
@@ -109,11 +110,18 @@ function compare(a, b) {
 }
 
 /** @typedef {{ req: LookupRequest, ask: import('./index.mjs').AskEnvelope, key: string, conflict: boolean }} WorkItem */
+/** @typedef {{ expires: number, requestId: string, key: string, askDigest: string }} FairnessCursor */
 
 /** @param {WorkItem} a @param {WorkItem} b */
 function byUrgency(a, b) {
   return a.req.expires - b.req.expires || compare(a.req.requestId, b.req.requestId)
     || compare(a.key, b.key) || compare(a.ask.askDigest, b.ask.askDigest);
+}
+
+/** @param {WorkItem} item @param {FairnessCursor} cursor */
+function compareToCursor(item, cursor) {
+  return item.req.expires - cursor.expires || compare(item.req.requestId, cursor.requestId)
+    || compare(item.key, cursor.key) || compare(item.ask.askDigest, cursor.askDigest);
 }
 
 /**
@@ -178,12 +186,17 @@ function collectAsks(messages, opts, now, stats) {
     const item = [...group.values()].sort(byUrgency).find(item => !answered.has(JSON.stringify([item.key, item.ask.askDigest])));
     if (item) work.push({ ...item, conflict: allDigests.size > 1 });
   }
-  return { work: work.sort(byUrgency), answered, conflictAnswered };
+  return { work: work.sort(byUrgency), answered, conflictAnswered, answeredDigests, groups };
 }
 
 /** @param {import('./index.mjs').RelaySendResult | undefined} sent */
 function isSendRejected(sent) {
-  return Boolean(sent && (sent.ok === false || sent.withheld === true || sent.delivered_whole === false));
+  return Boolean(sent && (
+    sent.ok === false
+    || sent.withheld === true
+    || sent.delivered_whole === false
+    || sent.credentials_masked === true
+  ));
 }
 
 /** @param {AskContextResponderOptions} opts @param {WorkItem} item @returns {AnswerOutcome} */
@@ -224,27 +237,88 @@ export function createAskContextResponder(opts) {
   const pendingFallbacks = new Map();
   /** @type {Map<string, { key: string, expires: number, seq: number }>} */
   const deferredFailed = new Map();
+  /** @type {Map<string, number>} */
+  const detectedConflicts = new Map();
+  /** @type {Map<string, { digest: string, expires: number }>} */
+  const seenDigests = new Map();
+  /** @type {FairnessCursor | null} */
+  let fairnessCursor = null;
   let failureSeq = 0;
+
+  /** @param {string} key @param {number} expires @param {number} nowMs */
+  const rememberConflict = (key, expires, nowMs) => {
+    const prev = detectedConflicts.get(key);
+    const nextExpires = prev === undefined ? expires
+      : (Number.isFinite(prev) && Number.isFinite(expires) ? Math.max(prev, expires) : Number.isFinite(expires) ? expires : prev);
+    detectedConflicts.delete(key);
+    if (detectedConflicts.size >= MAX_TRACKED_STATE) {
+      for (const [k, exp] of detectedConflicts.entries()) {
+        if (exp <= nowMs) detectedConflicts.delete(k);
+        if (detectedConflicts.size < MAX_TRACKED_STATE) break;
+      }
+      while (detectedConflicts.size >= MAX_TRACKED_STATE) {
+        const oldest = detectedConflicts.keys().next().value;
+        if (oldest === undefined) break;
+        detectedConflicts.delete(oldest);
+      }
+    }
+    detectedConflicts.set(key, nextExpires);
+    seenDigests.delete(key);
+  };
+
+  /** @param {string} key @param {string} digest @param {number} expires @param {number} nowMs */
+  const rememberDigest = (key, digest, expires, nowMs) => {
+    if (detectedConflicts.has(key)) {
+      rememberConflict(key, expires, nowMs);
+      return;
+    }
+    const prev = seenDigests.get(key);
+    if (prev && prev.digest !== digest) {
+      const mergedExpires = Number.isFinite(prev.expires) && Number.isFinite(expires)
+        ? Math.max(prev.expires, expires)
+        : Number.isFinite(expires) ? expires : prev.expires;
+      rememberConflict(key, mergedExpires, nowMs);
+      return;
+    }
+    const nextExpires = prev === undefined ? expires
+      : (Number.isFinite(prev.expires) && Number.isFinite(expires) ? Math.max(prev.expires, expires) : Number.isFinite(expires) ? expires : prev.expires);
+    seenDigests.delete(key);
+    while (seenDigests.size >= MAX_TRACKED_STATE) {
+      const oldest = seenDigests.keys().next().value;
+      if (oldest === undefined) break;
+      seenDigests.delete(oldest);
+    }
+    seenDigests.set(key, { digest, expires: nextExpires });
+  };
+
   /** @param {string} fallbackKey @param {string} key @param {number} expires */
   const rememberFallback = (fallbackKey, key, expires) => {
     pendingFallbacks.delete(fallbackKey);
-    while (pendingFallbacks.size >= MAX_PENDING_FALLBACKS) {
+    while (pendingFallbacks.size >= MAX_TRACKED_STATE) {
       const oldest = pendingFallbacks.keys().next().value;
       if (oldest === undefined) break;
       pendingFallbacks.delete(oldest);
     }
     pendingFallbacks.set(fallbackKey, { key, expires });
   };
-  /** @param {string} fallbackKey @param {string} key @param {number} expires */
-  const rememberFailed = (fallbackKey, key, expires) => {
+
+  /** @param {WorkItem} item @param {string} fallbackKey */
+  const rememberFailed = (item, fallbackKey) => {
+    fairnessCursor = {
+      expires: item.req.expires,
+      requestId: item.req.requestId,
+      key: item.key,
+      askDigest: item.ask.askDigest,
+    };
     deferredFailed.delete(fallbackKey);
-    while (deferredFailed.size >= MAX_PENDING_FALLBACKS) {
+    while (deferredFailed.size >= MAX_DEFERRED_FAILED) {
       const oldest = deferredFailed.keys().next().value;
       if (oldest === undefined) break;
       deferredFailed.delete(oldest);
     }
-    deferredFailed.set(fallbackKey, { key, expires, seq: ++failureSeq });
+    deferredFailed.set(fallbackKey, { key: item.key, expires: item.req.expires, seq: ++failureSeq });
   };
+
   return {
     async pollOnce({ signal } = {}) {
       const stats = { seen: 0, answered: 0, skipped: 0, conflicts: 0, errors: 0 };
@@ -264,20 +338,73 @@ export function createAskContextResponder(opts) {
         }
         if (signal?.aborted) return stats;
         const pollNow = relay.now();
-        const { work, answered, conflictAnswered } = collectAsks(messages, opts, pollNow, stats);
-        for (const map of [pendingFallbacks, deferredFailed]) {
-          for (const [fbKey, meta] of map.entries()) {
-            if (meta.expires <= pollNow || answered.has(fbKey) || conflictAnswered.has(meta.key)) {
-              map.delete(fbKey);
-            }
+        const { work, answered, conflictAnswered, answeredDigests, groups } = collectAsks(messages, opts, pollNow, stats);
+        /** @param {string} key */
+        const groupMaxExpires = key => {
+          const group = groups.get(key);
+          if (!group || group.size === 0) return Infinity;
+          let maxExp = 0;
+          for (const entry of group.values()) {
+            if (entry.req.expires > maxExp) maxExp = entry.req.expires;
+          }
+          return maxExp;
+        };
+        for (const key of conflictAnswered) {
+          rememberConflict(key, groupMaxExpires(key), pollNow);
+        }
+        for (const [key, digests] of answeredDigests.entries()) {
+          const exp = groupMaxExpires(key);
+          for (const digest of digests) rememberDigest(key, digest, exp, pollNow);
+        }
+        for (const [key, group] of groups.entries()) {
+          const exp = groupMaxExpires(key);
+          for (const digest of group.keys()) rememberDigest(key, digest, exp, pollNow);
+        }
+        for (const item of work) {
+          if (item.conflict || detectedConflicts.has(item.key)) {
+            item.conflict = true;
+            rememberConflict(item.key, item.req.expires, pollNow);
           }
         }
-        const orderedWork = deferredFailed.size === 0 ? work : [...work].sort((a, b) => {
-          const aSeq = deferredFailed.get(JSON.stringify([a.key, a.ask.askDigest]))?.seq ?? 0;
-          const bSeq = deferredFailed.get(JSON.stringify([b.key, b.ask.askDigest]))?.seq ?? 0;
-          if ((aSeq === 0) !== (bSeq === 0)) return aSeq === 0 ? -1 : 1;
-          return aSeq !== bSeq ? aSeq - bSeq : byUrgency(a, b);
-        });
+        for (const [key, meta] of seenDigests.entries()) {
+          if (meta.expires <= pollNow && !groups.has(key) && !answeredDigests.has(key)) {
+            seenDigests.delete(key);
+          }
+        }
+        for (const [key, exp] of detectedConflicts.entries()) {
+          if (exp <= pollNow && !groups.has(key) && !conflictAnswered.has(key)) {
+            detectedConflicts.delete(key);
+          }
+        }
+        for (const [fbKey, meta] of pendingFallbacks.entries()) {
+          if (meta.expires <= pollNow || answered.has(fbKey) || conflictAnswered.has(meta.key) || detectedConflicts.has(meta.key)) {
+            pendingFallbacks.delete(fbKey);
+          }
+        }
+        for (const [fbKey, meta] of deferredFailed.entries()) {
+          if (meta.expires <= pollNow || answered.has(fbKey) || conflictAnswered.has(meta.key)) {
+            deferredFailed.delete(fbKey);
+          }
+        }
+        /** @type {WorkItem[]} */
+        const untriedAfter = [];
+        /** @type {WorkItem[]} */
+        const untriedBefore = [];
+        /** @type {Array<{ item: WorkItem, seq: number }>} */
+        const failedItems = [];
+        for (const item of work) {
+          const fbKey = JSON.stringify([item.key, item.ask.askDigest]);
+          const failed = deferredFailed.get(fbKey);
+          if (failed !== undefined) {
+            failedItems.push({ item, seq: failed.seq });
+          } else if (fairnessCursor && compareToCursor(item, fairnessCursor) <= 0) {
+            untriedBefore.push(item);
+          } else {
+            untriedAfter.push(item);
+          }
+        }
+        failedItems.sort((a, b) => a.seq - b.seq || byUrgency(a.item, b.item));
+        const orderedWork = [...untriedAfter, ...untriedBefore, ...failedItems.map(entry => entry.item)];
         let attempts = 0;
         for (const item of orderedWork) {
           if (attempts >= limit || signal?.aborted) break;
@@ -308,14 +435,14 @@ export function createAskContextResponder(opts) {
             ));
             if (needsFallback) {
               rememberFallback(fallbackKey, item.key, req.expires);
-              if (sent && sent.ok === false) rememberFailed(fallbackKey, item.key, req.expires);
+              if (sent && sent.ok === false) rememberFailed(item, fallbackKey);
               if (attempts >= limit) {
                 stats.errors++;
                 continue;
               }
               const fallback = serializeWireEnvelope(buildAnswerEnvelope(ask, { status: 'unavailable' }), opts.maxWireChars);
               if (!fallback.ok) {
-                rememberFailed(fallbackKey, item.key, req.expires);
+                rememberFailed(item, fallbackKey);
                 stats.errors++;
                 continue;
               }
@@ -324,7 +451,7 @@ export function createAskContextResponder(opts) {
               const fallbackSent = await relay.send(fallback.text, signal, req.expires);
               if (signal?.aborted || relay.now() >= req.expires) continue;
               if (isSendRejected(fallbackSent)) {
-                rememberFailed(fallbackKey, item.key, req.expires);
+                rememberFailed(item, fallbackKey);
                 stats.errors++;
                 continue;
               }
@@ -334,7 +461,7 @@ export function createAskContextResponder(opts) {
               continue;
             }
             if (isSendRejected(sent)) {
-              rememberFailed(fallbackKey, item.key, req.expires);
+              rememberFailed(item, fallbackKey);
               stats.errors++;
               continue;
             }
@@ -343,7 +470,7 @@ export function createAskContextResponder(opts) {
             stats.answered++;
           } catch {
             if (!signal?.aborted && relay.now() < req.expires) {
-              rememberFailed(fallbackKey, item.key, req.expires);
+              rememberFailed(item, fallbackKey);
             }
             stats.errors++;
           }

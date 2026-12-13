@@ -10,6 +10,7 @@ export const DEFAULT_INITIAL_POLL_MS = 250;
 export const DEFAULT_MAX_POLL_MS = 1000;
 export const DEFAULT_MAX_POLLS_PER_CALL = 8;
 export const DEFAULT_CALL_TIMEOUT_MS = 1500;
+const MAX_PENDING_SENDS = 256;
 
 /** @param {number} ms @param {AbortSignal} signal */
 async function defaultSleep(ms, signal) {
@@ -36,8 +37,9 @@ function timerDelay(ms) {
  * @param {AbortSignal | undefined} signal
  * @param {() => boolean} isExpired
  * @param {(callSignal: AbortSignal) => Promise<T>} run
+ * @param {(work: Promise<T>) => void} [onStart]
  */
-async function boundedCall(ms, signal, isExpired, run) {
+async function boundedCall(ms, signal, isExpired, run, onStart) {
   signal?.throwIfAborted();
   if (!(ms > 0) || isExpired()) throw new Error('Call deadline reached');
   const controller = new AbortController();
@@ -58,6 +60,7 @@ async function boundedCall(ms, signal, isExpired, run) {
       work = Promise.reject(err);
     }
     work.catch(() => {});
+    onStart?.(work);
     const result = await Promise.race([cancelled.promise, work]);
     callSignal.throwIfAborted();
     return result;
@@ -77,25 +80,27 @@ export function relayForPair(opts, peer) {
 
   return {
     now,
-    /** @param {AbortSignal | undefined} signal @param {number} [deadline] */
+    /** @param {AbortSignal | undefined} signal @param {number | (() => number)} [deadline] */
     async history(signal, deadline = Infinity) {
+      const getDeadline = typeof deadline === 'function' ? deadline : () => deadline;
       /** @type {RelayHistoryMessage[]} */
       const messages = [];
       for (const lane of lanes) {
         const args = { with: peer, limit: MAX_HISTORY_LIMIT, ...(lane ? { lane } : {}) };
-        const rem = Math.min(callTimeoutMs, deadline - now());
-        const page = await boundedCall(rem, signal, () => now() >= deadline, s => transport.relayHistory(args, { signal: s }));
+        const rem = typeof deadline === 'function' ? callTimeoutMs : Math.min(callTimeoutMs, deadline - now());
+        const page = await boundedCall(rem, signal, () => now() >= getDeadline(), s => transport.relayHistory(args, { signal: s }));
         signal?.throwIfAborted();
-        if (now() >= deadline) throw new Error('History deadline reached');
+        if (now() >= getDeadline()) throw new Error('History deadline reached');
         if (page.messages) messages.push(...page.messages);
       }
       return messages;
     },
-    /** @param {string} text @param {AbortSignal | undefined} signal @param {number} deadline */
-    send(text, signal, deadline) {
+    /** @param {string} text @param {AbortSignal | undefined} signal @param {number | (() => number)} deadline @param {(work: Promise<import('./index.mjs').RelaySendResult>) => void} [onStart] */
+    send(text, signal, deadline, onStart) {
+      const getDeadline = typeof deadline === 'function' ? deadline : () => deadline;
       const args = { to: peer, text, ...(lane ? { lane } : {}) };
-      const rem = Math.min(callTimeoutMs, deadline - now());
-      return boundedCall(rem, signal, () => now() >= deadline, s => transport.relaySend(args, { signal: s }));
+      const rem = typeof deadline === 'function' ? callTimeoutMs : Math.min(callTimeoutMs, deadline - now());
+      return boundedCall(rem, signal, () => now() >= getDeadline(), s => transport.relaySend(args, { signal: s }), onStart);
     },
   };
 }
@@ -119,27 +124,10 @@ function hasLiveAsk(messages, ask, opts, now) {
   });
 }
 
-/**
- * @template T
- * @param {Promise<T>} promise
- * @param {AbortSignal} signal
- * @param {() => boolean} isExpired
- * @returns {Promise<T | null>}
- */
-async function awaitWhileActive(promise, signal, isExpired) {
-  if (signal.aborted || isExpired()) return null;
-  const stopped = /** @type {PromiseWithResolvers<null>} */ (Promise.withResolvers());
-  const onAbort = () => stopped.resolve(null);
-  signal.addEventListener('abort', onAbort, { once: true });
-  try {
-    const res = await Promise.race([promise, stopped.promise]);
-    return signal.aborted || isExpired() ? null : res;
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
-}
-
-/** @typedef {{ outcome: 'result', result: LookupResult } | { outcome: 'poll', askExpires: number } | { outcome: 'aborted' } | { outcome: 'failed' }} InitialPhaseOutcome */
+/** @typedef {{ outcome: 'result', result: LookupResult } | { outcome: 'poll', askExpires: number } | { outcome: 'recheck' } | { outcome: 'failed' }} InitialPhaseOutcome */
+/** @typedef {{ ask: AskEnvelope, signal: AbortSignal, deadline: number }} FlightCaller */
+/** @typedef {{ promise: Promise<import('./index.mjs').RelaySendResult>, settled: boolean, rejected: boolean, result: import('./index.mjs').RelaySendResult | undefined, askExpires: number }} PendingSendRecord */
+/** @typedef {{ join: (caller: FlightCaller) => Promise<InitialPhaseOutcome | null>, finished: () => boolean }} InitialFlight */
 
 /** @param {AskContextLookupOptions} opts @returns {ReturnType<import('./index.mjs').createAskContextLookup>} */
 export function createAskContextLookup(opts) {
@@ -150,8 +138,236 @@ export function createAskContextLookup(opts) {
     callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS, sleep = defaultSleep,
   } = opts;
   if (!Number.isSafeInteger(maxPollsPerCall) || maxPollsPerCall < 0) throw new RangeError('Invalid poll limit');
-  /** @type {Map<string, Promise<InitialPhaseOutcome>>} */
+  /** @type {Map<string, InitialFlight>} */
   const inFlight = new Map();
+  /** @type {Map<string, PendingSendRecord>} */
+  const pendingSends = new Map();
+
+  /** @param {string} key @param {PendingSendRecord} rec */
+  const trackPendingSend = (key, rec) => {
+    pendingSends.delete(key);
+    while (pendingSends.size >= MAX_PENDING_SENDS) {
+      const oldest = pendingSends.keys().next().value;
+      if (oldest === undefined) break;
+      pendingSends.delete(oldest);
+    }
+    pendingSends.set(key, rec);
+    rec.promise.then(
+      res => {
+        rec.settled = true;
+        rec.result = res;
+        if (pendingSends.get(key) === rec) pendingSends.delete(key);
+      },
+      () => {
+        rec.settled = true;
+        rec.rejected = true;
+        if (pendingSends.get(key) === rec) pendingSends.delete(key);
+      },
+    );
+  };
+
+  /**
+   * @param {string} inFlightKey
+   * @param {AskEnvelope} initialAsk
+   * @param {import('./index.mjs').AnswerMatch} match
+   * @param {FlightCaller} firstCaller
+   * @returns {InitialFlight}
+   */
+  const createFlight = (inFlightKey, initialAsk, match, firstCaller) => {
+    /** @type {Set<FlightCaller>} */
+    const callers = new Set([firstCaller]);
+    const controller = new AbortController();
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let deadlineTimer = null;
+    let isFinished = false;
+
+    const clearTimer = () => {
+      if (deadlineTimer !== null) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = null;
+      }
+    };
+
+    /** @returns {FlightCaller[]} */
+    const liveCallers = () => {
+      const currentNow = relay.now();
+      /** @type {FlightCaller[]} */
+      const live = [];
+      for (const c of callers) {
+        if (c.signal.aborted || currentNow >= c.deadline) {
+          callers.delete(c);
+        } else {
+          live.push(c);
+        }
+      }
+      return live;
+    };
+
+    const maxDeadline = () => {
+      const live = liveCallers();
+      let max = -Infinity;
+      for (const c of live) if (c.deadline > max) max = c.deadline;
+      return max;
+    };
+
+    const syncFlight = () => {
+      clearTimer();
+      if (isFinished || controller.signal.aborted) return null;
+      const live = liveCallers();
+      if (live.length === 0) {
+        controller.abort();
+        return null;
+      }
+      let max = -Infinity;
+      for (const c of live) if (c.deadline > max) max = c.deadline;
+      const rem = max - relay.now();
+      if (!(rem > 0)) {
+        controller.abort();
+        return null;
+      }
+      deadlineTimer = setTimeout(() => {
+        deadlineTimer = null;
+        syncFlight();
+      }, Math.max(1, timerDelay(rem)));
+      return { live, max };
+    };
+
+    const getFlightDeadline = () => maxDeadline();
+
+    /** @returns {Promise<InitialPhaseOutcome>} */
+    const run = async () => {
+      try {
+        // 0) If an earlier cancelled/timed-out send for this exact key is still unsettled and unexpired, await its settlement and reconcile before permitting any new send
+        const prior = pendingSends.get(inFlightKey);
+        if (prior && !prior.settled) {
+          if (prior.askExpires <= relay.now()) {
+            if (pendingSends.get(inFlightKey) === prior) pendingSends.delete(inFlightKey);
+          } else {
+            if (!syncFlight()) return { outcome: 'recheck' };
+          try {
+            await boundedCall(callTimeoutMs, controller.signal, () => relay.now() >= getFlightDeadline(), () => prior.promise);
+          } catch {
+            // Timed out waiting on prior send, prior send rejected, or all callers cancelled
+          }
+          if (!syncFlight()) return { outcome: 'recheck' };
+          if (!prior.settled) {
+            const snapshot = await relay.history(controller.signal, getFlightDeadline);
+            if (!syncFlight()) return { outcome: 'recheck' };
+            const reconciled = reduceAnswerMessages(snapshot, match);
+            if (reconciled) return { outcome: 'result', result: reconciled };
+            return { outcome: 'poll', askExpires: prior.askExpires };
+          }
+          if (!prior.rejected) {
+            const sent = prior.result;
+            if (sent && (sent.credentials_masked === true || sent.withheld === true)) {
+              return { outcome: 'result', result: { status: 'unavailable' } };
+            }
+            if (!(sent && (sent.ok === false || sent.delivered_whole === false))) {
+              const snapshot = await relay.history(controller.signal, getFlightDeadline);
+              if (!syncFlight()) return { outcome: 'recheck' };
+              const reconciled = reduceAnswerMessages(snapshot, match);
+              if (reconciled) return { outcome: 'result', result: reconciled };
+              return { outcome: 'poll', askExpires: prior.askExpires };
+            }
+          }
+          }
+        }
+
+        if (!syncFlight()) return { outcome: 'recheck' };
+        const messages = await relay.history(controller.signal, getFlightDeadline);
+        if (!syncFlight()) return { outcome: 'recheck' };
+        const result = reduceAnswerMessages(messages, match);
+        if (result) return { outcome: 'result', result };
+
+        const beforeSend = syncFlight();
+        if (!beforeSend) return { outcome: 'recheck' };
+        if (hasLiveAsk(messages, initialAsk, opts, relay.now())) {
+          return { outcome: 'poll', askExpires: Infinity };
+        }
+
+        let bestAsk = beforeSend.live[0].ask;
+        for (const c of beforeSend.live) {
+          if (c.ask.expires > bestAsk.expires) bestAsk = c.ask;
+        }
+        const wire = serializeWireEnvelope(bestAsk, opts.maxWireChars);
+        if (!wire.ok) return { outcome: 'result', result: { status: 'unavailable' } };
+        if (!syncFlight()) return { outcome: 'recheck' };
+
+        let needsReconcile = false;
+        try {
+          const sent = await relay.send(wire.text, controller.signal, getFlightDeadline, work => {
+            trackPendingSend(inFlightKey, {
+              promise: work,
+              settled: false,
+              rejected: false,
+              result: undefined,
+              askExpires: bestAsk.expires,
+            });
+          });
+          if (!syncFlight()) return { outcome: 'recheck' };
+          if (sent && (sent.credentials_masked === true || sent.withheld === true)) {
+            return { outcome: 'result', result: { status: 'unavailable' } };
+          }
+          if (sent && (sent.ok === false || sent.delivered_whole === false)) {
+            needsReconcile = true;
+          }
+        } catch {
+          if (!syncFlight()) return { outcome: 'recheck' };
+          needsReconcile = true;
+        }
+
+        if (needsReconcile) {
+          if (!syncFlight()) return { outcome: 'recheck' };
+          const snapshot = await relay.history(controller.signal, getFlightDeadline);
+          if (!syncFlight()) return { outcome: 'recheck' };
+          const reconciled = reduceAnswerMessages(snapshot, match);
+          if (reconciled) return { outcome: 'result', result: reconciled };
+        }
+        if (!syncFlight()) return { outcome: 'recheck' };
+        return { outcome: 'poll', askExpires: bestAsk.expires };
+      } catch {
+        return syncFlight() ? { outcome: 'failed' } : { outcome: 'recheck' };
+      } finally {
+        clearTimer();
+        isFinished = true;
+        if (inFlight.get(inFlightKey) === flight) inFlight.delete(inFlightKey);
+      }
+    };
+
+    /** @type {Promise<InitialPhaseOutcome> | null} */
+    let done = null;
+
+    /** @type {InitialFlight} */
+    const flight = {
+      finished: () => isFinished || controller.signal.aborted,
+      async join(entry) {
+        if (entry.signal.aborted || relay.now() >= entry.deadline) {
+          callers.delete(entry);
+          syncFlight();
+          return null;
+        }
+        callers.add(entry);
+        syncFlight();
+        if (done === null) done = run();
+        const stopped = /** @type {PromiseWithResolvers<null>} */ (Promise.withResolvers());
+        const onAbort = () => {
+          callers.delete(entry);
+          syncFlight();
+          stopped.resolve(null);
+        };
+        entry.signal.addEventListener('abort', onAbort, { once: true });
+        try {
+          const res = await Promise.race([done, stopped.promise]);
+          return entry.signal.aborted || relay.now() >= entry.deadline ? null : res;
+        } finally {
+          entry.signal.removeEventListener('abort', onAbort);
+          callers.delete(entry);
+          syncFlight();
+        }
+      },
+    };
+    return flight;
+  };
 
   return async function lookup(req, { signal: caller } = {}) {
     if (!validateLookupRequest(req)) return { status: 'unavailable' };
@@ -175,69 +391,22 @@ export function createAskContextLookup(opts) {
     const match = { ...ask, trustedPeer: opts.coordinatorPeer, expectedAskDigest: ask.askDigest };
     const inFlightKey = JSON.stringify([ask.requestId, ask.askDigest]);
 
-    /** @returns {Promise<InitialPhaseOutcome>} */
-    const runInitialPhase = async () => {
-      try {
-        const messages = await relay.history(signal, deadline);
-        if (!active()) return { outcome: 'aborted' };
-        const result = reduceAnswerMessages(messages, match);
-        if (result) return { outcome: 'result', result };
-
-        if (!hasLiveAsk(messages, ask, opts, relay.now())) {
-          const wire = serializeWireEnvelope(ask, opts.maxWireChars);
-          if (!wire.ok) return { outcome: 'result', result: { status: 'unavailable' } };
-          if (!active()) return { outcome: 'aborted' };
-          let needsReconcile = false;
-          try {
-            const sent = await relay.send(wire.text, signal, deadline);
-            if (!active()) return { outcome: 'aborted' };
-            if (sent && (sent.credentials_masked === true || sent.withheld === true)) {
-              return { outcome: 'result', result: { status: 'unavailable' } };
-            }
-            if (sent && (sent.ok === false || sent.delivered_whole === false)) {
-              needsReconcile = true;
-            }
-          } catch {
-            needsReconcile = true;
-          }
-          if (needsReconcile) {
-            if (!active()) return { outcome: 'aborted' };
-            const snapshot = await relay.history(signal, deadline);
-            if (!active()) return { outcome: 'aborted' };
-            const reconciled = reduceAnswerMessages(snapshot, match);
-            if (reconciled) return { outcome: 'result', result: reconciled };
-          }
-          if (!active()) return { outcome: 'aborted' };
-          return { outcome: 'poll', askExpires: ask.expires };
-        }
-        return { outcome: 'poll', askExpires: Infinity };
-      } catch {
-        return active() ? { outcome: 'failed' } : { outcome: 'aborted' };
-      }
-    };
-
     try {
       while (active()) {
-        const existing = inFlight.get(inFlightKey);
-        if (existing) {
-          const shared = await awaitWhileActive(existing, signal, () => relay.now() >= deadline);
-          if (!shared || !active()) return pending;
-          if (shared.outcome === 'aborted' || (shared.outcome === 'poll' && shared.askExpires <= relay.now())) {
-            continue;
-          }
-          if (shared.outcome === 'failed') return pending;
-          if (shared.outcome === 'result') return finish(shared.result);
-          break;
+        /** @type {FlightCaller} */
+        const entry = { ask, signal, deadline };
+        let flight = inFlight.get(inFlightKey);
+        if (!flight || flight.finished()) {
+          flight = createFlight(inFlightKey, ask, match, entry);
+          inFlight.set(inFlightKey, flight);
         }
-        /** @type {Promise<InitialPhaseOutcome>} */
-        let entry;
-        entry = runInitialPhase().finally(() => {
-          if (inFlight.get(inFlightKey) === entry) inFlight.delete(inFlightKey);
-        });
-        inFlight.set(inFlightKey, entry);
-        const mine = await entry;
-        if (!active() || mine.outcome === 'aborted' || mine.outcome === 'failed') return pending;
-        if (mine.outcome === 'result') return finish(mine.result);
+        const shared = await flight.join(entry);
+        if (!shared || !active()) return pending;
+        if (shared.outcome === 'recheck' || (shared.outcome === 'poll' && shared.askExpires <= relay.now())) {
+          continue;
+        }
+        if (shared.outcome === 'failed') return pending;
+        if (shared.outcome === 'result') return finish(shared.result);
         break;
       }
       if (!active()) return pending;
