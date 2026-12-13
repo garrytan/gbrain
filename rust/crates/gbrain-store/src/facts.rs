@@ -2727,6 +2727,8 @@ mod purge_key_shape_tests;
 #[cfg(test)]
 mod replacement_target_snapshot_tests;
 #[cfg(test)]
+mod session_take_window_tests;
+#[cfg(test)]
 mod tombstone_matches_tests;
 #[cfg(test)]
 mod withdrawal_reader_locale_tests;

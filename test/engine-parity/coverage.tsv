@@ -470,7 +470,7 @@ readConfigForUpdate	part7b_7375_takes_versions	yes	1	no	yes	yes	serves
 readContentReceiptBinding	part7b_7375_takes_versions	yes	2	no	yes	yes	serves
 listSessionFactsForClassification	part7b_74_a1	yes	2	no	yes	yes	serves
 listSessionFactTwins	part7b_74_a1	yes	2	no	yes	yes	serves
-listAgentSessionTakeCandidates	part7b_74_a1	yes	2	no	yes	yes	serves
+listAgentSessionTakeCandidates	part7b_74_a1	yes	3	no	yes	yes	serves
 listSettledSessionFacts	part7b_74_a1	yes	2	no	yes	yes	serves
 listFenceRewriteRows	part7b_74_a1	yes	2	no	yes	yes	serves
 listOtherAttributedFactIds	part7b_74_a1	yes	2	no	yes	yes	serves
@@ -1204,7 +1204,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	61	no	yes	yes	serves
+transaction	lifecycle	yes	62	no	yes	yes	serves
 transactionDirect	lifecycle	yes	1	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -1212,7 +1212,7 @@ getPage	pages	yes	92	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	394	yes	yes	yes	serves
+putPage	pages	yes	395	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -1382,9 +1382,9 @@ upsertFile	raw_files	yes	7	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	3	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
-addTakesBatch	takes	yes	42	yes	yes	yes	serves
+addTakesBatch	takes	yes	43	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	4	no	yes	yes	serves
-listTakes	takes	yes	21	no	yes	yes	serves
+listTakes	takes	yes	22	no	yes	yes	serves
 searchTakes	takes	yes	2	no	yes	yes	serves
 searchTakesVector	takes	yes	3	no	yes	yes	serves
 getTakeEmbeddings	takes	yes	1	no	yes	yes	serves
@@ -1414,7 +1414,7 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	58	yes	yes	yes	serves
+insertFact	facts	yes	59	yes	yes	yes	serves
 insertFacts	facts	yes	70	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	20	no	yes	yes	serves
@@ -1425,7 +1425,7 @@ listFactsBySession	facts	yes	3	yes	yes	yes	serves
 listSupersessions	facts	yes	5	yes	yes	yes	serves
 countUnconsolidatedFacts	facts	yes	2	yes	yes	yes	serves
 findCandidateDuplicates	facts	yes	6	yes	yes	yes	serves
-consolidateFact	facts	yes	4	no	yes	yes	serves
+consolidateFact	facts	yes	5	no	yes	yes	serves
 findTrajectory	facts	yes	5	yes	yes	yes	serves
 getFactsHealth	facts	yes	2	yes	yes	yes	serves
 allocateBodyOccurrenceIds	segmented_body	yes	22	no	yes	yes	serves
@@ -1496,7 +1496,7 @@ renewPageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 releasePageEmbeddingLease	cycle_locks	no	0	no	-	-	-
 listCatalogForeignKeys	catalog	yes	1	no	yes	yes	refuses:raw_sql
 runMigration	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
-executeRaw	raw_sql	yes	8	yes	yes	yes	refuses:raw_sql
+executeRaw	raw_sql	yes	9	yes	yes	yes	refuses:raw_sql
 executeRawDirect	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 keywordBoundedRead	raw_sql	yes	1	no	yes	yes	refuses:raw_sql
 addCodeEdges	code_edges	yes	3	yes	yes	yes	serves

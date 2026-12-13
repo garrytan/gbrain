@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **683 module pairs** with
-**8,866 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,872 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 385 | 6,411 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 385 | 6,417 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 105 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -835,7 +835,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `generations` | 39 | `*`, `ActivationInput`, `GenerationKey`, `GenerationView`, +20 | dep facts → pages |
 | `facts` | `page_body` | 32 | `body_storage_columns`, `generation_carries`, `live_facts_slot_rows`, `page_body::body_storage_columns`, +21 | dep facts → pages |
 | `facts` | `page_ops` | 2 | `page_ops::PurgeOptions::default`, `page_ops::write_changed` | dep facts → pages |
-| `facts` | `pages` | 442 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +21 | dep facts → pages |
+| `facts` | `pages` | 448 | `*`, `PageInput`, `PageInput::default`, `PageRecord`, +21 | dep facts → pages |
 | `facts` | `raw_files` | 5 | `raw_files::FileRecord`, `raw_files::probe_files`, `raw_files::purge::count_detached_named`, `raw_files::raw_records_of`, +1 | dep facts → pages |
 | `facts` | `sources` | 106 | `*`, `SourceInput`, `SourceInput::default`, `SourceRecord`, +9 | dep facts → pages |
 | `handover_reads` | `pages` | 10 | `PageRecord`, `all_pages`, `pages::PageRecord`, `pages::all_pages` | dep facts → pages |
