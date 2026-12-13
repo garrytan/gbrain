@@ -222,6 +222,14 @@ jobs:
           # Every arm (PGLite, Postgres, the real addon); the unit suite runs only the arms that need no addon.
           lane rust-engine-aborted-transaction all:38 test/rust-engine-aborted-transaction.test.ts "$pg $t"
           lane backup-rust-cli all:6 test/backup-rust-cli.serial.test.ts "$t"
+          # Addon-guarded files the unit suite runs without the addon (each skips there): the native deadline horizon,
+          # the failed-rollback transaction paths, the served delta session cursor, the timeline native argument checks
+          # and the doomed-run rerun. The count is the file's test count; lower it in the commit that removes a test.
+          lane rust-native-deadline-horizon all:7 test/rust-native-deadline-horizon.test.ts "$t"
+          lane rust-transaction-rollback-failure all:13 test/rust-transaction-rollback-failure.test.ts "$t"
+          lane rust-served-delta-session-claims all:4 test/rust-served-delta-session-claims.serial.test.ts "$t"
+          lane rust-timeline-native-args all:5 test/rust-timeline-native-args.test.ts "$t"
+          lane rust-engine-doomed-run-rerun all:8 test/rust-engine-doomed-run-rerun.serial.test.ts "$t"
           # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
           # without it).
           r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"

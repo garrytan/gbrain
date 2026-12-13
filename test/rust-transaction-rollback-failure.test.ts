@@ -29,6 +29,7 @@ import { OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.
 import { loadRustArmAddon, removeBrainDir, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = detectAddonTarget() !== null && existsSync(rustArmAddonPath());
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
 const rollbackFailure = () => Object.assign(new Error('the ids could not be written forward'), { code: 'store_io' });
 
 async function failure(run: () => Promise<unknown>): Promise<{ error: unknown }> {

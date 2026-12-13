@@ -58,3 +58,8 @@ test/rust-served-grant-check.serial.test.ts
 test/remote-read-guard-sweep.test.ts
 test/remote-admit-paths.test.ts
 test/remote-admit-dispatchers.test.ts
+# The delta session cursor on the served wire: a member reads and advances only its own namespace, never another
+# member's or the reserved local one, and a credential with a trust floor is refused the read before any store read.
+# The served file needs the addon, which this job builds.
+test/rust-served-delta-session-claims.serial.test.ts
+test/rust-served-delta-session-trust-floor.test.ts
