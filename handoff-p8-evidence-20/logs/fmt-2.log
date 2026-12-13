@@ -1,0 +1,13 @@
+Diff in /var/tmp/p8/wt-c1/rust/crates/gbrain-store/src/jsonb.rs:213:
+         ref s if *s == lower => upper,
+         _ => return shortest,
+     };
+-    let even = |t: &str| t.bytes().last().is_some_and(|d| (d - b'0').is_multiple_of(2));
++    let even = |t: &str| {
++        t.bytes()
++            .last()
++            .is_some_and(|d| (d - b'0').is_multiple_of(2))
++    };
+     if even(&other) && other.parse::<f64>() == Ok(f) {
+         other
+     } else {

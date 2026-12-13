@@ -1,0 +1,64 @@
+head 0faf9e948c, fix uncommitted
+ rust/crates/gbrain-napi/src/boundary_props.rs   |   4 +-
+ rust/crates/gbrain-napi/src/families/sources.rs |   4 +-
+ rust/crates/gbrain-napi/src/store_binding.rs    |  13 ++-
+ rust/crates/gbrain-store/src/jsonb.rs           |  89 +++++++++++++++++-
+ rust/crates/gbrain-store/src/jsonb/plain.rs     | 117 ++++++++++++++----------
+ rust/crates/gbrain-store/src/jsonb_exact.rs     |  23 ++---
+ rust/crates/gbrain-store/src/pages.rs           |  10 +-
+ rust/crates/gbrain-store/src/seed/decode.rs     |   3 +-
+ rust/crates/gbrain-store/src/write_trust.rs     |  10 +-
+ 9 files changed, 189 insertions(+), 84 deletions(-)
+revert tree:
+build-rev rc=0
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-napi)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-store)
+restored:
+ rust/crates/gbrain-napi/src/boundary_props.rs   |   4 +-
+ rust/crates/gbrain-napi/src/families/sources.rs |   4 +-
+ rust/crates/gbrain-napi/src/store_binding.rs    |  13 ++-
+ rust/crates/gbrain-store/src/jsonb.rs           |  89 +++++++++++++++++-
+ rust/crates/gbrain-store/src/jsonb/plain.rs     | 117 ++++++++++++++----------
+ rust/crates/gbrain-store/src/jsonb_exact.rs     |  23 ++---
+ rust/crates/gbrain-store/src/pages.rs           |  10 +-
+ rust/crates/gbrain-store/src/seed/decode.rs     |   3 +-
+ rust/crates/gbrain-store/src/write_trust.rs     |  10 +-
+ 9 files changed, 189 insertions(+), 84 deletions(-)
+restored-identical
+parity-revert rc=1
+=== TOTAL: 11 pass, 34 fail, rc=1 (3 shared + 0 serial processes)
+store-all rc=101
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-store)
+passed=2703 failed=1
+test the_scan_sees_the_kinds_it_exists_to_tell_apart ... FAILED
+---- the_scan_sees_the_kinds_it_exists_to_tell_apart stdout ----
+napi-all rc=0
+passed=39 failed=0
+fmt rc=0
+clippy rc=101
+error: manual implementation of `.is_multiple_of()`
+   --> crates/gbrain-store/src/jsonb.rs:216:59
+error: this `if` statement can be collapsed
+    --> crates/gbrain-store/src/jobs.rs:1981:5
+error: could not compile `gbrain-store` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `gbrain-store` (lib test) due to 2 previous errors
+store-boundaries rc=0
+ok: 558 files, 8924 cross-domain imports, all on the allowlist
+store-boundary tests rc=1
+ 280 pass
+ 1 fail
+module-size rc=0
+function-size rc=0
+regen rc=0
+tsc rc=0
+ M rust/crates/gbrain-napi/src/boundary_props.rs
+ M rust/crates/gbrain-napi/src/families/sources.rs
+ M rust/crates/gbrain-napi/src/store_binding.rs
+ M rust/crates/gbrain-store/src/jsonb.rs
+ M rust/crates/gbrain-store/src/jsonb/plain.rs
+ M rust/crates/gbrain-store/src/jsonb_exact.rs
+ M rust/crates/gbrain-store/src/pages.rs
+ M rust/crates/gbrain-store/src/seed/decode.rs
+ M rust/crates/gbrain-store/src/write_trust.rs
+?? rust/target

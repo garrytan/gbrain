@@ -1,0 +1,28 @@
+NOTICE:  database "gbrain_test_c1g" does not exist, skipping
+rc=1
+[rust arm] test/engine-parity/part8-rawvalue-final-red.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through putPage and getPage [97.10ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through a segmented shell, seal and reopen [1894.16ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through putPage and getPage [104.08ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through a segmented shell, seal and reopen [1860.01ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through putPage and getPage [103.23ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through a segmented shell, seal and reopen [1873.24ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through putPage and getPage [85.40ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through a segmented shell, seal and reopen [1822.58ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through putPage and getPage [106.07ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through a segmented shell (refused on SQL) [1727.20ms]
+[rust arm] test/engine-parity/part8-rawvalue-final-red-ext.test.ts: 10 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a source config holding the reserved key (nested) is read by the served source callers [83.77ms]
+[rust arm] test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through putPage and getPage [97.10ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through a segmented shell, seal and reopen [1894.16ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through putPage and getPage [104.08ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through a segmented shell, seal and reopen [1860.01ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through putPage and getPage [103.23ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through a segmented shell, seal and reopen [1873.24ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through putPage and getPage [85.40ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through a segmented shell, seal and reopen [1822.58ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through putPage and getPage [106.07ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through a segmented shell (refused on SQL) [1727.20ms]
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a source config holding the reserved key (nested) is read by the served source callers [83.77ms]
+=== TOTAL: 34 pass, 11 fail, rc=1 (3 shared + 0 serial processes)

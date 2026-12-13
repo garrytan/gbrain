@@ -1,0 +1,1225 @@
+=== process: 3 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/part8-rawvalue-final-red.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: [rust] The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 10
+ suggestion: "Check the brain directory and the disk. For a newer format, upgrade gbrain; for damaged records, restore a backup.",
+       docs: undefined,
+     detail: "a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 10",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "store_corrupt",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "rust_store_unreadable"
+
+      at opError (/var/tmp/p8/wt-c1/src/core/ops/contract.ts:206:13)
+      at storeCall (/var/tmp/p8/wt-c1/src/core/rust-engine/store-members/common.ts:66:11)
+      at async <anonymous> (/var/tmp/p8/wt-c1/src/core/rust-engine/store-members/versions.ts:18:33)
+      at async _runAdmitted (/var/tmp/p8/wt-c1/src/core/rust-engine.ts:543:34)
+(fail) engine parity: part 8 RawValue final red cases > case 1a: a segmented page version keeps a nested reserved key in its frontmatter (createVersion, getVersions) [427.27ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: [rust] The Rust store could not complete updateSlug: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 10
+ suggestion: "Check the brain directory and the disk. For a newer format, upgrade gbrain; for damaged records, restore a backup.",
+       docs: undefined,
+     detail: "a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 10",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "store_corrupt",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "rust_store_unreadable"
+
+      at opError (/var/tmp/p8/wt-c1/src/core/ops/contract.ts:206:13)
+      at storeCall (/var/tmp/p8/wt-c1/src/core/rust-engine/store-members/common.ts:66:11)
+      at async _runAdmitted (/var/tmp/p8/wt-c1/src/core/rust-engine.ts:543:34)
+(fail) engine parity: part 8 RawValue final red cases > case 1b: a segmented page version keeps a nested reserved key in its frontmatter (updateSlug, listSegmentedVersionsForPurge) [199.54ms]
+error: [rust] putPage page: invalid type: map, expected raw value
+ code: "invalid_argument"
+
+(fail) engine parity: part 8 RawValue final red cases > case 3: an inline putPage keeps a nested reserved key whose value is an object [113.06ms]
+106 |   const WIDE = 100000000000000.12;
+107 |   parityTest('case 4: a frontmatter number reads as jsonb text through the identity-sibling and duplicate reads',
+108 |     { methods: ['putPage', 'readIdentitySiblingCandidates', 'findDuplicatePage'] }, async (engine) => {
+109 |       await engine.putPage('people/final-red-number', { type: 'person', title: 'Number Fixture', compiled_truth: 'number', timeline: '', frontmatter: { identity: WIDE, id: WIDE } });
+110 |       const rows = await engine.readIdentitySiblingCandidates('default', { types: ['person'], subject: 'number fixture', limit: 5 });
+111 |       expect(rows.map((r) => r.identity)).toEqual(['100000000000000.12']);
+                                                ^
+error: [rust] expect(received).toEqual(expected)
+
+  [
+-   "100000000000000.12",
++   "100000000000000.13",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red.test.ts:111:43)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases > case 4: a frontmatter number reads as jsonb text through the identity-sibling and duplicate reads [112.03ms]
+  Setting up brain schema (v350)...
+(pass) engine parity: part 8 RawValue final red cases > case 5: a nested reserved key beside floats survives sealing a segmented shell and a store reopen [1965.34ms]
+160 |       } finally {
+161 |         rmSync(dir, { recursive: true, force: true });
+162 |       }
+163 |     }
+164 |     // Every primary is seeded before the check, so a red run names each one.
+165 |     expect(seededFrom).toEqual(expected);
+                             ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "pglite": {
+-     "$serde_json::private::RawValue": "hello",
+-     "a-key-that-is-longer-than-the-reserved-name": {
+-       "$serde_json::private::RawValue": "0",
+-     },
+-   },
+-   "postgres": {
+-     "$serde_json::private::RawValue": "hello",
+-     "a-key-that-is-longer-than-the-reserved-name": {
+-       "$serde_json::private::RawValue": "0",
+-     },
+-   },
++   "pglite": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": {\"$serde_json::private::RawValue\": \"0\"}}"",
++   "postgres": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": {\"$serde_json::private::RawValue\": \"0\"}}"",
+  }
+
+- Expected  - 12
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red.test.ts:165:24)
+(fail) engine parity: part 8 RawValue final red cases > case 2: a Rust store seeded from each SQL primary keeps a frontmatter whose first jsonb key is the reserved name [1230.41ms]
+[pglite arm] test/engine-parity/part8-rawvalue-final-red.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-rawvalue-final-red.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-rawvalue-final-red.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part8-rawvalue-final-red-ext.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+EDGE ext1a first, string value pglite {"created":{"ok":{"$serde_json::private::RawValue":"hello"}},"listed":{"ok":[{"$serde_json::private::RawValue":"hello"}]}}
+EDGE ext1a first, string value postgres {"created":{"ok":{"$serde_json::private::RawValue":"hello"}},"listed":{"ok":[{"$serde_json::private::RawValue":"hello"}]}}
+EDGE ext1a first, string value rust {"created":{"error":"The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"listed":{"ok":[]}}
+130 |         const slug = 'notes/ext-version';
+131 |         await publishSegmented(engine, slug, frontmatter);
+132 |         const created = await settle(async () => (await engine.createVersion(slug)).frontmatter);
+133 |         const listed = await settle(async () => (await engine.getVersions(slug, { includeBody: false })).map((v) => v.frontmatter));
+134 |         console.log(`EDGE ext1a ${label} ${backend} ${JSON.stringify({ created, listed })}`);
+135 |         expect({ created, listed }).toEqual({ created: { ok: frontmatter }, listed: { ok: [frontmatter] } });
+                                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "created": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "hello",
+-     },
++     "error": "The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "listed": {
+-     "ok": [
+-       {
+-         "$serde_json::private::RawValue": "hello",
+-       },
+-     ],
++     "ok": [],
+    },
+  }
+
+- Expected  - 8
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:135:37)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 1a: a segmented page version keeps a reserved key (first, string value) in its frontmatter (createVersion, getVersions) [273.48ms]
+EDGE ext1b first, string value pglite [{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}}]
+EDGE ext1b first, string value postgres [{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":"hello"}}]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: [rust] The Rust store could not complete updateSlug: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2
+ suggestion: "Check the brain directory and the disk. For a newer format, upgrade gbrain; for damaged records, restore a backup.",
+       docs: undefined,
+     detail: "a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "store_corrupt",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "rust_store_unreadable"
+
+      at opError (/var/tmp/p8/wt-c1/src/core/ops/contract.ts:206:13)
+      at storeCall (/var/tmp/p8/wt-c1/src/core/rust-engine/store-members/common.ts:66:11)
+      at async _runAdmitted (/var/tmp/p8/wt-c1/src/core/rust-engine.ts:543:34)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 1b: a segmented page version keeps a reserved key (first, string value) for the purge listing (updateSlug, listSegmentedVersionsForPurge) [173.50ms]
+EDGE ext3 first, string value pglite {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+EDGE ext3 first, string value postgres {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+EDGE ext3 first, string value rust {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 3: an inline putPage keeps a reserved key (first, string value) in its frontmatter [115.91ms]
+EDGE ext1a first, object value pglite {"created":{"ok":{"$serde_json::private::RawValue":{"inner":1}}},"listed":{"ok":[{"$serde_json::private::RawValue":{"inner":1}}]}}
+EDGE ext1a first, object value postgres {"created":{"ok":{"$serde_json::private::RawValue":{"inner":1}}},"listed":{"ok":[{"$serde_json::private::RawValue":{"inner":1}}]}}
+EDGE ext1a first, object value rust {"created":{"error":"The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"listed":{"ok":[]}}
+130 |         const slug = 'notes/ext-version';
+131 |         await publishSegmented(engine, slug, frontmatter);
+132 |         const created = await settle(async () => (await engine.createVersion(slug)).frontmatter);
+133 |         const listed = await settle(async () => (await engine.getVersions(slug, { includeBody: false })).map((v) => v.frontmatter));
+134 |         console.log(`EDGE ext1a ${label} ${backend} ${JSON.stringify({ created, listed })}`);
+135 |         expect({ created, listed }).toEqual({ created: { ok: frontmatter }, listed: { ok: [frontmatter] } });
+                                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "created": {
+-     "ok": {
+-       "$serde_json::private::RawValue": {
+-         "inner": 1,
+-       },
+-     },
++     "error": "The Rust store could not complete createVersion: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "listed": {
+-     "ok": [
+-       {
+-         "$serde_json::private::RawValue": {
+-           "inner": 1,
+-         },
+-       },
+-     ],
++     "ok": [],
+    },
+  }
+
+- Expected  - 12
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:135:37)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 1a: a segmented page version keeps a reserved key (first, object value) in its frontmatter (createVersion, getVersions) [135.56ms]
+EDGE ext1b first, object value pglite [{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}}]
+EDGE ext1b first, object value postgres [{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}},{"slug":"notes/ext-purge-renamed","frontmatter":{"$serde_json::private::RawValue":{"inner":1}}}]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: [rust] The Rust store could not complete updateSlug: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2
+ suggestion: "Check the brain directory and the disk. For a newer format, upgrade gbrain; for damaged records, restore a backup.",
+       docs: undefined,
+     detail: "a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "store_corrupt",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "rust_store_unreadable"
+
+      at opError (/var/tmp/p8/wt-c1/src/core/ops/contract.ts:206:13)
+      at storeCall (/var/tmp/p8/wt-c1/src/core/rust-engine/store-members/common.ts:66:11)
+      at async _runAdmitted (/var/tmp/p8/wt-c1/src/core/rust-engine.ts:543:34)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 1b: a segmented page version keeps a reserved key (first, object value) for the purge listing (updateSlug, listSegmentedVersionsForPurge) [159.58ms]
+EDGE ext3 first, object value pglite {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":{"inner":1}}}}
+EDGE ext3 first, object value postgres {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":{"inner":1}}}}
+EDGE ext3 first, object value rust {"written":{"ok":true},"read":{"ok":{"$serde_json::private::RawValue":{"inner":1}}}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 3: an inline putPage keeps a reserved key (first, object value) in its frontmatter [96.25ms]
+  Setting up brain schema (v350)...
+EDGE ext5 pglite {"sealed":{"ok":"{\"data\":{\"$serde_json::private::RawValue\":\"x\",\"a-key-that-is-longer-than-the-reserved-name\":5.838770264591312e+71}}"},"reopened":{"ok":{"data":{"$serde_json::private::RawValue":"x","a-key-that-is-longer-than-the-reserved-name":5.838770264591312e+71}}}}
+EDGE ext5 postgres {"sealed":{"ok":"{\"data\":{\"$serde_json::private::RawValue\":\"x\",\"a-key-that-is-longer-than-the-reserved-name\":5.838770264591312e+71}}"},"reopened":{"ok":{"data":{"$serde_json::private::RawValue":"x","a-key-that-is-longer-than-the-reserved-name":5.838770264591312e+71}}}}
+EDGE ext5 rust {"sealed":{"ok":"{\"data\":{\"$serde_json::private::RawValue\":\"x\",\"a-key-that-is-longer-than-the-reserved-name\":5.838770264591312e+71}}"},"reopened":{"ok":{"data":{"$serde_json::private::RawValue":"x","a-key-that-is-longer-than-the-reserved-name":5.838770264591312e+71}}}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 5: a nested reserved key beside a float survives sealing a segmented shell and a store reopen [1937.04ms]
+EDGE ext2 top level only {"pglite":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\"}\"","postgres":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\"}\""}
+183 |   };
+184 |   for (const [label, frontmatter] of Object.entries(SEEDS)) {
+185 |     test(`ext 2: a Rust store seeded from each SQL primary keeps a frontmatter with the reserved key (${label})`, async () => {
+186 |       const { seededFrom, expected } = await seededRead('notes/ext-seed', frontmatter);
+187 |       console.log(`EDGE ext2 ${label} ${JSON.stringify(seededFrom)}`);
+188 |       expect(seededFrom).toEqual(expected);
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "pglite": {
+-     "$serde_json::private::RawValue": "hello",
+-   },
+-   "postgres": {
+-     "$serde_json::private::RawValue": "hello",
+-   },
++   "pglite": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"$serde_json::private::RawValue\": \"hello\"}"",
++   "postgres": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"$serde_json::private::RawValue\": \"hello\"}"",
+  }
+
+- Expected  - 6
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:188:26)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 2: a Rust store seeded from each SQL primary keeps a frontmatter with the reserved key (top level only) [1191.70ms]
+EDGE ext2 nested only {"pglite":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"data\\\": {\\\"$serde_json::private::RawValue\\\": \\\"hello\\\"}}\"","postgres":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"data\\\": {\\\"$serde_json::private::RawValue\\\": \\\"hello\\\"}}\""}
+183 |   };
+184 |   for (const [label, frontmatter] of Object.entries(SEEDS)) {
+185 |     test(`ext 2: a Rust store seeded from each SQL primary keeps a frontmatter with the reserved key (${label})`, async () => {
+186 |       const { seededFrom, expected } = await seededRead('notes/ext-seed', frontmatter);
+187 |       console.log(`EDGE ext2 ${label} ${JSON.stringify(seededFrom)}`);
+188 |       expect(seededFrom).toEqual(expected);
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "pglite": {
+-     "data": {
+-       "$serde_json::private::RawValue": "hello",
+-     },
+-   },
+-   "postgres": {
+-     "data": {
+-       "$serde_json::private::RawValue": "hello",
+-     },
+-   },
++   "pglite": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"data\": {\"$serde_json::private::RawValue\": \"hello\"}}"",
++   "postgres": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"data\": {\"$serde_json::private::RawValue\": \"hello\"}}"",
+  }
+
+- Expected  - 10
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:188:26)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 2: a Rust store seeded from each SQL primary keeps a frontmatter with the reserved key (nested only) [1170.15ms]
+EDGE ext4a pglite {"id":100000000000000.12,"idBits":"42d6bcc41e900008","identityBits":"42d6bcc41e900008"}
+EDGE ext4a postgres {"id":100000000000000.12,"idBits":"42d6bcc41e900008","identityBits":"42d6bcc41e900008"}
+EDGE ext4a rust {"id":100000000000000.12,"idBits":"42d6bcc41e900008","identityBits":"42d6bcc41e900008"}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext 4a: a frontmatter number reads back as the same double [118.68ms]
+EDGE ext4b pglite [{"slug":"people/ext-number-a","identity":"100000000000000.12"},{"slug":"people/ext-number-b","identity":"100000000000000.13"}]
+EDGE ext4b postgres [{"slug":"people/ext-number-a","identity":"100000000000000.12"},{"slug":"people/ext-number-b","identity":"100000000000000.13"}]
+EDGE ext4b rust [{"slug":"people/ext-number-a","identity":"100000000000000.13"},{"slug":"people/ext-number-b","identity":"100000000000000.13"}]
+210 |     { methods: ['putPage', 'readIdentitySiblingCandidates'] }, async (engine, backend) => {
+211 |       await putNumberPages(engine);
+212 |       const rows = await engine.readIdentitySiblingCandidates('default', { types: ['person'], subject: 'number fixture', limit: 5 });
+213 |       const out = rows.map((r) => ({ slug: r.slug, identity: r.identity }));
+214 |       console.log(`EDGE ext4b ${backend} ${JSON.stringify(out)}`);
+215 |       expect(out).toEqual([{ slug: 'people/ext-number-a', identity: '100000000000000.12' }, { slug: 'people/ext-number-b', identity: NEIGHBOUR }]);
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  [
+    {
+-     "identity": "100000000000000.12",
++     "identity": "100000000000000.13",
+      "slug": "people/ext-number-a",
+    },
+    {
+      "identity": "100000000000000.13",
+      "slug": "people/ext-number-b",
+    },
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:215:19)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 4b: the identity-sibling read projects each frontmatter value as the text jsonb prints [108.19ms]
+EDGE ext4c pglite {"byNumber":"people/ext-number-a","byNeighbour":"people/ext-number-b"}
+EDGE ext4c postgres {"byNumber":"people/ext-number-a","byNeighbour":"people/ext-number-b"}
+EDGE ext4c rust {"byNumber":null,"byNeighbour":"people/ext-number-a"}
+221 |       const byNumber = (await engine.findDuplicatePage!('default', { hash: 'no-such-hash', frontmatterId: '100000000000000.12' }))?.slug ?? null;
+222 |       const byNeighbour = (await engine.findDuplicatePage!('default', { hash: 'no-such-hash', frontmatterId: NEIGHBOUR }))?.slug ?? null;
+223 |       const out = { byNumber, byNeighbour };
+224 |       console.log(`EDGE ext4c ${backend} ${JSON.stringify(out)}`);
+225 |       // The neighbour's text is held by page B as a string; page A (written first) holds the number whose text is .12.
+226 |       expect(out).toEqual({ byNumber: 'people/ext-number-a', byNeighbour: 'people/ext-number-b' });
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "byNeighbour": "people/ext-number-b",
+-   "byNumber": "people/ext-number-a",
++   "byNeighbour": "people/ext-number-a",
++   "byNumber": null,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:226:19)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext 4c: the duplicate lookup by frontmatter id returns the page that holds that id, not its neighbour [107.66ms]
+EDGE put NaN pglite {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put NaN postgres {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put NaN rust {"written":{"error":"Failed to convert js number to serde_json::Number"},"read":{"ok":"null"}}
+262 |       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+263 |         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
+264 |         const read = await settle(async () => JSON.stringify((await engine.getPage('notes/ext-edge'))?.frontmatter ?? null));
+265 |         console.log(`EDGE put ${label} ${backend} ${JSON.stringify({ written, read })}`);
+266 |         const out = { written: plain(written), read: plain(read) };
+267 |         expect(out).toEqual(EDGE_PUT[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "read": {
+-     "ok": "{"v":null}",
++     "ok": "null",
+    },
+    "written": {
+-     "ok": true,
++     "refused": true,
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:267:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through putPage and getPage [89.79ms]
+  Setting up brain schema (v350)...
+EDGE shell NaN pglite {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell NaN postgres {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell NaN rust {"error":"Failed to convert js number to serde_json::Number"}
+273 |       const slug = 'notes/ext-edge-shell';
+274 |       const shell = await settle(() => engine.createSegmentedPageShell(slug, { ...pageMeta('Edge shell'), frontmatter: { v: value } }, { sourceId: 'default' }));
+275 |       if ('error' in shell) {
+276 |         console.log(`EDGE shell ${label} ${backend} ${JSON.stringify(shell)}`);
+277 |         const refused = { shell: 'refused' };
+278 |         expect(refused).toEqual(EDGE_SHELL[label] as never);
+                              ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "after": {
+-     "ok": "{"v":null}",
+-   },
+-   "before": {
+-     "ok": "{"v":null}",
+-   },
+-   "sealed": {
+-     "ok": undefined,
+-   },
+-   "shell": "ok",
++   "shell": "refused",
+  }
+
+- Expected  - 10
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:278:25)
+      at async withReopenStore (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:59:18)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through a segmented shell, seal and reopen [1870.93ms]
+EDGE put Infinity pglite {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put Infinity postgres {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put Infinity rust {"written":{"error":"Failed to convert js number to serde_json::Number"},"read":{"ok":"null"}}
+262 |       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+263 |         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
+264 |         const read = await settle(async () => JSON.stringify((await engine.getPage('notes/ext-edge'))?.frontmatter ?? null));
+265 |         console.log(`EDGE put ${label} ${backend} ${JSON.stringify({ written, read })}`);
+266 |         const out = { written: plain(written), read: plain(read) };
+267 |         expect(out).toEqual(EDGE_PUT[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "read": {
+-     "ok": "{"v":null}",
++     "ok": "null",
+    },
+    "written": {
+-     "ok": true,
++     "refused": true,
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:267:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through putPage and getPage [115.46ms]
+  Setting up brain schema (v350)...
+EDGE shell Infinity pglite {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell Infinity postgres {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell Infinity rust {"error":"Failed to convert js number to serde_json::Number"}
+273 |       const slug = 'notes/ext-edge-shell';
+274 |       const shell = await settle(() => engine.createSegmentedPageShell(slug, { ...pageMeta('Edge shell'), frontmatter: { v: value } }, { sourceId: 'default' }));
+275 |       if ('error' in shell) {
+276 |         console.log(`EDGE shell ${label} ${backend} ${JSON.stringify(shell)}`);
+277 |         const refused = { shell: 'refused' };
+278 |         expect(refused).toEqual(EDGE_SHELL[label] as never);
+                              ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "after": {
+-     "ok": "{"v":null}",
+-   },
+-   "before": {
+-     "ok": "{"v":null}",
+-   },
+-   "sealed": {
+-     "ok": undefined,
+-   },
+-   "shell": "ok",
++   "shell": "refused",
+  }
+
+- Expected  - 10
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:278:25)
+      at async withReopenStore (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:59:18)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through a segmented shell, seal and reopen [1923.87ms]
+EDGE put -Infinity pglite {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put -Infinity postgres {"written":{"ok":true},"read":{"ok":"{\"v\":null}"}}
+EDGE put -Infinity rust {"written":{"error":"Failed to convert js number to serde_json::Number"},"read":{"ok":"null"}}
+262 |       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+263 |         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
+264 |         const read = await settle(async () => JSON.stringify((await engine.getPage('notes/ext-edge'))?.frontmatter ?? null));
+265 |         console.log(`EDGE put ${label} ${backend} ${JSON.stringify({ written, read })}`);
+266 |         const out = { written: plain(written), read: plain(read) };
+267 |         expect(out).toEqual(EDGE_PUT[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "read": {
+-     "ok": "{"v":null}",
++     "ok": "null",
+    },
+    "written": {
+-     "ok": true,
++     "refused": true,
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:267:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through putPage and getPage [122.17ms]
+  Setting up brain schema (v350)...
+EDGE shell -Infinity pglite {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell -Infinity postgres {"sealed":{},"before":{"ok":"{\"v\":null}"},"after":{"ok":"{\"v\":null}"}}
+EDGE shell -Infinity rust {"error":"Failed to convert js number to serde_json::Number"}
+273 |       const slug = 'notes/ext-edge-shell';
+274 |       const shell = await settle(() => engine.createSegmentedPageShell(slug, { ...pageMeta('Edge shell'), frontmatter: { v: value } }, { sourceId: 'default' }));
+275 |       if ('error' in shell) {
+276 |         console.log(`EDGE shell ${label} ${backend} ${JSON.stringify(shell)}`);
+277 |         const refused = { shell: 'refused' };
+278 |         expect(refused).toEqual(EDGE_SHELL[label] as never);
+                              ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "after": {
+-     "ok": "{"v":null}",
+-   },
+-   "before": {
+-     "ok": "{"v":null}",
+-   },
+-   "sealed": {
+-     "ok": undefined,
+-   },
+-   "shell": "ok",
++   "shell": "refused",
+  }
+
+- Expected  - 10
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:278:25)
+      at async withReopenStore (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:59:18)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through a segmented shell, seal and reopen [1888.28ms]
+EDGE put undefined property pglite {"written":{"ok":true},"read":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE put undefined property postgres {"written":{"ok":true},"read":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE put undefined property rust {"written":{"ok":true},"read":{"ok":"{\"v\":{\"b\":1}}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined property) through putPage and getPage [119.37ms]
+  Setting up brain schema (v350)...
+EDGE shell undefined property pglite {"sealed":{},"before":{"ok":"{\"v\":{\"b\":1}}"},"after":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE shell undefined property postgres {"sealed":{},"before":{"ok":"{\"v\":{\"b\":1}}"},"after":{"ok":"{\"v\":{\"b\":1}}"}}
+EDGE shell undefined property rust {"sealed":{},"before":{"ok":"{\"v\":{\"b\":1}}"},"after":{"ok":"{\"v\":{\"b\":1}}"}}
+(pass) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined property) through a segmented shell, seal and reopen [1885.54ms]
+EDGE put undefined array item pglite {"written":{"ok":true},"read":{"ok":"{\"v\":[1,null,2]}"}}
+EDGE put undefined array item postgres {"written":{"ok":true},"read":{"ok":"{\"v\":[1,null,2]}"}}
+EDGE put undefined array item rust {"written":{"error":"undefined cannot be represented as a serde_json::Value"},"read":{"ok":"null"}}
+262 |       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+263 |         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
+264 |         const read = await settle(async () => JSON.stringify((await engine.getPage('notes/ext-edge'))?.frontmatter ?? null));
+265 |         console.log(`EDGE put ${label} ${backend} ${JSON.stringify({ written, read })}`);
+266 |         const out = { written: plain(written), read: plain(read) };
+267 |         expect(out).toEqual(EDGE_PUT[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "read": {
+-     "ok": "{"v":[1,null,2]}",
++     "ok": "null",
+    },
+    "written": {
+-     "ok": true,
++     "refused": true,
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:267:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through putPage and getPage [117.24ms]
+  Setting up brain schema (v350)...
+EDGE shell undefined array item pglite {"sealed":{},"before":{"ok":"{\"v\":[1,null,2]}"},"after":{"ok":"{\"v\":[1,null,2]}"}}
+EDGE shell undefined array item postgres {"sealed":{},"before":{"ok":"{\"v\":[1,null,2]}"},"after":{"ok":"{\"v\":[1,null,2]}"}}
+EDGE shell undefined array item rust {"error":"undefined cannot be represented as a serde_json::Value"}
+273 |       const slug = 'notes/ext-edge-shell';
+274 |       const shell = await settle(() => engine.createSegmentedPageShell(slug, { ...pageMeta('Edge shell'), frontmatter: { v: value } }, { sourceId: 'default' }));
+275 |       if ('error' in shell) {
+276 |         console.log(`EDGE shell ${label} ${backend} ${JSON.stringify(shell)}`);
+277 |         const refused = { shell: 'refused' };
+278 |         expect(refused).toEqual(EDGE_SHELL[label] as never);
+                              ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "after": {
+-     "ok": "{"v":[1,null,2]}",
+-   },
+-   "before": {
+-     "ok": "{"v":[1,null,2]}",
+-   },
+-   "sealed": {
+-     "ok": undefined,
+-   },
+-   "shell": "ok",
++   "shell": "refused",
+  }
+
+- Expected  - 10
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:278:25)
+      at async withReopenStore (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:59:18)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through a segmented shell, seal and reopen [1869.20ms]
+EDGE put lone surrogate pglite {"written":{"error":"invalid input syntax for type json"},"read":{"ok":"null"}}
+EDGE put lone surrogate postgres {"written":{"error":"invalid input syntax for type json"},"read":{"ok":"null"}}
+EDGE put lone surrogate rust {"written":{"ok":true},"read":{"ok":"{\"v\":\"�\"}"}}
+262 |       { methods: ['putPage', 'getPage'] }, async (engine, backend) => {
+263 |         const written = await settle(async () => { await engine.putPage('notes/ext-edge', { type: 'note', title: 'Edge', compiled_truth: 'edge', timeline: '', frontmatter: { v: value } }); return true; });
+264 |         const read = await settle(async () => JSON.stringify((await engine.getPage('notes/ext-edge'))?.frontmatter ?? null));
+265 |         console.log(`EDGE put ${label} ${backend} ${JSON.stringify({ written, read })}`);
+266 |         const out = { written: plain(written), read: plain(read) };
+267 |         expect(out).toEqual(EDGE_PUT[label] as never);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "read": {
+-     "ok": "null",
++     "ok": "{"v":"�"}",
+    },
+    "written": {
+-     "refused": true,
++     "ok": true,
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:267:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through putPage and getPage [105.70ms]
+  Setting up brain schema (v350)...
+EDGE shell lone surrogate pglite {"error":"invalid input syntax for type json"}
+EDGE shell lone surrogate postgres {"error":"invalid input syntax for type json"}
+EDGE shell lone surrogate rust {"sealed":{},"before":{"ok":"{\"v\":\"�\"}"},"after":{"ok":"{\"v\":\"�\"}"}}
+282 |       const before = await settle(async () => JSON.stringify((await engine.getPage(slug))?.frontmatter ?? null));
+283 |       await engine.reconnect();
+284 |       const after = await settle(async () => JSON.stringify((await engine.getPage(slug))?.frontmatter ?? null));
+285 |       console.log(`EDGE shell ${label} ${backend} ${JSON.stringify({ sealed, before, after })}`);
+286 |       const out = { shell: 'ok', sealed: plain(sealed), before: plain(before), after: plain(after) };
+287 |       expect(out).toEqual(EDGE_SHELL[label] as never);
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "shell": "refused",
++   "after": {
++     "ok": "{"v":"�"}",
++   },
++   "before": {
++     "ok": "{"v":"�"}",
++   },
++   "sealed": {
++     "ok": undefined,
++   },
++   "shell": "ok",
+  }
+
+- Expected  - 1
++ Received  + 10
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:287:19)
+      at async withReopenStore (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-final-red-ext.test.ts:59:18)
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through a segmented shell (refused on SQL) [1708.72ms]
+[pglite arm] test/engine-parity/part8-rawvalue-final-red-ext.test.ts: 22 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-rawvalue-final-red-ext.test.ts: 22 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-rawvalue-final-red-ext.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+AUDIT config first pglite {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"hello"}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"hello"}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config first postgres {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"hello"}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"hello"}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config first rust {"update":{"ok":true},"listLocalPathSources":{"error":"The Rust store could not complete listLocalPathSources: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"listSourceRecords":{"error":"The Rust store could not complete listSourceRecords: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readPlainSyncSource":{"error":"The Rust store could not complete readPlainSyncSource: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readGitGapSourceRow":{"error":"The Rust store could not complete readGitGapSourceRow: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readGitGapSourceRows":{"error":"The Rust store could not complete readGitGapSourceRows: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"}}
+94 |           readPlainSyncSource: await settle(async () => (await engine.readPlainSyncSource(id))?.config),
+95 |           readGitGapSourceRow: await settle(async () => (await engine.readGitGapSourceRow(id))?.local_path),
+96 |           readGitGapSourceRows: await settle(async () => JSON.parse(JSON.stringify(await engine.readGitGapSourceRows(id, ['frontmatter'], 'sync-hold')))),
+97 |         };
+98 |         report('config', name, backend, out);
+99 |         expect(out).toEqual({
+                         ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listLocalPathSources": {
+-     "ok": [
+-       "/var/brain/audit-cfg",
+-     ],
++     "error": "The Rust store could not complete listLocalPathSources: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "listSourceRecords": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "hello",
+-     },
++     "error": "The Rust store could not complete listSourceRecords: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readGitGapSourceRow": {
+-     "ok": "/var/brain/audit-cfg",
++     "error": "The Rust store could not complete readGitGapSourceRow: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readGitGapSourceRows": {
+-     "ok": {
+-       "fencePageMissing": 0,
+-       "holds": [],
+-       "links": [],
+-       "parked": [],
+-       "unfenced": 0,
+-     },
++     "error": "The Rust store could not complete readGitGapSourceRows: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readPlainSyncSource": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "hello",
+-     },
++     "error": "The Rust store could not complete readPlainSyncSource: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "update": {
+      "ok": true,
+    },
+  }
+
+- Expected  - 17
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:99:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a source config holding the reserved key (first) is read by the served source callers [197.35ms]
+AUDIT write_origin first pglite {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin first postgres {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin first rust {"write":{"error":"gbrain.write_origin is not JSON: expected value at line 1 column 1"},"readSourcesNotReadable":{"ok":false}}
+125 |         if (backend !== 'rust') {
+126 |           const [row] = await engine.executeRaw<{ write_origin: unknown }>('SELECT write_origin FROM pages WHERE slug = $1', [slug]);
+127 |           const stored = typeof row?.write_origin === 'string' ? JSON.parse(row.write_origin) : row?.write_origin;
+128 |           expect(stored).toEqual(shape);
+129 |         }
+130 |         expect(out).toEqual({ write: { ok: true }, readSourcesNotReadable: { ok: true } });
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "readSourcesNotReadable": {
+-     "ok": true,
++     "ok": false,
+    },
+    "write": {
+-     "ok": true,
++     "error": "gbrain.write_origin is not JSON: expected value at line 1 column 1",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:130:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a page write origin holding the reserved key (first) is read by readSourcesNotReadable [110.86ms]
+AUDIT frontmatter first pglite {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+AUDIT frontmatter first postgres {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+AUDIT frontmatter first rust {"write":{"ok":true},"listSourcePathPages":{"error":"The Rust store could not complete listSourcePathPages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"getPage":{"ok":{"$serde_json::private::RawValue":"hello"}}}
+140 |           write: await settle(async () => { await engine.putPage('notes/audit-fm', { type: 'note', title: 'Audit fm', compiled_truth: 'fm', timeline: '', frontmatter: shape, source_path: 'notes/audit-fm.md' } as never, { sourceId: 'audit-fm' }); return true; }),
+141 |           listSourcePathPages: await settle(async () => (await engine.listSourcePathPages('audit-fm')).map((r) => ({ ...r }))),
+142 |           getPage: await settle(async () => (await engine.getPage('notes/audit-fm', { sourceId: 'audit-fm' }))?.frontmatter),
+143 |         };
+144 |         report('frontmatter', name, backend, out);
+145 |         expect(out).toEqual({
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "getPage": {
+      "ok": {
+        "$serde_json::private::RawValue": "hello",
+      },
+    },
+    "listSourcePathPages": {
+-     "ok": [
+-       {
+-         "slug": "notes/audit-fm",
+-         "source_path": "notes/audit-fm.md",
+-       },
+-     ],
++     "error": "The Rust store could not complete listSourcePathPages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "write": {
+      "ok": true,
+    },
+  }
+
+- Expected  - 6
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:145:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a page frontmatter holding the reserved key (first) is read by listSourcePathPages [111.75ms]
+AUDIT config zero pglite {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"0"}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"0"}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config zero postgres {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"0"}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"0"}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config zero rust {"update":{"ok":true},"listLocalPathSources":{"error":"The Rust store could not complete listLocalPathSources: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"listSourceRecords":{"error":"The Rust store could not complete listSourceRecords: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readPlainSyncSource":{"error":"The Rust store could not complete readPlainSyncSource: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readGitGapSourceRow":{"error":"The Rust store could not complete readGitGapSourceRow: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"readGitGapSourceRows":{"error":"The Rust store could not complete readGitGapSourceRows: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"}}
+94 |           readPlainSyncSource: await settle(async () => (await engine.readPlainSyncSource(id))?.config),
+95 |           readGitGapSourceRow: await settle(async () => (await engine.readGitGapSourceRow(id))?.local_path),
+96 |           readGitGapSourceRows: await settle(async () => JSON.parse(JSON.stringify(await engine.readGitGapSourceRows(id, ['frontmatter'], 'sync-hold')))),
+97 |         };
+98 |         report('config', name, backend, out);
+99 |         expect(out).toEqual({
+                         ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listLocalPathSources": {
+-     "ok": [
+-       "/var/brain/audit-cfg",
+-     ],
++     "error": "The Rust store could not complete listLocalPathSources: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "listSourceRecords": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "0",
+-     },
++     "error": "The Rust store could not complete listSourceRecords: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readGitGapSourceRow": {
+-     "ok": "/var/brain/audit-cfg",
++     "error": "The Rust store could not complete readGitGapSourceRow: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readGitGapSourceRows": {
+-     "ok": {
+-       "fencePageMissing": 0,
+-       "holds": [],
+-       "links": [],
+-       "parked": [],
+-       "unfenced": 0,
+-     },
++     "error": "The Rust store could not complete readGitGapSourceRows: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "readPlainSyncSource": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "0",
+-     },
++     "error": "The Rust store could not complete readPlainSyncSource: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "update": {
+      "ok": true,
+    },
+  }
+
+- Expected  - 17
++ Received  + 5
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:99:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a source config holding the reserved key (zero) is read by the served source callers [94.47ms]
+AUDIT write_origin zero pglite {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin zero postgres {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin zero rust {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+(pass) engine parity: part 8 reserved-key audit gaps > audit gap: a page write origin holding the reserved key (zero) is read by readSourcesNotReadable [98.52ms]
+AUDIT frontmatter zero pglite {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"0"}}}
+AUDIT frontmatter zero postgres {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"0"}}}
+AUDIT frontmatter zero rust {"write":{"ok":true},"listSourcePathPages":{"error":"The Rust store could not complete listSourcePathPages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2"},"getPage":{"ok":{"$serde_json::private::RawValue":"0"}}}
+140 |           write: await settle(async () => { await engine.putPage('notes/audit-fm', { type: 'note', title: 'Audit fm', compiled_truth: 'fm', timeline: '', frontmatter: shape, source_path: 'notes/audit-fm.md' } as never, { sourceId: 'audit-fm' }); return true; }),
+141 |           listSourcePathPages: await settle(async () => (await engine.listSourcePathPages('audit-fm')).map((r) => ({ ...r }))),
+142 |           getPage: await settle(async () => (await engine.getPage('notes/audit-fm', { sourceId: 'audit-fm' }))?.frontmatter),
+143 |         };
+144 |         report('frontmatter', name, backend, out);
+145 |         expect(out).toEqual({
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "getPage": {
+      "ok": {
+        "$serde_json::private::RawValue": "0",
+      },
+    },
+    "listSourcePathPages": {
+-     "ok": [
+-       {
+-         "slug": "notes/audit-fm",
+-         "source_path": "notes/audit-fm.md",
+-       },
+-     ],
++     "error": "The Rust store could not complete listSourcePathPages: a stored record is not valid JSON: unsupported nesting of RawValue at line 1 column 2",
+    },
+    "write": {
+      "ok": true,
+    },
+  }
+
+- Expected  - 6
++ Received  + 1
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:145:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a page frontmatter holding the reserved key (zero) is read by listSourcePathPages [107.37ms]
+AUDIT config nested pglite {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}},"readPlainSyncSource":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config nested postgres {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}},"readPlainSyncSource":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config nested rust {"update":{"error":"updateSourceConfig patch: expected value at line 1 column 1"},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{}},"readPlainSyncSource":{"ok":{}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+94 |           readPlainSyncSource: await settle(async () => (await engine.readPlainSyncSource(id))?.config),
+95 |           readGitGapSourceRow: await settle(async () => (await engine.readGitGapSourceRow(id))?.local_path),
+96 |           readGitGapSourceRows: await settle(async () => JSON.parse(JSON.stringify(await engine.readGitGapSourceRows(id, ['frontmatter'], 'sync-hold')))),
+97 |         };
+98 |         report('config', name, backend, out);
+99 |         expect(out).toEqual({
+                         ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "listLocalPathSources": {
+      "ok": [
+        "/var/brain/audit-cfg",
+      ],
+    },
+    "listSourceRecords": {
+-     "ok": {
+-       "data": {
+-         "$serde_json::private::RawValue": "hello",
+-       },
+-     },
++     "ok": {},
+    },
+    "readGitGapSourceRow": {
+      "ok": "/var/brain/audit-cfg",
+    },
+    "readGitGapSourceRows": {
+      "ok": {
+        "fencePageMissing": 0,
+        "holds": [],
+        "links": [],
+        "parked": [],
+        "unfenced": 0,
+      },
+    },
+    "readPlainSyncSource": {
+-     "ok": {
+-       "data": {
+-         "$serde_json::private::RawValue": "hello",
+-       },
+-     },
++     "ok": {},
+    },
+    "update": {
+-     "ok": true,
++     "error": "updateSourceConfig patch: expected value at line 1 column 1",
+    },
+  }
+
+- Expected  - 11
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:99:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a source config holding the reserved key (nested) is read by the served source callers [94.19ms]
+AUDIT write_origin nested pglite {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin nested postgres {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin nested rust {"write":{"error":"gbrain.write_origin is not JSON: expected value at line 1 column 1"},"readSourcesNotReadable":{"ok":false}}
+125 |         if (backend !== 'rust') {
+126 |           const [row] = await engine.executeRaw<{ write_origin: unknown }>('SELECT write_origin FROM pages WHERE slug = $1', [slug]);
+127 |           const stored = typeof row?.write_origin === 'string' ? JSON.parse(row.write_origin) : row?.write_origin;
+128 |           expect(stored).toEqual(shape);
+129 |         }
+130 |         expect(out).toEqual({ write: { ok: true }, readSourcesNotReadable: { ok: true } });
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "readSourcesNotReadable": {
+-     "ok": true,
++     "ok": false,
+    },
+    "write": {
+-     "ok": true,
++     "error": "gbrain.write_origin is not JSON: expected value at line 1 column 1",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:130:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a page write origin holding the reserved key (nested) is read by readSourcesNotReadable [94.29ms]
+AUDIT frontmatter nested pglite {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}}}
+AUDIT frontmatter nested postgres {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"data":{"$serde_json::private::RawValue":"hello"}}}}
+AUDIT frontmatter nested rust {"write":{"error":"putPage page: expected value at line 1 column 1"},"listSourcePathPages":{"ok":[]},"getPage":{}}
+140 |           write: await settle(async () => { await engine.putPage('notes/audit-fm', { type: 'note', title: 'Audit fm', compiled_truth: 'fm', timeline: '', frontmatter: shape, source_path: 'notes/audit-fm.md' } as never, { sourceId: 'audit-fm' }); return true; }),
+141 |           listSourcePathPages: await settle(async () => (await engine.listSourcePathPages('audit-fm')).map((r) => ({ ...r }))),
+142 |           getPage: await settle(async () => (await engine.getPage('notes/audit-fm', { sourceId: 'audit-fm' }))?.frontmatter),
+143 |         };
+144 |         report('frontmatter', name, backend, out);
+145 |         expect(out).toEqual({
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "getPage": {
+-     "ok": {
+-       "data": {
+-         "$serde_json::private::RawValue": "hello",
+-       },
+-     },
++     "ok": undefined,
+    },
+    "listSourcePathPages": {
+-     "ok": [
+-       {
+-         "slug": "notes/audit-fm",
+-         "source_path": "notes/audit-fm.md",
+-       },
+-     ],
++     "ok": [],
+    },
+    "write": {
+-     "ok": true,
++     "error": "putPage page: expected value at line 1 column 1",
+    },
+  }
+
+- Expected  - 12
++ Received  + 3
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:145:21)
+      at async checkRustArm (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a page frontmatter holding the reserved key (nested) is read by listSourcePathPages [94.41ms]
+AUDIT config beside pglite {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config beside postgres {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+AUDIT config beside rust {"update":{"ok":true},"listLocalPathSources":{"ok":["/var/brain/audit-cfg"]},"listSourceRecords":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readPlainSyncSource":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}},"readGitGapSourceRow":{"ok":"/var/brain/audit-cfg"},"readGitGapSourceRows":{"ok":{"unfenced":0,"fencePageMissing":0,"links":[],"holds":[],"parked":[]}}}
+(pass) engine parity: part 8 reserved-key audit gaps > audit gap: a source config holding the reserved key (beside) is read by the served source callers [106.38ms]
+AUDIT write_origin beside pglite {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin beside postgres {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+AUDIT write_origin beside rust {"write":{"ok":true},"readSourcesNotReadable":{"ok":true}}
+(pass) engine parity: part 8 reserved-key audit gaps > audit gap: a page write origin holding the reserved key (beside) is read by readSourcesNotReadable [92.11ms]
+AUDIT frontmatter beside pglite {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+AUDIT frontmatter beside postgres {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+AUDIT frontmatter beside rust {"write":{"ok":true},"listSourcePathPages":{"ok":[{"slug":"notes/audit-fm","source_path":"notes/audit-fm.md"}]},"getPage":{"ok":{"$serde_json::private::RawValue":"hello","a-key-that-is-longer-than-the-reserved-name":1}}}
+(pass) engine parity: part 8 reserved-key audit gaps > audit gap: a page frontmatter holding the reserved key (beside) is read by listSourcePathPages [117.27ms]
+AUDIT seeded config {"pglite":{"error":"seed refused: sources row 0: seed sources.config: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""},"postgres":{"error":"seed refused: sources row 0: seed sources.config: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""}}
+202 |           rmSync(dir, { recursive: true, force: true });
+203 |         }
+204 |       }
+205 |       console.log(`AUDIT seeded ${field} ${JSON.stringify(seededFrom)}`);
+206 |       // Every primary is seeded before the check, so a red run names each one.
+207 |       expect(seededFrom).toEqual(expected);
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "pglite": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "hello",
+-       "a-key-that-is-longer-than-the-reserved-name": 1,
+-     },
++     "error": "seed refused: sources row 0: seed sources.config: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+    "postgres": {
+-     "ok": {
+-       "$serde_json::private::RawValue": "hello",
+-       "a-key-that-is-longer-than-the-reserved-name": 1,
+-     },
++     "error": "seed refused: sources row 0: seed sources.config: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+  }
+
+- Expected  - 8
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:207:26)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a Rust store seeded from each SQL primary reads a config whose reserved key is first only after jsonb ordering [1148.01ms]
+AUDIT seeded write_origin {"pglite":{"error":"seed refused: pages row 0: seed pages.write_origin: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""},"postgres":{"error":"seed refused: pages row 0: seed pages.write_origin: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""}}
+202 |           rmSync(dir, { recursive: true, force: true });
+203 |         }
+204 |       }
+205 |       console.log(`AUDIT seeded ${field} ${JSON.stringify(seededFrom)}`);
+206 |       // Every primary is seeded before the check, so a red run names each one.
+207 |       expect(seededFrom).toEqual(expected);
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "pglite": {
+-     "ok": true,
++     "error": "seed refused: pages row 0: seed pages.write_origin: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+    "postgres": {
+-     "ok": true,
++     "error": "seed refused: pages row 0: seed pages.write_origin: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:207:26)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a Rust store seeded from each SQL primary reads a write_origin whose reserved key is first only after jsonb ordering [1175.43ms]
+AUDIT seeded frontmatter {"pglite":{"error":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""},"postgres":{"error":"seed refused: pages row 0: seed pages.frontmatter: cannot read \"{\\\"$serde_json::private::RawValue\\\": \\\"hello\\\", \\\"a-key-that-is-longer-than-the-reserved-name\\\": 1}\""}}
+202 |           rmSync(dir, { recursive: true, force: true });
+203 |         }
+204 |       }
+205 |       console.log(`AUDIT seeded ${field} ${JSON.stringify(seededFrom)}`);
+206 |       // Every primary is seeded before the check, so a red run names each one.
+207 |       expect(seededFrom).toEqual(expected);
+                               ^
+error: expect(received).toEqual(expected)
+
+  {
+    "pglite": {
+-     "ok": [
+-       {
+-         "slug": "notes/audit-seed",
+-         "source_path": "notes/audit-seed.md",
+-       },
+-     ],
++     "error": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+    "postgres": {
+-     "ok": [
+-       {
+-         "slug": "notes/audit-seed",
+-         "source_path": "notes/audit-seed.md",
+-       },
+-     ],
++     "error": "seed refused: pages row 0: seed pages.frontmatter: cannot read "{\"$serde_json::private::RawValue\": \"hello\", \"a-key-that-is-longer-than-the-reserved-name\": 1}"",
+    },
+  }
+
+- Expected  - 12
++ Received  + 2
+
+      at <anonymous> (/var/tmp/p8/wt-c1/test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts:207:26)
+(fail) engine parity: part 8 reserved-key audit gaps > audit gap: a Rust store seeded from each SQL primary reads a frontmatter whose reserved key is first only after jsonb ordering [1159.36ms]
+[pglite arm] test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts: 12 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 11 pass
+ 34 fail
+ 309 expect() calls
+Ran 45 tests across 3 files. [34.59s]
+=== TOTAL: 11 pass, 34 fail, rc=1 (3 shared + 0 serial processes)

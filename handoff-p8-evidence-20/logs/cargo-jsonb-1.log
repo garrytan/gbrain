@@ -1,0 +1,118 @@
+   Compiling cfg-if v1.0.5
+   Compiling typenum v1.20.1
+   Compiling rand_core v0.10.1
+   Compiling libc v0.2.191
+   Compiling serde_core v1.0.230
+   Compiling hashbrown v0.17.1
+   Compiling cpufeatures v0.3.1
+   Compiling equivalent v1.0.3
+   Compiling serde_json v1.0.157
+   Compiling num-traits v0.2.19
+   Compiling zmij v1.0.23
+   Compiling tinyvec v1.13.3
+   Compiling chacha20 v0.10.2
+   Compiling rand_xorshift v0.5.0
+   Compiling regex-syntax v0.8.12
+   Compiling bitflags v2.13.2
+   Compiling foldhash v0.2.0
+   Compiling generic-array v0.14.7
+   Compiling indexmap v2.14.2
+   Compiling unarray v0.1.4
+   Compiling core_detect v1.0.0
+   Compiling memchr v2.8.3
+   Compiling cpufeatures v0.2.17
+   Compiling itoa v1.0.19
+   Compiling unicode-normalization v0.1.26
+   Compiling gbrain-sim v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-sim)
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling getrandom v0.4.3
+   Compiling digest v0.10.7
+   Compiling getrandom v0.3.4
+   Compiling rand v0.10.4
+   Compiling sha2 v0.10.9
+   Compiling redb v4.6.0
+   Compiling serde v1.0.230
+   Compiling proptest v1.12.0
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-store)
+warning: unused import: `serde_json::Value`
+  --> crates/gbrain-store/src/write_trust.rs:49:5
+   |
+49 | use serde_json::Value;
+   |     ^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused import: `serde::Serialize`
+   --> crates/gbrain-store/src/jsonb/plain.rs:120:9
+    |
+120 |     use serde::Serialize;
+    |         ^^^^^^^^^^^^^^^^
+
+warning: function `de_map` is never used
+  --> crates/gbrain-store/src/jsonb/plain.rs:77:15
+   |
+77 | pub(crate) fn de_map<'de, D: Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
+   |               ^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `gbrain-store` (lib test) generated 3 warnings (run `cargo fix --lib -p gbrain-store --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 21s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/a33c06507e6ddbd7/out/gbrain_store-a33c06507e6ddbd7)
+
+running 51 tests
+test cli_reads::export::tests::timestamps_take_the_jsonb_form ... ok
+test cli_reads::pg_jsonb::tests::an_exponent_at_the_i64_limits_is_refused_without_overflow ... ok
+test cli_reads::pg_jsonb::tests::numbers_print_as_postgres_numeric_prints_them ... ok
+test facts::fence::tests::the_jsonb_time_trims_the_fraction_and_writes_the_offset_in_full ... ok
+test cli_reads::pg_jsonb::tests::text_orders_keys_keeps_the_last_duplicate_and_the_number_digits ... ok
+test identity_reviews::tests::jsonb_orders_shorter_keys_first ... ok
+test cli_reads::pg_jsonb::tests::numbers_past_postgres_numeric_range_are_refused ... ok
+test cli_reads::pg_text::tests::jsonb_text_matches_postgres_output ... ok
+test jobs::oauth_clients::tests::a_jsonb_time_has_the_offset_and_no_trailing_zeros ... ok
+test jobs::checks::tests::jsonb_has_matches_object_keys_array_strings_and_string_scalars ... ok
+test jsonb::tests::a_null_option_decodes_as_none ... ok
+test jsonb::tests::a_page_input_keeps_a_reserved_key_holding_an_object ... ok
+test jsonb::plain::tests::rawvalue_key_is_plain_at_every_depth_and_keeps_its_byte_count ... ok
+test jsonb::plain::tests::an_exact_column_keeps_plain_keys_and_exact_numeric_digits ... ok
+test jsonb::tests::a_tie_between_two_shortest_texts_takes_the_even_digit_as_javascript_does ... ok
+test jsonb::tests::compares_bytes_not_chars_for_equal_lengths ... ok
+test jsonb::tests::arrow_text_reads_as_postgres ... ok
+test jsonb::plain::tests::an_exact_column_with_a_first_reserved_key_round_trips_from_text_and_from_a_value ... ok
+test jsonb::tests::orders_keys_by_length_then_bytes_at_every_depth ... ok
+test jsonb::tests::decode_helpers_order_each_field ... ok
+test jsonb_exact::tests::a_kept_integer_survives_a_reopen_that_reads_serde_text_one_bit_off ... ok
+test jsonb_exact::tests::a_change_in_place_keeps_the_digits_of_every_number_it_did_not_touch ... ok
+test jsonb_exact::tests::a_number_spelled_as_serde_spells_an_f64_is_not_kept ... ok
+test jsonb_exact::tests::a_kept_scale_equals_the_integer_it_reads_as ... ok
+test jsonb_exact::tests::a_value_that_loses_nothing_keeps_no_text_and_stores_as_before ... ok
+test jsonb_exact::tests::a_stored_record_keeps_the_digits_across_a_reopen ... ok
+test jsonb_exact::tests::an_adjacent_integer_replaces_the_kept_one_and_survives_a_reopen ... ok
+test jsonb_exact::tests::field_text_is_the_arrow_text_with_postgres_digits ... ok
+test jsonb_exact::tests::equality_counts_kept_digits_but_not_scale ... ok
+test jsonb_exact::tests::equality_is_by_value_and_a_new_value_keeps_no_text ... ok
+test jsonb_exact::tests::part8_r2_nested_reserved_key_beside_serde_spelled_float_keeps_no_text ... ok
+test jsonb_exact::tests::part8_r2_nested_reserved_key_with_max_float_keeps_no_text ... ok
+test jsonb_exact::tests::part8_reserved_key_beside_lost_digits_keeps_text_directly ... ok
+test jsonb_exact::tests::postgres_text_with_lost_digits_is_kept_and_printed ... ok
+test jsonb_exact::tests::the_scan_flags_only_numbers_outside_strings_that_print_other_digits ... ok
+test persistence::connector_attempts::tests::first_field_reads_like_the_jsonb_arrow ... ok
+test page_ops::tests::json_text_is_the_jsonb_text_form ... ok
+test jsonb_exact::tests::set_gives_the_key_the_new_digits_and_keeps_every_other_key ... ok
+test persistence::retention_purge::tests::jsonb_concat_merges_objects_and_wraps_the_rest_as_postgres_does ... ok
+test persistence::sync_conversions::tests::jsonb_concat_follows_the_postgres_operator ... ok
+test persistence::sync_run_reads::tests::jsonb_timestamptz_matches_to_jsonb ... ok
+test timeline_queries::tests::jsonb_text_orders_keys_by_length_then_bytes ... ok
+test trust::derivation::tests::jsonb_key_test_matches_object_keys_array_strings_and_scalars ... ok
+test write_scope::tests::an_object_or_string_scope_reads_as_jsonb_containment ... ok
+test jsonb::tests::a_page_reads_and_answers_its_frontmatter_in_jsonb_order ... ok
+test generations::tests::the_purge_probe_reads_the_preserved_jsonb_text_with_its_digits ... ok
+test cli_reads::export::tests::export_rows_give_frontmatter_keys_in_jsonb_order ... ok
+test persistence::trust_scan_cursor::tests::the_cursor_reads_null_until_written_then_the_object_in_jsonb_key_order ... ok
+test generations::tests::the_text_scrub_matches_the_lowered_jsonb_text ... ok
+test persistence::sync_pass_pages::tests::a_record_that_repeats_the_page_folds_to_flags_and_parsers_compare_as_jsonb ... ok
+test generations::repair::tests::the_held_list_sizes_a_proposal_as_jsonb_array_length_does ... ok
+
+test result: ok. 51 passed; 0 failed; 0 ignored; 0 measured; 1759 filtered out; finished in 0.02s
+

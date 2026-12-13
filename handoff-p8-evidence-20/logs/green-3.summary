@@ -1,0 +1,25 @@
+rc=1
+[rust arm] test/engine-parity/part8-rawvalue-final-red.test.ts: 4 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through putPage and getPage [90.44ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through a segmented shell, seal and reopen [1888.41ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through putPage and getPage [107.77ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through a segmented shell, seal and reopen [1915.93ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through putPage and getPage [109.56ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through a segmented shell, seal and reopen [1899.23ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through putPage and getPage [107.59ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through a segmented shell, seal and reopen [1858.47ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through putPage and getPage [103.57ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through a segmented shell (refused on SQL) [1716.94ms]
+[rust arm] test/engine-parity/part8-rawvalue-final-red-ext.test.ts: 10 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+[rust arm] test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts: 12 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through putPage and getPage [90.44ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (NaN) through a segmented shell, seal and reopen [1888.41ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through putPage and getPage [107.77ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (Infinity) through a segmented shell, seal and reopen [1915.93ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through putPage and getPage [109.56ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (-Infinity) through a segmented shell, seal and reopen [1899.23ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through putPage and getPage [107.59ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (undefined array item) through a segmented shell, seal and reopen [1858.47ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through putPage and getPage [103.57ms]
+(fail) engine parity: part 8 RawValue final red cases, extension > ext edge: a frontmatter value (lone surrogate) through a segmented shell (refused on SQL) [1716.94ms]
+=== TOTAL: 35 pass, 10 fail, rc=1 (3 shared + 0 serial processes)

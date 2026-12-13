@@ -1,0 +1,37 @@
+    Checking gbrain-store v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-store)
+    Checking gbrain-sim v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-sim)
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-napi)
+error: manual implementation of `.is_multiple_of()`
+   --> crates/gbrain-store/src/jsonb.rs:216:59
+    |
+216 |     let even = |t: &str| t.bytes().last().is_some_and(|d| (d - b'0') % 2 == 0);
+    |                                                           ^^^^^^^^^^^^^^^^^^^ help: replace with: `(d - b'0').is_multiple_of(2)`
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#manual_is_multiple_of
+    = note: `-D clippy::manual-is-multiple-of` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::manual_is_multiple_of)]`
+
+error: this `if` statement can be collapsed
+    --> crates/gbrain-store/src/jobs.rs:1981:5
+     |
+1981 | /     if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&at) {
+1982 | |         if let Ok(at) = i64::try_from(at) {
+1983 | |             return Ok(at);
+1984 | |         }
+1985 | |     }
+     | |_____^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+     = note: `-D clippy::collapsible-if` implied by `-D warnings`
+     = help: to override `-D warnings` add `#[allow(clippy::collapsible_if)]`
+help: collapse nested if block
+     |
+1981 ~     if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&at)
+1982 ~         && let Ok(at) = i64::try_from(at) {
+1983 |             return Ok(at);
+1984 ~         }
+     |
+
+error: could not compile `gbrain-store` (lib) due to 2 previous errors
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `gbrain-store` (lib test) due to 2 previous errors
