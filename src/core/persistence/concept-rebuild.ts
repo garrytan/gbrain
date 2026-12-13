@@ -48,6 +48,20 @@ const STATED_LABEL_KEYS: readonly string[] = [...Object.keys(PRIVACY_ALIASES), '
 const DERIVED_LINK_SOURCES = ['markdown', 'frontmatter', 'mentions', 'wikilink-resolved', 'concept-provenance'];
 
 /**
+ * A link row that carries no `link_type` states no relationship: it is the residue of a bulk edge-writing pass
+ * (a wikilink-append campaign, or a caller's untyped `add_link`), not a claim a person or an agent made about the page.
+ *
+ * `add_link` defaults `link_source` to 'manual' and `link_type` to empty, so an untyped 'manual' row is what a script
+ * that did not choose a verb leaves behind. Counting those as *stated* keeps a page held forever over links nobody
+ * wrote on purpose: on this brain 809 of the 811 'manual' edges pointing at a retired concept carry no type at all
+ * (the rest are 2 typed `relates_to`), and the same holds across the graph (6,338 of 7,852 'manual' rows are untyped).
+ *
+ * A TYPED 'manual' edge is still a stated claim and still holds the page — this changes nothing for the edges a person
+ * or an agent deliberately typed.
+ */
+const TYPED_LINK_STATES_STATED = true;
+
+/**
  * Every store a hard purge of a page removes rows from, keyed as the purge receipt names them
  * (test/concept-purge-rebuild-9653.test.ts fails on a receipt key missing here). `stated`: a row there was stated by a
  * person or an agent, and a concept with one is never rebuilt (statedKinds checks each). `derived`: rows built from the
@@ -104,7 +118,8 @@ const STATED_SQL = `SELECT array_remove(ARRAY[
   CASE WHEN EXISTS (SELECT 1 FROM takes t WHERE t.page_id = $1) THEN 'takes' END,
   CASE WHEN EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = $1) THEN 'timeline_entries' END,
   CASE WHEN EXISTS (SELECT 1 FROM links l WHERE (l.to_page_id = $1 OR l.from_page_id = $1) AND l.link_source IS NOT NULL
-    AND l.link_source <> ALL($4::text[])) THEN 'links' END,
+    AND l.link_source <> ALL($4::text[])
+    AND (NOT ${TYPED_LINK_STATES_STATED} OR coalesce(l.link_type, '') <> '')) THEN 'links' END,
   CASE WHEN EXISTS (SELECT 1 FROM tags t WHERE t.page_id = $1) THEN 'tags' END,
   CASE WHEN EXISTS (SELECT 1 FROM files x WHERE x.page_id = $1) THEN 'files' END,
   CASE WHEN EXISTS (SELECT 1 FROM page_aliases a WHERE a.source_id = $2 AND a.slug = $3) THEN 'page_aliases' END,
