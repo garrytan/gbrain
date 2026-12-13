@@ -317,6 +317,7 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   { name: 'pricing', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/pricing.ts') },
   { name: 'policy', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/policy.ts') },
   { name: 'ledger', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/ledger.ts') },
+  { name: 'episodes', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, json: 'document', skipStartupHooks: true, load: () => import('./commands/episodes.ts') },
   { name: 'migrate', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/migrate.ts') },
   { name: 'retrieval-upgrade', phase: 'post-connect', thinClient: 'refuse', selfHelp: true, load: () => import('./commands/retrieval-upgrade.ts') },
   // selfHelp: #3686 (the #578 residue): eval / storage / reindex each ship real usage — eval's

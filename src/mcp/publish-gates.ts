@@ -1,77 +1,89 @@
-/**
- * Publish-gate resolution for the honest tools/list (WP1).
- *
- * Ops carrying `Operation.publishGateKey` are callable by remote callers only
- * when the named config gate resolves true. Before this module, the gates
- * fired only inside handlers, so gated tools were LISTED unconditionally and
- * denied at call time — the "worse than omitting them, looks broken" consumer
- * complaint. Network transports now consult this resolver per tools/list
- * request (config flips take effect on the next list, no restart — the
- * per-POST stateless server makes that free).
- *
- * Resolution per key is dual-plane, matching `readMcpPublishSkills`
- * (src/core/skill-catalog.ts): DB plane (`engine.getConfig`) wins, file plane
- * (`config.mcp.*`) is the fallback, absent on both = false. A FAILED gate
- * read also resolves false — hide-on-doubt matches the default-off consent
- * posture, and listing-on-doubt would recreate the listed-but-denied
- * complaint. This helper never throws and never fails a tools/list.
- */
-
 import type { BrainEngine } from '../core/engine.ts';
 import type { GBrainConfig } from '../core/config.ts';
-import type { OperationMeta } from '../core/ops/contract.ts';
+import type { AuthInfo, OperationMeta } from '../core/ops/contract.ts';
 import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
+import { ALL_SOURCES, NO_SOURCES, isValidSourceId } from '../core/source-id.ts';
+import { operationScopesAllowed } from '../core/scope.ts';
 import { wakeshiftPublished } from '../core/wakeshift/config.ts';
 
 export type PublishGateKey = NonNullable<OperationMeta['publishGateKey']>;
 
-/** Every config key a DB-first publish gate reads; `config get` resolves these DB-first like the gate (#5358). Wakeshift's has no config key. */
-export const PUBLISH_GATE_KEYS: ReadonlySet<PublishGateKey> = new Set(OPERATION_MANIFEST.flatMap(op => (op.publishGateKey && op.publishGateKey !== 'mcp.publish_wakeshift' ? [op.publishGateKey] : [])));
+export const EPISODE_QUERY_OP_NAME = 'episode_query' as const;
+export const EPISODES_PUBLISH_GATE_KEY: PublishGateKey = 'mcp.publish_episodes';
 
-/**
- * Gates that default ON for the owner's stdio pipe when neither plane sets
- * them (agent contract v1, F7): the read-only advisor is coaching the local
- * agent should see; remote HTTP stays opt-in. An explicit `false` wins.
- */
+const PRINCIPAL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export const PUBLISH_GATE_KEYS: ReadonlySet<PublishGateKey> = new Set(
+  OPERATION_MANIFEST.flatMap(op => (op.publishGateKey && op.publishGateKey !== 'mcp.publish_wakeshift' ? [op.publishGateKey] : [])),
+);
+
 const STDIO_DEFAULT_ON: ReadonlySet<PublishGateKey> = new Set<PublishGateKey>(['mcp.publish_advisor']);
 
-/** Dual-plane gate read: DB > file > transport default (stdio advisor on; else false); read failure = false (hidden). */
+export function verifiedEpisodePrincipal(auth: Pick<AuthInfo, 'principal'> | undefined): string | null {
+  const principal = auth?.principal;
+  if (!principal) return null;
+  if (principal.kind !== 'oauth_client' && principal.kind !== 'legacy_token') return null;
+  if (typeof principal.id !== 'string' || !PRINCIPAL_ID_RE.test(principal.id)) return null;
+  return `${principal.kind}:${principal.id}`;
+}
+
+export function episodeGrantedPrivateSources(auth: AuthInfo | undefined): string[] {
+  if (!auth) return [];
+  if (auth.grantProjectionDegraded === true || auth.sourceActive === false) return [];
+  if (auth.hasSourceGrant === false) return [];
+  if (auth.sourceId === NO_SOURCES || auth.sourceId === ALL_SOURCES) return [];
+  if (auth.privatePages?.mode !== 'granted_sources' || !Array.isArray(auth.privatePages.sources) || auth.privatePages.sources.length === 0) {
+    return [];
+  }
+  const archived = new Set(auth.archivedSources ?? []);
+  const liveGrantSources = Array.isArray(auth.allowedSources)
+    ? auth.allowedSources
+    : (typeof auth.sourceId === 'string' && isValidSourceId(auth.sourceId) ? [auth.sourceId] : []);
+  if (liveGrantSources.length === 0) return [];
+  const grantSet = new Set(liveGrantSources.filter(s => isValidSourceId(s) && s !== ALL_SOURCES && s !== NO_SOURCES && !archived.has(s)));
+  return auth.privatePages.sources.filter(s => isValidSourceId(s) && grantSet.has(s));
+}
+
+export function episodesCallerEligible(
+  auth: AuthInfo | undefined,
+  opts: { transport?: string; attest?: AuthInfo['attest'] | null; nowSeconds?: number } = {},
+): boolean {
+  if (!auth) return false;
+  if (opts.attest) return false;
+  if (!verifiedEpisodePrincipal(auth)) return false;
+  if (auth.minTrust) return false;
+  if (typeof auth.expiresAt === 'number' && auth.expiresAt <= (opts.nowSeconds ?? Math.floor(Date.now() / 1000))) return false;
+  if (!Array.isArray(auth.allowedOperations) || !auth.allowedOperations.includes(EPISODE_QUERY_OP_NAME)) return false;
+  if (!operationScopesAllowed(auth.scopes ?? [], { scope: 'read' })) return false;
+  return episodeGrantedPrivateSources(auth).length > 0;
+}
+
 export async function readPublishGate(
   engine: BrainEngine,
   config: GBrainConfig | null | undefined,
   key: PublishGateKey,
   transport?: string,
 ): Promise<boolean> {
-  // Wakeshift: the host file plane (`gbrain wakeshift enable`) plus a usable key, never the DB plane a remote writer reaches.
   if (key === 'mcp.publish_wakeshift') return wakeshiftPublished();
   let dbVal: string | null = null;
   let readFailed = false;
   try {
     dbVal = await engine.getConfig(key);
   } catch {
-    // Engine without a config table / transient error → file plane decides.
     readFailed = true;
   }
+  if (readFailed && key === EPISODES_PUBLISH_GATE_KEY) return false;
   if (dbVal != null) return dbVal === 'true';
   const mcp = config?.mcp as Record<string, unknown> | undefined;
   const fileVal = mcp?.[key.slice('mcp.'.length)];
   if (typeof fileVal === 'boolean') return fileVal;
-  // Hide-on-doubt: a failed read never takes the stdio default.
   return !readFailed && transport === 'stdio' && STDIO_DEFAULT_ON.has(key);
 }
 
-/**
- * The set of op NAMES whose publish gate currently resolves off. tools/list
- * subtracts this set. One getConfig read per DISTINCT gate key per call
- * (two today, issued concurrently — one RTT of latency, not one per key),
- * deliberately not memoized — the per-request read is what makes
- * `gbrain config set mcp.publish_skills true` take effect without a
- * server restart.
- */
 export async function disabledOpsForPublishGates(
   engine: BrainEngine,
   config: GBrainConfig | null | undefined,
-  opts: { transport?: string } = {},
+  opts: { transport?: string; auth?: AuthInfo; attest?: AuthInfo['attest'] | null; checkCaller?: boolean } = {},
 ): Promise<ReadonlySet<string>> {
   const gated = OPERATION_MANIFEST.filter(op => op.publishGateKey);
   if (gated.length === 0) return new Set();
@@ -81,8 +93,15 @@ export async function disabledOpsForPublishGates(
     resolved.set(key, await readPublishGate(engine, config, key, opts.transport));
   }));
   const disabled = new Set<string>();
+  const enforceEpisodeCaller = opts.transport === 'stdio' || opts.auth !== undefined || opts.checkCaller === true;
   for (const op of gated) {
-    if (!resolved.get(op.publishGateKey as PublishGateKey)) disabled.add(op.name);
+    if (!resolved.get(op.publishGateKey as PublishGateKey)) {
+      disabled.add(op.name);
+      continue;
+    }
+    if (op.name === EPISODE_QUERY_OP_NAME && enforceEpisodeCaller && !episodesCallerEligible(opts.auth, opts)) {
+      disabled.add(op.name);
+    }
   }
   return disabled;
 }

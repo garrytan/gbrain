@@ -76,6 +76,8 @@ import { withRemoteCaller } from '../core/remote-caller.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
+import { EPISODE_QUERY_OP_NAME, EPISODES_PUBLISH_GATE_KEY, episodesCallerEligible } from './publish-gates.ts';
+import { episodeRefusal } from './episode-admission.ts';
 
 // WP3: normalization + validation moved to validate-params.ts (direct unit
 // surface). Re-exported here so existing imports/tests keep working.
@@ -207,6 +209,7 @@ export interface DispatchOpts {
   guest?: GuestChannels;
   /** GBRA-498 (internal): the room this call declared, resolved by dispatchToolCall; never set by a transport. */
   roomDeclaration?: RoomDeclaration;
+  publishGates?: Record<string, boolean>;
   /** GBRA-498 (internal): the call named an attested actor, so its answer is never marked for a room. */
   roomAttested?: boolean;
   /** #6696 (A5): set by the trusted transport for the user's own agent calls; never from wire params. */
@@ -669,8 +672,8 @@ export function dispatchRenderContext(opts: DispatchOpts): RenderContext {
     isCallable: (opName: string, args?: Record<string, unknown>) => {
       const op = byName.get(opName);
       return !!op && isCallable(op, {
-        transport, surface, scopes: opts.auth?.scopes ?? [], publishGates: {}, allowedOps: opts.allowedOps, extraOps,
-      }) && (transport === 'cli' || (opAllowedForBoundClient(opts.auth, op) && [...Object.keys(args ?? {}), ...itemParamKeys(op, args ?? {})].every(key => paramCallable(op, key, surface)) && nestedHiddenParamKeys(op, args ?? {}, surface).every(path => nestedParamCallable(op, path, surface))));
+        transport, surface, scopes: opts.auth?.scopes ?? [], publishGates: opts.publishGates ?? {}, allowedOps: opts.allowedOps, extraOps,
+      }) && (transport === 'cli' || ((op.name !== EPISODE_QUERY_OP_NAME || episodesCallerEligible(opts.auth, { transport })) && opAllowedForBoundClient(opts.auth, op) && [...Object.keys(args ?? {}), ...itemParamKeys(op, args ?? {})].every(key => paramCallable(op, key, surface)) && nestedHiddenParamKeys(op, args ?? {}, surface).every(path => nestedParamCallable(op, path, surface))));
     },
     preapproved: () => false,
     ...(opts.auth?.clientId ? { principal: opts.auth.clientId } : {}),
@@ -993,6 +996,7 @@ export function buildOperationContext(
     ...(opts.thinClient ? { thinClient: true } : {}), ...(opts.legacyBridgeCatalog ? { legacyBridgeCatalog: true } : {}),
     ...(opts.includeMeta !== undefined ? { includeMeta: opts.includeMeta } : {}),
     ...(opts.mcpCaller ? { mcpCaller: opts.mcpCaller } : {}),
+    ...(opts.roomDeclaration ? { roomDeclared: true } : {}),
     isCallable: (opName: string, args?: Record<string, unknown>) => (render ??= dispatchRenderContext(opts)).isCallable(opName, args),
     toolAccess: { connection: () => toolConnection(opts), ...(opts.isListed ? { isListed: opts.isListed } : {}), ...(opts.servedToClient ? { servedToClient: opts.servedToClient } : {}) },
     auth: opts.auth,
@@ -1066,6 +1070,11 @@ export async function dispatchToolCall(
       else if (readOnly || op?.scope === 'read') scoped = await memberFloorScope(engine, resolved, async () => boundMemberId(await boundIdentity(engine, opts.auth, opts.transport, opts.transport === 'stdio' && !opts.auth ? opts.stdioMember : undefined)));
       if (roomDeclaration) scoped = { ...scoped, roomDeclaration, roomAttested: !!attested?.actor };
       if (opts.enforcedMember) access = { ...access, hidePrivate: true, owner: false, privateReadableSources: [] };
+      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name))) {
+        const refusal = await episodeRefusal(engine, opts, op, roomDeclaration != null || audienceInArguments(params));
+        if (refusal) return errorResult(refusal, opts, { op: name });
+        scoped = { ...scoped, publishGates: { ...scoped.publishGates, [EPISODES_PUBLISH_GATE_KEY]: true } };
+      }
       // GST-363: on a brain that serves several people, a read from a connection bound to nobody is refused (or, in its grace, noticed) before any work.
       // An op this connection cannot reach (hidden by its surface, localOnly off stdio, or cliOnly over MCP) keeps its own refusal instead.
       const reachable = !!op && (!opts.allowedOps || opts.allowedOps.has(name)) && (!op.localOnly || opts.transport === 'stdio') && !op.cliOnly;
@@ -1086,9 +1095,9 @@ export async function dispatchToolCall(
       }
     } catch (thrown) {
       const e = identityLookupUnavailable(thrown) ?? thrown;
-      // GST-359: a call that names a person gets every failure here (a lock timeout reading its link included) in the
-      // envelope QM reads, never a thrown call; a coded refusal (access_identity_unavailable) is an error result, before
-      // anything is admitted; anything else keeps the caller's own error path.
+      if (name === EPISODE_QUERY_OP_NAME && (!opts.allowedOps || opts.allowedOps.has(name))) {
+        return errorResult(await episodeRefusal(engine, opts), opts, { op: name });
+      }
       if (!(e instanceof OperationError) || !/^(on_behalf_of_|actor_|requester_scope_(required|unknown)$)/.test(String(e.code))) {
         if (actorNamed) return withStructuredError(errorResult(e, opts, { op: name }));
         if (e instanceof OperationError) return errorResult(e, opts, { op: name });
