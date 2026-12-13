@@ -73,7 +73,7 @@ export const RUST_ENGINE_MEMBERS = {
   getPageSealState: 'pages',
   refreshPageOrigin: 'pages',
   // Refused as the raw SQL it replaces until the Rust store serves it, so the reported capabilities stay as before.
-  readStoredBodyBytes: 'raw_sql',
+  readStoredBodyBytes: 'pages',
   readPageBodySizes: 'raw_sql',
   getPage: 'pages',
   readPageSnapshot: 'pages',

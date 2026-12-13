@@ -7,3 +7,5 @@ Write receipts now read Git and public effect states through typed engine reads,
 Automatic link preparation now reads endpoint source, revision and update-time fields through the same typed read on every engine.
 
 Automatic link preparation now reads live renamed-page aliases through typed engine reads. Missing-table fallback and store failures keep their existing behavior.
+
+Remote page writes now read stored body sizes through typed engine reads, so Rust reaches admission without changing large-page revision or shrink refusals.

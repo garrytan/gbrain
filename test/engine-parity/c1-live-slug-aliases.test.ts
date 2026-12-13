@@ -123,9 +123,12 @@ if(process.env.GBRAIN_TEST_RUST_ARM==='1')test('Rust MCP put_page body and links
     const write=await dispatchToolCall(engine,'put_page',{request_id:id,slug:'notes/alias-body',content:'---\ntype: note\ntitle: Alias body\n---\nSee [[notes/target]].'},opts);
     const poll=await dispatchToolCall(engine,'get_write_request',{request_id:id},opts);
     expect(write.isError).toBe(true);
-    const refused=JSON.parse((write.content[0] as {text:string}).text);expect(refused.code).toBe('engine_capability_missing');expect(refused.detail).toContain('member=executeRaw capability=raw_sql');
-    expect(sites.some(stack=>stack.includes('assertLargePageAdmission')&&stack.includes('large-page-guard.ts:35'))).toBe(true);
-    expect(poll.isError).toBe(true);expect(JSON.parse((poll.content[0] as {text:string}).text).code).toBe('engine_capability_missing');
+    const refused=JSON.parse((write.content[0] as {text:string}).text);expect(refused.code).toBe('engine_capability_missing');
+    expect(refused.write_request.state).toBe('failed');expect(refused.write_request.request_id).toBe(id);
+    expect(sites.some(stack=>stack.includes('projectFactFenceGeneration')&&stack.includes('fact-rows.ts:72'))).toBe(true);
+    expect(sites.some(stack=>stack.includes('assertLargePageAdmission'))).toBe(false);
+    expect(poll.isError).not.toBe(true);const receipt=JSON.parse((poll.content[0] as {text:string}).text);
+    expect(receipt.state).toBe('failed');expect(receipt.diagnosis.code).toBe('engine_capability_missing');expect(receipt.effects).toEqual([]);
     expect(await engine.getPage('notes/alias-body',{sourceId:'default'})).toBeNull();
     expect(await engine.getLinks('notes/target',{sourceId:'default'})).toEqual([]);
   }finally{engine.executeRaw=raw;await disposePersistenceConsumer(engine);}

@@ -49,3 +49,7 @@ export const listLinkEndpointPages: StoreMember<[sourceId: string, slugs: readon
 /** Live alias rows from the existing native source read. */
 export const readLiveSlugAliases: StoreMember<[sourceId: string, targets: readonly string[]], import('../../engine-sql/link-endpoints.ts').LiveSlugAlias[]> = (brain, sourceId, targets) =>
   storeCall({ member: 'readLiveSlugAliases' }, () => brain.readLiveSlugAliases(sourceId, [...targets]));
+
+/** Existing native live-page byte count for remote page admission. */
+export const readStoredBodyBytes: StoreMember<[slug: string, sourceId: string], number | null> = (brain, slug, sourceId) =>
+  storeCall({ member: 'readStoredBodyBytes', slug, sourceId }, () => brain.readStoredBodyBytes(slug, sourceId));
