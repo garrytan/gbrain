@@ -94,7 +94,7 @@ describe('doctor capability evidence', () => {
   test('observes only typed sync and async refusals while preserving values, errors, and stable methods', async () => {
     const typed = capabilityRefusal();
     const ordinary = ordinaryError();
-    let rejected: Promise<never>;
+    let rejected: Promise<never> | undefined;
     const target = {
       value: 7,
       sync() { return this.value; },

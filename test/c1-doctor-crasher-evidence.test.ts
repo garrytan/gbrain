@@ -70,7 +70,7 @@ describe('doctor Route B capability evidence', () => {
   });
 
   test('enabled chronicle ledger refusal leaves independent config and acknowledgement checks visible', async () => {
-    const engine = refusing(refusal) as { getConfig: (key: string) => Promise<string | null>; executeRaw: () => Promise<never> };
+    const engine = refusing(refusal) as { getConfig: (key: string) => Promise<string | null>; executeRaw: (query: string) => Promise<never> };
     engine.getConfig = async key => key === 'auto_chronicle' ? 'true' : null;
     const checks = await autoChronicleEntry.run(context(engine)) as Array<{ name: string; details?: Record<string, unknown> }>;
     expect(checks.some(check => check.name === 'auto_chronicle' && check.details?.reason === 'engine_capability_missing')).toBe(true);
@@ -252,9 +252,12 @@ test('unreadable stdio audience does not add an inferred installed-bot finding b
           return [{ source_id: 'first', chat_pages: 2, channels: 2 }];
         },
       };
-      const [check] = await unscopedMultiUserTokenEntry.run({ ...context(engine), remote: false }) as { details: { flagged: Array<{ subject: { kind: string } }> } }[];
-      expect(check.details.flagged).toHaveLength(1);
-      expect(check.details.flagged[0]).toMatchObject({ subject: { kind: 'legacy_token', name: 'token' }, reasons: ['multi_channel_chat'], read_sources: ['first'], chat_sources: ['first'], chat_pages: 2, channels: 2 });
+      const checks = await unscopedMultiUserTokenEntry.run({ ...context(engine), remote: false });
+      if (!Array.isArray(checks)) throw new Error('Expected exposure checks, not STOP_DOCTOR');
+      const check = checks[0]!;
+      const flagged = check.details?.flagged as Array<{ subject: { kind: string } }>;
+      expect(flagged).toHaveLength(1);
+      expect(flagged[0]).toMatchObject({ subject: { kind: 'legacy_token', name: 'token' }, reasons: ['multi_channel_chat'], read_sources: ['first'], chat_sources: ['first'], chat_pages: 2, channels: 2 });
     });
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
