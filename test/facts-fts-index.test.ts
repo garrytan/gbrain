@@ -14,6 +14,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { factsFtsDocument, factsFtsIndexSql, getFtsLanguage } from '../src/core/fts-language.ts';
 import { ensureFactsFtsIndex, type FactsFtsSwapStep } from '../src/core/facts/fts-index.ts';
 import { v237 } from '../src/core/schema-migrations/v237-facts-question-recall-indexes.ts';
+import { v351 } from '../src/core/schema-migrations/v351-facts-keyword-leaf.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
@@ -61,6 +62,41 @@ for (const kind of testBackends()) {
     const ensure = (onStep?: (step: FactsFtsSwapStep) => Promise<void>) => ensureFactsFtsIndex(engine, { lang: LANG, version: 237, onStep });
 
     beforeEach(async () => { await dropAll(); });
+
+    test('a folder adds only the missing first leaf word to the keyword document', async () => {
+      const document = async (slug: string | null, lang = 'english', fact = 'Dry.') => {
+        const [row] = await engine.executeRaw<{ doc: string }>(
+          `SELECT ${factsFtsDocument('f', lang)}::text AS doc FROM (VALUES ($1::text, $2::text)) AS f(entity_slug, fact)`, [slug, fact]);
+        return row!.doc;
+      };
+      expect(await document('catalog/quartz-beacon')).toBe("'beacon':3 'catalog/quartz':2 'dri':1 'quartz':4");
+      expect(await document('catalog/items/quartz')).toBe("'catalog/items/quartz':2 'dri':1 'quartz':3");
+      expect(await document('quartz-beacon')).toBe("'beacon':3 'dri':1 'quartz':2");
+      expect(await document(null)).toBe("'dri':1");
+      expect(await document('catalog/quartz-quartz')).toBe("'catalog/quartz':2 'dri':1 'quartz':3");
+      expect(await document('catalog/markers-beacon', 'english', 'Marker.')).toBe("'beacon':3 'catalog/markers':2 'marker':1");
+      expect(await document('catalog/the')).toBe("'catalog/the':2 'dri':1");
+      expect(await document('catalog/the', 'simple')).toBe("'catalog/the':2 'dry':1 'the':3");
+    });
+
+    test('same-language legacy live and staged indexes are replaced once, never reused', async () => {
+      for (const name of ['idx_facts_fts', 'idx_facts_fts_next']) {
+        await engine.executeRaw(`CREATE INDEX ${name} ON facts USING gin (to_tsvector('${LANG}'::regconfig,
+          fact || ' ' || replace(COALESCE(entity_slug, ''), '-', ' '))) WHERE expired_at IS NULL`);
+      }
+      const oids = async () => (await engine.executeRaw<{ oid: number }>(
+        `SELECT oid FROM pg_class WHERE relname = ANY($1::text[])`, [NAMES])).map(r => r.oid);
+      const old = await oids();
+      expect(old).toHaveLength(2);
+      await v351.handler!(engine);
+      const fresh = await oids();
+      expect(fresh).toHaveLength(1);
+      expect(old).not.toContain(fresh[0]);
+      expect((await states()).idx_facts_fts).toBe(`valid:${LANG}`);
+      await v351.handler!(engine);
+      expect(await ensure()).toBe('present');
+      expect(await oids()).toEqual(fresh);
+    });
 
     test('the migration leaves the three indexes valid and no swap leftovers; a rerun changes nothing', async () => {
       await v237.handler!(engine);

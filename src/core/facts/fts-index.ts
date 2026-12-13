@@ -27,7 +27,8 @@ async function indexState(engine: BrainEngine, name: string, lang: string): Prom
   const [row] = await engine.executeRaw<{ valid: boolean; def: string }>(
     'SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS def FROM pg_index i WHERE i.indexrelid = to_regclass($1)', [name]);
   if (!row) return 'missing';
-  return row.valid && row.def.includes(`to_tsvector('${lang}'::regconfig`) && row.def.includes('entity_slug') ? 'current' : 'stale';
+  return row.valid && row.def.includes(`to_tsvector('${lang}'::regconfig`) && row.def.includes('entity_slug')
+    && row.def.includes('ts_delete(') && row.def.includes('tsvector_to_array(') ? 'current' : 'stale';
 }
 
 async function dropIndex(engine: BrainEngine, version: number, name: string): Promise<void> {

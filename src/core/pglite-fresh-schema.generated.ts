@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 350;
+export const PGLITE_FRESH_SCHEMA_VERSION = 351;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5357,7 +5357,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '350');
+INSERT INTO public.config (key, value) VALUES ('version', '351');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6565,7 +6565,11 @@ CREATE INDEX idx_facts_extract_conversation_session ON public.facts USING btree 
 
 CREATE UNIQUE INDEX idx_facts_fence_key ON public.facts USING btree (source_id, source_markdown_slug, row_num) WHERE (row_num IS NOT NULL);
 
-CREATE INDEX idx_facts_fts ON public.facts USING gin (to_tsvector('__FTS_LANGUAGE__'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text)))) WHERE (expired_at IS NULL);
+CREATE INDEX idx_facts_fts ON public.facts USING gin (((to_tsvector('__FTS_LANGUAGE__'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text))) ||
+CASE
+    WHEN (length(to_tsvector('__FTS_LANGUAGE__'::regconfig, "substring"(entity_slug, '/([^/-]+)(?:-[^/]*)?\$'::text))) = 1) THEN ts_delete(to_tsvector('__FTS_LANGUAGE__'::regconfig, "substring"(entity_slug, '/([^/-]+)(?:-[^/]*)?\$'::text)), tsvector_to_array(to_tsvector('__FTS_LANGUAGE__'::regconfig, ((fact || ' '::text) || replace(COALESCE(entity_slug, ''::text), '-'::text, ' '::text)))))
+    ELSE ''::tsvector
+END))) WHERE (expired_at IS NULL);
 
 CREATE UNIQUE INDEX idx_facts_ontology_stint_dedup ON public.facts USING btree (source_id, entity_slug, dimension, value_hash, source_markdown_slug, valid_from) WHERE (dimension IS NOT NULL);
 
