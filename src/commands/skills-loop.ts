@@ -262,6 +262,11 @@ async function runSkillSyncVerb(
       : 'Not enrolled in personal skill follow. Run: gbrain skills follow-dir --enroll --yes');
     return;
   }
+  // The proposal actions are alternatives (see HELP); refuse a mix before any of them runs.
+  const actions = [flags.has('--list') && '--list', ...(['--show', '--approve', '--reject'] as const).filter(f => vals[f]?.length)].filter(Boolean);
+  if (actions.length > 1) {
+    exitCliError(usageError('Pass only one of --list, --show, --approve or --reject (got ' + actions.join(' and ') + ').', 'Run one action per command, for example gbrain skills share --list --json, then gbrain skills share --reject <proposal_id> --json.'), CMD, { json });
+  }
   if (flags.has('--list')) {
     const statusVal = vals['--status']?.[0] as ShareProposalStatus | undefined;
     if (statusVal && !['proposed', 'pending', 'published', 'rejected'].includes(statusVal)) {
