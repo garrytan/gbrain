@@ -591,6 +591,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   expireFactRows: 'readFactPreimages for the affected source and ids before another attempt',
   expireFactAtDate: 'listFactsByEntity for the affected entity before another attempt',
   expireFactSuperseded: 'listFactsByEntity for the affected entity before another attempt',
+  retireSupersededFact: 'listFactsByEntity for the affected entity before another attempt',
   insertRemirrorEffects: 'readRemirrorEffects for the same request before another attempt',
   insertWithdrawalEffects: 'readRemirrorEffects for the same request before another attempt',
   insertTopologyChange: 'readTopologyChange for the same principal and request before another attempt',

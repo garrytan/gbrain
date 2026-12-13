@@ -635,7 +635,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'advanceSyncCheckpoint',
   'lockGenerationKey',
   'restoreFactPreimage', 'expireFactRows',
-  'expireFactAtDate', 'expireFactSuperseded',
+  'expireFactAtDate', 'expireFactSuperseded', 'retireSupersededFact',
   'insertRemirrorEffects', 'insertWithdrawalEffects',
   'insertTopologyChange',
   'stampVersionChangeReason',

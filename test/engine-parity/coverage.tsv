@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1487/1659
+# covered: 1488/1660
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -317,7 +317,7 @@
 # checkout_heads_direct: 1/1
 # part7_facts_exact21: 44/44
 # part7_repair_exact21: 12/12
-# first_day_bindings: 14/14
+# first_day_bindings: 15/15
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
 countActiveConversationFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
 countConversationFactsOutsideWindows	part7b_71a_conversation	yes	1	no	yes	yes	serves
@@ -547,7 +547,7 @@ readLastFinishedJobAt	part7b_74_c1_repair_reads	yes	1	no	yes	yes	serves
 readOldestSyncHoldAt	part7b_74_c1_repair_reads	yes	1	no	yes	yes	serves
 readRepairBusyRows	part7b_74_c2	yes	3	no	yes	yes	serves
 readReindexSpendInputs	part7b_74_c2	yes	1	no	yes	yes	serves
-listFactRowsByIds	part7b_74_c2	yes	7	no	yes	yes	serves
+listFactRowsByIds	part7b_74_c2	yes	10	no	yes	yes	serves
 listQualifiedSymbolNames	chunks_p8_83	yes	1	no	yes	yes	serves
 listSupportedChunkIds	chunks_p8_83	yes	1	no	yes	yes	serves
 listSymbolLanguages	chunks_p8_83	yes	1	no	yes	yes	serves
@@ -1268,7 +1268,7 @@ readJournalLimitRows	persistence_journal	yes	5	no	yes	yes	serves
 readSourcePurgeEpoch	persistence_journal	yes	4	no	yes	yes	refuses:pages
 readWriteRequest	persistence_journal	yes	6	no	yes	yes	serves
 readWriteRequestsByRequestIds	persistence_journal	yes	5	no	yes	yes	serves
-readWriteRequestById	persistence_journal	yes	10	no	yes	yes	serves
+readWriteRequestById	persistence_journal	yes	11	no	yes	yes	serves
 readOAuthClientWriteGrant	persistence_journal	no	0	no	-	-	-
 readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
@@ -1277,13 +1277,13 @@ readAdmissionRate	persistence_journal	yes	2	no	yes	yes	serves
 lockPersistenceCounters	persistence_journal	yes	34	no	yes	yes	serves
 insertWriteRequest	persistence_journal	yes	38	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
-stampWriteClaim	persistence_journal	yes	17	no	yes	yes	serves
+stampWriteClaim	persistence_journal	yes	19	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	5	no	yes	yes	serves
 completeWriteRow	persistence_journal	yes	10	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	47	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	49	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
@@ -1381,7 +1381,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	107	no	yes	yes	serves
+transaction	lifecycle	yes	110	no	yes	yes	serves
 transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -1632,7 +1632,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	60	yes	yes	yes	serves
-insertFacts	facts	yes	89	no	yes	yes	serves
+insertFacts	facts	yes	90	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	22	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
@@ -1696,7 +1696,7 @@ readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	4	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
-insertLocalWriterRow	import_guards	yes	10	no	yes	yes	serves
+insertLocalWriterRow	import_guards	yes	12	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	8	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	30	no	yes	yes	serves
 readLedgerSource	import_guards	yes	15	no	yes	yes	serves
@@ -1971,6 +1971,7 @@ listRestatedPrivateCopies	first_day_bindings	yes	2	no	yes	yes	serves
 findActiveSingleFact	first_day_bindings	yes	1	no	yes	yes	serves
 findActiveUnlinkedFactCopy	first_day_bindings	yes	2	no	yes	yes	serves
 listSingleFactMetadata	first_day_bindings	yes	1	no	yes	yes	serves
+retireSupersededFact	first_day_bindings	yes	3	no	yes	yes	serves
 readPendingWriteReceipt	first_day_bindings	yes	1	no	yes	yes	serves
 listFactsToRetireFromPage	first_day_bindings	yes	1	no	yes	yes	serves
 readMemberPageWithdrawal	first_day_bindings	yes	3	no	yes	yes	serves

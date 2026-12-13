@@ -331,6 +331,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'findActiveSingleFact', 'listSingleFactMetadata',
   // remember's linking read (engine-sql/facts-purge.ts; Rust adapter in store-members/facts-purge.ts).
   'findActiveUnlinkedFactCopy',
+  // remember's supersede write (engine-sql/facts-trust.ts; Rust adapter in store-members/facts-remember.ts).
+  'retireSupersededFact',
 ];
 
 /**

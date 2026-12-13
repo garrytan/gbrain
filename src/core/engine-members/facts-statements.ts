@@ -134,6 +134,8 @@ export interface FactsStatementMembers {
   readFactSubject(id: number): Promise<FactsCycleSql.FactSubjectRow | null>;
   maxFenceRowNum(sourceId: string, slug: string): Promise<number>;
   expireFactSuperseded(factId: number, validUntil: string | null): Promise<void>;
+  /** remember's supersede: expires and links the old fact, in the caller's transaction (engine-sql/facts-trust.ts retireSupersededFact). */
+  retireSupersededFact(q: { oldId: number; sourceId: string; newId: number; until: Date | null }): Promise<void>;
   expireFactAtDate(factId: number, today: string): Promise<void>;
   listPurgeVersionBodies(query: SegmentedPurgeWritesSql.PurgeVersionBodyQuery): Promise<SegmentedPurgeWritesSql.PurgeVersionBodyRow[]>;
   deletePurgedFeedbackRows(sourceId: string, slugs: readonly string[]): Promise<PurgeStoresSql.PurgedFeedbackRows>;

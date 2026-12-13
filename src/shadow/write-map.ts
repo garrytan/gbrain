@@ -553,6 +553,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'restoreFactPreimage',
   'restorePageDeletedAt',
   'restorePageUpdatedAt',
+  'retireSupersededFact',
   'revokeAccessToken',
   'revokeAccessTokensNamed',
   'revokeLocalWriterRow',

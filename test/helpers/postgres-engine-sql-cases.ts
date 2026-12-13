@@ -79,6 +79,7 @@ const OOS = {
   factsPurgePlan: 'out-of-scope:facts-purge-plan (born in engine-sql/facts-purge-plan.ts; pinned by test/engine-parity/purge-plan.test.ts and test/purge-plan-sql-pin.test.ts)',
   factsPurgeSites: 'out-of-scope:facts-purge-sites (the purge, held-move and receipt statements of engine-sql/facts-purge.ts; pinned by test/facts-purge-sites-sql-pin.test.ts and test/engine-parity/facts-purge-sites.test.ts)',
   singleFactDecision: 'out-of-scope:single-fact-decision (decideSingleFact\'s exact match and candidate fence reads, master text, in engine-sql/facts-purge.ts; pinned by test/engine-parity/c1-journal-remember.test.ts)',
+  rememberSupersede: 'out-of-scope:remember-supersede (remember\'s retire of the fact it supersedes, master text, in engine-sql/facts-trust.ts; pinned by test/engine-parity/c1-journal-remember.test.ts)',
   rememberLinkingRead: 'out-of-scope:remember-linking-read (remember\'s read of the newest unlinked copy of a claim, master text, in engine-sql/facts-purge.ts; pinned by test/engine-parity/c1-journal-remember.test.ts)',
   factsRecallSites: 'out-of-scope:facts-recall-sites (recall pool statements, born in engine-sql/facts-recall.ts; pinned byte-identical by test/facts-rest-sites-sql-pin.test.ts and test/engine-parity/facts-rest-sites.test.ts)',
   persistenceDeclaration: 'out-of-scope:persistence-declaration (born in engine-sql/persistence-declaration.ts; pinned by test/engine-parity/persistence-declaration.test.ts and, for requireSynchronousCommit, test/engine-parity/persistence.test.ts)',
@@ -1102,6 +1103,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listFactsToRetireFromPage': OOS.part5_facts_trust,
   'findActiveSingleFact': OOS.singleFactDecision, 'listSingleFactMetadata': OOS.singleFactDecision,
   'findActiveUnlinkedFactCopy': OOS.rememberLinkingRead,
+  'retireSupersededFact': OOS.rememberSupersede,
   'readClaimWithdrawal': OOS.part5_facts_trust, 'listLexicalContestCandidates': OOS.part5_facts_trust,
 
   'readMemberPageWithdrawal': OOS.part5_facts_trust, 'readFactVisibility': OOS.part5_facts_trust,

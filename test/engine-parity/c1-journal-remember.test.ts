@@ -59,6 +59,11 @@ import { findActiveUnlinkedFactCopy } from '../../src/core/engine-sql/facts-purg
 import type { EngineRawRead } from '../../src/core/engine-sql/facts-purge.ts';
 import { remoteProvenanceFloorSql } from '../../src/core/search/private-visibility.ts';
 import { onOwnedMemoryPageSql } from '../../src/core/access/member-facts.ts';
+import { retireSupersededFact } from '../../src/core/engine-sql/facts-trust.ts';
+import type { PreparedMutation } from '../../src/core/persistence/coordinator.ts';
+import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
+import { withBeliefBatch, publicationBeliefOptions } from '../../src/core/belief/ledger.ts';
+import { publicationAttribution } from '../../src/core/persistence/attribution.ts';
 
 const { parityTest, arms, resetArm } = parityArms(testBackends());
 
@@ -820,9 +825,239 @@ test('findActiveUnlinkedFactCopy sends master\'s statement and binds in each of 
   ]);
 });
 
+// persistence/memory-prepare.ts: a remember that supersedes a fact retires the old one inside its apply transaction
+// (engine-sql/facts-trust.ts `retireSupersededFact`, master's statement). Every brain runs it, so a Rust brain must serve
+// it in the remember transaction: a refusal fails these cases.
+describe('engine parity: a remember retires the fact it supersedes', () => {
+  const SUPERSEDER = 'b0000000-0000-4000-8000-0000000c1f31';
+  const REPLACER = 'b0000000-0000-4000-8000-0000000c1f32';
+  const ROLLED = 'b0000000-0000-4000-8000-0000000c1f33';
+  const CLAIM = 'c0000000-0000-4000-8000-0000000c1f31';
+  const ENTITY = 'people/alice-example';
+
+  /** The facts of `ids`, as the columns a supersede changes: active or not, its end, what replaced it (by label). */
+  async function factState(engine: BrainEngine, label: Map<number, string>): Promise<Record<string, unknown>> {
+    const rows = await strictly(() => engine.listFactRowsByIds(['default'], [...label.keys()]));
+    const out: Record<string, unknown> = {};
+    for (const [id, name] of label) {
+      const row = rows.find(r => Number(r.id) === id);
+      out[name] = row ? { fact: row.fact, expired: row.expired_at !== null, valid_until: row.valid_until ? new Date(row.valid_until).toISOString() : null,
+        superseded_by: row.superseded_by === null ? null : label.get(Number(row.superseded_by)) ?? `unlabelled ${String(row.superseded_by)}` } : 'missing';
+    }
+    return out;
+  }
+
+  /** Seeds one active fact on the entity in `default`; its id. */
+  async function seed(engine: BrainEngine, fact: string, validUntil: Date | null = null): Promise<number> {
+    const { ids } = await strictly(() => engine.insertFacts([{ fact, source: 'parity', kind: 'preference', valid_from: new Date('2026-01-02T00:00:00Z'),
+      valid_until: validUntil, entity_slug: ENTITY, visibility: 'world', source_markdown_slug: null, row_num: null } as never], { source_id: 'default' }));
+    return Number(ids[0]);
+  }
+
+  /** The trust proposals, write-gate receipts of `factIds` and belief events a remember leaves (the Rust store holds the three reads, so it is asked directly). */
+  async function sideRows(engine: BrainEngine, backend: ParityBackend, factIds: number[]): Promise<{ proposals: number; receipts: number; beliefEvents: number }> {
+    if (backend === 'rust') {
+      const { brain } = (engine as RustEngine).openStore('supersede side rows fixture');
+      const receipts = await Promise.all(factIds.map(async id => ((await brain.listWriteGateReceiptsFor('facts', String(id), 10)) as unknown[]).length));
+      return { proposals: ((await brain.listTrustProposals({ status: 'all', limit: 500 })) as unknown[]).length,
+        receipts: receipts.reduce((a, b) => a + b, 0), beliefEvents: ((await brain.listBeliefEventsForPurgeProbe('default', 0)) as unknown[]).length };
+    }
+    const receipts = await Promise.all(factIds.map(async id => (await engine.listWriteGateReceiptsFor('facts', String(id), 10)).length));
+    return { proposals: (await engine.listTrustProposals({ status: 'all', limit: 500 })).length, receipts: receipts.reduce((a, b) => a + b, 0),
+      beliefEvents: (await engine.listBeliefEventsForPurgeProbe('default', 0)).length };
+  }
+
+  /** A claimed remember of `p` by the local writer, prepared as the consumer prepares it. */
+  async function preparedRemember(engine: BrainEngine, requestId: string, p: Record<string, unknown>) {
+    const source = (await engine.readSourceMembership('default'))!;
+    await strictly(() => admitWrite(engine, rememberAdmission(source.incarnation, requestId, { callerIntent: p, intent: p })));
+    const row = (await getWriteRequest(engine, local(WRITER), requestId))!;
+    const claimed = (await engine.stampWriteClaim(row.id, CLAIM, 60_000, JSON.stringify({ phase: 'preparing', token: CLAIM }))) as WriteRequest;
+    return { claimed, prepared: await strictly(() => prepareMemoryMutation(engine, claimed, { engine: engine.kind } as never)) };
+  }
+
+  /**
+   * The remember apply transaction: validate then apply, inside the coordinated write and the belief batch, as
+   * coordinator.ts `publishMutation` runs them (its own request-row lock is raw SQL a Rust brain refuses, a tick-1 site).
+   * `after` runs inside the transaction once apply returns; `wrap` changes the transaction handle apply sees.
+   */
+  function applyRemember(engine: BrainEngine, claimed: WriteRequest, prepared: PreparedMutation,
+    opts: { after?: (tx: BrainEngine, outcome: Record<string, unknown>) => Promise<void>; wrap?: (tx: BrainEngine) => BrainEngine } = {}) {
+    return engine.transaction(async raw => {
+      const tx = opts.wrap ? opts.wrap(raw) : raw;
+      await prepared.validate?.(tx);
+      const outcome = await withCoordinatedWrite(tx, [claimed.source_id], () => withBeliefBatch(tx, publicationBeliefOptions(claimed, prepared.additionalPageKeys), () =>
+        prepared.apply(tx, null)), publicationAttribution(claimed, prepared.trust));
+      await opts.after?.(tx, outcome);
+      return outcome;
+    });
+  }
+
+  const p0 = { fact: 'Alice prefers green tea', provenance: 'parity', entity_slug: ENTITY, visibility: 'world', valid_from: '2026-01-02T00:00:00.000Z', valid_until: null };
+  const replacing = (id: number, fact: string) => ({ ...p0, fact, valid_from: '2026-02-01T00:00:00.000Z', replaces: id });
+  /** The receipt fields a supersede decides, with the fact ids as labels. */
+  const receipt = (o: Record<string, unknown>, label: Map<number, string>) => {
+    const name = (id: unknown) => label.get(Number(id)) ?? `unlabelled ${String(id)}`;
+    const { id, superseded_fact_id, status_text, ...rest } = o;
+    return { ...rest, id: name(id), ...(superseded_fact_id === undefined ? {} : { superseded_fact_id: name(superseded_fact_id) }),
+      status_text: String(status_text).replace(/#(\d+)/g, (_m, n: string) => `#${name(n)}`) };
+  };
+
+  parityTest('retireSupersededFact expires and links only the source\'s unexpired old fact, and keeps its end without an until', {
+    methods: ['insertFacts', 'retireSupersededFact', 'listFactRowsByIds', 'transaction'],
+  }, async engine => {
+    const label = new Map<number, string>();
+    const add = async (name: string, until: Date | null = null) => { const id = await seed(engine, `Alice prefers ${name}`, until); label.set(id, name); return id; };
+    const kept = new Date('2030-01-01T00:00:00.000Z');
+    const timed = await add('timed'), open = await add('open', kept), twice = await add('twice'), foreign = await add('foreign');
+    const fk = await add('fk'), rolled = await add('rolled'), control = await add('control'), next = await add('next'), later = await add('later');
+    // Sub-second, entered with a non-UTC offset: every engine stores the same instant.
+    const until = new Date('2026-03-04T05:06:07.891+05:30');
+    const retire = (oldId: number, newId: number, u: Date | null = until, sourceId = 'default') =>
+      outcome(() => engine.retireSupersededFact({ oldId, sourceId, newId, until: u }));
+    const calls = {
+      timed: await retire(timed, next),
+      open: await retire(open, next, null),
+      // Already expired: the second retire matches nothing, so the first link stays.
+      twice: [await retire(twice, next), await retire(twice, later, new Date('2027-01-01T00:00:00.000Z'))],
+      foreign: await retire(foreign, next, until, 'other-source'),
+      belowOne: [await retire(0, next), await retire(-1, next)],
+      absent: await retire(Math.max(...label.keys()) + 1000, next),
+      // A new id that names no fact: the foreign key refuses once a row matched, and not when none did.
+      fkMatched: await retire(fk, Math.max(...label.keys()) + 1000),
+      fkUnmatched: await retire(Math.max(...label.keys()) + 1000, Math.max(...label.keys()) + 2000),
+    };
+    // The retire joins the caller's transaction: it is seen inside, and a rollback undoes it.
+    let inside: unknown = null;
+    const rollback = await outcome(() => engine.transaction(async tx => {
+      await strictly(() => tx.retireSupersededFact({ oldId: rolled, sourceId: 'default', newId: next, until }));
+      inside = (await factState(tx, new Map([[rolled, 'rolled'], [next, 'next']]))).rolled;
+      throw new Error('roll back');
+    }));
+    // now(): the retire stamps expired_at with the transaction's time, the time a fact inserted in it is created at.
+    let stamped: Record<string, unknown> = {};
+    await engine.transaction(async tx => {
+      const { ids } = await strictly(() => tx.insertFacts([{ fact: 'Alice prefers oolong', source: 'parity', kind: 'preference', valid_from: new Date('2026-01-02T00:00:00Z'),
+        entity_slug: ENTITY, visibility: 'world', source_markdown_slug: null, row_num: null } as never], { source_id: 'default' }));
+      await strictly(() => tx.retireSupersededFact({ oldId: control, sourceId: 'default', newId: Number(ids[0]), until: null }));
+      stamped = { newId: Number(ids[0]) };
+    });
+    const [oldRow] = await strictly(() => engine.listFactRowsByIds(['default'], [control]));
+    const [newRow] = await strictly(() => engine.listFactRowsByIds(['default'], [stamped.newId as number]));
+    label.set(stamped.newId as number, 'oolong');
+    const relation = Math.sign(new Date(oldRow!.expired_at!).getTime() - new Date((newRow as unknown as { created_at: Date }).created_at).getTime());
+    const answers = { calls, rollback, inside, relation, state: await factState(engine, label) };
+    const fkCode = (answers.calls.fkMatched as string).split(':')[0];
+    expect({ ...answers, calls: { ...answers.calls, fkMatched: fkCode } }).toEqual({
+      calls: { timed: 'ok', open: 'ok', twice: ['ok', 'ok'], foreign: 'ok', belowOne: ['ok', 'ok'], absent: 'ok', fkMatched: '23503', fkUnmatched: 'ok' },
+      rollback: 'no code: roll back',
+      inside: { fact: 'Alice prefers rolled', expired: true, valid_until: '2026-03-03T23:36:07.891Z', superseded_by: 'next' },
+      relation: 0,
+      state: {
+        timed: { fact: 'Alice prefers timed', expired: true, valid_until: '2026-03-03T23:36:07.891Z', superseded_by: 'next' },
+        open: { fact: 'Alice prefers open', expired: true, valid_until: '2030-01-01T00:00:00.000Z', superseded_by: 'next' },
+        twice: { fact: 'Alice prefers twice', expired: true, valid_until: '2026-03-03T23:36:07.891Z', superseded_by: 'next' },
+        foreign: { fact: 'Alice prefers foreign', expired: false, valid_until: null, superseded_by: null },
+        fk: { fact: 'Alice prefers fk', expired: false, valid_until: null, superseded_by: null },
+        rolled: { fact: 'Alice prefers rolled', expired: false, valid_until: null, superseded_by: null },
+        control: { fact: 'Alice prefers control', expired: true, valid_until: null, superseded_by: 'oolong' },
+        next: { fact: 'Alice prefers next', expired: false, valid_until: null, superseded_by: null },
+        later: { fact: 'Alice prefers later', expired: false, valid_until: null, superseded_by: null },
+        oolong: { fact: 'Alice prefers oolong', expired: false, valid_until: null, superseded_by: null },
+      },
+    });
+    return answers;
+  });
+
+  parityTest('a second remember that replaces a fact retires it in the remember transaction, and a throw after apply keeps both facts', {
+    methods: ['insertLocalWriterRow', 'readSourceMembership', 'stampWriteClaim', 'retireSupersededFact', 'listFactRowsByIds', 'transaction'],
+  }, async (engine, backend) => {
+    await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+    const label = new Map<number, string>();
+    const first = await preparedRemember(engine, ADMITTED, p0);
+    const firstOut = await strictly(() => applyRemember(engine, first.claimed, first.prepared));
+    label.set(Number(firstOut.id), 'green');
+    const second = await preparedRemember(engine, SUPERSEDER, replacing(Number(firstOut.id), 'Alice prefers black coffee'));
+    const secondOut = await strictly(() => applyRemember(engine, second.claimed, second.prepared));
+    label.set(Number(secondOut.id), 'coffee');
+    const afterSecond = await factState(engine, label);
+    const [oldRow] = await strictly(() => engine.listFactRowsByIds(['default'], [Number(firstOut.id)]));
+    const [newRow] = await strictly(() => engine.listFactRowsByIds(['default'], [Number(secondOut.id)]));
+    const relation = Math.sign(new Date(oldRow!.expired_at!).getTime() - new Date((newRow as unknown as { created_at: Date }).created_at).getTime());
+    // A throw after apply, still inside the remember transaction: nothing of the third remember is kept.
+    const third = await preparedRemember(engine, ROLLED, replacing(Number(secondOut.id), 'Alice prefers rooibos'));
+    let thirdId = 0;
+    const thrown = await outcome(() => applyRemember(engine, third.claimed, third.prepared, { after: async (_tx, o) => { thirdId = Number(o.id); throw new Error('after apply'); } }));
+    label.set(thirdId, 'rooibos');
+    const answers = { first: receipt(firstOut, label), second: receipt(secondOut, label), afterSecond, relation, thrown,
+      afterThrow: await factState(engine, label), side: await sideRows(engine, backend, [...label.keys()]) };
+    expect(answers).toMatchObject({ first: { status: 'inserted', id: 'green' }, second: { status: 'superseded', id: 'coffee', superseded_fact_id: 'green', replaced_by_caller: true },
+      afterSecond: { green: { expired: true, superseded_by: 'coffee' }, coffee: { expired: false, superseded_by: null } }, relation: 0, thrown: 'no code: after apply',
+      afterThrow: { green: { expired: true, superseded_by: 'coffee' }, coffee: { expired: false, superseded_by: null }, rooibos: 'missing' } });
+    return answers;
+  });
+
+  parityTest('a supersede that refuses inside the remember transaction keeps no new fact and leaves the old fact as it was', {
+    methods: ['insertLocalWriterRow', 'readSourceMembership', 'stampWriteClaim', 'retireSupersededFact', 'listFactRowsByIds', 'transaction', 'readWriteRequestById'],
+  }, async (engine, backend) => {
+    await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+    const label = new Map<number, string>();
+    const first = await preparedRemember(engine, ADMITTED, p0);
+    const firstOut = await strictly(() => applyRemember(engine, first.claimed, first.prepared));
+    const oldId = Number(firstOut.id);
+    label.set(oldId, 'green');
+    const before = await sideRows(engine, backend, [oldId]);
+    // The supersede call is changed on the transaction handle: once to a new id that names no fact (the foreign key),
+    // once to an old id that is not a whole number (the bigint cast).
+    const bent = (change: (q: Parameters<BrainEngine['retireSupersededFact']>[0]) => Parameters<BrainEngine['retireSupersededFact']>[0]) => (tx: BrainEngine) =>
+      new Proxy(tx, { get: (target, key, receiver) => key === 'retireSupersededFact'
+        ? (q: Parameters<BrainEngine['retireSupersededFact']>[0]) => target.retireSupersededFact(change(q))
+        : Reflect.get(target, key, receiver) });
+    const runs: Record<string, unknown> = {};
+    for (const [name, requestId, change] of [
+      ['missingNew', SUPERSEDER, (q: Parameters<BrainEngine['retireSupersededFact']>[0]) => ({ ...q, newId: q.newId + 1000 })],
+      ['badOld', REPLACER, (q: Parameters<BrainEngine['retireSupersededFact']>[0]) => ({ ...q, oldId: q.oldId + 0.5 })],
+    ] as const) {
+      const run = await preparedRemember(engine, requestId, replacing(oldId, `Alice prefers ${name}`));
+      const result = await outcome(() => applyRemember(engine, run.claimed, run.prepared, { wrap: bent(change) }));
+      const request = (await engine.readWriteRequestById(run.claimed.id))!;
+      runs[name] = { result: result.replace(`"${oldId + 0.5}"`, '"<old id>.5"'), request: { state: request.state, error: request.error_code ?? null, token: request.execution_token === CLAIM } };
+    }
+    // Any fact a refused remember inserted would hold one of the next ids.
+    for (let n = 1; n <= 20; n++) label.set(oldId + n, `next ${n}`);
+    const state = await factState(engine, label);
+    const kept = Object.fromEntries(Object.entries(state).filter(([, v]) => v !== 'missing'));
+    const answers = { runs, before, state: kept, side: await sideRows(engine, backend, [...label.keys()]) };
+    expect(answers).toEqual({
+      before,
+      runs: {
+        missingNew: { result: '23503: insert or update on table "facts" violates foreign key constraint "facts_superseded_by_fkey"', request: { state: 'running', error: null, token: true } },
+        badOld: { result: '22P02: invalid input syntax for type bigint: "<old id>.5"', request: { state: 'running', error: null, token: true } },
+      },
+      state: { green: { fact: 'Alice prefers green tea', expired: false, valid_until: null, superseded_by: null } },
+      side: before,
+    });
+    return answers;
+  });
+});
+
+// Master c643da363d src/core/persistence/memory-prepare.ts: the supersede statement and its four binds, the until as the
+// Date the caller holds. PGLite and Postgres send it through retireSupersededFact unchanged.
+test('retireSupersededFact sends master\'s supersede statement and binds, with and without an until', async () => {
+  const sent: Array<{ text: string; params: unknown[] }> = [];
+  const raw = (async (text: string, params: unknown[] = []) => { sent.push({ text, params }); return []; }) as unknown as EngineRawRead;
+  const until = new Date('2026-03-04T05:06:07.891+05:30');
+  await retireSupersededFact(raw, { oldId: 7, sourceId: 'default', newId: 9, until });
+  await retireSupersededFact(raw, { oldId: 7, sourceId: 'default', newId: 9, until: null });
+  const text = `UPDATE facts SET expired_at=now(),superseded_by=$3,valid_until=COALESCE($4::timestamptz,valid_until)
+      WHERE id=$1 AND source_id=$2 AND expired_at IS NULL`;
+  expect(sent).toEqual([{ text, params: [7, 'default', 9, until] }, { text, params: [7, 'default', 9, null] }]);
+  expect(sent[0]!.params[3]).toBe(until);
+});
+
 // Every helper must run on the Rust store: a refusal in any of them fails here and in the cases.
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 16, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 19, refused: 0, diverged: 0 });
 });

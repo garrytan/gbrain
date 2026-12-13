@@ -457,7 +457,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   first_day_bindings: ['pruneHoldingPageVersions', 'readClaimWithdrawal', 'listLexicalContestCandidates',
     'listRestatedPrivateCopies', 'readPendingWriteReceipt', 'listFactsToRetireFromPage', 'readMemberPageWithdrawal',
     'readFactVisibility', 'readReplacementTarget', 'readFactForForget', 'countPageVersionRows',
-    'findActiveSingleFact', 'listSingleFactMetadata', 'findActiveUnlinkedFactCopy'],
+    'findActiveSingleFact', 'listSingleFactMetadata', 'findActiveUnlinkedFactCopy', 'retireSupersededFact'],
 };
 
 /**

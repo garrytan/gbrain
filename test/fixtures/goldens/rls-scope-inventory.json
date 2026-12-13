@@ -5095,6 +5095,7 @@
         "restorePageDeletedAt": "none",
         "restorePageUpdatedAt": "none",
         "retireSegmentDerivations": "none",
+        "retireSupersededFact": "none",
         "retryBusyEffectRow": "none",
         "retryEffectRow": "none",
         "revertToVersion": "none",

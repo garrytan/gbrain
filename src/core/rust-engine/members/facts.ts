@@ -141,6 +141,7 @@ export const FACTS_MEMBERS = {
   listFactIdsBySourcePrefix: 'facts',
   expireFactRows: 'facts',
   expireFactSuperseded: 'facts',
+  retireSupersededFact: 'facts',
   expireFactAtDate: 'facts',
   // First-day fact bindings (7.2 owner-identity privacy + the reads a remember, a retire and a forget use).
   // `lockSourceShared` is served by the store member (facts-write-path.ts), not the addon, so it stays 'facts'.

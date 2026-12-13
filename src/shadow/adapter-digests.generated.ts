@@ -15,7 +15,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/doctor.ts", "74b81f9c2db683888d4986d6e75fc18c95b87bdbfdd0a13e652bce1bcae07cb0"],
 
-  ["members/facts.ts", "9fab95f1101e66e2de2edd227d87e5d1ae8b253a0aedc03fc278422cf749da59"],
+  ["members/facts.ts", "b80ecf4bcafed480adb5ee49bfb2f78615f2b0cacc45bafe0ef7e36f2f7b0918"],
 
   ["members/foundation.ts", "3b8c72ac04e39c36671c91760c580fbd13f41449a0227b244b2e6968c4fb8d41"],
 
@@ -169,7 +169,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-purge.ts", "aa78e37fe2a04ed3d3ae41f930f429c775f44fd826f970f1f6bf272b82aaf2e0"],
 
-  ["store-members/facts-remember.ts", "15d99d6a27ea6f78500e77ca5c95b64bf814a58de375359cfc59c31b7aee3753"],
+  ["store-members/facts-remember.ts", "6ac55c6a97d6f0bbe73a900901f0ffc22deb3d5a3ffe85e9477aafac6ecdf9de"],
 
   ["store-members/facts-trust-reads.ts", "5095677851417500ec519336427bb7a65e8e56e10bf13559096138022f281cda"],
 
