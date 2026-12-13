@@ -1,0 +1,4606 @@
+{
+  "schema_version": "1",
+  "schema_sha256": "b1ed7400bbd811ed612952779d4addccc5727f5821dae1bac614ecc926deba82",
+  "instructions": [
+    "Canonicalize JSON using RFC 8785 before SHA-256. Hash bodies and quotes as literal UTF-8 instead. Reject duplicate JSON keys, ill-formed Unicode and unsafe integers before canonicalization.",
+    "Each case starts with a fresh deep copy of samples[sample]. Apply RFC 6902 patch to value only, then shallow-merge case context over sample context. Validate against the named $defs entry, not a union. Round-trip all valid values losslessly. Context, sources and trusted fixture facts are never response fields.",
+    "request: input_sha256 covers the entire request except input_sha256. response: match every envelope field against requests[context.request], bound raw response to 262144 bytes before parse, require distinct proposal keys, match downstream key to prior and verify every proposed edge.",
+    "All ranges are half-open UTF-8 bytes. Map each exact prompt quote through one contiguous authorized source.map segment: canonical start = body_start_byte + start_byte - segment.start_byte. Match both byte slices exactly. Rehash revision and all quotes. Reject repeated spans even under a second relation. Never guess another occurrence.",
+    "book and social are parsed private render inputs, not proposals, publication grants or interchangeable formats. Dispatch by the expected definition; require exact primary on the pinned body, ordered page ranges and no private draft angles.",
+    "verifiedIdea: context.proposal, rewrite and rating name response samples. Match the proposal selected by key, subsequent rewrite and rating in order. Each downstream request prior equals the immediately preceding candidate. One primary; contradict outranks support, then primary_only. Completed score sums components, skipped is null. Receipts hash complete responses and bind worker identities. Trusted turns in sources pin each edge speaker. Match attribution to that source at event time, role to the same speaker. Unknown legacy is inert, original bytes retained separately.",
+    "readerIdea: compare to the record with only policy, private provenance and internal receipt/attestation fields removed. Require accepted, current, source_read and idea_read from trusted context for this simulated read. These booleans are fixture inputs only, never wire permissions."
+  ],
+  "sources": {
+    "meeting": {
+      "body": "Field log ☀️\r\nHost: What changes after dusk?\nGuest: Mark the trail with amber lanterns.\nGuest: In fog, amber lanterns guided six walkers home.\nHost: In rain, amber lanterns hid the turning.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\n",
+      "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+      "map": [
+        {
+          "start_byte": 0,
+          "end_byte": 571,
+          "body_start_byte": 18
+        }
+      ],
+      "turns": [
+        {
+          "status": "verified",
+          "value": "guest",
+          "authority": "trusted_turn",
+          "authority_ref": "turns-1",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "guest",
+          "start_byte": 49,
+          "end_byte": 91
+        },
+        {
+          "status": "verified",
+          "value": "guest",
+          "authority": "trusted_turn",
+          "authority_ref": "turns-1",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "guest",
+          "start_byte": 92,
+          "end_byte": 146
+        },
+        {
+          "status": "verified",
+          "value": "host",
+          "authority": "trusted_turn",
+          "authority_ref": "turns-1",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "host",
+          "start_byte": 147,
+          "end_byte": 193
+        }
+      ],
+      "origin_ref": "field-log",
+      "attribution": {
+        "author": {
+          "status": "verified",
+          "value": "editor",
+          "authority": "trusted_citation",
+          "authority_ref": "turns-1",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "editor",
+          "start_byte": 0,
+          "end_byte": 9
+        },
+        "speaker": {
+          "status": "verified",
+          "value": "guest",
+          "authority": "trusted_turn",
+          "authority_ref": "turns-1",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "guest",
+          "start_byte": 49,
+          "end_byte": 91
+        },
+        "role_at_event": {
+          "status": "verified",
+          "value": "guide",
+          "authority": "reviewer",
+          "authority_ref": "turns-1",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "guest",
+          "start_byte": 49,
+          "end_byte": 91
+        },
+        "channel": {
+          "status": "verified",
+          "value": "field",
+          "authority": "trusted_citation",
+          "authority_ref": "turns-1",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "field",
+          "start_byte": 0,
+          "end_byte": 9
+        },
+        "book": {
+          "status": "unknown",
+          "value": null
+        },
+        "source_type": {
+          "status": "verified",
+          "value": "meeting",
+          "authority": "trusted_citation",
+          "authority_ref": "turns-1",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "meeting",
+          "start_byte": 0,
+          "end_byte": 9
+        }
+      }
+    },
+    "edited": {
+      "body": "Field log ☀️\r\nHost: What changes after dusk?\nGuest: Mark the trail with violet lanterns.\nGuest: In fog, violet lanterns guided six walkers home.\nHost: In rain, violet lanterns hid the turning.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\n",
+      "revision_sha256": "126e5c3f0496f13860fca7cc607bae777923b1f878cd649ef98f24d01321c0cc",
+      "map": [
+        {
+          "start_byte": 0,
+          "end_byte": 592,
+          "body_start_byte": 0
+        }
+      ]
+    },
+    "book": {
+      "body": "Index of routes\nChapter 4\nMark the trail with amber lanterns.\n",
+      "revision_sha256": "6be83ec80313d6558c0f2daeb281fcc1ac1360911572c08c05f88cd055fc08ad",
+      "map": [
+        {
+          "start_byte": 0,
+          "end_byte": 62,
+          "body_start_byte": 0
+        }
+      ],
+      "origin_ref": "book",
+      "attribution": {
+        "author": {
+          "status": "unknown",
+          "value": null
+        },
+        "speaker": {
+          "status": "unknown",
+          "value": null
+        },
+        "role_at_event": {
+          "status": "unknown",
+          "value": null
+        },
+        "channel": {
+          "status": "unknown",
+          "value": null
+        },
+        "book": {
+          "status": "verified",
+          "value": "route-handbook",
+          "authority": "trusted_citation",
+          "authority_ref": "turns-1",
+          "revision_sha256": "6be83ec80313d6558c0f2daeb281fcc1ac1360911572c08c05f88cd055fc08ad",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "route-handbook",
+          "start_byte": 16,
+          "end_byte": 25
+        },
+        "source_type": {
+          "status": "verified",
+          "value": "book",
+          "authority": "trusted_citation",
+          "authority_ref": "turns-1",
+          "revision_sha256": "6be83ec80313d6558c0f2daeb281fcc1ac1360911572c08c05f88cd055fc08ad",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "book",
+          "start_byte": 16,
+          "end_byte": 25
+        }
+      },
+      "turns": []
+    },
+    "article": {
+      "body": "Route survey\nMark the trail with amber lanterns.\n",
+      "revision_sha256": "06e115ba392157b550cd6338786e29233b52536374f829d63d00e0c5991b31b9",
+      "map": [
+        {
+          "start_byte": 0,
+          "end_byte": 49,
+          "body_start_byte": 0
+        }
+      ],
+      "origin_ref": "article",
+      "attribution": {
+        "author": {
+          "status": "unknown",
+          "value": null
+        },
+        "speaker": {
+          "status": "unknown",
+          "value": null
+        },
+        "role_at_event": {
+          "status": "unknown",
+          "value": null
+        },
+        "channel": {
+          "status": "unknown",
+          "value": null
+        },
+        "book": {
+          "status": "unknown",
+          "value": null
+        },
+        "source_type": {
+          "status": "verified",
+          "value": "article",
+          "authority": "trusted_citation",
+          "authority_ref": "turns-1",
+          "revision_sha256": "06e115ba392157b550cd6338786e29233b52536374f829d63d00e0c5991b31b9",
+          "at": "2025-01-02T12:00:00Z",
+          "subject_ref": "article",
+          "start_byte": 0,
+          "end_byte": 12
+        }
+      },
+      "turns": []
+    },
+    "logistics": {
+      "body": "Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. ",
+      "revision_sha256": "af78e7e8595f64c95151d53175e7b7462507edc96568bb340c8ece4f7fe6f207",
+      "map": [
+        {
+          "start_byte": 0,
+          "end_byte": 612,
+          "body_start_byte": 0
+        }
+      ]
+    },
+    "utf8": {
+      "body": "🌱 Trail: café at dusk.\r\n",
+      "revision_sha256": "ddccb10a3225bd9e76e19e05ce9331519f5c160a8e0874f0ad81d68c90197fb9",
+      "map": [
+        {
+          "start_byte": 0,
+          "end_byte": 28,
+          "body_start_byte": 0
+        }
+      ]
+    },
+    "gap": {
+      "body": "east OMIT west",
+      "revision_sha256": "39224048a1357ac0ee5f62b138c3fdf22d476d6d6ce6563edf590ddbba8983a2",
+      "map": [
+        {
+          "start_byte": 0,
+          "end_byte": 5,
+          "body_start_byte": 0
+        },
+        {
+          "start_byte": 5,
+          "end_byte": 9,
+          "body_start_byte": 10
+        }
+      ]
+    }
+  },
+  "requests": {
+    "extract": {
+      "schema_version": "1",
+      "profile_version": "local-v1",
+      "stage": "extract",
+      "input_ref": "unit-extract",
+      "payload": {
+        "text": "Host: What changes after dusk?\nGuest: Mark the trail with amber lanterns.\nGuest: In fog, amber lanterns guided six walkers home.\nHost: In rain, amber lanterns hid the turning.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\n",
+        "recipe": "fixture-v1"
+      },
+      "input_sha256": "b73bb299c5f3989f007e2654de07846437881f2384aaf7b5bf310785bb40bb42"
+    },
+    "rate": {
+      "schema_version": "1",
+      "profile_version": "local-v1",
+      "stage": "rate",
+      "input_ref": "unit-rate",
+      "payload": {
+        "text": "Host: What changes after dusk?\nGuest: Mark the trail with amber lanterns.\nGuest: In fog, amber lanterns guided six walkers home.\nHost: In rain, amber lanterns hid the turning.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\n",
+        "recipe": "fixture-v1",
+        "prior": {
+          "key": "trail",
+          "title": "Trail markers",
+          "claim": "Mark the trail with amber lanterns.",
+          "idea_type": "strategy",
+          "evidence": [
+            {
+              "relation": "primary",
+              "start_byte": 38,
+              "end_byte": 73,
+              "quote": "Mark the trail with amber lanterns."
+            },
+            {
+              "relation": "support",
+              "start_byte": 81,
+              "end_byte": 128,
+              "quote": "In fog, amber lanterns guided six walkers home."
+            },
+            {
+              "relation": "contradict",
+              "start_byte": 135,
+              "end_byte": 175,
+              "quote": "In rain, amber lanterns hid the turning."
+            }
+          ]
+        }
+      },
+      "input_sha256": "7050d3b35b550973abcac5fd45e550f09ee46d62c0a93d1c5763598b381b77c4"
+    },
+    "rewrite": {
+      "schema_version": "1",
+      "profile_version": "local-v1",
+      "stage": "rewrite",
+      "input_ref": "unit-rewrite",
+      "payload": {
+        "text": "Host: What changes after dusk?\nGuest: Mark the trail with amber lanterns.\nGuest: In fog, amber lanterns guided six walkers home.\nHost: In rain, amber lanterns hid the turning.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\n",
+        "recipe": "fixture-v1",
+        "prior": {
+          "key": "trail",
+          "title": "Trail markers",
+          "claim": "Mark the trail with amber lanterns.",
+          "idea_type": "strategy",
+          "evidence": [
+            {
+              "relation": "primary",
+              "start_byte": 38,
+              "end_byte": 73,
+              "quote": "Mark the trail with amber lanterns."
+            },
+            {
+              "relation": "support",
+              "start_byte": 81,
+              "end_byte": 128,
+              "quote": "In fog, amber lanterns guided six walkers home."
+            },
+            {
+              "relation": "contradict",
+              "start_byte": 135,
+              "end_byte": 175,
+              "quote": "In rain, amber lanterns hid the turning."
+            }
+          ]
+        }
+      },
+      "input_sha256": "2c374f9e46358ceb971685e23d17072afbd9af39f24d860ddde4783ac96a25d5"
+    },
+    "empty": {
+      "schema_version": "1",
+      "profile_version": "local-v1",
+      "stage": "extract",
+      "input_ref": "unit-extract",
+      "payload": {
+        "text": "Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. ",
+        "recipe": "fixture-v1"
+      },
+      "input_sha256": "9f974ba7ec94d891077580c47ae6a73fefd80d9e5ced5684f305a6038734cdc9"
+    },
+    "book": {
+      "schema_version": "1",
+      "profile_version": "local-v1",
+      "stage": "extract",
+      "input_ref": "unit-extract",
+      "payload": {
+        "text": "Index of routes\nChapter 4\nMark the trail with amber lanterns.\n",
+        "recipe": "fixture-v1"
+      },
+      "input_sha256": "277cf6e0aaaf3f2deb373bac299e4176fb33d3156b59596e0b72dbd6f0770c12"
+    },
+    "article": {
+      "schema_version": "1",
+      "profile_version": "local-v1",
+      "stage": "extract",
+      "input_ref": "unit-extract",
+      "payload": {
+        "text": "Route survey\nMark the trail with amber lanterns.\n",
+        "recipe": "fixture-v1"
+      },
+      "input_sha256": "0f3ded64900605d6513f40423bf29cc58b5df3e50028afb0ebb08e7eb4f86bf9"
+    },
+    "utf8": {
+      "schema_version": "1",
+      "profile_version": "local-v1",
+      "stage": "extract",
+      "input_ref": "unit-extract",
+      "payload": {
+        "text": "🌱 Trail: café at dusk.\r\n",
+        "recipe": "fixture-v1"
+      },
+      "input_sha256": "39b0912875af9cb0679bfc1f2c7ed735cd9cbab8b73afb1720baf757d1d1e970"
+    },
+    "gap": {
+      "schema_version": "1",
+      "profile_version": "local-v1",
+      "stage": "extract",
+      "input_ref": "unit-extract",
+      "payload": {
+        "text": "east west",
+        "recipe": "fixture-v1"
+      },
+      "input_sha256": "1dc491adfa16afabd4954ee40907f95b85c2f7bd943dfed38f167ab286a12a8a"
+    }
+  },
+  "worker": {
+    "at": "2025-01-02T12:00:00Z",
+    "requested": {
+      "provider": "fixture",
+      "model": "requested",
+      "version": "1"
+    },
+    "actual": {
+      "extract": {
+        "provider": "fixture",
+        "model": "extract",
+        "version": "1"
+      },
+      "rewrite": {
+        "provider": "fixture",
+        "model": "rewrite",
+        "version": "1"
+      },
+      "rate": {
+        "provider": "fixture",
+        "model": "rate",
+        "version": "1"
+      }
+    },
+    "source_policy_ref": "origin-policy",
+    "idea_policy_ref": "idea-policy"
+  },
+  "samples": {
+    "extract-request": {
+      "definition": "request",
+      "context": {},
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "extract",
+        "input_ref": "unit-extract",
+        "payload": {
+          "text": "Host: What changes after dusk?\nGuest: Mark the trail with amber lanterns.\nGuest: In fog, amber lanterns guided six walkers home.\nHost: In rain, amber lanterns hid the turning.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\n",
+          "recipe": "fixture-v1"
+        },
+        "input_sha256": "b73bb299c5f3989f007e2654de07846437881f2384aaf7b5bf310785bb40bb42"
+      }
+    },
+    "rate-request": {
+      "definition": "request",
+      "context": {},
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "rate",
+        "input_ref": "unit-rate",
+        "payload": {
+          "text": "Host: What changes after dusk?\nGuest: Mark the trail with amber lanterns.\nGuest: In fog, amber lanterns guided six walkers home.\nHost: In rain, amber lanterns hid the turning.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\n",
+          "recipe": "fixture-v1",
+          "prior": {
+            "key": "trail",
+            "title": "Trail markers",
+            "claim": "Mark the trail with amber lanterns.",
+            "idea_type": "strategy",
+            "evidence": [
+              {
+                "relation": "primary",
+                "start_byte": 38,
+                "end_byte": 73,
+                "quote": "Mark the trail with amber lanterns."
+              },
+              {
+                "relation": "support",
+                "start_byte": 81,
+                "end_byte": 128,
+                "quote": "In fog, amber lanterns guided six walkers home."
+              },
+              {
+                "relation": "contradict",
+                "start_byte": 135,
+                "end_byte": 175,
+                "quote": "In rain, amber lanterns hid the turning."
+              }
+            ]
+          }
+        },
+        "input_sha256": "7050d3b35b550973abcac5fd45e550f09ee46d62c0a93d1c5763598b381b77c4"
+      }
+    },
+    "rewrite-request": {
+      "definition": "request",
+      "context": {},
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "rewrite",
+        "input_ref": "unit-rewrite",
+        "payload": {
+          "text": "Host: What changes after dusk?\nGuest: Mark the trail with amber lanterns.\nGuest: In fog, amber lanterns guided six walkers home.\nHost: In rain, amber lanterns hid the turning.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\n",
+          "recipe": "fixture-v1",
+          "prior": {
+            "key": "trail",
+            "title": "Trail markers",
+            "claim": "Mark the trail with amber lanterns.",
+            "idea_type": "strategy",
+            "evidence": [
+              {
+                "relation": "primary",
+                "start_byte": 38,
+                "end_byte": 73,
+                "quote": "Mark the trail with amber lanterns."
+              },
+              {
+                "relation": "support",
+                "start_byte": 81,
+                "end_byte": 128,
+                "quote": "In fog, amber lanterns guided six walkers home."
+              },
+              {
+                "relation": "contradict",
+                "start_byte": 135,
+                "end_byte": 175,
+                "quote": "In rain, amber lanterns hid the turning."
+              }
+            ]
+          }
+        },
+        "input_sha256": "2c374f9e46358ceb971685e23d17072afbd9af39f24d860ddde4783ac96a25d5"
+      }
+    },
+    "empty-request": {
+      "definition": "request",
+      "context": {},
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "extract",
+        "input_ref": "unit-extract",
+        "payload": {
+          "text": "Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. Hall bookings open at noon. Return folding chairs to the west rack. ",
+          "recipe": "fixture-v1"
+        },
+        "input_sha256": "9f974ba7ec94d891077580c47ae6a73fefd80d9e5ced5684f305a6038734cdc9"
+      }
+    },
+    "extract": {
+      "definition": "response",
+      "context": {
+        "source": "meeting",
+        "request": "extract"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "extract",
+        "input_ref": "unit-extract",
+        "input_sha256": "b73bb299c5f3989f007e2654de07846437881f2384aaf7b5bf310785bb40bb42",
+        "payload": {
+          "proposals": [
+            {
+              "key": "trail",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                },
+                {
+                  "relation": "support",
+                  "start_byte": 81,
+                  "end_byte": 128,
+                  "quote": "In fog, amber lanterns guided six walkers home."
+                },
+                {
+                  "relation": "contradict",
+                  "start_byte": 135,
+                  "end_byte": 175,
+                  "quote": "In rain, amber lanterns hid the turning."
+                }
+              ]
+            },
+            {
+              "key": "rain",
+              "title": "Trail markers",
+              "claim": "In rain, amber lanterns hid the turning.",
+              "idea_type": "critique",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 135,
+                  "end_byte": 175,
+                  "quote": "In rain, amber lanterns hid the turning."
+                },
+                {
+                  "relation": "contradict",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "rate": {
+      "definition": "response",
+      "context": {
+        "source": "meeting",
+        "request": "rate"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "rate",
+        "input_ref": "unit-rate",
+        "input_sha256": "7050d3b35b550973abcac5fd45e550f09ee46d62c0a93d1c5763598b381b77c4",
+        "payload": {
+          "key": "trail",
+          "components": {
+            "mechanism": 24,
+            "reuse": 20,
+            "example": 15,
+            "support_limits": 12,
+            "originality": 8
+          },
+          "reasons": {
+            "mechanism": "Local mechanism check.",
+            "reuse": "Local reuse check.",
+            "example": "Local example check.",
+            "support_limits": "Local support_limits check.",
+            "originality": "Local originality check."
+          }
+        }
+      }
+    },
+    "rewrite": {
+      "definition": "response",
+      "context": {
+        "source": "meeting",
+        "request": "rewrite"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "rewrite",
+        "input_ref": "unit-rewrite",
+        "input_sha256": "2c374f9e46358ceb971685e23d17072afbd9af39f24d860ddde4783ac96a25d5",
+        "payload": {
+          "key": "trail",
+          "title": "Trail markers",
+          "claim": "Use amber markers at dusk.",
+          "evidence": [
+            {
+              "relation": "primary",
+              "start_byte": 38,
+              "end_byte": 73,
+              "quote": "Mark the trail with amber lanterns."
+            },
+            {
+              "relation": "support",
+              "start_byte": 81,
+              "end_byte": 128,
+              "quote": "In fog, amber lanterns guided six walkers home."
+            },
+            {
+              "relation": "contradict",
+              "start_byte": 135,
+              "end_byte": 175,
+              "quote": "In rain, amber lanterns hid the turning."
+            }
+          ]
+        }
+      }
+    },
+    "empty": {
+      "definition": "response",
+      "context": {
+        "source": "logistics",
+        "request": "empty"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "extract",
+        "input_ref": "unit-extract",
+        "input_sha256": "9f974ba7ec94d891077580c47ae6a73fefd80d9e5ced5684f305a6038734cdc9",
+        "payload": {
+          "proposals": []
+        }
+      }
+    },
+    "book-proposal": {
+      "definition": "response",
+      "context": {
+        "source": "book",
+        "request": "book"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "extract",
+        "input_ref": "unit-extract",
+        "input_sha256": "277cf6e0aaaf3f2deb373bac299e4176fb33d3156b59596e0b72dbd6f0770c12",
+        "payload": {
+          "proposals": [
+            {
+              "key": "trail",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 26,
+                  "end_byte": 61,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "book-record": {
+      "definition": "verifiedIdea",
+      "context": {
+        "source": "book",
+        "proposal": "book-proposal",
+        "key": "trail"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "idea_id": "idea-book",
+        "generation_id": "edition-book",
+        "title": "Trail markers",
+        "claim": "Mark the trail with amber lanterns.",
+        "idea_type": "strategy",
+        "evidence": [
+          {
+            "relation": "primary",
+            "start_byte": 26,
+            "end_byte": 61,
+            "quote": "Mark the trail with amber lanterns.",
+            "origin_ref": "book",
+            "revision_sha256": "6be83ec80313d6558c0f2daeb281fcc1ac1360911572c08c05f88cd055fc08ad",
+            "quote_sha256": "d4e59ed7dfb139ac552c75b127c25b18774acff209d6fde97c0b9e65d6be401a",
+            "speaker": {
+              "status": "unknown",
+              "value": null
+            }
+          }
+        ],
+        "evidence_status": "primary_only",
+        "attribution": {
+          "author": {
+            "status": "unknown",
+            "value": null
+          },
+          "speaker": {
+            "status": "unknown",
+            "value": null
+          },
+          "role_at_event": {
+            "status": "unknown",
+            "value": null
+          },
+          "channel": {
+            "status": "unknown",
+            "value": null
+          },
+          "book": {
+            "status": "verified",
+            "value": "route-handbook",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "6be83ec80313d6558c0f2daeb281fcc1ac1360911572c08c05f88cd055fc08ad",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "route-handbook",
+            "start_byte": 16,
+            "end_byte": 25
+          },
+          "source_type": {
+            "status": "verified",
+            "value": "book",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "6be83ec80313d6558c0f2daeb281fcc1ac1360911572c08c05f88cd055fc08ad",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "book",
+            "start_byte": 16,
+            "end_byte": 25
+          }
+        },
+        "score": {
+          "status": "skipped",
+          "components": null,
+          "reasons": null,
+          "total": null
+        },
+        "stages": {
+          "extract": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "extract",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "277cf6e0aaaf3f2deb373bac299e4176fb33d3156b59596e0b72dbd6f0770c12",
+            "output_sha256": "99696c7eca01a3cca17f752627d7ef2b5ca9182ebc0fc922d08eb8393d53bdbb"
+          },
+          "rewrite": {
+            "status": "skipped"
+          },
+          "rate": {
+            "status": "skipped"
+          }
+        },
+        "provenance": {
+          "origin_ref": "book",
+          "revision_sha256": "6be83ec80313d6558c0f2daeb281fcc1ac1360911572c08c05f88cd055fc08ad",
+          "origin_chapter": "Chapter 4",
+          "origin_page_range": {
+            "first": 8,
+            "last": 9
+          }
+        },
+        "sensitivity": "private",
+        "visibility": "private",
+        "source_policy_ref": "origin-policy",
+        "idea_policy_ref": "idea-policy"
+      }
+    },
+    "article-proposal": {
+      "definition": "response",
+      "context": {
+        "source": "article",
+        "request": "article"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "extract",
+        "input_ref": "unit-extract",
+        "input_sha256": "0f3ded64900605d6513f40423bf29cc58b5df3e50028afb0ebb08e7eb4f86bf9",
+        "payload": {
+          "proposals": [
+            {
+              "key": "trail",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 13,
+                  "end_byte": 48,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "article-record": {
+      "definition": "verifiedIdea",
+      "context": {
+        "source": "article",
+        "proposal": "article-proposal",
+        "key": "trail"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "idea_id": "idea-article",
+        "generation_id": "edition-article",
+        "title": "Trail markers",
+        "claim": "Mark the trail with amber lanterns.",
+        "idea_type": "strategy",
+        "evidence": [
+          {
+            "relation": "primary",
+            "start_byte": 13,
+            "end_byte": 48,
+            "quote": "Mark the trail with amber lanterns.",
+            "origin_ref": "article",
+            "revision_sha256": "06e115ba392157b550cd6338786e29233b52536374f829d63d00e0c5991b31b9",
+            "quote_sha256": "d4e59ed7dfb139ac552c75b127c25b18774acff209d6fde97c0b9e65d6be401a",
+            "speaker": {
+              "status": "unknown",
+              "value": null
+            }
+          }
+        ],
+        "evidence_status": "primary_only",
+        "attribution": {
+          "author": {
+            "status": "unknown",
+            "value": null
+          },
+          "speaker": {
+            "status": "unknown",
+            "value": null
+          },
+          "role_at_event": {
+            "status": "unknown",
+            "value": null
+          },
+          "channel": {
+            "status": "unknown",
+            "value": null
+          },
+          "book": {
+            "status": "unknown",
+            "value": null
+          },
+          "source_type": {
+            "status": "verified",
+            "value": "article",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "06e115ba392157b550cd6338786e29233b52536374f829d63d00e0c5991b31b9",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "article",
+            "start_byte": 0,
+            "end_byte": 12
+          }
+        },
+        "score": {
+          "status": "skipped",
+          "components": null,
+          "reasons": null,
+          "total": null
+        },
+        "stages": {
+          "extract": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "extract",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "0f3ded64900605d6513f40423bf29cc58b5df3e50028afb0ebb08e7eb4f86bf9",
+            "output_sha256": "f9028518c823564fa7c6193e0567c66da9ee0746072b7eaeda929822a63fb668"
+          },
+          "rewrite": {
+            "status": "skipped"
+          },
+          "rate": {
+            "status": "skipped"
+          }
+        },
+        "provenance": {
+          "origin_ref": "article",
+          "revision_sha256": "06e115ba392157b550cd6338786e29233b52536374f829d63d00e0c5991b31b9"
+        },
+        "sensitivity": "private",
+        "visibility": "private",
+        "source_policy_ref": "origin-policy",
+        "idea_policy_ref": "idea-policy"
+      }
+    },
+    "legacy": {
+      "definition": "legacy",
+      "context": {},
+      "value": {
+        "schema_version": "1",
+        "status": "unknown_legacy",
+        "original_sha256": "d4655c7f5c59e5d2fe8a24fa6fd2ef2823f46df4e566cd435737ca7ce35ae3b4",
+        "scalar": 0
+      }
+    },
+    "utf8": {
+      "definition": "response",
+      "context": {
+        "source": "utf8",
+        "request": "utf8"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "extract",
+        "input_ref": "unit-extract",
+        "input_sha256": "39b0912875af9cb0679bfc1f2c7ed735cd9cbab8b73afb1720baf757d1d1e970",
+        "payload": {
+          "proposals": [
+            {
+              "key": "trail",
+              "title": "Trail markers",
+              "claim": "café at dusk.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "quote": "café at dusk.",
+                  "start_byte": 12,
+                  "end_byte": 26
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "gap": {
+      "definition": "response",
+      "context": {
+        "source": "gap",
+        "request": "gap"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "extract",
+        "input_ref": "unit-extract",
+        "input_sha256": "1dc491adfa16afabd4954ee40907f95b85c2f7bd943dfed38f167ab286a12a8a",
+        "payload": {
+          "proposals": [
+            {
+              "key": "trail",
+              "title": "Trail markers",
+              "claim": "east west",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "quote": "east west",
+                  "start_byte": 0,
+                  "end_byte": 9
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "book": {
+      "definition": "book",
+      "context": {
+        "source": "book"
+      },
+      "value": {
+        "schema_version": "1",
+        "sensitivity": "private",
+        "visibility": "private",
+        "title": "Trail markers",
+        "claim": "Mark the trail with amber lanterns.",
+        "idea_type": "strategy",
+        "score": 0,
+        "primary": {
+          "quote": "Mark the trail with amber lanterns.",
+          "revision_sha256": "6be83ec80313d6558c0f2daeb281fcc1ac1360911572c08c05f88cd055fc08ad",
+          "start_byte": 26,
+          "end_byte": 61
+        },
+        "format": "book",
+        "chapter": "Chapter 4",
+        "page_range": {
+          "first": 8,
+          "last": 9
+        }
+      }
+    },
+    "social": {
+      "definition": "social",
+      "context": {
+        "source": "meeting"
+      },
+      "value": {
+        "schema_version": "1",
+        "sensitivity": "private",
+        "visibility": "private",
+        "title": "Trail markers",
+        "claim": "Mark the trail with amber lanterns.",
+        "idea_type": "strategy",
+        "score": 0,
+        "primary": {
+          "quote": "Mark the trail with amber lanterns.",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "start_byte": 56,
+          "end_byte": 91
+        },
+        "format": "social",
+        "summary": "Trail advice",
+        "draft_angles": []
+      }
+    },
+    "verified": {
+      "definition": "verifiedIdea",
+      "context": {
+        "source": "meeting",
+        "proposal": "extract",
+        "rating": "rate",
+        "key": "trail"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "idea_id": "idea-1",
+        "generation_id": "edition-1",
+        "title": "Trail markers",
+        "claim": "Mark the trail with amber lanterns.",
+        "idea_type": "strategy",
+        "evidence": [
+          {
+            "relation": "primary",
+            "start_byte": 56,
+            "end_byte": 91,
+            "quote": "Mark the trail with amber lanterns.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "d4e59ed7dfb139ac552c75b127c25b18774acff209d6fde97c0b9e65d6be401a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "support",
+            "start_byte": 99,
+            "end_byte": 146,
+            "quote": "In fog, amber lanterns guided six walkers home.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "a24907eb4513633dbf22d747cf6e3bf4fad9983803e47a9c43f4fe5367ec2d4a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "contradict",
+            "start_byte": 153,
+            "end_byte": 193,
+            "quote": "In rain, amber lanterns hid the turning.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "3de4b08f71823dcae53eddcb47595a0b0db66e339934fea15d044743ffd2e0b5",
+            "speaker": {
+              "status": "verified",
+              "value": "host"
+            }
+          }
+        ],
+        "evidence_status": "contested",
+        "attribution": {
+          "author": {
+            "status": "verified",
+            "value": "editor",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "editor",
+            "start_byte": 0,
+            "end_byte": 9
+          },
+          "speaker": {
+            "status": "verified",
+            "value": "guest",
+            "authority": "trusted_turn",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          },
+          "role_at_event": {
+            "status": "verified",
+            "value": "guide",
+            "authority": "reviewer",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          },
+          "channel": {
+            "status": "verified",
+            "value": "field",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "field",
+            "start_byte": 0,
+            "end_byte": 9
+          },
+          "book": {
+            "status": "unknown",
+            "value": null
+          },
+          "source_type": {
+            "status": "verified",
+            "value": "meeting",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "meeting",
+            "start_byte": 0,
+            "end_byte": 9
+          }
+        },
+        "score": {
+          "status": "completed",
+          "components": {
+            "mechanism": 24,
+            "reuse": 20,
+            "example": 15,
+            "support_limits": 12,
+            "originality": 8
+          },
+          "reasons": {
+            "mechanism": "Local mechanism check.",
+            "reuse": "Local reuse check.",
+            "example": "Local example check.",
+            "support_limits": "Local support_limits check.",
+            "originality": "Local originality check."
+          },
+          "total": 79
+        },
+        "stages": {
+          "extract": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "extract",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "b73bb299c5f3989f007e2654de07846437881f2384aaf7b5bf310785bb40bb42",
+            "output_sha256": "168317ed0aa214bfc40f4c042adbfeaa86ef80f27934a83974d31f9d8cef3d69"
+          },
+          "rewrite": {
+            "status": "skipped"
+          },
+          "rate": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "rate",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "7050d3b35b550973abcac5fd45e550f09ee46d62c0a93d1c5763598b381b77c4",
+            "output_sha256": "5ecdd4635c1526c8cb9127ffb906d7cfbe2ebf144c7d69a24867ca0e83256962"
+          }
+        },
+        "provenance": {
+          "origin_ref": "field-log",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "origin_section": "Dusk",
+          "original_source_ref": "trail-log",
+          "probe_refs": [
+            "probe-a"
+          ]
+        },
+        "sensitivity": "private",
+        "visibility": "private",
+        "source_policy_ref": "origin-policy",
+        "idea_policy_ref": "idea-policy"
+      }
+    },
+    "reader": {
+      "definition": "readerIdea",
+      "context": {
+        "record": "verified",
+        "rights": {
+          "accepted": true,
+          "current": true,
+          "source_read": true,
+          "idea_read": true
+        }
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "idea_id": "idea-1",
+        "generation_id": "edition-1",
+        "title": "Trail markers",
+        "claim": "Mark the trail with amber lanterns.",
+        "idea_type": "strategy",
+        "evidence": [
+          {
+            "relation": "primary",
+            "start_byte": 56,
+            "end_byte": 91,
+            "quote": "Mark the trail with amber lanterns.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "d4e59ed7dfb139ac552c75b127c25b18774acff209d6fde97c0b9e65d6be401a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "support",
+            "start_byte": 99,
+            "end_byte": 146,
+            "quote": "In fog, amber lanterns guided six walkers home.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "a24907eb4513633dbf22d747cf6e3bf4fad9983803e47a9c43f4fe5367ec2d4a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "contradict",
+            "start_byte": 153,
+            "end_byte": 193,
+            "quote": "In rain, amber lanterns hid the turning.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "3de4b08f71823dcae53eddcb47595a0b0db66e339934fea15d044743ffd2e0b5",
+            "speaker": {
+              "status": "verified",
+              "value": "host"
+            }
+          }
+        ],
+        "evidence_status": "contested",
+        "attribution": {
+          "author": {
+            "status": "verified",
+            "value": "editor"
+          },
+          "speaker": {
+            "status": "verified",
+            "value": "guest"
+          },
+          "role_at_event": {
+            "status": "verified",
+            "value": "guide"
+          },
+          "channel": {
+            "status": "verified",
+            "value": "field"
+          },
+          "book": {
+            "status": "unknown",
+            "value": null
+          },
+          "source_type": {
+            "status": "verified",
+            "value": "meeting"
+          }
+        },
+        "score": {
+          "status": "completed",
+          "components": {
+            "mechanism": 24,
+            "reuse": 20,
+            "example": 15,
+            "support_limits": 12,
+            "originality": 8
+          },
+          "reasons": {
+            "mechanism": "Local mechanism check.",
+            "reuse": "Local reuse check.",
+            "example": "Local example check.",
+            "support_limits": "Local support_limits check.",
+            "originality": "Local originality check."
+          },
+          "total": 79
+        },
+        "stages": {
+          "extract": {
+            "status": "completed",
+            "actual": {
+              "provider": "fixture",
+              "model": "extract",
+              "version": "1"
+            }
+          },
+          "rewrite": {
+            "status": "skipped"
+          },
+          "rate": {
+            "status": "completed",
+            "actual": {
+              "provider": "fixture",
+              "model": "rate",
+              "version": "1"
+            }
+          }
+        }
+      }
+    },
+    "unrated": {
+      "definition": "verifiedIdea",
+      "context": {
+        "source": "meeting",
+        "proposal": "extract",
+        "key": "trail"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "idea_id": "idea-1",
+        "generation_id": "edition-1",
+        "title": "Trail markers",
+        "claim": "Mark the trail with amber lanterns.",
+        "idea_type": "strategy",
+        "evidence": [
+          {
+            "relation": "primary",
+            "start_byte": 56,
+            "end_byte": 91,
+            "quote": "Mark the trail with amber lanterns.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "d4e59ed7dfb139ac552c75b127c25b18774acff209d6fde97c0b9e65d6be401a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "support",
+            "start_byte": 99,
+            "end_byte": 146,
+            "quote": "In fog, amber lanterns guided six walkers home.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "a24907eb4513633dbf22d747cf6e3bf4fad9983803e47a9c43f4fe5367ec2d4a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "contradict",
+            "start_byte": 153,
+            "end_byte": 193,
+            "quote": "In rain, amber lanterns hid the turning.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "3de4b08f71823dcae53eddcb47595a0b0db66e339934fea15d044743ffd2e0b5",
+            "speaker": {
+              "status": "verified",
+              "value": "host"
+            }
+          }
+        ],
+        "evidence_status": "contested",
+        "attribution": {
+          "author": {
+            "status": "verified",
+            "value": "editor",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "editor",
+            "start_byte": 0,
+            "end_byte": 9
+          },
+          "speaker": {
+            "status": "verified",
+            "value": "guest",
+            "authority": "trusted_turn",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          },
+          "role_at_event": {
+            "status": "verified",
+            "value": "guide",
+            "authority": "reviewer",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          },
+          "channel": {
+            "status": "verified",
+            "value": "field",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "field",
+            "start_byte": 0,
+            "end_byte": 9
+          },
+          "book": {
+            "status": "unknown",
+            "value": null
+          },
+          "source_type": {
+            "status": "verified",
+            "value": "meeting",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "meeting",
+            "start_byte": 0,
+            "end_byte": 9
+          }
+        },
+        "score": {
+          "status": "skipped",
+          "components": null,
+          "reasons": null,
+          "total": null
+        },
+        "stages": {
+          "extract": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "extract",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "b73bb299c5f3989f007e2654de07846437881f2384aaf7b5bf310785bb40bb42",
+            "output_sha256": "168317ed0aa214bfc40f4c042adbfeaa86ef80f27934a83974d31f9d8cef3d69"
+          },
+          "rewrite": {
+            "status": "skipped"
+          },
+          "rate": {
+            "status": "skipped"
+          }
+        },
+        "provenance": {
+          "origin_ref": "field-log",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "origin_section": "Dusk",
+          "original_source_ref": "trail-log",
+          "probe_refs": [
+            "probe-a"
+          ]
+        },
+        "sensitivity": "private",
+        "visibility": "private",
+        "source_policy_ref": "origin-policy",
+        "idea_policy_ref": "idea-policy"
+      }
+    },
+    "rewritten": {
+      "definition": "verifiedIdea",
+      "context": {
+        "source": "meeting",
+        "proposal": "extract",
+        "key": "trail",
+        "rewrite": "rewrite"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "idea_id": "idea-1",
+        "generation_id": "edition-1",
+        "title": "Trail markers",
+        "claim": "Use amber markers at dusk.",
+        "idea_type": "strategy",
+        "evidence": [
+          {
+            "relation": "primary",
+            "start_byte": 56,
+            "end_byte": 91,
+            "quote": "Mark the trail with amber lanterns.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "d4e59ed7dfb139ac552c75b127c25b18774acff209d6fde97c0b9e65d6be401a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "support",
+            "start_byte": 99,
+            "end_byte": 146,
+            "quote": "In fog, amber lanterns guided six walkers home.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "a24907eb4513633dbf22d747cf6e3bf4fad9983803e47a9c43f4fe5367ec2d4a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "contradict",
+            "start_byte": 153,
+            "end_byte": 193,
+            "quote": "In rain, amber lanterns hid the turning.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "3de4b08f71823dcae53eddcb47595a0b0db66e339934fea15d044743ffd2e0b5",
+            "speaker": {
+              "status": "verified",
+              "value": "host"
+            }
+          }
+        ],
+        "evidence_status": "contested",
+        "attribution": {
+          "author": {
+            "status": "verified",
+            "value": "editor",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "editor",
+            "start_byte": 0,
+            "end_byte": 9
+          },
+          "speaker": {
+            "status": "verified",
+            "value": "guest",
+            "authority": "trusted_turn",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          },
+          "role_at_event": {
+            "status": "verified",
+            "value": "guide",
+            "authority": "reviewer",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          },
+          "channel": {
+            "status": "verified",
+            "value": "field",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "field",
+            "start_byte": 0,
+            "end_byte": 9
+          },
+          "book": {
+            "status": "unknown",
+            "value": null
+          },
+          "source_type": {
+            "status": "verified",
+            "value": "meeting",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "meeting",
+            "start_byte": 0,
+            "end_byte": 9
+          }
+        },
+        "score": {
+          "status": "skipped",
+          "components": null,
+          "reasons": null,
+          "total": null
+        },
+        "stages": {
+          "extract": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "extract",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "b73bb299c5f3989f007e2654de07846437881f2384aaf7b5bf310785bb40bb42",
+            "output_sha256": "168317ed0aa214bfc40f4c042adbfeaa86ef80f27934a83974d31f9d8cef3d69"
+          },
+          "rewrite": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "rewrite",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "2c374f9e46358ceb971685e23d17072afbd9af39f24d860ddde4783ac96a25d5",
+            "output_sha256": "a16e7e55e5a7493b61245e310609ec2ec8d5cd02ff2a43bd59b674a8eb11d483"
+          },
+          "rate": {
+            "status": "skipped"
+          }
+        },
+        "provenance": {
+          "origin_ref": "field-log",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "origin_section": "Dusk",
+          "original_source_ref": "trail-log",
+          "probe_refs": [
+            "probe-a"
+          ]
+        },
+        "sensitivity": "private",
+        "visibility": "private",
+        "source_policy_ref": "origin-policy",
+        "idea_policy_ref": "idea-policy"
+      }
+    },
+    "rating-0": {
+      "definition": "response",
+      "context": {
+        "source": "meeting",
+        "request": "rate"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "rate",
+        "input_ref": "unit-rate",
+        "input_sha256": "7050d3b35b550973abcac5fd45e550f09ee46d62c0a93d1c5763598b381b77c4",
+        "payload": {
+          "key": "trail",
+          "components": {
+            "mechanism": 0,
+            "reuse": 0,
+            "example": 0,
+            "support_limits": 0,
+            "originality": 0
+          },
+          "reasons": {
+            "mechanism": "Local mechanism check.",
+            "reuse": "Local reuse check.",
+            "example": "Local example check.",
+            "support_limits": "Local support_limits check.",
+            "originality": "Local originality check."
+          }
+        }
+      }
+    },
+    "score-0": {
+      "definition": "verifiedIdea",
+      "context": {
+        "source": "meeting",
+        "proposal": "extract",
+        "rating": "rating-0",
+        "key": "trail"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "idea_id": "idea-1",
+        "generation_id": "edition-1",
+        "title": "Trail markers",
+        "claim": "Mark the trail with amber lanterns.",
+        "idea_type": "strategy",
+        "evidence": [
+          {
+            "relation": "primary",
+            "start_byte": 56,
+            "end_byte": 91,
+            "quote": "Mark the trail with amber lanterns.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "d4e59ed7dfb139ac552c75b127c25b18774acff209d6fde97c0b9e65d6be401a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "support",
+            "start_byte": 99,
+            "end_byte": 146,
+            "quote": "In fog, amber lanterns guided six walkers home.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "a24907eb4513633dbf22d747cf6e3bf4fad9983803e47a9c43f4fe5367ec2d4a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "contradict",
+            "start_byte": 153,
+            "end_byte": 193,
+            "quote": "In rain, amber lanterns hid the turning.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "3de4b08f71823dcae53eddcb47595a0b0db66e339934fea15d044743ffd2e0b5",
+            "speaker": {
+              "status": "verified",
+              "value": "host"
+            }
+          }
+        ],
+        "evidence_status": "contested",
+        "attribution": {
+          "author": {
+            "status": "verified",
+            "value": "editor",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "editor",
+            "start_byte": 0,
+            "end_byte": 9
+          },
+          "speaker": {
+            "status": "verified",
+            "value": "guest",
+            "authority": "trusted_turn",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          },
+          "role_at_event": {
+            "status": "verified",
+            "value": "guide",
+            "authority": "reviewer",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          },
+          "channel": {
+            "status": "verified",
+            "value": "field",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "field",
+            "start_byte": 0,
+            "end_byte": 9
+          },
+          "book": {
+            "status": "unknown",
+            "value": null
+          },
+          "source_type": {
+            "status": "verified",
+            "value": "meeting",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "meeting",
+            "start_byte": 0,
+            "end_byte": 9
+          }
+        },
+        "score": {
+          "status": "completed",
+          "components": {
+            "mechanism": 0,
+            "reuse": 0,
+            "example": 0,
+            "support_limits": 0,
+            "originality": 0
+          },
+          "reasons": {
+            "mechanism": "Local mechanism check.",
+            "reuse": "Local reuse check.",
+            "example": "Local example check.",
+            "support_limits": "Local support_limits check.",
+            "originality": "Local originality check."
+          },
+          "total": 0
+        },
+        "stages": {
+          "extract": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "extract",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "b73bb299c5f3989f007e2654de07846437881f2384aaf7b5bf310785bb40bb42",
+            "output_sha256": "168317ed0aa214bfc40f4c042adbfeaa86ef80f27934a83974d31f9d8cef3d69"
+          },
+          "rewrite": {
+            "status": "skipped"
+          },
+          "rate": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "rate",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "7050d3b35b550973abcac5fd45e550f09ee46d62c0a93d1c5763598b381b77c4",
+            "output_sha256": "1eb3833dd72a1929ea047e7602ff91648f71913d8072e84ed0c20e7ec9f4b27c"
+          }
+        },
+        "provenance": {
+          "origin_ref": "field-log",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "origin_section": "Dusk",
+          "original_source_ref": "trail-log",
+          "probe_refs": [
+            "probe-a"
+          ]
+        },
+        "sensitivity": "private",
+        "visibility": "private",
+        "source_policy_ref": "origin-policy",
+        "idea_policy_ref": "idea-policy"
+      }
+    },
+    "rating-84": {
+      "definition": "response",
+      "context": {
+        "source": "meeting",
+        "request": "rate"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "stage": "rate",
+        "input_ref": "unit-rate",
+        "input_sha256": "7050d3b35b550973abcac5fd45e550f09ee46d62c0a93d1c5763598b381b77c4",
+        "payload": {
+          "key": "trail",
+          "components": {
+            "mechanism": 27,
+            "reuse": 21,
+            "example": 16,
+            "support_limits": 12,
+            "originality": 8
+          },
+          "reasons": {
+            "mechanism": "Local mechanism check.",
+            "reuse": "Local reuse check.",
+            "example": "Local example check.",
+            "support_limits": "Local support_limits check.",
+            "originality": "Local originality check."
+          }
+        }
+      }
+    },
+    "score-84": {
+      "definition": "verifiedIdea",
+      "context": {
+        "source": "meeting",
+        "proposal": "extract",
+        "rating": "rating-84",
+        "key": "trail"
+      },
+      "value": {
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "idea_id": "idea-1",
+        "generation_id": "edition-1",
+        "title": "Trail markers",
+        "claim": "Mark the trail with amber lanterns.",
+        "idea_type": "strategy",
+        "evidence": [
+          {
+            "relation": "primary",
+            "start_byte": 56,
+            "end_byte": 91,
+            "quote": "Mark the trail with amber lanterns.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "d4e59ed7dfb139ac552c75b127c25b18774acff209d6fde97c0b9e65d6be401a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "support",
+            "start_byte": 99,
+            "end_byte": 146,
+            "quote": "In fog, amber lanterns guided six walkers home.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "a24907eb4513633dbf22d747cf6e3bf4fad9983803e47a9c43f4fe5367ec2d4a",
+            "speaker": {
+              "status": "verified",
+              "value": "guest"
+            }
+          },
+          {
+            "relation": "contradict",
+            "start_byte": 153,
+            "end_byte": 193,
+            "quote": "In rain, amber lanterns hid the turning.",
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "quote_sha256": "3de4b08f71823dcae53eddcb47595a0b0db66e339934fea15d044743ffd2e0b5",
+            "speaker": {
+              "status": "verified",
+              "value": "host"
+            }
+          }
+        ],
+        "evidence_status": "contested",
+        "attribution": {
+          "author": {
+            "status": "verified",
+            "value": "editor",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "editor",
+            "start_byte": 0,
+            "end_byte": 9
+          },
+          "speaker": {
+            "status": "verified",
+            "value": "guest",
+            "authority": "trusted_turn",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          },
+          "role_at_event": {
+            "status": "verified",
+            "value": "guide",
+            "authority": "reviewer",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          },
+          "channel": {
+            "status": "verified",
+            "value": "field",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "field",
+            "start_byte": 0,
+            "end_byte": 9
+          },
+          "book": {
+            "status": "unknown",
+            "value": null
+          },
+          "source_type": {
+            "status": "verified",
+            "value": "meeting",
+            "authority": "trusted_citation",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "meeting",
+            "start_byte": 0,
+            "end_byte": 9
+          }
+        },
+        "score": {
+          "status": "completed",
+          "components": {
+            "mechanism": 27,
+            "reuse": 21,
+            "example": 16,
+            "support_limits": 12,
+            "originality": 8
+          },
+          "reasons": {
+            "mechanism": "Local mechanism check.",
+            "reuse": "Local reuse check.",
+            "example": "Local example check.",
+            "support_limits": "Local support_limits check.",
+            "originality": "Local originality check."
+          },
+          "total": 84
+        },
+        "stages": {
+          "extract": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "extract",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "b73bb299c5f3989f007e2654de07846437881f2384aaf7b5bf310785bb40bb42",
+            "output_sha256": "168317ed0aa214bfc40f4c042adbfeaa86ef80f27934a83974d31f9d8cef3d69"
+          },
+          "rewrite": {
+            "status": "skipped"
+          },
+          "rate": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "rate",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "7050d3b35b550973abcac5fd45e550f09ee46d62c0a93d1c5763598b381b77c4",
+            "output_sha256": "0268c8e8fe7d248ad44907bff0d085f280925163add20d67b1f0b606de5f2887"
+          }
+        },
+        "provenance": {
+          "origin_ref": "field-log",
+          "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+          "origin_section": "Dusk",
+          "original_source_ref": "trail-log",
+          "probe_refs": [
+            "probe-a"
+          ]
+        },
+        "sensitivity": "private",
+        "visibility": "private",
+        "source_policy_ref": "origin-policy",
+        "idea_policy_ref": "idea-policy"
+      }
+    },
+    "failed": {
+      "definition": "receipt",
+      "context": {},
+      "value": {
+        "status": "failed",
+        "requested": {
+          "provider": "fixture",
+          "model": "requested",
+          "version": "1"
+        },
+        "actual": null,
+        "schema_version": "1",
+        "profile_version": "local-v1",
+        "recipe_version": "fixture-v1",
+        "prompt_version": "1",
+        "rubric_version": "1",
+        "at": "2025-01-02T12:00:00Z",
+        "input_sha256": "7050d3b35b550973abcac5fd45e550f09ee46d62c0a93d1c5763598b381b77c4",
+        "output_sha256": null
+      }
+    },
+    "old-stage": {
+      "definition": "receipt",
+      "context": {},
+      "value": {
+        "status": "unknown_legacy"
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "extract-request",
+      "sample": "extract-request",
+      "valid": true
+    },
+    {
+      "name": "rate-request",
+      "sample": "rate-request",
+      "valid": true
+    },
+    {
+      "name": "rewrite-request",
+      "sample": "rewrite-request",
+      "valid": true
+    },
+    {
+      "name": "empty-request",
+      "sample": "empty-request",
+      "valid": true
+    },
+    {
+      "name": "two-claims-same-title",
+      "sample": "extract",
+      "valid": true
+    },
+    {
+      "name": "rate",
+      "sample": "rate",
+      "valid": true
+    },
+    {
+      "name": "rewrite",
+      "sample": "rewrite",
+      "valid": true
+    },
+    {
+      "name": "empty",
+      "sample": "empty",
+      "valid": true
+    },
+    {
+      "name": "book-proposal",
+      "sample": "book-proposal",
+      "valid": true
+    },
+    {
+      "name": "book-record",
+      "sample": "book-record",
+      "valid": true
+    },
+    {
+      "name": "book-inferred-speaker",
+      "sample": "book-record",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/attribution/speaker",
+          "value": {
+            "status": "verified",
+            "value": "guest",
+            "authority": "trusted_turn",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          }
+        }
+      ]
+    },
+    {
+      "name": "article-proposal",
+      "sample": "article-proposal",
+      "valid": true
+    },
+    {
+      "name": "article-record",
+      "sample": "article-record",
+      "valid": true
+    },
+    {
+      "name": "article-inferred-speaker",
+      "sample": "article-record",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/attribution/speaker",
+          "value": {
+            "status": "verified",
+            "value": "guest",
+            "authority": "trusted_turn",
+            "authority_ref": "turns-1",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "at": "2025-01-02T12:00:00Z",
+            "subject_ref": "guest",
+            "start_byte": 49,
+            "end_byte": 91
+          }
+        }
+      ]
+    },
+    {
+      "name": "legacy",
+      "sample": "legacy",
+      "valid": true
+    },
+    {
+      "name": "invented-legacy-components",
+      "sample": "legacy",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/components",
+          "value": {
+            "mechanism": 24,
+            "reuse": 20,
+            "example": 15,
+            "support_limits": 12,
+            "originality": 8
+          }
+        }
+      ]
+    },
+    {
+      "name": "legacy-no-scalar",
+      "sample": "legacy",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/scalar",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "extract-insight",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "insight"
+        }
+      ]
+    },
+    {
+      "name": "extract-anecdote",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "anecdote"
+        }
+      ]
+    },
+    {
+      "name": "extract-quote",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "quote"
+        }
+      ]
+    },
+    {
+      "name": "extract-framework",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "framework"
+        }
+      ]
+    },
+    {
+      "name": "extract-statistic",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "statistic"
+        }
+      ]
+    },
+    {
+      "name": "extract-story_angle",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "story_angle"
+        }
+      ]
+    },
+    {
+      "name": "extract-strategy_angle",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "strategy_angle"
+        }
+      ]
+    },
+    {
+      "name": "extract-strategy",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "strategy"
+        }
+      ]
+    },
+    {
+      "name": "extract-endorsement",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "endorsement"
+        }
+      ]
+    },
+    {
+      "name": "extract-critique",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "critique"
+        }
+      ]
+    },
+    {
+      "name": "extract-collection",
+      "sample": "extract",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "collection"
+        }
+      ]
+    },
+    {
+      "name": "forbidden-idea_id",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_id",
+          "value": "new"
+        }
+      ]
+    },
+    {
+      "name": "forbidden-score",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/score",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "name": "forbidden-permissions",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/permissions",
+          "value": {
+            "accepted": true,
+            "current": true,
+            "source_read": true,
+            "idea_read": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "forbidden-path",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/path",
+          "value": "file:///demo"
+        }
+      ]
+    },
+    {
+      "name": "forbidden-speaker",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/speaker",
+          "value": "guest"
+        }
+      ]
+    },
+    {
+      "name": "forbidden-visibility",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/visibility",
+          "value": "private"
+        }
+      ]
+    },
+    {
+      "name": "forbidden-match",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/match",
+          "value": "other"
+        }
+      ]
+    },
+    {
+      "name": "missing-list",
+      "sample": "empty",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/proposals"
+        }
+      ]
+    },
+    {
+      "name": "null-is-not-empty",
+      "sample": "empty",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals",
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "absent-input",
+      "sample": "empty",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/input_ref"
+        }
+      ]
+    },
+    {
+      "name": "missing-text",
+      "sample": "extract-request",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/text"
+        }
+      ]
+    },
+    {
+      "name": "changed-input",
+      "sample": "extract-request",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/text",
+          "value": "Host: What changes after dusk?\nGuest: Mark the trail with amber lanterns.\nGuest: In fog, amber lanterns guided six walkers home.\nHost: In rain, amber lanterns hid the turning.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\nClerk: Before closing the hall, return all folding chairs to the marked racks.\n!"
+        }
+      ]
+    },
+    {
+      "name": "wrong-version",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/schema_version",
+          "value": "2"
+        }
+      ]
+    },
+    {
+      "name": "profile-mismatch",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/profile_version",
+          "value": "other"
+        }
+      ]
+    },
+    {
+      "name": "other-attempt",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/input_ref",
+          "value": "unrelated"
+        }
+      ]
+    },
+    {
+      "name": "stale-fingerprint",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/input_sha256",
+          "value": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716"
+        }
+      ]
+    },
+    {
+      "name": "repeated-key",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/1/key",
+          "value": "trail"
+        }
+      ]
+    },
+    {
+      "name": "missing-primary",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/proposals/0/evidence/0"
+        }
+      ]
+    },
+    {
+      "name": "ambiguous-primary",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/1/relation",
+          "value": "primary"
+        }
+      ]
+    },
+    {
+      "name": "duplicate-span",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/-",
+          "value": {
+            "relation": "primary",
+            "start_byte": 38,
+            "end_byte": 73,
+            "quote": "Mark the trail with amber lanterns."
+          }
+        }
+      ]
+    },
+    {
+      "name": "duplicate-relations",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/-",
+          "value": {
+            "relation": "contradict",
+            "start_byte": 81,
+            "end_byte": 128,
+            "quote": "In fog, amber lanterns guided six walkers home."
+          }
+        }
+      ]
+    },
+    {
+      "name": "unknown-nested-field",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/0/truth",
+          "value": true
+        }
+      ]
+    },
+    {
+      "name": "authoritative-offset-on-prompt",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/0",
+          "value": {
+            "relation": "primary",
+            "start_byte": 56,
+            "end_byte": 91,
+            "quote": "Mark the trail with amber lanterns."
+          }
+        }
+      ]
+    },
+    {
+      "name": "unrecognized-idea",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/idea_type",
+          "value": "fact"
+        }
+      ]
+    },
+    {
+      "name": "missing-type",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/proposals/0/idea_type"
+        }
+      ]
+    },
+    {
+      "name": "stage-crossed",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/stage",
+          "value": "rewrite"
+        }
+      ]
+    },
+    {
+      "name": "empty-quote",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/0/quote",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "reversed-span",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/0/end_byte",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "name": "past-end",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/0/end_byte",
+          "value": 2000
+        }
+      ]
+    },
+    {
+      "name": "span-cap",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence",
+          "value": [
+            {
+              "relation": "primary",
+              "quote": "a",
+              "start_byte": 0,
+              "end_byte": 1
+            },
+            {
+              "relation": "support",
+              "quote": "a",
+              "start_byte": 1,
+              "end_byte": 2
+            },
+            {
+              "relation": "support",
+              "quote": "a",
+              "start_byte": 2,
+              "end_byte": 3
+            },
+            {
+              "relation": "support",
+              "quote": "a",
+              "start_byte": 3,
+              "end_byte": 4
+            },
+            {
+              "relation": "support",
+              "quote": "a",
+              "start_byte": 4,
+              "end_byte": 5
+            },
+            {
+              "relation": "support",
+              "quote": "a",
+              "start_byte": 5,
+              "end_byte": 6
+            },
+            {
+              "relation": "support",
+              "quote": "a",
+              "start_byte": 6,
+              "end_byte": 7
+            },
+            {
+              "relation": "support",
+              "quote": "a",
+              "start_byte": 7,
+              "end_byte": 8
+            },
+            {
+              "relation": "support",
+              "quote": "a",
+              "start_byte": 8,
+              "end_byte": 9
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "proposal-cap",
+      "sample": "extract",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals",
+          "value": [
+            {
+              "key": "trial-0",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-1",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-2",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-3",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-4",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-5",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-6",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-7",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-8",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-9",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-10",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-11",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-12",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-13",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-14",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-15",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            },
+            {
+              "key": "trial-16",
+              "title": "Trail markers",
+              "claim": "Mark the trail with amber lanterns.",
+              "idea_type": "strategy",
+              "evidence": [
+                {
+                  "relation": "primary",
+                  "start_byte": 38,
+                  "end_byte": 73,
+                  "quote": "Mark the trail with amber lanterns."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "changed-key",
+      "sample": "rewrite",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/key",
+          "value": "other"
+        }
+      ]
+    },
+    {
+      "name": "stale-rewrite",
+      "sample": "rewrite",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/evidence/0/quote",
+          "value": "Not present."
+        }
+      ]
+    },
+    {
+      "name": "old-rating",
+      "sample": "rewrite",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/score",
+          "value": 79
+        }
+      ]
+    },
+    {
+      "name": "forged-total",
+      "sample": "rate",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/total",
+          "value": 79
+        }
+      ]
+    },
+    {
+      "name": "other-key",
+      "sample": "rate",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/key",
+          "value": "other"
+        }
+      ]
+    },
+    {
+      "name": "missing-reason",
+      "sample": "rate",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/payload/reasons/reuse"
+        }
+      ]
+    },
+    {
+      "name": "fractional",
+      "sample": "rate",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/components/example",
+          "value": 1.2
+        }
+      ]
+    },
+    {
+      "name": "negative",
+      "sample": "rate",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/components/reuse",
+          "value": -1
+        }
+      ]
+    },
+    {
+      "name": "over-mechanism",
+      "sample": "rate",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/components/mechanism",
+          "value": 31
+        }
+      ]
+    },
+    {
+      "name": "over-reuse",
+      "sample": "rate",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/components/reuse",
+          "value": 26
+        }
+      ]
+    },
+    {
+      "name": "over-example",
+      "sample": "rate",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/components/example",
+          "value": 21
+        }
+      ]
+    },
+    {
+      "name": "over-support_limits",
+      "sample": "rate",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/components/support_limits",
+          "value": 16
+        }
+      ]
+    },
+    {
+      "name": "over-originality",
+      "sample": "rate",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/components/originality",
+          "value": 11
+        }
+      ]
+    },
+    {
+      "name": "utf8",
+      "sample": "utf8",
+      "valid": true
+    },
+    {
+      "name": "utf16-range",
+      "sample": "utf8",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/0/start_byte",
+          "value": 10
+        },
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/0/end_byte",
+          "value": 23
+        }
+      ]
+    },
+    {
+      "name": "split-codepoint",
+      "sample": "utf8",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/0/start_byte",
+          "value": 16
+        }
+      ]
+    },
+    {
+      "name": "unicode-normalized",
+      "sample": "utf8",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/payload/proposals/0/evidence/0/quote",
+          "value": "café at dusk."
+        }
+      ]
+    },
+    {
+      "name": "discontinuous-window",
+      "sample": "gap",
+      "valid": false
+    },
+    {
+      "name": "book-insight",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "insight"
+        }
+      ]
+    },
+    {
+      "name": "book-anecdote",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "anecdote"
+        }
+      ]
+    },
+    {
+      "name": "book-quote",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "quote"
+        }
+      ]
+    },
+    {
+      "name": "book-framework",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "framework"
+        }
+      ]
+    },
+    {
+      "name": "book-statistic",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "statistic"
+        }
+      ]
+    },
+    {
+      "name": "book-story_angle",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "story_angle"
+        }
+      ]
+    },
+    {
+      "name": "book-strategy_angle",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "strategy_angle"
+        }
+      ]
+    },
+    {
+      "name": "book-strategy",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "strategy"
+        }
+      ]
+    },
+    {
+      "name": "book-endorsement",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "endorsement"
+        }
+      ]
+    },
+    {
+      "name": "book-critique",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "critique"
+        }
+      ]
+    },
+    {
+      "name": "book-collection",
+      "sample": "book",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "collection"
+        }
+      ]
+    },
+    {
+      "name": "book-missing-type",
+      "sample": "book",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/idea_type"
+        }
+      ]
+    },
+    {
+      "name": "book-fact",
+      "sample": "book",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "fact"
+        }
+      ]
+    },
+    {
+      "name": "book-missing-visibility",
+      "sample": "book",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/visibility"
+        }
+      ]
+    },
+    {
+      "name": "book-public",
+      "sample": "book",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/sensitivity",
+          "value": "public"
+        }
+      ]
+    },
+    {
+      "name": "book-marker-only",
+      "sample": "book",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "",
+          "value": {
+            "format": "book"
+          }
+        }
+      ]
+    },
+    {
+      "name": "book-wrong-format",
+      "sample": "book",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "",
+          "value": {
+            "schema_version": "1",
+            "sensitivity": "private",
+            "visibility": "private",
+            "title": "Trail markers",
+            "claim": "Mark the trail with amber lanterns.",
+            "idea_type": "strategy",
+            "score": 0,
+            "primary": {
+              "quote": "Mark the trail with amber lanterns.",
+              "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+              "start_byte": 56,
+              "end_byte": 91
+            },
+            "format": "social",
+            "summary": "Trail advice",
+            "draft_angles": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "book-stale-anchor",
+      "sample": "book",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/primary/revision_sha256",
+          "value": "2a51d3547c23a8de50f3e23285a0df356627ef64c300087d3b27173f08ded2a0"
+        }
+      ]
+    },
+    {
+      "name": "book-stale-quote",
+      "sample": "book",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/primary/quote",
+          "value": "Mark the path with painted stones."
+        }
+      ]
+    },
+    {
+      "name": "social-insight",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "insight"
+        }
+      ]
+    },
+    {
+      "name": "social-anecdote",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "anecdote"
+        }
+      ]
+    },
+    {
+      "name": "social-quote",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "quote"
+        }
+      ]
+    },
+    {
+      "name": "social-framework",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "framework"
+        }
+      ]
+    },
+    {
+      "name": "social-statistic",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "statistic"
+        }
+      ]
+    },
+    {
+      "name": "social-story_angle",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "story_angle"
+        }
+      ]
+    },
+    {
+      "name": "social-strategy_angle",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "strategy_angle"
+        }
+      ]
+    },
+    {
+      "name": "social-strategy",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "strategy"
+        }
+      ]
+    },
+    {
+      "name": "social-endorsement",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "endorsement"
+        }
+      ]
+    },
+    {
+      "name": "social-critique",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "critique"
+        }
+      ]
+    },
+    {
+      "name": "social-collection",
+      "sample": "social",
+      "valid": true,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "collection"
+        }
+      ]
+    },
+    {
+      "name": "social-missing-type",
+      "sample": "social",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/idea_type"
+        }
+      ]
+    },
+    {
+      "name": "social-fact",
+      "sample": "social",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/idea_type",
+          "value": "fact"
+        }
+      ]
+    },
+    {
+      "name": "social-missing-visibility",
+      "sample": "social",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/visibility"
+        }
+      ]
+    },
+    {
+      "name": "social-public",
+      "sample": "social",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/sensitivity",
+          "value": "public"
+        }
+      ]
+    },
+    {
+      "name": "social-marker-only",
+      "sample": "social",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "",
+          "value": {
+            "format": "social"
+          }
+        }
+      ]
+    },
+    {
+      "name": "social-wrong-format",
+      "sample": "social",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "",
+          "value": {
+            "schema_version": "1",
+            "sensitivity": "private",
+            "visibility": "private",
+            "title": "Trail markers",
+            "claim": "Mark the trail with amber lanterns.",
+            "idea_type": "strategy",
+            "score": 0,
+            "primary": {
+              "quote": "Mark the trail with amber lanterns.",
+              "revision_sha256": "6be83ec80313d6558c0f2daeb281fcc1ac1360911572c08c05f88cd055fc08ad",
+              "start_byte": 26,
+              "end_byte": 61
+            },
+            "format": "book",
+            "chapter": "Chapter 4",
+            "page_range": {
+              "first": 8,
+              "last": 9
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "social-stale-anchor",
+      "sample": "social",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/primary/revision_sha256",
+          "value": "2a51d3547c23a8de50f3e23285a0df356627ef64c300087d3b27173f08ded2a0"
+        }
+      ]
+    },
+    {
+      "name": "social-stale-quote",
+      "sample": "social",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/primary/quote",
+          "value": "Mark the path with painted stones."
+        }
+      ]
+    },
+    {
+      "name": "private-draft",
+      "sample": "social",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/draft_angles",
+          "value": [
+            "publish"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "social-missing-summary",
+      "sample": "social",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/summary"
+        }
+      ]
+    },
+    {
+      "name": "book-missing-chapter",
+      "sample": "book",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/chapter"
+        }
+      ]
+    },
+    {
+      "name": "reversed-pages",
+      "sample": "book",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/page_range/first",
+          "value": 11
+        }
+      ]
+    },
+    {
+      "name": "verified",
+      "sample": "verified",
+      "valid": true
+    },
+    {
+      "name": "ordinary-reader",
+      "sample": "reader",
+      "valid": true
+    },
+    {
+      "name": "without-accepted",
+      "sample": "reader",
+      "valid": false,
+      "context": {
+        "rights": {
+          "accepted": false,
+          "current": true,
+          "source_read": true,
+          "idea_read": true
+        }
+      }
+    },
+    {
+      "name": "without-current",
+      "sample": "reader",
+      "valid": false,
+      "context": {
+        "rights": {
+          "accepted": true,
+          "current": false,
+          "source_read": true,
+          "idea_read": true
+        }
+      }
+    },
+    {
+      "name": "without-source_read",
+      "sample": "reader",
+      "valid": false,
+      "context": {
+        "rights": {
+          "accepted": true,
+          "current": true,
+          "source_read": false,
+          "idea_read": true
+        }
+      }
+    },
+    {
+      "name": "without-idea_read",
+      "sample": "reader",
+      "valid": false,
+      "context": {
+        "rights": {
+          "accepted": true,
+          "current": true,
+          "source_read": true,
+          "idea_read": false
+        }
+      }
+    },
+    {
+      "name": "missing-counterexample",
+      "sample": "reader",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/evidence/2"
+        }
+      ]
+    },
+    {
+      "name": "exposed-receipt",
+      "sample": "reader",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/stages/extract/input_sha256",
+          "value": "b73bb299c5f3989f007e2654de07846437881f2384aaf7b5bf310785bb40bb42"
+        }
+      ]
+    },
+    {
+      "name": "exposed-visibility",
+      "sample": "reader",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/visibility",
+          "value": "private"
+        }
+      ]
+    },
+    {
+      "name": "hidden-path",
+      "sample": "reader",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/provenance",
+          "value": {
+            "origin_ref": "field-log",
+            "revision_sha256": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716",
+            "origin_section": "Dusk",
+            "original_source_ref": "trail-log",
+            "probe_refs": [
+              "probe-a"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "false-consensus",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/evidence_status",
+          "value": "supported"
+        }
+      ]
+    },
+    {
+      "name": "wrong-revision",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/evidence/0/revision_sha256",
+          "value": "2a51d3547c23a8de50f3e23285a0df356627ef64c300087d3b27173f08ded2a0"
+        }
+      ]
+    },
+    {
+      "name": "wrong-quote-hash",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/evidence/0/quote_sha256",
+          "value": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716"
+        }
+      ]
+    },
+    {
+      "name": "wrong-origin",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/evidence/1/origin_ref",
+          "value": "other"
+        }
+      ]
+    },
+    {
+      "name": "wrong-counter-speaker",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/evidence/2/speaker/value",
+          "value": "guest"
+        }
+      ]
+    },
+    {
+      "name": "utf16-canonical",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/evidence/0/start_byte",
+          "value": 52
+        }
+      ]
+    },
+    {
+      "name": "wrong-canonical-coordinate",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/evidence/0/start_byte",
+          "value": 38
+        }
+      ]
+    },
+    {
+      "name": "score-sum",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/score/total",
+          "value": 84
+        }
+      ]
+    },
+    {
+      "name": "missing-score-part",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/score/components/reuse"
+        }
+      ]
+    },
+    {
+      "name": "missing-policy",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/idea_policy_ref"
+        }
+      ]
+    },
+    {
+      "name": "missing-source-policy",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/source_policy_ref"
+        }
+      ]
+    },
+    {
+      "name": "guest-as-author",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/attribution/author/value",
+          "value": "guest"
+        }
+      ]
+    },
+    {
+      "name": "host-instead-of-guest",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/attribution/speaker/value",
+          "value": "host"
+        }
+      ]
+    },
+    {
+      "name": "other-person-role",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/attribution/role_at_event/subject_ref",
+          "value": "host"
+        }
+      ]
+    },
+    {
+      "name": "role-without-speaker",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/attribution/speaker",
+          "value": {
+            "status": "unknown",
+            "value": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "stale-attestation",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/attribution/speaker/revision_sha256",
+          "value": "2a51d3547c23a8de50f3e23285a0df356627ef64c300087d3b27173f08ded2a0"
+        }
+      ]
+    },
+    {
+      "name": "role-now",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/attribution/role_at_event/at",
+          "value": "2026-01-02T12:00:00Z"
+        }
+      ]
+    },
+    {
+      "name": "lost-actual",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/stages/extract/actual"
+        }
+      ]
+    },
+    {
+      "name": "copied-route",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/stages/extract/actual",
+          "value": {
+            "provider": "fixture",
+            "model": "requested",
+            "version": "1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "bad-output-hash",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/stages/rate/output_sha256",
+          "value": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716"
+        }
+      ]
+    },
+    {
+      "name": "failed-as-skipped",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/stages/rate/status",
+          "value": "failed"
+        }
+      ]
+    },
+    {
+      "name": "missing-rewrite",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/stages/rewrite"
+        }
+      ]
+    },
+    {
+      "name": "skip-with-score",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/stages/rate",
+          "value": {
+            "status": "skipped"
+          }
+        }
+      ]
+    },
+    {
+      "name": "unknown-receipt",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/stages/extract",
+          "value": {
+            "status": "unknown_legacy"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source-revised",
+      "sample": "verified",
+      "valid": false,
+      "context": {
+        "source": "edited"
+      }
+    },
+    {
+      "name": "unrated",
+      "sample": "unrated",
+      "valid": true
+    },
+    {
+      "name": "rewritten",
+      "sample": "rewritten",
+      "valid": true
+    },
+    {
+      "name": "rating-before-rewrite",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/claim",
+          "value": "Use amber markers at dusk."
+        },
+        {
+          "op": "add",
+          "path": "/stages/rewrite",
+          "value": {
+            "status": "completed",
+            "requested": {
+              "provider": "fixture",
+              "model": "requested",
+              "version": "1"
+            },
+            "actual": {
+              "provider": "fixture",
+              "model": "rewrite",
+              "version": "1"
+            },
+            "schema_version": "1",
+            "profile_version": "local-v1",
+            "recipe_version": "fixture-v1",
+            "prompt_version": "1",
+            "rubric_version": "1",
+            "at": "2025-01-02T12:00:00Z",
+            "input_sha256": "2c374f9e46358ceb971685e23d17072afbd9af39f24d860ddde4783ac96a25d5",
+            "output_sha256": "a16e7e55e5a7493b61245e310609ec2ec8d5cd02ff2a43bd59b674a8eb11d483"
+          }
+        }
+      ],
+      "context": {
+        "rewrite": "rewrite"
+      }
+    },
+    {
+      "name": "rewrite-stage-missing-model",
+      "sample": "rewritten",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/stages/rewrite/actual/model"
+        }
+      ]
+    },
+    {
+      "name": "missing-rubric",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/stages/rate/rubric_version"
+        }
+      ]
+    },
+    {
+      "name": "missing-prompt",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/stages/extract/prompt_version"
+        }
+      ]
+    },
+    {
+      "name": "mixed-route",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/stages/extract/actual/model",
+          "value": "rate"
+        }
+      ]
+    },
+    {
+      "name": "hidden-contradiction",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "remove",
+          "path": "/evidence/2"
+        },
+        {
+          "op": "add",
+          "path": "/evidence_status",
+          "value": "supported"
+        }
+      ]
+    },
+    {
+      "name": "invalid-fingerprint",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/stages/rate/input_sha256",
+          "value": "1b3b7c4f57a3a3fdea63db24e5fb99c6ad6df5d27891b3fc8b7cbf69745c4716"
+        }
+      ]
+    },
+    {
+      "name": "changed-score-after-receipt",
+      "sample": "verified",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/score/total",
+          "value": 84
+        },
+        {
+          "op": "add",
+          "path": "/score/components/mechanism",
+          "value": 27
+        },
+        {
+          "op": "add",
+          "path": "/score/components/reuse",
+          "value": 21
+        },
+        {
+          "op": "add",
+          "path": "/score/components/example",
+          "value": 16
+        }
+      ]
+    },
+    {
+      "name": "skip-is-not-zero",
+      "sample": "unrated",
+      "valid": false,
+      "patch": [
+        {
+          "op": "add",
+          "path": "/score/total",
+          "value": 0
+        }
+      ]
+    },
+    {
+      "name": "rating-0",
+      "sample": "rating-0",
+      "valid": true
+    },
+    {
+      "name": "score-0",
+      "sample": "score-0",
+      "valid": true
+    },
+    {
+      "name": "rating-84",
+      "sample": "rating-84",
+      "valid": true
+    },
+    {
+      "name": "score-84",
+      "sample": "score-84",
+      "valid": true
+    },
+    {
+      "name": "failed",
+      "sample": "failed",
+      "valid": true
+    },
+    {
+      "name": "old-stage",
+      "sample": "old-stage",
+      "valid": true
+    }
+  ]
+}
