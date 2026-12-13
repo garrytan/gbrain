@@ -109,28 +109,61 @@ for(const backend of testBackends()){
     expect(seen).toEqual([{sql:LIVE_SLUG_ALIASES_SQL,params:['default',['notes/old']]}]);
   },60_000);
 }
-if(process.env.GBRAIN_TEST_RUST_ARM==='1')test('Rust MCP put_page body and links poll names the next publication blocker',async()=>{
-  const arm=arms().find(a=>a.backend==='rust')!;await resetArm(arm);const engine=arm.engine;
+test('MCP put_page preserves full committed receipts and queued mention links across arms',async()=>{
   const {configureGateway}=await import('../../src/core/ai/gateway.ts');const {LEGACY_EMBEDDING_CONFIG}=await import('../helpers/legacy-embedding-config.ts');
   const {dispatchToolCall}=await import('../../src/mcp/dispatch.ts');const {registerLocalWriter}=await import('../../src/core/persistence/identity.ts');
-  const {disposePersistenceConsumer}=await import('../../src/core/persistence/service.ts');
-  configureGateway({...LEGACY_EMBEDDING_CONFIG,env:{}});await registerLocalWriter(engine,'stdio');
-  await engine.setConfig('schema_pack','company-brain');await engine.setConfig('link_resolution.global_basename','false');
-  await engine.putPage('notes/target',{type:'note',title:'Target',compiled_truth:'Target.',timeline:''});
-  const id='c0480000-0000-4000-8000-000000000299';
-  const opts={remote:true,transport:'stdio' as const,sourceId:'default',config:{engine:'rust' as const,embedding_disabled:true},writeWaitMs:3000};
-  const raw=engine.executeRaw;const sites:string[]=[];engine.executeRaw=(async function(...args:unknown[]){sites.push(new Error().stack??'');return raw.apply(engine,args as never);}) as typeof raw;
-  try{
-    const write=await dispatchToolCall(engine,'put_page',{request_id:id,slug:'notes/alias-body',content:'---\ntype: note\ntitle: Alias body\n---\nSee [[notes/target]].'},opts);
-    const poll=await dispatchToolCall(engine,'get_write_request',{request_id:id},opts);
-    expect(write.isError).toBe(true);
-    const refused=JSON.parse((write.content[0] as {text:string}).text);expect(refused.code).toBe('engine_capability_missing');
-    expect(refused.write_request.state).toBe('failed');expect(refused.write_request.request_id).toBe(id);
-    expect(sites.some(stack=>stack.includes('valid-time-advisory.ts:25'))).toBe(true);
-    expect(sites.some(stack=>stack.includes('assertLargePageAdmission'))).toBe(false);
-    expect(poll.isError).not.toBe(true);const receipt=JSON.parse((poll.content[0] as {text:string}).text);
-    expect(receipt.state).toBe('failed');expect(receipt.diagnosis.code).toBe('engine_capability_missing');expect(receipt.effects).toEqual([]);
-    expect(await engine.getPage('notes/alias-body',{sourceId:'default'})).toBeNull();
-    expect(await engine.getLinks('notes/target',{sourceId:'default'})).toEqual([]);
-  }finally{engine.executeRaw=raw;await disposePersistenceConsumer(engine);}
-},60_000);
+  const {disposePersistenceConsumer,startPersistenceConsumer}=await import('../../src/core/persistence/service.ts');
+  const results:any[]=[];
+  for(const arm of arms()){
+    await resetArm(arm);const engine=arm.engine;
+    configureGateway({...LEGACY_EMBEDDING_CONFIG,env:{}});await registerLocalWriter(engine,'stdio');
+    await engine.setConfig('schema_pack','company-brain');await engine.setConfig('link_resolution.global_basename','false');
+    await engine.putPage('notes/target',{type:'note',title:'Target',compiled_truth:'Target.',timeline:''});
+    const id='c0480000-0000-4000-8000-000000000299';
+    const opts={remote:true,transport:'stdio' as const,sourceId:'default',config:{engine:arm.backend,embedding_disabled:true},writeWaitMs:3000};
+    const raw=engine.executeRaw;const sites:string[]=[];engine.executeRaw=(async function(this:BrainEngine,...args:unknown[]){sites.push(new Error().stack??'');return raw.apply(this,args as never);}) as typeof raw;
+    const consumer=startPersistenceConsumer(engine,opts.config as never) as any;
+    try{await consumer.withBackgroundEffectsPaused(async()=>{
+      const write=await dispatchToolCall(engine,'put_page',{request_id:id,slug:'notes/alias-body',content:'---\ntype: note\ntitle: Alias body\n---\nSee [[notes/target]].'},opts);
+      const poll=await dispatchToolCall(engine,'get_write_request',{request_id:id},opts);
+      const terminal=await dispatchToolCall(engine,'get_write_request',{request_id:id},opts);
+      expect(write.isError).toBeUndefined();expect(poll.isError).not.toBe(true);expect(terminal.isError).not.toBe(true);
+      const saved=JSON.parse((write.content[0] as {text:string}).text), receipt=JSON.parse((poll.content[0] as {text:string}).text), end=JSON.parse((terminal.content[0] as {text:string}).text);
+      expect(saved.state).toBe('committed');expect(saved.request_id).toBe(id);expect(saved.chunks).toBe(1);expect(saved.auto_links.mention_links).toBe('queued');
+      if(arm.backend==='rust')expect(sites.some(stack=>stack.includes('valid-time-advisory.ts'))).toBe(false);
+      expect(sites.some(stack=>stack.includes('assertLargePageAdmission'))).toBe(false);
+      expect(receipt.state).toBe('committed');expect(end.state).toBe('committed');expect(receipt.diagnosis).toBeUndefined();
+      expect(receipt.effects.find((effect:any)=>effect.kind==='links')).toEqual({kind:'links',state:'queued'});
+      expect(end.effects.find((effect:any)=>effect.kind==='links')).toEqual({kind:'links',state:'queued'});
+      const page=await engine.getPage('notes/alias-body',{sourceId:'default'});expect(page).not.toBeNull();
+      expect(saved.revision).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+      expect(receipt.revision).toBe(saved.revision);expect(end.revision).toBe(saved.revision);
+      if(page && 'revision' in page)expect(page.revision).toBe(saved.revision);
+      for(const key of ['created_at','updated_at']){
+        expect(Number.isFinite(Date.parse(saved[key]))).toBe(true);expect(receipt[key]).toBe(saved[key]);expect(end[key]).toBe(saved[key]);
+      }
+      expect(await engine.getChunks('notes/alias-body')).toHaveLength(1);
+      expect(await engine.getLinks('notes/alias-body',{sourceId:'default'})).toEqual([]);
+      expect(await engine.getLinks('notes/target',{sourceId:'default'})).toEqual([]);
+      expect(await engine.getBacklinks('notes/target',{sourceId:'default'})).toEqual([]);
+      results.push({backend:arm.backend,saved,receipt,end});
+    });
+    }finally{engine.executeRaw=raw;await disposePersistenceConsumer(engine);}
+  }
+  const varying=new Set(['revision','created_at','updated_at'].filter(key=>new Set(results.map(r=>r.saved[key])).size>1));
+  const normalize=(value:any,backend:string,phase:string):any=>{
+    if(Array.isArray(value))return value.map(v=>normalize(v,backend,phase));
+    if(!value||typeof value!=='object')return value;
+    return Object.fromEntries(Object.entries(value).map(([key,v])=>{
+      if(varying.has(key)){
+        if(key==='revision')expect(v).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+        else expect(Number.isFinite(Date.parse(v as string))).toBe(true);
+        return [key,`<${key}>`];
+      }
+      if(backend==='postgres'&&phase==='receipt'&&key==='state'&&value.kind==='embedding'&&v==='running')return [key,'queued'];
+      return [key,normalize(v,backend,phase)];
+    }));
+  };
+  for(const phase of ['saved','receipt','end'])for(const result of results)expect(JSON.stringify(normalize(result[phase],result.backend,phase))).toBe(JSON.stringify(normalize(results[0][phase],results[0].backend,phase)));
+  console.log('REVISION CASE single: '+['revision','created_at','updated_at'].map(k=>`${k}: ${varying.has(k)?'varied; validated, stable first/terminal, masked':'byte-equal; exact comparison'}`).join('; '));
+},120_000);

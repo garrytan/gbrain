@@ -9,7 +9,7 @@
  *    `listWriteRequestsByRequestIds` and keeps the caller's principal in TypeScript. On the same rows the typed read
  *    returns exactly what the statement returns: other principals, ids outside the list and repeated ids included.
  *  - Contract, put_pages on Rust: a poll for a batch the caller never sent answers not_found, as on PGLite.
- *    A batch with pages ends on a terminal failed batch receipt: both pages fail at publication, no page is written.
+ *    A batch with pages commits both pages and reports queued mention-link effects.
  *    The shared receipt builder keeps top-level keys; per-page keys reflect each page outcome.
  *  - Regression: readBatch read the journal through raw SQL, so every put_pages call on a Rust brain stopped there.
  *  - Why existing coverage misses it: the put_pages tests run on the SQL engines only.
@@ -121,21 +121,6 @@ describe('C1 carry: put_pages over MCP', () => {
   });
 });
 
-/** The whole-call refusal before the batch read was served. */
-const RAW_SQL_REFUSAL = {
-  class: 'caller',
-  code: 'engine_capability_missing',
-  contract_version: 1,
-  detail: 'member=executeRaw capability=raw_sql outcome=none written=nothing',
-  docs: 'https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell',
-  docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
-  error: 'engine_capability_missing',
-  message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
-  reason: 'raw_sql',
-  retryable: false,
-  suggestion: 'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.',
-};
-
 /** The engine, with the caller frame of each raw SQL call recorded (the first frame outside this file). */
 function recordingRaw(engine: BrainEngine, sites: string[]): BrainEngine {
   return new Proxy(engine, {
@@ -153,65 +138,80 @@ function recordingRaw(engine: BrainEngine, sites: string[]): BrainEngine {
   });
 }
 
-const PUBLICATION_FAILED = {
-  error: RAW_SQL_REFUSAL.error, code: RAW_SQL_REFUSAL.code, message: RAW_SQL_REFUSAL.message,
-  suggestion: 'The put_page write (request_id <child-id>) ended failed with engine_capability_missing; it will not publish. Read the receipt and the current state before deciding to submit again; a new attempt needs a new request_id.',
-  write_request: { request_id: '<child-id>', state: 'failed', retry_after_ms: null, outcome: {}, created_at: '<timestamp>', updated_at: '<timestamp>' },
-  write_error: 'storage_error',
-};
-
-test('rust: put_pages with pages ends on a terminal failed batch receipt, both pages failed at publication, no page written', async () => {
-  const arm = arms().find(a => a.backend === 'rust');
-  if (!arm) return;
-  await resetArm(arm);
-  const sites: string[] = [];
+test('put_pages commits both pages with equal full first and terminal receipts across arms', async () => {
   const pages = [{ slug: 'notes/a', content: '# A\n' }, { slug: 'notes/b', content: '# B\n' }];
   const requestId = '7f1c2b8e-0000-4000-8000-0000000000f2';
-  const got = await dispatchToolCall(recordingRaw(arm.engine, sites), 'put_pages', { pages, request_id: requestId, wait_ms: 1000 }, STDIO('rust'));
-  const receipt = JSON.parse(textOf(got));
-  expect((got as Envelope).isError).toBeUndefined();
   const childIds = pageBatchChildRequestIds(requestId, 2);
-  // Normalize only pages[*].request_id, child ids in error.suggestion/error.write_request.request_id,
-  // and error.write_request.created_at/updated_at. The fixed batch id stays unchanged.
-  const normalized = structuredClone(receipt);
-  for (const [index, page] of normalized.pages.entries()) {
-    expect(page.request_id).toBe(childIds[index]);
-    expect(page.error.write_request.request_id).toBe(childIds[index]);
-    for (const key of ['created_at', 'updated_at']) {
-      expect(Number.isFinite(Date.parse(page.error.write_request[key]))).toBe(true);
-      page.error.write_request[key] = '<timestamp>';
-    }
-    page.request_id = '<child-id>';
-    page.error.suggestion = page.error.suggestion.replace(childIds[index], '<child-id>');
-    page.error.write_request.request_id = '<child-id>';
-    expect(page.error).toEqual(PUBLICATION_FAILED);
+  const results: any[] = [];
+  const { disposePersistenceConsumer, startPersistenceConsumer } = await import('../../src/core/persistence/service.ts');
+  for (const arm of arms()) {
+    await resetArm(arm); const engine = arm.engine; const sites: string[] = [];
+    const raw=engine.executeRaw;const refusals:any[]=[];
+    engine.executeRaw=(async function(this:BrainEngine,...args:unknown[]){try{return await raw.apply(this,args as never);}catch(error){refusals.push({sql:args[0],stack:new Error().stack,code:(error as any).code});throw error;}}) as typeof raw;
+    const recorded=recordingRaw(engine,sites);
+    const consumer=startPersistenceConsumer(recorded,{engine:arm.backend} as never) as any;
+    try {
+      await consumer.withBackgroundEffectsPaused(async()=>{
+      const got = await dispatchToolCall(recorded, 'put_pages', { pages, request_id: requestId, wait_ms: 1000 }, STDIO(arm.backend));
+      expect(got.isError).toBeUndefined();
+      const first = await dispatchToolCall(engine, 'put_pages', { request_id: requestId }, STDIO(arm.backend));
+      const terminal = await dispatchToolCall(engine, 'put_pages', { request_id: requestId, wait_ms: 1000 }, STDIO(arm.backend));
+      expect(first.isError).toBeUndefined(); expect(terminal.isError).toBeUndefined();
+      const f = JSON.parse(textOf(first)), t = JSON.parse(textOf(terminal));
+      for (const [i, page] of f.pages.entries()) {
+        expect(page.request_id).toBe(childIds[i]);
+        expect(page.revision).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+        expect(t.pages[i].revision).toBe(page.revision);
+        const stored = await engine.getPage(pages[i].slug); expect(stored).not.toBeNull();
+        if (stored && 'revision' in stored) expect(stored.revision).toBe(page.revision);
+        expect(await engine.getChunks(pages[i].slug)).toHaveLength(1);
+        expect(await engine.getLinks(pages[i].slug)).toEqual([]);
+        expect(await engine.getTags(pages[i].slug)).toEqual([]);
+        expect(await engine.getVersions(pages[i].slug)).toEqual([]);
+      }
+      const rows = await engine.listWriteRequestsByRequestIds(childIds); expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect({state:row.state,code:row.error_code}).toEqual({state:'committed',code:null});
+        expect((await engine.readRequestEffects(row.id)).find(e=>e.kind==='links')).toEqual({kind:'links',state:'queued',error_code:null,outcome:null,recovering:false});
+      }
+      if(arm.backend==='rust') expect(sites[0]).toBe('at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts)');
+      results.push({backend:arm.backend,first:f,terminal:t});
+      });
+      const finalRows=await engine.listWriteRequestsByRequestIds(childIds);
+      const deadline=Date.now()+30000;let effects:any[]=[];
+      do { effects=await Promise.all(finalRows.map(async row=>(await engine.readRequestEffects(row.id)).find(e=>e.kind==='links')));
+        if(effects.every(e=>['committed','failed','cancelled'].includes(e?.state)))break;
+        await new Promise<void>(resolve=>setImmediate(resolve));
+      }while(Date.now()<deadline);
+      const final={effects,links:await Promise.all(pages.map(p=>engine.getLinks(p.slug))),backlinks:await Promise.all(pages.map(p=>engine.getBacklinks(p.slug))),receipt:JSON.parse(textOf(await dispatchToolCall(recorded,'put_pages',{request_id:requestId},STDIO(arm.backend))))};
+      console.log('FINAL LINK STATE',arm.backend,JSON.stringify(final));
+      results[results.length-1].final=final;
+      if(arm.backend==='rust'){
+        // TODO LINKS-WORKER-1 (owner: this lane, next slice): fresh Rust mention-link effects never drain through raw_sql.
+        expect(final.effects).toEqual(pages.map(()=>({kind:'links',state:'queued',error_code:null,outcome:null,recovering:false})));
+        expect(final.receipt.links).toEqual({state:'queued',pages:2,added:0,why:'Mention links from [[wikilinks]] to existing pages are built after commit; read this batch again with put_pages {request_id} to see them settle. Do not add them by hand.'});
+        const {runPersistenceEffects}=await import('../../src/core/persistence/effects.ts');
+        const {hostIdFor}=await import('../../src/core/persistence/identity.ts');
+        try{await runPersistenceEffects(recorded,{engine:'rust'} as never,{hostId:hostIdFor(engine),limit:20});throw new Error('LINKS-WORKER-1 unexpectedly served');}
+        catch(error){console.log('LINKS-WORKER-1 GATE',JSON.stringify({stack:(error as Error).stack,...JSON.parse(JSON.stringify(error))}));expect(error).toMatchObject({code:'engine_capability_missing',reason:'raw_sql',detail:'member=hasRearmableTargets capability=raw_sql outcome=none written=nothing'});expect((error as Error).stack).toContain('requireLegacyPart5Sql');}
+
+      }else{
+        expect(final.effects).toEqual(pages.map(()=>({kind:'links',state:'committed',error_code:null,outcome:{added:0,links:'committed',removed:0,skipped_targets:[]},recovering:false})));
+        expect(final.receipt.links).toEqual({state:'committed',pages:2,added:0});
+      }
+      expect(final.links).toEqual([[],[]]);expect(final.backlinks).toEqual([[],[]]);
+    } finally { await disposePersistenceConsumer(recorded);engine.executeRaw=raw; }
   }
-  expect(normalized).toEqual({
-    batch_request_id: requestId, source_id: 'default', state: 'failed', terminal: true,
-    counts: { total: 2, committed: 0, pending: 0, failed: 2 },
-    next: { action: 'fix_pages', why: '2 page(s) did not commit. Each carries its own error with what to change. Resubmit only those pages, corrected, in a new put_pages call with a new request_id; committed pages are done.' },
-    links: { state: 'off', why: 'No mention-link pass was queued: links are built only for remote writes while auto_link and mcp.remote_auto_links are on. Add links with add_link if you need them.' },
-    pages: pages.map((page, index) => ({ index, slug: page.slug, request_id: '<child-id>', state: 'failed', error: PUBLICATION_FAILED })),
-  });
-  // The recorder first sees background projection upkeep; the preserved census records the publication stop at valid-time-advisory.ts:25:30.
-  expect(sites[0]).toBe('at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts)');
-  const rows = await arm.engine.listWriteRequestsByRequestIds(childIds);
-  expect(rows).toHaveLength(2);
-  for (const row of rows) expect({ state: row.state, code: row.error_code }).toEqual({ state: 'failed', code: 'engine_capability_missing' });
-  // Typed reads on Rust prove no canonical page or dependent rows were published.
-  for (const { slug } of pages) {
-    expect(await arm.engine.getPage(slug)).toBeNull();
-    expect(await arm.engine.getChunks(slug)).toEqual([]);
-    expect(await arm.engine.getLinks(slug)).toEqual([]);
-    expect(await arm.engine.getTags(slug)).toEqual([]);
-    expect(await arm.engine.getVersions(slug)).toEqual([]);
+  const vary = pages.map((_,i)=>new Set(results.map(r=>r.first.pages[i].revision)).size>1);
+  for (const result of results) for (const phase of ['first','terminal']) {
+    const receipt = structuredClone(result[phase]);
+    receipt.pages.forEach((p:any,i:number)=>{p.request_id='<child-id>'; if(vary[i])p.revision='<revision>';});
+    expect(receipt).toEqual({batch_request_id:requestId,source_id:'default',state:'committed',terminal:true,
+      counts:{total:2,committed:2,pending:0,failed:0},next:{action:'done'},
+      links:{state:'queued',pages:2,added:0,why:'Mention links from [[wikilinks]] to existing pages are built after commit; read this batch again with put_pages {request_id} to see them settle. Do not add them by hand.'},
+      pages:pages.map((page,index)=>({index,slug:page.slug,request_id:'<child-id>',state:'committed',revision:vary[index]?'<revision>':results[0].first.pages[index].revision,status:'created_or_updated',embedding_state:'queued'}))});
+    result[phase]=receipt;
   }
-  for (const sqlArm of arms().filter(a => a.backend !== 'rust')) {
-    await resetArm(sqlArm);
-    const sql = JSON.parse(textOf(await dispatchToolCall(sqlArm.engine, 'put_pages', { pages, request_id: requestId, wait_ms: 1000 }, STDIO(sqlArm.backend))));
-    expect(Object.keys(receipt).sort()).toEqual(Object.keys(sql).sort());
-    // SQL commits this fixture and Rust fails it; the shared builder shapes page keys by outcome (SQL failed shape: refuse-lowering-10859.test.ts).
-    expect(Object.keys(receipt.pages[0]).sort()).toEqual(['error', 'index', 'request_id', 'slug', 'state']);
-    expect(Object.keys(sql.pages[0]).sort()).toEqual(['embedding_state', 'index', 'request_id', 'revision', 'slug', 'state', 'status']);
-  }
-}, 120_000);
+  for(const phase of ['first','terminal']) for(const result of results) expect(JSON.stringify(result[phase])).toBe(JSON.stringify(results[0][phase]));
+  console.log('REVISION CASE batch: '+vary.map((v,i)=>`page ${i}: ${v?'varied; valid UUID checked, stable first/terminal, masked':'byte-equal; exact comparison'}`).join('; '));
+},120_000);
