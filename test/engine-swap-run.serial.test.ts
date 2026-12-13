@@ -635,6 +635,24 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(done.verify!.store).toEqual({ brain_id: await storeIdentityOf(other) });
   }, 120_000);
 
+  test('MIG-01: the verified store put back after a replacement refusal finishes on --resume, though it already carries this run\'s fence', async () => {
+    const { w, stopped } = await stopAtVerified();
+    const verified = await storeIdentityOf(w.rig);
+    const other = await replacementStore(w);
+    w.deps.onStep = (step) => { if (step === 'store_fenced') swapTo(w, other); };
+    await inHome(w, async () => expectRefused(runSwapStates(stopped!, w.deps), 'verification_incomplete'));
+    const back = readSwapRecord(w.deps.recordPath)!;
+    expect({ state: back.state, code: back.error?.code }).toEqual({ state: 'fenced', code: 'store_replaced' });
+    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toMatchObject({ run_id: back.run_id, state: 'fenced' });
+    // The operator puts the verified store back: its own fence refuses the verification's writes, so it must not be verified again.
+    w.deps.onStep = undefined;
+    swapTo(w, w.rig);
+    const done = await inHome(w, async () => runSwapStates(back, w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(done.verify!.store).toEqual({ brain_id: verified });
+    expect(await w.rig.rpc<unknown>('swapFence', { op: 'read' })).toMatchObject({ run_id: back.run_id, state: 'accepted' });
+  }, 120_000);
+
   test('MIG-01: a store replaced while the run stopped at verified is found before anything is fenced on it, and --resume verifies it again', async () => {
     const { w, stopped } = await stopAtVerified();
     const other = await replacementStore(w);
