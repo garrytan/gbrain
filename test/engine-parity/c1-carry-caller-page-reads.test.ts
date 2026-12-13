@@ -27,7 +27,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { SearchResult } from '../../src/core/types.ts';
-import { createSource, parityArms, rustArmTally, sorted } from './harness.ts';
+import { createSource, parityArms, rustArmTally, sorted, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { chunk, installChunks } from './chunk-fixtures.ts';
@@ -72,7 +72,7 @@ const PAGES: Array<[source: string, slug: string, frontmatter: Record<string, un
   [RULED, 'notes/ruled', {}],
 ];
 
-async function fixture(engine: BrainEngine, backend: string): Promise<void> {
+async function fixture(engine: BrainEngine, backend: ParityBackend): Promise<void> {
   await createSource(engine, backend, RULED, {});
   for (const [source, slug, frontmatter] of PAGES) {
     const opts = source === 'default' ? undefined : { sourceId: source };
@@ -147,27 +147,35 @@ describe('C1 carry: page reads for a remote caller with readers', () => {
   });
 });
 
-// The named limit: a lineage read. On Rust each read ends on the typed refusal; on the SQL arms it reads the member's
-// pages and no other.
-for (const member of MEMBERS) {
-  describe('C1 carry: a lineage read for a remote member', () => {
-    parityTest(`${member} for a member reading with lineage hides every page the member may not read, on every arm`, {
-      methods: ['putPage', 'sealChunks', 'setPageAliases', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'finishAccessRestamp', member],
-    }, async (engine, backend) => {
-      await fixture(engine, backend);
-      const rows = await withCallerAccess({ identity: ALICE, hidePrivate: true, lineage: true }, async () => {
-        if (member === 'resolveAliases') {
-          const refs = (await engine.resolveAliases(['zephyr'], { sourceIds: ['default', RULED], excludePrivate: true } as never)).get('zephyr') ?? [];
-          return sorted(refs.map(r => `${r.source_id}:${r.slug}`));
-        }
-        const found = await engine[member]('zephyr', { limit: 20, excludePrivate: true });
-        return sorted(found.map(r => `${r.source_id}:${r.slug}`));
-      });
-      expect(rows).toEqual(['default:notes/kept-alice', 'default:notes/open']);
-      return rows;
-    });
+/**
+ * The named limit: one lineage read of `member` on one arm. On Rust it ends on the typed refusal; on the SQL arms it
+ * reads the member's pages and no other.
+ */
+async function lineageRead(engine: BrainEngine, backend: ParityBackend, member: (typeof MEMBERS)[number]): Promise<string[]> {
+  await fixture(engine, backend);
+  const rows = await withCallerAccess({ identity: ALICE, hidePrivate: true, lineage: true }, async () => {
+    if (member === 'resolveAliases') {
+      const refs = (await engine.resolveAliases(['zephyr'], { sourceIds: ['default', RULED], excludePrivate: true } as never)).get('zephyr') ?? [];
+      return sorted(refs.map(r => `${r.source_id}:${r.slug}`));
+    }
+    const found = await engine[member]('zephyr', { limit: 20, excludePrivate: true });
+    return sorted(found.map(r => `${r.source_id}:${r.slug}`));
   });
+  expect(rows).toEqual(['default:notes/kept-alice', 'default:notes/open']);
+  return rows;
 }
+
+describe('C1 carry: a lineage read for a remote member', () => {
+  parityTest('resolveAliases for a member reading with lineage hides every page the member may not read, on every arm', {
+    methods: ['putPage', 'sealChunks', 'setPageAliases', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'finishAccessRestamp', 'resolveAliases'],
+  }, (engine, backend) => lineageRead(engine, backend, 'resolveAliases'));
+  parityTest('searchKeyword for a member reading with lineage hides every page the member may not read, on every arm', {
+    methods: ['putPage', 'sealChunks', 'setPageAliases', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'finishAccessRestamp', 'searchKeyword'],
+  }, (engine, backend) => lineageRead(engine, backend, 'searchKeyword'));
+  parityTest('searchTitles for a member reading with lineage hides every page the member may not read, on every arm', {
+    methods: ['putPage', 'sealChunks', 'setPageAliases', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'finishAccessRestamp', 'searchTitles'],
+  }, (engine, backend) => lineageRead(engine, backend, 'searchTitles'));
+});
 
 // The caller case is served by the Rust store (its typed refusal fails the case); only the lineage reads refuse.
 test('the Rust arm compares every caller case of this file and refuses only the lineage reads', () => {
