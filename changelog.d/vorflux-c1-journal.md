@@ -1,3 +1,5 @@
 Remote writes no longer treat an engine capability refusal or a Rust store failure as a missing visibility probe or a guest identity. Access refusals retain the existing guest fallback.
 
 Write-receipt access checks now read OAuth clients, access tokens and local writer grants through typed engine reads. Denials keep the same code, message and suggestion on all engines.
+
+Write receipts now read Git and public effect states through typed engine reads, including Rust, without changing the SQL engines' statements or public receipt fields.
