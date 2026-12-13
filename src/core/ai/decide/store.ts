@@ -236,7 +236,8 @@ export async function drainDecideWrites(timeoutMs: number, mode: BackgroundWorkD
   } finally {
     if (!exit) state.disconnects--;
     changed();
-    if (--state.count === 0) draining = undefined;
+    state.count--;
+    if (state.count === 0) draining = undefined;
   }
 }
 
