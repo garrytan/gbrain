@@ -16,7 +16,7 @@ import { opError } from '../../ops/contract.ts';
 import { transactionAborted } from '../../postgres-engine/transaction-abort.ts';
 import { installOwnerClient, missingOnRustOwner } from '../owner-ipc/client.ts';
 import { innermostNestedChild, insideNestedCallback, refusedNestedCall, runInNestedCallback, type NestedScope } from '../nested-callback.ts';
-import { NESTED_OPENING_MEMBERS } from '../clone-calls.ts';
+import { opensNestedTransaction } from '../clone-calls.ts';
 import { throughEnclosingError } from '../../page-state/transactions.ts';
 import { capabilityMissing } from '../errors.ts';
 import { RECEIPT_STOP_OWNERS } from '../receipt-stops.ts';
@@ -144,8 +144,9 @@ function transactionHandle(engine: object, connection: ServedConnection, ref: st
           // From inside a nested callback the call runs inside the innermost open nested transaction, as on one connection;
           // the server holds a call made on the enclosing one until that nested transaction ends, which waits for this call.
           : (...args: unknown[]) => {
-            // The members that open a nested transaction on PGLite and Postgres refuse through an enclosing handle (clone-calls.ts).
-            if (!refusedNestedCall(ref, scope) && NESTED_OPENING_MEMBERS.has(member) && insideNestedCallback(ref)) return Promise.reject(throughEnclosingError('Opening a nested transaction'));
+            // A call that opens a nested transaction on PGLite and Postgres (by member and arguments) refuses through an enclosing
+            // handle (clone-calls.ts).
+            if (!refusedNestedCall(ref, scope) && opensNestedTransaction(member, args) && insideNestedCallback(ref)) return Promise.reject(throughEnclosingError('Opening a nested transaction'));
             return sentThrough(ref, scope, (txn) => connection.request('call', member, args, { txn }));
           };
     Object.defineProperty(handle, member, { value, writable: true, configurable: true, enumerable: false });
