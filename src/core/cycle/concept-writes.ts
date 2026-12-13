@@ -17,6 +17,8 @@ import { isAvailable } from '../ai/gateway.ts';
 import { importFromContent } from '../import-file.ts';
 import type { ConceptRetryBound } from './concept-retry-bound.ts';
 import { publicationHold } from '../persistence/accepted-pending.ts';
+import { isRefreshFenceRefusal } from '../persistence/admission-retry.ts';
+import { provesNotAdmitted } from '../ops/contract.ts';
 import type { ConceptRebuild } from '../persistence/concept-rebuild.ts';
 import {
   conceptProvenanceCovers, replaceConceptProvenanceLinks, CONCEPT_DEFERRAL_CODES, CONCEPT_HOLD_CODES, publishClassicConcept, publishManagedConcepts,
@@ -48,6 +50,7 @@ export interface ConceptWrite {
 
 export interface ConceptWriterDeps {
   engine: BrainEngine;
+  stopIfAborted: () => Promise<void>;
   maintenance: MaintenanceAuthority | null;
   /** The cycle's resolved source (#4416); `importSourceId` is the caller's own, passed to the unmanaged import as given. */
   sourceId: string;
@@ -132,28 +135,37 @@ export function conceptWriter(deps: ConceptWriterDeps) {
     }
   };
   /** One managed batch; each concept settles on its own, and the ones that published carry their new revision. */
-  const publishManaged = async (writes: ConceptWrite[], pageVisibility: (write: ConceptWrite) => Visibility): Promise<ConceptWrite[]> => {
+  const publishManaged = async (writes: ConceptWrite[], stage: 'publish' | 'promote'): Promise<ConceptWrite[]> => {
     const outcomes = writes.length ? await publishManagedConcepts(engine, maintenance!, writes.map(write => ({ slug: write.conceptSlug,
-      synthesized: write.synthesized(pageVisibility(write)), narrative: write.narrative, expectedRevision: write.revision, members: write.atomSlugs,
+      synthesized: write.synthesized(stage === 'promote' || write.covered ? 'world' : 'private'), narrative: write.narrative, expectedRevision: write.revision, members: write.atomSlugs,
       ...(write.rebuild && 'purgedMembers' in write.rebuild ? { rebuildMembers: write.rebuild.purgedMembers } : {}) })), deps.brainDir) : [];
-    return writes.filter((write, i) => {
+    const published: ConceptWrite[] = [];
+    for (const [i, write] of writes.entries()) {
       const outcome = outcomes[i]!;
-      if ('error' in outcome) return recorded(write, outcome.error);
+      if ('error' in outcome) {
+        const { error } = outcome;
+        if (stage === 'publish' && isRefreshFenceRefusal(error) && provesNotAdmitted(error) && error.retryable === true && error.writeRequest == null) {
+          await deps.stopIfAborted();
+          deps.publicationPending.push({ concept: write.concept, reason: 'worktree_refreshing: not admitted during checkout refresh; reconsidered next run' });
+        } else recorded(write, error);
+        continue;
+      }
       write.revision = outcome.revision;
       if (write.rebuild) { write.rebuilt = true; write.rebuild = undefined; }
-      return true;
-    });
+      published.push(write);
+    }
+    return published;
   };
   let pending: ConceptWrite[] = [];
   const flush = async () => {
     const writes = pending;
     pending = [];
     const promote: ConceptWrite[] = [];
-    for (const write of await publishManaged(writes, write => write.covered ? 'world' : 'private')) {
+    for (const write of await publishManaged(writes, 'publish')) {
       if (await bankProvenance(write)) promote.push(write);
       else deps.written();
     }
-    for (const _ of await publishManaged(promote, () => 'world')) deps.written();
+    for (const _ of await publishManaged(promote, 'promote')) deps.written();
   };
   return {
     /** Unmanaged: the concept's publication steps, now; a recorded refusal skips the rest. */
