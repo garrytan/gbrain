@@ -7,7 +7,7 @@ import type { BrainEngine } from '../../engine.ts';
 import type { AdmitJobPolicy, AdmitJobResult, AdmitJobSpec, JobRow } from '../../engine-sql/jobs.ts';
 import { QueueQuotaExceededError } from '../../minions/admission.ts';
 import type { RustEngine } from '../../rust-engine.ts';
-import { withDates } from '../store-codec.ts';
+import { minionJobRow } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
 import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
@@ -29,10 +29,7 @@ export const releaseCycleLock: StoreMember<[lockId: string, opts: HolderOpts], b
 export const countOauthAccessTokens: StoreMember<[from: number, to: number | null], number> = async (brain, from, to) =>
   Number(await storeCall({ member: 'countOauthAccessTokens' }, () => brain.countOauthAccessTokens(from, to)));
 
-/** The `timestamptz` columns of `minion_jobs`. */
-const JOB_DATES = ['lock_until', 'delay_until', 'timeout_at', 'private_queue_lease_until', 'created_at', 'started_at', 'finished_at', 'updated_at'] as const;
-
-const jobRow = (row: JobRow | null | undefined): JobRow | null => (row ? withDates(row, JOB_DATES) : null);
+const jobRow = (row: JobRow | null | undefined): JobRow | null => (row ? minionJobRow(row) : null);
 
 /**
  * A coalesced row is the one PGLite read with `submission_authority IS NULL AS legacy_authority_is_null`; the store

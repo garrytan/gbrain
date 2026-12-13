@@ -118,6 +118,7 @@ import * as cliReadsImport from './cli-reads-import.ts';
 import * as cliEntities from './cli-entities.ts';
 import * as importMembers from './import-members.ts';
 import * as jobs from './jobs.ts';
+import * as jobsQueue from './jobs-queue.ts';
 import * as persistenceIdentity from './persistence-identity.ts';
 import * as persistence from './persistence.ts';
 import * as writerAdmin from './writer-admin.ts';
@@ -220,6 +221,8 @@ const BASE_STORE_MEMBERS = {
   ...cliReadsSearchPages,
   // Queue health reads (rust/crates/gbrain-store/src/jobs/health.rs).
   ...jobsHealth,
+  // Minion queue members beyond admission (rust/crates/gbrain-store/src/jobs/).
+  ...jobsQueue,
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
   ...fileClaims, ...pageMutationReads, ...mentionPass, ...projectionRebuild, ...notifier,
   ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
