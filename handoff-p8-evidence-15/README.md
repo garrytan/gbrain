@@ -84,3 +84,8 @@ https://github.com/garrytan/gbrain/tree/vorflux/part8-batch3
 ## RawValue scoped fix
 
 Ready for the owner's separate Gemini check: vorflux/part8-rawvalue at 9ccf78468864b2678bdae86f875eb7014191027e, based on unchanged 61c3dabfd3. The preceding pushed red commit is 08255464b2. See logs/rawvalue/STATUS.md for red/green/revert-red and final exact-head results, and rawvalue-census.md/json for the read-only global census. All required final gates pass; no review ran here. Earlier development failures remain recorded. No branch was merged and no PR opened.
+
+
+## Ordinary frontmatter preservation pin
+
+Test-only follow-up e0ada0ae0c892aac866b6deba9ef0c603a203f59 adds ordinary-frontmatter three-arm parity and native seeded exact-digit evidence. See logs/rawvalue/frontmatter/STATUS.md for baseline/fixed/mutation counts, the production text-import path and development losses. No product source changed.

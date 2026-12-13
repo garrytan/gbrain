@@ -1,0 +1,17 @@
+bun test v1.4.5 (a7733435c)
+
+../wt-fmbase/test/engine-parity/edge-inputs.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  v142: takes.embedding resized to vector(1024); existing take vectors cleared
+  345 migration(s) applied
+(pass) engine parity: edge inputs > ordinary frontmatter keeps stored text, number values and Unicode key order after putPage [203.11ms]
+[pglite arm] test/engine-parity/edge-inputs.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/edge-inputs.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/edge-inputs.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 39 filtered out
+ 0 fail
+ 25 expect() calls
+Ran 1 test across 1 file. [3.70s]

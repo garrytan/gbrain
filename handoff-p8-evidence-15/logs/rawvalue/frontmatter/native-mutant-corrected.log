@@ -1,0 +1,24 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-raw/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 01s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 1 test
+test seed::number_text_tests::ordinary_frontmatter_keeps_exact_digits_through_page_record_and_sibling_text ... FAILED
+
+failures:
+
+---- seed::number_text_tests::ordinary_frontmatter_keeps_exact_digits_through_page_record_and_sibling_text stdout ----
+
+thread 'seed::number_text_tests::ordinary_frontmatter_keeps_exact_digits_through_page_record_and_sibling_text' (1667794) panicked at crates/gbrain-store/src/seed/number_text_tests.rs:493:5:
+assertion `left == right` failed
+  left: Some("1.5")
+ right: Some("1.50")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    seed::number_text_tests::ordinary_frontmatter_keeps_exact_digits_through_page_record_and_sibling_text
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1800 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p gbrain-store --lib`

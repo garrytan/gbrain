@@ -1,0 +1,22 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/f4c17b1298304eac/out/gbrain_store-f4c17b1298304eac)
+
+running 15 tests
+test seed::number_text_tests::a_duplicate_lookup_matches_the_kept_id ... ok
+test seed::number_text_tests::a_canonical_frontmatter_stores_the_record_as_before ... ok
+test seed::number_text_tests::a_write_of_the_same_number_in_another_form_is_not_a_change ... ok
+test seed::number_text_tests::a_revert_keeps_the_version_digits ... ok
+test seed::number_text_tests::a_new_version_holds_the_digits_of_the_value ... ok
+test seed::number_text_tests::a_stamp_writes_the_number_it_sends ... ok
+test seed::number_text_tests::a_write_of_a_number_that_rounds_alike_is_a_change ... ok
+test seed::number_text_tests::a_revert_to_a_number_that_rounds_alike_is_a_change ... ok
+test seed::number_text_tests::a_write_prints_the_digits_it_sent ... ok
+test seed::number_text_tests::nested_numbers_keep_their_digits ... ok
+test seed::number_text_tests::export_bytes_count_the_kept_digits ... ok
+test seed::number_text_tests::frontmatter_arrow_prints_the_digits_postgres_prints ... ok
+test seed::number_text_tests::an_in_place_edit_keeps_the_untouched_digits ... ok
+test seed::number_text_tests::ordinary_frontmatter_keeps_exact_digits_through_page_record_and_sibling_text ... ok
+test seed::number_text_tests::version_frontmatter_matches_on_its_kept_digits ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 1784 filtered out; finished in 0.02s
+

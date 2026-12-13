@@ -63,3 +63,8 @@ These limits are known and not fixed in part 8. Each one is pinned by a test or 
 ## /ship receipts
 
 <copied byte for byte from the /ship run on the final pushed commit>
+
+
+## Ordinary frontmatter numeric-text coverage limit
+
+Literal numeric spelling from stored SQL text is checked by a Rust test only. No JS write can produce it, and the parity suite has no raw-seed fixture. The native test exercises Store::import_relation, PageRecord stored serialization/deserialization and readIdentitySiblingCandidates text output. The three-arm putPage case checks only JS-representable numbers, Unicode, key order and nested containers. Both new cases pass before and after the scoped fix; dropping kept text makes the native case fail.
