@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/part8.ts", "5ea3a03e4570610fb82836617f5879cc72e5747da422ad777ab047ed8e76243b"],
 
-  ["members/persistence.ts", "7ac46cd0eeef8ed43c7b0529e1ae018e6e79bdcbc679d9d9bf4c6cc36c55a78f"],
+  ["members/persistence.ts", "dfabc72008a2c3f6ba277c4d7e6f3f3f30e82026193e23c65f9cd0e7f9d19111"],
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
@@ -353,7 +353,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/persistence-upkeep.ts", "2155dd085d0f91a605f9a4f6397d7bd8b2f9d9e342436343d4fa89525a16229f"],
 
-  ["store-members/persistence.ts", "e383a316de8e3464c5975c3f71eef13d8b982db52eae93a7f98c906bfef7b1b7"],
+  ["store-members/persistence.ts", "7e1686e79f78c1d7c15375467776d6c2a21b7a8da92c3520acd3bdaedffe0ef1"],
 
   ["store-members/pg-integer.ts", "be5be17578e0a05c539bf3e831b13addef194b5702c3af069c5b9461f516a38e"],
 

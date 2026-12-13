@@ -11,6 +11,7 @@
  */
 /** Forwarded members that only read but are not open to remote callers. */
 export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
+  'localWriterReceiptGrant',
   // Cut 8.1 extraction reads (engine-sql/page-extraction-state.ts, extract-bookkeeping.ts, entity-reads.ts, cli-reads-ops.ts,
   // cli-reads-import.ts, attendance-pages.ts, facts-trust.ts, atom-backlog.ts, doctor-derived.ts): SELECTs and store reads only.
   'readPageExtractionWatermark',

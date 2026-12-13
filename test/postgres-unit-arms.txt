@@ -207,6 +207,7 @@ test/engine-parity/c1-journal-release.test.ts
 test/engine-parity/c1-journal-remember.test.ts
 test/engine-parity/c1-journal-tick.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
+test/engine-parity/c1-receipt-access.test.ts
 test/engine-parity/c1-visibility-refusals.test.ts
 test/engine-parity/calibration-profiles.test.ts
 test/engine-parity/call-off-cues-direct.test.ts

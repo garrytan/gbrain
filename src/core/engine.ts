@@ -28,7 +28,7 @@ import type { OnboardSignal } from './engine-sql/health.ts';
 import type { EntityTypeFilter } from './schema-pack/entity-types.ts';
 import type { ChunkMove } from './page-state/chunk-moves.ts';
 import type { DerivedAliasRow } from './engine-sql/pages.ts';
-import type { LocalWriterInsert, LocalWriterRow } from './engine-sql/persistence-state.ts';
+import type { LocalWriterInsert, LocalWriterRow, LocalWriterReceiptGrant } from './engine-sql/persistence-state.ts';
 import type { PageBodySizes } from './engine-sql/large-page.ts';
 import type { TimelineDetailRefresh, TimelineRowRemoval } from './engine-sql/timeline.ts';
 import type { TakeFenceRow } from './engine-sql/takes.ts';
@@ -3312,6 +3312,9 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
 
   /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`. */
   readLocalWriterRow(id: string, opts?: { lock?: boolean }): Promise<LocalWriterRow | undefined>;
+
+  /** Receipt authorization's local writer projection, without the credential hash; lock reads FOR SHARE. */
+  localWriterReceiptGrant(id: string, opts?: { lock?: boolean }): Promise<LocalWriterReceiptGrant | undefined>;
 
   /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
   insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;

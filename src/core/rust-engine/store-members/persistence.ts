@@ -48,6 +48,12 @@ export const readLocalWriterRow: StoreMember<[id: string, opts?: { lock?: boolea
     return { lane: row.lane, credential_hash: row.credential_hash, grant_ceiling: row.grant_ceiling, revoked_at: row.revoked_at === null ? null : new Date(row.revoked_at) };
   };
 
+/** The current receipt authority projection, without the private credential hash. */
+export const localWriterReceiptGrant: StoreMember<[id: string, opts?: { lock?: boolean }], Pick<LocalWriterRow, 'lane' | 'revoked_at' | 'grant_ceiling'> | undefined> = async (brain, id) => {
+  const row = await readLocalWriterRow(brain, id);
+  return row ? { lane: row.lane, revoked_at: row.revoked_at, grant_ceiling: row.grant_ceiling } : undefined;
+};
+
 /** Stores a local writer unless its id or credential hash is registered already; true when this call stored it. */
 export const insertLocalWriterRow: StoreMember<[row: LocalWriterInsert], boolean> = (brain, row) =>
   storeCall({ member: 'insertLocalWriterRow' }, () => brain.insertLocalWriterRow({

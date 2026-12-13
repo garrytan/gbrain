@@ -282,6 +282,8 @@ export const RAW_MEMBERS: ReadonlySet<string> = new Set(['executeRaw', 'executeR
 const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosines|traverse|relational|batchLoad|discover|load)/;
 /** Read-only members whose names do not start with a read prefix (search-read helpers). */
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
+  // Lane-only receipt authority SELECT: master's raw SELECT published nothing.
+  'localWriterReceiptGrant',
   // part7b-71a
   // part7b-71b
   // part7b-72

@@ -62,6 +62,13 @@ export async function readLocalWriterRow(exec: LegacyUnscopedRead, id: string, o
   return row;
 }
 
+/** The local receipt authority projection: the existing receipt SELECT, without credential material. */
+export type LocalWriterReceiptGrant = Pick<LocalWriterRow, 'lane' | 'revoked_at' | 'grant_ceiling'>;
+export async function localWriterReceiptGrant(exec: LegacyUnscopedRead, id: string, opts: { lock?: boolean } = {}): Promise<LocalWriterReceiptGrant | undefined> {
+  const [row] = await exec.executeRaw<LocalWriterReceiptGrant>(`SELECT lane,revoked_at,grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid${opts.lock ? ' FOR SHARE' : ''}`, [id]);
+  return row;
+}
+
 /** Inserts a local writer registration unless one conflicts on its id or credential hash; true when this call inserted it. */
 export async function insertLocalWriterRow(exec: SqlExecutor, row: LocalWriterInsert): Promise<boolean> {
   const inserted = await exec.executeRaw<{ id: string }>(`INSERT INTO persistence_local_writers(id,lane,credential_hash,grant_ceiling)
