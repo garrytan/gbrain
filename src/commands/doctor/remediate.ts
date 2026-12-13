@@ -323,7 +323,8 @@ export function classifyWaveFindings(before: WaveFinding[], after: WaveFinding[]
   const findings: RemediationFinding[] = [];
   for (const now of after) {
     const was = before.find(b => b.spec.id === now.spec.id);
-    const kind = waveRepairKind(now.spec);
+    // A cleared check no longer shows its fence-only details; use the prior finding's.
+    const kind = waveRepairKind(now.spec, now.state === 'ok' && was && was.state !== 'ok' ? was.check : now.check);
     if (now.state === 'ok') {
       if (was && was.state !== 'ok') findings.push({ check_id: now.spec.id, class: 'cleared', message: now.check.message, ...(kind ? { repair_kind: kind } : {}) });
       continue;

@@ -518,9 +518,16 @@ export function findingSource(finding: Pick<WaveFinding, 'check'>): string | und
   return Array.isArray(ids) && ids.length === 1 && typeof ids[0] === 'string' ? ids[0] : undefined;
 }
 
-/** The repair kind that clears a wave finding, when its resolution is `repair`. */
-export function waveRepairKind(spec: WaveCheckSpec) {
-  return spec.resolution === 'repair' ? repairForCheck(spec.id)?.kind : undefined;
+/**
+ * The repair kind that clears a wave finding, when its resolution is `repair`.
+ * A Git hold set made only of malformed fences is cleared by `fences`, not the
+ * registered frontmatter kind (the check's own fix says so).
+ */
+export function waveRepairKind(spec: WaveCheckSpec, check?: Pick<WaveFinding['check'], 'details'>) {
+  if (spec.resolution !== 'repair') return undefined;
+  const held = Number(check?.details?.held);
+  if (spec.id === 'git_held_files' && held > 0 && check?.details?.fences === held) return 'fences' as const;
+  return repairForCheck(spec.id)?.kind;
 }
 
 export const REMOTE_HOST_ACTION = 'host operator action required: on the brain host run `gbrain doctor --remediation-plan`';
