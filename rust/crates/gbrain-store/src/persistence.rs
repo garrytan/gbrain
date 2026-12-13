@@ -398,7 +398,7 @@ fn optional_uuid(text: &Option<String>, what: &str) -> Result<Value> {
 fn jsonb_param(text: &Option<String>, what: &str) -> Result<Option<Value>> {
     match text {
         None => Ok(None),
-        Some(t) => serde_json::from_str(t)
+        Some(t) => crate::jsonb::plain::from_slice(t.as_bytes())
             .map(Some)
             .map_err(|_| StoreError::invalid(format!("{what} is not JSON"))),
     }
