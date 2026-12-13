@@ -1,0 +1,25 @@
+head 83a204e449
+?? rust/target
+build rc=0
+   Compiling gbrain-napi v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-napi)
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-store)
+parity rc=1
+=== TOTAL: 35 pass, 10 fail, rc=1 (3 shared + 0 serial processes)
+non-rust errors: 0
+store-all rc=101
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt-c1/rust/crates/gbrain-store)
+passed=2703 failed=1 ignored=8
+test the_scan_sees_the_kinds_it_exists_to_tell_apart ... FAILED
+napi-all rc=0
+passed=39 failed=0 ignored=0
+store-boundaries rc=0
+ok: 558 files, 8924 cross-domain imports, all on the allowlist
+store-boundary tests rc=1
+ 280 pass
+ 1 fail
+(fail) check-store-boundaries.mjs > review 14: derives design totals from --edges and keeps exactly three section-four headings [4073.57ms]
+module-size rc=0
+function-size rc=0
+regen rc=0
+tsc rc=0
+?? rust/target
