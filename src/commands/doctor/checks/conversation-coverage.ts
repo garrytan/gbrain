@@ -12,6 +12,7 @@
 import type { BrainEngine } from '../../../core/engine.ts';
 import { ALLOWED_TYPES, isConversationFactsEligiblePage, pageTypesForAllowed, requireParseableConversationFlag } from '../../../core/facts/conversation-types.ts';
 import type { Check } from '../../doctor.ts';
+import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { checkError } from '../check-fix.ts';
 
 /** Newest pages read per conversation type. */
@@ -39,6 +40,15 @@ export async function computeConversationFormatCoverageCheck(
       sample.push(...slice.filter(page => isConversationFactsEligiblePage(page, allowedTypes, strict)));
     }
     if (sample.length === 0) {
+      // A full page window with nothing eligible does not prove there are no eligible pages.
+      if (capped) {
+        return {
+          name,
+          status: 'warn',
+          message: `Conversation format coverage unknown. No eligible pages appeared among the newest ${TYPE_SAMPLE} pages per type. Older pages may qualify.`,
+          details: { ...boundUnknownDetails('sample'), sampled: 0, limit: TYPE_SAMPLE },
+        };
+      }
       return {
         name,
         status: 'ok',
