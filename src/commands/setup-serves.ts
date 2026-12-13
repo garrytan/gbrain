@@ -26,7 +26,7 @@ import { chosenBrainEnv, companySourceFirst, COMPANY_SOURCE, labelsInCompany, mi
 import { opError, OperationError } from '../core/ops/contract.ts';
 import { ACCESS_ID_RE } from '../core/access/principals.ts';
 import { bunSpawnSync } from '../core/spawn.ts';
-import { loadConfig } from '../core/config.ts';
+import { isThinClient, loadConfig, loadConfigFileOnly } from '../core/config.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { companyRuleLines, readRoster, readsLines, rosterEmpty, type ServesReceipt, type ServesStatus, receiptLines, receiptOk } from './access-serves.ts';
 
@@ -110,6 +110,38 @@ function child(launcher: string, args: string[], env: Record<string, string> = {
 
 function parsed<T>(text: string): T | null {
   try { return JSON.parse(text) as T; } catch { return null; }
+}
+
+/** True when setup flags describe a multi-user brain (never auto-stamped brain.audience=personal). */
+export function isMultiUserSetup(flags: { serves?: string; teamRun?: unknown; householdRun?: unknown }): boolean {
+  return flags.serves === 'several' || Boolean(flags.teamRun) || Boolean(flags.householdRun);
+}
+
+/**
+ * #11372: solo setup against an existing undeclared local brain stamps brain.audience=personal
+ * only when the brain is actually undeclared AND its client-usage heuristic currently reads
+ * personal (never overwriting an explicit declaration, never overriding a shared-heuristic
+ * brain, and never writing when the database or usage check is unreadable).
+ */
+export function ensureSoloSetupAudience(
+  launcher: string,
+  opts: { dryRun: boolean; multiUser: boolean; servesStatus: ServesStatus | null; liveServe: boolean },
+): boolean {
+  if (opts.dryRun || opts.liveServe) return false;
+  let fileCfg = null;
+  try {
+    fileCfg = loadConfigFileOnly();
+  } catch { // silent-read-ok: missing or unreadable config file skips solo audience stamp
+  }
+  if (!fileCfg || isThinClient(fileCfg)) return false;
+  if (opts.multiUser || opts.servesStatus?.serves === 'several') {
+    const clear = child(launcher, ['config', 'unset', 'brain.audience'], { GBRAIN_SETUP_AUTO_AUDIENCE: 'clear' });
+    return clear.ok && clear.stdout.includes('Cleared auto-stamped');
+  }
+  const fileAud = fileCfg.brain?.audience?.trim().toLowerCase();
+  if (fileAud === 'personal' || fileAud === 'shared') return false;
+  const set = child(launcher, ['config', 'set', 'brain.audience', 'personal'], { GBRAIN_SETUP_AUTO_AUDIENCE: '1' });
+  return set.ok && set.stdout.includes('Auto-stamped');
 }
 
 /** The roster for --serves several, validated before setup writes anything; an empty one refuses with the fix. */

@@ -86,8 +86,8 @@ async function runLocalDoctor(args: string[], ctx: CliDispatchContext): Promise<
   }
   if (args.includes('--remediate')) {
     const { runRemediate } = await import('../../commands/doctor.ts');
-    // A4/C1: observational startup; migrations run only after consent (ctx.completeStartup).
-    const eng = await connectEngine({ probeOnly: !args.includes('--dry-run') });
+    // A4/C1: ctx.completeStartup runs migrations and maintenance only after consent, never during --dry-run.
+    const eng = await connectEngine({ probeOnly: true });
     try { await runRemediate(eng, args, ctx.completeStartup); } finally { await finishCliTeardown({ engine: eng }); }
     return;
   }
