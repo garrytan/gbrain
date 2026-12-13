@@ -182,6 +182,56 @@ describe('engine parity: 8.3 members are served', () => {
     return out;
   });
 
+  // Gemini paths r1 MF-1. An effect's data with a reserved key beside longer keys is stored as written; the claim stamp
+  // reads it back, orders it (jsonb key order puts the 30-character reserved name before every longer key) and writes it
+  // again, so the head-blocker probe and the git-gap census then read a stored object whose first key is the reserved
+  // name. Both reads must answer on every arm.
+  const LONG_KEY = 'a-key-that-is-longer-than-the-reserved-name';
+  const RESERVED = '$serde_json::private::RawValue';
+  async function reservedEffectReads(engine: BrainEngine, backend: string, requestId: string, data: Record<string, unknown>) {
+    const source = await engine.readSourceMembership('default');
+    const [row] = await engine.insertWriteRequestGroup({ principalKind: 'local_cli', principalId: requestId, operation: 'put',
+      sourceId: 'default', sourceIncarnation: source!.incarnation, worktreeId: null, topologyGeneration: null,
+      authority: { attestedOp: 'fixture' }, admitterVersion: 'fixture', admitterHostId: null, counterKeys: [], items: [{
+        requestId, pageId: null, slug: 'notes/reserved-effect', digest: 'fixture', intent: { kind: 'put' }, intentBytes: 10,
+        terminalReservation: 1000, clientRequestId: null }] });
+    await engine.insertRemirrorEffects(row!.id, 'default', data);
+    const claimable = await engine.selectClaimableEffect<{ id: string | number; kind: string }>('c1000000-0000-4000-8000-0000000000e1', []);
+    const claimed = await engine.stampEffectClaim({ id: String(claimable!.id), token: 'b1000000-0000-4000-8000-0000000000e1', ownerJson: '{}' });
+    expect(claimed?.state).toBe('running');
+    // Each read runs even when the other fails, so a red run names both.
+    const settle = <T,>(p: Promise<T>) => p.then(value => ({ value }), (error: Error) => ({ error: error.message }));
+    const blockers = await settle(served(backend, 'readHeadBlockerRows', () => engine.readHeadBlockerRows([row!.id], null)));
+    const census = await settle(served(backend, 'readGitGapSourceRows', () => engine.readGitGapSourceRows('default', [], 'sync-hold')));
+    expect({ blockers: 'error' in blockers ? blockers.error : 'read', census: 'error' in census ? census.error : 'read' })
+      .toEqual({ blockers: 'read', census: 'read' });
+    if ('error' in blockers || 'error' in census) throw new Error('unreachable');
+    return { claimedKind: claimable!.kind, blockers: blockers.value.map(b => ({ request_id: b.request_id, claimable: b.claimable })),
+      parked: census.value.parked, holds: census.value.holds };
+  }
+
+  parityTest('Part8 reserved effect data beside longer keys reads back after a claim stamp', {
+    methods: ['readSourceMembership', 'insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim',
+      'readHeadBlockerRows', 'readGitGapSourceRows'],
+  }, async (engine: BrainEngine, backend) => {
+    const requestId = 'a1000000-0000-4000-8000-0000000000e1';
+    const out = await reservedEffectReads(engine, backend, requestId, { [LONG_KEY]: 1, [RESERVED]: 'not JSON' });
+    expect(out.blockers.map(b => b.request_id)).toEqual([requestId]);
+    expect(out.parked).toEqual([]);
+    return out;
+  });
+
+  parityTest('Part8 a parked target with a reserved key beside longer keys feeds the git-gap census after a claim stamp', {
+    methods: ['readSourceMembership', 'insertWriteRequestGroup', 'insertRemirrorEffects', 'selectClaimableEffect', 'stampEffectClaim',
+      'readHeadBlockerRows', 'readGitGapSourceRows'],
+  }, async (engine: BrainEngine, backend) => {
+    const requestId = 'a1000000-0000-4000-8000-0000000000e2';
+    const out = await reservedEffectReads(engine, backend, requestId, { parked: [{ [LONG_KEY]: 1, [RESERVED]: 'not JSON' }] });
+    expect(out.blockers.map(b => b.request_id)).toEqual([requestId]);
+    expect(out.parked).toEqual([{ kind: 'git', code: null, targets: 1 }, { kind: 'withdrawal-mirror', code: null, targets: 1 }]);
+    return out;
+  });
+
   parityTest('Part8 reserved checkpoint record feeds the git-gap hold census', {
     methods: ['readSourceMembership', 'writeOpCheckpointRecord', 'readGitGapSourceRows'],
   }, async engine => {

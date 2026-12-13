@@ -602,7 +602,7 @@ writeConnectorDbCursor	pages_p8_83	yes	1	no	yes	yes	serves
 writeSourceSyncHeartbeat	pages_p8_83	yes	1	no	yes	yes	serves
 listEmailAliasPages	pages_p8_83	yes	1	no	yes	yes	serves
 readMeetingPage	pages_p8_83	yes	2	no	yes	yes	serves
-readHeadBlockerRows	persistence_journal_p8_83	yes	2	no	yes	yes	serves
+readHeadBlockerRows	persistence_journal_p8_83	yes	4	no	yes	yes	serves
 readRecoveringHeadRow	persistence_journal_p8_83	yes	2	no	yes	yes	serves
 claimFilePage	raw_files_p8_83	yes	3	no	yes	yes	serves
 countFilesRegisteredElsewhere	raw_files_p8_83	yes	2	no	yes	yes	serves
@@ -635,7 +635,7 @@ listGitGapNewestPages	write_misc_p8_83	yes	2	no	yes	yes	serves
 markTransactionReadOnly	write_misc_p8_83	yes	1	no	yes	yes	serves
 readGitGapPageBatch	write_misc_p8_83	yes	2	no	yes	yes	serves
 readGitGapSourceRow	write_misc_p8_83	yes	1	no	yes	yes	serves
-readGitGapSourceRows	write_misc_p8_83	yes	3	no	yes	yes	serves
+readGitGapSourceRows	write_misc_p8_83	yes	5	no	yes	yes	serves
 writeOpCheckpointRecord	write_misc_p8_83	yes	2	no	yes	yes	serves
 listSymbolChunkIds	chunks_p8_84	yes	1	no	yes	yes	serves
 listWalkChunkRows	chunks_p8_84	yes	1	no	yes	yes	serves
@@ -977,8 +977,8 @@ continueDerivationSweep	derivation_sweep_direct	yes	3	no	yes	yes	serves
 listWantedPages	wanted_pages_direct	yes	9	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	1	no	yes	yes	serves
-stampEffectClaim	effect_claim_stamp_direct	yes	6	no	yes	yes	serves
-selectClaimableEffect	effect_settle_direct	yes	4	no	yes	yes	serves
+stampEffectClaim	effect_claim_stamp_direct	yes	8	no	yes	yes	serves
+selectClaimableEffect	effect_settle_direct	yes	6	no	yes	yes	serves
 advanceEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryBusyEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
@@ -1033,7 +1033,7 @@ expireFactRows	fact_preimages_direct	yes	2	no	yes	yes	serves
 expireFactSuperseded	fact_expiry_direct	yes	1	no	yes	yes	serves
 expireFactAtDate	fact_expiry_direct	yes	4	no	yes	yes	serves
 insertWithdrawalEffects	remirror_effects_direct	yes	3	no	yes	yes	serves
-insertRemirrorEffects	remirror_effects_direct	yes	9	no	yes	yes	serves
+insertRemirrorEffects	remirror_effects_direct	yes	11	no	yes	yes	serves
 readRemirrorEffects	remirror_effects_direct	yes	5	no	yes	yes	serves
 readTopologyChangeDigest	topology_receipts_direct	yes	3	no	yes	yes	serves
 insertTopologyChange	topology_receipts_direct	yes	9	no	yes	yes	serves
@@ -1050,7 +1050,7 @@ readWriteWatermarkRow	source_watermarks_direct	yes	3	no	yes	yes	serves
 readSourceCheckoutRoot	source_watermarks_direct	yes	5	no	yes	yes	serves
 readUnembeddedPageSummary	source_watermarks_direct	yes	4	no	yes	yes	serves
 listHostConsumerRows	source_watermarks_direct	yes	3	no	yes	yes	refuses:persistence_journal
-insertWriteRequestGroup	source_watermarks_direct	yes	23	no	yes	yes	serves
+insertWriteRequestGroup	source_watermarks_direct	yes	25	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	3	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	2	no	yes	yes	serves
 selectClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
@@ -1307,7 +1307,7 @@ completeWriteRow	persistence_journal	yes	8	no	yes	yes	refuses:persistence_journa
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	23	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	25	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	2	no	yes	yes	refuses:persistence_journal
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal

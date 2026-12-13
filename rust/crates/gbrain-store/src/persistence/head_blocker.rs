@@ -408,6 +408,73 @@ mod tests {
         reserved_request_column("recovery");
     }
 
+    /// An effect whose `field` holds a reserved key as the first key of a stored object (the order
+    /// `jsonb::order` leaves after a read-modify-write) reads back unchanged through the head-blocker
+    /// probe, the git-gap census and `all_effects`.
+    fn reserved_effect_column(field: &str) {
+        let s = world("active");
+        let id = admit(&s, REQ_1, "notes/a", "put_page", Some(WORKTREE));
+        let object = json!({"nested": [{"$serde_json::private::RawValue": "not JSON"}]});
+        let mut effect = EffectRecord {
+            id: 1,
+            request_id: id.clone(),
+            kind: "withdrawal-mirror".into(),
+            revision: None,
+            data: json!({}),
+            state: "queued".into(),
+            execution_token: None,
+            updated_at_us: 1,
+            source_id: Some("default".into()),
+            source_incarnation: None,
+            worktree_id: Some(WORKTREE.into()),
+            claim_expires_at_us: None,
+            next_attempt_at_us: 0,
+            attempts: 0,
+            error_code: None,
+            outcome: None,
+            recovery: None,
+            recovery_bytes: 0,
+            claim_owner: None,
+        };
+        match field {
+            "data" => effect.data = object.clone(),
+            "outcome" => effect.outcome = Some(object.clone()),
+            "recovery" => effect.recovery = Some(object.clone()),
+            "claim_owner" => effect.claim_owner = Some(object.clone()),
+            _ => unreachable!(),
+        }
+        s.write(|tx| {
+            for (k, v) in effect_entries_for_test(std::slice::from_ref(&effect)) {
+                tx.put(&k, &v)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(probe(&s, &[&id], Some(HOST_A), false).len(), 1, "{field}");
+        s.read_git_gap_source_rows("default", &[], "sync-hold")
+            .unwrap_or_else(|e| panic!("{field}: git-gap census: {e}"));
+        let read = s.read().unwrap();
+        let all = crate::persistence::all_effects(&*read).unwrap();
+        assert_eq!(all, vec![effect], "{field}");
+    }
+
+    #[test]
+    fn part8_head_blockers_reserved_effect_data() {
+        reserved_effect_column("data");
+    }
+    #[test]
+    fn part8_head_blockers_reserved_effect_outcome() {
+        reserved_effect_column("outcome");
+    }
+    #[test]
+    fn part8_head_blockers_reserved_effect_recovery() {
+        reserved_effect_column("recovery");
+    }
+    #[test]
+    fn part8_head_blockers_reserved_effect_claim_owner() {
+        reserved_effect_column("claim_owner");
+    }
+
     #[test]
     fn a_request_on_a_worktree_names_its_owner_state_claimant_and_the_request_ahead() {
         let s = world("draining");
