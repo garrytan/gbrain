@@ -181,7 +181,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-write-path.ts", "45b7557546ad67014dc83f45f65fa4fd64378634c8081057ebcd1f796cf51808"],
 
-  ["store-members/facts.ts", "58417abd003bb63e003e253388c669efc788431d789015fd18da39a34fa872ac"],
+  ["store-members/facts.ts", "9a363877553e04e92c0b0045ce271e5f5e4b3fd1e3bc9f1dcd50e45f9cc188fb"],
 
   ["store-members/fence-census.ts", "d388583a53a8abcbcaf6f612b89fd8d6ec9b944d7f0df25060d85b2ffebdd4fb"],
 
@@ -365,7 +365,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pg-integer.ts", "be5be17578e0a05c539bf3e831b13addef194b5702c3af069c5b9461f516a38e"],
 
-  ["store-members/pool-pairs.ts", "960b50d395db7d09042241872c51d6403a846fd5b6d4a4aba47f3c97d68a2db9"],
+  ["store-members/pool-pairs.ts", "c45fd283eddbff99c9f225b78f23b45c90b14ab3eb4dde49db24b7f6f37b599c"],
 
   ["store-members/private-provenance.ts", "bb0f90db42b130e353f6dfa5743a78e182721fa64438dc8f0742c21e8897d1bd"],
 
