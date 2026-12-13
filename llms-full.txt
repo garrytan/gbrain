@@ -3437,6 +3437,7 @@ Source: https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/guides/tro
 | A command waits on stdin with no terminal | close stdin (`</dev/null`) or set `GBRAIN_NON_INTERACTIVE=1`; prompts then decline | agent | none | re-run the read-only part of the command |
 | [An outdated build (brainstorm `judge_failed`, lost tags, Windows `ENOTFOUND`)](#outdated-build) | `gbrain upgrade`, then the steps in [recover after upgrading](repair.md#recover-after-upgrading-to-this-release) | agent, after the user agrees | `persistent_install` when it rewrites services | `gbrain --version`, then `gbrain doctor --json` |
 | [Pages wait for fact extraction (`facts_drain_deferred`, reason `no_key`)](facts-drain.md#deferrals) | relay the fix's `user_message`; the user adds a chat provider key (`gbrain providers list`); queued pages run on the next drain | user | `credentials`, `paid` | `gbrain doctor --only facts_drain --json` |
+| [Concept synthesis reports `worktree_refreshing: not admitted`](#concept-refresh) | wait for the next scheduled maintenance run after the refresh | automatic | synthesis may repeat a paid model call | check `publication_pending` and `concepts_written` in the next phase report |
 | [Fact extraction stopped at a spend cap (`facts_drain_deferred`, reason `budget_exhausted`, `daily_budget_exhausted` or `job_over_budget`)](facts-drain.md#deferrals) | nothing (the jobs wait for the next run or day), or `gbrain config set facts.drain_budget_usd <usd>` / `facts.drain_daily_budget_usd <usd>` | agent, after the user agrees to raise a cap | `paid` | `gbrain doctor --only facts_drain --json` |
 | [Writes to the same pages keep refusing `source_changed` (`file_database_drift`), the conflict receipts pile up, or doctor `maintenance_write_drift` warns](#maintenance-write-drift) | `gbrain sources reconcile <id> --brain host --audit --conflicts` lists the pages; `gbrain repair file-drift --source <id> --all-drifted --prefer file` (or `--slug <slug>`, `--prefer database`) previews the resolution and prints the apply command ([file drift](repair.md#file-drift)) | agent; the apply after the user agrees | none to preview | `gbrain doctor --only maintenance_write_drift --json` is ok |
 | [A write refuses `source_changed` "The canonical file was removed outside coordinated publication." (`canonical_file_missing`), or doctor `ghost_pages` warns](#ghost-pages) | `gbrain pages ghosts --source <id>` lists the ghost pages; keep one by restoring its file at the recorded path and syncing, or preview `gbrain repair ghost-pages --source <id>` and apply the printed `--apply --expect <hash> --yes` ([ghost pages](repair.md#ghost-pages)) | agent; the apply after the user agrees | `destructive` (soft-deletes the previewed pages; purged after 72 h) | `gbrain doctor --only ghost_pages --json` is ok |
@@ -3789,6 +3790,22 @@ Windows + bun + Supabase pooler with a DNS-resolution failure even
 though the parent connects fine, and running in-process removes the
 spawn entirely. The v0.13.1 grandfather migration writes nothing since #7814: it
 records completion and leaves every page as it was.
+
+<a id="concept-refresh"></a>**`synthesize_concepts` reports `worktree_refreshing: not admitted` under `publication_pending`?**
+The checkout was refreshing when maintenance tried to publish the concept.
+The writer did **not** queue this write. There is no request to poll, and
+finishing the refresh does not publish the page. The phase warns instead
+of counting the refusal as a failure. Earlier commits stand.
+
+Maintenance considers the concept again on its normal schedule, not
+immediately. It may need to repeat synthesis, including a paid model call.
+If you have a write receipt instead, check the original request with
+`gbrain write-request <id>` rather than submitting it again.
+
+This warning only covers the first publication attempt. If the writer
+already saved a private page and a refresh blocks the step that makes it
+public, the phase still reports a failure. A later run may skip the
+unchanged page, so do not assume it will become public automatically.
 
 <a id="ghost-pages"></a>**A write refuses `source_changed` with "The canonical file was removed outside coordinated publication." (`canonical_file_missing`), or doctor `ghost_pages` warns?** The page is a ghost: its canonical file is gone on the owner host but the database page is live, so every write refuses and no sync can import a file that is not there. On the owner host, list them with `gbrain pages ghosts --source <id>` (read-only). For each, the user decides: to keep the page, restore its file at the recorded path (from Git or a backup; gbrain has no automated file restore) and run `gbrain sync --source <id>`; to remove it, preview `gbrain repair ghost-pages --source <id>`, show the user the list, and after they agree run the printed `--apply --expect <hash> --yes`. The preview approves only pages whose file a commit deleted; a page whose file no commit held, that HEAD still holds, whose deletion Git cannot place, or that was written after its file is listed apart with its restore route; one whose file moved to another page is listed `moved_to` (fold it with the `gbrain repair moved-pages` command its line names), and one that may have moved but whose fold is not proven `move_unproven` (decide with the user). Removed pages are purged after 72 h; `gbrain restore <slug> --force` undoes one until then. Off the owner host it refuses `not_owner_host`; on an unreadable checkout `ghost_storage_unknown`; when ghosts are more than half of the source's file-backed pages `ghost_mass_delete_refused` (check the checkout first). See [ghost pages](repair.md#ghost-pages). **Say to your agent:** *"Which pages lost their files? Show me the list before you remove anything."*
 
