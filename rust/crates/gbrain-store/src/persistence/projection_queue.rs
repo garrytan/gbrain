@@ -20,7 +20,7 @@
 //! page's job, so no job outlives its source.
 
 use super::{QUEUE, uuid_param};
-use crate::env::{Env, parse_iso, transaction_clock};
+use crate::env::{Env, transaction_clock};
 use crate::error::{Result, STORE_CORRUPT, StoreError};
 use crate::fence;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
@@ -428,48 +428,12 @@ pub(super) fn retry_ready(job: &JobRecord, now: i64) -> bool {
 }
 
 /// `<text>::timestamptz` with TimeZone UTC, for the forms the callers pass: `now()::text`
-/// (`2026-11-18 02:37:05.215+00`) and ISO (`2026-11-18T02:37:05.215Z`). Other text is refused, as
+/// (`2026-11-18 02:37:05.215+00`), ISO (`2026-11-18T02:37:05.215Z`), and the other forms of
+/// `cli_reads/pg_timestamptz.rs` (a date alone, `z`, `+05:30:00`, padding). Other text is refused, as
 /// Postgres refuses text that is not a time.
 pub(crate) fn parse_timestamptz(text: &str, what: &str) -> Result<i64> {
-    let bad = || StoreError::invalid(format!("{what} is not a timestamp: {text:?}"));
-    let t = text.trim();
-    let (date_time, zone_us) = match t.rfind(['+', '-', 'Z']).filter(|at| *at >= 19) {
-        Some(at) => (&t[..at], zone_offset(&t[at..]).ok_or_else(bad)?),
-        None => (t, 0),
-    };
-    let b = date_time.as_bytes();
-    if b.len() < 19 || !(b[10] == b' ' || b[10] == b'T') {
-        return Err(bad());
-    }
-    let iso = format!("{}T{}Z", &date_time[..10], &date_time[11..]);
-    parse_iso(&iso).map(|us| us - zone_us).ok_or_else(bad)
-}
-
-/// `Z`, `+HH`, `+HH:MM` or `+HHMM` (and `-`), as microseconds east of UTC; None beyond +/-15:59, as Postgres.
-fn zone_offset(zone: &str) -> Option<i64> {
-    if zone == "Z" {
-        return Some(0);
-    }
-    let sign = match zone.as_bytes().first()? {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
-    };
-    let digits: String = zone[1..].chars().filter(|c| *c != ':').collect();
-    if !(digits.len() == 2 || digits.len() == 4) || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let hours: i64 = digits[..2].parse().ok()?;
-    let minutes: i64 = if digits.len() == 4 {
-        digits[2..].parse().ok()?
-    } else {
-        0
-    };
-    // Postgres refuses a displacement beyond +/-15:59 or with 60 minutes ("time zone displacement out of range").
-    if hours > 15 || minutes > 59 {
-        return None;
-    }
-    Some(sign * (hours * 3600 + minutes * 60) * 1_000_000)
+    crate::cli_reads::pg_timestamptz::parse_timestamptz_text(text)
+        .map_err(|_| StoreError::invalid(format!("{what} is not a timestamp: {text:?}")))
 }
 
 /// What `listPendingSegmentedProjections` takes (`SegmentedProjectionFilter`).
@@ -1169,6 +1133,7 @@ impl Store {
 mod tests {
     use super::*;
     use crate::cli_reads::pg_text::timestamptz_text;
+    use crate::env::parse_iso;
     use crate::pages::{PageInput, PutPageOptions};
 
     fn put(store: &Store, slug: &str) {
@@ -1430,7 +1395,11 @@ mod tests {
             us
         );
         assert_eq!(parse_timestamptz(&timestamptz_text(us), "t").unwrap(), us);
-        assert!(parse_timestamptz("2026-11-18", "t").is_err());
+        // A date alone is midnight UTC, as `'2026-11-18'::timestamptz` reads it.
+        assert_eq!(
+            parse_timestamptz("2026-11-18", "t").unwrap(),
+            parse_iso("2026-11-18T00:00:00Z").unwrap()
+        );
         assert!(parse_timestamptz("yesterday", "t").is_err());
     }
 

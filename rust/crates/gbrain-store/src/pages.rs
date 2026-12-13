@@ -1198,21 +1198,12 @@ fn parse_date(text: &str, what: &str) -> Result<i64> {
     })
 }
 
-/// A `listPages` time bound as Postgres reads `$1::text::timestamptz`: a date, or a time with `T` or a space, with `Z` or an
-/// offset (`+05:30`, `-0800`, `+02`). What it cannot read is refused with the datetime-input code 22007, which the
-/// operation layer answers as `invalid_params`.
+/// A `listPages` time bound as Postgres reads `$1::text::timestamptz` (`cli_reads/pg_timestamptz.rs`). What it
+/// refuses is refused with the code and message Postgres gives: 22007 not a timestamp, 22008 out of range, 22009 zone
+/// displacement out of range.
 fn parse_list_bound(text: &str) -> Result<i64> {
-    let full = if text.len() == 10 {
-        format!("{text}T00:00:00Z")
-    } else {
-        text.to_string()
-    };
-    crate::persistence::projection_queue::parse_timestamptz(&full, "listPages bound").map_err(|_| {
-        StoreError::new(
-            "22007",
-            format!("invalid input syntax for type timestamp with time zone: \"{text}\""),
-        )
-    })
+    crate::cli_reads::pg_timestamptz::parse_timestamptz_text(text)
+        .map_err(|err| StoreError::new(err.sqlstate(), err.message(text)))
 }
 
 /// `assertPageRevision`: the page (deleted or not) must be at the revision the caller expects.
@@ -1745,7 +1736,7 @@ impl Store {
     pub fn list_pages(&self, filters: &PageFilters) -> Result<Vec<Value>> {
         let limit = filters.limit.filter(|l| *l > 0).unwrap_or(100);
         let offset = filters.offset.unwrap_or(0);
-        // Postgres refuses NUL in text before it reads the value.
+        // Postgres refuses NUL in text before it reads the value; only the bound the statement uses is bound.
         if let Some(k) = &filters.updated_after_keyset {
             crate::links::no_nul(
                 "listPages",
@@ -1754,8 +1745,7 @@ impl Store {
                     ("updatedAfterKeyset.slug", &k.slug),
                 ],
             )?;
-        }
-        if let Some(d) = &filters.updated_after {
+        } else if let Some(d) = filters.updated_after.as_ref().filter(|d| !d.is_empty()) {
             crate::links::no_nul("listPages", &[("updated_after", d)])?;
         }
         let after = match &filters.updated_after_keyset {
@@ -1763,6 +1753,7 @@ impl Store {
             None => filters
                 .updated_after
                 .as_deref()
+                .filter(|d| !d.is_empty())
                 .map(parse_list_bound)
                 .transpose()?
                 .map(|t| (t, None)),
