@@ -4839,6 +4839,7 @@
         "readGuestSourceRow": "none",
         "readHandoverRow": "none",
         "readHealthMemoClock": "none",
+        "readHeldCoverageRows": "none",
         "readIdentitySiblingCandidates": "none",
         "readIgnoredPrivacyLabelPages": "none",
         "readIncompleteSyncReceipt": "none",
