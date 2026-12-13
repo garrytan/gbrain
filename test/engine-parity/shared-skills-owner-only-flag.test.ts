@@ -67,7 +67,7 @@ const PG_REFUSED: readonly string[] = [
 ];
 
 parityTest('the catalog reads a source config\'s owner_only flag as Postgres boolean input does, and refuses what Postgres refuses', {
-  methods: ['readSourceMembership', 'readSourceIncarnation', 'readSharedSkillPolicyRow'], timeout: 240_000,
+  methods: ['readSharedSkillCatalogIdentity'], timeout: 240_000,
 }, async (engine, backend) => {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-owner-only-flag-'));
   try {
