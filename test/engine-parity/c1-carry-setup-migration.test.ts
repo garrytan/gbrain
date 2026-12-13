@@ -19,7 +19,8 @@ parityTest('setup 0.53.0 preserves sorted active source identities and a nonempt
   await archiveSource(engine, backend, 'archived');
   await engine.putPage('notes/fixture', { type: 'note', title: 'Fixture', compiled_truth: 'A local fixture note.', timeline: '', frontmatter: {} }, { sourceId: 'z-root' });
   const expected = new Map(await Promise.all(['a-0', 'a-empty', 'default', 'z-root'].map(async id => [id, await engine.readSourceState(id)] as const)));
-  const report = await runSharedSkillsMigration({ engine, config: {} as never, remote: false, sourceId: 'default', dryRun: false, logger: console });
+  const report = await runSharedSkillsMigration({ engine, config: {} as never, remote: false, sourceId: 'default', dryRun: false, logger: console })
+    .catch(error => { throw new Error(`setup inventory must be served on every arm: ${error.message}`, { cause: error }); });
   expect(report.sources.map(s => s.source_id)).toEqual(['a-0', 'a-empty', 'default', 'z-root']);
   for (const source of report.sources) {
     expect(source.source_incarnation).toBe(expected.get(source.source_id)!.incarnation);
