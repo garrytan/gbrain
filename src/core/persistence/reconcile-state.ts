@@ -29,6 +29,7 @@ import type { AutoDecision } from './reconcile-additive.ts';
 import { publishesDatabaseOnly, readCanonicalAsImported } from './page-prepare.ts';
 import { isMirrorOnlyPage, staleMirrorPage } from './mirror-read-only.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
+import { isSourceDbOnlySlug } from './source-storage.ts';
 
 export interface ReconcilePins {
   brain_id: string; source_id: string; source_incarnation: string; slug: string; page_id: number;
@@ -219,9 +220,19 @@ async function assertSoleFileClaim(engine: BrainEngine, target: FileClaimTarget)
  */
 export async function adoptableSlugOrigin(engine: BrainEngine, sourceId: string, root: string, snapshot: PageSnapshot,
   mode: 'git-root' | 'source-root'): Promise<{ path: string; sourcePath: string } | null> {
-  if (!recordsNoFileOrigin(snapshot.page) || publishesDatabaseOnly(root, snapshot.page.slug, snapshot) || await isMirrorOnlyPage(engine, sourceId, snapshot.page.slug)) return null;
+  if (!recordsNoFileOrigin(snapshot.page) || await isMirrorOnlyPage(engine, sourceId, snapshot.page.slug)) return null;
   const derived = slugDerivedOrigin(root, snapshot.page.slug, mode);
-  return derived && isWriteTargetContained(derived.path, root) ? derived : null;
+  if (!derived || !isWriteTargetContained(derived.path, root)) return null;
+  // A never-filed derive-phase page whose slug path Git tracks (a legacy file under an undeclared default prefix, held by sync) is adoptable; a declared db_only slug never is.
+  if (publishesDatabaseOnly(root, snapshot.page.slug, snapshot)
+    && (isSourceDbOnlySlug(root, snapshot.page.slug, 'refuse') || !isGitTracked(root, derived.path))) return null;
+  return derived;
+}
+function isGitTracked(root: string, path: string): boolean {
+  const rel = relative(root, path).split(sep).join('/');
+  const listed = hardenedGitSync(root, ['ls-files', '-z', '--', `:(literal)${rel}`], { timeoutMs: 10_000, maxBytes: 1024 * 1024 });
+  // ls-files also lists tracked descendants of a directory at this path; only the exact file entry counts.
+  return listed.ok && listed.stdout.toString('utf8').split('\0').includes(rel);
 }
 /**
  * #6394: `adoptSlugPath` lets a live page with no recorded origin and no database-only marker reconcile against the file
