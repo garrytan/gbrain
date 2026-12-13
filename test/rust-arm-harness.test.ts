@@ -314,13 +314,23 @@ describe('a refusal needs a recorded origin, and every form of refusal is record
     })).rejects.toThrow();
   });
 
-  test('NEGATIVE: a refusal raised by a store handle the engine returned is recorded, so a returned value does not pass', async () => {
-    const store = { nextScanSlug: async () => { throw refusal(capability, 'nextScanSlug'); } };
-    await expect(run({ persistenceUpkeepStore: async () => store }, async (e) => {
+  // The case declares the member it really calls, so the only obligation left is the caught refusal: the control (the
+  // store handle answers) passes and is counted equal, and the negative differs from it only in that refusal.
+  const throughStoreHandle = (refuses: boolean) => {
+    const store = { nextScanSlug: async () => { if (refuses) throw refusal(capability, 'nextScanSlug'); return 'slug'; } };
+    return run({ persistenceUpkeepStore: async () => store }, async (e) => {
       const held = await e.persistenceUpkeepStore();
       await held.nextScanSlug('default', null).catch(() => undefined);
       return 'ok';
-    })).rejects.toThrow();
+    }, { opts: { methods: ['persistenceUpkeepStore'] as never } });
+  };
+
+  test('control: a case that calls a store handle the engine returned, and gets an answer, passes', async () => {
+    await throughStoreHandle(false);
+  });
+
+  test('NEGATIVE: a refusal raised by a store handle the engine returned is recorded, so a returned value does not pass', async () => {
+    await expect(throughStoreHandle(true)).rejects.toThrow('caughtRefusals');
   });
 
   test('a store handle refusal that ends the case and is listed under its own member still passes', async () => {
