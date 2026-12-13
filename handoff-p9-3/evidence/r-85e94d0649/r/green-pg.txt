@@ -1,0 +1,198 @@
+bun test v1.4.5 (a7733435c)
+
+test/quarantine-cli.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] content-sanity quarantine: notes/junk — cloudflare_ray_id (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity flag (markup_heavy): notes/nav (ratio 1.00) — stays searchable, agent warned
+(pass) gbrain quarantine list > lists quarantined by default; --include-flagged adds content_flag pages [313.35ms]
+[gbrain] content-sanity quarantine: notes/jstill — cloudflare_ray_id (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/jstill — cloudflare_ray_id (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) gbrain quarantine clear > clear (no --force) on still-junk content re-quarantines (--json, no exit) [119.78ms]
+(pass) gbrain quarantine clear > clear on an unmarked page is a no-op [86.19ms]
+[gbrain] content-sanity quarantine: notes/j — cloudflare_ray_id (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) gbrain quarantine clear > clear --force re-imports clean content and un-quarantines [103.37ms]
+[gbrain] content-sanity quarantine: notes/dup — cloudflare_ray_id (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/dup — cloudflare_ray_id (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) gbrain quarantine clear — multi-source ambiguity + --source-id > clear without --source-id on a slug in two sources errors (exit 2) listing the sources; nothing mutated [94.86ms]
+[gbrain] content-sanity quarantine: notes/dup — cloudflare_ray_id (hidden from search, reviewable via 'gbrain quarantine list')
+[gbrain] content-sanity quarantine: notes/dup — cloudflare_ray_id (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) gbrain quarantine clear — multi-source ambiguity + --source-id > clear --source-id work clears only the work row; default row untouched [119.92ms]
+[gbrain] content-sanity flag (markup_heavy): notes/flagged (ratio 1.00) — stays searchable, agent warned
+(pass) engine.getContentFlagsByPageIds > returns markers for flagged pages, skips clean, empty-input short-circuits [113.42ms]
+[gbrain] content-sanity quarantine: notes/pre — cloudflare_ray_id (hidden from search, reviewable via 'gbrain quarantine list')
+(pass) gbrain quarantine scan > dry-run reports would-quarantine for pre-gate junk; --apply marks it [82.44ms]
+(pass) gbrain quarantine scan > --limit caps the number scanned [55.57ms]
+
+test/engine-swap-collation-report.test.ts:
+(pass) the collation_order_differs report > a libc en_US or an ICU Postgres source gets the report, with every class and the repair-preview line [0.43ms]
+(pass) the collation_order_differs report > a collation named without a provider is named in the explanation, never printed as null [0.19ms]
+(pass) the collation_order_differs report > a C or POSIX Postgres source and a PGLite brain sort in byte order already: no report [0.08ms]
+(pass) the collation_order_differs report > an unknown collation never reads as byte order: the report says so and names every site [0.08ms]
+(pass) the collation_order_differs report > the extract-mentions alias order is a listed site, pointing at the alias read that sorts it [0.11ms]
+(pass) the collation_order_differs report > the admin clients list is a listed site: master sorts a created_at tie by the database collation of client id [0.05ms]
+(pass) the collation_order_differs report > the unbound client list of access serves is a listed site: master sorts client ids by the database collation [0.04ms]
+(pass) the collation_order_differs report > the member keys that still read a source are a listed site: master sorts key names by the database collation [0.04ms]
+(pass) the collation_order_differs report > gbrain access serves several --owner (unbound tokens) is a listed reordered site: master sorts by the database collation [0.05ms]
+(pass) the collation_order_differs report > gbrain quarantine clear (sources holding the slug) is a listed reordered site: master sorts by the database collation [0.02ms]
+(pass) the collation_order_differs report > gbrain doctor maintenance_write_drift (writes the refusal breaker holds back) is a listed capped site: master sorts by the database collation [0.02ms]
+(pass) the collation_order_differs report > every site names its command, its sort and one class; the unchanged sites are counted, not listed [0.10ms]
+(pass) the site list stays true to the code > every listed site is a text sort that is not pinned to byte order; a site pinned later must leave the list [0.31ms]
+  Setting up brain schema (v350)...
+(pass) the swap plan carries the report, report-only > an ICU source: the plan names the report and the classes, and the verdict and hash do not move [63.03ms]
+
+test/part9-master-order-pin.test.ts:
+(pass) part 9 raw statements keep master text and order > src/commands/diag.ts: SELECT id, local_path, last_commit, last_sync_a [0.29ms]
+(pass) part 9 raw statements keep master text and order > src/commands/diag.ts: SELECT s.id AS source_id, h.completed_keys->0-> [0.33ms]
+(pass) part 9 raw statements keep master text and order > src/commands/integrity.ts:  SELECT id, source_id, slug, compiled_truth [0.05ms]
+(pass) part 9 raw statements keep master text and order > src/commands/serve-http-webhooks.ts: SELECT id, local_path, config FROM sources  [0.07ms]
+(pass) part 9 raw statements keep master text and order > src/core/people/synthesize.ts: SELECT id, incarnation::text AS incarnation, ar [0.04ms]
+(pass) part 9 raw statements keep master text and order > src/core/persistence/refusal-breaker.ts: SELECT count(*)::text AS count,error_code,  [9.02ms]
+(pass) part 9 raw statements keep master text and order > src/core/storage-manifest/adopt.ts:  SELECT ${INTERIM_COLUMNS}, p.deleted_at IS [0.12ms]
+(pass) part 9 raw statements keep master text and order > src/core/engine-sql/access-setup.ts: SELECT name, member_id, federated_read FROM acc [0.02ms]
+(pass) part 9 raw statements keep master text and order > src/core/engine-sql/access-setup.ts: SELECT client_id FROM oauth_clients WHERE delet [0.02ms]
+(pass) part 9 raw statements keep master text and order > src/core/engine-sql/access-setup.ts: SELECT DISTINCT name FROM access_tokens WHERE r [0.02ms]
+(pass) part 9 raw statements keep master text and order > src/core/engine-sql/part7b-71b.ts: SELECT source_id FROM pages WHERE slug = $1 AND [0.10ms]
+(pass) part 9 raw statements keep master text and order > src/core/engine-sql/doctor-persistence.ts: SELECT slug,error_code, count(*)::text AS [0.06ms]
+(pass) part 9 raw statements keep master text and order > no raw-statement file above sorts by a collation master does not send [0.25ms]
+(pass) part 9 raw statements keep master text and order > integrity keeps master's in-memory order (slug, then source id, by localeCompare) on both scan paths [0.09ms]
+
+test/export-surface-golden.test.ts:
+(pass) export-surface golden > runtime export names per subpath and engine prototype methods match master [141.15ms]
+(pass) export-surface golden > .d.ts-level type surface per subpath matches master [31124.37ms]
+(pass) export-surface golden > every registered error code (RegistryCode) is still registered [0.62ms]
+(pass) export-surface golden > external consumer fixture imports every subpath through the package name [5.00ms]
+
+test/engine-sql-sql-text.test.ts:
+(pass) EO8 classification > every PostgresEngine prototype member is classified exactly once [6.13ms]
+(pass) EO8 classification > every in-scope method has at least one case and every case targets an in-scope method [0.95ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > pages: every method completes and its SQL text matches master [37.30ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > links: every method completes and its SQL text matches master [42.23ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > tags: every method completes and its SQL text matches master [2.55ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > timeline: every method completes and its SQL text matches master [5.58ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > sources: every method completes and its SQL text matches master [2.93ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > files: every method completes and its SQL text matches master [0.94ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > chunks: every method completes and its SQL text matches master [18.72ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > facts: every method completes and its SQL text matches master [9.46ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > takes: every method completes and its SQL text matches master [6.03ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > salience: every method completes and its SQL text matches master [4.29ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > code-edges: every method completes and its SQL text matches master [2.95ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > cjk-search: every method completes and its SQL text matches master [5.83ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > driver facts (tagged vs unsafe, param count, unsafe options) match master [31.60ms]
+
+test/postgres-rls-scope-inventory.test.ts:
+(pass) EO4 RLS scope inventory (master) > static and runtime scoping agree and match the pinned inventory [128.98ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.46ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [3.09ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.23ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [836.18ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.07ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.04ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.12ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [1.56ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.54ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.65ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.53ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.50ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.74ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.54ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleRow [0.77ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.63ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.18ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [4.92ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [3.70ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.79ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [4.74ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.04ms]
+
+test/engine-parity/coverage.test.ts:
+(pass) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [461.55ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [452.04ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [21.23ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [24.01ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [20.22ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [20.33ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [25.07ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [290.31ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [3.69ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.12ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.16ms]
+
+test/engine-parity/carried-jobs-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the SQL engines list admin clients with master's statement, text for text (no COLLATE "C" on the Postgres arm) [0.09ms]
+(pass) listAdminClientRows lists every client newest first, a created_at tie by the database collation of client id (byte order on PGLite and Rust), deleted ones included [199.14ms]
+(pass) listAdminClientRows answers an empty brain with no rows [79.27ms]
+(pass) readJobDataByIdempotencyKey returns the data of the job holding the key, whatever its status, and null for a free key [120.43ms]
+(pass) pingStore answers on the default and the direct lane, and rejects for an aborted signal and once the store is closed [1169.69ms]
+(pass) listRefusalBreakerRows lists the slugs refused at least the threshold with one write and code, in byte order, cut by its limit [358.94ms]
+(pass) listSuppressedWriteRows lists the same rows as listRefusalBreakerRows, by slug, cut by its limit, when byte and collation order agree [199.61ms]
+(pass) the Rust arm compares every carried-jobs-read case, refusing none [0.11ms]
+[pglite arm] test/engine-parity/carried-jobs-reads.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/carried-jobs-reads.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/carried-jobs-reads.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/access-setup-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) member-key setup members (engine-sql/access-setup.ts) > a brain with no access tokens has no unbound client, no live key and no key reading a source [170.64ms]
+(pass) member-key setup members (engine-sql/access-setup.ts) > minted keys and registered clients: unbound client ids by id, the live key by name, its setup reads and a revoke by id [150.97ms]
+(pass) member-key setup members (engine-sql/access-setup.ts) > the company counts are the live pages of the source and those under company/calls/ [178.87ms]
+(pass) the Rust arm compares every access-setup-member case, refusing none [0.07ms]
+[pglite arm] test/engine-parity/access-setup-members.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/access-setup-members.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/access-setup-members.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/text-order-pin.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationSourceIncarnations (generation-repair.ts, ORDER BY id) > lists source ids [157.52ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listAliasTargets (alias-orphans.ts, ORDER BY source_id, slug) > orders the targets by source id [125.86ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listAliasTargets (alias-orphans.ts, ORDER BY source_id, slug) > orders the targets of one source by slug [103.05ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listQualifiedSymbolNames (chunk-reads.ts, ORDER BY symbol_name_qualified) > lists the qualified names a symbol is contained in [110.50ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listQualifiedSymbolNames (chunk-reads.ts, ORDER BY symbol_name_qualified) > cuts the list at its limit in that order [94.22ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members by source id [86.06ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members of one source by generation kind [86.91ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders members of one kind by owner key [90.75ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listPendingGenerationMembers (generation-activations.ts, ORDER BY source_id, kind, owner_key, retired, item_key) > orders the members of one generation by item key [96.92ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates by source id [118.63ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates of one source by generation kind [125.42ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders candidates of one kind by owner key [120.39ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listGenerationOrphanCandidates (generation-activations.ts, ORDER BY source_id, kind, owner_key, slug, id) > orders the candidates of one activation by slug [108.45ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > readGitGapSourceRows (git-gap-census.ts, GROUP BY 1 ORDER BY 1) > orders the link sources of a source [148.05ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > readGitGapSourceRows (git-gap-census.ts, GROUP BY 1 ORDER BY 1) > orders the hold codes of a source [106.51ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listUnboundClientIds (access-setup.ts, ORDER BY client_id) > lists the client ids bound to no member [107.97ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listKeysReadingSource (access-setup.ts, ORDER BY name) > lists the member keys that still read a source by name [97.07ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > unboundCredentials token names (access-serves.ts, master ORDER BY name) > gbrain access serves lists the token names bound to no member [89.57ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > gbrain quarantine clear (quarantine.ts, master ORDER BY source_id) > names the sources holding an ambiguous slug [109.55ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listSuppressedWrites (refusal-breaker.ts, master ORDER BY slug LIMIT $4) > gbrain doctor lists the slugs the refusal breaker holds back [168.33ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > listSuppressedWrites (refusal-breaker.ts, master ORDER BY slug LIMIT $4) > cuts the held-back slugs at the limit in that order [162.79ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listFileRowsForVerify orders by storage path [90.44ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFilePaths orders by storage path [91.35ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFileRows orders the files of one page by filename [114.26ms]
+(pass) engine text order: a Postgres brain sorts by its collation, PGLite and the Rust engine by bytes > the file reads (files-ops.ts, ORDER BY storage_path / page_slug, filename, id) > listReadableFileRows orders the files of every page by page slug [114.24ms]
+[pglite arm] test/engine-parity/text-order-pin.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/text-order-pin.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/text-order-pin.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/unbound-tokens-direct.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) unbound token names are empty before tokens exist [153.18ms]
+(pass) unbound token names collapse duplicates and omit revoked or bound rows [107.59ms]
+(pass) the access serves token names collapse duplicates and omit revoked or bound rows [105.31ms]
+[pglite arm] test/engine-parity/unbound-tokens-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/unbound-tokens-direct.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/unbound-tokens-direct.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 130 pass
+ 0 fail
+ 4998 expect() calls
+Ran 130 tests across 12 files. [68.85s]
