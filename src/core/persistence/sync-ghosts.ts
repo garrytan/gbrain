@@ -24,6 +24,7 @@ import { GIT_HOLD_OP, gitHoldFingerprint } from './sync-holds.ts';
 
 /** Full checks per sync: the count is exact up to this many candidates, `truncated` past it. */
 export const SYNC_GHOST_CHECK_LIMIT = 50;
+export const SYNC_GHOST_YIELD_SLICE_MS = 10;
 export const SYNC_GHOST_REPORT_OP = 'sync-ghost-report';
 export const SYNC_GHOST_INTERVAL_MS_DEFAULT = 300_000;
 
@@ -107,7 +108,7 @@ function startScan(engine: BrainEngine, sourceId: string): void {
 
 /** One full scan, held paths left out; null when nothing is to report or the scan could not tell. */
 async function scanReport(engine: BrainEngine, sourceId: string, signal: AbortSignal): Promise<SyncGhostPages | null> {
-  const scan = await scanGhostSource(engine, sourceId, { candidateLimit: SYNC_GHOST_CHECK_LIMIT, signal });
+  const scan = await scanGhostSource(engine, sourceId, { candidateLimit: SYNC_GHOST_CHECK_LIMIT, signal, yieldSliceMs: SYNC_GHOST_YIELD_SLICE_MS });
   if (scan.status !== 'known' || (!scan.ghosts.length && !scan.truncated)) return null;
   const incarnation = scan.owner?.source_incarnation ?? '';
   const held = new Set(scan.ghosts.length ? (await engine.executeRaw<{ path: string }>(`SELECT completed_keys->0->>'path' AS path FROM op_checkpoints WHERE op=$1 AND fingerprint=ANY($2::text[])`,
