@@ -223,5 +223,8 @@ test.skipIf(!postgresArm)('on Postgres: a short session lock_timeout ends a raw 
       expect(error).toBeInstanceOf(PreparationDeadlineError);
       expect(error).toMatchObject({ code: 'preparation_deadline', step: 'take_collisions', sqlstate: '55P03' });
     }
-  } finally { release.resolve(); await holding; await holder.end(); }
+  } finally {
+    release.resolve();
+    try { await holding; } finally { await holder.end(); }
+  }
 }, 30_000);
