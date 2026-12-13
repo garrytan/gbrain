@@ -7,7 +7,8 @@
  * its writes, a paid decide call's spend row is lost when the call then refuses, a held call's writes start before
  * the request around it (an MCP tool call, a timed CLI read) has a result that is not an error, or start when that
  * request then fails, a request scope holds a write no held call made, a dropped receipt's promise never settles, or
- * a held write starts outside its caller's context (a remote MCP caller's write running as the owner's, S1).
+ * a held write starts outside its caller's context (a remote MCP caller's write running as the owner's, S1), or a
+ * write deferred after every hold let go keeps the Rust op's page policy.
  */
 import { describe, expect, test } from 'bun:test';
 import { deferUntilResponse, holdUntilSettled, holdWritesUntilSettled, runAbandonable, startsWritesOnSuccess, withResponseDeferral } from '../src/core/background-work.ts';
@@ -312,6 +313,24 @@ describe('a held write starts in its caller\'s context', () => {
       expect(seen).toEqual([]);
     });
   }
+
+  /** A late tail: it defers its writes after the held call and the request let theirs go, still in the op's async context. */
+  const lateTail = (seen: Array<[string, boolean, boolean]>) => (async () => {
+    for (let i = 0; i < 4; i++) await tick();
+    deferUntilResponse(() => seen.push(['deferred', isRemoteCaller(), inRustSearchOp()]));
+    holdUntilSettled(() => seen.push(['hold-only', isRemoteCaller(), inRustSearchOp()]));
+  })();
+
+  test('a write deferred after every hold let go starts at once, as its caller\'s and outside the op', async () => {
+    const seen: Array<[string, boolean, boolean]> = [];
+    let late: Promise<void> = Promise.resolve();
+    await startsWritesOnSuccess(() => withRemoteCaller(true, () => runSearchOp(rustEngine, async () => { late = lateTail(seen); return { isError: false }; })));
+    await late;
+    expect(seen).toEqual([['deferred', true, false], ['hold-only', true, false]]);
+    await runSearchOp(rustEngine, async () => { late = lateTail(seen); });
+    await late;
+    expect(seen.slice(2)).toEqual([['deferred', false, false], ['hold-only', false, false]]);
+  });
 
   test('a write no held call made keeps the plain response-deferral path, as before', async () => {
     const seen: boolean[] = [];
