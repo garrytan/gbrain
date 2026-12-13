@@ -748,6 +748,58 @@ impl Kv for OccKv {
     }
 }
 
+/// The most key ranges one write transaction keeps for its conflict check. A write that reads more (a purge that names
+/// every text reads one key per text) has its ranges joined into fewer, wider ones (`coarsen`), so its memory stays
+/// bounded however many keys it reads.
+const MAX_READ_RANGES: usize = 4096;
+
+/// Replaces `reads` with at most `target` ranges that cover every key the old ranges covered. Overlapping and touching
+/// ranges merge first; then the closest neighbours (the longest shared prefix between one range's end and the next
+/// range's start) join across the gap between them. A wider range can only add a conflict, never hide one, so the
+/// conflict check stays sound; a write outside the joined gaps conflicts exactly as before.
+fn coarsen(reads: &mut Vec<(Vec<u8>, Vec<u8>)>, target: usize) {
+    reads.sort_unstable();
+    let mut merged: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(reads.len());
+    for (start, end) in reads.drain(..) {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => {
+                if end > last.1 {
+                    last.1 = end;
+                }
+            }
+            _ => merged.push((start, end)),
+        }
+    }
+    if merged.len() > target.max(1) {
+        // The ranges are sorted and disjoint, so the ends ascend too: joining range i and i + 1 gives
+        // (start of i, end of i + 1).
+        let joins = merged.len() - target.max(1);
+        let mut gaps: Vec<(usize, usize)> = merged
+            .windows(2)
+            .enumerate()
+            .map(|(i, pair)| (shared_prefix(&pair[0].1, &pair[1].0), i))
+            .collect();
+        gaps.select_nth_unstable_by(joins - 1, |a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let mut join_next = vec![false; merged.len()];
+        for &(_, i) in &gaps[..joins] {
+            join_next[i] = true;
+        }
+        let mut joined: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(target);
+        for (i, range) in merged.into_iter().enumerate() {
+            match joined.last_mut() {
+                Some(last) if join_next[i - 1] => last.1 = range.1,
+                _ => joined.push(range),
+            }
+        }
+        merged = joined;
+    }
+    *reads = merged;
+}
+
+fn shared_prefix(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
 /// One optimistic write transaction.
 struct OccTxn {
     shared: Arc<Shared>,
@@ -774,7 +826,11 @@ impl OccTxn {
         if self.exclusive.is_some() {
             return;
         }
-        self.reads.borrow_mut().push((start, end));
+        let mut reads = self.reads.borrow_mut();
+        reads.push((start, end));
+        if reads.len() > MAX_READ_RANGES {
+            coarsen(&mut reads, MAX_READ_RANGES / 2);
+        }
     }
 
     fn check_lock(&self, key: &[u8]) -> Result<()> {
@@ -1102,6 +1158,52 @@ mod tests {
             kept <= BOUND,
             "the transaction keeps {kept} read ranges for 100000 reads"
         );
+    }
+
+    #[test]
+    fn joined_read_ranges_cover_every_key_the_old_ranges_covered() {
+        // Point reads, short scans that overlap and touch, and one open-ended scan, in no order.
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut reads: Vec<(Vec<u8>, Vec<u8>)> = (0..20_000)
+            .map(|_| {
+                let a = next() % 50_000;
+                let k = key(a as usize);
+                match next() % 3 {
+                    0 => (k.clone(), key_successor(&k)),
+                    _ => (k, key((a + 1 + next() % 40) as usize)),
+                }
+            })
+            .collect();
+        reads.push((b"z/".to_vec(), vec![0xFF; 64]));
+        let before = reads.clone();
+        for target in [2048, 100, 1] {
+            let mut joined = before.clone();
+            coarsen(&mut joined, target);
+            assert!(
+                joined.len() <= target,
+                "{} ranges for a target of {target}",
+                joined.len()
+            );
+            assert!(
+                joined.windows(2).all(|w| w[0].1 < w[1].0),
+                "the joined ranges are sorted and disjoint"
+            );
+            for (start, end) in &before {
+                let at = joined.partition_point(|(s, _)| s <= start);
+                assert!(
+                    at > 0 && joined[at - 1].0 <= *start && joined[at - 1].1 >= *end,
+                    "target {target}: no joined range covers {:?}..{:?}",
+                    String::from_utf8_lossy(start),
+                    String::from_utf8_lossy(end)
+                );
+            }
+        }
     }
 
     #[test]
