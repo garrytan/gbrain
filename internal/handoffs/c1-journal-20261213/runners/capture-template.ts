@@ -1,0 +1,13 @@
+import {writeFileSync} from 'node:fs';
+import {findActiveSingleFact,findActiveUnlinkedFactCopy} from './src/core/engine-sql/facts-purge.ts';
+import {idleProbeStatement} from './src/core/engine-sql/persistence-idle-probe.ts';
+import {lockOverdueHold} from './src/core/engine-sql/persistence-owner-scans.ts';
+import {localWriterReceiptGrant} from './src/core/engine-sql/persistence-state.ts';
+const out:any[]=[];
+const raw=async(sql:string,params?:unknown[])=>{out.push({sql,params});return [];};
+for(const pageSlug of [null,'','memory/members/alice-example'])for(const remoteFloor of [false,true])for(const newest of [false,true])await findActiveSingleFact(raw as never,{sourceId:'default',entitySlug:null,visibility:'world',fact:'A claim',attributedTo:null,pageSlug,remoteFloor,newest});
+for(const pageSlug of [null,'','memory/members/alice-example'])for(const excludePrivate of [false,true])await findActiveUnlinkedFactCopy(raw as never,{sourceId:'default',visibility:'world',fact:'A claim',pageSlug,excludePrivate});
+for(const publishing of [false,true])for(const effectsPaused of [false,true])for(const foregroundPriority of [null,false,true])for(const abandonedBefore of [null,'2026-01-01T00:00:00Z'])out.push(idleProbeStatement({hostId:'c0480000-0000-4000-8000-000000000001',excludedRoots:['x'],publishing,retryingTopologies:[],laneRoots:[],cursor:{after:{source_incarnation:'c0480000-0000-4000-8000-000000000002',slug:'a'},highWater:null},abandonedBefore,foregroundPriority,effectsPaused}));
+for(const q of [{hold:'refresh',id:'id'},{hold:'import',id:'id',importFrom:'commit',maxWaitMs:100}])await lockOverdueHold({executeRaw:raw} as never,q as never);
+for(const lock of [false,true])await localWriterReceiptGrant({executeRaw:raw} as never,'writer',{lock});
+writeFileSync(process.argv[2],JSON.stringify(out,null,2)+'\n');

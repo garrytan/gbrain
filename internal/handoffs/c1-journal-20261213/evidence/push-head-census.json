@@ -1,0 +1,120 @@
+{
+ "results": {
+  "a": "inserted",
+  "b": "OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+  "c": {
+   "batch_request_id": "b2011a51-2152-4edf-941f-eae7d807cb12",
+   "source_id": "default",
+   "state": "committed",
+   "terminal": true,
+   "counts": {
+    "total": 1,
+    "committed": 1,
+    "pending": 0,
+    "failed": 0
+   },
+   "next": {
+    "action": "done"
+   },
+   "links": {
+    "state": "inline",
+    "why": "Trusted local writes build their links during publication."
+   },
+   "pages": [
+    {
+     "index": 0,
+     "slug": "notes/census-example",
+     "request_id": "c5b52565-1fbb-529f-b454-9f1505d4b623",
+     "state": "committed",
+     "revision": "1cde1853-bad6-485a-b8b4-14c0fc90e58f",
+     "status": "created_or_updated",
+     "embedding_state": "queued"
+    }
+   ]
+  }
+ },
+ "sites": [
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/page-body/projection.ts:235:29",
+   "count": 9,
+   "phases": [
+    "remember-1",
+    "put_pages",
+    "idle"
+   ],
+   "sql": "SELECT s.id AS source_id,\n      j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision\n    FROM page_projection_jobs j JOIN sources s ON s.incarnation=j.source_incarnation AND NOT s.archived\n    JOIN pages p ON p.source_id=s.id AND p.slug=j.slug AND p.deleted_at IS NULL AND p.body_storage='segmented'\n    WHERE (j.reason IS DISTINCT FROM 'rebuild_failed' OR j.updated_at<now()-interval '30 seconds') AND NOT (split_part(j.reason,':',1)='segmented_projecting' AND j.updated_at>=now()-interval '60 seconds') AND NOT (split_part(j.reason,':',1)='chunk_replacement_continuing' AND j.updated_at>=now()-interval '60 seconds') ORDER BY j.updated_at, j.slug LIMIT $1",
+   "at": [
+    "src/core/page-body/projection.ts:235:29",
+    "src/core/persistence/consumer.ts:122:9"
+   ]
+  },
+  {
+   "member": "executeRawDirect",
+   "key": "executeRawDirect src/core/persistence/journal.ts:873:29",
+   "count": 2,
+   "phases": [
+    "remember-1",
+    "put_pages"
+   ],
+   "sql": "UPDATE persistence_requests SET\n    claim_expires_at=now()+($3::double precision*interval '1 millisecond'),updated_at=now(),claim_phase=COALESCE($4::text::jsonb,claim_phase)\n    WHERE id=$1::uuid AND execution_token=$2::uuid AND state='running' AND set_config('gbrain.persistence_protocol','2',true)='2' RETURNING id",
+   "at": [
+    "src/core/persistence/journal.ts:873:29",
+    "src/core/persistence/claim-lease.ts:108:9",
+    "src/core/persistence/consumer.ts:1260:13"
+   ]
+  },
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/persistence/forget-prepare.ts:111:31",
+   "count": 1,
+   "phases": [
+    "remember-supersede"
+   ],
+   "sql": "SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier FROM facts\n    WHERE id=$1 AND source_id=$2 AND ($3::boolean=false OR visibility='world')",
+   "at": [
+    "src/core/persistence/forget-prepare.ts:111:31",
+    "src/core/persistence/memory-mutations.ts:264:14"
+   ]
+  },
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/persistence/worktree-refresh.ts:1243:29",
+   "count": 6,
+   "phases": [
+    "put_pages",
+    "idle"
+   ],
+   "sql": "SELECT f.*,f.updated_at<now()-($2::double precision*interval '1 millisecond') AS stale FROM persistence_worktree_refreshes f\n    JOIN persistence_worktrees w ON w.id=f.worktree_id WHERE w.owner_host_id=$1::uuid AND f.state IN ('draining','fenced','merged','syncing') AND (f.state<>'syncing'\n      OR f.updated_at<now()-($2::double precision*interval '1 millisecond') OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id=ANY(f.source_ids) AND (s.last_commit IS NULL OR s.last_commit=f.old_head)))\n    ORDER BY f.state='syncing', f.created_at LIMIT 16",
+   "at": [
+    "src/core/persistence/worktree-refresh.ts:1243:29",
+    "src/core/persistence/topology-recovery.ts:223:9"
+   ]
+  },
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/persistence/journal.ts:1224:30",
+   "count": 1,
+   "phases": [
+    "put_pages"
+   ],
+   "sql": "SELECT EXISTS (SELECT 1 FROM page_body_stagings) OR EXISTS (SELECT 1 FROM page_segment_texts) AS present",
+   "at": [
+    "src/core/persistence/journal.ts:1224:30",
+    "src/core/persistence/consumer.ts:727:44"
+   ]
+  },
+  {
+   "member": "executeRaw",
+   "key": "executeRaw src/core/persistence/memory-proposals.ts:193:28",
+   "count": 1,
+   "phases": [
+    "put_pages"
+   ],
+   "sql": "UPDATE memory_proposals SET state='expired', reason=$1, decided_by='gbrain:expiry', decided_at=now(), updated_at=now()\n      WHERE state='awaiting_owner' AND expires_at<=now() RETURNING 1",
+   "at": [
+    "src/core/persistence/memory-proposals.ts:193:28"
+   ]
+  }
+ ]
+}
