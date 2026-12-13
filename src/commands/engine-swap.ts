@@ -28,13 +28,13 @@ import type { BrainEngine } from '../core/engine.ts';
 import { noBrainError } from '../core/engine-connect.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import type { SwapFenceMarker } from '../core/rust-engine/store.ts';
-import type { SwapFenceOp } from '../core/rust-engine/swap-fence-op.ts';
+import type { SwapFenceChecked, SwapFenceOp } from '../core/rust-engine/swap-fence-op.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
 import { localHostId } from '../core/persistence/identity.ts';
 import { blockerRefusal } from './engine-swap-world/gates.ts';
 import { readSwapRecord, REAL_FS, swapRecordPath, swapRunDir, writeSwapRecord, type SwapRecord } from './engine-swap-world/record.ts';
 import { routeOverrideRefusal, savedDatabaseUrl, subprocessProber } from './engine-swap-world/route.ts';
-import { recordedPrevious, runSwapStates, startRecord, type RustSide, type SwapRunDeps } from './engine-swap-world/run.ts';
+import { recordedPrevious, runSwapStates, startRecord, StoreReplacedError, type RustSide, type SwapRunDeps } from './engine-swap-world/run.ts';
 import { registerGraduationRunInProcess } from '../core/persistence/graduation-custody.ts';
 import { readConfiguredShadowStatus } from '../shadow/status-document.ts';
 import { freshGapEvidence, type GapEvidenceReader } from '../core/engine-swap/seed-gap-recheck.ts';
@@ -273,13 +273,25 @@ const STORE_FENCE_ATTEMPTS = 3;
  * Production store-fence call (rust-engine/swap-fence-op.ts): a client of the process that owns the Rust store (a
  * `gbrain serve`, a shadow child) sends it whole; with no owner, this process opens the store (never creating it), runs
  * it and closes the store. Every op is idempotent for one run, so an owner that went away mid-call is tried again.
+ * A call that names the brain it expects runs on that brain only: the check and the marker use the same open store, and
+ * a store that holds another brain throws `StoreReplacedError` with nothing read or written (MIG-01).
  */
 export function defaultStoreFence(
   rustStore: string,
   deps: { sleep?: (ms: number) => Promise<void>; env?: Record<string, string | undefined> } = {},
 ): NonNullable<SwapRunDeps['storeFence']> {
   const call = storeOpCall(rustStore, deps);
-  return async (op, runId) => (await call(op, runId)) as SwapFenceMarker | null;
+  return async (op, runId, expectBrainId) => {
+    const answer = await call(op, runId, expectBrainId);
+    if (expectBrainId === undefined) return answer as SwapFenceMarker | null;
+    const checked = answer as SwapFenceChecked | null;
+    // An owner from a build without the check answers the bare marker: that call proved nothing about the store, so it fails closed.
+    if (!checked || typeof checked.brain_id !== 'string' || !('marker' in checked)) {
+      throw new Error('the process that owns the Rust store did not check which brain the store holds; stop that process, then run --resume');
+    }
+    if (checked.brain_id !== expectBrainId) throw new StoreReplacedError(checked.brain_id);
+    return checked.marker;
+  };
 }
 
 /** The brain id of the Rust store at `rustStore`, read the way the fence is (through its owner, else by opening it): what a run binds its verification to (MIG-01). */
@@ -294,28 +306,29 @@ export function defaultStoreIdentity(
 function storeOpCall(
   rustStore: string,
   deps: { sleep?: (ms: number) => Promise<void>; env?: Record<string, string | undefined> },
-): (op: SwapFenceOp, runId: string) => Promise<SwapFenceMarker | { brain_id: string } | null> {
-  return async (op, runId) => {
+): (op: SwapFenceOp, runId: string, expectBrainId?: string) => Promise<SwapFenceMarker | SwapFenceChecked | { brain_id: string } | null> {
+  return async (op, runId, expectBrainId) => {
     const [{ loadRustAddon }, { openRustEngine }, { forwardWholeOperation }, { engineSwapFence }] = await Promise.all([
       import('../core/rust-engine/addon-loader.ts'), import('../core/rust-engine.ts'),
       import('../core/rust-engine/owner-ipc/whole-op.ts'), import('../core/rust-engine/swap-fence-op.ts'),
     ]);
     const addon = await loadRustAddon(deps.env ? { env: deps.env } : undefined);
     const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
-    const once = async (): Promise<SwapFenceMarker | { brain_id: string } | null> => {
+    const once = async (): Promise<SwapFenceMarker | SwapFenceChecked | { brain_id: string } | null> => {
       // The fence never creates a store: a directory without one (absent, an empty mount point, stray files) is a refusal, and nothing is made on disk.
       const { holdsRustStore } = await import('./doctor/missing-brain.ts');
       if (!holdsRustStore(rustStore)) throw opError('brain_missing', `There is no Rust store at ${rustStore}, so nothing was fenced.`, 'Restore the store or run the swap again from a seeded shadow.', { reason: 'missing_brain' });
       const engine = openRustEngine({ addon, databasePath: rustStore, createStore: false });
       try {
         await engine.connect({ engine: 'rust', database_path: rustStore } as never);
-        return await (forwardWholeOperation<SwapFenceMarker | { brain_id: string } | null>(engine, 'engineSwapFence', [op, runId]) ?? engineSwapFence(engine, op, runId));
+        const args = expectBrainId === undefined ? [op, runId] : [op, runId, expectBrainId];
+        return await (forwardWholeOperation<SwapFenceMarker | SwapFenceChecked | { brain_id: string } | null>(engine, 'engineSwapFence', args) ?? engineSwapFence(engine, op, runId, expectBrainId));
       } finally {
         await engine.disconnect().catch(() => undefined);
       }
     };
     const ownerWentAway = (error: unknown) => error instanceof OperationError && error.code === 'owner_unavailable';
-    const attempt = (n: number): Promise<SwapFenceMarker | { brain_id: string } | null> => once().catch(async (error: unknown) => {
+    const attempt = (n: number): Promise<SwapFenceMarker | SwapFenceChecked | { brain_id: string } | null> => once().catch(async (error: unknown) => {
       if (n >= STORE_FENCE_ATTEMPTS || !ownerWentAway(error)) throw error;
       await sleep(250 * n);
       return attempt(n + 1);

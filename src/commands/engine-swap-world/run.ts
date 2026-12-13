@@ -57,8 +57,10 @@ export interface SwapRunDeps {
   hostId: string;
   openRust: () => Promise<RustSide>;
   /** One store-fence call. Production goes through the store's owner, or opens the store when none runs
-   * (engine-swap.ts `defaultStoreFence`); unset, the call goes through `openRust` (tests). */
-  storeFence?: (op: 'read' | 'install' | 'accept', runId: string) => Promise<SwapFenceMarker | null>;
+   * (engine-swap.ts `defaultStoreFence`); unset, the call goes through `openRust` (tests). With `expectBrainId` the call
+   * runs on that brain only and throws a `store_replaced` error (`StoreReplacedError`), with nothing written, on a store
+   * that holds another brain (MIG-01). */
+  storeFence?: (op: 'read' | 'install' | 'accept', runId: string, expectBrainId?: string) => Promise<SwapFenceMarker | null>;
   /** The brain id of the Rust store at `rustStore`, read through its owner or by opening it (engine-swap.ts `defaultStoreIdentity`). The
    * final verification is bound to it (MIG-01); unset (tests), no identity is recorded or checked. */
   storeIdentity?: () => Promise<string>;
@@ -93,11 +95,29 @@ function eligibility(deps: SwapRunDeps): EligibilityInputs {
   return { remoteMcpConfigured: deps.remoteMcpConfigured ? deps.remoteMcpConfigured() : remoteMcpConfiguredNow(), rustServes: deps.rustServes };
 }
 
-/** One store-fence call: `deps.storeFence`, else through the Rust side, closed after. */
-async function storeFence(deps: SwapRunDeps, op: 'read' | 'install' | 'accept', runId: string): Promise<SwapFenceMarker | null> {
-  if (deps.storeFence) return deps.storeFence(op, runId);
+/** The store at the path holds another brain than the one the final verification compared (MIG-01). */
+export class StoreReplacedError extends Error {
+  readonly code = 'store_replaced';
+  constructor(readonly brainId: string) {
+    super('the Rust store at the path holds another brain than the one the final verification compared');
+  }
+}
+
+const storeReplaced = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'store_replaced';
+
+/**
+ * One store-fence call: `deps.storeFence`, else through the Rust side, closed after. `expectBrainId` (the verified store's
+ * id) makes the call refuse a store that holds another brain.
+ */
+async function storeFence(deps: SwapRunDeps, op: 'read' | 'install' | 'accept', runId: string, expectBrainId?: string): Promise<SwapFenceMarker | null> {
+  if (deps.storeFence) return deps.storeFence(op, runId, expectBrainId);
   const rust = await deps.openRust();
   try {
+    // Tests only (production always sets `storeFence`): the identity seam is read just before the call, not on the same open store.
+    if (expectBrainId !== undefined && deps.storeIdentity) {
+      const held = await deps.storeIdentity();
+      if (held !== expectBrainId) throw new StoreReplacedError(held);
+    }
     return (await rust.rpc<SwapFenceMarker | null>('swapFence', { op, runId })) ?? null;
   } finally {
     await rust.close();
@@ -249,7 +269,7 @@ async function destinationStep(record: SwapRecord, deps: SwapRunDeps, underFence
  * same path since has other contents nobody compared, and no fence marker of this run. Refuses with the run where it is.
  * `next` is what the user does about it.
  */
-async function storeIdentityStep(record: SwapRecord, deps: SwapRunDeps, next: string): Promise<void> {
+async function storeIdentityStep(record: SwapRecord, deps: SwapRunDeps, next: string, backToFenced = false): Promise<void> {
   const want = record.verify?.store?.brain_id;
   if (want === undefined || !deps.storeIdentity) return;
   let now: string;
@@ -259,9 +279,22 @@ async function storeIdentityStep(record: SwapRecord, deps: SwapRunDeps, next: st
     fail(record, deps, record.state, 'verify_failed', 'verification_incomplete');
     throw swapRefusal('verification_incomplete', 'the Rust store did not answer when its identity was checked.', next);
   }
-  if (now === want) return;
-  fail(record, deps, record.state, 'store_replaced', 'verification_incomplete');
-  throw swapRefusal('verification_incomplete', 'the Rust store at the path is not the one the final verification compared.', next);
+  if (now !== want) throw storeReplacedRefusal(record, deps, next, backToFenced);
+}
+
+/** The next step for a store replaced before the switch: the run goes back to the fenced step, so --resume verifies the store at the path again. */
+const REPLACED_BEFORE_SWITCH = 'Nothing was switched, so the old engine keeps authority and stays fenced. The run went back to the fenced step: --resume verifies the store at the path again.';
+
+/**
+ * Records a store replaced since the final verification and returns the refusal. Before anything is switched the run goes
+ * back to `fenced` (`backToFenced`), so a resume verifies the store at the path again instead of refusing the same store
+ * forever; after the switch it stays where it is until the verified store is back.
+ */
+function storeReplacedRefusal(record: SwapRecord, deps: SwapRunDeps, next: string, backToFenced: boolean): OperationError {
+  const state = record.state;
+  if (backToFenced) record.state = 'fenced';
+  fail(record, deps, state, 'store_replaced', 'verification_incomplete');
+  return swapRefusal('verification_incomplete', 'the Rust store at the path is not the one the final verification compared.', next);
 }
 
 /** The final verification, bound to the store that answered it: its identity is read before and after, and a store that changed in between is no verification. */
@@ -287,9 +320,13 @@ async function verifiedStep(record: SwapRecord, deps: SwapRunDeps, fs: SwapFs): 
   // The config can be repointed at another brain while this one verified: refuse before anything is fenced or published.
   const moved = published ? null : configuredSourceRefusal(deps.config);
   if (moved) { fail(record, deps, state, 'configured_source_changed', 'brain_in_use'); throw moved; }
+  const want = record.verify?.store?.brain_id;
+  const replacedNext = published
+    ? 'The config already names the store at the path, and nothing was fenced or accepted on it. Put the verified store back, then run --resume.'
+    : REPLACED_BEFORE_SWITCH;
   let ours = false;
   try {
-    const marker = await storeFence(deps, 'read', record.run_id);
+    const marker = await storeFence(deps, 'read', record.run_id, want);
     ours = marker?.run_id === record.run_id;
     if (published && !ours && !record.unfenced_switch) {
       record.unfenced_switch = { at: (deps.now?.() ?? new Date()).toISOString() };
@@ -297,14 +334,16 @@ async function verifiedStep(record: SwapRecord, deps: SwapRunDeps, fs: SwapFs): 
       writeSwapRecord(deps.recordPath, record, fs);
     }
   } catch (error) {
+    if (storeReplaced(error)) throw storeReplacedRefusal(record, deps, replacedNext, !published);
     fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
     throw swapRefusal('verification_incomplete', `the Rust store fence could not be read (${message(error)}).`,
       'Nothing was installed or switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
   }
   if (!published && !ours) await destinationStep(record, deps, false);
   try {
-    await storeFence(deps, 'install', record.run_id);
+    await storeFence(deps, 'install', record.run_id, want);
   } catch (error) {
+    if (storeReplaced(error)) throw storeReplacedRefusal(record, deps, replacedNext, !published);
     fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
     throw swapRefusal('verification_incomplete', `the Rust store could not be fenced before the switch (${message(error)}).`,
       'Nothing was switched, so the old engine keeps authority and stays fenced. Fix what the error names, then run --resume.');
@@ -314,7 +353,7 @@ async function verifiedStep(record: SwapRecord, deps: SwapRunDeps, fs: SwapFs): 
     await destinationStep(record, deps, true);
     await lateEligibilityStep(record, deps);
   }
-  await storeIdentityStep(record, deps, 'Nothing was switched, so the old engine keeps authority and both engines stay fenced. Put the verified store back, or run --resume to verify the store at the path again.');
+  await storeIdentityStep(record, deps, replacedNext, !published);
   const saved = { runDir: swapRunDir(deps.brainKey), runId: record.run_id };
   const at = (deps.now?.() ?? new Date()).toISOString();
   if (published) {
@@ -406,10 +445,12 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
       continue;
     }
     if (state === 'switched') {
-      await storeIdentityStep(record, deps, 'Nothing was fenced or accepted on the store at the path, and the run stays switched with the old engine fenced. Put the verified store back, then run --resume.');
+      const replacedNext = 'Nothing was fenced or accepted on the store at the path, and the run stays switched with the old engine fenced. Put the verified store back, then run --resume.';
+      const want = record.verify?.store?.brain_id;
+      await storeIdentityStep(record, deps, replacedNext);
       let marker: SwapFenceMarker | null;
       try {
-        marker = await storeFence(deps, 'read', record.run_id);
+        marker = await storeFence(deps, 'read', record.run_id, want);
         // A run recorded switched by a build without the store fence has no marker for this run, so a writer may have
         // reached the store since the switch. Record that first (so every later resume knows), then fence, so the probe
         // wait is fenced too. Another run's live fence refuses here.
@@ -419,9 +460,10 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
             record.updated_at = record.unfenced_switch.at;
             writeSwapRecord(deps.recordPath, record, fs);
           }
-          marker = await storeFence(deps, 'install', record.run_id);
+          marker = await storeFence(deps, 'install', record.run_id, want);
         }
       } catch (error) {
+        if (storeReplaced(error)) throw storeReplacedRefusal(record, deps, replacedNext, false);
         fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
         throw swapRefusal('verification_incomplete', `the Rust store fence could not be read or set (${message(error)}).`,
           'The probe did not run and the run stays switched with the old engine fenced. Fix what the error names, then run --resume.');
@@ -445,8 +487,9 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
             'The switch was undone at once, so the old engine keeps authority; both engines stay fenced, so nothing written is lost. Run --resume after fixing what the probe names.');
         }
         try {
-          await storeFence(deps, 'accept', record.run_id);
+          await storeFence(deps, 'accept', record.run_id, want);
         } catch (error) {
+          if (storeReplaced(error)) throw storeReplacedRefusal(record, deps, replacedNext, false);
           fail(record, deps, state, 'store_fence_failed', 'verification_incomplete');
           throw swapRefusal('verification_incomplete', `the probe passed but the Rust store fence could not be lifted (${message(error)}).`,
             'The config names the Rust store and every write stays refused. Run --resume: it probes again and lifts the fence.');

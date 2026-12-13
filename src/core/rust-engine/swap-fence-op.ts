@@ -18,10 +18,22 @@ export type SwapFenceOp = 'read' | 'install' | 'accept' | 'identity';
 /** What `identity` answers. */
 export interface SwapStoreIdentity { brain_id: string }
 
+/**
+ * What a fence call that names the brain it expects answers: the brain id of the store it ran on, and the marker. On a
+ * store that holds another brain the marker is not read or written, and `marker` is null.
+ */
+export interface SwapFenceChecked { brain_id: string; marker: SwapFenceMarker | null }
+
 const OPS: ReadonlySet<string> = new Set<SwapFenceOp>(['read', 'install', 'accept', 'identity']);
 
-/** Runs one fence call on the store `engine` owns. `engine` is the owner's engine: a `RustEngine` that holds the store. */
-export async function engineSwapFence(engine: object, op: SwapFenceOp, runId: string): Promise<SwapFenceMarker | SwapStoreIdentity | null> {
+/**
+ * Runs one fence call on the store `engine` owns. `engine` is the owner's engine: a `RustEngine` that holds the store.
+ * With `expectBrainId`, the call reads the brain id of the same open store first and touches the marker only when it is
+ * that brain (MIG-01): a store replaced at the path between two calls is never fenced or accepted.
+ */
+export async function engineSwapFence(
+  engine: object, op: SwapFenceOp, runId: string, expectBrainId?: string,
+): Promise<SwapFenceMarker | SwapStoreIdentity | SwapFenceChecked | null> {
   if (callerIsRemote()) throw ownerIpcRefusal('engineSwapFence', 'a remote caller may not fence the brain');
   if (!OPS.has(String(op))) throw new Error(`engineSwapFence: unknown op ${String(op)}`);
   // The open store, at once when there is one; a call that reaches an owner whose store is still opening waits for it.
@@ -33,6 +45,10 @@ export async function engineSwapFence(engine: object, op: SwapFenceOp, runId: st
     if (!served.storeFor) throw error;
     store = await served.storeFor('engineSwapFence');
   }
-  if (op === 'identity') return { brain_id: String((await store.brain.getBrainIdentity() as SwapStoreIdentity).brain_id) };
-  return (await store.swapFence(op, String(runId))) ?? null;
+  const brainId = async (): Promise<string> => String((await store.brain.getBrainIdentity() as SwapStoreIdentity).brain_id);
+  if (op === 'identity') return { brain_id: await brainId() };
+  if (expectBrainId === undefined) return (await store.swapFence(op, String(runId))) ?? null;
+  const held = await brainId();
+  if (held !== String(expectBrainId)) return { brain_id: held, marker: null };
+  return { brain_id: held, marker: (await store.swapFence(op, String(runId))) ?? null };
 }

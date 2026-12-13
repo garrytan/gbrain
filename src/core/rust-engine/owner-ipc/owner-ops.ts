@@ -20,6 +20,7 @@ export function ownerWholeOperations(): Readonly<Record<WholeOperationName, Owne
     importManagedFiles: (engine, ...args) => importManagedFiles(engine, ...(args as Args<typeof importManagedFiles>)),
     snapshotStore: (engine, target, options) => snapshotStore(engine, String(target), options as SnapshotStoreOptions),
     snapshotStatus: (_engine, opId) => Promise.resolve(snapshotStatus(String(opId))),
-    engineSwapFence: (engine, op, runId) => engineSwapFence(engine, op as SwapFenceOp, String(runId)),
+    engineSwapFence: (engine, op, runId, expectBrainId) =>
+      engineSwapFence(engine, op as SwapFenceOp, String(runId), expectBrainId == null ? undefined : String(expectBrainId)),
   };
 }
