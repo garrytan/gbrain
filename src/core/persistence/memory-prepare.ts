@@ -30,7 +30,12 @@ import { parseStoredActor } from '../access/actor-model.ts';
 import { withoutBody } from '../page-body/page-shape.ts';
 import { refuseRuleFactTarget } from '../rules/admission.ts';
 import { pageFactDate } from '../facts/extract-from-fence.ts';
+import { readConfigRows } from '../config-values.ts';
+import { boundedReads } from './bounded-reads.ts';
 
+/** The embedding generation a prepared fact vector belongs to, read at preparation and again under lock at publication. */
+const EMBEDDING_CONFIG_KEYS = ['embedding_dimensions', 'embedding_model'] as const;
+const embeddingConfigText = (rows: Array<{ key: string; value: string }>) => JSON.stringify(rows.map(row => [row.key, row.value]));
 function conflict(row: WriteRequest): never {
   throw opError('revision_conflict', 'The memory changed during semantic preparation.',
     `Another write changed the facts or entity page in source ${row.source_id} while remember request ${row.request_id} was prepared, so it did not save. Check that request's receipt; once it shows conflict, nothing was saved and remembering the fact again is safe.`,
@@ -108,8 +113,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const excludePrivate = await resolveExcludePrivatePages(engine, row.authority.remote === true);
   await assertFactNotWithdrawn(engine, row.source_id, input, { excludePrivate, remote: row.authority.remote === true });
   signal?.throwIfAborted();
-  const embeddingConfigSql = "SELECT key,value FROM config WHERE key IN ('embedding_model','embedding_dimensions') ORDER BY key";
-  const observedEmbeddingConfig = JSON.stringify(await engine.executeRaw(embeddingConfigSql));
+  const observedEmbeddingConfig = embeddingConfigText(await readConfigRows(boundedReads(engine, clock), EMBEDDING_CONFIG_KEYS));
   const { embedding, embedding_model, degraded } = await prepareFactEmbedding(input.fact, signal, await factEmbeddingDisabled(engine, config), clock?.deadlineAt);
   signal?.throwIfAborted();
   // #5836: an inferred link dedups exact text only, so it never supersedes or drops a similar fact.
@@ -154,7 +158,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const widening = restatedOld ? { from: restatedOld.visibility, to: 'world' } : heldFor ? { from: 'private', to: 'world' } : null;
   const validate = async (tx: BrainEngine) => {
     await assertFactNotWithdrawn(tx, row.source_id, input, { excludePrivate, remote: row.authority.remote === true });
-    if (embedding && JSON.stringify(await tx.executeRaw(`${embeddingConfigSql} FOR SHARE`)) !== observedEmbeddingConfig) conflict(row);
+    if (embedding && embeddingConfigText(await tx.getConfigValues(EMBEDDING_CONFIG_KEYS, { forShare: true })) !== observedEmbeddingConfig) conflict(row);
     const current = await decide(tx, true);
     if (candidateState(current) !== candidateState(decision)) conflict(row);
     if ((await lexical(tx))?.id !== lexicalOld?.id) conflict(row);

@@ -15,12 +15,16 @@
  *    then the largest segmented page body in bytes. `getWriteRequestProgress` returns the same nine progress columns
  *    of a queued request, and null for an unknown id. `isFactWithdrawn` matches a forgotten claim on its source, at its
  *    visibility (or any when none is given), and on its entity or a member page; `isBoundFactWithdrawn` also matches the
- *    claim's original subject. The graduation gate is the one fork: it refuses on a PGLite or
+ *    claim's original subject. A prepared remember (persistence/memory-prepare.ts) reads the embedding config once and
+ *    re-reads it with `getConfigValues(keys, { forShare: true })` on its publication transaction: unchanged it validates,
+ *    inside the transaction it sees that transaction's own change, and a changed generation refuses as a revision
+ *    conflict. The graduation gate is the one fork: it refuses on a PGLite or
  *    Postgres graduation target in progress, and a Rust brain (which cannot hold a custody record) never reaches it.
  *  - Regression: on a Rust brain these helpers sent raw SQL through `executeRaw`, which the Rust engine never serves,
  *    so `gbrain remember` (CLI and MCP) stopped before it admitted anything. The progress poll did the same once a
  *    write was admitted, so the wait polled a refusal until its deadline. The forget check also sent raw SQL, so
  *    `remember` on a Rust brain stopped at it even before admission.
+ *    The prepared remember read its embedding config with raw SQL too, so preparation refused on a Rust brain.
  *  - Why existing coverage misses it: the member parity files cover `readWriteRequest` and `readTopologyChange`
  *    themselves (persistence.test.ts covers `readWriteRequestProgress`, withdrawal-match-direct.test.ts covers
  *    `isFactWithdrawn`), not the helpers that a write calls, and those helpers still sent their own statements.
@@ -43,6 +47,11 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { publishSegmentedPage, segmentText } from '../helpers/page-body-fixtures.ts';
 import { isBoundFactWithdrawn, isFactWithdrawn } from '../../src/core/facts/withdrawal.ts';
 import type { RustEngine } from '../../src/core/rust-engine.ts';
+import { prepareMemoryMutation } from '../../src/core/persistence/memory-prepare.ts';
+import { startClaimPhase } from '../../src/core/persistence/claim-phase.ts';
+import { decideSingleFact } from '../../src/core/facts/single-prepare.ts';
+import { configureGateway, __setEmbedTransportForTests } from '../../src/core/ai/gateway.ts';
+import { LEGACY_EMBEDDING_CONFIG } from '../helpers/legacy-embedding-config.ts';
 
 const { parityTest, arms, resetArm } = parityArms(testBackends());
 
@@ -54,6 +63,9 @@ const LIFECYCLE = 'b0000000-0000-4000-8000-0000000000b2';
 const PROGRESS = 'b0000000-0000-4000-8000-0000000000b3';
 const UNKNOWN = 'b0000000-0000-4000-8000-0000000000bf';
 const GRANT = { sourceIds: ['default'], operations: ['remember'], scopes: ['read', 'write'], slugPrefixes: ['people/'] };
+const SMALL = 'openai:text-embedding-3-small';
+const LARGE = 'openai:text-embedding-3-large';
+const EMBEDDING_KEYS = ['embedding_dimensions', 'embedding_model'];
 const local = (id: string): Principal => ({ kind: 'local_cli', id });
 const remote = (id: string): Principal => ({ kind: 'oauth_client', id });
 
@@ -356,6 +368,94 @@ describe('engine parity: C1 journal reads before a remember admits', () => {
     expect(answers.shelf).toStartWith('storage_source_managed: ');
     return answers;
   });
+
+  parityTest('decideSingleFact finds the active copy of a claim and reads its candidates\' fence metadata', {
+    methods: ['insertFacts', 'findActiveSingleFact', 'listSingleFactMetadata'],
+  }, async engine => {
+    const claim = 'Alice prefers green tea';
+    const entity = 'people/alice-example';
+    const seeds: Array<[string, { entity_slug: string | null; visibility: 'world' | 'private'; attributed_to: string | null; source_markdown_slug: string | null; row_num: number | null }]> = [
+      ['loose', { entity_slug: entity, visibility: 'world', attributed_to: null, source_markdown_slug: null, row_num: null }],
+      ['fenced', { entity_slug: entity, visibility: 'world', attributed_to: 'user', source_markdown_slug: entity, row_num: 1 }],
+      ['private', { entity_slug: null, visibility: 'private', attributed_to: null, source_markdown_slug: null, row_num: null }],
+      ['member', { entity_slug: entity, visibility: 'world', attributed_to: null, source_markdown_slug: 'memory/members/bob-example', row_num: 1 }],
+    ];
+    // Fact ids are serial (a Postgres sequence is not reset with the brain), so rows are compared by name.
+    const label = new Map<number, string>();
+    for (const [name, s] of seeds) {
+      // `as never`: insertFacts' type names fence rows, and two seeds are pageless copies (the row a remember writes).
+      const { ids } = await strictly(() => engine.insertFacts([{ fact: claim, source: 'parity', kind: 'preference', valid_from: new Date('2026-01-02T00:00:00Z'), ...s } as never], { source_id: 'default' }));
+      label.set(Number(ids[0]), name);
+    }
+    const ids = [...label.keys()];
+    const find = (over: Partial<Parameters<BrainEngine['findActiveSingleFact']>[0]>) => strictly(() => engine.findActiveSingleFact({
+      sourceId: 'default', entitySlug: entity, visibility: 'world', fact: '  alice prefers GREEN tea ', attributedTo: null, pageSlug: null, remoteFloor: false, ...over }))
+      .then(row => row && label.get(Number(row.id)));
+    const answers = {
+      oldest: await find({}),
+      newest: await find({ newest: true }),
+      onPage: await find({ pageSlug: entity }),
+      otherSpeaker: await find({ attributedTo: 'someone-else' }),
+      otherSpeakerOnPage: await find({ pageSlug: entity, attributedTo: 'someone-else' }),
+      privateNoEntity: await find({ entitySlug: null, visibility: 'private' }),
+      emptyPage: await find({ pageSlug: '' }),
+      otherSource: await find({ sourceId: 'missing' }),
+      remoteFloor: await find({ remoteFloor: true }),
+    };
+    // The caller: a remember of the same claim with no member page is a duplicate of the oldest active copy.
+    const decision = await strictly(() => decideSingleFact(engine, 'default', { fact: claim, kind: 'preference', visibility: 'world', entity_slug: entity }, null));
+    expect({ status: decision.status, candidate: label.get(Number((decision as { candidate?: { id: number } }).candidate?.id)) }).toEqual({ status: 'duplicate', candidate: 'loose' });
+    expect(answers).toEqual({ oldest: 'loose', newest: 'fenced', onPage: 'fenced', otherSpeaker: 'loose', otherSpeakerOnPage: null,
+      privateNoEntity: 'private', emptyPage: null, otherSource: null, remoteFloor: 'loose' });
+    // The SQL has no ORDER BY, so the rows are compared by name; an id no row has answers nothing.
+    const metadata = (await strictly(() => engine.listSingleFactMetadata({ sourceId: 'default', ids: [...ids, Math.max(...ids) + 1000], remoteFloor: false })))
+      .map(m => ({ name: label.get(Number(m.id)), source_markdown_slug: m.source_markdown_slug, row_num: m.row_num, trust_tier: m.trust_tier,
+        claim: [m.claim_metric, m.claim_unit, m.claim_period] }))
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const elsewhere = await strictly(() => engine.listSingleFactMetadata({ sourceId: 'missing', ids, remoteFloor: false }));
+    expect(metadata.map(m => m.name)).toEqual(['fenced', 'loose', 'member', 'private']);
+    expect(elsewhere).toEqual([]);
+    return { answers, metadata, decision: decision.status };
+  });
+
+  parityTest('a prepared remember re-reads the embedding config inside its publication transaction and refuses a changed generation', {
+    methods: ['getConfigValues', 'setConfig', 'transaction', 'insertLocalWriterRow', 'readSourceMembership', 'readWriteRequest'],
+  }, async engine => {
+    configureGateway({ embedding_model: SMALL, embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'synthetic-only' } });
+    __setEmbedTransportForTests((async (opts: { values: string[] }) => ({ embeddings: opts.values.map(() => [1, ...new Array(1535).fill(0)]) })) as never);
+    try {
+      await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+      await engine.setConfig('embedding_model', SMALL);
+      await engine.setConfig('embedding_dimensions', '1536');
+      const source = (await engine.readSourceMembership('default'))!;
+      const p = { fact: 'Alice prefers green tea', provenance: 'parity', entity_slug: null, visibility: 'world', valid_from: '2026-01-02T00:00:00.000Z', valid_until: null };
+      await strictly(() => admitWrite(engine, rememberAdmission(source.incarnation, ADMITTED, { callerIntent: p, intent: p })));
+      const row = (await getWriteRequest(engine, local(WRITER), ADMITTED))!;
+      const prepared = await strictly(() => prepareMemoryMutation(engine, row, { engine: engine.kind } as never));
+      const stored = async () => (await engine.getConfigValues(EMBEDDING_KEYS)).map(r => [r.key, r.value]);
+      // The re-check runs on the transaction handle, never on the outer engine.
+      const seen: string[] = [];
+      const unchanged = await outcome(() => observed(engine, seen).transaction(tx => prepared.validate!(tx)));
+      // Inside the transaction the locking read sees the transaction's own uncommitted change; the rollback drops it.
+      let inside: string[][] = [];
+      await engine.transaction(async tx => {
+        await tx.setConfig('embedding_model', LARGE);
+        inside = (await strictly(() => tx.getConfigValues(EMBEDDING_KEYS, { forShare: true }))).map(r => [r.key, r.value]);
+        throw new Error('roll back');
+      }).catch(() => {});
+      const afterRollback = await stored();
+      await engine.setConfig('embedding_model', LARGE);
+      const changed = await outcome(() => engine.transaction(tx => prepared.validate!(tx)));
+      const answers = { embedded: prepared.noop !== true, unchanged, checkedOnTx: seen.filter(m => m === 'getConfigValues').length, inside, afterRollback, changed };
+      expect(answers).toEqual({ embedded: true, unchanged: 'ok', checkedOnTx: 1,
+        inside: [['embedding_dimensions', '1536'], ['embedding_model', LARGE]], afterRollback: [['embedding_dimensions', '1536'], ['embedding_model', SMALL]],
+        changed: 'revision_conflict: The memory changed during semantic preparation.' });
+      return answers;
+    } finally {
+      __setEmbedTransportForTests(null);
+      configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: {} });
+    }
+  });
 });
 
 /** `engine` with every member call on it, and on its transaction handles, recorded in `seen`. */
@@ -403,9 +503,32 @@ test('admitWrite runs the graduation gate on PGLite and Postgres and never reach
   }
 });
 
+// The embedding config read a remember preparation makes runs under the preparation's deadline, as its other bounded
+// reads do: on Postgres a clock that has run out ends it with preparation_deadline, and nothing after it runs. PGLite and
+// Rust have no statement deadline (config-values.ts), so the read finishes there and the preparation race ends the work.
+test('a preparation clock that has run out ends the remember embedding config read on Postgres', async () => {
+  expect(arms().length).toBeGreaterThan(0);
+  for (const arm of arms()) {
+    await resetArm(arm);
+    const engine = arm.engine;
+    await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+    const source = (await engine.readSourceMembership('default'))!;
+    const p = { fact: 'Alice prefers green tea', provenance: 'parity', entity_slug: null, visibility: 'world', valid_from: '2026-01-02T00:00:00.000Z', valid_until: null };
+    await strictly(() => admitWrite(engine, rememberAdmission(source.incarnation, ADMITTED, { callerIntent: p, intent: p })));
+    const row = (await getWriteRequest(engine, local(WRITER), ADMITTED))!;
+    const seen: string[] = [];
+    const clock = startClaimPhase(Date.now() - 10_000, undefined, 1);
+    const result = await outcome(() => prepareMemoryMutation(observed(engine, seen), row, { engine: engine.kind } as never, undefined, clock));
+    const answer = { backend: arm.backend, result: result.split(':')[0], read: seen.includes('getConfigValues'), lastCall: seen.at(-1) };
+    expect(answer).toEqual(arm.backend === 'postgres'
+      ? { backend: arm.backend, result: 'preparation_deadline', read: true, lastCall: 'getConfigValues' }
+      : { backend: arm.backend, result: 'ok', read: true, lastCall: expect.any(String) });
+  }
+});
+
 // Every helper must run on the Rust store: a refusal in any of them fails here and in the cases.
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 10, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 12, refused: 0, diverged: 0 });
 });

@@ -15,7 +15,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/doctor.ts", "74b81f9c2db683888d4986d6e75fc18c95b87bdbfdd0a13e652bce1bcae07cb0"],
 
-  ["members/facts.ts", "dacb1caf759427f0bd2655e252e7975eb3753ebf19640aef1d7883fcee1cbfb9"],
+  ["members/facts.ts", "68349c883b1dbe94f68fbb9c38a004fb244ce01077d4d85f20091f740559c705"],
 
   ["members/foundation.ts", "3b8c72ac04e39c36671c91760c580fbd13f41449a0227b244b2e6968c4fb8d41"],
 
@@ -111,7 +111,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/common.ts", "12638d123155a0cfa87b1ad956e4a40392093878c7918bd0aa9ac22709340d74"],
 
-  ["store-members/config.ts", "f4e7c625eb29031ad9912b8af399fd69b4e5b19f07ca7add9f45f81098558a4b"],
+  ["store-members/config.ts", "cb8793af786a03c7887df39e8d7787b8b90930db90371c8b3c20acd512e513a0"],
 
   ["store-members/constraint-errors.ts", "1ac7c882defb0917d09ef843d96101640d97295b4364c39a0c7332a581498e86"],
 
@@ -167,11 +167,11 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-cycle.ts", "18955dd38667a5233d96589c7e98358b51c9a139a2b86de7a0e692f01998962a"],
 
-  ["store-members/facts-purge.ts", "92e071b876ec3b2141d18523b37ff9c2a943ff9f3b11c8c3cd7bed00591947a5"],
+  ["store-members/facts-purge.ts", "ec2498fceb6cafba46692b5b66dc074a4d5c46cbefbd13c2dbcd3eb294063583"],
 
   ["store-members/facts-remember.ts", "15d99d6a27ea6f78500e77ca5c95b64bf814a58de375359cfc59c31b7aee3753"],
 
-  ["store-members/facts-trust-reads.ts", "437c3d6975bd5e75bcacf923ceb33e3c3db107bea13d6588b453576752f14010"],
+  ["store-members/facts-trust-reads.ts", "5095677851417500ec519336427bb7a65e8e56e10bf13559096138022f281cda"],
 
   ["store-members/facts-trust.ts", "a6769ab3a30dc3a4e5b57b1c06c99313ca3f32a8be7ae562d2b0ede8433192d6"],
 

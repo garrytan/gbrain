@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1484/1656
+# covered: 1486/1658
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -317,7 +317,7 @@
 # checkout_heads_direct: 1/1
 # part7_facts_exact21: 44/44
 # part7_repair_exact21: 12/12
-# first_day_bindings: 11/11
+# first_day_bindings: 13/13
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
 countActiveConversationFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
 countConversationFactsOutsideWindows	part7b_71a_conversation	yes	1	no	yes	yes	serves
@@ -1266,7 +1266,7 @@ claimHousekeepingTurn	persistence_journal	yes	3	no	yes	yes	serves
 completeHousekeepingTurn	persistence_journal	yes	3	no	yes	yes	serves
 readJournalLimitRows	persistence_journal	yes	5	no	yes	yes	serves
 readSourcePurgeEpoch	persistence_journal	yes	4	no	yes	yes	refuses:pages
-readWriteRequest	persistence_journal	yes	5	no	yes	yes	serves
+readWriteRequest	persistence_journal	yes	6	no	yes	yes	serves
 readWriteRequestsByRequestIds	persistence_journal	yes	5	no	yes	yes	serves
 readWriteRequestById	persistence_journal	yes	8	no	yes	yes	serves
 readOAuthClientWriteGrant	persistence_journal	no	0	no	-	-	-
@@ -1283,7 +1283,7 @@ completeWriteRow	persistence_journal	yes	9	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	no	0	no	-	-	-
-readSourceMembership	persistence_journal	yes	45	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	46	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	1	no	yes	yes	refuses:persistence_journal
@@ -1381,7 +1381,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	105	no	yes	yes	serves
+transaction	lifecycle	yes	106	no	yes	yes	serves
 transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -1632,7 +1632,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	60	yes	yes	yes	serves
-insertFacts	facts	yes	86	no	yes	yes	serves
+insertFacts	facts	yes	87	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	22	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
@@ -1682,11 +1682,11 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	16	no	yes	yes	serves
-setConfig	config	yes	42	no	yes	yes	serves
+setConfig	config	yes	43	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
-getConfigValues	config	yes	2	no	yes	yes	serves
+getConfigValues	config	yes	3	no	yes	yes	serves
 readStoredConfigValue	config	yes	2	no	yes	yes	serves
 listSegmentedPages	withdrawal_pages	no	0	no	-	-	-
 invalidateWithdrawnPages	withdrawal_pages	no	0	no	-	-	-
@@ -1696,7 +1696,7 @@ readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	4	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
-insertLocalWriterRow	import_guards	yes	8	no	yes	yes	serves
+insertLocalWriterRow	import_guards	yes	9	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	8	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	30	no	yes	yes	serves
 readLedgerSource	import_guards	yes	15	no	yes	yes	serves
@@ -1968,6 +1968,8 @@ pruneHoldingPageVersions	first_day_bindings	yes	3	no	yes	yes	serves
 readClaimWithdrawal	first_day_bindings	yes	1	no	yes	yes	serves
 listLexicalContestCandidates	first_day_bindings	yes	2	no	yes	yes	serves
 listRestatedPrivateCopies	first_day_bindings	yes	2	no	yes	yes	serves
+findActiveSingleFact	first_day_bindings	yes	1	no	yes	yes	serves
+listSingleFactMetadata	first_day_bindings	yes	1	no	yes	yes	serves
 readPendingWriteReceipt	first_day_bindings	yes	1	no	yes	yes	serves
 listFactsToRetireFromPage	first_day_bindings	yes	1	no	yes	yes	serves
 readMemberPageWithdrawal	first_day_bindings	yes	3	no	yes	yes	serves

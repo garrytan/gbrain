@@ -326,6 +326,9 @@ const INTERFACE_METHODS: readonly string[] = [
   'readPendingWriteReceipt', 'listFactsToRetireFromPage',
   'readMemberPageWithdrawal', 'readFactVisibility', 'readReplacementTarget', 'readFactForForget',
   'pruneHoldingPageVersions', 'countPageVersionRows',
+  // decideSingleFact's exact match and candidate fence reads (engine-sql/facts-purge.ts; Rust adapters in
+  // store-members/facts-purge.ts and facts-trust-reads.ts).
+  'findActiveSingleFact', 'listSingleFactMetadata',
 ];
 
 /**

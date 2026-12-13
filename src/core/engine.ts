@@ -3264,8 +3264,9 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /**
    * The stored `{ key, value }` rows for the named config keys in one read, ordered by key; a key with no row is
    * absent. Reads the table itself, not the request config snapshot (`getConfig` / `getAllConfig` honor that).
+   * `forShare` row-locks the rows until the caller's transaction ends (call it on a transaction handle).
    */
-  getConfigValues(keys: readonly string[]): Promise<Array<{ key: string; value: string }>>;
+  getConfigValues(keys: readonly string[], opts?: { forShare?: boolean }): Promise<Array<{ key: string; value: string }>>;
   /**
    * One config key's stored value (null without a row), never from the request snapshot: inside `transaction()` on its
    * connection, so a value read twice in one transaction is the same (persistence/sync-admission.ts readSyncAdmission);

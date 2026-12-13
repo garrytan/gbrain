@@ -78,6 +78,7 @@ const OOS = {
   factPurgeSites: 'out-of-scope:fact-purge-sites (the fact purge plan, transaction and segment-storage statements of engine-sql/facts-purge.ts; pinned by test/fact-purge-sites-sql-pin.test.ts and test/engine-parity/fact-purge-sites.test.ts)',
   factsPurgePlan: 'out-of-scope:facts-purge-plan (born in engine-sql/facts-purge-plan.ts; pinned by test/engine-parity/purge-plan.test.ts and test/purge-plan-sql-pin.test.ts)',
   factsPurgeSites: 'out-of-scope:facts-purge-sites (the purge, held-move and receipt statements of engine-sql/facts-purge.ts; pinned by test/facts-purge-sites-sql-pin.test.ts and test/engine-parity/facts-purge-sites.test.ts)',
+  singleFactDecision: 'out-of-scope:single-fact-decision (decideSingleFact\'s exact match and candidate fence reads, master text, in engine-sql/facts-purge.ts; pinned by test/engine-parity/c1-journal-remember.test.ts)',
   factsRecallSites: 'out-of-scope:facts-recall-sites (recall pool statements, born in engine-sql/facts-recall.ts; pinned byte-identical by test/facts-rest-sites-sql-pin.test.ts and test/engine-parity/facts-rest-sites.test.ts)',
   persistenceDeclaration: 'out-of-scope:persistence-declaration (born in engine-sql/persistence-declaration.ts; pinned by test/engine-parity/persistence-declaration.test.ts and, for requireSynchronousCommit, test/engine-parity/persistence.test.ts)',
   journal: 'out-of-scope:persistence-journal (born in engine-sql/persistence-journal.ts, persistence-claims.ts and persistence-housekeeping.ts; pinned by test/engine-parity/persistence.test.ts and test/persistence-journal-statements.test.ts)',
@@ -1098,6 +1099,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'detachFenceRowFacts': OOS.exact21CallerRawSql,
   'listRestatedPrivateCopies': OOS.part5_facts_trust, 'readPendingWriteReceipt': OOS.part5_facts_trust,
   'listFactsToRetireFromPage': OOS.part5_facts_trust,
+  'findActiveSingleFact': OOS.singleFactDecision, 'listSingleFactMetadata': OOS.singleFactDecision,
   'readClaimWithdrawal': OOS.part5_facts_trust, 'listLexicalContestCandidates': OOS.part5_facts_trust,
 
   'readMemberPageWithdrawal': OOS.part5_facts_trust, 'readFactVisibility': OOS.part5_facts_trust,

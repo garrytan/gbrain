@@ -147,6 +147,9 @@ export const FACTS_MEMBERS = {
   readClaimWithdrawal: 'facts',
   listLexicalContestCandidates: 'facts',
   listRestatedPrivateCopies: 'facts',
+  // decideSingleFact's exact match and candidate metadata reads (remember's duplicate check).
+  findActiveSingleFact: 'facts',
+  listSingleFactMetadata: 'facts',
   readPendingWriteReceipt: 'facts',
   lockSourceShared: 'facts',
   listFactsToRetireFromPage: 'facts',

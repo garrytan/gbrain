@@ -2,6 +2,7 @@ import {mapStoreError,storeErrorCode} from '../store-errors.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { storeCall, refuseMember, type StoreMember } from './common.ts';
 import { withDates } from '../store-codec.ts';
+import { storeFloorPolicy } from './private-provenance.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
 export const planFactPurgeIds: Member<'planFactPurgeIds'> = (brain, sourceId, visibility, factHash, subject) =>
@@ -68,3 +69,15 @@ export const recordDerivationEdges: Member<'recordDerivationEdges'> = async (bra
 /** `listPageGitEffectsForStrip`: the source's slug Git effects that carry a commit line or trailers, in id order. */
 export const listPageGitEffectsForStrip: Member<'listPageGitEffectsForStrip'> = (brain, sourceId, slug) =>
   storeCall({ member: 'listPageGitEffectsForStrip', sourceId }, () => brain.listPageGitEffectsForStrip({ sourceId, slug }));
+
+/** The date columns of a `SELECT * FROM facts` row. */
+const FACT_DATES = ['valid_from', 'valid_until', 'expired_at', 'consolidated_at', 'embedded_at', 'created_at', 'last_written_at'] as const;
+
+/** `findActiveSingleFact`: serves the remote provenance floor for a caller that does not change it (storeFloorPolicy). */
+export const findActiveSingleFact: Member<'findActiveSingleFact'> = async (brain, opts) => {
+  const remoteFloor = opts.remoteFloor ? storeFloorPolicy('findActiveSingleFact') : undefined;
+  const row: Row | null = await storeCall({ member: 'findActiveSingleFact' }, () => brain.findActiveSingleFact({
+    sourceId: opts.sourceId, entitySlug: opts.entitySlug, visibility: opts.visibility, fact: opts.fact,
+    attributedTo: opts.attributedTo, pageSlug: opts.pageSlug, remoteFloor, newest: opts.newest === true }));
+  return row === null ? null : withDates(row, FACT_DATES) as never;
+};
