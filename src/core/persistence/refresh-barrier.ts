@@ -19,6 +19,7 @@ import { PENDING_IMPORT } from './pending-import.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import type { SqlEngine, WriteRequest } from './model.ts';
 import { type AuthorityEngine } from './authority.ts';
+import { REFRESH_BARRIER_MAX_WAIT_EXPR_SQL } from '../engine-sql/persistence-owner-scans.ts';
 
 const GIT_ENV = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never', LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' };
 const DIFF_TIMEOUT_MS = 30_000;
@@ -104,8 +105,8 @@ export async function deferredReplayRefusal(engine: AuthorityEngine, row: WriteR
 
 export const REFRESH_BARRIER_MAX_WAIT_KEY = 'persistence.refresh_barrier_max_wait_ms';
 export const REFRESH_BARRIER_MAX_WAIT_MS = 15 * 60_000;
-/** The wait limit in ms: the configured value when it is a positive integer, else the default. */
-const MAX_WAIT_SQL = `COALESCE((SELECT CASE WHEN value ~ '^[1-9][0-9]{0,14}$' THEN value::double precision END FROM config WHERE key='${REFRESH_BARRIER_MAX_WAIT_KEY}'), ${REFRESH_BARRIER_MAX_WAIT_MS})`;
+/** The wait limit in ms: the configured value when it is a positive integer, else the default (one spelling, engine-sql). */
+const MAX_WAIT_SQL = REFRESH_BARRIER_MAX_WAIT_EXPR_SQL;
 const overdueDeferredFrom = (host: string, maxWait: string) => `JOIN persistence_worktrees w ON w.id=r.worktree_id
     JOIN persistence_worktree_refreshes f ON f.id=r.deferred_refresh_id
     WHERE w.owner_host_id=${host}::uuid AND r.state='deferred' AND f.released_at IS NULL AND r.created_at<now()-(${maxWait}*interval '1 millisecond')`;

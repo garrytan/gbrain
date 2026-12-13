@@ -26,9 +26,9 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { expireDeferredWrites } from '../../src/core/persistence/refresh-barrier.ts';
+import { expireDeferredWrites, REFRESH_BARRIER_MAX_WAIT_KEY, REFRESH_BARRIER_MAX_WAIT_MS } from '../../src/core/persistence/refresh-barrier.ts';
 import type { WriteRequest } from '../../src/core/persistence/model.ts';
-import { REFRESH_BARRIER_MAX_WAIT_MS_SQL, OVERDUE_HOLD_LOCK_SQL } from '../../src/core/engine-sql/persistence-owner-scans.ts';
+import { REFRESH_BARRIER_MAX_WAIT_EXPR_SQL, REFRESH_BARRIER_MAX_WAIT_MS_SQL, OVERDUE_HOLD_LOCK_SQL } from '../../src/core/engine-sql/persistence-owner-scans.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { admitWrite, seedDrainingRefresh, seedImportHold, seedWorktree } from './persistence-fixtures.ts';
@@ -40,6 +40,13 @@ import { sqlWrites } from '../../src/shadow/sql-writes.ts';
 import type { Invalidation } from '../../src/shadow/invalidations.ts';
 import { OVERDUE_HELD_WRITES_SQL } from '../../src/core/engine-sql/persistence-owner-scans.ts';
 import { followerEffect } from './shadow-follower-effect.ts';
+import { PersistenceConsumer } from '../../src/core/persistence/consumer.ts';
+import { residentProjectionCursor } from '../../src/core/page-state/projection-window.ts';
+import { RustEngine } from '../../src/core/rust-engine.ts';
+import type { WriteRequestGroupInsert } from '../../src/core/engine-sql/persistence-journal.ts';
+import { abandonedClaimCutoff } from '../../src/core/persistence/effect-journal.ts';
+import { publicationConcurrency } from '../../src/core/persistence/pool-capacity.ts';
+import { foregroundPriorityOverride } from '../../src/core/persistence/journal.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -88,6 +95,9 @@ const requestId = (n: number) => `e1000000-0000-4000-8000-${String(n).padStart(1
 describe('engine parity: C1 journal deferred-write expiry (owner tick)', () => {
   test('the SQL arms send master statements for the wait limit and both hold locks', () => {
     expect(REFRESH_BARRIER_MAX_WAIT_MS_SQL).toBe("SELECT COALESCE((SELECT CASE WHEN value ~ '^[1-9][0-9]{0,14}$' THEN value::double precision END FROM config WHERE key='persistence.refresh_barrier_max_wait_ms'), 900000) AS ms");
+    // One spelling of the wait-limit expression, built from the key and default the owner expiry exports, as master built it.
+    expect(REFRESH_BARRIER_MAX_WAIT_EXPR_SQL).toBe(`COALESCE((SELECT CASE WHEN value ~ '^[1-9][0-9]{0,14}$' THEN value::double precision END FROM config WHERE key='${REFRESH_BARRIER_MAX_WAIT_KEY}'), ${REFRESH_BARRIER_MAX_WAIT_MS})`);
+    expect(REFRESH_BARRIER_MAX_WAIT_MS_SQL).toBe(`SELECT ${REFRESH_BARRIER_MAX_WAIT_EXPR_SQL} AS ms`);
     expect(OVERDUE_HOLD_LOCK_SQL.refresh).toBe('SELECT 1 FROM persistence_worktree_refreshes WHERE id=$1::uuid AND released_at IS NULL FOR NO KEY UPDATE');
     expect(OVERDUE_HOLD_LOCK_SQL.import).toBe(`SELECT 1 FROM persistence_requests r JOIN sources s ON s.id=r.source_id
         WHERE r.id=$1::uuid AND r.state='deferred' AND r.deferred_import_from=$2 AND COALESCE(s.last_commit,'')=r.deferred_import_from
@@ -217,11 +227,81 @@ describe('engine parity: C1 journal deferred-write expiry (owner tick)', () => {
     return answers;
   }));
 
+  parityTest('the idle probe finds the same work and moves the projection cursor the same way on every engine', {
+    methods: ['probeIdleWork', 'putPage', 'softDeletePage', 'insertWriteRequestGroup', 'insertRemirrorEffects', 'setConfig', 'unsetConfig'],
+    timeout: 60_000,
+  }, (engine) => strictly(async () => {
+    const worktree = await seedWorktree(engine, HOST);
+    const other = await seedWorktree(engine, HOST_B);
+    const incarnation = (await engine.readSourceMembership('default'))!.incarnation;
+    const consumer = (hostId: string) => new PersistenceConsumer(engine, {} as never, async () => { throw new Error('no preparation in this probe'); }, { hostId });
+    const ownerA = consumer(HOST), ownerB = consumer(HOST_B);
+    const cursor = residentProjectionCursor(engine);
+    cursor.after = { source_incarnation: '00000000-0000-0000-0000-000000000000', slug: '' };
+    cursor.highWater = null;
+    const steps: Array<{ step: string; work: boolean; after: { source_incarnation: string; slug: string }; highWater: boolean }> = [];
+    const probe = async (step: string, owner: PersistenceConsumer) => {
+      // The typed member, asked on the cursor before the consumer's probe, must agree with the consumer on every engine.
+      const state = owner as unknown as { hostId: string; effectsPaused: number; hasWork(): Promise<boolean> };
+      const cutoff = abandonedClaimCutoff(engine);
+      const direct = await engine.probeIdleWork({ hostId: state.hostId, excludedRoots: [], publishing: publicationConcurrency(engine) > 0,
+        retryingTopologies: [], laneRoots: [], cursor: { after: { ...cursor.after }, highWater: cursor.highWater },
+        abandonedBefore: cutoff ? cutoff.toISOString() : null, foregroundPriority: foregroundPriorityOverride(), effectsPaused: state.effectsPaused > 0 });
+      const work = await state.hasWork();
+      expect({ step, direct: direct?.work === true }).toEqual({ step, direct: work });
+      steps.push({ step, work, after: { source_incarnation: cursor.after.source_incarnation === incarnation ? '<default>' : cursor.after.source_incarnation, slug: cursor.after.slug }, highWater: cursor.highWater !== null });
+    };
+    await probe('empty', ownerA);
+    // The projection job a put queues for a live markdown page is work, and the window stays on it; a deleted page drops its job. A job
+    // for an image page is not work, so the window moves past it and the cursor stops on its slug.
+    await engine.putPage('notes/idle-page', { type: 'note', title: 'Fixture', compiled_truth: 'body' });
+    await probe('projection job, live page', ownerA);
+    await engine.softDeletePage('notes/idle-page');
+    await probe('projection job, deleted page', ownerA);
+    await engine.putPage('notes/idle-image', { type: 'image' as never, page_kind: 'image', title: 'Fixture', compiled_truth: 'body' });
+    await probe('projection job, image page', ownerA);
+    // Host A: a write behind an unreleased refresh. Host B: a remember held for an import. Neither is overdue at the default limit.
+    const refresh = await seedDrainingRefresh(engine, worktree);
+    await admit(engine, worktree, requestId(50), 'put', { kind: 'put' }, { refreshId: refresh });
+    const held = await admit(engine, other, requestId(51), 'remember', { kind: 'remember', entity_slug: 'people/alice-example' });
+    await seedImportHold(engine, held, 'e2000000-0000-4000-8000-0000000000bb');
+    await Bun.sleep(1300);
+    await probe('refresh hold, limit unset', ownerA);
+    await probe('import hold, limit unset', ownerB);
+    await engine.setConfig(KEY, '1200');
+    await probe('refresh hold, limit 1200', ownerA);
+    await probe('import hold, limit 1200', ownerB);
+    await engine.unsetConfig(KEY);
+    await probe('refresh hold, limit unset again', ownerA);
+    // A queued effect on a claimed write with no worktree is work for every host, unless effects are paused.
+    const keys = ['idle-fixture'];
+    if (engine instanceof RustEngine) await engine.openStore('idle fixture').brain.lockPersistenceCounters(keys);
+    else await engine.lockPersistenceCounters(keys);
+    const group: WriteRequestGroupInsert = { principalKind: 'local_cli', principalId: 'idle-fixture', operation: 'put', sourceId: 'default', sourceIncarnation: incarnation,
+      worktreeId: null, topologyGeneration: null, authority: {}, admitterVersion: 'fixture', admitterHostId: null, counterKeys: keys, items: [{ requestId: requestId(52),
+        pageId: null, slug: 'notes/idle', digest: 'fixture', intent: { kind: 'put' }, intentBytes: 1, terminalReservation: 1, clientRequestId: null }] };
+    const [row] = await engine.insertWriteRequestGroup(group);
+    await engine.insertRemirrorEffects(row!.id, 'default', {});
+    await engine.stampWriteClaim(row!.id, 'e2000000-0000-4000-8000-0000000000cc', 60_000, '{}');
+    await probe('queued effect', ownerA);
+    (ownerA as unknown as { effectsPaused: number }).effectsPaused = 1;
+    await probe('queued effect, effects paused', ownerA);
+    // A queued write on host A's worktree is work even while effects are paused.
+    await admit(engine, worktree, requestId(53), 'put', { kind: 'put' });
+    await probe('queued write, effects paused', ownerA);
+    expect(steps.map(s => [s.step, s.work])).toEqual([['empty', false], ['projection job, live page', true], ['projection job, deleted page', false], ['projection job, image page', false], ['refresh hold, limit unset', false],
+      ['import hold, limit unset', false], ['refresh hold, limit 1200', true], ['import hold, limit 1200', true], ['refresh hold, limit unset again', false],
+      ['queued effect', true], ['queued effect, effects paused', false], ['queued write, effects paused', true]]);
+    expect(steps.slice(0, 3).map(s => s.after.slug)).toEqual(['', '', '']);
+    expect(steps.slice(3).map(s => s.after)).toEqual(steps.slice(3).map(() => ({ source_incarnation: '<default>', slug: 'notes/idle-image' })));
+    expect(steps.map(s => s.highWater)).toEqual(steps.map((_, i) => i > 0));
+    return steps;
+  }));
 });
 
 // Every case compares on the Rust arm.
 test('the Rust arm compares every deferred-write expiry case', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-tick.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
 });

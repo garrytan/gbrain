@@ -2,7 +2,7 @@ import type { BrainEngine, ReservedConnection } from '../engine.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
-import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
+import { claimableWriteSql, foregroundPriorityOverride, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
 import { expireDeferredWrites, overdueDeferredWorkSql } from './refresh-barrier.ts';
 import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
 import { inStoredSlugScope } from './legacy-slug-put.ts';
@@ -43,6 +43,7 @@ import { abandonedClaimCutoff, EFFECT_OWNER_KEY_SQL, PROCESS_STARTED_AT, release
 import { readWriteSwitchSnapshot, writeSwitchOn } from './switches.ts';
 import { consumerConnectionRoute, consumerStatementEngine, poolerExposureLine } from './consumer-lane.ts';
 import { isConnectionLoss } from '../retry-matcher.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { INSPECT_OWNER_RETRY_MS } from './health.ts';
 import { lockOpenOsError } from './native-lock.ts';
 import { boundPublication, publicationLeaseMs, readPublicationCeilingMs, type PublicationBound } from './publication-deadline.ts';
@@ -440,6 +441,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     const excluded = [...this.activeRoots, ...this.barredRoots.keys(), ...[...this.rootRetryAfter].filter(([, at]) => at > now).map(([root]) => root)];
     for (const [id, at] of this.topologyRetryAfter) if (at <= now) this.topologyRetryAfter.delete(id);
     const retryingTopologies = [...this.topologyRetryAfter.keys()];
+    // A brain without raw SQL (Rust) answers the same probe through its typed member, which mirrors every term below.
+    if (lacksRawSql(this.engine)) return this.typedHasWork(excluded, retryingTopologies);
     // On the direct route the probe needs no reserved pool lane: the direct pool is small and keeps its connections.
     const direct = consumerConnectionRoute(this.engine).lane === 'direct';
     // #6803: inline projection rows are probed through the resident's bounded window (projection-window.ts), which this
@@ -489,6 +492,17 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       OR ${overdueDeferredWorkSql('$1')}${abandoned}
     ) AS work`, params, signal));
     // A window holding work stays put, so the tick it wakes reads the same rows.
+    advanceProjectionCursor(cursor, row?.projection_work ? null : row?.projection_last, row?.high_water);
+    return row?.work === true;
+  }
+  /** `hasWork` on a brain without raw SQL: the typed idle probe (engine-sql/persistence-idle-probe.ts) with the same inputs. */
+  private async typedHasWork(excluded: string[], retryingTopologies: string[]): Promise<boolean> {
+    const cursor = residentProjectionCursor(this.engine);
+    const cutoff = this.abandonedReleased || this.opts.oneShot?.waiting() === false ? null : abandonedClaimCutoff(this.engine);
+    const row = await this.phase('idle_probe', signal => this.engine.probeIdleWork({ hostId: this.hostId, excludedRoots: excluded,
+      publishing: publicationConcurrency(this.engine) > 0, retryingTopologies, laneRoots: [...this.laneTasks.keys()],
+      cursor: { after: { ...cursor.after }, highWater: cursor.highWater }, abandonedBefore: cutoff ? cutoff.toISOString() : null,
+      foregroundPriority: foregroundPriorityOverride(), effectsPaused: this.effectsPaused > 0 }, { signal }));
     advanceProjectionCursor(cursor, row?.projection_work ? null : row?.projection_last, row?.high_water);
     return row?.work === true;
   }

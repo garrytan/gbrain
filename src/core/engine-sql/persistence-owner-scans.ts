@@ -32,11 +32,14 @@ export function listOverdueHeldWrites<R = Record<string, unknown>>(exec: LegacyU
   return exec.executeRaw<R>(OVERDUE_HELD_WRITES_SQL[hold], [hostId, maxWaitMs], opts);
 }
 
-/** refresh-barrier.ts `MAX_WAIT_SQL`: the configured refresh-barrier wait limit in ms when it is a positive integer, else 15 minutes. */
-const MAX_WAIT_SQL = "COALESCE((SELECT CASE WHEN value ~ '^[1-9][0-9]{0,14}$' THEN value::double precision END FROM config WHERE key='persistence.refresh_barrier_max_wait_ms'), 900000)";
+/**
+ * The configured refresh-barrier wait limit in ms when it is a positive integer, else 15 minutes. The one spelling: the
+ * owner expiry (refresh-barrier.ts) and the idle probe (persistence-idle-probe.ts) import it.
+ */
+export const REFRESH_BARRIER_MAX_WAIT_EXPR_SQL = "COALESCE((SELECT CASE WHEN value ~ '^[1-9][0-9]{0,14}$' THEN value::double precision END FROM config WHERE key='persistence.refresh_barrier_max_wait_ms'), 900000)";
 
 /** The owner expiry's wait-limit read (refresh-barrier.ts `expireDeferredWrites`), master's statement. */
-export const REFRESH_BARRIER_MAX_WAIT_MS_SQL = `SELECT ${MAX_WAIT_SQL} AS ms`;
+export const REFRESH_BARRIER_MAX_WAIT_MS_SQL = `SELECT ${REFRESH_BARRIER_MAX_WAIT_EXPR_SQL} AS ms`;
 
 export async function readRefreshBarrierMaxWaitMs(exec: LegacyUnscopedRead, opts?: QueryOpts): Promise<number> {
   const [config] = await exec.executeRaw<{ ms: number }>(REFRESH_BARRIER_MAX_WAIT_MS_SQL, undefined, opts);

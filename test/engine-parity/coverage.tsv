@@ -952,7 +952,7 @@ readPrivateOnlySlugs	private_only_slugs_direct	yes	2	no	yes	yes	serves
 continueDerivationSweep	derivation_sweep_direct	yes	2	no	yes	yes	serves
 listWantedPages	wanted_pages_direct	yes	9	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
-probeIdleWork	idle_probe_direct	yes	1	no	yes	yes	serves
+probeIdleWork	idle_probe_direct	yes	2	no	yes	yes	serves
 stampEffectClaim	effect_claim_stamp_direct	yes	8	no	yes	yes	serves
 selectClaimableEffect	effect_settle_direct	yes	6	no	yes	yes	serves
 advanceEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
@@ -1010,7 +1010,7 @@ expireFactRows	fact_preimages_direct	yes	2	no	yes	yes	serves
 expireFactSuperseded	fact_expiry_direct	yes	1	no	yes	yes	serves
 expireFactAtDate	fact_expiry_direct	yes	4	no	yes	yes	serves
 insertWithdrawalEffects	remirror_effects_direct	yes	5	no	yes	yes	serves
-insertRemirrorEffects	remirror_effects_direct	yes	9	no	yes	yes	serves
+insertRemirrorEffects	remirror_effects_direct	yes	10	no	yes	yes	serves
 readRemirrorEffects	remirror_effects_direct	yes	5	no	yes	yes	serves
 readTopologyChangeDigest	topology_receipts_direct	yes	3	no	yes	yes	serves
 insertTopologyChange	topology_receipts_direct	yes	11	no	yes	yes	serves
@@ -1027,7 +1027,7 @@ readWriteWatermarkRow	source_watermarks_direct	yes	3	no	yes	yes	serves
 readSourceCheckoutRoot	source_watermarks_direct	yes	5	no	yes	yes	serves
 readUnembeddedPageSummary	source_watermarks_direct	yes	4	no	yes	yes	serves
 listHostConsumerRows	source_watermarks_direct	yes	3	no	yes	yes	refuses:persistence_journal
-insertWriteRequestGroup	source_watermarks_direct	yes	25	no	yes	yes	serves
+insertWriteRequestGroup	source_watermarks_direct	yes	26	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	4	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	4	no	yes	yes	serves
 selectClaimableWrite	claim_lifecycle_direct	yes	1	no	yes	yes	serves
@@ -1391,13 +1391,13 @@ getPage	pages	yes	117	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	504	yes	yes	yes	serves
+putPage	pages	yes	505	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	24	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	147	yes	yes	yes	serves
+softDeletePage	pages	yes	148	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	11	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
@@ -1684,8 +1684,8 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
 getConfig	config	yes	16	no	yes	yes	serves
-setConfig	config	yes	46	no	yes	yes	serves
-unsetConfig	config	yes	5	no	yes	yes	serves
+setConfig	config	yes	47	no	yes	yes	serves
+unsetConfig	config	yes	6	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
 getConfigValues	config	yes	3	no	yes	yes	serves
