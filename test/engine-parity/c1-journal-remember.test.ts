@@ -752,6 +752,33 @@ function observed(engine: BrainEngine, seen: string[]): BrainEngine {
   });
 }
 
+/**
+ * `engine` with every member call that rejects or throws, on it and on its transaction handles, recorded in `rejected`
+ * as `member: code: message`. A remember that still succeeds after such a call swallowed it in a catch: on a Rust brain
+ * the transaction goes on after a refused statement, where PGLite and Postgres abort it.
+ */
+function watched(engine: BrainEngine, rejected: string[]): BrainEngine {
+  const note = (prop: string, e: unknown) => {
+    rejected.push(`${prop}: ${String((e as { code?: unknown } | null)?.code ?? 'no code')}: ${String((e as Error | null)?.message ?? e)}`);
+  };
+  return new Proxy(engine, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (typeof value !== 'function' || typeof prop !== 'string') return value;
+      return (...args: unknown[]) => {
+        if ((prop === 'transaction' || prop === 'transactionDirect') && typeof args[0] === 'function') {
+          const fn = args[0] as (tx: BrainEngine) => unknown;
+          args = [(tx: BrainEngine) => fn(watched(tx, rejected)), ...args.slice(1)];
+        }
+        let out: unknown;
+        try { out = (value as (...a: unknown[]) => unknown).apply(target, args); } catch (e) { note(prop, e); throw e; }
+        if (out instanceof Promise) return out.catch((e: unknown) => { note(prop, e); throw e; });
+        return out;
+      };
+    },
+  });
+}
+
 // The one admission step that forks by engine, pinned on both sides. A PGLite or Postgres brain that is the target
 // of a graduation still in progress refuses new writes, so the gate is live there. A Rust brain cannot hold a custody
 // record (graduation moves PGLite to Postgres only), so its admission never reaches the gate's reads and admits.
@@ -947,9 +974,9 @@ describe('engine parity: a remember retires the fact it supersedes', () => {
     label.set(stamped.newId as number, 'oolong');
     const relation = Math.sign(new Date(oldRow!.expired_at!).getTime() - new Date((newRow as unknown as { created_at: Date }).created_at).getTime());
     const answers = { calls, rollback, inside, relation, state: await factState(engine, label) };
-    const fkCode = (answers.calls.fkMatched as string).split(':')[0];
-    expect({ ...answers, calls: { ...answers.calls, fkMatched: fkCode } }).toEqual({
-      calls: { timed: 'ok', open: 'ok', twice: ['ok', 'ok'], foreign: 'ok', belowOne: ['ok', 'ok'], absent: 'ok', fkMatched: '23503', fkUnmatched: 'ok' },
+    expect(answers).toEqual({
+      calls: { timed: 'ok', open: 'ok', twice: ['ok', 'ok'], foreign: 'ok', belowOne: ['ok', 'ok'], absent: 'ok',
+        fkMatched: '23503: insert or update on table "facts" violates foreign key constraint "facts_superseded_by_fkey"', fkUnmatched: 'ok' },
       rollback: 'no code: roll back',
       inside: { fact: 'Alice prefers rolled', expired: true, valid_until: '2026-03-03T23:36:07.891Z', superseded_by: 'next' },
       relation: 0,
@@ -971,14 +998,18 @@ describe('engine parity: a remember retires the fact it supersedes', () => {
 
   parityTest('a second remember that replaces a fact retires it in the remember transaction, and a throw after apply keeps both facts', {
     methods: ['insertLocalWriterRow', 'readSourceMembership', 'stampWriteClaim', 'retireSupersededFact', 'listFactRowsByIds', 'transaction'],
-  }, async (engine, backend) => {
-    await engine.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+  }, async (raw, backend) => {
+    await raw.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+    // Every member call that rejects while the remembers succeed is a swallowed error; none may be.
+    const swallowed: string[] = [];
+    const engine = watched(raw, swallowed);
     const label = new Map<number, string>();
     const first = await preparedRemember(engine, ADMITTED, p0);
     const firstOut = await strictly(() => applyRemember(engine, first.claimed, first.prepared));
     label.set(Number(firstOut.id), 'green');
     const second = await preparedRemember(engine, SUPERSEDER, replacing(Number(firstOut.id), 'Alice prefers black coffee'));
     const secondOut = await strictly(() => applyRemember(engine, second.claimed, second.prepared));
+    const swallowedBySecond = [...swallowed];
     label.set(Number(secondOut.id), 'coffee');
     const afterSecond = await factState(engine, label);
     const [oldRow] = await strictly(() => engine.listFactRowsByIds(['default'], [Number(firstOut.id)]));
@@ -990,10 +1021,38 @@ describe('engine parity: a remember retires the fact it supersedes', () => {
     const thrown = await outcome(() => applyRemember(engine, third.claimed, third.prepared, { after: async (_tx, o) => { thirdId = Number(o.id); throw new Error('after apply'); } }));
     label.set(thirdId, 'rooibos');
     const answers = { first: receipt(firstOut, label), second: receipt(secondOut, label), afterSecond, relation, thrown,
-      afterThrow: await factState(engine, label), side: await sideRows(engine, backend, [...label.keys()]) };
-    expect(answers).toMatchObject({ first: { status: 'inserted', id: 'green' }, second: { status: 'superseded', id: 'coffee', superseded_fact_id: 'green', replaced_by_caller: true },
+      afterThrow: await factState(engine, label), side: await sideRows(raw, backend, [...label.keys()]), swallowed: swallowedBySecond };
+    expect(answers).toMatchObject({ swallowed: [], first: { status: 'inserted', id: 'green' }, second: { status: 'superseded', id: 'coffee', superseded_fact_id: 'green', replaced_by_caller: true },
       afterSecond: { green: { expired: true, superseded_by: 'coffee' }, coffee: { expired: false, superseded_by: null } }, relation: 0, thrown: 'no code: after apply',
       afterThrow: { green: { expired: true, superseded_by: 'coffee' }, coffee: { expired: false, superseded_by: null }, rooibos: 'missing' } });
+    return answers;
+  });
+
+  parityTest('a remember with an entity links the unlinked copy of its claim, with the same receipt and rows, and swallows no error', {
+    methods: ['insertLocalWriterRow', 'readSourceMembership', 'stampWriteClaim', 'insertFacts', 'findActiveUnlinkedFactCopy', 'readReplacementTarget',
+      'retireSupersededFact', 'listFactRowsByIds', 'transaction'],
+  }, async (raw, backend) => {
+    await raw.insertLocalWriterRow({ id: WRITER, lane: 'cli', credentialHash: 'fixture-hash', grant: GRANT });
+    const swallowed: string[] = [];
+    const engine = watched(raw, swallowed);
+    const label = new Map<number, string>();
+    // The same claim saved earlier with no entity: the remember's linking step (memory-prepare.ts decideClaim) finds it and
+    // replaces it, when it prepares and again under lock when it validates.
+    const { ids } = await strictly(() => raw.insertFacts([{ fact: 'Alice prefers green tea', source: 'parity', kind: 'preference',
+      valid_from: new Date('2026-01-02T00:00:00Z'), entity_slug: null, visibility: 'world', source_markdown_slug: null, row_num: null } as never], { source_id: 'default' }));
+    label.set(Number(ids[0]), 'unlinked');
+    const run = await preparedRemember(engine, ADMITTED, p0);
+    const out = await strictly(() => applyRemember(engine, run.claimed, run.prepared));
+    label.set(Number(out.id), 'linked');
+    const [linkedRow] = await strictly(() => raw.listFactRowsByIds(['default'], [Number(out.id)]));
+    // The link ends the unlinked copy at the moment the remember prepared (a clock read), so its end is compared as set.
+    const state = await factState(raw, label) as Record<string, { valid_until: string | null }>;
+    state.unlinked = { ...state.unlinked!, valid_until: state.unlinked!.valid_until === null ? null : 'set' };
+    const answers = { receipt: receipt(out, label), state, entity: linkedRow?.entity_slug ?? null,
+      side: await sideRows(raw, backend, [...label.keys()]), swallowed };
+    expect(answers).toMatchObject({ swallowed: [], entity: ENTITY,
+      receipt: { status: 'superseded', id: 'linked', superseded_fact_id: 'unlinked' },
+      state: { unlinked: { expired: true, superseded_by: 'linked', valid_until: 'set' }, linked: { fact: 'Alice prefers green tea', expired: false, superseded_by: null } } });
     return answers;
   });
 
@@ -1059,5 +1118,5 @@ test('retireSupersededFact sends master\'s supersede statement and binds, with a
 test('the Rust arm compares every C1 journal read case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-journal-remember.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 19, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 20, refused: 0, diverged: 0 });
 });
