@@ -22,7 +22,8 @@
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import type { ManifestRow, SegmentTextInput } from '../../src/core/page-body/types.ts';
+import { STAGE_BATCH_BYTES } from '../../src/core/page-body/limits.ts';
+import type { ManifestRow, ManifestRowInput, SegmentTextInput } from '../../src/core/page-body/types.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { settleRejectionExact } from '../helpers/parity-rejections.ts';
 import { chunk, flipInput, hexOf, manifestRow, pageMeta, segmentText, sha256, stagingInput } from '../helpers/page-body-fixtures.ts';
@@ -767,6 +768,96 @@ describe('engine parity: a NUL byte in a segmented-body text parameter', () => {
     });
     return view;
   });
+
+  // The byte edge is exact: a batch holds rows while its own JSON document (2 bytes for the brackets, then each row's UTF-8
+  // bytes and a comma) fits STAGE_BATCH_BYTES. Row 0 carries `value` in its opaque JSON, and a seq that fails at its cast
+  // (22003); row 1 carries a NUL (22P05) and a pad. The pad is sized from JSON.stringify of the SQL encoding, so the
+  // edge is the JavaScript count: at the edge both rows share a statement and the NUL is read first; one byte past it,
+  // row 0 is a statement of its own and its cast error comes first. An engine that counts `value` with another spelling
+  // (`10000000000.0`, `1e21`) splits at another row and answers the other error.
+  const MAX_BATCH = STAGE_BATCH_BYTES.postgres;
+  const wireRow = (r: ManifestRowInput) => JSON.stringify({
+    page_id: r.pageId, occurrence_id: r.occurrenceId, gen_from: r.genFrom, seq: r.seq, region: r.region,
+    source_id: r.sourceId, sha256: hexOf(r.sha256), byte_start: r.byteStart, byte_len: r.byteLen,
+    line_start: r.lineStart, line_count: r.lineCount, cut_kind: r.cutKind, entry_state: r.entryState,
+    protected_regions: r.protectedRegions, facts_slots: r.factsSlots, static_proj_bytes: r.staticProjBytes,
+    static_proj_lines: r.staticProjLines, outline: r.outline, date_min: r.dateMin, date_max: r.dateMax,
+    hash_state: hexOf(r.hashState), staging_id: r.stagingId,
+  });
+  const batchSize = (r: ManifestRowInput) => Buffer.byteLength(wireRow(r)) + 1;
+  const edgeRows = (over0: Partial<ManifestRowInput>, pastEdge: number) => {
+    const base = manifestRow({ pageId: 1, occurrenceId: 1, genFrom: 1, seq: 0, text: ONE, byteStart: 0, stagingId: null });
+    const row0: ManifestRowInput = { ...base, seq: 2 ** 31, ...over0 };
+    const row1 = (pad: number): ManifestRowInput => ({ ...base, seq: 1, sourceId: 'def' + N, outline: ['x'.repeat(pad)] });
+    const pad = MAX_BATCH - 2 - batchSize(row0) - batchSize(row1(0)) + pastEdge;
+    return [row0, row1(pad)];
+  };
+  const edgeView = async (engine: BrainEngine, over0: Partial<ManifestRowInput>) => {
+    const fit = edgeRows(over0, 0);
+    const past = edgeRows(over0, 1);
+    // The JavaScript count of the two documents: the edge itself, and one byte past it.
+    expect(2 + batchSize(fit[0]!) + batchSize(fit[1]!)).toBe(MAX_BATCH);
+    expect(2 + batchSize(past[0]!) + batchSize(past[1]!)).toBe(MAX_BATCH + 1);
+    return {
+      atTheEdgeOneStatement: await outcome(() => engine.stageManifestRows(fit)),
+      onePastTheEdgeTwoStatements: await outcome(() => engine.stageManifestRows(past)),
+    };
+  };
+  const EDGE_VIEW = { atTheEdgeOneStatement: NUL_JSON_REFUSAL, onePastTheEdgeTwoStatements: OVER_INT };
+
+  // Every spelling JSON.stringify gives a number (ECMAScript Number::toString): the integers napi hands over as integers
+  // (u32, i32) and the ones it hands over as floats, fractions, exponent forms, and the two zeros.
+  const NUMBER_SPELLINGS: Array<[value: number, text: string]> = [
+    [0, '0'], [-0, '0'], [1, '1'], [-1, '-1'], [4294967295, '4294967295'], [4294967296, '4294967296'],
+    [-2147483648, '-2147483648'], [-2147483649, '-2147483649'], [10000000000, '10000000000'],
+    [Number.MAX_SAFE_INTEGER, '9007199254740991'], [Number.MIN_SAFE_INTEGER, '-9007199254740991'], [2 ** 53, '9007199254740992'],
+    [0.1, '0.1'], [1.5, '1.5'], [-1.5, '-1.5'], [123456.789, '123456.789'], [1e15, '1000000000000000'], [1e16, '10000000000000000'],
+    [1e20, '100000000000000000000'], [123456789012345680000, '123456789012345680000'], [1e21, '1e+21'], [1.5e300, '1.5e+300'],
+    [Number.MAX_VALUE, '1.7976931348623157e+308'], [1e-6, '0.000001'], [1e-7, '1e-7'], [1.5e-7, '1.5e-7'], [5e-324, '5e-324'],
+  ];
+  for (const [value, text] of NUMBER_SPELLINGS) {
+    parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${text}${Object.is(value, -0) ? ' (-0)' : ''} in an opaque field`,
+      { methods: ['stageManifestRows'] }, async (engine) => {
+        expect(JSON.stringify(value)).toBe(text);
+        const view = await edgeView(engine, { outline: [value] });
+        expect(view).toEqual(EDGE_VIEW);
+        return view;
+      });
+  }
+
+  // The same edge for a number in each opaque column, and nested in an object and an array.
+  const OPAQUE_FIELDS: Array<[string, (n: number) => Partial<ManifestRowInput>]> = [
+    ['entryState', n => ({ entryState: { fence: null, depth: n, heading: ['Intro'] } })],
+    ['protectedRegions', n => ({ protectedRegions: [{ kind: 'facts', start: 0, end: n }] })],
+    ['factsSlots', n => ({ factsSlots: [n] })],
+    ['outline', n => ({ outline: [{ level: 2, text: 'Intro', byte: n, more: [[n]] }] })],
+  ];
+  for (const [field, over] of OPAQUE_FIELDS) {
+    for (const value of [10000000000, 1e21]) {
+      parityTest(`stageManifestRows splits batches at the JavaScript byte count of the number ${JSON.stringify(value)} in ${field}`,
+        { methods: ['stageManifestRows'] }, async (engine) => {
+          const view = await edgeView(engine, over(value));
+          expect(view).toEqual(EDGE_VIEW);
+          return view;
+        });
+    }
+  }
+
+  // The same edge for the strings JSON.stringify spells: short escapes, \u00XX control characters, characters it leaves
+  // raw (U+2028, DEL, non-ASCII, a solidus), and an object key.
+  const STRING_SPELLINGS: Array<[name: string, value: string]> = [
+    ['quote and backslash', '"\\'], ['solidus', 'a/b'], ['short escapes', '\b\f\n\r\t'], ['control characters', '\u0001\u001f'],
+    ['DEL', '\u007f'], ['line and paragraph separators', '  '], ['two-byte and three-byte characters', 'é€'],
+    ['four-byte character', '😀'], ['noncharacters', '￿﷐'],
+  ];
+  for (const [name, value] of STRING_SPELLINGS) {
+    parityTest(`stageManifestRows splits batches at the JavaScript byte count of a string with ${name} in an opaque field`,
+      { methods: ['stageManifestRows'] }, async (engine) => {
+        const view = await edgeView(engine, { outline: [value, { [value]: 1 }] });
+        expect(view).toEqual(EDGE_VIEW);
+        return view;
+      });
+  }
 
   parityTest('refreshPageBody refuses a NUL in any text with 22021, also for a page that is not there', { methods: ['putPage', 'refreshPageBody'] }, async (engine) => {
     await engine.putPage('notes/a', { type: 'note', title: 'A', compiled_truth: 'x', frontmatter: {} });
