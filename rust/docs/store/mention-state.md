@@ -36,9 +36,11 @@ revision before they read a revision as a uuid; `upsertPageMentionState` then ch
 for a NUL and reads it as a bigint, so a NUL in the source or a revision beats a malformed generation, and a malformed generation
 beats a malformed revision (the SQL casts a revision only when the statement runs). It refuses a malformed generation as
 `invalid_argument` where Postgres says 22P02, and does not check the page ids against `integer[]`. `applyGazetteerEntryChanges` checks the source and each removed and added name and
-slug. `scrubPurgedGazetteerEntries` checks the source, then each slug, also for an empty slug list. The Rust engine arm serves none of
-these members (the SQL is in `src/core/mentions/pass.ts`), so `tests/mention_state.rs` pins them, not a parity case; the
-`deletePurgedNameStoreRows` route that reaches the scrub is compared by `test/engine-parity/page-purge-scrubs-direct.test.ts`.
+slug. `scrubPurgedGazetteerEntries` checks the source, then each slug, also for an empty slug list. The Rust engine arm serves the mention
+pass's reads (`listMentionSourceIds` and the others in `src/core/rust-engine/store-members/mention-pass.ts`), but no TypeScript
+member calls the first four store methods above: the mention pass's writes run their own SQL in `src/core/mentions/pass.ts`.
+So `tests/mention_state.rs` pins them, not a parity case. Only `deletePurgedNameStoreRows` reaches
+`scrubPurgedGazetteerEntries`, and `test/engine-parity/page-purge-scrubs-direct.test.ts` compares that route.
 
 ## Semantics
 
