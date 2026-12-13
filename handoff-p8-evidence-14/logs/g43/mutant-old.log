@@ -1,0 +1,18 @@
+=== process: 3 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/persistence.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: write journal > a lifecycle receipt is stored, read back by (writer, request id), and a second one with the same id is refused [180.61ms]
+[pglite arm] test/engine-parity/persistence.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/persistence.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/persistence.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 37 filtered out
+ 0 fail
+ 16 expect() calls
+Ran 1 test across 1 file. [3.62s]
+=== TOTAL: 1 pass, 0 fail, rc=0 (3 shared + 0 serial processes)

@@ -1,0 +1,88 @@
+=== process: 3 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/persistence.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+543 |     const otherRequest = await engine.readTopologyChange(WRITER, OTHER_TOKEN);
+544 |     const duplicate = await engine.insertTopologyChange(lifecycleRow(source!.incarnation)).then(() => 'stored', (error: { code?: unknown; constraint?: unknown; constraint_name?: unknown }) =>
+545 |       ({ code: error.code, constraint: error.constraint_name ?? error.constraint }));
+546 |     const answers = { before, inserted: topologyView(inserted, source!.incarnation), read: topologyView(read, source!.incarnation),
+547 |       sameRow: read?.id === inserted.id, otherWriter, otherRequest, duplicate };
+548 |     expect(answers).toMatchObject({ before: null, sameRow: true, otherWriter: null, otherRequest: null, duplicate: { code: '23505', constraint: 'persistence_topology_changes_principal_id_request_id_key' } });
+                          ^
+error: [rust] expect(received).toMatchObject(expected)
+
+  {
+    "before": null,
+    "duplicate": {
+-     "code": "23505",
+-     "constraint": "persistence_topology_changes_principal_id_request_id_key",
++     "code": "constraint_violation",
++     "constraint": undefined,
++   },
++   "inserted": {
++     "digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
++     "idIsUuid": true,
++     "incarnation": true,
++     "intentBytes": 34,
++     "operation": "remove",
++     "outcome": {
++       "operation": "remove",
++       "source_id": "default",
++     },
++     "principal": "d0000000-0000-4000-8000-0000000000d1",
++     "recovery": {
++       "step": 1,
++     },
++     "recoveryBytes": 12,
++     "request": "b0000000-0000-4000-8000-0000000000b1",
++     "source": "default",
++     "state": "recovering",
++     "terminalBytes": 4096,
++     "worktrees": [],
+    },
+    "otherRequest": null,
+    "otherWriter": null,
++   "read": {
++     "digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
++     "idIsUuid": true,
++     "incarnation": true,
++     "intentBytes": 34,
++     "operation": "remove",
++     "outcome": {
++       "operation": "remove",
++       "source_id": "default",
++     },
++     "principal": "d0000000-0000-4000-8000-0000000000d1",
++     "recovery": {
++       "step": 1,
++     },
++     "recoveryBytes": 12,
++     "request": "b0000000-0000-4000-8000-0000000000b1",
++     "source": "default",
++     "state": "recovering",
++     "terminalBytes": 4096,
++     "worktrees": [],
++   },
+    "sameRow": true,
+  }
+
+- Expected  - 2
++ Received  + 44
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/persistence.test.ts:548:21)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: write journal > a lifecycle receipt is stored, read back by (writer, request id), and a second one with the same id is refused [178.82ms]
+[pglite arm] test/engine-parity/persistence.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/persistence.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/persistence.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 37 filtered out
+ 1 fail
+ 10 expect() calls
+Ran 1 test across 1 file. [3.55s]
+=== TOTAL: 0 pass, 1 fail, rc=1 (3 shared + 0 serial processes)

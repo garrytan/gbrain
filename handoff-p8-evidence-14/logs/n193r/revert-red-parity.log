@@ -1,0 +1,153 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/exact-identity-nul.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a NUL byte in an exact identity probe > a NUL in any bound text parameter refuses with 22021 and the exact Postgres message [231.85ms]
+(pass) engine parity: a NUL byte in an exact identity probe > with emailsOnly a NUL in titleRaw or a phone is never bound, and the read answers [] [107.70ms]
+(pass) engine parity: a NUL byte in an exact identity probe > with no probe arm a NUL in a source id is never bound, and the read answers [] [99.67ms]
+101 |       perSourceIdWithAnArm: await read(engine, { titleRaw: 'Alice' }, typesOf(badSource)),
+102 |       perSourceIdWithNoArm: await read(engine, {}, typesOf(badSource)),
+103 |       perSourceTypesWithAnArm: await read(engine, { titleRaw: 'Alice' }, typesOf(badSourceTypes)),
+104 |       perSourceTypesWithNoArm: await read(engine, {}, typesOf(badSourceTypes)),
+105 |     };
+106 |     expect(view).toEqual({
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "perSourceIdWithAnArm": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "perSourceIdWithNoArm": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "perSourceTypesWithAnArm": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "perSourceTypesWithNoArm": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "typesEmailsOnly": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "typesWithAnArm": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+    "typesWithNoArm": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "value": [],
+    },
+  }
+
+- Expected  - 14
++ Received  + 7
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/exact-identity-nul.test.ts:106:18)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in an exact identity probe > a NUL in the type filter is bound whatever the probes are, and refuses with 22021 and the exact Postgres message [109.76ms]
+120 |       type: await find(['alice example'], ['default'], ['per\u0000son']),
+121 |       noTitles: await find([], ['def\u0000ault'], ['per\u0000son']),
+122 |       noSources: await find(['al\u0000ice example'], [], ['per\u0000son']),
+123 |       noTypes: await find(['al\u0000ice example'], ['def\u0000ault'], []),
+124 |     };
+125 |     expect(view).toEqual({
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "noSources": {
+      "value": [],
+    },
+    "noTitles": {
+      "value": [],
+    },
+    "noTypes": {
+      "value": [],
+    },
+    "source": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "findPagesByTitles: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "title": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "findPagesByTitles: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "type": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "findPagesByTitles: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+  }
+
+- Expected  - 6
++ Received  + 6
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/exact-identity-nul.test.ts:125:18)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in an exact identity probe > findPagesByTitles: a NUL in a title, source or type refuses with 22021; an empty list answers [] before anything is bound [109.04ms]
+134 |     const view = {
+135 |       sourceId: await outcome(() => engine.readCanonicalTwin('def\u0000ault', 'people/alice-example')),
+136 |       slug: await outcome(() => engine.readCanonicalTwin('default', 'people/al\u0000ice-example')),
+137 |       clean: await outcome(() => engine.readCanonicalTwin('default', 'people/alice-example')),
+138 |     };
+139 |     expect(view).toEqual({ sourceId: NUL_REFUSAL, slug: NUL_REFUSAL, clean: { value: [] } });
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "clean": {
+      "value": [],
+    },
+    "slug": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "readCanonicalTwin: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+    "sourceId": {
+-     "code": "22021",
+-     "message": "invalid byte sequence for encoding "UTF8": 0x00",
++     "code": "invalid_argument",
++     "message": "readCanonicalTwin: invalid byte sequence for encoding "UTF8": 0x00",
+    },
+  }
+
+- Expected  - 4
++ Received  + 4
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/exact-identity-nul.test.ts:139:18)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) engine parity: a NUL byte in an exact identity probe > readCanonicalTwin: a NUL in the source id or the slug refuses with 22021 and the exact Postgres message [99.34ms]
+[pglite arm] test/engine-parity/exact-identity-nul.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/exact-identity-nul.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/exact-identity-nul.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 3 fail
+ 48 expect() calls
+Ran 6 tests across 1 file. [4.27s]
+=== TOTAL: 3 pass, 3 fail, rc=1 (1 shared + 0 serial processes)

@@ -1,0 +1,1 @@
+check-silent-read-catches: ok (2244 sites in 1732 files: catch_empty 1238, promise_catch_empty 445, capability_refusal_swallowed 561)

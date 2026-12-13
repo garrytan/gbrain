@@ -1,0 +1,3 @@
+rc=0
+[rust arm] test/engine-parity/raw-sql.test.ts: 0 equal to PGLite, 5 stopped on a typed refusal, 0 expected divergences
+=== TOTAL: 15 pass, 0 fail, rc=0 (3 shared + 0 serial processes)

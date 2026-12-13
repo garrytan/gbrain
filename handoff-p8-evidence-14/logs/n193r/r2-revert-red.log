@@ -1,0 +1,22 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 57.40s
+     Running tests/entity_identities.rs (target/debug/build/gbrain-store/2b3e22be4df2a106/out/entity_identities-2b3e22be4df2a106)
+
+running 1 test
+test an_identity_decision_binds_its_texts_after_the_revision_check_in_statement_order ... FAILED
+
+failures:
+
+---- an_identity_decision_binds_its_texts_after_the_revision_check_in_statement_order stdout ----
+
+thread 'an_identity_decision_binds_its_texts_after_the_revision_check_in_statement_order' (1029757) panicked at crates/gbrain-store/tests/entity_identities.rs:594:9:
+{"evidence":["a\u0000"]}: StoreError { code: "unsupported_unicode_escape", message: "unsupported Unicode escape sequence" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    an_identity_decision_binds_its_texts_after_the_revision_check_in_statement_order
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.04s
+
+error: test failed, to rerun pass `-p gbrain-store --test entity_identities`

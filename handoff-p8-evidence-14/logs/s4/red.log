@@ -1,0 +1,47 @@
+bun test v1.4.5 (a7733435c)
+
+test/search/fact-reserve-capability-refusal.test.ts:
+  Setting up brain schema (v350)...
+(pass) applyFactsBlock with a refused slot-window read (pglite) > an engine that serves the read returns the dated facts [59.71ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > a refused engine capability rejects with the refusal [31.11ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > any other lookup error still returns the dated facts [26.67ms]
+78 | 
+79 |     // The entity-page read that names a fact's page (`listReadableEntityPages`) follows the same rule: a refusal used to
+80 |     // become an empty set, so the facts came back without their page and the search looked healthy.
+81 |     test('a refused entity-page read rejects with the refusal', async () => {
+82 |       await expect(block(rejecting(engine, 'listReadableEntityPages', () => capabilityMissing('pages', 'listReadableEntityPages'))))
+83 |         .rejects.toMatchObject({ code: 'engine_capability_missing' });
+                      ^
+error: expect(received).rejects.toMatchObject(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:83:18)
+(fail) applyFactsBlock with a refused slot-window read (pglite) > a refused entity-page read rejects with the refusal [26.08ms]
+(pass) applyFactsBlock with a refused slot-window read (pglite) > any other entity-page read error still returns the dated facts [24.77ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) applyFactsBlock with a refused slot-window read (postgres) > an engine that serves the read returns the dated facts [35.24ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > a refused engine capability rejects with the refusal [9.77ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > any other lookup error still returns the dated facts [13.80ms]
+78 | 
+79 |     // The entity-page read that names a fact's page (`listReadableEntityPages`) follows the same rule: a refusal used to
+80 |     // become an empty set, so the facts came back without their page and the search looked healthy.
+81 |     test('a refused entity-page read rejects with the refusal', async () => {
+82 |       await expect(block(rejecting(engine, 'listReadableEntityPages', () => capabilityMissing('pages', 'listReadableEntityPages'))))
+83 |         .rejects.toMatchObject({ code: 'engine_capability_missing' });
+                      ^
+error: expect(received).rejects.toMatchObject(expected)
+
+Expected promise that rejects
+Received promise that resolved: Promise { <resolved> }
+
+      at <anonymous> (/var/tmp/p8/wt/test/search/fact-reserve-capability-refusal.test.ts:83:18)
+(fail) applyFactsBlock with a refused slot-window read (postgres) > a refused entity-page read rejects with the refusal [18.49ms]
+(pass) applyFactsBlock with a refused slot-window read (postgres) > any other entity-page read error still returns the dated facts [13.81ms]
+
+ 8 pass
+ 2 fail
+ 10 expect() calls
+Ran 10 tests across 1 file. [3.84s]

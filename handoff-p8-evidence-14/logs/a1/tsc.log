@@ -1,0 +1,6 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+test/engine-parity/raw-sql.test.ts(363,62): error TS2769: No overload matches this call.
+  The last overload gave the following error.
+    Argument of type 'Record<string, unknown>' is not assignable to parameter of type '{ [k: string]: { held: string | undefined; legacy: boolean; active: boolean; }; }'.
+      'string' index signatures are incompatible.
+        Type 'unknown' is not assignable to type '{ held: string | undefined; legacy: boolean; active: boolean; }'.

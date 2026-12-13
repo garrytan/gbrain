@@ -1,0 +1,137 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/raw-sql.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+{
+ "countFalseStampedChunks": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"chars\":0}}"
+ },
+ "countFalseStampedChunks (deadline)": {
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"chars\":0}}"
+ },
+ "clearFalseStampedSignatures": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "clearFalseStampedSignatures (deadline)": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "measureRestampOnlyChunks": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"chunks\":0,\"chars\":0}}"
+ },
+ "measureRestampOnlyChunks (deadline)": {
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"chunks\":0,\"chars\":0}}"
+ },
+ "invalidateStaleSignatureEmbeddingsGuarded": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "invalidateStaleSignatureEmbeddingsGuarded (deadline)": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "hasSignatureDrift": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":true}"
+ },
+ "hasSignatureDrift (deadline)": {
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":false}"
+ },
+ "runContentDriftSweep": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"scope\":\"all\",\"column\":\"embedding_wdl8\",\"state\":\"complete\",\"checked\":1,\"drifted\":0,\"batches\":2,\"cursor\":0,\"last_completed_at\":\"2026-12-12T23:07:04.926"
+ },
+ "runContentDriftSweep (deadline)": {
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"scope\":\"all\",\"column\":\"embedding\",\"state\":\"failed\",\"checked\":0,\"drifted\":0,\"batches\":0,\"cursor\":0,\"last_completed_at\":null,\"error\":\"The read was not "
+ },
+ "restampCurrentSpaceSignatures": {
+  "legacy": false,
+  "active": false,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"rejected\":0,\"capped\":false,\"max_pages\":500,\"scanned\":1,\"cursor\":0,\"failed_runs\":0}}"
+ },
+ "restampCurrentSpaceSignatures (deadline)": {
+  "legacy": false,
+  "active": false,
+  "result": "{\"error\":\"57014\"}"
+ },
+ "resolveProvenanceStamp": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"signature\":\"fixture-provider:embedding-v1:8\",\"column\":\"embedding_wdl8\"}}"
+ },
+ "resolveProvenanceStamp (deadline)": {
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"signature\":\"fixture-provider:embedding-v1:8\",\"column\":\"embedding\"}}"
+ },
+ "embedStalePages": {
+  "legacy": false,
+  "active": false,
+  "result": "{\"value\":{\"embedded\":0,\"pagesProcessed\":0,\"aborted\":false}}"
+ },
+ "embedStalePages (deadline)": {
+  "legacy": false,
+  "active": false,
+  "result": "{\"value\":{\"embedded\":0,\"pagesProcessed\":0,\"aborted\":false}}"
+ },
+ "readEmbedBacklog": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{}}"
+ },
+ "readEmbedBacklog (deadline)": {
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{}}"
+ },
+ "prepareEmbeddingProjections": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"rebuilt\":0,\"blocked\":1}}"
+ },
+ "prepareEmbeddingProjections (deadline)": {
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"rebuilt\":0,\"blocked\":1}}"
+ },
+ "countArchivedEmbeddingWork": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "countArchivedEmbeddingWork (deadline)": {
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":0}"
+ }
+}
+(pass) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > no write path names the legacy column when the read deadline ends its config read [5843.21ms]
+[pglite arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 1 pass
+ 6 filtered out
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [9.17s]

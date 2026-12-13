@@ -1,0 +1,72 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/zz-scratch-n193r.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+PROBE {"stale":{"value":{"upserted":0,"removed":0,"linked":0,"unlinked":0,"stale":true}},"remove":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"id":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"group":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"entity":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"decidedBy":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"home":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"blob":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"canonSrc":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"canonSlug":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"decidedAt":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"verdict":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"origin":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"members":{"code":"22P05","message":"unsupported Unicode escape sequence"},"evidence":{"code":"22P05","message":"unsupported Unicode escape sequence"},"autoUnlink":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"autoLink":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"autoLinkSrc":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"}}
+PROBE {"stale":{"value":{"upserted":0,"removed":0,"linked":0,"unlinked":0,"stale":true}},"remove":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"id":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"group":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"entity":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"decidedBy":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"home":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"blob":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"canonSrc":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"canonSlug":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"decidedAt":{"value":{"upserted":1,"removed":0,"linked":1,"unlinked":0}},"verdict":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"origin":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"members":{"code":"22P05","message":"unsupported Unicode escape sequence"},"evidence":{"code":"22P05","message":"unsupported Unicode escape sequence"},"autoUnlink":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"autoLink":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"},"autoLinkSrc":{"code":"22021","message":"invalid byte sequence for encoding \"UTF8\": 0x00"}}
+30 |   const message = messageOf(error);
+31 |   if (code === 'internal_error') {
+32 |     throw new Error(`a panic-derived internal_error is not an input rejection: ${message}`, { cause: error });
+33 |   }
+34 |   if (code === 'engine_capability_missing' || message.includes(REFUSAL_MARK)) {
+35 |     throw new Error(`${REFUSAL_MARK}: ${message}`, { cause: error });
+                   ^
+error: [rust] typed refusal is a parity failure: This brain's engine does not support applyIdentityDecisions yet (it needs the pages capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at rejectionOf (/var/tmp/p8/wt/test/helpers/parity-rejections.ts:35:15)
+      at settleRejectionExact (/var/tmp/p8/wt/test/helpers/parity-rejections.ts:67:33)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/zz-scratch-n193r.test.ts:9:21)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/zz-scratch-n193r.test.ts:22:20)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support applyIdentityDecisions yet (it needs the pages capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=applyIdentityDecisions capability=pages outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "pages",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/p8/wt/src/core/ops/contract.ts:206:13)
+      at refuse (/var/tmp/p8/wt/src/core/rust-engine.ts:913:29)
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:336:64)
+      at settleRejectionExact (/var/tmp/p8/wt/test/helpers/parity-rejections.ts:65:19)
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/zz-scratch-n193r.test.ts:9:21)
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/zz-scratch-n193r.test.ts:22:20)
+      at async checkRustArm (/var/tmp/p8/wt/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/p8/wt/test/engine-parity/harness.ts:426:19)
+(fail) scratch > probe [236.99ms]
+[pglite arm] test/engine-parity/zz-scratch-n193r.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-scratch-n193r.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-scratch-n193r.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 1 fail
+ 3 expect() calls
+Ran 1 test across 1 file. [3.61s]
+=== TOTAL: 0 pass, 1 fail, rc=1 (1 shared + 0 serial processes)

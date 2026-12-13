@@ -1,0 +1,16 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/raw-sql.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > the write resolver ignores a read deadline and throws when a deadline ends its config read [1.62ms]
+(pass) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > no write path names the legacy column when the read deadline ends its config read [24249.50ms]
+[pglite arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 2 pass
+ 6 filtered out
+ 0 fail
+ 13 expect() calls
+Ran 2 tests across 1 file. [27.55s]

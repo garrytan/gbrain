@@ -1,0 +1,259 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/raw-sql.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+{
+ "countFalseStampedChunks": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"chars\":0}}"
+ },
+ "countFalseStampedChunks (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"chars\":0}}"
+ },
+ "clearFalseStampedSignatures": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "clearFalseStampedSignatures (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "measureRestampOnlyChunks": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"chunks\":0,\"chars\":0}}"
+ },
+ "measureRestampOnlyChunks (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"chunks\":0,\"chars\":0}}"
+ },
+ "invalidateStaleSignatureEmbeddingsGuarded": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":1}"
+ },
+ "invalidateStaleSignatureEmbeddingsGuarded (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "hasSignatureDrift": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":false}"
+ },
+ "hasSignatureDrift (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":false}"
+ },
+ "runContentDriftSweep": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"scope\":\"all\",\"column\":\"embedding_wdl8\",\"state\":\"complete\",\"checked\":2,\"drifted\":0,\"batches\":2,\"cursor\":0,\"last_completed_at\":\"2026-12-12T23:13:57.784"
+ },
+ "runContentDriftSweep (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"scope\":\"all\",\"column\":\"embedding\",\"state\":\"failed\",\"checked\":0,\"drifted\":0,\"batches\":0,\"cursor\":0,\"last_completed_at\":null,\"error\":\"The read was not "
+ },
+ "restampCurrentSpaceSignatures": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"rejected\":0,\"capped\":false,\"max_pages\":500,\"scanned\":2,\"cursor\":0,\"failed_runs\":0}}"
+ },
+ "restampCurrentSpaceSignatures (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"rejected\":0,\"capped\":false,\"max_pages\":500,\"scanned\":0,\"cursor\":0,\"failed_runs\":1,\"error\":\"The read was not sent: its deadline p"
+ },
+ "resolveProvenanceStamp": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"signature\":\"fixture-provider:embedding-v1:8\",\"column\":\"embedding_wdl8\"}}"
+ },
+ "resolveProvenanceStamp (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"signature\":\"fixture-provider:embedding-v1:8\",\"column\":\"embedding\"}}"
+ },
+ "embedStalePages": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"embedded\":1,\"pagesProcessed\":1,\"aborted\":false}}"
+ },
+ "embedStalePages (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": true,
+  "result": "{\"value\":{\"embedded\":1,\"pagesProcessed\":1,\"aborted\":false}}"
+ },
+ "readEmbedBacklog": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{}}"
+ },
+ "readEmbedBacklog (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{}}"
+ },
+ "prepareEmbeddingProjections": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"rebuilt\":0,\"blocked\":0}}"
+ },
+ "prepareEmbeddingProjections (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"rebuilt\":0,\"blocked\":0}}"
+ },
+ "countArchivedEmbeddingWork": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "countArchivedEmbeddingWork (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":0}"
+ }
+}
+332 |       const got = Object.fromEntries(Object.entries(observed).map(([key, o]) => {
+333 |         const { held: h, legacy, active } = o as { held?: string; legacy: boolean; active: boolean };
+334 |         return [key, key.endsWith('(deadline)') ? { held: h, legacy } : { held: h, legacy, active }];
+335 |       }));
+336 |       console.log(JSON.stringify(observed, null, 1));
+337 |       expect(got).toEqual(expected);
+                        ^
+error: expect(received).toEqual(expected)
+
+@@ -13,38 +13,38 @@
+      "held": undefined,
+      "legacy": false,
+    },
+    "countArchivedEmbeddingWork (deadline)": {
+      "held": "held",
+-     "legacy": false,
++     "legacy": true,
+    },
+    "countFalseStampedChunks": {
+      "active": true,
+      "held": undefined,
+      "legacy": false,
+    },
+    "countFalseStampedChunks (deadline)": {
+      "held": "held",
+-     "legacy": false,
++     "legacy": true,
+    },
+    "embedStalePages": {
+      "active": true,
+      "held": undefined,
+      "legacy": false,
+    },
+    "embedStalePages (deadline)": {
+      "held": "held",
+-     "legacy": false,
++     "legacy": true,
+    },
+    "hasSignatureDrift": {
+      "active": true,
+      "held": undefined,
+      "legacy": false,
+    },
+    "hasSignatureDrift (deadline)": {
+      "held": "held",
+-     "legacy": false,
++     "legacy": true,
+    },
+    "invalidateStaleSignatureEmbeddingsGuarded": {
+      "active": true,
+      "held": undefined,
+      "legacy": false,
+@@ -58,38 +58,38 @@
+      "held": undefined,
+      "legacy": false,
+    },
+    "measureRestampOnlyChunks (deadline)": {
+      "held": "held",
+-     "legacy": false,
++     "legacy": true,
+    },
+    "prepareEmbeddingProjections": {
+      "active": true,
+      "held": undefined,
+      "legacy": false,
+    },
+    "prepareEmbeddingProjections (deadline)": {
+      "held": "held",
+-     "legacy": false,
++     "legacy": true,
+    },
+    "readEmbedBacklog": {
+      "active": true,
+      "held": undefined,
+      "legacy": false,
+    },
+    "readEmbedBacklog (deadline)": {
+      "held": "held",
+-     "legacy": false,
++     "legacy": true,
+    },
+    "resolveProvenanceStamp": {
+      "active": true,
+      "held": undefined,
+      "legacy": false,
+    },
+    "resolveProvenanceStamp (deadline)": {
+      "held": "held",
+-     "legacy": false,
++     "legacy": true,
+    },
+    "restampCurrentSpaceSignatures": {
+      "active": true,
+      "held": undefined,
+      "legacy": false,
+@@ -103,8 +103,8 @@
+      "held": undefined,
+      "legacy": false,
+    },
+    "runContentDriftSweep (deadline)": {
+      "held": "held",
+-     "legacy": false,
++     "legacy": true,
+    },
+  }
+
+- Expected  - 9
++ Received  + 9
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/raw-sql.test.ts:337:19)
+(fail) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > no write path names the legacy column when the read deadline ends its config read [17261.10ms]
+[pglite arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 0 pass
+ 6 filtered out
+ 1 fail
+ 2 expect() calls
+Ran 1 test across 1 file. [20.54s]

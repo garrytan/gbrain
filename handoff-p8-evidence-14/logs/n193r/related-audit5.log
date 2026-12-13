@@ -1,0 +1,672 @@
+=== process: 14 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/n3-sql-move-parity.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) N3 read statements before and after the move (pglite) > alias fan-out reads: case-sensitive aliases, a title, alias names, sibling aliases [13.06ms]
+(pass) N3 read statements before and after the move (pglite) > belief coverage sources and the search-vector row counts [6.25ms]
+(pass) N3 read statements before and after the move (pglite) > export reads: page keys under each filter, ledger size, withdrawals, page rows with tags, normalized fence lines [24.77ms]
+(pass) N3 read statements before and after the move (pglite) > page-body reads: head, manifest rows, meta, outline, forced cuts, version bytes, folder-rule sources [20.70ms]
+(pass) N3 read statements before and after the move (pglite) > version tiers, replacing writers and page types [7.41ms]
+(pass) N3 read statements before and after the move (pglite) > withdrawal discovery: the five reads that moved [20.27ms]
+(pass) N3 read statements before and after the move (pglite) > jobs health reads: every signal, window, status and lock the queue checks read [30.00ms]
+(pass) N3 read statements before and after the move (pglite) > every moved read site has a case [0.07ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) N3 read statements before and after the move (postgres) > alias fan-out reads: case-sensitive aliases, a title, alias names, sibling aliases [7.80ms]
+(pass) N3 read statements before and after the move (postgres) > belief coverage sources and the search-vector row counts [3.43ms]
+(pass) N3 read statements before and after the move (postgres) > export reads: page keys under each filter, ledger size, withdrawals, page rows with tags, normalized fence lines [17.74ms]
+(pass) N3 read statements before and after the move (postgres) > page-body reads: head, manifest rows, meta, outline, forced cuts, version bytes, folder-rule sources [14.14ms]
+(pass) N3 read statements before and after the move (postgres) > version tiers, replacing writers and page types [5.06ms]
+(pass) N3 read statements before and after the move (postgres) > withdrawal discovery: the five reads that moved [14.17ms]
+(pass) N3 read statements before and after the move (postgres) > jobs health reads: every signal, window, status and lock the queue checks read [23.72ms]
+(pass) N3 read statements before and after the move (postgres) > every moved read site has a case [0.05ms]
+
+test/entity-duplicates-finder.test.ts:
+  Setting up brain schema (v350)...
+(pass) pglite > cross-source groups > a shared email and the same name in two sources is likely, never clean, and the evidence names the key type only [117.67ms]
+(pass) pglite > cross-source groups > a declared id keys a group; the same field undeclared does not [61.06ms]
+(pass) pglite > cross-source groups > placeholders are never keys: 0, all zeros, empty and placeholder words [69.98ms]
+(pass) pglite > cross-source groups > a key value on more than five pages is crowded: never a key, only counted [66.70ms]
+(pass) pglite > cross-source groups > one key on two different names is a conflict, never a group [57.98ms]
+(pass) pglite > cross-source groups > a suffix keeps a parent and child apart even with a shared email [56.09ms]
+(pass) pglite > cross-source groups > a chain through a shared key never joins two different names into clean groups [61.38ms]
+(pass) pglite > cross-source groups > the same name with no shared key across sources is weak [52.89ms]
+(pass) pglite > cross-source groups > company pages group by a declared id the same way [53.95ms]
+(pass) pglite > cross-source groups > a person and a company never group [53.14ms]
+(pass) pglite > name folds > both folds fold the letters NFKD leaves whole, capitals included [40.42ms]
+(pass) pglite > name folds > in a company name a run of single letters folds as one word, so a dotted legal suffix matches the plain one [53.45ms]
+(pass) pglite > name folds > Søndergaard and Sondergaard with a shared declared id are one clean group, not a conflict [56.08ms]
+(pass) pglite > evidence lists every key type > every shared key type, and every key type the members carry with different values; a different declared id beside only contact keys is a conflict [53.44ms]
+(pass) pglite > evidence lists every key type > values that overlap are not a difference, and placeholders and one-sided keys are ignored [53.94ms]
+(pass) pglite > conflicting-key veto > rule A: a shared LinkedIn path plus a shared email is clean [53.52ms]
+(pass) pglite > conflicting-key veto > a shared email with different GitHub logins is a conflict, never proposed, with the veto kept [53.52ms]
+(pass) pglite > conflicting-key veto > rule A: a shared X handle alone is likely, never clean [52.73ms]
+(pass) pglite > conflicting-key veto > different LinkedIn profiles beside a shared email are a conflict [52.60ms]
+(pass) pglite > conflicting-key veto > different GitHub logins veto clean; a shared declared id keeps the pair likely [52.91ms]
+(pass) pglite > conflicting-key veto > the same name with no shared key and different GitHub logins is a conflict, not weak [53.20ms]
+(pass) pglite > conflicting-key veto > the same LinkedIn profile written two ways is a shared exclusive key [52.37ms]
+(pass) pglite > conflicting-key veto > a different X handle is a review flag, not a veto [52.24ms]
+(pass) pglite > conflicting-key veto > a different email is not a veto [52.02ms]
+(pass) pglite > role and household addresses > a shared role or household address is tagged, not dropped; plus-tags and dots are not stripped [65.65ms]
+(pass) pglite > other pages that carry a shared contact key > each shared contact or handle key counts the other pages carrying it, split by same and other name, never naming them [59.51ms]
+(pass) pglite > phone numbers > a phone written two ways is one contact key, compared as digits [51.96ms]
+(pass) pglite > phone numbers > all zeros and too-short numbers are never keys [58.18ms]
+(pass) pglite > phone numbers > a number on more than five pages is crowded [66.83ms]
+(pass) pglite > GitHub URLs > every reserved GitHub name is a lowercase login-shaped word, since the github key compares a lowercased login against the set [38.53ms]
+(pass) pglite > GitHub URLs > route words GitHub serves its own pages at (enterprises, watching, customer-stories) and the deleted-user placeholder give no key [64.47ms]
+(pass) pglite > GitHub URLs > a login GitHub still serves as a profile stays a key, even when it looks like a route word [50.34ms]
+(pass) pglite > GitHub URLs > a URL under a path GitHub reserves (orgs, sponsors, settings and the like) names no login and gives no key [56.53ms]
+(pass) pglite > company domains > a company website or domain is a contact key; a free-mail domain never is [59.30ms]
+(pass) pglite > company domains > rule A: a company pair sharing a LinkedIn company path is clean [52.14ms]
+(pass) pglite > company domains > two same-name companies on one LinkedIn company page with different domains are likely, not clean [59.68ms]
+(pass) pglite > company domains > a person page has no domain key [53.78ms]
+(pass) pglite > LinkedIn profile URLs > a malformed profile path with an empty id gives no key, so two pages carrying it never match on it [65.91ms]
+(pass) pglite > LinkedIn profile URLs > two legacy /pub/ profiles with one name but different ids are different keys, never clean [53.39ms]
+(pass) pglite > LinkedIn profile URLs > the same legacy /pub/ profile in two sources is one exclusive key [53.68ms]
+(pass) pglite > the union of clean groups that share a page > a union with one page per source and no veto is one clean group [57.49ms]
+(pass) pglite > the union of clean groups that share a page > a bridge page that joins two pages of one source sends the union to review [57.74ms]
+(pass) pglite > the union of clean groups that share a page > a union never joins two pages one of them declares distinct_from the other [56.46ms]
+(pass) pglite > the union of clean groups that share a page > a veto between two pages of the union sends it to review [55.57ms]
+(pass) pglite > same-source groups > legacy accent spellings of one name group as likely [56.76ms]
+(pass) pglite > same-source groups > a root-level copy and an agent-wiki copy group with people/<x> [57.54ms]
+(pass) pglite > same-source groups > two same-name pages of one source in a cross-source group also group in their source [58.64ms]
+(pass) pglite > same-source groups > distinct_from keeps two pages apart [52.42ms]
+(pass) pglite > same-source groups > a one-word first-name page beside exactly one full name is thin [51.63ms]
+(pass) pglite > same-source groups > a first-name page beside two full names with that first name is nothing [57.91ms]
+(pass) pglite > preview only > group ids are stable across runs and the finder writes nothing [65.91ms]
+(pass) pglite > schema pack declares identity keys > a page type may carry identity_keys [42.04ms]
+(pass) pglite > matchers are pluggable > an added matcher contributes groups next to the defaults, and the finder stamps its name on the evidence [55.71ms]
+(pass) pglite > matchers are pluggable > only the built-in shared-key rule can make a group clean; an added matcher is held at likely [53.55ms]
+(pass) pglite > gbrain dedupe --preview --json > prints the versioned contract with exactly these keys [55.58ms]
+(pass) pglite > gbrain dedupe --preview --json > the human list tells the owner how to clear a veto [54.77ms]
+(pass) pglite > gbrain dedupe --preview --json > --kind and --source narrow the groups, and the command writes nothing [65.26ms]
+(pass) pglite > entity_duplicates doctor check > ok on a brain with no duplicates [51.46ms]
+(pass) pglite > entity_duplicates doctor check > warns with counts by kind and never prints a key value [122.69ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres > cross-source groups > a shared email and the same name in two sources is likely, never clean, and the evidence names the key type only [107.54ms]
+(pass) postgres > cross-source groups > a declared id keys a group; the same field undeclared does not [112.92ms]
+(pass) postgres > cross-source groups > placeholders are never keys: 0, all zeros, empty and placeholder words [108.05ms]
+(pass) postgres > cross-source groups > a key value on more than five pages is crowded: never a key, only counted [97.35ms]
+(pass) postgres > cross-source groups > one key on two different names is a conflict, never a group [102.93ms]
+(pass) postgres > cross-source groups > a suffix keeps a parent and child apart even with a shared email [102.38ms]
+(pass) postgres > cross-source groups > a chain through a shared key never joins two different names into clean groups [90.84ms]
+(pass) postgres > cross-source groups > the same name with no shared key across sources is weak [94.00ms]
+(pass) postgres > cross-source groups > company pages group by a declared id the same way [89.94ms]
+(pass) postgres > cross-source groups > a person and a company never group [85.99ms]
+(pass) postgres > name folds > both folds fold the letters NFKD leaves whole, capitals included [66.24ms]
+(pass) postgres > name folds > in a company name a run of single letters folds as one word, so a dotted legal suffix matches the plain one [126.74ms]
+(pass) postgres > name folds > Søndergaard and Sondergaard with a shared declared id are one clean group, not a conflict [92.35ms]
+(pass) postgres > evidence lists every key type > every shared key type, and every key type the members carry with different values; a different declared id beside only contact keys is a conflict [88.66ms]
+(pass) postgres > evidence lists every key type > values that overlap are not a difference, and placeholders and one-sided keys are ignored [88.16ms]
+(pass) postgres > conflicting-key veto > rule A: a shared LinkedIn path plus a shared email is clean [85.87ms]
+(pass) postgres > conflicting-key veto > a shared email with different GitHub logins is a conflict, never proposed, with the veto kept [86.02ms]
+(pass) postgres > conflicting-key veto > rule A: a shared X handle alone is likely, never clean [88.01ms]
+(pass) postgres > conflicting-key veto > different LinkedIn profiles beside a shared email are a conflict [94.35ms]
+(pass) postgres > conflicting-key veto > different GitHub logins veto clean; a shared declared id keeps the pair likely [87.77ms]
+(pass) postgres > conflicting-key veto > the same name with no shared key and different GitHub logins is a conflict, not weak [88.76ms]
+(pass) postgres > conflicting-key veto > the same LinkedIn profile written two ways is a shared exclusive key [87.87ms]
+(pass) postgres > conflicting-key veto > a different X handle is a review flag, not a veto [92.84ms]
+(pass) postgres > conflicting-key veto > a different email is not a veto [92.01ms]
+(pass) postgres > role and household addresses > a shared role or household address is tagged, not dropped; plus-tags and dots are not stripped [110.07ms]
+(pass) postgres > other pages that carry a shared contact key > each shared contact or handle key counts the other pages carrying it, split by same and other name, never naming them [123.01ms]
+(pass) postgres > phone numbers > a phone written two ways is one contact key, compared as digits [100.68ms]
+(pass) postgres > phone numbers > all zeros and too-short numbers are never keys [112.87ms]
+(pass) postgres > phone numbers > a number on more than five pages is crowded [101.06ms]
+(pass) postgres > GitHub URLs > every reserved GitHub name is a lowercase login-shaped word, since the github key compares a lowercased login against the set [75.00ms]
+(pass) postgres > GitHub URLs > route words GitHub serves its own pages at (enterprises, watching, customer-stories) and the deleted-user placeholder give no key [107.19ms]
+(pass) postgres > GitHub URLs > a login GitHub still serves as a profile stays a key, even when it looks like a route word [97.25ms]
+(pass) postgres > GitHub URLs > a URL under a path GitHub reserves (orgs, sponsors, settings and the like) names no login and gives no key [104.00ms]
+(pass) postgres > company domains > a company website or domain is a contact key; a free-mail domain never is [94.42ms]
+(pass) postgres > company domains > rule A: a company pair sharing a LinkedIn company path is clean [93.53ms]
+(pass) postgres > company domains > two same-name companies on one LinkedIn company page with different domains are likely, not clean [97.07ms]
+(pass) postgres > company domains > a person page has no domain key [91.95ms]
+(pass) postgres > LinkedIn profile URLs > a malformed profile path with an empty id gives no key, so two pages carrying it never match on it [100.82ms]
+(pass) postgres > LinkedIn profile URLs > two legacy /pub/ profiles with one name but different ids are different keys, never clean [88.32ms]
+(pass) postgres > LinkedIn profile URLs > the same legacy /pub/ profile in two sources is one exclusive key [92.09ms]
+(pass) postgres > the union of clean groups that share a page > a union with one page per source and no veto is one clean group [100.15ms]
+(pass) postgres > the union of clean groups that share a page > a bridge page that joins two pages of one source sends the union to review [96.14ms]
+(pass) postgres > the union of clean groups that share a page > a union never joins two pages one of them declares distinct_from the other [91.48ms]
+(pass) postgres > the union of clean groups that share a page > a veto between two pages of the union sends it to review [94.12ms]
+(pass) postgres > same-source groups > legacy accent spellings of one name group as likely [98.37ms]
+(pass) postgres > same-source groups > a root-level copy and an agent-wiki copy group with people/<x> [94.07ms]
+(pass) postgres > same-source groups > two same-name pages of one source in a cross-source group also group in their source [98.66ms]
+(pass) postgres > same-source groups > distinct_from keeps two pages apart [99.57ms]
+(pass) postgres > same-source groups > a one-word first-name page beside exactly one full name is thin [90.84ms]
+(pass) postgres > same-source groups > a first-name page beside two full names with that first name is nothing [91.91ms]
+(pass) postgres > preview only > group ids are stable across runs and the finder writes nothing [100.26ms]
+(pass) postgres > schema pack declares identity keys > a page type may carry identity_keys [77.33ms]
+(pass) postgres > matchers are pluggable > an added matcher contributes groups next to the defaults, and the finder stamps its name on the evidence [99.28ms]
+(pass) postgres > matchers are pluggable > only the built-in shared-key rule can make a group clean; an added matcher is held at likely [94.73ms]
+(pass) postgres > gbrain dedupe --preview --json > prints the versioned contract with exactly these keys [92.49ms]
+(pass) postgres > gbrain dedupe --preview --json > the human list tells the owner how to clear a veto [88.38ms]
+(pass) postgres > gbrain dedupe --preview --json > --kind and --source narrow the groups, and the command writes nothing [99.52ms]
+(pass) postgres > entity_duplicates doctor check > ok on a brain with no duplicates [93.93ms]
+(pass) postgres > entity_duplicates doctor check > warns with counts by kind and never prints a key value [96.21ms]
+(pass) a large group of pages with one name > 30,000 same-name pages are grouped in linear time [210.77ms]
+
+test/entity-company-auto-link.test.ts:
+  Setting up brain schema (v350)...
+(pass) pglite > without a repository > a sync links two companies that share a LinkedIn company page and a name; the home-source page is canonical; people never link [123.05ms]
+(pass) pglite > without a repository > namesakes with different own-site domains or countries, names that differ and contact-only pairs stay unlinked [72.72ms]
+(pass) pglite > without a repository > a company whose only shared domain is a page on another site does not link on it [79.59ms]
+(pass) pglite > without a repository > a reject removes the link at once and keeps the pair apart after a rename and after a move to another source [100.49ms]
+(pass) pglite > without a repository > a sweep planned before a page changed, or before a hand link, writes nothing [85.98ms]
+(pass) pglite > without a repository > confirm takes an automatic group over, and a group left with one page is removed [93.66ms]
+(pass) pglite > without a repository > outside the home source the oldest page is canonical, never the longest [60.53ms]
+(pass) pglite > without a repository > a "different" decision recorded before fingerprints were kept gets them from the next sync [64.33ms]
+(pass) pglite > without a repository > a page that carries the same LinkedIn or GitHub id behind a query string or fragment keeps the pair unlinked on sync, as on reconcile [70.85ms]
+(pass) pglite > without a repository > a person page that carries the company LinkedIn page keeps the pair unlinked, as the preview counts it [63.49ms]
+(pass) pglite > without a repository > rejecting a pair of pages with no strong id keeps only that pair apart, never another pair with the same name [75.73ms]
+(pass) pglite > without a repository > a page the sync linked is moved by hand into another group, but not unlinked by hand; reject by the dedupe/ group id removes the link [93.54ms]
+(pass) pglite > without a repository > rank_entities counts a company the sync linked once [99.98ms]
+(pass) pglite > without a repository > a carrier whose LinkedIn page ends in its own prefix and a slash keeps the pair unlinked on sync [60.70ms]
+(pass) pglite > without a repository > a page synced later that carries the same id removes the automatic link, and deleting the main page relinks the rest with a new main page [95.30ms]
+[sync] /tmp/company-auto-link-folder-LRVhBa is a plain directory, not a Git checkout, so sync imports its files into source source-c; a file removed from it keeps its page.
+[gbrain phase] import.collect_files start dir=/tmp/company-auto-link-folder-LRVhBa strategy=markdown
+[gbrain phase] import.collect_files done 3ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+
+Import complete (0.1s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+  0 links extracted (1 pages)
+[sync] /tmp/company-auto-link-folder-LRVhBa is a plain directory, not a Git checkout, so sync imports its files into source source-c; a file removed from it keeps its page.
+[gbrain phase] import.collect_files start dir=/tmp/company-auto-link-folder-LRVhBa strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+
+Import complete (0.1s):
+  1 pages imported
+  1 pages skipped (1 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+  0 links extracted (1 pages)
+[dedupe] linked 1 and unlinked 0 company group(s) that share an id
+(pass) pglite > without a repository > a folder source without git links the companies each sync brings in [526.94ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/company-auto-link-GHuYe8...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/company-auto-link-GHuYe8 strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 36ms imported=1 skipped=0 errors=0
+[dedupe] linked 1 and unlinked 0 company group(s) that share an id
+(pass) pglite > with a repository > sync links the pair; the reject is committed with its fingerprints, so a database rebuilt from git keeps the pair apart after a rename [257.23ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/company-auto-link-thxdq8...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/company-auto-link-thxdq8 strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 35ms imported=1 skipped=0 errors=0
+(pass) pglite > with a repository > a page in an owner-only source is never linked, and a host without the checkout does not sweep [240.50ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) postgres > without a repository > a sync links two companies that share a LinkedIn company page and a name; the home-source page is canonical; people never link [121.61ms]
+(pass) postgres > without a repository > namesakes with different own-site domains or countries, names that differ and contact-only pairs stay unlinked [163.56ms]
+(pass) postgres > without a repository > a company whose only shared domain is a page on another site does not link on it [119.57ms]
+(pass) postgres > without a repository > a reject removes the link at once and keeps the pair apart after a rename and after a move to another source [142.84ms]
+(pass) postgres > without a repository > a sweep planned before a page changed, or before a hand link, writes nothing [126.95ms]
+(pass) postgres > without a repository > confirm takes an automatic group over, and a group left with one page is removed [131.08ms]
+(pass) postgres > without a repository > outside the home source the oldest page is canonical, never the longest [105.07ms]
+(pass) postgres > without a repository > a "different" decision recorded before fingerprints were kept gets them from the next sync [101.23ms]
+(pass) postgres > without a repository > a page that carries the same LinkedIn or GitHub id behind a query string or fragment keeps the pair unlinked on sync, as on reconcile [103.48ms]
+(pass) postgres > without a repository > a person page that carries the company LinkedIn page keeps the pair unlinked, as the preview counts it [92.90ms]
+(pass) postgres > without a repository > rejecting a pair of pages with no strong id keeps only that pair apart, never another pair with the same name [110.18ms]
+(pass) postgres > without a repository > a page the sync linked is moved by hand into another group, but not unlinked by hand; reject by the dedupe/ group id removes the link [129.47ms]
+(pass) postgres > without a repository > rank_entities counts a company the sync linked once [113.46ms]
+(pass) postgres > without a repository > a carrier whose LinkedIn page ends in its own prefix and a slash keeps the pair unlinked on sync [92.23ms]
+(pass) postgres > without a repository > a page synced later that carries the same id removes the automatic link, and deleting the main page relinks the rest with a new main page [145.53ms]
+[sync] /tmp/company-auto-link-folder-jm3Nqm is a plain directory, not a Git checkout, so sync imports its files into source source-c; a file removed from it keeps its page.
+[gbrain phase] import.collect_files start dir=/tmp/company-auto-link-folder-jm3Nqm strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+
+Import complete (0.1s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+  0 links extracted (1 pages)
+[sync] /tmp/company-auto-link-folder-jm3Nqm is a plain directory, not a Git checkout, so sync imports its files into source source-c; a file removed from it keeps its page.
+[gbrain phase] import.collect_files start dir=/tmp/company-auto-link-folder-jm3Nqm strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=1 skipped=1 errors=0
+[import.files] 2/2 (100%) done
+[extract.stale] start
+[extract.stale] 1/1 (100%)
+[extract.stale] 1/1 (100%) done
+
+Import complete (0.1s):
+  1 pages imported
+  1 pages skipped (1 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+  0 links extracted (1 pages)
+[dedupe] linked 1 and unlinked 0 company group(s) that share an id
+(pass) postgres > without a repository > a folder source without git links the companies each sync brings in [305.56ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/company-auto-link-sX8GAE...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/company-auto-link-sX8GAE strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 50ms imported=1 skipped=0 errors=0
+[dedupe] linked 1 and unlinked 0 company group(s) that share an id
+(pass) postgres > with a repository > sync links the pair; the reject is committed with its fingerprints, so a database rebuilt from git keeps the pair apart after a rename [280.01ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/company-auto-link-1ef4om...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/company-auto-link-1ef4om strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 56ms imported=1 skipped=0 errors=0
+(pass) postgres > with a repository > a page in an owner-only source is never linked, and a host without the checkout does not sweep [283.65ms]
+
+test/rust-engine-private-reads.test.ts:
+  Setting up brain schema (v350)...
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > getLinks: the same bytes as PGLite, the private pages hidden, and shown again without the policy [32.72ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > getBacklinks: the same bytes as PGLite, the private pages hidden, and shown again without the policy [30.23ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > getTimeline: the same bytes as PGLite, the private pages hidden, and shown again without the policy [18.96ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > getPage: the same bytes as PGLite, the private pages hidden, and shown again without the policy [10.84ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > countKeywordPages: the same bytes as PGLite, the private pages hidden, and shown again without the policy [19.50ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > listPages: the same bytes as PGLite, the private pages hidden, and shown again without the policy [9.02ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > requireSafeChunks and an empty takesHoldersAllowList beside excludePrivate change no byte on either engine [173.17ms]
+(pass) the page, link, timeline and keyword-count reads under excludePrivate on a Rust brain > a caller whose policy is wider than the store's, top-level minTrust and suppressFlagged, and link paging still refuse [3.49ms]
+(pass) the timeline eligibility policy on a Rust brain > no policy reads a quarantined and a soft-deleted page's entries; any policy object hides them (eligible_only) [81.15ms]
+(pass) the timeline eligibility policy on a Rust brain > a floor keeps the entries at or above it and hides the ones below (min_trust) [23.37ms]
+(pass) the timeline eligibility policy on a Rust brain > suppressFlagged hides an agent-written-or-lower entry with an activation flag, and only that entry (suppress_flagged) [42.47ms]
+(pass) a shadow sample of each read under excludePrivate > getLinks: the child compares it with the Rust engine and records a match with the private-read marker [35.36ms]
+(pass) a shadow sample of each read under excludePrivate > getBacklinks: the child compares it with the Rust engine and records a match with the private-read marker [33.87ms]
+(pass) a shadow sample of each read under excludePrivate > getTimeline: the child compares it with the Rust engine and records a match with the private-read marker [27.74ms]
+(pass) a shadow sample of each read under excludePrivate > getPage: the child compares it with the Rust engine and records a match with the private-read marker [19.22ms]
+(pass) a shadow sample of each read under excludePrivate > countKeywordPages: the child compares it with the Rust engine and records a match with the private-read marker [24.91ms]
+(pass) a shadow sample of each read under excludePrivate > listPages: the child compares it with the Rust engine and records a match with the private-read marker [18.11ms]
+  Setting up brain schema (v350)...
+(pass) the shadow read child stamps its own engine, so a seeded copy of a restricted brain still compares > the child replays a callerless excludePrivate read through its own open of the seeded copy, never an error row [1000.69ms]
+(pass) the shadow read child stamps its own engine, so a seeded copy of a restricted brain still compares > caller records meet the same rules on a stamped copy: the record gates and the access guards refuse [919.62ms]
+  Setting up brain schema (v350)...
+(pass) the shadow read child stamps its own engine, so a seeded copy of a restricted brain still compares > a stamped copy of an UNRESTRICTED primary > a stamped copy of an UNRESTRICTED primary serves restricted:false fact and ontology records, matching the primary [1131.11ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > getLinks: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [31.09ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > getBacklinks: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [33.42ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > getTimeline: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [26.59ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > getPage: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [20.19ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > countKeywordPages: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [26.97ms]
+(pass) a shadow sample of each read by a remote caller on a restricted brain > listPages: an unbound remote caller's sample refuses by name, never a false match (folder_rules_unseeded) [19.01ms]
+(pass) a read with no private-page policy sends the store what it sent before > getLinks: the same store call with no policy and with a local caller's policy [0.38ms]
+(pass) a read with no private-page policy sends the store what it sent before > getBacklinks: the same store call with no policy and with a local caller's policy [0.06ms]
+(pass) a read with no private-page policy sends the store what it sent before > getTimeline: the same store call with no policy and with a local caller's policy [0.06ms]
+(pass) a read with no private-page policy sends the store what it sent before > getPage: the same store call with no policy and with a local caller's policy [0.09ms]
+(pass) a read with no private-page policy sends the store what it sent before > listPages: the same store call with no policy and with a local caller's policy [0.07ms]
+(pass) a read with no private-page policy sends the store what it sent before > countKeywordPages: the same store call with no policy and with a local caller's policy [0.25ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) a remote MCP read on a brain with members: a non-owner caller sees no page it may not read, and the Rust side refuses, never serves > bob-example reads neither alice-example's page nor a private page, and each Rust replay refuses by name [183.75ms]
+(pass) a remote MCP read on a brain with members: a non-owner caller sees no page it may not read, and the Rust side refuses, never serves > under bob-example's record the Rust brain itself serves no page: it refuses each read (folder_rules_unseeded) [3.60ms]
+(pass) a remote MCP read on a brain with members: a non-owner caller sees no page it may not read, and the Rust side refuses, never serves > alice-example reads her own page's timeline and no private page's; each Rust replay refuses by name [51.79ms]
+  Setting up brain schema (v350)...
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > getPage: a remote caller's sample keeps the public page and hides the owner-only one on both engines (match) [31.86ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > listPages: a remote caller's sample keeps the public page and hides the owner-only one on both engines (match) [29.64ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > countKeywordPages: a remote caller's sample keeps the public page and hides the owner-only one on both engines (match) [31.78ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > getTimeline: a callerless sample refuses under its own name, as the store keeps no timeline-row lineage (owner_only_lineage) [26.17ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > getPage: a callerless sample in the primary's engine scope compares under the same owner-only form (match) [20.21ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > listPages: a callerless sample in the primary's engine scope compares under the same owner-only form (match) [18.77ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > countKeywordPages: a callerless sample in the primary's engine scope compares under the same owner-only form (match) [23.66ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > getPage: a local caller record with no remote policy compares under the primary's owner-only form (match) [19.55ms]
+(pass) a brain with an owner-only source: the child renders the caller's owner-only form, never the closed one > listPages: a public row only the Rust side returned is judged under the read's owner-only form, never as a leak [22.98ms]
+  Setting up brain schema (v350)...
+(pass) a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses > getPage under excludePrivate refuses a page with a withdrawal and a source with a purge; without it, the stored page reads as before [1.99ms]
+(pass) a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses > a private sample of such a page is recorded under its own name (withdrawal_overlay) [34.64ms]
+(pass) a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses > a sample without excludePrivate of people/dana-example differs, never a match [27.04ms]
+(pass) a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses > a sample without excludePrivate of people/erin-example differs, never a match [25.10ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getPage: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [46.65ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > listPages: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [33.38ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getLinks: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [53.13ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getBacklinks: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [28.15ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > countKeywordPages: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [23.02ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getTimeline: a global ('*', 'unguarded') mark refuses the callerless sample under its own name (owner_only_closed) [23.55ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getPage: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [28.81ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > listPages: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [31.36ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getLinks: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [44.78ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getBacklinks: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [27.78ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > countKeywordPages: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [23.13ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getTimeline: a global ('*', 'row_security') mark refuses the callerless sample under its own name (owner_only_closed) [23.67ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > aliasCanonicalRefs: a global ('*', 'unguarded') mark refuses before its native read (owner_only_closed) [0.67ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > findTrajectory: a global ('*', 'unguarded') mark refuses before its native read (owner_only_closed) [0.58ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > aliasCanonicalRefs: a global ('*', 'row_security') mark refuses before its native read (owner_only_closed) [0.12ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > findTrajectory: a global ('*', 'row_security') mark refuses before its native read (owner_only_closed) [0.24ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > getTimeline: a timeline-row mark the seed drops leaves the held flag on, so the guard holds, so the sample refuses (owner_only_lineage); a page read still compares [57.98ms]
+(pass) owner-only marks the store does not judge: a private read under the lineage form refuses, never serves > with no mark at all, every read compares (match): the refusals above come from the marks [146.03ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getPage: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [3.78ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > listPages: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.49ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > readPageSnapshot: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.93ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > searchKeywordPages: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.69ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getLinks: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.61ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getBacklinks: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.49ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getTimeline: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.35ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > countKeywordPages: a member's record on a restricted brain refuses (folder_rules_unseeded); on an unrestricted brain it reads the store [0.32ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getPage: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak [0.36ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > listPages: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak [0.25ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > readPageSnapshot: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak [0.60ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > searchKeywordPages: a caller with a private-readable grant refuses (private_grant), as the shadow reads its private pages as a leak [0.18ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getLinks: a caller with a private-readable grant reads the store (no page rows to misjudge) [0.38ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getBacklinks: a caller with a private-readable grant reads the store (no page rows to misjudge) [0.16ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getTimeline: a caller with a private-readable grant reads the store (no page rows to misjudge) [0.11ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > countKeywordPages: a caller with a private-readable grant reads the store (no page rows to misjudge) [0.19ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getPage: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.28ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > listPages: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.16ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > readPageSnapshot: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.18ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > searchKeywordPages: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.19ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getLinks: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.33ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getBacklinks: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.18ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > getTimeline: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.13ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > countKeywordPages: a restricted:false record on a seeded copy still refuses (folder_rules_unseeded), by the seed signal [0.16ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > readRetirementHop member_access: a restricted:false record on a seeded copy still refuses (the hop tier follows the same rule) [0.30ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > a missing brain handle fails closed under a restricted record, by name (folder_rules_unseeded) [0.86ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > empty inputs answer 0 and [] under a closed owner-only mark; a real query refuses owner_only_closed [1.16ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > the comparison-only stamp never survives spread, clone, a Proxy trap, or a nullish handle [0.47ms]
+  Setting up brain schema (v350)...
+(pass) caller records the store cannot judge refuse by name (no addon) > the owner socket a stamped shadow child serves > a socket client of a stamped shadow child still refuses by name, and a reopened store reads unstamped [1019.24ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > the native flag caches through a Proxy get trap, and a seed transition sticks (own-property slots) [9.45ms]
+(pass) caller records the store cannot judge refuse by name (no addon) > a stale non-promise value in the flag slot is never trusted: the cache is a promise or nothing [0.29ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > isFolderRestricted refuses folder_rules_unseeded instead of answering unrestricted [0.45ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > readFolderAccess refuses folder_rules_unseeded the same way, before any rule row [0.20ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > a reader-only caller on a restricted brain refuses folder_rules_unseeded, as the record tier does [0.51ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > tightenToStoredPage fails closed to private when the folder check refuses [0.38ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > each folder member reads the seed id once before it refuses, and no rule row [0.20ms]
+(pass) a seeded copy reads no folder rules: the folder members and reader-only callers refuse by name (no addon) > refuseUnmodelledLineage on a null brain under the lineage policy refuses by name, never a TypeError [0.18ms]
+(pass) the Rust link scope lists exactly the fields of EdgeTemporalOpts (link-validity.ts) [0.32ms]
+
+test/dedupe-contact-decisions.test.ts:
+  Setting up brain schema (v350)...
+(pass) without a repository > the dry run lists each waiting contact with its candidates and what matched, never the value, and writes nothing [113.11ms]
+(pass) without a repository > --dry-run prints what each line would do and its undo command, and writes nothing [39.81ms]
+(pass) without a repository > decide records each line in the database: a pairwise reject of both clears a contact, of one leaves it waiting on the other; ignore stops re-proposal; new makes the page and links it; link joins exactly that pair [283.16ms]
+(pass) without a repository > a line that cannot apply is set aside with its reason and the rest still record [19.42ms]
+(pass) without a repository > undo removes a decision: the ignored contact is proposed again and the linked one is unlinked [14.43ms]
+(pass) one person mirrored into other sources > copies of one page in other sources that carry the same matched key and name are one person: the contact links to all of them, canonical in the default source [68.63ms]
+(pass) one person mirrored into other sources > a copy that carries a different email is another candidate, so the contact waits on both [20.47ms]
+(pass) one person mirrored into other sources > the review list shows a mirror set as one person, and decide link joins the contact to the whole set [31.95ms]
+(pass) one person mirrored into other sources > unlinking a contact of one Google source keeps the link another Google source made to the same person [16.50ms]
+(pass) one person mirrored into other sources > copies the owner recorded as different people are two candidates, never collapsed into one group [21.99ms]
+(pass) one person mirrored into other sources > a contact left with one candidate after a pairwise reject keeps waiting, even when that candidate is in another decision [35.71ms]
+  Setting up brain schema (v350)...
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-contact-decisions-git-7eM6qC/repo...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-contact-decisions-git-7eM6qC/repo strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+
+Import complete (0.1s):
+  4 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  4 chunks created
+[gbrain phase] sync.fullsync.import done 127ms imported=4 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) people/dan-sample.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) with a repository > decisions are committed to git in one commit, survive a database rebuilt from git, and undo removes the file [476.92ms]
+(pass) with a repository > new for contacts whose names have no letters or digits makes one page per contact, never people/.md [129.98ms]
+(pass) a decide line that would quietly undo an earlier choice is refused > link to a candidate the owner rejected is refused rejected_pair, and the reject stays recorded [36.46ms]
+(pass) a decide line that would quietly undo an earlier choice is refused > reject naming the contact itself is refused invalid_candidate and records nothing [4.12ms]
+
+test/search-entity-resolve-concurrency.test.ts:
+(pass) resolveQueryEntities > the alias, title and case-sensitive reads are all issued before any of them answers [4.71ms]
+(pass) readMentionPolicy > inside a request snapshot: the policy keys come from the snapshot, with no config statement of their own [44.03ms]
+(pass) readMentionPolicy > outside a snapshot: one keyed config read, unchanged [0.25ms]
+(pass) readMentionPolicy > an engine without SQL reads each key [0.18ms]
+
+test/pilot-part8-193-exact-identity-nul.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) part8-193: exact-identity NUL refusal matches the SQL error on every engine > listExactIdentityCandidates with a NUL in titleRaw returns SQLSTATE 22021 and the unprefixed SQL message [190.73ms]
+(pass) part8-193: exact-identity NUL refusal matches the SQL error on every engine > listExactIdentityCandidates with a NUL in an alias key returns SQLSTATE 22021 and the unprefixed SQL message [98.86ms]
+[pglite arm] : 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] : 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] : 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.44ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.16ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.39ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [1369.18ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.16ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.04ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.12ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: upsertChronicleRow [1.53ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [0.67ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.41ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.61ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.06ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.46ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.68ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.48ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.65ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.07ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [4.68ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [3.61ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.81ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [4.50ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.07ms]
+
+test/n3-typed-read-guards.test.ts:
+(pass) a request that aborts while the first statement of a multi-statement read runs sends no second statement [0.85ms]
+(pass) every engineRead member has a case, and the bounded sets list the members they must [1.07ms]
+(pass) resolveCaseSensitiveAliases refuses inside an aborted request, as executeRaw did, and sends no statement [0.27ms]
+(pass) readPageTitle refuses inside an aborted request, as executeRaw did, and sends no statement [0.05ms]
+(pass) readPageAliasRows refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) readEntityAliasRows refuses inside an aborted request, as executeRaw did, and sends no statement [0.03ms]
+(pass) findPagesByTitles refuses inside an aborted request, as executeRaw did, and sends no statement [0.05ms]
+(pass) listForcedCutSeqs refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) readSegmentedVersionBodyBytes refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) listCoveredSources refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) listExportWithdrawals refuses inside an aborted request, as executeRaw did, and sends no statement [0.03ms]
+(pass) readExportWithdrawalLedgerBytes refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) readQueueHealthSignals refuses inside an aborted request, as executeRaw did, and sends no statement [0.03ms]
+(pass) listWaitingByQueue refuses inside an aborted request, as executeRaw did, and sends no statement [0.03ms]
+(pass) readQueueDivergence refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) listQueueWedgeCounts refuses inside an aborted request, as executeRaw did, and sends no statement [0.03ms]
+(pass) listPrivateQueueHealth refuses inside an aborted request, as executeRaw did, and sends no statement [0.03ms]
+(pass) readWedgeSignals refuses inside an aborted request, as executeRaw did, and sends no statement [0.03ms]
+(pass) readOldestWaitingAge refuses inside an aborted request, as executeRaw did, and sends no statement [0.03ms]
+(pass) listStuckActiveJobsByName refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) readPeoplePromotionReceipt refuses inside an aborted request, as executeRaw did, and sends no statement [0.06ms]
+(pass) listPendingPeoplePromotions refuses inside an aborted request, as executeRaw did, and sends no statement [0.04ms]
+(pass) listForcedCutSeqs stalled on its connection ends at the preparation clock's abort and discards the connection [21.07ms]
+(pass) readSegmentedVersionBodyBytes stalled on its connection ends at the preparation clock's abort and discards the connection [20.42ms]
+
+test/engine-parity/alias-fanout-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: alias fan-out reads > findPagesByTitles matches live pages of the listed sources and types, by source then slug [265.57ms]
+(pass) engine parity: alias fan-out reads > findPagesByTitles applies the caller page policy only under excludePrivate [192.47ms]
+(pass) engine parity: alias fan-out reads > resolveCaseSensitiveAliases finds no row for frontmatter aliases, which are never case-sensitive [100.85ms]
+(pass) engine parity: alias fan-out reads > resolveCaseSensitiveAliases and readPageAliasRows return the derived rows by source, slug, alias, then origin [109.46ms]
+(pass) engine parity: alias fan-out reads > readEntityAliasRows returns every alias row of the listed slugs in one source, by alias [133.32ms]
+(pass) engine parity: alias fan-out reads > readPageTitle reads the title of a live or soft-deleted page in its own source, and null for no page [167.58ms]
+(pass) engine parity: alias fan-out reads > readPageAliasRows returns the frontmatter rows of the listed slugs in the listed sources, by source, slug, then alias [140.31ms]
+(pass) engine parity: alias fan-out reads of derived alias rows > resolveCaseSensitiveAliases returns the case-sensitive rows replaceDerivedAliases wrote, with their alias text [113.19ms]
+(pass) engine parity: alias fan-out reads of derived alias rows > readPageAliasRows returns the alias text replaceDerivedAliases wrote, and null for a frontmatter row [103.68ms]
+[pglite arm] test/engine-parity/alias-fanout-reads.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/alias-fanout-reads.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/alias-fanout-reads.test.ts: 2 equal to PGLite, 7 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: pages > putPage then getPage round-trips the page [192.76ms]
+(pass) engine parity: pages > putPage on an existing slug updates in place [122.66ms]
+(pass) engine parity: pages > softDeletePage hides a page; restorePage brings it back [132.22ms]
+(pass) engine parity: pages > deletePage removes the page for good [109.95ms]
+(pass) engine parity: pages > listPages filters by type, tag, prefix and limit [129.68ms]
+(pass) engine parity: pages > resolveSlugs matches exact and partial slugs [115.02ms]
+(pass) engine parity: pages > addTag, getTags and removeTag keep a set per page [121.01ms]
+(pass) engine parity: pages > pages are scoped per source [104.31ms]
+(pass) engine parity: pages > readPageSnapshot and readPageSnapshotsBatch return page, tags and a revision [147.89ms]
+(pass) engine parity: pages > putPage refuses a stale expectedRevision [111.97ms]
+(pass) engine parity: pages > putPage records source_path and refuses a second live page of the same file [159.55ms]
+(pass) engine parity: pages > lockPageKeys holds keys inside a transaction [102.91ms]
+(pass) engine parity: pages > findDuplicatePage(s) match by content hash or frontmatter id, never the page itself [105.60ms]
+(pass) engine parity: pages > deletePages and softDeletePages report only real transitions [157.57ms]
+(pass) engine parity: pages > purgeDeletedPages only purges tombstones past the cutoff [188.93ms]
+(pass) engine parity: pages > purgeDeletedPages refuses an age that is NaN, negative or not finite, and deletes nothing [112.79ms]
+(pass) engine parity: pages > purgeDeletedPages keeps retired pages inside their hold windows [329.05ms]
+(pass) engine parity: pages > purgeDeletedPages skips excludeIds and treats an empty list as no filter [235.26ms]
+(pass) engine parity: pages > resolveSlugsByPaths maps stored source paths to slugs [114.53ms]
+(pass) engine parity: pages > findPages matches name, prefix and glob patterns [118.31ms]
+(pass) engine parity: pages > countPagesBy counts live pages per source and type [134.07ms]
+(pass) engine parity: pages > listAllPageRefs lists every (source, slug) pair in order [113.74ms]
+(pass) engine parity: pages > listAllSources and updateSourceConfig merge config [100.57ms]
+(pass) engine parity: pages > same slug in two sources stays separate [126.41ms]
+(pass) engine parity: pages > listPrefixSampledPages and listCorpusSample sample live pages [125.59ms]
+(pass) engine parity: pages > listEntityKeyRows: live, unretired pages of the types, only the named keys, keyset-paged [133.76ms]
+(pass) engine parity: pages > listIdentityDecisions / applyIdentityDecisions: decisions by (source, slug), confirmed members linked, missing pages pending [130.91ms]
+[pglite arm] test/engine-parity/pages.test.ts: 27 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/pages.test.ts: 27 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/pages.test.ts: 24 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/part8-83-served.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: 8.3 members are served > the files members [333.24ms]
+(pass) engine parity: 8.3 members are served > the sources, sync heartbeat and bookkeeping members [147.48ms]
+(pass) engine parity: 8.3 members are served > an empty brain answers the owned-content, take count, read-only mark and head-blocker members [98.22ms]
+(pass) engine parity: 8.3 members are served > the git-gap census members [141.87ms]
+(pass) engine parity: 8.3 members are served > the git-gap source-wide rows keep a live page that awaits re-derivation [197.28ms]
+(pass) engine parity: 8.3 members are served > the git-gap newest pages order by the output columns before the limit [196.80ms]
+(pass) engine parity: 8.3 members are served > the carried 5/6 caller reads [231.32ms]
+(pass) engine parity: 8.3 members are served > populated owned content > a live path-bearing source makes the Rust engine refuse listOwnedContentRows by name; the SQL engines answer [] [97.23ms]
+[pglite arm] test/engine-parity/part8-83-served.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/part8-83-served.test.ts: 7 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/part8-83-served.test.ts: 7 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/entity-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: extraction lag counts > readExtractionLagCounts returns one row of counts for the source [299.64ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.16ms]
+[pglite arm] test/engine-parity/entity-reads.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/entity-reads.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/entity-reads.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/rank-identity-members.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by title, slug basename and email inside the named sources and types [231.67ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates reads email arrays, folds title case, skips archived and (remote) quarantined pages [173.94ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a person by a page alias row inside the named sources, live pages only [175.72ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates for a remote caller with excludePrivate leaves out private and reader-named pages before the limit [161.82ms]
+(pass) engine parity: identity and ranking reads > listExactIdentityCandidates finds a page by its phone digits in every value shape, and emailsOnly drops the phone and title arms [203.54ms]
+(pass) engine parity: identity and ranking reads > whois by a phone number matches the canonical number, honours the country code setting and hides private pages from a remote caller [253.42ms]
+(pass) engine parity: identity and ranking reads > rankEntities folds retired pages along their redirect chains and counts distinct edges [317.10ms]
+(pass) engine parity: identity and ranking reads > rankEntities for a remote caller with excludePrivate leaves out private pages [134.36ms]
+(pass) engine parity: identity and ranking reads > rankEntities and listExactIdentityCandidates apply the remote caller's page policy: readers, grants and counts [264.76ms]
+(pass) engine parity: identity and ranking reads > rankEntities ranks entity pages by inbound links in scope [186.50ms]
+(pass) engine parity: identity and ranking reads > readRankCoverage counts only the pages the remote caller may read [176.85ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.11ms]
+(pass) the Rust member refuses includeMarked by name and sends the store nothing [0.27ms]
+[pglite arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/rank-identity-members.test.ts: 11 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/rank-identity-members.test.ts: 11 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 401 pass
+ 0 fail
+ 2364 expect() calls
+Ran 401 tests across 14 files. [92.28s]
+=== TOTAL: 401 pass, 0 fail, rc=0 (14 shared + 0 serial processes)

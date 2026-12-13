@@ -1,0 +1,85 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/coverage.test.ts:
+25 | import { armCapabilities, isCapabilityRefusal, missingCapability, PARITY_ARMS } from './arm-capabilities.ts';
+26 | 
+27 | describe('engine parity coverage list', () => {
+28 |   test('coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write)', () => {
+29 |     const report = buildCoverage();
+30 |     expect(readFileSync(COVERAGE_FILE, 'utf8')).toBe(report.text);
+                                                     ^
+error: expect(received).toBe(expected)
+
+@@ -581,11 +581,11 @@
+  listQualifiedSymbolNames	chunks_p8_83	yes	1	no	yes	yes	serves
+  listSupportedChunkIds	chunks_p8_83	yes	1	no	yes	yes	serves
+  listSymbolLanguages	chunks_p8_83	yes	1	no	yes	yes	serves
+  probeSlugSources	doctor_pages_p8_83	yes	1	no	yes	yes	serves
+  listPageTypePairs	doctor_search_p8_83	yes	1	no	yes	yes	serves
+- readCanonicalTwin	entity_identities_p8_83	yes	2	no	yes	yes	serves
++ readCanonicalTwin	entity_identities_p8_83	yes	1	no	yes	yes	serves
+  readImageSealProbe	entity_reads_p8_83	yes	1	no	yes	yes	serves
+  readTextMentionPages	entity_reads_p8_83	yes	1	no	yes	yes	serves
+  listFactsForPage	facts_cycle_p8_83	yes	1	no	yes	yes	serves
+  insertReasonPurgeTombstones	facts_purge_p8_83	yes	2	no	yes	yes	serves
+  listOpenTwinRows	facts_repair_p8_83	yes	1	no	yes	yes	serves
+@@ -1243,11 +1243,11 @@
+  isDeferredReplacementHeld	projection_rebuild	no	0	no	-	-	-
+  renewDeferredReplacementClaim	projection_rebuild	no	0	no	-	-	-
+  releaseDeferredReplacementClaim	projection_rebuild	no	0	no	-	-	-
+  queuePageProjectionJob	projection_rebuild	no	0	no	-	-	-
+  readLiveStoredBody	facts_cycle_sites	no	0	no	-	-	-
+- listExactIdentityCandidates	cli_reads_ops	yes	12	no	yes	yes	serves
++ listExactIdentityCandidates	cli_reads_ops	yes	10	no	yes	yes	serves
+  rankEntities	cli_reads_ops	yes	4	no	yes	yes	serves
+  readRankCoverage	cli_reads_ops	yes	1	no	yes	yes	serves
+  listHeldFenceCells	cli_reads_ops	no	0	no	-	-	-
+  readFenceOverlayRows	cli_reads_ops	no	0	no	-	-	-
+  listExtractionPendingPages	cli_reads_ops	yes	3	no	yes	yes	serves
+@@ -1411,11 +1411,11 @@
+  withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
+  getPage	pages	yes	118	yes	yes	yes	serves
+  readPageSnapshot	pages	yes	39	no	yes	yes	serves
+  readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
+  lockPageKeys	pages	yes	1	no	yes	yes	serves
+- putPage	pages	yes	536	yes	yes	yes	serves
++ putPage	pages	yes	532	yes	yes	yes	serves
+  findDuplicatePage	pages	yes	1	no	yes	yes	serves
+  findDuplicatePages	pages	yes	1	no	yes	yes	serves
+  deletePage	pages	yes	26	yes	yes	yes	serves
+  deletePages	pages	yes	4	yes	yes	yes	serves
+  resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
+@@ -1805,11 +1805,11 @@
+  resolveCaseSensitiveAliases	alias_fanout_reads	yes	3	no	yes	yes	refuses:raw_sql
+  readPageTitle	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
+  readPageAliasRows	alias_fanout_reads	yes	3	no	yes	yes	refuses:raw_sql
+  readEntityAliasRows	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
+  listSlugAliases	alias_fanout_reads	no	0	no	-	-	-
+- findPagesByTitles	alias_fanout_reads	yes	8	no	yes	yes	serves
++ findPagesByTitles	alias_fanout_reads	yes	7	no	yes	yes	serves
+  listExportPageKeys	cli_reads_export	yes	1	no	yes	yes	refuses:raw_sql
+  readExportWithdrawalLedgerBytes	cli_reads_export	no	0	no	-	-	-
+  listExportWithdrawals	cli_reads_export	no	0	no	-	-	-
+  readExportPageRows	cli_reads_export	yes	1	no	yes	yes	refuses:raw_sql
+  normalizeFenceLines	cli_reads_export	yes	1	no	yes	yes	refuses:raw_sql
+
+- Expected  - 4
++ Received  + 4
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/coverage.test.ts:30:49)
+(fail) engine parity coverage list > coverage.tsv is fresh (regenerate: bun test/engine-parity/coverage.ts --write) [622.57ms]
+(pass) engine parity coverage list > every family member is a BrainEngine method and every method has one family [452.70ms]
+(pass) engine parity coverage list > receipt members live in the canonical doctor interface and member map [27.13ms]
+(pass) engine parity coverage list > external augmentation cannot enter the canonical census or become served coverage [24.57ms]
+(pass) engine parity coverage list > a non-ambient module declaration cannot augment an engine interface [20.28ms]
+(pass) engine parity coverage list > a declare module whose target is not an engine interface cannot augment coverage [24.80ms]
+(pass) engine parity coverage list > a truly missing method remains absent and fails the census [22.93ms]
+(pass) engine parity coverage list > every parity case declares at least one method, with no duplicates [273.58ms]
+(pass) engine parity coverage list > every parity file runs every arm: testBackends() and a Postgres lane row [4.60ms]
+(pass) engine parity coverage list > arm capabilities: SQL arms run raw SQL, only Postgres holds the schema lock, Rust has neither yet [0.15ms]
+(pass) engine parity coverage list > isCapabilityRefusal accepts only engine_capability_missing naming that capability [0.16ms]
+
+ 10 pass
+ 1 fail
+ 4012 expect() calls
+Ran 11 tests across 1 file. [2.02s]

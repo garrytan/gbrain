@@ -1,0 +1,26 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/p8/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 56.77s
+     Running tests/entity_identities.rs (target/debug/build/gbrain-store/2b3e22be4df2a106/out/entity_identities-2b3e22be4df2a106)
+
+running 18 tests
+test a_link_sent_with_a_non_finite_confidence_as_text_decodes_and_bad_text_is_refused ... ok
+test a_link_binds_the_established_by_only_for_a_live_page ... ok
+test a_nul_byte_is_refused_before_any_write ... ok
+test an_identity_decision_binds_its_texts_after_the_revision_check_in_statement_order ... ok
+test a_canonical_link_demotes_the_old_canonical_member_in_one_commit ... ok
+test a_move_drops_the_flag_and_leaves_the_old_group_empty ... ok
+test a_hard_delete_drops_the_membership_and_its_group_key ... ok
+test a_soft_delete_hides_the_membership_until_a_restore ... ok
+test a_non_finite_confidence_is_kept_exactly_and_never_breaks_a_listing ... ok
+test every_identity_read_refuses_a_nul_the_way_postgres_does ... ok
+test identity_decisions_keep_non_empty_evidence_and_sweep_a_broken_sync_link ... ok
+test identity_decisions_keep_the_never_export_mark_and_refuse_any_other ... ok
+test identity_decisions_refuse_a_non_ascii_decided_at_and_keep_non_ascii_text ... ok
+test the_entity_key_and_restricted_member_reads_refuse_a_nul_the_way_postgres_does ... ok
+test no_live_page_links_nothing ... ok
+test the_page_title_and_alias_reads_refuse_a_nul_the_way_postgres_does ... ok
+test identity_decisions_take_back_the_decided_at_text_the_list_returns ... ok
+test identity_decisions_link_confirmed_members_and_refuse_a_stale_revision ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+

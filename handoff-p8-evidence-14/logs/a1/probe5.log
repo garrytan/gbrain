@@ -1,0 +1,168 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/raw-sql.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+== restampCurrentSpaceSignatures false
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["embedding_columns","search_embedding_column"]]
+WITH page_window AS MATERIALIZED (
+    SELECT p.id, p.source_id, p.slug, p.knowledge_revision::text AS revision, p.embedding_signature AS signature,
+           COALESCE((p.embedding_signature IS NULL OR p.embedding_signature <> $1)
+             AND p.deleted_at IS NULL
+             AND p.text_projection_revision = p.knowledge_revision
+             AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'e
+SELECT cc.page_id, count(*)::int AS chunks
+    FROM content_chunks cc
+    JOIN pages p ON p.id = cc.page_id
+   WHERE cc.page_id = ANY($1::int[])
+     AND p.id = ANY($2::int[])
+     AND ((cc.body_generation IS NULL AND p.body_storage <> 'segmented')
+       OR (cc.body_generation <= p.body_generation
+           AND EXISTS (SELECT 1 FROM page_body_manifest lm WHERE lm.page_id = cc.page_id AND lm.occu
+== restampCurrentSpaceSignatures true
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["embedding_columns","search_embedding_column"]]
+UPDATE config SET value=$2 WHERE key=$1 -- ["heal.audit","[{\"at\":\"2026-12-12T23:10:11.153Z\",\"code\":\"embedding_restamp\",\"outcome\":\"failed\",\"attempt\":1,\"bound\":3,\"subject\":\"fixture-provider:embedding-v1:8\",\"detail\":\"The read was not sent: its deadline passed while it waited for a database connection.\"}]"]
+{
+ "countFalseStampedChunks": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"chars\":0}}"
+ },
+ "countFalseStampedChunks (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"chars\":0}}"
+ },
+ "clearFalseStampedSignatures": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "clearFalseStampedSignatures (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "measureRestampOnlyChunks": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"chunks\":0,\"chars\":0}}"
+ },
+ "measureRestampOnlyChunks (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"chunks\":0,\"chars\":0}}"
+ },
+ "invalidateStaleSignatureEmbeddingsGuarded": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":1}"
+ },
+ "invalidateStaleSignatureEmbeddingsGuarded (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "hasSignatureDrift": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":false}"
+ },
+ "hasSignatureDrift (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":false}"
+ },
+ "runContentDriftSweep": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"scope\":\"all\",\"column\":\"embedding_wdl8\",\"state\":\"complete\",\"checked\":2,\"drifted\":0,\"batches\":2,\"cursor\":0,\"last_completed_at\":\"2026-12-12T23:10:07.141"
+ },
+ "runContentDriftSweep (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"scope\":\"all\",\"column\":\"embedding\",\"state\":\"failed\",\"checked\":0,\"drifted\":0,\"batches\":0,\"cursor\":0,\"last_completed_at\":null,\"error\":\"The read was not "
+ },
+ "restampCurrentSpaceSignatures": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"rejected\":0,\"capped\":false,\"max_pages\":500,\"scanned\":2,\"cursor\":0,\"failed_runs\":0}}"
+ },
+ "restampCurrentSpaceSignatures (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"rejected\":0,\"capped\":false,\"max_pages\":500,\"scanned\":0,\"cursor\":0,\"failed_runs\":1,\"error\":\"The read was not sent: its deadline p"
+ },
+ "resolveProvenanceStamp": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"signature\":\"fixture-provider:embedding-v1:8\",\"column\":\"embedding_wdl8\"}}"
+ },
+ "resolveProvenanceStamp (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"signature\":\"fixture-provider:embedding-v1:8\",\"column\":\"embedding\"}}"
+ },
+ "embedStalePages": {
+  "legacy": true,
+  "active": true,
+  "result": "{\"value\":{\"embedded\":1,\"pagesProcessed\":1,\"aborted\":false}}"
+ },
+ "embedStalePages (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": true,
+  "result": "{\"value\":{\"embedded\":1,\"pagesProcessed\":1,\"aborted\":false}}"
+ },
+ "readEmbedBacklog": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{}}"
+ },
+ "readEmbedBacklog (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{}}"
+ },
+ "prepareEmbeddingProjections": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"rebuilt\":0,\"blocked\":0}}"
+ },
+ "prepareEmbeddingProjections (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"rebuilt\":0,\"blocked\":0}}"
+ },
+ "countArchivedEmbeddingWork": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "countArchivedEmbeddingWork (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":0}"
+ }
+}
+(pass) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > no write path names the legacy column when the read deadline ends its config read [17267.41ms]
+[pglite arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 1 pass
+ 6 filtered out
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [20.64s]

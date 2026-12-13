@@ -1,0 +1,22 @@
+=== process: 1 non-serial files
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/exact-identity-nul.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: a NUL byte in an exact identity probe > a NUL in any bound text parameter refuses with 22021 and the exact Postgres message [208.52ms]
+(pass) engine parity: a NUL byte in an exact identity probe > with emailsOnly a NUL in titleRaw or a phone is never bound, and the read answers [] [90.87ms]
+(pass) engine parity: a NUL byte in an exact identity probe > with no probe arm a NUL in a source id is never bound, and the read answers [] [81.08ms]
+(pass) engine parity: a NUL byte in an exact identity probe > a NUL in the type filter is bound whatever the probes are, and refuses with 22021 and the exact Postgres message [100.75ms]
+(pass) engine parity: a NUL byte in an exact identity probe > findPagesByTitles: a NUL in a title, source or type refuses with 22021; an empty list answers [] before anything is bound [105.72ms]
+(pass) engine parity: a NUL byte in an exact identity probe > readCanonicalTwin: a NUL in the source id or the slug refuses with 22021 and the exact Postgres message [98.83ms]
+[pglite arm] test/engine-parity/exact-identity-nul.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/exact-identity-nul.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/exact-identity-nul.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 60 expect() calls
+Ran 6 tests across 1 file. [4.00s]
+=== TOTAL: 6 pass, 0 fail, rc=0 (1 shared + 0 serial processes)

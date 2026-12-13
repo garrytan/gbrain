@@ -1,0 +1,241 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/raw-sql.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+== embedStalePages false
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["embedding_columns","search_embedding_column"]]
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["search_embedding_column","embedding_columns","embedding_model","embedding_dimensions","contextual_retrieval.mode"]]
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["embedding_columns","search_embedding_column"]]
+
+        SELECT cc.id, cc.page_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
+               cc.model, cc.token_count, cc.embedded_at, cc.language,
+               cc.symbol_name, cc.symbol_type, cc.start_line, cc.end_line,
+               cc.parent_symbol_path, cc.doc_comment, cc.symbol_name_qualified, cc.modality,
+               cc.projected_byte_start, cc.projected_byte_end,
+               (
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["search_embedding_column","embedding_columns","embedding_model","embedding_dimensions","contextual_retrieval.mode"]]
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["embedding_columns","search_embedding_column"]]
+
+        SELECT cc.id, cc.page_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
+               cc.model, cc.token_count, cc.embedded_at, cc.language,
+               cc.symbol_name, cc.symbol_type, cc.start_line, cc.end_line,
+               cc.parent_symbol_path, cc.doc_comment, cc.symbol_name_qualified, cc.modality,
+               cc.projected_byte_start, cc.projected_byte_end,
+               (
+SELECT cc.chunk_index
+             FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+            WHERE p.slug = $1 AND p.source_id = $2 AND cc."embedding_wdl8" IS NULL AND ((cc.body_generation IS NULL AND p.body_storage <> 'segmented')
+       OR (cc.body_generation <= p.body_generation
+           AND EXISTS (SELECT 1 FROM page_body_manifest lm WHERE lm.page_id = cc.page_id AND lm.occurrence
+SELECT COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold') AS marker, b.state, b.reason,
+       b.embedding_signature, b.spent_usd, b.reserved_usd, b.cap_usd, b.unpriced_calls, (extract(epoch FROM b.reserved_at) * 1000000)::bigint::text AS reservation_window
+     FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["search_embedding_column","embedding_columns","embedding_model","embedding_dimensions","contextual_retrieval.mode"]]
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["embedding_columns","search_embedding_column"]]
+
+        SELECT cc.id, cc.page_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
+               cc.model, cc.token_count, cc.embedded_at, cc.language,
+               cc.symbol_name, cc.symbol_type, cc.start_line, cc.end_line,
+               cc.parent_symbol_path, cc.doc_comment, cc.symbol_name_qualified, cc.modality,
+               cc.projected_byte_start, cc.projected_byte_end,
+               (
+UPDATE content_chunks SET
+        "embedding_wdl8"=CASE WHEN v.embedding IS NULL THEN content_chunks."embedding_wdl8" ELSE v.embedding::vector END,
+        embedding_image=CASE WHEN v.image IS NULL THEN content_chunks.embedding_image ELSE v.image::vector END,
+        embedding_input_hash=CASE WHEN v.embedding IS NULL THEN content_chunks.embedding_input_hash ELSE v.input_hash END,
+        embedded_
+
+      UPDATE pages SET embedding_signature = $1
+      WHERE slug = $2 AND source_id = $3
+     -- ["fixture-provider:embedding-v1:8","notes/wdl","default"]
+== embedStalePages true
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["embedding_columns","search_embedding_column"]]
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["search_embedding_column","embedding_columns","embedding_model","embedding_dimensions","contextual_retrieval.mode"]]
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["embedding_columns","search_embedding_column"]]
+
+        SELECT cc.id, cc.page_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
+               cc.model, cc.token_count, cc.embedded_at, cc.language,
+               cc.symbol_name, cc.symbol_type, cc.start_line, cc.end_line,
+               cc.parent_symbol_path, cc.doc_comment, cc.symbol_name_qualified, cc.modality,
+               cc.projected_byte_start, cc.projected_byte_end,
+               (
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["search_embedding_column","embedding_columns","embedding_model","embedding_dimensions","contextual_retrieval.mode"]]
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["embedding_columns","search_embedding_column"]]
+
+        SELECT cc.id, cc.page_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
+               cc.model, cc.token_count, cc.embedded_at, cc.language,
+               cc.symbol_name, cc.symbol_type, cc.start_line, cc.end_line,
+               cc.parent_symbol_path, cc.doc_comment, cc.symbol_name_qualified, cc.modality,
+               cc.projected_byte_start, cc.projected_byte_end,
+               (
+SELECT cc.chunk_index
+             FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+            WHERE p.slug = $1 AND p.source_id = $2 AND cc."embedding" IS NULL AND ((cc.body_generation IS NULL AND p.body_storage <> 'segmented')
+       OR (cc.body_generation <= p.body_generation
+           AND EXISTS (SELECT 1 FROM page_body_manifest lm WHERE lm.page_id = cc.page_id AND lm.occurrence_id =
+SELECT COALESCE(p.frontmatter->'transcript_archive'->>'embedding_hold', p.frontmatter->'call_import'->>'embedding_hold') AS marker, b.state, b.reason,
+       b.embedding_signature, b.spent_usd, b.reserved_usd, b.cap_usd, b.unpriced_calls, (extract(epoch FROM b.reserved_at) * 1000000)::bigint::text AS reservation_window
+     FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id WHERE p
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["search_embedding_column","embedding_columns","embedding_model","embedding_dimensions","contextual_retrieval.mode"]]
+SELECT key, value FROM config WHERE key = ANY($1::text[]) ORDER BY key COLLATE "C" -- [["embedding_columns","search_embedding_column"]]
+
+        SELECT cc.id, cc.page_id, cc.chunk_index, cc.chunk_text, cc.chunk_source,
+               cc.model, cc.token_count, cc.embedded_at, cc.language,
+               cc.symbol_name, cc.symbol_type, cc.start_line, cc.end_line,
+               cc.parent_symbol_path, cc.doc_comment, cc.symbol_name_qualified, cc.modality,
+               cc.projected_byte_start, cc.projected_byte_end,
+               (
+UPDATE content_chunks SET
+        "embedding_wdl8"=CASE WHEN v.embedding IS NULL THEN content_chunks."embedding_wdl8" ELSE v.embedding::vector END,
+        embedding_image=CASE WHEN v.image IS NULL THEN content_chunks.embedding_image ELSE v.image::vector END,
+        embedding_input_hash=CASE WHEN v.embedding IS NULL THEN content_chunks.embedding_input_hash ELSE v.input_hash END,
+        embedded_
+
+      UPDATE pages SET embedding_signature = $1
+      WHERE slug = $2 AND source_id = $3
+     -- ["fixture-provider:embedding-v1:8","notes/wdl","default"]
+{
+ "countFalseStampedChunks": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"chars\":0}}"
+ },
+ "countFalseStampedChunks (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"chars\":0}}"
+ },
+ "clearFalseStampedSignatures": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "clearFalseStampedSignatures (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "measureRestampOnlyChunks": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"chunks\":0,\"chars\":0}}"
+ },
+ "measureRestampOnlyChunks (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"chunks\":0,\"chars\":0}}"
+ },
+ "invalidateStaleSignatureEmbeddingsGuarded": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":1}"
+ },
+ "invalidateStaleSignatureEmbeddingsGuarded (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "hasSignatureDrift": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":false}"
+ },
+ "hasSignatureDrift (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":false}"
+ },
+ "runContentDriftSweep": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"scope\":\"all\",\"column\":\"embedding_wdl8\",\"state\":\"complete\",\"checked\":2,\"drifted\":0,\"batches\":2,\"cursor\":0,\"last_completed_at\":\"2026-12-12T23:09:35.292"
+ },
+ "runContentDriftSweep (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"scope\":\"all\",\"column\":\"embedding\",\"state\":\"failed\",\"checked\":0,\"drifted\":0,\"batches\":0,\"cursor\":0,\"last_completed_at\":null,\"error\":\"The read was not "
+ },
+ "restampCurrentSpaceSignatures": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"rejected\":0,\"capped\":false,\"max_pages\":500,\"scanned\":2,\"cursor\":0,\"failed_runs\":0}}"
+ },
+ "restampCurrentSpaceSignatures (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"rejected\":0,\"capped\":false,\"max_pages\":500,\"scanned\":0,\"cursor\":0,\"failed_runs\":1,\"error\":\"The read was not sent: its deadline p"
+ },
+ "resolveProvenanceStamp": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"signature\":\"fixture-provider:embedding-v1:8\",\"column\":\"embedding_wdl8\"}}"
+ },
+ "resolveProvenanceStamp (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"signature\":\"fixture-provider:embedding-v1:8\",\"column\":\"embedding\"}}"
+ },
+ "embedStalePages": {
+  "legacy": true,
+  "active": true,
+  "result": "{\"value\":{\"embedded\":1,\"pagesProcessed\":1,\"aborted\":false}}"
+ },
+ "embedStalePages (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": true,
+  "result": "{\"value\":{\"embedded\":1,\"pagesProcessed\":1,\"aborted\":false}}"
+ },
+ "readEmbedBacklog": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{}}"
+ },
+ "readEmbedBacklog (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{}}"
+ },
+ "prepareEmbeddingProjections": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"rebuilt\":0,\"blocked\":0}}"
+ },
+ "prepareEmbeddingProjections (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":{\"rebuilt\":0,\"blocked\":0}}"
+ },
+ "countArchivedEmbeddingWork": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "countArchivedEmbeddingWork (deadline)": {
+  "held": "held",
+  "legacy": true,
+  "active": false,
+  "result": "{\"value\":0}"
+ }
+}
+(pass) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > no write path names the legacy column when the read deadline ends its config read [17262.99ms]
+[pglite arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 1 pass
+ 6 filtered out
+ 0 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [20.58s]

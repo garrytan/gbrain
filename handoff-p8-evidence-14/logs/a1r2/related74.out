@@ -1,0 +1,5 @@
+rc=1
+(fail) embeddings doctor check: backlog age > a keyless brain is info even with an old backlog [0.68ms]
+[rust arm] test/engine-parity/raw-sql.test.ts: 0 equal to PGLite, 5 stopped on a typed refusal, 0 expected divergences
+(fail) embeddings doctor check: backlog age > a keyless brain is info even with an old backlog [0.68ms]
+=== TOTAL: 1217 pass, 1 fail, rc=1 (53 shared + 21 serial processes)

@@ -1,0 +1,162 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/raw-sql.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+272 |     let seen: number | undefined = -1;
+273 |     const live = { executeRaw: async () => [], getConfigValues: async () => { seen = readDeadline(); return rows; } };
+274 |     const name = (engine: typeof live, write: boolean) => withReadDeadline(Date.now() + 60_000,
+275 |       () => (write ? resolveWriteEmbeddingColumnFromEngine : resolveActiveEmbeddingColumnFromEngine)(engine)).then(c => c.name);
+276 |     expect(await name(live, true)).toBe(COLUMN);
+277 |     expect(seen).toBeUndefined();
+                       ^
+error: expect(received).toBeUndefined()
+
+Received: 1797117385111
+
+      at <anonymous> (/var/tmp/p8/wt/test/engine-parity/raw-sql.test.ts:277:18)
+(fail) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > the write resolver ignores a read deadline and throws when a deadline ends its config read [1.39ms]
+{
+ "countFalseStampedChunks": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"chars\":0}}"
+ },
+ "countFalseStampedChunks (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"error\":\"57014\"}"
+ },
+ "clearFalseStampedSignatures": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "clearFalseStampedSignatures (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "measureRestampOnlyChunks": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"chunks\":0,\"chars\":0}}"
+ },
+ "measureRestampOnlyChunks (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"error\":\"57014\"}"
+ },
+ "invalidateStaleSignatureEmbeddingsGuarded": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":1}"
+ },
+ "invalidateStaleSignatureEmbeddingsGuarded (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "hasSignatureDrift": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":false}"
+ },
+ "hasSignatureDrift (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"error\":\"57014\"}"
+ },
+ "runContentDriftSweep": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"scope\":\"all\",\"column\":\"embedding_wdl8\",\"state\":\"complete\",\"checked\":2,\"drifted\":0,\"batches\":2,\"cursor\":0,\"last_completed_at\":\"2026-12-12T23:15:32.213"
+ },
+ "runContentDriftSweep (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"value\":{\"scope\":\"all\",\"column\":null,\"state\":\"failed\",\"checked\":0,\"drifted\":0,\"batches\":0,\"cursor\":0,\"last_completed_at\":null,\"error\":\"canceling statement due "
+ },
+ "restampCurrentSpaceSignatures": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"rejected\":0,\"capped\":false,\"max_pages\":500,\"scanned\":2,\"cursor\":0,\"failed_runs\":0}}"
+ },
+ "restampCurrentSpaceSignatures (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"value\":{\"pages\":0,\"chunks\":0,\"rejected\":0,\"capped\":false,\"max_pages\":500,\"scanned\":0,\"cursor\":0,\"failed_runs\":1,\"error\":\"canceling statement due to statement "
+ },
+ "resolveProvenanceStamp": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"signature\":\"fixture-provider:embedding-v1:8\",\"column\":\"embedding_wdl8\"}}"
+ },
+ "resolveProvenanceStamp (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"error\":\"57014\"}"
+ },
+ "embedStalePages": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"embedded\":1,\"pagesProcessed\":1,\"aborted\":false}}"
+ },
+ "embedStalePages (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"error\":\"57014\"}"
+ },
+ "readEmbedBacklog": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{}}"
+ },
+ "readEmbedBacklog (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"error\":\"57014\"}"
+ },
+ "prepareEmbeddingProjections": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":{\"rebuilt\":0,\"blocked\":0}}"
+ },
+ "prepareEmbeddingProjections (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"error\":\"57014\"}"
+ },
+ "countArchivedEmbeddingWork": {
+  "legacy": false,
+  "active": true,
+  "result": "{\"value\":0}"
+ },
+ "countArchivedEmbeddingWork (deadline)": {
+  "held": "held",
+  "legacy": false,
+  "active": false,
+  "result": "{\"error\":\"57014\"}"
+ }
+}
+(pass) engine parity: raw_sql (a write path resolves its embedding column under a read deadline) > no write path names the legacy column when the read deadline ends its config read [15238.15ms]
+[pglite arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/raw-sql.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+
+ 1 pass
+ 6 filtered out
+ 1 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [18.58s]
