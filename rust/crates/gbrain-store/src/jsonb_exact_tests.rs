@@ -265,3 +265,24 @@ fn a_kept_scale_equals_the_integer_it_reads_as() {
         exact_map(r#"{"n": 1, "big": 98765432109876543211}"#)
     );
 }
+
+/// Round 2: the Postgres text of a frontmatter with a nested reserved RawValue key and the
+/// largest f64 prints the same digits as the value itself, so `with_text` keeps no text. A
+/// reread that turns the nested object into its raw-value transport must not decide otherwise.
+#[test]
+fn part8_r2_nested_reserved_key_with_max_float_keeps_no_text() {
+    let raw = format!(
+        r#"{{"max": 17976931348623157{}, "data": {{"$serde_json::private::RawValue": "0"}}}}"#,
+        "0".repeat(292)
+    );
+    let mut value = Map::new();
+    let mut data = Map::new();
+    data.insert(
+        "$serde_json::private::RawValue".into(),
+        Value::String("0".into()),
+    );
+    value.insert("data".into(), Value::Object(data));
+    value.insert("max".into(), serde_json::json!(f64::MAX));
+    let exact = Exact::with_text(crate::jsonb::order_map(value), &raw);
+    assert!(exact.kept().is_none(), "kept {:?}", exact.kept());
+}
