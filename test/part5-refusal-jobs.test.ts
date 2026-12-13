@@ -48,6 +48,9 @@ const calls: Call[] = [
   { name: 'resolveStrandedParents', invoke: engine => new MinionQueue(engine).handleStalled() },
 ];
 
+/** The members the Rust engine now serves: its answer must equal the SQL engines' empty-fixture master result. */
+const SERVED_ON_RUST = new Set(['readJobStats', 'readQueueFamilyStats']);
+
 function assertEmptyMasterResult(name: string, result: unknown): void {
   switch (name) {
     case 'delayActiveJob': case 'failParentJob': case 'getJobAttachment': case 'resolveParentJob':
@@ -179,7 +182,8 @@ describe('Part 5 historical jobs product boundaries', () => {
   });
 
   for (const call of calls) {
-    test(`${call.name}: SQL returns its explicit empty-fixture master result and Rust names its refusal`, async () => {
+    const served = SERVED_ON_RUST.has(call.name);
+    test(`${call.name}: SQL returns its explicit empty-fixture master result and Rust ${served ? 'returns the same result' : 'names its refusal'}`, async () => {
       await resetQueueTables(pglite);
       if (postgres) await resetQueueTables(postgres);
       if (call.name === 'listJobAttachmentNames') {
@@ -189,7 +193,8 @@ describe('Part 5 historical jobs product boundaries', () => {
         assertEmptyMasterResult(call.name, await call.invoke(pglite));
         if (postgres) assertEmptyMasterResult(call.name, await call.invoke(postgres));
       }
-      if (rust) await expect(call.invoke(rust.engine)).rejects.toMatchObject({
+      if (rust && served) assertEmptyMasterResult(call.name, await call.invoke(rust.engine));
+      else if (rust) await expect(call.invoke(rust.engine)).rejects.toMatchObject({
         code: 'engine_capability_missing', reason: 'raw_sql',
         detail: `member=${call.name} capability=raw_sql outcome=none written=nothing`,
       });

@@ -3,6 +3,7 @@ import * as decideProposals from '../engine-sql/decide-proposals.ts';
 import * as chronicleReadsImpl from '../engine-sql/chronicle-reads.ts';
 import * as segmentedWritesImpl from '../engine-sql/segmented-writes.ts';
 import * as jobsAdmission from '../engine-sql/jobs.ts';
+import * as jobsQueue from '../engine-sql/jobs-queue.ts';
 import * as segmentedRegionsImpl from '../engine-sql/segmented-regions.ts';
 import * as catalogIdentityImpl from '../engine-sql/shared-catalog-identity.ts';
 import * as originHoldDeleteImpl from '../engine-sql/origin-hold-delete.ts';
@@ -857,6 +858,30 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     listStoredTimelineRows(sourceId: string, slug: string) { return cliReadsImpl.listStoredTimelineRows(this.cliReads, sourceId, slug); }
     insertCanonicalTimelineRows(pageId: number, rows: readonly timelineImpl.CanonicalTimelineRow[]) { return timelineImpl.insertCanonicalTimelineRows(this.engineSql, pageId, rows); }
     admitJob(spec: jobsAdmission.AdmitJobSpec, policy: jobsAdmission.AdmitJobPolicy) { return this.transaction(tx => jobsAdmission.admitJob(tx, spec, policy)); }
+    listUnreviewedJobs() { return jobsQueue.listUnreviewedJobs(this); }
+    promoteDelayedJobs() { return jobsQueue.promoteDelayedJobs(this); }
+    hasOverdueWatchdogSuspect(queue: string, names: readonly string[], waitMs: number) { return jobsQueue.hasOverdueWatchdogSuspect(this, queue, names, waitMs); }
+    deleteTerminalJob(id: number) { return jobsQueue.deleteTerminalJob(this, id); }
+    cancelJobs(ids: readonly number[], spec?: jobsQueue.CancelJobsSpec) { return this.transaction(tx => jobsQueue.cancelJobs(tx, ids, spec)); }
+    pauseJob(id: number) { return jobsQueue.pauseJob(this, id); }
+    resumeJob(id: number) { return jobsQueue.resumeJob(this, id); }
+    listJobs(filter?: jobsQueue.ListJobsFilter) { return jobsQueue.listJobs(this, filter); }
+    readJobInsight(spec: jobsQueue.JobInsightSpec) { return jobsQueue.readJobInsight(this, spec); }
+    readJobSpendTree(spec: jobsQueue.JobSpendTreeSpec) { return jobsQueue.readJobSpendTree(this, spec); }
+    readJobStats(since: Date, queue: string) { return jobsQueue.readJobStats(this, since, queue); }
+    readQueueFamilyStats(since: Date) { return jobsQueue.readQueueFamilyStats(this, since); }
+    countTtlCancelledByName(reasonLike: string, withinSeconds: number) { return jobsQueue.countTtlCancelledByName(this, reasonLike, withinSeconds); }
+    readWaitingScopeState(spec: { name: string; queue: string; jobId: number }) { return jobsQueue.readWaitingScopeState(this, spec); }
+    countLeasePressure(filter?: jobsQueue.LeasePressureFilter) { return jobsQueue.countLeasePressure(this, filter); }
+    countRecentCompletedJobs(withinSeconds: number) { return jobsQueue.countRecentCompletedJobs(this, withinSeconds); }
+    listRecentFailedJobErrors(withinSeconds: number) { return jobsQueue.listRecentFailedJobErrors(this, withinSeconds); }
+    getJob(id: number) { return jobsAdmission.getJob(this, id); }
+    claimNextJob(spec: jobsAdmission.ClaimJobSpec) { return jobsAdmission.claimNextJob(this, spec); }
+    renewJobLease(id: number, lockToken: string, lockDurationMs: number, opts?: { signal?: AbortSignal }) { return jobsAdmission.renewJobLease(this, id, lockToken, lockDurationMs, opts); }
+    completeJob(id: number, lockToken: string, result?: Record<string, unknown>) { return this.transaction(tx => jobsAdmission.completeJob(tx, id, lockToken, result)); }
+    failJob(id: number, lockToken: string, errorText: string, newStatus: 'delayed' | 'failed' | 'dead', backoffMs?: number, result?: Record<string, unknown>) {
+      return this.transaction(tx => jobsAdmission.failJob(tx, id, lockToken, errorText, newStatus, backoffMs, result));
+    }
     listSourceIds() { return sourcesImpl.listSourceIds(unscopedExecutor(this.engineSql, 'sources: get_backlinks read it unscoped through executeRaw')); }
     isSourceClaimed(sourceId: string) { return sourcesImpl.isSourceClaimed(unscopedExecutor(this.engineSql, 'sources: sync-authority read the claim unscoped through executeRaw'), sourceId); }
     listQuarantinedSlugs(sourceId: string) { return sourcesImpl.listQuarantinedSlugs(unscopedExecutor(this.engineSql, 'sources: the link and timeline walk read quarantined slugs unscoped through executeRaw'), sourceId); }

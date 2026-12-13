@@ -78,15 +78,6 @@ const PART7B_CARRIED_ALLOWED = [
   'readLatestTakeGrades',
   'readPredictionLedgerEvents',
 ];
-// The C1 journal lane carries the persistence journal members the effect pass of a remember or put_pages write calls
-// (they ran through executeRaw), each served on all three engines and checked by
-// test/engine-parity/c1-journal-effects.test.ts (hasRearmableTargets) and c1-journal-notifier.test.ts (claimNotifierLease, listNotifierHostSourceRows, releaseNotifierLease).
-const C1_JOURNAL_ALLOWED = [
-  'claimNotifierLease',
-  'hasRearmableTargets',
-  'listNotifierHostSourceRows',
-  'releaseNotifierLease',
-];
 // The identity and ranking reads the whois, rank_entities and owner-identity ops call (they ran through executeRaw), each
 // served on all three engines and checked by test/engine-parity/rank-identity-members.test.ts.
 const RANK_IDENTITY_ALLOWED = [
@@ -109,12 +100,22 @@ const PART8_ALLOWED = [
   'readTextMentionPages',
   'writeOpCheckpointRecord',
 ];
+// The C1 queue lane carries six historical names back for MinionQueue's claim, lease, promote, delete, list and
+// lease-pressure statements (they ran through executeRaw/executeRawDirect), each served on all three engines and reached
+// on PGLite, Postgres and Rust by test/engine-parity/jobs-queue.test.ts.
+const C1_QUEUE_ALLOWED = [
+  'claimNextJob',
+  'countLeasePressure',
+  'deleteTerminalJob',
+  'listJobs',
+  'promoteDelayedJobs',
+  'renewJobLease',
+];
 const C1A_ALLOWED = [
   'admitJob',
   'advanceEffectRow',
   'bumpPageRetrievals',
   'countPageChunks',
-  'countEmbeddingHeldPages',
   'countPendingProjectionPages',
   'findPagesByTitles',
   'hasGuestSource',
@@ -162,5 +163,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART8_82_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED, ...C1_JOURNAL_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART8_82_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED, ...C1_QUEUE_ALLOWED])].sort());
 });

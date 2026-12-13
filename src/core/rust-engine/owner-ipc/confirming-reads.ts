@@ -336,6 +336,17 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readSegmentedPageHead', 'readSegmentedVersionBodyBytes', 'listPageTypesByIds', 'listVersionReasonWriters', 'listVersionTrustTiers',
   'readWithdrawalDiscovery', 'listCoveredSources', 'countSearchVectorRows',
   'readQueueHealthSignals', 'listPrivateQueueHealth', 'listQueueWedgeCounts', 'listStuckActiveJobsByName', 'listWaitingByQueue',
+  // The claim gate's review read (engine-sql/jobs-queue.ts): a SELECT only, closed to remote callers like the queue-health reads.
+  'listUnreviewedJobs',
+  // The worker's job read and its watchdog-suspect probe (engine-sql/jobs.ts, jobs-queue.ts): SELECTs only.
+  'getJob', 'hasOverdueWatchdogSuspect',
+  // The `jobs list` and `jobs get` reads (engine-sql/jobs-queue.ts listJobs, readJobInsight, readJobSpendTree): SELECTs only.
+  'listJobs', 'readJobInsight', 'readJobSpendTree',
+  // The `jobs stats` reads (engine-sql/jobs-queue.ts readJobStats, readQueueFamilyStats): SELECTs only.
+  'readJobStats', 'readQueueFamilyStats',
+  // The `jobs stats` side reads (engine-sql/jobs-queue.ts countTtlCancelledByName, readWaitingScopeState, countLeasePressure,
+  // countRecentCompletedJobs, listRecentFailedJobErrors): SELECTs only.
+  'countTtlCancelledByName', 'readWaitingScopeState', 'countLeasePressure', 'countRecentCompletedJobs', 'listRecentFailedJobErrors',
   'readOldestWaitingAge', 'readQueueDivergence', 'readWedgeSignals',
   // The core-edit notice read (engine-sql/trust-tier-reads.ts): a SELECT only, closed to remote callers like the other trust-tier reads.
   'listPendingCoreEditNotices',
@@ -938,6 +949,15 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   requeueEffectRow: 'readRequestEffects for that request',
   parkEffectRow: 'readRequestEffects for that request',
   admitJob: 'listWaitingByQueue for that queue; an idempotent submission coalesces onto the row a first attempt inserted',
+  promoteDelayedJobs: 'nothing: it moves only delayed jobs that are due, so running it again promotes nothing more',
+  deleteTerminalJob: 'getJob for that id; a deleted job reads null and a second delete answers false',
+  claimNextJob: 'getJob for the job a worker holds; a claim is fenced by its lock token, and an unanswered claim is reclaimed when its lease expires',
+  renewJobLease: 'getJob for that id; a renewal only extends the lease its token holds, so running it again is safe',
+  completeJob: 'getJob for that id; a second completion with the same token answers null and changes nothing',
+  failJob: 'getJob for that id; a second failure with the same token answers null and changes nothing',
+  cancelJobs: 'getJob for each id; a cancelled job stays cancelled and a second cancel returns no row for it',
+  pauseJob: 'getJob for that id; a paused job reads paused and a second pause answers null',
+  resumeJob: 'getJob for that id; a resumed job reads waiting and a second resume answers null',
   pruneChronicleReservations: 'nothing: it deletes only reservations older than 48 hours, so running it again deletes nothing more',
 
   bumpPageRetrievals: 'getPage for each affected page; retrieval counts are additive, so do not repeat an uncertain increment',
