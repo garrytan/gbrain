@@ -40,6 +40,8 @@ import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { isGitCheckoutRoot } from '../git-checkout.ts';
 import { crossEntityDuplicateNotice, entityPageMissingNotice } from '../interop-notices.ts';
 import { findCrossEntityDuplicates } from '../facts/cross-entity-duplicate.ts';
+import { boundedReads } from './bounded-reads.ts';
+import { startClaimPhase } from './claim-phase.ts';
 
 import { otherMemberSubject, ownerSpeaksForItself, peoplePageMember } from '../access/member-facts.ts';
 import { isDerivationPrivate } from '../search/private-visibility.ts';
@@ -360,6 +362,9 @@ function callerCanReadWriteSource(ctx: OperationContext, sourceId: string): bool
   }
 }
 
+const DUPLICATE_LOOKUP_MS = 2_000;
+const CANCEL_GRACE_MS = 250;
+
 async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationContext, row: WriteRequest, response: T, opts: { replay?: boolean } = {}): Promise<T> {
   const intent = row.intent as { visibility?: unknown; fence?: unknown; entity_slug?: unknown; fact?: unknown; member_page?: unknown } | null;
   if (row.authority.heldFor) ctx.emitNotice?.(entityPageMissingNotice(row.source_id, row.authority.heldFor,
@@ -378,11 +383,14 @@ async function rememberLanded<T extends Record<string, unknown>>(ctx: OperationC
   const effectiveVisibility: 'world' | 'private' = response.held || intent?.visibility === 'private' ? 'private' : 'world';
   if (!opts.replay && ctx.emitNotice && !response.held && (savedStatus === 'inserted' || savedStatus === 'superseded') && Number.isSafeInteger(savedId) && savedId > 0 && typeof intent?.fact === 'string' && callerCanReadWriteSource(ctx, row.source_id)) {
     const savedEntity = typeof response.entity_slug === 'string' ? response.entity_slug : null;
-    const eligibility = await ctx.engine.getConfig(READ_POLICY_KEY)
+    const lookup = ctx.engine.kind === 'postgres'
+      ? boundedReads(ctx.engine, startClaimPhase(Date.now(), AbortSignal.timeout(DUPLICATE_LOOKUP_MS + CANCEL_GRACE_MS), DUPLICATE_LOOKUP_MS))
+      : ctx.engine;
+    const eligibility = await lookup.getConfig(READ_POLICY_KEY)
       .then(raw => resolveReadEligibility(ctx, { config: { mode: raw?.trim().toLowerCase() === 'filter' ? 'filter' : 'label', activation: 'allow' } }))
       // silent-read-ok: fail closed (skip advisory lookup) if trust read policy cannot be read strictly so filter mode and caller trust floor are never dropped
       .catch(() => null);
-    const dupes = eligibility === null ? [] : await findCrossEntityDuplicates(ctx.engine, {
+    const dupes = eligibility === null ? [] : await findCrossEntityDuplicates(lookup, {
       sourceId: row.source_id,
       savedId,
       fact: intent.fact,

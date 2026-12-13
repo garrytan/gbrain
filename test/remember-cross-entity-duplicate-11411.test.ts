@@ -110,6 +110,73 @@ describe('#11411: writeback instructions include concise lookup-before-save guid
 for (const backend of testBackends()) describe(`[${backend}] #11411: remember cross-entity duplicate notice`, () => {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
 
+  test('finds a near match behind closer out-of-scope and withdrawn rows without lowering the cosine floor', async () => {
+    const fact = 'Always reply using short bullet summaries.';
+    const paraphrase = 'Always respond with brief bullet summaries.';
+    const withdrawn = 'Always answer with brief bullet summaries.';
+    await managedBrain(async ({ engine }) => {
+      const [saved] = await engine.executeRaw<{ id: string }>('SELECT id FROM facts WHERE fact = $1', [fact]);
+      const matches = await findCrossEntityDuplicates(engine, {
+        sourceId: 'default', savedId: Number(saved!.id), fact, entitySlug: 'projects/saved',
+        visibility: 'world', remote: true, slugPrefixes: ['projects'],
+      });
+      expect(matches.map(r => [r.match, r.entitySlug])).toEqual([['near_duplicate', 'projects/allowed']]);
+    }, { databaseUrl, setup: async ({ engine }) => {
+      await engine.executeRaw(`INSERT INTO facts (entity_slug, fact, visibility, source, trust_tier, embedding, embedding_model, embedded_text_hash)
+        SELECT slug, claim, 'world', 'remember', 'owner', vec::vector, 'test:local', md5(claim)
+        FROM (
+          SELECT 'people/other-' || n, $2::text, $4::text FROM generate_series(1, 60) n
+          UNION ALL VALUES ('projects/saved', $1, $4), ('projects/withdrawn', $3, $4),
+            ('projects/allowed', $2, $5), ('projects/below', $2, $6)
+        ) fixture(slug, claim, vec)`,
+        [fact, paraphrase, withdrawn, unitVec(1536, 1, 0), unitVec(1536, 1, 0.42), unitVec(1536, 1, 0.44)]);
+      await engine.executeRaw(`INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash)
+        VALUES ('default', 'world', '*', gbrain_fact_fingerprint_v1($1))`, [withdrawn]);
+    } });
+  }, 120_000);
+
+  if (backend === 'postgres') test('cancels a stalled semantic check on the server and confirms the saved row with its exact match', async () => {
+    await managedBrain(async ({ engine, ctx }) => {
+      const fact = 'Keep all weekly summaries in a single paragraph.';
+      const earlier = await callOp(ctx, 'remember', { fact, entity: 'projects/first-example', visibility: 'world', provenance: 'first session' });
+      await engine.executeRaw(`CREATE FUNCTION seed_test_embedding() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          NEW.embedding := '${unitVec(1536, 1, 0)}'::vector;
+          NEW.embedding_model := 'test:local';
+          NEW.embedded_text_hash := md5(NEW.fact);
+          RETURN NEW;
+        END $$`);
+      await engine.executeRaw('CREATE TRIGGER seed_embedding BEFORE INSERT ON facts FOR EACH ROW EXECUTE FUNCTION seed_test_embedding()');
+      const raw = engine.executeRaw;
+      let checks = 0;
+      let cancelled = false;
+      engine.executeRaw = async function<T>(this: BrainEngine, sql: string, params?: unknown[], opts?: Parameters<BrainEngine['executeRaw']>[2]) {
+        if (sql.includes('f.embedding <=>') && sql.includes('withdrawal_covers_survivor')) {
+          checks++;
+          try {
+            return await raw.call(this, `${sql} OFFSET (SELECT 0 FROM pg_sleep(5))`, params, opts) as T[];
+          } catch (err) {
+            cancelled = (err as { code?: string }).code === '57014';
+            throw err;
+          }
+        }
+        return raw.call(this, sql, params, opts) as Promise<T[]>;
+      };
+      const args = { fact, entity: 'projects/second-example', visibility: 'world', provenance: 'second session', request_id: randomUUID() };
+      const { ctx: caller, notices } = withNotices(ctx);
+      const saved = await callOp(caller, 'remember', args);
+      expect(saved.status).toBe('inserted');
+      expect(saved.id).not.toBe(earlier.id);
+      expect(notices.find(n => n.code === 'cross_entity_duplicate')?.why).toContain(`#${earlier.id}`);
+      expect((await callOp(caller, 'remember', args)).id).toBe(saved.id);
+      expect(checks).toBe(1);
+      expect(cancelled).toBe(true);
+      expect(await engine.executeRaw(`SELECT id FROM facts WHERE fact = $1`, [fact])).toHaveLength(2);
+      expect(await engine.executeRaw(`SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+        AND pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%pg_sleep%'`)).toHaveLength(0);
+    }, { databaseUrl });
+  }, 120_000);
+
   test('emits non-blocking cross_entity_duplicate notice on exact match across entities without skipping save', async () => {
     await managedBrain(async ({ ctx }) => {
       const claim = 'Prefers concise bullet summaries without greetings.';
