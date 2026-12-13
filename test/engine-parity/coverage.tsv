@@ -179,7 +179,7 @@ getPage	pages	yes	444	yes	yes	yes	serves
 readPageSnapshot	pages	yes	180	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	24	no	yes	yes	serves
-putPage	pages	yes	1968	yes	yes	yes	serves
+putPage	pages	yes	1970	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -2769,7 +2769,7 @@ countDefaultSourceFiles	doctor_sources	yes	1	no	yes	yes	serves
 listAdoptedSkillPackSourceIds	doctor_sources	yes	1	no	yes	yes	serves
 upsertSessionState	session_state	yes	11	no	yes	yes	serves
 readSessionCursor	session_state	yes	8	no	yes	yes	serves
-readDeltaSessionRow	session_state	yes	3	no	yes	yes	serves
+readDeltaSessionRow	session_state	yes	5	no	yes	yes	serves
 readCheckpointManifestRow	session_state	yes	3	no	yes	yes	serves
 writeCheckpointManifest	session_state	yes	3	no	yes	yes	serves
 ageOutSessionState	session_state	yes	2	no	yes	yes	serves
