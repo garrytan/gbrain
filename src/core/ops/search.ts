@@ -433,13 +433,7 @@ async function buildRetrievalResponseMeta(
     // Facts saved about the entity the query names come first (newest first, one hop through entities they name).
     timed('entity_facts', opts.entity && ctx.emitResponseMeta ? entitySavedFacts(ctx.engine, opts.entity, { remote: ctx.remote !== false, excludePrivate, minTrust: scope.minTrust, operators: opts.operators }) : []),
     timed('saved_facts', matchingSavedFacts(ctx, scope, queryText, aliases.flatMap(a => [a.name, a.alias]), opts.operators)),
-    timed('held', stampHeldHits(ctx.engine, results as SearchResult[], scope, relevance, ctx).catch(() => {
-      ctx.emitNotice?.({
-        code: 'held_files', kind: 'degraded',
-        why: 'GBrain could not check for held files. Results may be missing or out of date. Retry this search before concluding a note is absent.',
-      });
-      return null;
-    })),
+    timed('held', stampHeldHits(ctx.engine, results as SearchResult[], scope, relevance, ctx).catch(() => null)),
     // GBRA-133 PR 2a.5: per-source freshness from the notifier's cached coverage record (no git call).
     timed('freshness', readSourceFreshness(ctx.engine, scope)),
     timed('embedding_held', countEmbeddingHeld(ctx.engine, readinessScope, relevance)),
@@ -501,6 +495,10 @@ async function buildRetrievalResponseMeta(
     ...(topHitExact ? { top_hit_exact: true as const } : {}),
     ...(pending && rebuild ? { rebuild } : {}),
   } : undefined;
+  if (!held) ctx.emitNotice?.({
+    code: 'held_files', kind: 'degraded',
+    why: 'GBrain could not check for held files. Results may be missing or out of date. Retry this search before concluding a note is absent.',
+  });
   const heldNotice = heldFilesNotice(held?.couldAffect === 0 ? [] : heldFiles, ctx.remote !== false, held?.couldAffect ?? undefined,
     embedding?.could_affect ? embedding : undefined);
   if (heldNotice) ctx.emitNotice?.(heldNotice);
