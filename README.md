@@ -1,6 +1,16 @@
 <h1><picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/brand/gbrain-wordmark-light.svg"><img src="docs/images/brand/gbrain-wordmark.svg" alt="GBrain" height="52"></picture></h1>
 
-**GBrain gives your AI agents shared, cited memory over plain Markdown.** Save a decision in Claude Code and retrieve it in Codex, Cursor, or ChatGPT over MCP or the CLI. Keyless by default on local PGLite (keyword search + typed knowledge graph); synthesis uses your connected agent or a chat API key.
+**GBrain gives your AI agents shared, cited memory over plain Markdown.** Save a decision in Claude Code and retrieve it in Codex, Cursor, or ChatGPT over MCP or the CLI.
+
+**Every time AI gets smarter, your entire past should become more useful.**
+
+A research paper you saved three years ago. An experiment that failed. A conversation you had with a customer before you understood what they were asking for. Good retrieval gives the latest models access to knowledge you’ve spent a lifetime accumulating.
+
+Your knowledge should compound independently of which AI you use. That’s why GBrain is open source. You own your notes, you can inspect how they’re retrieved, and you’re free to change models without starting over.
+
+[Why You Should Own Your Intelligence](docs/ethos/WHY_OPEN_MEMORY.md)
+
+Keyless by default on local PGLite (keyword search + typed knowledge graph); synthesis uses your connected agent or a chat API key.
 
 MIT-licensed and free to self-host, or managed at [gbrain.io](https://gbrain.io).
 
