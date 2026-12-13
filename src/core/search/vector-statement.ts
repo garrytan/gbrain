@@ -66,7 +66,9 @@ import { buildVectorCastFragment, normalizeEngineColumn } from './embedding-colu
 import { frontmatterWhereClauses } from './frontmatter-where.ts';
 import { resolveBoostMap, resolveHardExcludes } from './source-boost.ts';
 import { buildBestPerPagePoolCte, buildHardExcludeClause, buildSourceFactorCase, buildVisibilityClause } from './sql-ranking.ts';
-import { chunkGenerationProbe } from './safe-chunks.ts';
+import { chunkGenerationProbe, chunkVisibleFilter } from './safe-chunks.ts';
+import { buildIndexedDateFilter, DATE_SCOPE_PROBE_TIMEOUT_MS, DATE_SCOPE_SCAN_MAX_CHUNKS, probeDateVectorScope } from './vector-date-scope.ts';
+export { DATE_SCOPE_PROBE_TIMEOUT_MS, probeDateVectorScope };
 
 export const VECTOR_EXTENSION_VERSION_SQL = `SELECT extversion FROM pg_extension WHERE extname = 'vector'`;
 
@@ -86,6 +88,8 @@ export interface VectorSearchStatementInput {
   chunkManifest?: boolean;
   /** Estimated chunks in the whole brain (`brainChunkEstimateLoader`); read only for a date-bounded search. */
   brainChunks?: number;
+  /** Narrow date-window estimate (`probeDateVectorScope`); routes narrow date bounds through `scopeScanSql`. */
+  dateScope?: VectorScope;
 }
 
 export interface VectorSearchStatement {
@@ -417,12 +421,16 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   // created_at) <op> $n: same rows, but each arm has column statistics. The
   // planner estimates a since+until pair on the COALESCE at 0.5% and drops
   // the HNSW index exactly as it did for the freshness guard (#5824).
-  const dateBound = (op: string, value: string) => {
-    const bound = `${bind(value)}::text::timestamptz`;
+  const dateBound = (op: string, param: string) => {
+    const bound = `${param}::text::timestamptz`;
     return `AND (p.effective_date ${op} ${bound} OR (p.effective_date IS NULL AND (p.updated_at ${op} ${bound} OR (p.updated_at IS NULL AND p.created_at ${op} ${bound}))))`;
   };
-  if (opts?.afterDate) filters.push(dateBound(opts.afterDateInclusive ? '>=' : '>', opts.afterDate));
-  if (opts?.beforeDate) filters.push(dateBound(opts.beforeDateInclusive ? '<=' : '<', opts.beforeDate));
+  const afterParam = opts?.afterDate ? bind(opts.afterDate) : undefined;
+  const beforeParam = opts?.beforeDate ? bind(opts.beforeDate) : undefined;
+  const dateClauses: string[] = [];
+  if (afterParam) dateClauses.push(dateBound(opts?.afterDateInclusive ? '>=' : '>', afterParam));
+  if (beforeParam) dateClauses.push(dateBound(opts?.beforeDateInclusive ? '<=' : '<', beforeParam));
+  filters.push(...dateClauses);
   // v0.34.1 (#861): source isolation in the INNER CTE narrows the HNSW
   // candidate set before re-rank. Array form wins over scalar.
   if (opts?.sourceIds && opts.sourceIds.length > 0) filters.push(`AND p.source_id = ANY(${bind(opts.sourceIds)}::text[])`);
@@ -430,6 +438,10 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   // The index walk applies chunk-level filters while it orders the index and page-level ones after the key joins.
   const chunkFilters = filters.filter(sql => sql.startsWith('AND cc.'));
   const pageFilters = filters.filter(sql => !sql.startsWith('AND cc.'));
+  const indexedDateClause = buildIndexedDateFilter(opts, afterParam, beforeParam);
+  const indexedPageFilters = indexedDateClause
+    ? [...pageFilters.filter(sql => !dateClauses.includes(sql)), indexedDateClause]
+    : pageFilters;
 
   let modelParam: string | undefined;
   if (resolvedCol.name === 'embedding') modelParam = bind(resolvedCol.embeddingModel || null);
@@ -440,7 +452,12 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   const share = input.scope?.share, chunks = input.scope?.chunks;
   const narrowed = !!(opts?.type || opts?.types?.length || opts?.where || opts?.afterDate || opts?.beforeDate)
     || (share !== undefined && share < INDEX_WALK_MIN_SCOPE_SHARE);
-  const scopeScan = relaxed && share !== undefined && share < SCOPE_SCAN_MAX_SHARE && chunks !== undefined && chunks <= SCOPE_SCAN_MAX_CHUNKS;
+  const sourceScopeScan = relaxed && share !== undefined && share < SCOPE_SCAN_MAX_SHARE && chunks !== undefined && chunks <= SCOPE_SCAN_MAX_CHUNKS;
+  const dateShare = input.dateScope?.share, dateChunks = input.dateScope?.chunks;
+  const dateScopeScan = relaxed && Boolean(indexedDateClause)
+    && dateShare !== undefined && dateShare < SCOPE_SCAN_MAX_SHARE
+    && dateChunks !== undefined && dateChunks <= DATE_SCOPE_SCAN_MAX_CHUNKS;
+  const scopeScan = sourceScopeScan || dateScopeScan;
   const walk = relaxed && !narrowed && !(scopeScan && chunks! <= SCOPE_SCAN_FIRST_MAX_CHUNKS);
   const dateFilterMaterialOff = relaxed && !!(opts?.afterDate || opts?.beforeDate)
     && !(opts?.where || opts?.exclude_slugs?.length || opts?.exclude_slug_prefixes?.length || opts?.language || opts?.symbolKind || opts?.detail === 'low')
@@ -540,7 +557,7 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
             FROM pages p
             JOIN sources s ON s.id = p.source_id
             WHERE true
-              ${pageFilters.join('\n              ')}
+              ${indexedPageFilters.join('\n              ')}
               ${hardExcludeClause}
               ${pageVisibilityClause}
           ))
@@ -598,7 +615,33 @@ export function buildVectorSearchStatement(input: VectorSearchStatementInput): V
   return {
     sql: statement(joinedCandidates(false), relaxed),
     exactSql: statement(joinedCandidates(true), false),
-    hasMoreSql: `SELECT count(*)::int AS eligible FROM (
+    hasMoreSql: indexedDateClause
+      ? `SELECT count(*)::int AS eligible FROM (
+            SELECT 1
+            FROM (
+              SELECT p.id, p.body_generation, p.knowledge_revision, p.text_projection_revision
+              FROM pages p
+              JOIN sources s ON s.id = p.source_id
+              WHERE true
+                ${indexedPageFilters.join('\n                ')}
+                ${hardExcludeClause}
+                ${pageVisibilityClause}
+              OFFSET 0
+            ) p
+            CROSS JOIN LATERAL (
+              SELECT 1
+              FROM content_chunks cc
+              WHERE cc.page_id = p.id
+                AND cc.${col} IS NOT NULL ${modalityFilter}
+                ${chunkFilters.join('\n                ')}
+                ${guardedGeneration}
+                AND ${chunkVisibleFilter('p', 'cc')}
+                AND $1::text IS NOT NULL
+              OFFSET 0
+            ) cc
+            LIMIT $${innerLimitIdx + 1}
+          ) eligible`
+      : `SELECT count(*)::int AS eligible FROM (
             SELECT 1 ${candidateFrom(guardedGeneration)} AND $1::text IS NOT NULL LIMIT $${innerLimitIdx + 1}
           ) eligible`,
     params,

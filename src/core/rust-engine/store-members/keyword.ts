@@ -21,7 +21,7 @@ import { searchLimitCap } from '../../search/eval-pool-depth.ts';
 import { slugHandles } from '../../search/keyword-handles.ts';
 import { holdsIdentifiers, identifierTokens, keywordArmRows } from '../../search/keyword-identifier-probe.ts';
 import {
-  RARE_TERM_CHUNK_CAP, RARITY_MAX_TERMS, rankOrFallbackByRarity, type RareTermPages,
+  RARE_TERM_CHUNK_CAP, RARITY_MAX_TERMS, runRelaxedByRarity, type RareTermPages,
 } from '../../search/keyword-or-rarity.ts';
 import type { KeywordPageWindow } from '../../search/keyword-statement.ts';
 import { resolveBoostMap, resolveHardExcludes } from '../../search/source-boost.ts';
@@ -289,8 +289,8 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
       const rows: Row[] = await storeCall({ member: 'searchKeyword' }, () => brain.searchKeywordPages(query, handleOptions));
       return rows.map(rowToSearchResult);
     },
-    runRelaxed: async orQuery => rankOrFallbackByRarity({
-      query, rows: await run(orQuery, orQuery), limit, offset, runRare: q => run(q, orQuery),
+    runRelaxed: (orQuery, mode) => runRelaxedByRarity({
+      mode, query, limit, offset, runAll: () => run(orQuery, orQuery), runRare: q => run(q, orQuery),
       readTermPages: async terms => (await storeCall({ member: 'searchKeyword' },
         () => brain.keywordRareTermPages(terms, RARE_TERM_CHUNK_CAP))) as RareTermPages[],
     }),

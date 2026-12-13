@@ -37,6 +37,13 @@ export const RARITY_MAX_KEYWORD_TERMS = 12;
 export const RARE_TERM_CHUNK_CAP = 400;
 
 /**
+ * Conservative pg_stats row-estimate cap above which a term is guaranteed common
+ * without running rareTermPagesSql (4x headroom over RARE_TERM_CHUNK_CAP absorbs
+ * sampling variance and deleted/hidden chunks while skipping 20k-500k posting lists).
+ */
+export const RARE_TERM_COMMON_STATS_CAP = RARE_TERM_CHUNK_CAP * 4;
+
+/**
  * Per word (`$1` text[]), the distinct pages of its first `$2` + 1 matching text chunks and that chunk count.
  * One bounded read per word, its tsquery built once; a word with no lexemes (a stopword) reads nothing: its
  * empty query matches no row, but the scan visited every chunk (about 55 ms per stopword on a 3,200-chunk PGLite).
@@ -101,6 +108,67 @@ export async function rankOrFallbackByRarity<R>(args: {
     .sort((a, b) => b.w - a.w || a.i - b.i)
     .slice(0, args.limit)
     .map(e => e.row);
+}
+
+/**
+ * Rare-first OR fallback for B3 rare-term tail retrieval (GST-6663): probes term
+ * rarity first and queries ONLY rare terms (chunks in 1..RARE_TERM_CHUNK_CAP),
+ * returning [] without running a broad common-word OR scan when no term is rare.
+ */
+export async function rankRareOrFallback<R>(args: {
+  query: string;
+  limit: number;
+  offset: number;
+  common?: ReadonlySet<string>;
+  readTermPages: (terms: string[]) => Promise<RareTermPages[]>;
+  runRare: (rareOrQuery: string) => Promise<R[]>;
+}): Promise<R[]> {
+  const allTerms = orFallbackTokens(args.query);
+  if (allTerms.length < 2 || allTerms.length > RARITY_MAX_KEYWORD_TERMS || args.offset > 0) return [];
+  const terms = args.common ? allTerms.filter(t => !args.common!.has(t)) : allTerms;
+  if (terms.length === 0) return [];
+  const read = await args.readTermPages(terms);
+  const rare = read.filter(t => Number(t.chunks) > 0 && Number(t.chunks) <= RARE_TERM_CHUNK_CAP && t.page_ids.length > 0);
+  if (rare.length === 0) return [];
+  const weight = new Map<string, number>();
+  for (const t of rare) for (const id of t.page_ids) weight.set(String(id), (weight.get(String(id)) ?? 0) + 1 / t.page_ids.length);
+  const sortedRare = [...rare].sort((a, b) => a.page_ids.length - b.page_ids.length);
+  const fetch: string[] = [];
+  let pages = 0;
+  for (const t of sortedRare) {
+    if (fetch.length > 0 && pages + t.page_ids.length > args.limit) break;
+    pages += t.page_ids.length;
+    fetch.push(t.term);
+  }
+  const primary = await args.runRare(fetch.join(' OR '));
+  const overflow = sortedRare.slice(fetch.length);
+  const extra = overflow.length > 0 && primary.length < args.limit
+    ? await args.runRare(overflow.map(t => t.term).join(' OR '))
+    : [];
+  const ids = (r: R) => r as { page_id?: unknown; chunk_id?: unknown };
+  const pageKey = (r: R) => ids(r).page_id !== undefined ? String(ids(r).page_id) : `chunk:${ids(r).chunk_id}`;
+  const seen = new Set(primary.map(pageKey));
+  const pool = [...primary, ...extra.filter(r => !seen.has(pageKey(r)))];
+  return pool
+    .map((row, i) => ({ row, i, w: weight.get(String(ids(row).page_id)) ?? 0 }))
+    .sort((a, b) => b.w - a.w || a.i - b.i)
+    .slice(0, args.limit)
+    .map(e => e.row);
+}
+
+/** Dispatch between rare-first tail fill (`mode === 'rare'`) and standard OR fallback with rarity ranking. */
+export function runRelaxedByRarity<R>(args: {
+  mode?: 'rare';
+  query: string;
+  limit: number;
+  offset: number;
+  runAll: () => Promise<R[]>;
+  readTermPages: (terms: string[]) => Promise<RareTermPages[]>;
+  runRare: (rareOrQuery: string) => Promise<R[]>;
+}): Promise<R[]> {
+  return args.mode === 'rare'
+    ? rankRareOrFallback(args)
+    : args.runAll().then(rows => rankOrFallbackByRarity({ ...args, rows }));
 }
 
 /** Strict keyword hits strictly below this threshold allow bounded rare-term tail admission into the reranker pool (GST-6233). */
