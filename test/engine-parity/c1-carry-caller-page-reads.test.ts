@@ -1,0 +1,154 @@
+/**
+ * C1 carry parity: the three page reads an MCP search, query or recall runs for a remote caller with a reader identity
+ * (`resolveAliases` for the alias hop, `searchKeyword` and `searchTitles` for the keyword and title arms), under
+ * `excludePrivate`, on every arm (PGLite always; Postgres with DATABASE_URL; Rust through test/engine-parity/harness.ts).
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate):
+ *  - Contract: under `excludePrivate` each read returns only the pages the caller's page policy
+ *    (`privatePagesFilterForCaller('p')`) keeps. A private page, a page kept to named readers and a folder-ruled page
+ *    the caller may not read stay hidden for every caller: a member, a member with a private-readable grant, a member
+ *    whose record satisfies the folder rule (with and without the rule's prefix still being stamped), a member reading
+ *    with lineage, a stranger, a caller of an unrestricted brain and a caller with no identity. Every arm gives the same
+ *    answer, and a satisfied rule reads the ruled page on every arm.
+ *  - Regression: the Rust store members sent these reads without the caller tiers, so the policy check refused every
+ *    caller with a reader identity ("excludePrivate for a caller whose member pages, grants or lineage widen the
+ *    policy"), and an MCP search, query or recall topic on a Rust brain stopped on that refusal.
+ *  - Why existing coverage misses it: test/engine-parity/keyword-visibility.test.ts counts a typed refusal as an
+ *    accepted Rust outcome, and test/engine-parity/sync-aliases.test.ts resolves aliases with no caller.
+ *  - Seam: none. Real engines and the typed members.
+ *
+ * Strict: a typed `engine_capability_missing` in a case is a failure, and the completion check below proves every
+ * selected arm reached each member.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { SearchResult } from '../../src/core/types.ts';
+import { createSource, parityArms, rustArmTally, sorted } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { rustArmRequested } from './rust-arm.ts';
+import { chunk, installChunks } from './chunk-fixtures.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+
+const { parityTest, selected } = parityArms(testBackends());
+const reached = new Set<string>();
+const MEMBERS = ['resolveAliases', 'searchKeyword', 'searchTitles'] as const;
+
+/** The engine, with each member call recorded as reached on success and a typed refusal turned into a failure. */
+function strict(engine: BrainEngine, backend: string): BrainEngine {
+  return new Proxy(engine, {
+    get(next, prop, receiver) {
+      const value = Reflect.get(next, prop, receiver);
+      if (typeof value !== 'function' || typeof prop !== 'string') return value;
+      return (...args: unknown[]) => {
+        const result = (value as (...a: unknown[]) => unknown).apply(engine, args);
+        if (!(result instanceof Promise)) return result;
+        return result.then(done => { reached.add(`${backend}:${prop}`); return done; }, (error: unknown) => {
+          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${prop}: typed refusal is a parity failure: ${(error as Error).message}`);
+          throw error;
+        });
+      };
+    },
+  });
+}
+
+afterAll(() => {
+  for (const backend of selected()) for (const member of MEMBERS) expect(reached.has(`${backend}:${member}`), `${backend}:${member} not reached`).toBe(true);
+});
+
+const ALICE = ['member:alice-example'];
+const BOB = ['member:bob-example'];
+const RULED = 'ruled84';
+
+/** One page per rule: [source, slug, frontmatter]. Every page carries the word, its title and the alias `zephyr`. */
+const PAGES: Array<[source: string, slug: string, frontmatter: Record<string, unknown>]> = [
+  ['default', 'notes/open', {}],
+  ['default', 'notes/kept-alice', { readable_by: ['member:alice-example'] }],
+  ['default', 'notes/kept-charlie', { readable_by: ['member:charlie-example'] }],
+  ['default', 'notes/secret', { visibility: 'private' }],
+  [RULED, 'notes/ruled', {}],
+];
+
+async function fixture(engine: BrainEngine, backend: string): Promise<void> {
+  await createSource(engine, backend, RULED, {});
+  for (const [source, slug, frontmatter] of PAGES) {
+    const opts = source === 'default' ? undefined : { sourceId: source };
+    const text = `zephyr quartz notes about ${slug}.`;
+    await engine.putPage(slug, { type: 'note', title: `Zephyr ${slug}`, compiled_truth: text, timeline: '', frontmatter }, opts);
+    await installChunks(engine, slug, [chunk(0, text)], opts);
+    await engine.setPageAliases(slug, source, ['zephyr']);
+  }
+  // A folder rule keeps every page under notes/ in the ruled source to alice.
+  await engine.ensureAccessPolicyState(RULED);
+  await engine.applyAccessRuleChanges(RULED, { remove: [], insert: [{ rule_id: 'r-ruled', prefix: 'notes/', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/ruled'], revision: 1, actor: 'owner' });
+  await engine.finishAccessRestamp(RULED);
+}
+
+describe('C1 carry: page reads for a remote caller with readers', () => {
+  parityTest('resolveAliases, searchKeyword and searchTitles keep every page the caller may not read hidden, on every arm', {
+    methods: ['putPage', 'sealChunks', 'setPageAliases', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'finishAccessRestamp',
+      'resolveAliases', 'searchKeyword', 'searchTitles'],
+  }, async (raw, backend) => {
+    await fixture(raw, backend);
+    const e = strict(raw, backend);
+    const keys = (rows: SearchResult[]) => sorted(rows.map(r => `${r.source_id}:${r.slug}`));
+    const read = (access: Parameters<typeof withCallerAccess>[0]) => withCallerAccess(access, async () => ({
+      aliases: sorted(((await e.resolveAliases(['zephyr'], { sourceIds: ['default', RULED], excludePrivate: true } as never)).get('zephyr') ?? [])
+        .map(r => `${r.source_id}:${r.slug}`)),
+      keyword: keys(await e.searchKeyword('zephyr', { limit: 20, excludePrivate: true })),
+      titles: keys(await e.searchTitles('zephyr', { limit: 20, excludePrivate: true })),
+    }));
+    const covered = { satisfiedRuleIds: [`${RULED}:r-ruled`], folderCoverage: [{ source_id: RULED, prefix: 'notes/' }] };
+    const answers = {
+      member: await read({ identity: ALICE, hidePrivate: true }),
+      memberSatisfied: await read({ identity: ALICE, hidePrivate: true, satisfiedRuleIds: covered.satisfiedRuleIds }),
+      memberCovered: await read({ identity: ALICE, hidePrivate: true, ...covered }),
+      memberLineage: await read({ identity: ALICE, hidePrivate: true, lineage: true }),
+      memberGranted: await read({ identity: ALICE, privateReadableSources: ['default'], hidePrivate: true }),
+      stranger: await read({ identity: BOB, hidePrivate: true, folderCoverage: covered.folderCoverage }),
+      strangerGranted: await read({ identity: BOB, privateReadableSources: ['default'], hidePrivate: true }),
+      unrestricted: await read({ identity: BOB, hidePrivate: true, restricted: false }),
+      noIdentity: await read({ hidePrivate: true }),
+    };
+    // The leak side: what each caller may not read, by any of the three reads.
+    const forbidden: Record<keyof typeof answers, string[]> = {
+      member: ['default:notes/kept-charlie', 'default:notes/secret', `${RULED}:notes/ruled`],
+      memberSatisfied: ['default:notes/kept-charlie', 'default:notes/secret'],
+      memberCovered: ['default:notes/kept-charlie', 'default:notes/secret', `${RULED}:notes/ruled`],
+      memberLineage: ['default:notes/kept-charlie', 'default:notes/secret', `${RULED}:notes/ruled`],
+      memberGranted: ['default:notes/kept-charlie', `${RULED}:notes/ruled`],
+      stranger: ['default:notes/kept-alice', 'default:notes/kept-charlie', 'default:notes/secret', `${RULED}:notes/ruled`],
+      strangerGranted: ['default:notes/kept-alice', 'default:notes/kept-charlie', `${RULED}:notes/ruled`],
+      unrestricted: ['default:notes/kept-alice', 'default:notes/kept-charlie', 'default:notes/secret', `${RULED}:notes/ruled`],
+      noIdentity: ['default:notes/kept-alice', 'default:notes/kept-charlie', 'default:notes/secret', `${RULED}:notes/ruled`],
+    };
+    for (const [caller, answer] of Object.entries(answers) as Array<[keyof typeof answers, (typeof answers)['member']]>) {
+      for (const [read, rows] of Object.entries(answer)) {
+        expect({ caller, read, leaked: rows.filter(r => forbidden[caller].includes(r)) }).toEqual({ caller, read, leaked: [] });
+        // Not vacuous: the open page reads for every caller.
+        expect({ caller, read, open: rows.includes('default:notes/open') }).toEqual({ caller, read, open: true });
+      }
+    }
+    // The read side: the pages each caller may read. A satisfied folder rule reads the ruled page; the same rule
+    // under a prefix still being stamped (folderCoverage) reads as nobody.
+    const each = (...slugs: string[]) => { const rows = sorted(slugs); return { aliases: rows, keyword: rows, titles: rows }; };
+    expect(answers).toEqual({
+      member: each('default:notes/kept-alice', 'default:notes/open'),
+      memberSatisfied: each('default:notes/kept-alice', 'default:notes/open', `${RULED}:notes/ruled`),
+      memberCovered: each('default:notes/kept-alice', 'default:notes/open'),
+      memberLineage: each('default:notes/kept-alice', 'default:notes/open'),
+      memberGranted: each('default:notes/kept-alice', 'default:notes/open', 'default:notes/secret'),
+      stranger: each('default:notes/open'),
+      strangerGranted: each('default:notes/open', 'default:notes/secret'),
+      unrestricted: each('default:notes/open'),
+      noIdentity: each('default:notes/open'),
+    });
+    return answers;
+  });
+});
+
+// Every case is served by the Rust store: a typed refusal fails here, not only a missing member.
+test('the Rust arm compares every case of this file, refusing none', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/c1-carry-caller-page-reads.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+});
