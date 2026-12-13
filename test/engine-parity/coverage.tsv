@@ -599,7 +599,7 @@ listSourcePathPages	pages_p8_83	yes	2	no	yes	yes	serves
 listSourcePathRows	pages_p8_83	yes	1	no	yes	yes	serves
 readFirstSourceId	pages_p8_83	yes	1	no	yes	yes	serves
 readPlainSyncSource	pages_p8_83	yes	2	no	yes	yes	serves
-readSourcesNotReadable	pages_p8_83	yes	1	no	yes	yes	serves
+readSourcesNotReadable	pages_p8_83	yes	2	no	yes	yes	serves
 writeConnectorDbCursor	pages_p8_83	yes	1	no	yes	yes	serves
 writeSourceSyncHeartbeat	pages_p8_83	yes	1	no	yes	yes	serves
 listEmailAliasPages	pages_p8_83	yes	1	no	yes	yes	serves
@@ -1422,7 +1422,7 @@ getPage	pages	yes	122	yes	yes	yes	serves
 readPageSnapshot	pages	yes	39	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	555	yes	yes	yes	serves
+putPage	pages	yes	556	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
