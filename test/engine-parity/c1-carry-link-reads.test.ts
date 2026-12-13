@@ -35,6 +35,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { operations } from '../../src/core/operations.ts';
 import { makeContext } from '../../src/cli/main.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { LINK_READ_CONTEXT_MAX_CHARS } from '../../src/core/engine-constants.ts';
 import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
 import { parityArms, rustArmTally } from './harness.ts';
@@ -247,9 +248,43 @@ describe('C1 carry: get_backlinks options the store does not serve', () => {
   });
 });
 
+/** Lineage must stop in linkScope, before the best-effort page_status catch can run. */
+parityTest('lineage get_backlinks refuses before the page_status read on Rust', {
+  methods: ['putPage', 'addLink', 'getBacklinks'],
+}, async (engine, backend) => {
+  await fixture(engine);
+  let statusReads = 0;
+  const recorded = new Proxy(engine, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        if (prop === 'listPageStatusByRef' || (prop === 'executeRaw' && String(args[0]).includes("frontmatter->'status' AS status"))) statusReads++;
+        return value.apply(target, args);
+      };
+    },
+  });
+  const ctx = { engine: recorded, remote: true, sourceId: 'default', config: {}, dryRun: false,
+    logger: { info() {}, warn() {}, error() {} } } as never;
+  const outcome = await withCallerAccess({ identity: ['member:alice-example'], hidePrivate: true, lineage: true }, () =>
+    operations.find(o => o.name === 'get_backlinks')!.handler(ctx, { slug: 'people/bob-example' }))
+    .then(served => ({ served }), (error: unknown) => ({ error }));
+  if (backend === 'rust') {
+    const error = 'error' in outcome ? outcome.error : null;
+    expect(refusalShape(error)).toEqual({ code: 'engine_capability_missing', reason: 'links',
+      detail: 'member=getBacklinks (excludePrivate for a caller whose member pages, grants or lineage widen the policy) capability=links outcome=none written=nothing', named: null });
+    expect({ statusReads, inLinkScope: error instanceof Error && error.stack?.includes('linkScope') }).toEqual({ statusReads: 0, inLinkScope: true });
+    throw error;
+  }
+  expect('served' in outcome).toBe(true);
+  expect(statusReads).toBeGreaterThan(0);
+  expect(('served' in outcome ? outcome.served : []) as unknown).toEqual(expect.arrayContaining([expect.objectContaining({ from_slug: 'notes/amberline', page_status: 'draft' })]));
+  return null;
+});
+
 // The two served cases compare; only the get_backlinks options the store does not serve refuse.
 test('the Rust arm compares the served cases of this file and refuses only the unserved backlinks options', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-link-reads.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 2, diverged: 0 });
 });
