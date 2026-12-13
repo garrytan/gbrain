@@ -277,3 +277,6 @@ Places where a Rust brain prints other bytes than a SQL brain with the same rows
 - A Rust brain prints the fresh-brain timeline key order, so `timeline --json` can differ in key order from an upgraded
   source brain's SQL output after a swap. (A SQL brain created before v121 lists `event_page_id` where its table puts
   it; `src/core/timeline-columns.ts` holds the fresh order.)
+- `listPoolUnbackedKeys` (the unbacked name keys that `gbrain query` and `gbrain recall` read) sorts its keys in byte
+  order on a Rust brain. A SQL brain sorts them by the database collation, so on a Postgres brain whose collation is
+  not C the order, and with the read's LIMIT which keys come back, can differ (the same class as `listPagesTitledIn`).

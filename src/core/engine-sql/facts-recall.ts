@@ -150,8 +150,9 @@ export async function readFactsEmbeddingColumn(raw: EngineRawRead): Promise<{ ty
 
 /**
  * The distinct (source_id, entity_slug) pairs among `keys` that hold an active fact in the pool under its read policy
- * and filters and have no live page at that slug (an unbacked name key), at most `limit`, by source then slug. With
- * `history` (and not `includeExpired`) a key held only by ended facts (endedFactSql) counts too.
+ * and filters and have no live page at that slug (an unbacked name key), at most `limit`, by source then slug in the
+ * database collation, as the old fact-relevance.ts caller sorted them (a Rust brain sorts in byte order, a named limit
+ * in rust/README.md). With `history` (and not `includeExpired`) a key held only by ended facts (endedFactSql) counts too.
  */
 export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolScope, keys: readonly string[], limit: number,
   filters?: FactPoolFilters, history?: boolean): Promise<Array<{ source_id: string; entity_slug: string }>> {
@@ -159,9 +160,9 @@ export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolSc
   const ended = includeEnded
     ? sqlFragment` AND ((f.expired_at IS NULL AND f.superseded_by IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())) OR (${endedFactSql()}))`
     : sqlFragment``;
-  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, includeEnded ? { ...filters, includeExpired: true } : filters)}${ended} AND f.entity_slug = ANY(${[...keys]}::text[])
+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${poolWhere(scope, includeEnded ? { ...filters, includeExpired: true } : filters)}${ended} AND f.entity_slug = ANY(${[...keys]}::text[])
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
-     ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C" LIMIT ${limit}`);
+     ORDER BY f.source_id, f.entity_slug LIMIT ${limit}`);
   return raw<{ source_id: string; entity_slug: string }>(text, params);
 }
 

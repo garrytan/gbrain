@@ -57,6 +57,9 @@ different order. The rows are the same; only the order changes:
 - the v0.22.4 frontmatter audit's source scan (`readDoctorSources('brain_writer_live')`, used by `gbrain doctor` and the
   v0.22.4 migration): sources by id. On `en_US` the ids `a-b`, `ab`, `a-c` come in that order; on the Rust engine
   they come as `a-b`, `a-c`, `ab`.
+- the unbacked name keys that `gbrain query` and `gbrain recall` read (`listPoolUnbackedKeys`): keys by source, then
+  slug. On `en_US` the keys `a-b`, `ab`, `a-c` come in that order; on the Rust engine as `a-b`, `a-c`, `ab`. The read
+  has a LIMIT, so when more keys match than the limit, the keys that come back can differ too.
 
 One more output differs after a swap, in key order, not row order:
 
