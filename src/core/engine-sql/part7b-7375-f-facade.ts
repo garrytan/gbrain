@@ -19,10 +19,12 @@ export class Part7b7375FenceScansSqlMembers extends Part7b7375Base {
     const exec = this._part7bSql;
     return (<R = Record<string, unknown>>(sql: string, params?: unknown[]) => exec.executeRaw<R>(sql, params)) as EngineRawRead;
   }
+  /** The deadline-bound reader of the two atom reads, built on the `engine` the read was called on (see `engineRawOf`), never on this method's own `this`. */
+  private _fenceBoundedRaw(engine: Pick<BrainEngine, 'executeRaw'>): EngineRawRead { return engineRawOf(engine); }
   listContactRowPages(sourceIds: readonly string[], q: ContactRowQuery) { return scans.listContactRowPages(this._fenceRaw, sourceIds, q); }
   listSplitFactsPages(sourceIds: readonly string[]) { return scans.listSplitFactsPages(this._fenceRaw, sourceIds); }
-  listAtomFenceCandidates(sourceIds: readonly string[], q: AtomFenceQuery) { return scans.listAtomFenceCandidates(engineRawOf(this), sourceIds, q); }
-  listPageTruths(ids: readonly number[], opts?: { timeoutMs?: number }) { return scans.listPageTruths(engineRawOf(this), ids, opts?.timeoutMs); }
+  listAtomFenceCandidates(sourceIds: readonly string[], q: AtomFenceQuery) { return scans.listAtomFenceCandidates(this._fenceBoundedRaw(this), sourceIds, q); }
+  listPageTruths(ids: readonly number[], opts?: { timeoutMs?: number }) { return scans.listPageTruths(this._fenceBoundedRaw(this), ids, opts?.timeoutMs); }
   listConnectorFencePages(sourceIds: readonly string[], kinds: readonly string[], segmented: boolean) { return scans.listConnectorFencePages(this._fenceRaw, sourceIds, kinds, segmented); }
   listDateBulletPages(sourceIds: readonly string[], afterId: number, slugs: readonly string[], limit: number) { return scans.listDateBulletPages(this._fenceRaw, sourceIds, afterId, slugs, limit); }
   listMaterializedMarkerPages(sourceIds: readonly string[], afterId: number) { return scans.listMaterializedMarkerPages(this._fenceRaw, sourceIds, afterId); }
