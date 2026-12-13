@@ -618,7 +618,7 @@ async function fetchRareLexCandidates(
           req.operators,
         ).map((r) => ({ ...stripKeylessFill(r), keyword_relaxed: true as const }))
       : filterExcludedRows(
-          await req.engine.searchKeyword(req.lexicalQuery ?? req.query, { ...baseOpts, orFill: 'rare' }),
+          await req.engine.searchKeyword(req.lexicalQuery ?? req.query, { ...baseOpts, orFill: true }),
           req.operators,
         ).map(stripKeylessFill);
     return strictKeywordPageKeys.size > 0

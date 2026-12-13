@@ -1399,8 +1399,8 @@ export interface SearchOpts extends PageReadPolicy {
   orFallback?: boolean;
   /** #11266: opt-in identifier probe and slug-handle lookup in searchKeyword; defaults to `orFallback` when unset. */
   recallProbes?: boolean;
-  /** GST-2762 / GST-6663: with orFallback, run only the OR retry on the first page and tag its rows `keyword_relaxed` and `keyword_fill`; `'rare'` probes term rarity first and queries only rare terms (<= RARE_TERM_CHUNK_CAP chunks), returning [] when none exist. */
-  orFill?: boolean | 'rare';
+  /** GST-2762: with orFallback, run only the OR retry, on the first page, and tag its rows `keyword_relaxed` and `keyword_fill`; the keyless any-word fill's own call, which already holds the strict rows. */
+  orFill?: boolean;
   /** #6495: hybrid's keyword arm opts in to the Postgres keyword timeout negative cache (postgres-engine/keyword-timeout-cache.ts); PGLite ignores it. */
   keywordTimeoutCache?: boolean;
   /** Keyword `score` query (websearch syntax) while `query` decides the matches (alias fan-out); ignored on the CJK path. */

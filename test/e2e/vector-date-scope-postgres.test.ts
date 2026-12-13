@@ -204,4 +204,45 @@ function planNodes(node: any): any[] {
 
     await expect(engine.searchVector(vec(2), { ...base, afterDate: 'not-a-timestamp' })).rejects.toThrow();
   });
+
+  test('caller transaction skips date-scope probe and preserves identical eligible outputs on narrow and wide windows', async () => {
+    const narrowOpts = {
+      embeddingColumn: column,
+      afterDate: '2021-08-22T00:00:00.000Z',
+      afterDateInclusive: true,
+      beforeDate: '2021-08-25T00:00:00.000Z',
+      beforeDateInclusive: false,
+      excludePrivate: true,
+      requireSafeChunks: true,
+      limit: 10,
+    };
+    const wideOpts = {
+      embeddingColumn: column,
+      afterDate: '2020-01-01T00:00:00.000Z',
+      afterDateInclusive: true,
+      excludePrivate: true,
+      requireSafeChunks: true,
+      limit: 10,
+    };
+    const outsideNarrow = await engine.searchVector(vec(2), narrowOpts);
+    const outsideWide = await engine.searchVector(vec(2), wideOpts);
+
+    // Wide window outside narrow cap still uses standard pooled path (not scopeScanSql)
+    const widePlan = await engine.explainVectorSearch(vec(2), wideOpts);
+    expect(JSON.stringify(widePlan)).not.toContain('scope_scan');
+
+    const txRes = await engine.transaction(async tx => {
+      const txPlan = await (tx as PostgresEngine).explainVectorSearch(vec(2), narrowOpts);
+      const txNarrow = await tx.searchVector(vec(2), narrowOpts);
+      const txWide = await tx.searchVector(vec(2), wideOpts);
+      const alive = await tx.executeRaw<{ ok: number }>('SELECT 1 AS ok');
+      return { txPlan, txNarrow, txWide, alive };
+    });
+
+    // Inside caller transaction, probeDateVectorScope returns undefined -> no scope_scan
+    expect(JSON.stringify(txRes.txPlan)).not.toContain('scope_scan');
+    expect(txRes.txNarrow.map(r => r.slug)).toEqual(outsideNarrow.map(r => r.slug));
+    expect(txRes.txWide.map(r => r.slug)).toEqual(outsideWide.map(r => r.slug));
+    expect(txRes.alive).toEqual([{ ok: 1 }]);
+  });
 });

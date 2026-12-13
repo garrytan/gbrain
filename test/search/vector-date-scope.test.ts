@@ -306,5 +306,35 @@ describe('GST-6663 PGLite narrow date-bounded searchVector parity, boundaries, v
       const b = await engine.executeRaw<{ id: number }>(`${matrix} SELECT id FROM p WHERE true ${legacyParts.join(' ')} ORDER BY id`, params);
       expect(a).toEqual(b);
     }
+
+    // Caller transaction fallback: probeDateVectorScope skips inside engine.transaction(),
+    // keeping identical eligible results on both narrow and wide date windows without aborting tx.
+    const wideOpts = { ...base, afterDate: '2020-01-01T00:00:00.000Z', beforeDate: undefined };
+    const outsideNarrow = await engine.searchVector(q, base);
+    const outsideWide = await engine.searchVector(q, wideOpts);
+    let sawProbeInTx = false;
+    let sawScopeInTx = false;
+    const txOut = await engine.transaction(async tx => {
+      const origExec = tx.executeRaw.bind(tx);
+      (tx as unknown as { executeRaw: typeof origExec }).executeRaw = (sql: string, p?: unknown[]) => {
+        if (sql.includes('WITH date_pages AS MATERIALIZED')) sawProbeInTx = true;
+        return origExec(sql, p);
+      };
+      const txDb = (tx as unknown as { db: { query: (...a: any[]) => any } }).db;
+      const origQuery = txDb.query.bind(txDb);
+      txDb.query = (sql: string, p?: unknown[]) => {
+        if (typeof sql === 'string' && sql.includes('WITH scope_scan AS MATERIALIZED')) sawScopeInTx = true;
+        return origQuery(sql, p);
+      };
+      const txNarrow = await tx.searchVector(q, base);
+      const txWide = await tx.searchVector(q, wideOpts);
+      const alive = await tx.executeRaw<{ ok: number }>('SELECT 1 AS ok');
+      return { txNarrow, txWide, alive };
+    });
+    expect(sawProbeInTx).toBe(false);
+    expect(sawScopeInTx).toBe(false);
+    expect(txOut.txNarrow.map(r => r.slug)).toEqual(outsideNarrow.map(r => r.slug));
+    expect(txOut.txWide.map(r => r.slug)).toEqual(outsideWide.map(r => r.slug));
+    expect(txOut.alive).toEqual([{ ok: 1 }]);
   });
 });

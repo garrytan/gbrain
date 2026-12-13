@@ -89,13 +89,13 @@ export async function keywordArmRows<R>(a: {
   orFallback?: boolean;
   /** #11266: opt in to identifier probe + slug handles independently of `orFallback` (defaults to `orFallback` when unset). */
   recallProbes?: boolean;
-  /** GST-2762 / GST-6663: run only the retry (`true` for keyless any-word fill; `'rare'` for rare-first B3 tail). */
-  orFill?: boolean | 'rare';
+  /** GST-2762: run only the retry, for the keyless any-word fill (SearchOpts.orFill). */
+  orFill?: boolean;
   limit: number;
   offset: number;
   toResult: (row: R) => SearchResult;
   runProbe: (matchQuery: string, rankQuery: string) => Promise<R[]>;
-  runRelaxed: (orQuery: string, mode?: 'rare') => Promise<R[]>;
+  runRelaxed: (orQuery: string) => Promise<R[]>;
   /** GBRA-108: the pages the query's slug handles name (search/keyword-handles.ts); they lead the rows, untagged. */
   runHandles?: (handles: string[]) => Promise<SearchResult[]>;
   /** A probe or handle read failed: its rows are missing (SearchOpts.onKeywordIncomplete). */
@@ -104,7 +104,7 @@ export async function keywordArmRows<R>(a: {
   const failed = <T>(err: unknown): T[] => { a.onIncomplete?.(isTimeoutError(err) ? 'timeout' : 'provider_error'); return []; };
   const rankOrQuery = buildOrFallbackWebsearchQuery(a.query);
   const orQuery = a.orFallback ? rankOrQuery : null;
-  if (a.orFill) return orQuery && a.offset === 0 ? (await a.runRelaxed(orQuery, a.orFill === 'rare' ? 'rare' : undefined)).map(r => ({ ...a.toResult(r), keyword_relaxed: true as const, keyword_fill: true as const })) : [];
+  if (a.orFill) return orQuery && a.offset === 0 ? (await a.runRelaxed(orQuery)).map(r => ({ ...a.toResult(r), keyword_relaxed: true as const, keyword_fill: true as const })) : [];
   const enableProbes = a.recallProbes ?? Boolean(a.orFallback);
   const handles = enableProbes && a.offset === 0 && a.runHandles ? slugHandles(a.query) : null;
   const named = handles ? await a.runHandles!(handles).catch(failed<SearchResult>) : [];
