@@ -36,6 +36,8 @@ import { SCAN_REPORT_RESERVE_MS } from '../budget.ts';
 import { sourceRoots } from './git-convergence.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { relativeEscapesRoot } from '../../../core/path-confine.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
+import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 export const PLUMBING_WINDOW_S = 10 * 60;
 export const UNCONFIRMED_WINDOW_MS = 60_000;
@@ -140,7 +142,7 @@ async function repositories(engine: BrainEngine): Promise<{ repos: Repo[]; skipp
         roots.set(row.local_path, ids);
       }
     }
-  } catch { /* an embedded engine without a host id, or a brain without the managed tables */ }
+  } catch (error) { rethrowCapabilityRefusal(error); /* an embedded engine without a host id, or a brain without the managed tables */ }
   const repos = new Map<string, Repo>();
   const skipped: string[] = [];
   if (roots.size > MAX_ROOTS) skipped.push(`${roots.size - MAX_ROOTS} source root(s) past the ${MAX_ROOTS}-root scan cap were not scanned`);
@@ -179,7 +181,7 @@ async function pendingEffectPaths(engine: BrainEngine): Promise<Set<string>> {
          LEFT JOIN persistence_host_bindings h ON h.worktree_id=e.worktree_id AND h.host_id=$1::uuid
         WHERE e.kind='git' AND e.state IN ('queued','running') AND e.data ? 'relative_path' LIMIT 10000`, [hostId]);
     for (const row of rows) for (const base of [row.source_path, row.worktree_path]) if (base && row.rel) out.add(canonical(resolve(base, row.rel)));
-  } catch { /* no persistence tables */ }
+  } catch (error) { rethrowCapabilityRefusal(error); /* no persistence tables */ }
   return out;
 }
 
@@ -327,14 +329,25 @@ async function runForeignWriters(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   ctx.progress.heartbeat('foreign_writers');
   const engine = connectedEngine(ctx);
-  const { repos, skipped } = await repositories(engine);
+  let repos: Repo[];
+  let skipped: string[];
+  try { ({ repos, skipped } = await repositories(engine)); } catch (error) {
+    const warning = doctorCapabilityWarning('foreign_writers', error);
+    if (warning) return [warning];
+    throw error;
+  }
   if (!repos.length && !skipped.length) {
     checks.push(infoCheck('foreign_writers', 'Not applicable: no registered source on this host is a Git checkout, so there are no commits to attribute (the database is the record on a repo-less brain).', 'not_applicable'));
     return checks;
   }
   const deadline = (ctx.entryDeadlineAt ?? Number.POSITIVE_INFINITY) - SCAN_REPORT_RESERVE_MS;
   const now = Date.now();
-  const skip = await pendingEffectPaths(engine);
+  let skip: Set<string>;
+  try { skip = await pendingEffectPaths(engine); } catch (error) {
+    const warning = doctorCapabilityWarning('foreign_writers', error);
+    if (warning) return [warning];
+    throw error;
+  }
   const reports: RepoReport[] = [];
   const dirty: Dirty[] = [];
   const reasons = [...skipped];

@@ -81,6 +81,7 @@ test/belief-ledger-weekly-diff.test.ts
 test/belief-ledger-weekly-probes.test.ts
 test/belief-mention-disable-9548.test.ts
 test/bootstrap-verify-probe-facts.test.ts
+test/c1-doctor-shared-evidence.test.ts
 test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
@@ -219,6 +220,7 @@ test/engine-parity/c1-carry-timeline-retract.test.ts
 test/engine-parity/c1-carry-trust-reads.test.ts
 test/engine-parity/c1-carry-world-slot-rows.test.ts
 test/engine-parity/c1-count-bindings.test.ts
+test/engine-parity/c1-doctor-served-routes.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
 test/engine-parity/calibration-profiles.test.ts
 test/engine-parity/call-off-cues-direct.test.ts

@@ -32,6 +32,7 @@ import { connectedEngine, type DoctorContext, type DoctorEntry } from '../contex
 import { doctorVerify } from '../check-fix.ts';
 import { sourceRoots } from './git-convergence.ts';
 import { relativeEscapesRoot } from '../../../core/path-confine.ts';
+import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 export const CHECKOUT_LAG_WARN_MS = 60 * 60_000;
 export const DIRTY_AGE_WARN_MS = 30 * 60_000;
@@ -151,7 +152,14 @@ function quarantined(found: Checkout[]): Omit<Check, 'name'> {
 async function runGitWriter(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   ctx.progress.heartbeat('checkout_lagging');
-  const found = await checkouts(ctx);
+  let found: Checkout[];
+  try { found = await checkouts(ctx); } catch (error) {
+    for (const name of gitWriterEntry.emits) {
+      const warning = doctorCapabilityWarning(name, error);
+      if (warning) checks.push(warning); else throw error;
+    }
+    return checks;
+  }
   if (!found.length) return checks;
   const now = Date.now();
   checks.push({ name: 'checkout_lagging', ...lagging(found, now) });

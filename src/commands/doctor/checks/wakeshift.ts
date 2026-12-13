@@ -21,6 +21,7 @@ import { wakeshiftManifestHash } from '../../../core/wakeshift/events.ts';
 import { operatorTerms } from '../../../core/wakeshift/terms.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 const DOCS = 'docs/guides/wakeshift.md#troubleshooting';
 
@@ -87,6 +88,11 @@ async function runWakeshiftCheck(ctx: DoctorContext): Promise<Check[]> {
       checks.push({ name: 'wakeshift', status: warn ? 'warn' : 'ok', message, details });
     }
   } catch (e) {
+    const warning = doctorCapabilityWarning('wakeshift', e);
+    if (warning) {
+      checks.push(warning);
+      return checks;
+    }
     if ((e as { code?: string } | null)?.code !== '42P01') throw e;
     checks.push(enabled
       ? { name: 'wakeshift', status: 'warn', message: 'Wakeshift is enabled but this brain has no Wakeshift tables yet (migrations pending), so no watch can be recorded. Fix: gbrain apply-migrations --yes', details: { enabled, key_source: read.source, docs: DOCS } }

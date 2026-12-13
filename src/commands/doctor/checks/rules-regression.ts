@@ -8,6 +8,9 @@ import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { doctorVerify } from '../check-fix.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
+import { sourceRecordsRawConfig } from '../../../core/source-rows.ts';
+import { lacksRawSql } from '../../../core/engine-capabilities.ts';
+import { doctorCapabilityWarning } from '../capability-evidence.ts';
 
 const NOTE_SCAN = 500;
 const NOTE_SHOWN = 20;
@@ -16,10 +19,12 @@ const NOTE_SHOWN = 20;
 async function ownerOnlyPages(engine: BrainEngine, sourceIds: string[]): Promise<Array<{ source_id: string; slug: string }>> {
   const { isRuleSlug, readRule, RULE_PREFIX, RULE_TYPE } = await import('../../../core/rules/record.ts');
   const out: Array<{ source_id: string; slug: string }> = [];
+  const listOpts = (opts: { slugPrefix?: string; type?: string; sourceId: string }) =>
+    lacksRawSql(engine) ? { ...opts, sort: 'slug' as const, limit: NOTE_SCAN } : { ...opts, sort: 'slug' as const, limit: NOTE_SCAN, omitBodies: true };
   for (const sourceId of sourceIds) {
     const [under, typed] = await Promise.all([
-      engine.listPages({ slugPrefix: RULE_PREFIX, sourceId, sort: 'slug', limit: NOTE_SCAN, omitBodies: true }),
-      engine.listPages({ type: RULE_TYPE as never, sourceId, sort: 'slug', limit: NOTE_SCAN, omitBodies: true }),
+      engine.listPages(listOpts({ slugPrefix: RULE_PREFIX, sourceId })),
+      engine.listPages(listOpts({ type: RULE_TYPE, sourceId })),
     ]);
     const written = (p: (typeof under)[number]) => /^cr-[0-9a-f]{16}$/.test(String(readRule({ ...p, source_id: sourceId })?.receipt ?? ''));
     for (const p of under) if (!written(p)) out.push({ source_id: sourceId, slug: p.slug });
@@ -32,7 +37,16 @@ export async function runRulesRegressionDoctor(ctx: DoctorContext): Promise<Chec
   const engine = connectedEngine(ctx);
   const checks: Check[] = [];
   const [{ runRulesCheck }, { listSources }] = await Promise.all([import('../../../core/rules/check.ts'), import('../../../core/sources-ops.ts')]);
-  const sourceIds = (await listSources(engine)).map(s => s.id);
+  let sourceIds: string[];
+  try {
+    sourceIds = lacksRawSql(engine)
+      ? (await sourceRecordsRawConfig(engine)).map(source => source.id)
+      : (await listSources(engine)).map(source => source.id);
+  } catch (error) {
+    const warning = doctorCapabilityWarning('rules_regression', error);
+    if (warning) return [warning];
+    throw error;
+  }
   const results = [];
   for (const sourceId of sourceIds) results.push(...(await runRulesCheck(engine, { sourceId })).results);
   const checked = results.length;

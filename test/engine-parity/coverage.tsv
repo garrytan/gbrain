@@ -1225,7 +1225,7 @@ readChatUsage	telemetry	yes	4	no	yes	yes	serves
 countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
 renameSource	sources	yes	2	no	yes	yes	serves
 advanceSourceCommit	sources	yes	3	no	yes	yes	serves
-readDoctorSources	sources	yes	6	no	yes	yes	serves
+readDoctorSources	sources	yes	7	no	yes	yes	serves
 listGuestSourceRows	sources	yes	2	no	yes	yes	serves
 listCheckoutRoots	sources	yes	3	no	yes	yes	serves
 listPendingRoster	sources	yes	3	no	yes	yes	serves
@@ -1406,7 +1406,7 @@ readPageOrigin	write_guards	no	0	no	-	-	-
 sealImportedPage	write_guards	yes	1	no	yes	yes	serves
 readPageIndexingState	write_guards	no	0	no	-	-	-
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
-listSourceRecords	cli_reads_import	yes	5	no	yes	yes	serves
+listSourceRecords	cli_reads_import	yes	6	no	yes	yes	serves
 readGuestSourceRow	cli_reads_import	yes	1	no	yes	yes	serves
 readSourceIncarnation	cli_reads_import	yes	6	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	yes	1	no	yes	yes	serves
@@ -1440,7 +1440,7 @@ softDeletePage	pages	yes	154	yes	yes	yes	serves
 softDeletePages	pages	yes	8	yes	yes	yes	serves
 restorePage	pages	yes	12	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
-listPages	pages	yes	18	yes	yes	yes	serves
+listPages	pages	yes	19	yes	yes	yes	serves
 findPages	pages	yes	2	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	2	no	yes	yes	serves
@@ -1474,7 +1474,7 @@ listAttendanceMatches	pages	yes	2	no	yes	yes	serves
 getPageSealState	pages	yes	4	no	yes	yes	serves
 refreshPageOrigin	pages	yes	2	no	yes	yes	serves
 readLivePageIdBySlug	pages	yes	1	no	yes	yes	serves
-searchKeyword	search	yes	52	yes	yes	yes	serves
+searchKeyword	search	yes	53	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	17	no	yes	yes	serves
 searchTitles	search	yes	22	yes	yes	yes	serves
@@ -1727,7 +1727,7 @@ setConfig	config	yes	44	no	yes	yes	serves
 unsetConfig	config	yes	2	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
-getConfigValues	config	yes	2	no	yes	yes	serves
+getConfigValues	config	yes	3	no	yes	yes	serves
 readStoredConfigValue	config	no	0	no	-	-	-
 listSegmentedPages	withdrawal_pages	no	0	no	-	-	-
 invalidateWithdrawnPages	withdrawal_pages	no	0	no	-	-	-

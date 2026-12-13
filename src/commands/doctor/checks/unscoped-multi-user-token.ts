@@ -30,10 +30,11 @@ import { infoCheck } from '../check-fix.ts';
 import { brainServes } from '../../../core/access/serves.ts';
 import { STDIO_MAY_ACT_FOR_KEY } from '../../../core/access/audience.ts';
 import { normalizePrincipal } from '../../../core/access/principals.ts';
+import { doctorCapabilityWarning, observeDoctorCapabilities } from '../capability-evidence.ts';
 
 interface Finding { subject: ExposureSubject; label: string; reasons: string[]; census: ChatCensus }
 
-async function runUnscopedMultiUserToken(ctx: DoctorContext): Promise<Check[]> {
+async function runUnscopedMultiUserTokenCore(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   const engine = connectedEngine(ctx);
   const serves = await brainServes(engine).catch(() => null);
@@ -106,6 +107,22 @@ async function runUnscopedMultiUserToken(ctx: DoctorContext): Promise<Check[]> {
     ...(ctx.remote ? {} : { fix: exposureFix(first.subject, first.census) }),
   });
   return checks;
+}
+
+async function runUnscopedMultiUserToken(ctx: DoctorContext): Promise<Check[]> {
+  const observed = observeDoctorCapabilities(connectedEngine(ctx));
+  try {
+    const checks = await runUnscopedMultiUserTokenCore({ ...ctx, engine: observed.engine });
+    // A later optional read may have refused after a real finding was emitted.
+    if (observed.refused() && checks.every(check => check.status === 'ok' || check.status === 'info')) {
+      return [doctorCapabilityWarning('unscoped_multi_user_token')!];
+    }
+    return checks;
+  } catch (error) {
+    const warning = doctorCapabilityWarning('unscoped_multi_user_token', error);
+    if (!warning) throw error;
+    return [warning];
+  }
 }
 
 export const unscopedMultiUserTokenEntry: DoctorEntry = {

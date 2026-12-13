@@ -34,6 +34,8 @@ import {
 } from '../../core/audit-skill-brain-first.ts';
 import type { Check } from '../doctor.ts';
 import { checkError, infoCheck } from './check-fix.ts';
+import { isEngineCapabilityRefusal } from '../../core/engine-capability-refusal.ts';
+import { doctorCapabilityWarning } from './capability-evidence.ts';
 
 /** Quick skill conformance check — frontmatter + required sections */
 export function skillConformanceCheck(skillsDir: string): Check {
@@ -264,6 +266,11 @@ export async function skillPreconditionsCheck(
     return { name, status: 'ok', message: 'no installed skills declare preconditions' };
   }
 
+  let requiredReadRefused = false;
+  const recordRefusal = (error: unknown): void => {
+    if (isEngineCapabilityRefusal(error)) requiredReadRefused = true;
+  };
+
   // Engine-backed precondition context. Read-only COUNT/getConfig queries;
   // no source scoping (doctor is a trusted local context). Every accessor
   // fails soft to a conservative value so a query error never throws the check.
@@ -272,7 +279,7 @@ export async function skillPreconditionsCheck(
       try {
         const rows = await engine.executeRaw<{ n: number }>('SELECT COUNT(*)::int AS n FROM pages');
         return rows[0]?.n ?? 0;
-      } catch { return 0; }
+      } catch (error) { recordRefusal(error); return 0; }
     },
     async countPagesInDir(dir: string) {
       const prefix = dir.endsWith('/') ? dir : `${dir}/`;
@@ -282,7 +289,7 @@ export async function skillPreconditionsCheck(
           [`${prefix.replace(/[%_\\]/g, m => `\\${m}`)}%`],
         );
         return rows[0]?.n ?? 0;
-      } catch { return 0; }
+      } catch (error) { recordRefusal(error); return 0; }
     },
     async listSourceIds() {
       // #4278: `source:<id>`'s contract is EXISTENCE — a registered-but-not-
@@ -290,7 +297,7 @@ export async function skillPreconditionsCheck(
       try {
         const rows = await engine.executeRaw<{ id: string }>(`SELECT id FROM sources ORDER BY id`);
         return rows.map(r => r.id);
-      } catch { return []; }
+      } catch (error) { recordRefusal(error); return []; }
     },
     async listPopulatedSourceIds() {
       // #4278: bare `source` means "a corpus exists" — any source (including
@@ -309,7 +316,7 @@ export async function skillPreconditionsCheck(
             ORDER BY s.id`,
         );
         return rows.map(r => r.id);
-      } catch { return []; }
+      } catch (error) { recordRefusal(error); return []; }
     },
     async countPagesForSource(id: string) {
       try {
@@ -318,12 +325,12 @@ export async function skillPreconditionsCheck(
           [id],
         );
         return rows[0]?.n ?? 0;
-      } catch { return 0; }
+      } catch (error) { recordRefusal(error); return 0; }
     },
     async getConfig(key: string) {
       try {
         return (await engine.getConfig(key)) ?? undefined;
-      } catch { return undefined; }
+      } catch (error) { recordRefusal(error); return undefined; }
     },
   };
 
@@ -338,9 +345,12 @@ export async function skillPreconditionsCheck(
     }
   }
   if (unmet.length === 0) {
+    if (requiredReadRefused) return doctorCapabilityWarning(name)!;
     return { name, status: 'ok', message: `${installed.length} skill(s) with preconditions, all met` };
   }
-  if (await ctx.countPages() === 0) {
+  const pageCount = await ctx.countPages();
+  if (requiredReadRefused) return doctorCapabilityWarning(name)!;
+  if (pageCount === 0) {
     return infoCheck(name,
       `${unmet.length} skill precondition(s) wait for content: the brain has no pages yet, so skills that need a corpus stay idle until the first import or sync.`,
       'not_applicable', undefined, { unmet: unmet.slice(0, 8) });

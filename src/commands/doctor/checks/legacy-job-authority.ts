@@ -14,6 +14,7 @@ import { LIVE_LEGACY_PREVIEW, legacyRecoveryHint } from '../../../core/minions/l
 import { UNREVIEWED_LIVE_JOBS_WHERE, parseSubmissionAuthority } from '../../../core/minions/submission-authority.ts';
 import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { doctorCapabilityWarning, observeDoctorCapabilities } from '../capability-evidence.ts';
 
 export interface LegacyJobAuthorityState {
   /** Live rows with SQL NULL authority, by status. */
@@ -106,9 +107,19 @@ export async function legacyJobAuthorityCheck(engine: BrainEngine): Promise<Chec
 
 async function runLegacyJobAuthority(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
-  const engine = connectedEngine(ctx);
-  const { status, message, details } = await legacyJobAuthorityCheck(engine);
+  const observed = observeDoctorCapabilities(connectedEngine(ctx));
+  const engine = observed.engine;
+  let authority: Check;
+  try {
+    authority = await legacyJobAuthorityCheck(engine);
+  } catch (error) {
+    const warning = doctorCapabilityWarning('legacy_job_authority', error);
+    if (!warning) throw error;
+    return [warning];
+  }
+  const { status, message, details } = authority;
   const spend = await readQueuedSpend(engine).catch(() => null);
+  if (observed.refused() && status === 'ok') return [doctorCapabilityWarning('legacy_job_authority')!];
   // null: the worker registry is unreadable, so the live-worker count is unknown (never zero).
   let workers: number | null = 0;
   let registryFailure: { errno: string; path: string | null } | null = null;
