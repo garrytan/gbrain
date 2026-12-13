@@ -42,8 +42,34 @@ import type { ArchiveChannel } from './archive-day.ts';
 import { extractOpenClawCronJobRaw } from './agent-noise-scrubber.ts';
 import { conversationHash8 } from './archive-day.ts';
 
+export type GatewayErrorKind = 'unreachable' | 'auth' | 'failed' | 'audit_unavailable' | 'oversized' | 'invalid_response';
+
+export class GatewayTransportError extends Error {
+  readonly kind: GatewayErrorKind;
+  readonly method: string;
+  readonly gatewayVersion?: string;
+  readonly exitCode?: number | null;
+  readonly timedOut?: boolean;
+  constructor(info: { kind: GatewayErrorKind; method: string; gatewayVersion?: string; exitCode?: number | null; timedOut?: boolean }) {
+    super('openclaw gateway call ' + info.method + ' failed (' + info.kind + ')');
+    this.name = 'GatewayTransportError';
+    this.kind = info.kind;
+    this.method = info.method;
+    if (info.gatewayVersion) this.gatewayVersion = info.gatewayVersion;
+    if (info.exitCode !== undefined) this.exitCode = info.exitCode;
+    if (info.timedOut !== undefined) this.timedOut = info.timedOut;
+  }
+}
+
+export interface GatewayCallOptions {
+  timeoutMs?: number;
+  hardDeadlineMs?: number;
+  termGraceMs?: number;
+  maxOutputBytes?: number;
+}
+
 export interface GatewayTransport {
-  call(method: string, params: Record<string, unknown>): Promise<unknown>;
+  call(method: string, params: Record<string, unknown>, callOpts?: GatewayCallOptions): Promise<unknown>;
 }
 
 export interface GatewayConversation {
@@ -105,6 +131,54 @@ export function parseGatewayCliOutput(stdout: string, exitCode: number | null): 
   throw gatewayError('failed', message);
 }
 
+const SAFE_GATEWAY_VERSION_RE = /^[0-9]{1,4}\.[0-9]{1,3}\.[0-9]{1,3}(?:-[a-z0-9.]{1,24})?$/i;
+const AUDIT_UNAVAILABLE_CODE_RE = /^(?:METHOD_NOT_FOUND|UNKNOWN_METHOD|NOT_IMPLEMENTED|UNSUPPORTED_METHOD|AUDIT_DISABLED|AUDIT_UNAVAILABLE|LEDGER_DISABLED|LEDGER_UNAVAILABLE|FEATURE_DISABLED)$/i;
+const AUDIT_UNAVAILABLE_MSG_RE = /\b(?:unknown method|method not found|not implemented|unsupported method|logging\.audit|audit[^\n]{0,40}(?:disabled|unavailable)|ledger[^\n]{0,40}(?:disabled|unavailable))\b/i;
+const AUTH_ERROR_CODE_RE = /^(?:AUTH_|UNAUTHORIZED|FORBIDDEN)/i;
+const AUTH_ERROR_MSG_RE = /\b(?:unauthori[sz]ed|forbidden|missing scope|insufficient scope|operator\.read)\b/i;
+const POST_KILL_SETTLE_RESERVE_MS = 1_000;
+
+function extractSafeGatewayVersion(rec: Record<string, unknown> | null): string | undefined {
+  const gw = rec?.gateway && typeof rec.gateway === 'object' ? rec.gateway as Record<string, unknown> : null;
+  const v = typeof gw?.version === 'string' ? gw.version.trim() : '';
+  return SAFE_GATEWAY_VERSION_RE.test(v) ? v : undefined;
+}
+
+export function parseGatewayCliOutputStructured(stdout: string, exitCode: number | null, method: string): unknown {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(stdout.trim());
+  } catch {
+    if (exitCode === 0) throw new GatewayTransportError({ kind: 'invalid_response', method, exitCode });
+    throw new GatewayTransportError({ kind: exitCode !== null && exitCode > 0 ? 'failed' : 'unreachable', method, exitCode });
+  }
+  const rec = doc && typeof doc === 'object' && !Array.isArray(doc) ? doc as Record<string, unknown> : null;
+  const gatewayVersion = extractSafeGatewayVersion(rec);
+  if (rec && rec.ok !== false && (exitCode === 0 || exitCode === null)) return doc;
+  if (!rec) {
+    throw new GatewayTransportError({ kind: exitCode === 0 ? 'invalid_response' : 'failed', method, exitCode });
+  }
+  if (rec.ok !== false) {
+    throw new GatewayTransportError({ kind: 'failed', method, gatewayVersion, exitCode });
+  }
+  const err = (rec.error && typeof rec.error === 'object' ? rec.error : {}) as Record<string, unknown>;
+  const type = String(err.type ?? '');
+  const code = String(err.code ?? '');
+  const message = String(err.message ?? '');
+  const details = (err.details && typeof err.details === 'object' ? err.details : {}) as Record<string, unknown>;
+  const detailsCode = String(details.code ?? '');
+  if (type === 'gateway_transport_error') {
+    throw new GatewayTransportError({ kind: 'unreachable', method, gatewayVersion, exitCode });
+  }
+  if (type === 'gateway_credentials_required' || AUTH_ERROR_CODE_RE.test(detailsCode) || AUTH_ERROR_CODE_RE.test(code) || AUTH_ERROR_MSG_RE.test(message)) {
+    throw new GatewayTransportError({ kind: 'auth', method, gatewayVersion, exitCode });
+  }
+  if (type === 'method_not_found' || type === 'unsupported_method' || AUDIT_UNAVAILABLE_CODE_RE.test(code) || AUDIT_UNAVAILABLE_CODE_RE.test(detailsCode) || AUDIT_UNAVAILABLE_MSG_RE.test(message)) {
+    throw new GatewayTransportError({ kind: 'audit_unavailable', method, gatewayVersion, exitCode });
+  }
+  throw new GatewayTransportError({ kind: 'failed', method, gatewayVersion, exitCode });
+}
+
 const DEFAULT_MAX_OUTPUT_BYTES = 256 * 1024 * 1024;
 
 /** The parent variables the openclaw child gets: where binaries and the home folder are, and the locale. */
@@ -115,24 +189,47 @@ export function cliGatewayTransport(opts: {
   bin?: string; url?: string; token?: string; timeoutMs?: number;
   /** Largest stdout the child may write before it is stopped (default 256 MiB). Internal: tests pass a small bound. */
   maxOutputBytes?: number;
+  hardDeadlineMs?: number;
+  termGraceMs?: number;
+  structuredErrors?: boolean;
   /** Test seam: the child launcher (default execFileBounded: array arguments, no shell, SIGKILL after the TERM grace). */
   spawn?: typeof execFileBounded;
 } = {}): GatewayTransport {
   const bin = opts.bin ?? 'openclaw';
-  const maxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+  const defaultMaxOutputBytes = opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const launch = opts.spawn ?? execFileBounded;
+  const structuredErrors = opts.structuredErrors === true;
   // OpenClaw's own OPENCLAW_GATEWAY_URL/_TOKEN count when gbrain's are unset: a working-folder .env cannot set them (env-trust).
   const { GBRAIN_OPENCLAW_GATEWAY_URL, GBRAIN_OPENCLAW_GATEWAY_TOKEN, OPENCLAW_GATEWAY_URL, OPENCLAW_GATEWAY_TOKEN } = process.env;
   const url = opts.url ?? GBRAIN_OPENCLAW_GATEWAY_URL ?? OPENCLAW_GATEWAY_URL;
   const urlVar = opts.url !== undefined || GBRAIN_OPENCLAW_GATEWAY_URL !== undefined ? 'GBRAIN_OPENCLAW_GATEWAY_URL' : 'OPENCLAW_GATEWAY_URL';
   const token = opts.token ?? GBRAIN_OPENCLAW_GATEWAY_TOKEN ?? OPENCLAW_GATEWAY_TOKEN;
-  const timeoutMs = opts.timeoutMs ?? 60_000;
+  const defaultTimeoutMs = opts.timeoutMs ?? 60_000;
   return {
-    call(method, params) {
+    call(method, params, callOpts) {
       if (url && !/^(wss?|https?):\/\/[^\s]+$/i.test(url)) {
+        if (structuredErrors) return Promise.reject(new GatewayTransportError({ kind: 'failed', method }));
         return Promise.reject(gatewayError('failed', urlVar + ' must use the ws, wss, http or https scheme; nothing was run'));
       }
-      const args = ['gateway', 'call', method, '--json', '--params', JSON.stringify(params), '--timeout', String(timeoutMs)];
+      const requestedTimeoutMs = Math.max(50, Math.floor(callOpts?.timeoutMs ?? defaultTimeoutMs));
+      const maxOutputBytes = callOpts?.maxOutputBytes ?? defaultMaxOutputBytes;
+      const hardDeadlineMs = callOpts?.hardDeadlineMs ?? opts.hardDeadlineMs;
+      let rpcTimeoutMs = requestedTimeoutMs;
+      let execTimeoutMs = requestedTimeoutMs + 10_000;
+      let termGraceMs = callOpts?.termGraceMs ?? opts.termGraceMs;
+      if (hardDeadlineMs !== undefined) {
+        const cappedHard = Math.max(0, Math.floor(hardDeadlineMs));
+        const effectiveGrace = termGraceMs ?? Math.min(2_000, Math.max(100, Math.floor(Math.max(0, cappedHard - POST_KILL_SETTLE_RESERVE_MS) / 4)));
+        const availableExecMs = cappedHard - effectiveGrace - POST_KILL_SETTLE_RESERVE_MS;
+        if (availableExecMs < 50) {
+          if (structuredErrors) return Promise.reject(new GatewayTransportError({ kind: 'unreachable', method, timedOut: true }));
+          return Promise.reject(gatewayError('unreachable', 'openclaw gateway call deadline exceeded before launch'));
+        }
+        termGraceMs = effectiveGrace;
+        rpcTimeoutMs = Math.max(50, Math.min(requestedTimeoutMs, availableExecMs));
+        execTimeoutMs = Math.min(availableExecMs, rpcTimeoutMs + 1_000);
+      }
+      const args = ['gateway', 'call', method, '--json', '--params', JSON.stringify(params), '--timeout', String(rpcTimeoutMs)];
       // The URL goes through OPENCLAW_GATEWAY_URL: OpenClaw refuses a --url override whose credential comes only from
       // the environment (gateway_credentials_required, 2026.10.9 and 2026.11.3), and accepts the environment pair.
       // Only the allow-listed parent variables pass, so no inherited OPENCLAW_* value (a cwd .env's included) redirects the child.
@@ -140,8 +237,26 @@ export function cliGatewayTransport(opts: {
       for (const [k, v] of Object.entries(process.env)) if (v !== undefined && CHILD_ENV_ALLOW.has(k)) env[k] = v;
       if (url) env.OPENCLAW_GATEWAY_URL = url;
       if (token) env.OPENCLAW_GATEWAY_TOKEN = token;
-      return launch(bin, args, { env, timeout: timeoutMs + 10_000, maxBuffer: maxOutputBytes, killTree: true }).then(({ error, stdout }) => {
+      return launch(bin, args, {
+        env,
+        timeout: execTimeoutMs,
+        maxBuffer: maxOutputBytes,
+        killTree: true,
+        ...(termGraceMs !== undefined ? { termGraceMs } : {}),
+      }).then(({ error, stdout }) => {
         const code = error && typeof (error as NodeJS.ErrnoException).code === 'string' ? (error as NodeJS.ErrnoException).code : null;
+        if (structuredErrors) {
+          if (code === 'ENOENT') throw new GatewayTransportError({ kind: 'unreachable', method });
+          if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new GatewayTransportError({ kind: 'oversized', method });
+          if (code === 'ETIMEDOUT' || code === 'ABORT_ERR' || Boolean((error as { killed?: boolean } | null)?.killed)) {
+            throw new GatewayTransportError({ kind: 'unreachable', method, timedOut: true });
+          }
+          const outText = String(stdout);
+          if (Buffer.byteLength(outText, 'utf8') > maxOutputBytes) {
+            throw new GatewayTransportError({ kind: 'oversized', method });
+          }
+          return parseGatewayCliOutputStructured(outText, error ? (typeof error.code === 'number' ? error.code : 1) : 0, method);
+        }
         if (code === 'ENOENT') throw gatewayError('unreachable', bin + ' is not on PATH');
         if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw gatewayError('failed', 'openclaw gateway call wrote more than ' + maxOutputBytes + ' bytes, so it was stopped and nothing it wrote was read');
         return parseGatewayCliOutput(String(stdout), error ? (typeof error.code === 'number' ? error.code : 1) : 0);

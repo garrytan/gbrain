@@ -1,0 +1,635 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gbrain.io/schemas/engineering-event-v1.schema.json",
+  "title": "GBrain Engineering Event v1",
+  "description": "Public machine-readable schema for portable engineering-event/v1 JSONL rows. Events carry only bounded structural evidence and registered dictionary tokens; access authority, verifier identity, and trusted first_available_at are supplied out of band by local enrollment policy and storage/manifest release metadata.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "source_id",
+    "tenant",
+    "project",
+    "room",
+    "event_id",
+    "producer_stream",
+    "seq",
+    "occurred_at",
+    "kind",
+    "status",
+    "provenance",
+    "run_id",
+    "cited_event_ids",
+    "unknown_fields"
+  ],
+  "dependentRequired": {
+    "args": [
+      "tool"
+    ],
+    "result": [
+      "tool"
+    ]
+  },
+  "allOf": [
+    {
+      "if": {
+        "type": "object",
+        "properties": {
+          "provenance": {
+            "const": "derived"
+          }
+        },
+        "required": [
+          "provenance"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "cited_event_ids": {
+            "type": "array",
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "type": "object",
+        "properties": {
+          "stage": {
+            "const": "applied"
+          }
+        },
+        "required": [
+          "stage"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "skill_id": true,
+          "revision": true,
+          "step_id": true
+        },
+        "required": [
+          "skill_id",
+          "revision",
+          "step_id"
+        ]
+      }
+    }
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "engineering-event/v1",
+      "description": "Fixed interchange format version."
+    },
+    "source_id": {
+      "$ref": "#/$defs/sourceId",
+      "description": "Dedicated enrolled episode source identifier."
+    },
+    "tenant": {
+      "$ref": "#/$defs/token",
+      "description": "Partition tenant token; must match local enrollment scope."
+    },
+    "project": {
+      "$ref": "#/$defs/token",
+      "description": "Partition project token; must match local enrollment scope."
+    },
+    "room": {
+      "$ref": "#/$defs/token",
+      "description": "Partition room token; must match local enrollment scope."
+    },
+    "event_id": {
+      "$ref": "#/$defs/eventId",
+      "description": "Opaque event identifier (id-<32 lowerhex> from opaqueId or short typed handle such as e1)."
+    },
+    "producer_stream": {
+      "$ref": "#/$defs/token",
+      "description": "Enrolled input stream id (for example main or check); maps externally to origin, producer, principal, and verifier role."
+    },
+    "seq": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Monotonic non-negative sequence number within producer_stream, or null when missing."
+    },
+    "occurred_at": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Producer-reported UTC timestamp, or null when unavailable; never used as trusted availability cutoff."
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "run",
+        "delegation",
+        "handoff",
+        "tool_call",
+        "tool_result",
+        "experiment_attempt",
+        "verification",
+        "correction",
+        "regression_link",
+        "skill_event",
+        "restart",
+        "recurrence",
+        "artifact",
+        "test",
+        "compaction"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "unknown",
+        "running",
+        "pending",
+        "waiting",
+        "blocked",
+        "ok",
+        "error",
+        "timeout",
+        "cancelled",
+        "crashed",
+        "failed",
+        "discarded",
+        "passed",
+        "completed",
+        "abandoned"
+      ]
+    },
+    "provenance": {
+      "type": "string",
+      "enum": [
+        "observed",
+        "agent_reported",
+        "derived"
+      ],
+      "description": "Evidence provenance; derived rows require non-empty cited_event_ids."
+    },
+    "run_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/handle"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "parent_event_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/eventId"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "parent_run_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/handle"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "session_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/handle"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "turn_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/handle"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "task_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/handle"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "worker_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/handle"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "call_id": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/handle"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tool": {
+      "$ref": "#/$defs/dictionaryTerm",
+      "description": "Registered dictionary term for the invoked tool."
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "tool_exit_ok": {
+      "type": "boolean",
+      "description": "Process/tool exit status; distinct from task_verified_ok."
+    },
+    "task_verified_ok": {
+      "type": "boolean",
+      "description": "Task verification outcome; distinct from tool_exit_ok."
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "retry_of": {
+      "$ref": "#/$defs/eventId"
+    },
+    "model": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "runtime": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "args": {
+      "$ref": "#/$defs/safeMap",
+      "description": "Allowlisted numeric/boolean argument shape slots; requires a registered tool."
+    },
+    "result": {
+      "$ref": "#/$defs/safeMap",
+      "description": "Allowlisted numeric/boolean result shape slots for portable rows; requires a registered tool."
+    },
+    "error_code": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "skill_id": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "revision": {
+      "$ref": "#/$defs/revisionValue",
+      "description": "Lowerhex SHA-256/40-hex revision digest or registered dictionary token."
+    },
+    "stage": {
+      "type": "string",
+      "enum": [
+        "suggested",
+        "read",
+        "applied"
+      ],
+      "description": "Skill lifecycle stage; applied requires skill_id, revision, and step_id."
+    },
+    "step_id": {
+      "$ref": "#/$defs/handle"
+    },
+    "artifact_ref": {
+      "$ref": "#/$defs/handle"
+    },
+    "artifact_hash": {
+      "$ref": "#/$defs/hexDigest",
+      "description": "Lowerhex artifact digest (SHA-256 64-hex recommended; 40-hex accepted)."
+    },
+    "test_id": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "variant": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "before_commit": {
+      "$ref": "#/$defs/hexDigest"
+    },
+    "after_commit": {
+      "$ref": "#/$defs/hexDigest"
+    },
+    "pr_number": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "experiment_id": {
+      "$ref": "#/$defs/handle"
+    },
+    "objective": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "hypothesis": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "alternative": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "setup": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "control": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "variable": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "measurement": {
+      "type": "number"
+    },
+    "unit": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "reason": {
+      "$ref": "#/$defs/dictionaryTerm"
+    },
+    "target_id": {
+      "$ref": "#/$defs/eventId"
+    },
+    "verifier_id": {
+      "$ref": "#/$defs/handle",
+      "description": "Observed verifier handle only; independent verifier authority is determined solely by local enrollment policy."
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "supports",
+        "contradicts",
+        "unknown"
+      ]
+    },
+    "applicability": {
+      "$ref": "#/$defs/dictionaryTerm",
+      "description": "Registered condition token under which a conclusion applies."
+    },
+    "valid_until": {
+      "$ref": "#/$defs/utcTimestamp",
+      "description": "Stated conclusion applicability expiry in UTC; never extends storage retention."
+    },
+    "cited_event_ids": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/eventId"
+      },
+      "description": "Cited event identifiers (at most 32; at least 1 when provenance is derived)."
+    },
+    "unknown_fields": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/knownField"
+      },
+      "description": "Known engineering-event/v1 field names explicitly reported as missing or unknown."
+    }
+  },
+  "$defs": {
+    "token": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_.-]{0,62}$",
+      "not": {
+        "enum": [
+          "__proto__",
+          "constructor",
+          "prototype"
+        ]
+      }
+    },
+    "sourceId": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,31}$",
+      "not": {
+        "enum": [
+          "__proto__",
+          "constructor",
+          "prototype"
+        ]
+      }
+    },
+    "eventId": {
+      "type": "string",
+      "pattern": "^(?:id-[a-f0-9]{32}|[a-z]{1,5}[0-9]{1,12})$",
+      "not": {
+        "enum": [
+          "__proto__",
+          "constructor",
+          "prototype"
+        ]
+      }
+    },
+    "handle": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_.-]{0,62}$",
+      "not": {
+        "enum": [
+          "__proto__",
+          "constructor",
+          "prototype"
+        ]
+      },
+      "description": "Opaque handle: id-<32 lowerhex>, short typed handle [a-z]{1,5}[0-9]{1,12}, or an enrolled input handle/dictionary token."
+    },
+    "dictionaryTerm": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_.-]{0,62}$",
+      "not": {
+        "enum": [
+          "__proto__",
+          "constructor",
+          "prototype"
+        ]
+      },
+      "description": "Controlled vocabulary token registered in built-in defaultTerms or the local policy dictionary (never free text)."
+    },
+    "utcTimestamp": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d{1,3})?Z$"
+    },
+    "hexDigest": {
+      "type": "string",
+      "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+    },
+    "revisionValue": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/hexDigest"
+        },
+        {
+          "$ref": "#/$defs/dictionaryTerm"
+        }
+      ]
+    },
+    "safeSlotValue": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number",
+          "minimum": -1000000000,
+          "maximum": 1000000000
+        }
+      ]
+    },
+    "safeMap": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "count": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "limit": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "offset": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "exit_code": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "bytes": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "passed": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "failed": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "skipped": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "ok": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "timeout_ms": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "release_order": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "assertions": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "todo": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "threshold_value": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "threshold_passed": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "parallel": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "retries": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "exit-code": {
+          "$ref": "#/$defs/safeSlotValue"
+        },
+        "failed-count": {
+          "$ref": "#/$defs/safeSlotValue"
+        }
+      }
+    },
+    "knownField": {
+      "type": "string",
+      "enum": [
+        "schema_version",
+        "source_id",
+        "tenant",
+        "project",
+        "room",
+        "event_id",
+        "producer_stream",
+        "seq",
+        "occurred_at",
+        "kind",
+        "status",
+        "provenance",
+        "run_id",
+        "cited_event_ids",
+        "unknown_fields",
+        "parent_event_id",
+        "parent_run_id",
+        "session_id",
+        "turn_id",
+        "task_id",
+        "worker_id",
+        "call_id",
+        "retry_of",
+        "step_id",
+        "target_id",
+        "verifier_id",
+        "experiment_id",
+        "artifact_ref",
+        "tool",
+        "skill_id",
+        "error_code",
+        "model",
+        "runtime",
+        "test_id",
+        "variant",
+        "objective",
+        "hypothesis",
+        "alternative",
+        "setup",
+        "control",
+        "variable",
+        "unit",
+        "reason",
+        "applicability",
+        "duration_ms",
+        "attempt",
+        "measurement",
+        "pr_number",
+        "revision",
+        "artifact_hash",
+        "before_commit",
+        "after_commit",
+        "tool_exit_ok",
+        "task_verified_ok",
+        "args",
+        "result",
+        "stage",
+        "verdict",
+        "valid_until"
+      ]
+    }
+  }
+}

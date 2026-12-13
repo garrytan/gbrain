@@ -1,0 +1,944 @@
+import {
+  cliGatewayTransport,
+  GatewayTransportError,
+  type GatewayCallOptions,
+  type GatewayTransport,
+} from '../transcripts/openclaw-gateway.ts';
+import { eventBase, opaqueId } from './identity.ts';
+import type { EpisodeEvent, EpisodeKind, EpisodeRead, EpisodeSlice, EpisodeStatus } from './types.ts';
+import {
+  OPENCLAW_DEFAULT_MAX_BYTES,
+  OPENCLAW_DEFAULT_MAX_EVENTS,
+  OPENCLAW_GATEWAY_HARD_DEADLINE_MS,
+  OPENCLAW_GATEWAY_MAX_DESCENDANT_DEPTH,
+  OPENCLAW_GATEWAY_MAX_PAGE_LIMIT,
+  OPENCLAW_GATEWAY_MIN_LAUNCH_BUDGET_MS,
+  OPENCLAW_GATEWAY_OVERLAP_MS,
+  OPENCLAW_GATEWAY_RETENTION_MS,
+  OPENCLAW_GATEWAY_RPC_TIMEOUT_MS,
+  addGap,
+  asRecord,
+  buildDictionarySet,
+  firstString,
+  mapDictionaryToken,
+  mapErrorCode,
+  nonEmptyString,
+  normalizeUtcTimestamp,
+  parseIsoMs,
+  pushUnknown,
+  resolveCallId,
+  resolveRootRunId,
+  resolveRootSessionId,
+  resolveRootWorkerId,
+  sha256Hex,
+} from './openclaw-shared.ts';
+
+export interface OpenClawGatewayOptions {
+  transport?: GatewayTransport;
+  gateway?: {
+    bin?: string;
+    url?: string;
+    token?: string;
+    timeoutMs?: number;
+    hardDeadlineMs?: number;
+    termGraceMs?: number;
+    maxOutputBytes?: number;
+    spawn?: NonNullable<Parameters<typeof cliGatewayTransport>[0]>['spawn'];
+  };
+  now?: () => number;
+  includeChatHistoryRefs?: boolean;
+  minLaunchBudgetMs?: number;
+  maxDescendantDepth?: number;
+}
+
+type SweepPhase = 'audit_run' | 'audit_tool' | 'discover' | 'history';
+
+interface PendingChildRef {
+  h: string;
+  d: number;
+}
+
+interface GatewaySweepState {
+  afterMs: number;
+  beforeMs: number;
+  fingerprint: string;
+  phase: SweepPhase;
+  activeKeyHash: string;
+  activeDepth: number;
+  pageCursor?: string;
+  pagesInPhase: number;
+  pageLimit: number;
+  listOffset: number;
+  pendingChildren: PendingChildRef[];
+  visitedHashes: string[];
+  discovered: boolean;
+  retentionGapLogged?: boolean;
+  historyOffset?: number;
+  historyNoMaxBytes?: boolean;
+}
+
+interface OpenClawGatewayCursor {
+  v: 1;
+  rootKeyHash: string;
+  watermarkMs?: number;
+  sweep?: GatewaySweepState;
+}
+
+const KEY_CACHE_MAX = 256;
+const MAX_PENDING_CHILDREN = 32;
+const MAX_VISITED_HASHES = 64;
+const MAX_AUDIT_PAGES_PER_PHASE = 200;
+const MAX_LIST_PAGES = 10;
+const MAX_HISTORY_PAGES = 10;
+const SAFE_GATEWAY_CURSOR_RE = /^[A-Za-z0-9_.:=+-]{1,512}$/;
+const VALID_AUDIT_STATUSES = new Set(['started', 'succeeded', 'failed', 'cancelled', 'timed_out', 'blocked', 'unknown']);
+
+const sessionKeyCache = new Map<string, string>();
+
+function sessionKeyHash(key: string): string {
+  return sha256Hex('gw-key:' + key, 24);
+}
+
+function cacheSessionKey(key: string): string {
+  const hash = sessionKeyHash(key);
+  if (!sessionKeyCache.has(hash) && sessionKeyCache.size >= KEY_CACHE_MAX) {
+    const oldest = sessionKeyCache.keys().next().value;
+    if (oldest !== undefined) sessionKeyCache.delete(oldest);
+  }
+  sessionKeyCache.set(hash, key);
+  return hash;
+}
+
+export function clearGatewayKeyCacheForTest(): void {
+  sessionKeyCache.clear();
+}
+
+function parseGatewayCursor(raw: Record<string, unknown>, expectedRootKeyHash: string): { cursor: OpenClawGatewayCursor; rootChanged: boolean } {
+  const c = asRecord(raw);
+  if (!c || c.v !== 1) {
+    return { cursor: { v: 1, rootKeyHash: expectedRootKeyHash }, rootChanged: false };
+  }
+  const storedRoot = nonEmptyString(c.rootKeyHash);
+  if (storedRoot && storedRoot !== expectedRootKeyHash) {
+    return { cursor: { v: 1, rootKeyHash: expectedRootKeyHash }, rootChanged: true };
+  }
+  const watermarkMs = typeof c.watermarkMs === 'number' && Number.isFinite(c.watermarkMs) && c.watermarkMs >= 0
+    ? Math.floor(c.watermarkMs)
+    : undefined;
+
+  let sweep: GatewaySweepState | undefined;
+  const sw = asRecord(c.sweep);
+  if (sw) {
+    const phase = sw.phase;
+    const validPhase = phase === 'audit_run' || phase === 'audit_tool' || phase === 'discover' || phase === 'history';
+    const afterMs = typeof sw.afterMs === 'number' && Number.isFinite(sw.afterMs) && sw.afterMs >= 0 ? Math.floor(sw.afterMs) : null;
+    const beforeMs = typeof sw.beforeMs === 'number' && Number.isFinite(sw.beforeMs) && sw.beforeMs >= 0 ? Math.floor(sw.beforeMs) : null;
+    const fp = typeof sw.fingerprint === 'string' && /^[0-9a-f]{16,32}$/.test(sw.fingerprint) ? sw.fingerprint : null;
+    if (validPhase && afterMs !== null && beforeMs !== null && fp) {
+      const pendingRaw = Array.isArray(sw.pendingChildren) ? sw.pendingChildren : [];
+      const pendingChildren: PendingChildRef[] = [];
+      for (const item of pendingRaw.slice(0, MAX_PENDING_CHILDREN)) {
+        const rec = asRecord(item);
+        if (
+          rec &&
+          typeof rec.h === 'string' &&
+          /^[0-9a-f]{24}$/.test(rec.h) &&
+          typeof rec.d === 'number' &&
+          Number.isInteger(rec.d) &&
+          rec.d >= 1 &&
+          rec.d <= OPENCLAW_GATEWAY_MAX_DESCENDANT_DEPTH
+        ) {
+          pendingChildren.push({ h: rec.h, d: rec.d });
+        }
+      }
+      const visitedRaw = Array.isArray(sw.visitedHashes) ? sw.visitedHashes : [];
+      const visitedHashes = visitedRaw
+        .filter((v): v is string => typeof v === 'string' && /^[0-9a-f]{24}$/.test(v))
+        .slice(0, MAX_VISITED_HASHES);
+      const activeKeyHash = typeof sw.activeKeyHash === 'string' && (sw.activeKeyHash === '' || /^[0-9a-f]{24}$/.test(sw.activeKeyHash))
+        ? sw.activeKeyHash
+        : '';
+      const activeDepth = typeof sw.activeDepth === 'number' && Number.isInteger(sw.activeDepth) && sw.activeDepth >= 0
+        ? Math.min(sw.activeDepth, OPENCLAW_GATEWAY_MAX_DESCENDANT_DEPTH)
+        : 0;
+      const pageCursorRaw = nonEmptyString(sw.pageCursor);
+      const pageCursor = pageCursorRaw && SAFE_GATEWAY_CURSOR_RE.test(pageCursorRaw) ? pageCursorRaw : undefined;
+      const pagesInPhase = typeof sw.pagesInPhase === 'number' && Number.isInteger(sw.pagesInPhase) && sw.pagesInPhase >= 0 ? sw.pagesInPhase : 0;
+      const pageLimit = typeof sw.pageLimit === 'number' && Number.isInteger(sw.pageLimit) && sw.pageLimit >= 1
+        ? Math.min(sw.pageLimit, OPENCLAW_GATEWAY_MAX_PAGE_LIMIT)
+        : OPENCLAW_DEFAULT_MAX_EVENTS;
+      const listOffset = typeof sw.listOffset === 'number' && Number.isInteger(sw.listOffset) && sw.listOffset >= 0 ? sw.listOffset : 0;
+      const historyOffset = typeof sw.historyOffset === 'number' && Number.isInteger(sw.historyOffset) && sw.historyOffset >= 0 ? sw.historyOffset : undefined;
+
+      sweep = {
+        afterMs,
+        beforeMs,
+        fingerprint: fp,
+        phase,
+        activeKeyHash,
+        activeDepth,
+        pageCursor,
+        pagesInPhase,
+        pageLimit,
+        listOffset,
+        pendingChildren,
+        visitedHashes,
+        discovered: sw.discovered === true,
+        retentionGapLogged: sw.retentionGapLogged === true ? true : undefined,
+        historyOffset,
+        historyNoMaxBytes: sw.historyNoMaxBytes === true ? true : undefined,
+      };
+    }
+  }
+
+  return {
+    cursor: {
+      v: 1,
+      rootKeyHash: expectedRootKeyHash,
+      ...(watermarkMs !== undefined ? { watermarkMs } : {}),
+      ...(sweep ? { sweep } : {}),
+    },
+    rootChanged: false,
+  };
+}
+
+function serializeGatewayCursor(c: OpenClawGatewayCursor): Record<string, unknown> {
+  const out: Record<string, unknown> = { v: 1, rootKeyHash: c.rootKeyHash };
+  if (c.watermarkMs !== undefined) out.watermarkMs = c.watermarkMs;
+  if (c.sweep) {
+    const sw: Record<string, unknown> = {
+      afterMs: c.sweep.afterMs,
+      beforeMs: c.sweep.beforeMs,
+      fingerprint: c.sweep.fingerprint,
+      phase: c.sweep.phase,
+      activeKeyHash: c.sweep.activeKeyHash,
+      activeDepth: c.sweep.activeDepth,
+      pagesInPhase: c.sweep.pagesInPhase,
+      pageLimit: c.sweep.pageLimit,
+      listOffset: c.sweep.listOffset,
+      pendingChildren: c.sweep.pendingChildren.slice(0, MAX_PENDING_CHILDREN),
+      visitedHashes: c.sweep.visitedHashes.slice(0, MAX_VISITED_HASHES),
+      discovered: c.sweep.discovered,
+    };
+    if (c.sweep.pageCursor) sw.pageCursor = c.sweep.pageCursor;
+    if (c.sweep.retentionGapLogged) sw.retentionGapLogged = true;
+    if (c.sweep.historyOffset !== undefined) sw.historyOffset = c.sweep.historyOffset;
+    if (c.sweep.historyNoMaxBytes) sw.historyNoMaxBytes = true;
+    out.sweep = sw;
+  }
+  return out;
+}
+
+function mapAuditStatus(eventType: 'agent_run' | 'tool_action', status: string): { kind: EpisodeKind; status: EpisodeStatus; toolExitOk?: boolean } {
+  if (eventType === 'agent_run') {
+    switch (status) {
+      case 'started': return { kind: 'run', status: 'running' };
+      case 'succeeded': return { kind: 'run', status: 'completed' };
+      case 'failed': return { kind: 'run', status: 'failed' };
+      case 'cancelled': return { kind: 'run', status: 'cancelled' };
+      case 'timed_out': return { kind: 'run', status: 'timeout' };
+      case 'blocked': return { kind: 'run', status: 'blocked' };
+      default: return { kind: 'run', status: 'unknown' };
+    }
+  }
+  switch (status) {
+    case 'started': return { kind: 'tool_call', status: 'running' };
+    case 'succeeded': return { kind: 'tool_result', status: 'ok', toolExitOk: true };
+    case 'failed': return { kind: 'tool_result', status: 'error', toolExitOk: false };
+    case 'cancelled': return { kind: 'tool_result', status: 'cancelled', toolExitOk: false };
+    case 'timed_out': return { kind: 'tool_result', status: 'timeout', toolExitOk: false };
+    case 'blocked': return { kind: 'tool_result', status: 'blocked', toolExitOk: false };
+    default: return { kind: 'tool_result', status: 'unknown' };
+  }
+}
+
+function classifyCaughtError(err: unknown): { kind: 'unreachable' | 'auth' | 'failed' | 'audit_unavailable' | 'oversized' | 'invalid_response' } {
+  if (err instanceof GatewayTransportError) {
+    return { kind: err.kind };
+  }
+  const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+  if (code === 'archive_gateway_auth') return { kind: 'auth' };
+  if (code === 'archive_gateway_unreachable') return { kind: 'unreachable' };
+  return { kind: 'failed' };
+}
+
+function advanceAfterAuditTool(cursor: OpenClawGatewayCursor, includeHistory: boolean): boolean {
+  const sw = cursor.sweep;
+  if (!sw) return false;
+  sw.pageCursor = undefined;
+  sw.pagesInPhase = 0;
+
+  if (!sw.discovered) {
+    sw.phase = 'discover';
+    sw.listOffset = 0;
+    return true;
+  }
+  if (sw.pendingChildren.length > 0) {
+    const next = sw.pendingChildren.shift()!;
+    sw.activeKeyHash = next.h;
+    sw.activeDepth = next.d;
+    sw.phase = 'audit_run';
+    return true;
+  }
+  if (includeHistory) {
+    sw.activeKeyHash = '';
+    sw.activeDepth = 0;
+    sw.phase = 'history';
+    sw.historyOffset = 0;
+    return true;
+  }
+  cursor.watermarkMs = Math.max(cursor.watermarkMs ?? 0, sw.beforeMs);
+  cursor.sweep = undefined;
+  return false;
+}
+
+function finishSweep(cursor: OpenClawGatewayCursor): void {
+  if (cursor.sweep) {
+    cursor.watermarkMs = Math.max(cursor.watermarkMs ?? 0, cursor.sweep.beforeMs);
+    cursor.sweep = undefined;
+  }
+}
+
+function extractLineageRows(
+  sessions: unknown[],
+  rootSessionKey: string,
+  sweep: GatewaySweepState,
+  maxDepth: number,
+  gaps: Record<string, number>,
+): Array<{ row: Record<string, unknown>; key: string; depth: number; parentKey: string }> {
+  const byParent = new Map<string, Array<{ row: Record<string, unknown>; key: string }>>();
+  for (const item of sessions) {
+    const row = asRecord(item);
+    if (!row) continue;
+    const key = nonEmptyString(row.key);
+    if (!key) continue;
+    const parentKey = firstString(row.parentSessionKey, row.spawnedBy);
+    if (!parentKey) continue;
+    const list = byParent.get(parentKey);
+    if (list) list.push({ row, key });
+    else byParent.set(parentKey, [{ row, key }]);
+  }
+
+  const visited = new Set<string>(sweep.visitedHashes);
+  const rootHash = cacheSessionKey(rootSessionKey);
+  visited.add(rootHash);
+
+  const queue: Array<{ key: string; depth: number }> = [{ key: rootSessionKey, depth: 0 }];
+  for (const h of sweep.visitedHashes) {
+    if (h === rootHash) continue;
+    const cached = sessionKeyCache.get(h);
+    if (cached) queue.push({ key: cached, depth: 1 });
+  }
+
+  const discovered: Array<{ row: Record<string, unknown>; key: string; depth: number; parentKey: string }> = [];
+  const bfsSeenParents = new Set<string>();
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (bfsSeenParents.has(cur.key)) continue;
+    bfsSeenParents.add(cur.key);
+
+    const children = byParent.get(cur.key) ?? [];
+    for (const child of children) {
+      const childHash = sessionKeyHash(child.key);
+      if (visited.has(childHash)) {
+        addGap(gaps, 'lineage_cycle');
+        continue;
+      }
+      const nextDepth = cur.depth + 1;
+      if (nextDepth > maxDepth) {
+        addGap(gaps, 'descendant_depth_cap');
+        continue;
+      }
+      if (sweep.pendingChildren.length + discovered.length >= MAX_PENDING_CHILDREN) {
+        addGap(gaps, 'descendant_count_cap');
+        continue;
+      }
+      cacheSessionKey(child.key);
+      visited.add(childHash);
+      discovered.push({ row: child.row, key: child.key, depth: nextDepth, parentKey: cur.key });
+      queue.push({ key: child.key, depth: nextDepth });
+    }
+  }
+
+  sweep.visitedHashes = [...visited].slice(0, MAX_VISITED_HASHES);
+  return discovered;
+}
+
+function rehydrateLineageCache(sessions: unknown[], rootSessionKey: string, maxDepth: number): void {
+  const byParent = new Map<string, string[]>();
+  for (const item of sessions) {
+    const row = asRecord(item);
+    if (!row) continue;
+    const key = nonEmptyString(row.key);
+    const parentKey = firstString(row.parentSessionKey, row.spawnedBy);
+    if (!key || !parentKey) continue;
+    const list = byParent.get(parentKey);
+    if (list) list.push(key);
+    else byParent.set(parentKey, [key]);
+  }
+  const seen = new Set<string>([rootSessionKey]);
+  const queue: Array<{ key: string; depth: number }> = [{ key: rootSessionKey, depth: 0 }];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    if (cur.depth >= maxDepth) continue;
+    for (const childKey of byParent.get(cur.key) ?? []) {
+      if (seen.has(childKey)) continue;
+      seen.add(childKey);
+      cacheSessionKey(childKey);
+      queue.push({ key: childKey, depth: cur.depth + 1 });
+    }
+  }
+}
+
+export async function readOpenClawGateway(req: EpisodeRead, opts: OpenClawGatewayOptions = {}): Promise<EpisodeSlice> {
+  const gaps: Record<string, number> = {};
+  const rootSessionKey = nonEmptyString(req.input.session_key?.trim());
+  if (!rootSessionKey) {
+    addGap(gaps, 'missing_session_key');
+    return { events: [], cursor: {}, gaps, bytes: 0, more: false, retry: 'invalid_input' };
+  }
+
+  const rootKeyHash = opaqueId('gw-root', rootSessionKey);
+  const { cursor, rootChanged } = parseGatewayCursor(req.cursor, rootKeyHash);
+  if (rootChanged) {
+    addGap(gaps, 'session_key_changed');
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false, retry: 'generation_changed' };
+  }
+
+  const nowFn = opts.now ?? Date.now;
+  const nowMs = nowFn();
+  const minLaunchBudgetMs = opts.minLaunchBudgetMs ?? OPENCLAW_GATEWAY_MIN_LAUNCH_BUDGET_MS;
+
+  let effectiveHardDeadlineMs = opts.gateway?.hardDeadlineMs ?? OPENCLAW_GATEWAY_HARD_DEADLINE_MS;
+  if (req.deadline > 0) {
+    const remainingMs = req.deadline - nowMs;
+    if (remainingMs < minLaunchBudgetMs) {
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: true };
+    }
+    effectiveHardDeadlineMs = Math.min(effectiveHardDeadlineMs, remainingMs);
+  }
+
+  const dict = buildDictionarySet(req.dictionary);
+  const maxBytes = req.maxBytes > 0 ? Math.min(req.maxBytes, OPENCLAW_DEFAULT_MAX_BYTES) : OPENCLAW_DEFAULT_MAX_BYTES;
+  const maxEvents = req.maxEvents > 0 ? req.maxEvents : OPENCLAW_DEFAULT_MAX_EVENTS;
+  const maxDepth = Math.max(1, Math.min(opts.maxDescendantDepth ?? OPENCLAW_GATEWAY_MAX_DESCENDANT_DEPTH, OPENCLAW_GATEWAY_MAX_DESCENDANT_DEPTH));
+  const includeHistory = opts.includeChatHistoryRefs === true || req.input.format === 'gateway+history';
+
+  const sinceMs = parseIsoMs(req.since);
+  const untilMs = parseIsoMs(req.until);
+
+  if (!cursor.sweep) {
+    const effectiveBeforeMs = untilMs ?? nowMs;
+    let effectiveAfterMs: number;
+    if (cursor.watermarkMs !== undefined) {
+      effectiveAfterMs = Math.max(sinceMs ?? 0, cursor.watermarkMs - OPENCLAW_GATEWAY_OVERLAP_MS);
+      if (req.live && Math.floor(cursor.watermarkMs / 86400000) < Math.floor(effectiveBeforeMs / 86400000)) {
+        effectiveAfterMs = Math.max(sinceMs ?? 0, effectiveBeforeMs - OPENCLAW_GATEWAY_RETENTION_MS);
+      }
+    } else {
+      effectiveAfterMs = sinceMs ?? Math.max(0, effectiveBeforeMs - OPENCLAW_GATEWAY_RETENTION_MS);
+    }
+    if (effectiveAfterMs > effectiveBeforeMs) effectiveAfterMs = effectiveBeforeMs;
+
+    const retentionCutoff = nowMs - OPENCLAW_GATEWAY_RETENTION_MS;
+    let retentionGapLogged = false;
+    if (effectiveAfterMs < retentionCutoff) {
+      addGap(gaps, 'producer_retention_exceeded');
+      retentionGapLogged = true;
+    }
+
+    const rootHash24 = cacheSessionKey(rootSessionKey);
+    const initialLimit = Math.max(1, Math.min(maxEvents, OPENCLAW_GATEWAY_MAX_PAGE_LIMIT));
+    cursor.sweep = {
+      afterMs: effectiveAfterMs,
+      beforeMs: effectiveBeforeMs,
+      fingerprint: sha256Hex(rootKeyHash + '|' + effectiveAfterMs + '|' + effectiveBeforeMs, 24),
+      phase: 'audit_run',
+      activeKeyHash: '',
+      activeDepth: 0,
+      pagesInPhase: 0,
+      pageLimit: initialLimit,
+      listOffset: 0,
+      pendingChildren: [],
+      visitedHashes: [rootHash24],
+      discovered: false,
+      retentionGapLogged: retentionGapLogged || undefined,
+    };
+  }
+
+  const sweep = cursor.sweep;
+  const transport = opts.transport ?? cliGatewayTransport({
+    ...opts.gateway,
+    structuredErrors: true,
+    timeoutMs: opts.gateway?.timeoutMs ?? OPENCLAW_GATEWAY_RPC_TIMEOUT_MS,
+    hardDeadlineMs: effectiveHardDeadlineMs,
+    maxOutputBytes: opts.gateway?.maxOutputBytes ?? maxBytes,
+  });
+
+  const callOpts: GatewayCallOptions = {
+    timeoutMs: opts.gateway?.timeoutMs ?? OPENCLAW_GATEWAY_RPC_TIMEOUT_MS,
+    hardDeadlineMs: effectiveHardDeadlineMs,
+    termGraceMs: opts.gateway?.termGraceMs,
+    maxOutputBytes: opts.gateway?.maxOutputBytes ?? maxBytes,
+  };
+
+  if ((sweep.phase === 'audit_run' || sweep.phase === 'audit_tool') && sweep.activeKeyHash !== '' && !sessionKeyCache.has(sweep.activeKeyHash)) {
+    let rawDoc: unknown;
+    try {
+      rawDoc = await transport.call('sessions.list', { limit: 100, ...(sweep.listOffset ? { offset: sweep.listOffset } : {}) }, callOpts);
+    } catch (err) {
+      return handleTransportFailure(err, cursor, gaps, 'discover', includeHistory);
+    }
+    const bytes = safeJsonByteLength(rawDoc);
+    const doc = asRecord(rawDoc);
+    if (!doc || !Array.isArray(doc.sessions)) {
+      addGap(gaps, 'invalid_gateway_response');
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false, retry: 'failed' };
+    }
+    rehydrateLineageCache(doc.sessions, rootSessionKey, maxDepth);
+    if (sessionKeyCache.has(sweep.activeKeyHash)) {
+      sweep.listOffset = 0;
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more: true };
+    }
+    if (doc.hasMore === true && typeof doc.nextOffset === 'number' && doc.nextOffset > sweep.listOffset && sweep.listOffset < 100 * MAX_LIST_PAGES) {
+      sweep.listOffset = doc.nextOffset;
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more: true };
+    }
+    sweep.listOffset = 0;
+    addGap(gaps, 'descendant_vanished');
+    const more = advanceAfterAuditTool(cursor, includeHistory);
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more };
+  }
+
+  if (sweep.phase === 'audit_run' || sweep.phase === 'audit_tool') {
+    const isRoot = sweep.activeKeyHash === '';
+    const activeSessionKey = isRoot ? rootSessionKey : sessionKeyCache.get(sweep.activeKeyHash)!;
+    const auditKind = sweep.phase === 'audit_run' ? 'agent_run' : 'tool_action';
+    const limit = Math.max(1, Math.min(sweep.pageLimit, maxEvents, OPENCLAW_GATEWAY_MAX_PAGE_LIMIT));
+
+    const params: Record<string, unknown> = {
+      sessionKey: activeSessionKey,
+      kind: auditKind,
+      after: sweep.afterMs,
+      before: sweep.beforeMs,
+      limit,
+      ...(sweep.pageCursor ? { cursor: sweep.pageCursor } : {}),
+    };
+
+    let rawDoc: unknown;
+    try {
+      rawDoc = await transport.call('audit.activity.list', params, callOpts);
+    } catch (err) {
+      return handleTransportFailure(err, cursor, gaps, sweep.phase, includeHistory);
+    }
+
+    const bytes = safeJsonByteLength(rawDoc);
+    if (bytes > maxBytes) {
+      return handleOversizedPage(cursor, gaps);
+    }
+
+    const doc = asRecord(rawDoc);
+    if (!doc || !Array.isArray(doc.events)) {
+      addGap(gaps, 'invalid_gateway_response');
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false, retry: 'failed' };
+    }
+    if (doc.nextCursor !== undefined && doc.nextCursor !== null && typeof doc.nextCursor !== 'string') {
+      addGap(gaps, 'invalid_gateway_response');
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false, retry: 'failed' };
+    }
+
+    const events: EpisodeEvent[] = [];
+    const producer = req.input.producer;
+    const rawItems = doc.events;
+    if (rawItems.length > limit) {
+      addGap(gaps, 'gateway_limit_exceeded');
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false, retry: 'failed' };
+    }
+
+    for (const item of rawItems.slice(0, maxEvents)) {
+      const rec = asRecord(item);
+      if (!rec) {
+        addGap(gaps, 'invalid_event_shape');
+        continue;
+      }
+      if (rec.schemaVersion !== 1) {
+        addGap(gaps, 'unsupported_schema_version');
+        continue;
+      }
+      const eventType = nonEmptyString(rec.eventType);
+      if (eventType === 'inbound_message' || eventType === 'outbound_message' || rec.kind === 'message') {
+        addGap(gaps, 'message_event_ignored');
+        continue;
+      }
+      if (eventType !== 'agent_run' && eventType !== 'tool_action') {
+        addGap(gaps, 'unsupported_event_type');
+        continue;
+      }
+      if (rec.kind !== eventType) {
+        addGap(gaps, 'invalid_event_shape');
+        continue;
+      }
+
+      const eventId = nonEmptyString(rec.eventId);
+      const action = nonEmptyString(rec.action);
+      const statusRaw = nonEmptyString(rec.status);
+      const agentId = nonEmptyString(rec.agentId);
+      const runIdRaw = nonEmptyString(rec.runId);
+      const seq = typeof rec.sequence === 'number' && Number.isInteger(rec.sequence) ? rec.sequence : null;
+      const srcSeq = typeof rec.sourceSequence === 'number' && Number.isInteger(rec.sourceSequence) ? rec.sourceSequence : null;
+      const occurredIso = normalizeUtcTimestamp(rec.occurredAt);
+      const hasActor = rec.actor !== undefined && rec.actor !== null;
+      const hasRedaction = rec.redaction !== undefined && rec.redaction !== null;
+
+      if (!eventId || !action || !statusRaw || !VALID_AUDIT_STATUSES.has(statusRaw) || !agentId || !runIdRaw || seq === null || srcSeq === null || !occurredIso || !hasActor || !hasRedaction) {
+        addGap(gaps, 'invalid_event_shape');
+        continue;
+      }
+
+      const evSessionKey = nonEmptyString(rec.sessionKey);
+      if (evSessionKey && evSessionKey !== activeSessionKey) {
+        addGap(gaps, 'session_key_mismatch');
+        continue;
+      }
+
+      const occurredMs = Date.parse(occurredIso);
+      if (occurredMs < sweep.afterMs || occurredMs > sweep.beforeMs) {
+        continue;
+      }
+      if (sinceMs !== null && occurredMs < sinceMs) continue;
+      if (untilMs !== null && occurredMs > untilMs) continue;
+
+      const mapped = mapAuditStatus(eventType, statusRaw);
+      const ev = eventBase(req, mapped.kind, 'oc-gw:audit:' + eventId);
+      ev.seq = seq;
+      ev.occurred_at = occurredIso;
+      ev.status = mapped.status;
+      if (mapped.toolExitOk !== undefined) ev.tool_exit_ok = mapped.toolExitOk;
+      ev.runtime = 'openclaw';
+
+      ev.run_id = isRoot ? resolveRootRunId(req, runIdRaw) : opaqueId('run', producer, runIdRaw);
+      ev.parent_run_id = !isRoot && sweep.activeDepth === 1 ? (req.input.run_id ?? null) : null;
+
+      const rawSessionId = nonEmptyString(rec.sessionId);
+      if (isRoot) {
+        ev.session_id = resolveRootSessionId(req, rawSessionId, false);
+      } else {
+        ev.session_id = rawSessionId ? opaqueId('session', producer, rawSessionId) : null;
+      }
+      if (!ev.session_id) pushUnknown(ev, 'session_id');
+
+      ev.worker_id = isRoot
+        ? resolveRootWorkerId(req, agentId)
+        : opaqueId('worker', producer, activeSessionKey);
+
+      if (eventType === 'tool_action') {
+        const rawCallId = nonEmptyString(rec.toolCallId);
+        ev.call_id = resolveCallId(req, rawCallId);
+        if (!ev.call_id) pushUnknown(ev, 'call_id');
+
+        const rawToolName = nonEmptyString(rec.toolName);
+        if (rawToolName) {
+          const mappedTool = mapDictionaryToken(rawToolName, dict);
+          if (mappedTool) ev.tool = mappedTool;
+          else {
+            pushUnknown(ev, 'tool');
+            addGap(gaps, 'unmapped_tool');
+          }
+        } else {
+          pushUnknown(ev, 'tool');
+        }
+
+        if (mapped.kind === 'tool_call') pushUnknown(ev, 'args');
+        else pushUnknown(ev, 'result');
+      }
+
+      const rawErrorCode = nonEmptyString(rec.errorCode);
+      if (rawErrorCode) {
+        const mappedErr = mapErrorCode(rawErrorCode, dict);
+        if (mappedErr) ev.error_code = mappedErr;
+        else {
+          pushUnknown(ev, 'error_code');
+          addGap(gaps, 'unmapped_error_code');
+        }
+      }
+      if (mapped.status === 'failed' || mapped.status === 'error' || mapped.status === 'timeout') {
+        pushUnknown(ev, 'reason');
+      }
+
+      events.push(ev);
+    }
+
+    const nextCursor = nonEmptyString(doc.nextCursor);
+    if (nextCursor) {
+      if (!SAFE_GATEWAY_CURSOR_RE.test(nextCursor) || nextCursor === sweep.pageCursor) {
+        addGap(gaps, 'unsafe_gateway_cursor');
+      } else if (sweep.pagesInPhase + 1 >= MAX_AUDIT_PAGES_PER_PHASE) {
+        addGap(gaps, 'gateway_page_cap');
+      } else {
+        sweep.pageCursor = nextCursor;
+        sweep.pagesInPhase += 1;
+        return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: true };
+      }
+    }
+
+    if (sweep.phase === 'audit_run') {
+      sweep.phase = 'audit_tool';
+      sweep.pageCursor = undefined;
+      sweep.pagesInPhase = 0;
+      return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: true };
+    }
+
+    const more = advanceAfterAuditTool(cursor, includeHistory);
+    return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more };
+  }
+
+  if (sweep.phase === 'discover') {
+    let rawDoc: unknown;
+    try {
+      rawDoc = await transport.call('sessions.list', { limit: 100, ...(sweep.listOffset ? { offset: sweep.listOffset } : {}) }, callOpts);
+    } catch (err) {
+      return handleTransportFailure(err, cursor, gaps, 'discover', includeHistory);
+    }
+
+    const bytes = safeJsonByteLength(rawDoc);
+    if (bytes > maxBytes) {
+      addGap(gaps, 'sessions_list_oversized');
+      sweep.discovered = true;
+      const more = advanceAfterAuditTool(cursor, includeHistory);
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more };
+    }
+
+    const doc = asRecord(rawDoc);
+    if (!doc || !Array.isArray(doc.sessions)) {
+      addGap(gaps, 'invalid_gateway_response');
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false, retry: 'failed' };
+    }
+
+    const newlyFound = extractLineageRows(doc.sessions, rootSessionKey, sweep, maxDepth, gaps);
+    const events: EpisodeEvent[] = [];
+    for (const item of newlyFound) {
+      const childHash = sessionKeyHash(item.key);
+      sweep.pendingChildren.push({ h: childHash, d: item.depth });
+
+      const childSessionId = nonEmptyString(item.row.sessionId);
+      const del = eventBase(
+        req,
+        'delegation',
+        'oc-gw:spawn:' + sessionKeyHash(item.parentKey) + ':' + childHash + ':' + (childSessionId ? sha256Hex(childSessionId, 12) : 'nosid'),
+      );
+      del.occurred_at = normalizeUtcTimestamp(item.row.createdAt);
+      if (!del.occurred_at) pushUnknown(del, 'occurred_at');
+      del.status = 'ok';
+      del.parent_run_id = item.depth === 1 ? (req.input.run_id ?? null) : null;
+      del.run_id = null;
+      del.session_id = childSessionId ? opaqueId('session', req.input.producer, childSessionId) : null;
+      if (!del.session_id) pushUnknown(del, 'session_id');
+      del.worker_id = opaqueId('worker', req.input.producer, item.key);
+      del.runtime = 'openclaw';
+      events.push(del);
+    }
+
+    if (doc.hasMore === true && typeof doc.nextOffset === 'number' && doc.nextOffset > sweep.listOffset && sweep.pagesInPhase + 1 < MAX_LIST_PAGES) {
+      sweep.listOffset = doc.nextOffset;
+      sweep.pagesInPhase += 1;
+      return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: true };
+    }
+
+    sweep.discovered = true;
+    sweep.listOffset = 0;
+    sweep.pagesInPhase = 0;
+    const more = advanceAfterAuditTool(cursor, includeHistory);
+    return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more };
+  }
+
+  if (sweep.phase === 'history') {
+    const histLimit = Math.max(1, Math.min(sweep.pageLimit, 100));
+    const params: Record<string, unknown> = {
+      sessionKey: rootSessionKey,
+      limit: histLimit,
+      ...(sweep.historyOffset ? { offset: sweep.historyOffset } : {}),
+      ...(sweep.historyNoMaxBytes ? {} : { maxBytes: Math.min(maxBytes, 512 * 1024) }),
+    };
+
+    let rawDoc: unknown;
+    try {
+      rawDoc = await transport.call('chat.history', params, callOpts);
+    } catch (err) {
+      const classified = classifyCaughtError(err);
+      if (classified.kind === 'failed' && !sweep.historyNoMaxBytes) {
+        sweep.historyNoMaxBytes = true;
+        return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: true };
+      }
+      if (classified.kind === 'audit_unavailable' || classified.kind === 'failed' || classified.kind === 'invalid_response') {
+        addGap(gaps, 'chat_history_unavailable');
+        finishSweep(cursor);
+        return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false };
+      }
+      return handleTransportFailure(err, cursor, gaps, 'history', includeHistory);
+    }
+
+    const bytes = safeJsonByteLength(rawDoc);
+    const doc = asRecord(rawDoc);
+    if (!doc || !Array.isArray(doc.messages)) {
+      addGap(gaps, 'chat_history_unavailable');
+      finishSweep(cursor);
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false };
+    }
+
+    const rawSessionId = nonEmptyString(doc.sessionId);
+    const sessionHandle = resolveRootSessionId(req, rawSessionId, false);
+    const runHandle = resolveRootRunId(req, undefined);
+    const workerHandle = resolveRootWorkerId(req, undefined);
+    const events: EpisodeEvent[] = [];
+
+    for (let idx = 0; idx < doc.messages.length && events.length < maxEvents; idx++) {
+      const msg = asRecord(doc.messages[idx]);
+      if (!msg) continue;
+      const oc = asRecord(msg.__openclaw);
+      const msgId = nonEmptyString(oc?.id) ?? ('hist-' + String(sweep.historyOffset ?? 0) + '-' + String(idx));
+      const occurredAt = normalizeUtcTimestamp(msg.timestamp ?? oc?.recordTimestampMs);
+      const ms = occurredAt ? Date.parse(occurredAt) : null;
+      if (ms !== null) {
+        if (ms < sweep.afterMs || ms > sweep.beforeMs) continue;
+        if (sinceMs !== null && ms < sinceMs) continue;
+        if (untilMs !== null && ms > untilMs) continue;
+      }
+
+      const role = nonEmptyString(msg.role);
+      if (role === 'system' && oc?.kind === 'reset') {
+        const ev = eventBase(req, 'restart', 'oc-gw:hist:' + rootKeyHash + ':' + msgId + ':reset');
+        ev.occurred_at = occurredAt;
+        if (!occurredAt) pushUnknown(ev, 'occurred_at');
+        ev.status = 'ok';
+        ev.run_id = runHandle;
+        ev.session_id = sessionHandle;
+        if (workerHandle) ev.worker_id = workerHandle;
+        ev.runtime = 'openclaw';
+        events.push(ev);
+        continue;
+      }
+
+      if (role === 'custom' && nonEmptyString(msg.customType) === 'run-failed-before-reply') {
+        const ev = eventBase(req, 'run', 'oc-gw:hist:' + rootKeyHash + ':' + msgId + ':fail');
+        ev.occurred_at = occurredAt;
+        if (!occurredAt) pushUnknown(ev, 'occurred_at');
+        ev.status = 'failed';
+        ev.run_id = runHandle;
+        ev.session_id = sessionHandle;
+        if (workerHandle) ev.worker_id = workerHandle;
+        ev.runtime = 'openclaw';
+        pushUnknown(ev, 'reason');
+        events.push(ev);
+        continue;
+      }
+
+      if (role === 'assistant' && Array.isArray(msg.content)) {
+        for (let b = 0; b < msg.content.length && events.length < maxEvents; b++) {
+          const block = asRecord(msg.content[b]);
+          if (!block) continue;
+          if (block.type === 'toolCall' || block.type === 'tool_use') {
+            const rawCallId = firstString(block.id, block.callId, block.toolCallId);
+            const rawTool = nonEmptyString(block.name);
+            const ev = eventBase(req, 'tool_call', 'oc-gw:hist:' + rootKeyHash + ':' + msgId + ':call:' + (rawCallId ?? String(b)));
+            ev.occurred_at = occurredAt;
+            if (!occurredAt) pushUnknown(ev, 'occurred_at');
+            ev.status = 'pending';
+            ev.run_id = runHandle;
+            ev.session_id = sessionHandle;
+            if (workerHandle) ev.worker_id = workerHandle;
+            ev.call_id = resolveCallId(req, rawCallId);
+            if (!ev.call_id) pushUnknown(ev, 'call_id');
+            if (rawTool) {
+              const mappedTool = mapDictionaryToken(rawTool, dict);
+              if (mappedTool) ev.tool = mappedTool;
+              else {
+                pushUnknown(ev, 'tool');
+                addGap(gaps, 'unmapped_tool');
+              }
+            } else {
+              pushUnknown(ev, 'tool');
+            }
+            pushUnknown(ev, 'args');
+            ev.runtime = 'openclaw';
+            events.push(ev);
+          }
+        }
+      }
+    }
+
+    if (doc.hasMore === true && typeof doc.nextOffset === 'number' && doc.nextOffset > (sweep.historyOffset ?? 0) && sweep.pagesInPhase + 1 < MAX_HISTORY_PAGES) {
+      sweep.historyOffset = doc.nextOffset;
+      sweep.pagesInPhase += 1;
+      return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: true };
+    }
+
+    finishSweep(cursor);
+    return { events, cursor: serializeGatewayCursor(cursor), gaps, bytes, more: false };
+  }
+
+  finishSweep(cursor);
+  return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false };
+}
+
+function handleOversizedPage(cursor: OpenClawGatewayCursor, gaps: Record<string, number>): EpisodeSlice {
+  const sw = cursor.sweep;
+  if (sw && sw.pageLimit > 1) {
+    sw.pageLimit = Math.max(1, Math.floor(sw.pageLimit / 2));
+    addGap(gaps, 'page_shrunk');
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: true };
+  }
+  addGap(gaps, 'unpageable_oversized_response');
+  return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false, retry: 'failed' };
+}
+
+function handleTransportFailure(
+  err: unknown,
+  cursor: OpenClawGatewayCursor,
+  gaps: Record<string, number>,
+  phase: SweepPhase,
+  includeHistory: boolean,
+): EpisodeSlice {
+  const { kind } = classifyCaughtError(err);
+  if (kind === 'oversized') {
+    return handleOversizedPage(cursor, gaps);
+  }
+  if (kind === 'audit_unavailable') {
+    if (phase === 'discover') {
+      addGap(gaps, 'sessions_list_unavailable');
+      if (cursor.sweep) cursor.sweep.discovered = true;
+      const more = advanceAfterAuditTool(cursor, includeHistory);
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more };
+    }
+    if (phase === 'history') {
+      addGap(gaps, 'chat_history_unavailable');
+      finishSweep(cursor);
+      return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false };
+    }
+    addGap(gaps, 'audit_unavailable');
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false, retry: 'audit_unavailable' };
+  }
+  if (kind === 'auth') {
+    addGap(gaps, 'gateway_auth');
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false, retry: 'auth' };
+  }
+  if (kind === 'unreachable') {
+    addGap(gaps, 'gateway_unreachable');
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false, retry: 'unreachable' };
+  }
+  if (kind === 'invalid_response') {
+    addGap(gaps, 'invalid_gateway_response');
+    return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false, retry: 'failed' };
+  }
+  addGap(gaps, 'gateway_failed');
+  return { events: [], cursor: serializeGatewayCursor(cursor), gaps, bytes: 0, more: false, retry: 'failed' };
+}
+
+function safeJsonByteLength(doc: unknown): number {
+  try {
+    const s = JSON.stringify(doc);
+    return s ? Buffer.byteLength(s, 'utf8') : 0;
+  } catch {
+    return 0;
+  }
+}
