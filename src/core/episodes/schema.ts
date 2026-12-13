@@ -1,4 +1,6 @@
-export const EPISODE_SCHEMA_SQL = `
+import { EPISODE_REMOVAL_SCHEMA_SQL } from './removal-schema.ts';
+
+export const EPISODE_SCHEMA_SQL = `${EPISODE_REMOVAL_SCHEMA_SQL}
 CREATE TABLE IF NOT EXISTS episode_enrollments (
   source_incarnation UUID PRIMARY KEY REFERENCES sources(incarnation) ON DELETE RESTRICT,
   epoch TEXT NOT NULL UNIQUE,

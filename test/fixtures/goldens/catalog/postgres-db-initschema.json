@@ -68,6 +68,16 @@
       "derived_generations.derived_generations_state_check": "c CHECK ((state = ANY (ARRAY['live'::text, 'held'::text, 'superseded'::text])))",
       "dream_synthesis_completions.dream_synthesis_completions_pkey": "p PRIMARY KEY (source_id, idempotency_key)",
       "dream_verdicts.dream_verdicts_pkey": "p PRIMARY KEY (file_path, content_hash)",
+      "episode_enrollments.episode_enrollments_epoch_key": "u UNIQUE (epoch)",
+      "episode_enrollments.episode_enrollments_mode_check": "c CHECK ((mode = ANY (ARRAY['enabled'::text, 'disabled'::text, 'revoked'::text])))",
+      "episode_enrollments.episode_enrollments_pkey": "p PRIMARY KEY (source_incarnation)",
+      "episode_enrollments.episode_enrollments_source_incarnation_fkey": "f FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE RESTRICT",
+      "episode_evidence.episode_evidence_epoch_fkey": "f FOREIGN KEY (epoch) REFERENCES episode_enrollments(epoch) ON DELETE CASCADE",
+      "episode_evidence.episode_evidence_pkey": "p PRIMARY KEY (epoch, event_id, variant_hash)",
+      "episode_source_cleanup_claims.episode_source_cleanup_claims_check": "c CHECK ((expires_at > claimed_at))",
+      "episode_source_cleanup_claims.episode_source_cleanup_claims_operation_check": "c CHECK ((operation = ANY (ARRAY['remove'::text, 'purge'::text, 'expired_purge'::text])))",
+      "episode_source_cleanup_claims.episode_source_cleanup_claims_pkey": "p PRIMARY KEY (source_incarnation)",
+      "episode_source_cleanup_claims.episode_source_cleanup_claims_source_incarnation_fkey": "f FOREIGN KEY (source_incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE",
       "eval_candidates.eval_candidates_detail_check": "c CHECK (((detail IS NULL) OR (detail = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text]))))",
       "eval_candidates.eval_candidates_detail_resolved_check": "c CHECK (((detail_resolved IS NULL) OR (detail_resolved = ANY (ARRAY['low'::text, 'medium'::text, 'high'::text]))))",
       "eval_candidates.eval_candidates_pkey": "p PRIMARY KEY (id)",
@@ -554,6 +564,15 @@
       "dream_verdicts": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
+      "episode_enrollments": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "episode_evidence": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "episode_source_cleanup_claims": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
       "eval_candidates": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
@@ -951,6 +970,18 @@
       "dream_synthesis_completions_pkey": "CREATE UNIQUE INDEX dream_synthesis_completions_pkey ON public.dream_synthesis_completions USING btree (source_id, idempotency_key)",
       "dream_verdicts_expires_idx": "CREATE INDEX dream_verdicts_expires_idx ON public.dream_verdicts USING btree (expires_at)",
       "dream_verdicts_pkey": "CREATE UNIQUE INDEX dream_verdicts_pkey ON public.dream_verdicts USING btree (file_path, content_hash)",
+      "episode_enrollments_epoch_key": "CREATE UNIQUE INDEX episode_enrollments_epoch_key ON public.episode_enrollments USING btree (epoch)",
+      "episode_enrollments_pkey": "CREATE UNIQUE INDEX episode_enrollments_pkey ON public.episode_enrollments USING btree (source_incarnation)",
+      "episode_evidence_expiry": "CREATE INDEX episode_evidence_expiry ON public.episode_evidence USING btree (epoch, expires_at)",
+      "episode_evidence_parent": "CREATE INDEX episode_evidence_parent ON public.episode_evidence USING btree (epoch, ((data ->> 'parent_run_id'::text)))",
+      "episode_evidence_pkey": "CREATE UNIQUE INDEX episode_evidence_pkey ON public.episode_evidence USING btree (epoch, event_id, variant_hash)",
+      "episode_evidence_run": "CREATE INDEX episode_evidence_run ON public.episode_evidence USING btree (epoch, ((data ->> 'run_id'::text)))",
+      "episode_evidence_skill": "CREATE INDEX episode_evidence_skill ON public.episode_evidence USING btree (epoch, ((data ->> 'skill_id'::text)), ((data ->> 'revision'::text)))",
+      "episode_evidence_snapshot": "CREATE INDEX episode_evidence_snapshot ON public.episode_evidence USING btree (epoch, revision)",
+      "episode_evidence_test": "CREATE INDEX episode_evidence_test ON public.episode_evidence USING btree (epoch, ((data ->> 'test_id'::text)), ((data ->> 'error_code'::text)))",
+      "episode_evidence_tool": "CREATE INDEX episode_evidence_tool ON public.episode_evidence USING btree (epoch, ((data ->> 'tool'::text)), ((data ->> 'status'::text)))",
+      "episode_source_cleanup_claims_expires_idx": "CREATE INDEX episode_source_cleanup_claims_expires_idx ON public.episode_source_cleanup_claims USING btree (expires_at)",
+      "episode_source_cleanup_claims_pkey": "CREATE UNIQUE INDEX episode_source_cleanup_claims_pkey ON public.episode_source_cleanup_claims USING btree (source_incarnation)",
       "eval_candidates_pkey": "CREATE UNIQUE INDEX eval_candidates_pkey ON public.eval_candidates USING btree (id)",
       "eval_capture_failures_pkey": "CREATE UNIQUE INDEX eval_capture_failures_pkey ON public.eval_capture_failures USING btree (id)",
       "eval_contradictions_cache_expires_idx": "CREATE INDEX eval_contradictions_cache_expires_idx ON public.eval_contradictions_cache USING btree (expires_at)",
@@ -1839,6 +1870,44 @@
           "10 model text/text NULL",
           "11 triage_version integer/int4 NULL",
           "12 expires_at timestamp with time zone/timestamptz NOT NULL DEFAULT (now() + '30 days'::interval)"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "episode_enrollments": {
+        "columns": [
+          "1 source_incarnation uuid/uuid NOT NULL",
+          "2 epoch text/text NOT NULL",
+          "3 project text/text NOT NULL",
+          "4 tenant text/text NOT NULL",
+          "5 room text/text NOT NULL",
+          "6 policy_hash text/text NOT NULL",
+          "7 revision bigint/int8 NOT NULL DEFAULT 0",
+          "8 removal_epoch bigint/int8 NOT NULL DEFAULT 0",
+          "9 mode text/text NOT NULL DEFAULT 'enabled'::text",
+          "10 state jsonb/jsonb NOT NULL DEFAULT '{}'::jsonb"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "episode_evidence": {
+        "columns": [
+          "1 epoch text/text NOT NULL",
+          "2 event_id text/text NOT NULL",
+          "3 variant_hash text/text NOT NULL",
+          "4 revision bigint/int8 NOT NULL",
+          "5 data jsonb/jsonb NOT NULL",
+          "6 expires_at timestamp with time zone/timestamptz NOT NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "episode_source_cleanup_claims": {
+        "columns": [
+          "1 source_incarnation uuid/uuid NOT NULL",
+          "2 claim_id uuid/uuid NOT NULL",
+          "3 source_id text/text NOT NULL",
+          "4 operation text/text NOT NULL",
+          "5 holder text/text NOT NULL",
+          "6 claimed_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()",
+          "7 expires_at timestamp with time zone/timestamptz NOT NULL"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
