@@ -432,9 +432,11 @@ export async function checkCalibrationFreshness(engine: BrainEngine, opts: { sou
       };
     }
     const ageMs = Date.now() - new Date(generated).getTime();
-    const ageDays = Math.floor(ageMs / (1000 * 60 * 60 * 24));
+    const dayMs = 1000 * 60 * 60 * 24;
+    // Whole days are for display only; the limit compares the exact age.
+    const ageDays = Math.floor(ageMs / dayMs);
     const staleDays = 7;
-    if (ageDays > staleDays) {
+    if (ageMs > staleDays * dayMs) {
       return {
         name: 'calibration_freshness',
         status: 'warn',
