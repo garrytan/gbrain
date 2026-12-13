@@ -1,5 +1,0 @@
-**Batch link-target metadata reads during automatic link preparation instead of issuing per-candidate page lookups.**
-
-### Fixed
-- Automatic link extraction and preparation now preload eligible link-target metadata in chunked typed batches via `readReflexPages` and `readSiblingGroupRows` (falling back to `getPage` only for `needs_rederive`-hidden live pages and dynamic alias or search hits), and prefilter page-relative markdown and path-qualified wikilink basename buckets where semantics are equivalent. This prevents cumulative serial `getPage` round trips during coordinated write preparation from exhausting foreground preparation deadlines on remote Postgres while preserving exact graph, visibility, retirement, cross-source, OCC, and per-attempt freshness semantics.
-- Added `readReflexPages`, `readSiblingGroupRows`, and `readRetirementHop` to `TYPED_PREPARATION_READS` and routed `PostgresEngine.readReflexPages` through `ownRawRead` so all link-resolution batch metadata reads honor server-side preparation deadlines cleanly.
