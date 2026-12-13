@@ -78,9 +78,10 @@ export async function scanUncommittedDeletions(engine: BrainEngine, sourceId: st
   if (scan.truncated && read.length) scan.next_after = Number(read[read.length - 1]!.id);
   const tombstones = read.filter(row => isOpPageSlug(row.slug));
   scan.tombstones = tombstones.length;
-  if (!context.ok) return tombstones.length ? { ...scan, status: 'unknown', reason: context.reason } : scan;
+  const hasWork = tombstones.length > 0 || (window === 0 && scan.truncated);
+  if (!context.ok) return hasWork ? { ...scan, status: 'unknown', reason: context.reason } : scan;
   Object.assign(scan, { owner: context.owner, root: context.root });
-  if (!tombstones.length) return scan;
+  if (!hasWork) return scan;
   if (!context.gitScope) return { ...scan, status: 'not_applicable', reason: 'not_a_git_checkout' };
   const gitRoot = resolve(context.root, ...context.gitScope.map(() => '..'));
   const candidates = tombstones.flatMap(row => {

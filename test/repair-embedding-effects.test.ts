@@ -30,6 +30,7 @@ import { listEmbeddingCandidates, settleEmbeddingEffect } from '../src/core/pers
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
 import { staleEmbeddingEffectsCheck } from '../src/commands/doctor/checks/stale-embedding-effects.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
+import { renderRepairResult } from '../src/commands/repair.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -116,6 +117,7 @@ for (const kind of testBackends()) {
         { brain_id: 'host', source_ids: [stale.sourceId, failed.sourceId] }, {});
       expect(preview.affected).toBe(2);
       expect(preview.cost).toMatchObject({ embedding_pages: 1, embedding_usd: 0 });
+      expect(renderRepairResult(preview)).toContain('1 embedding effect(s) to retry');
       expect(await effect(failed.effectId)).toMatchObject({ state: 'failed' });
       expect(await effect(stale.effectId)).toMatchObject({ state: 'queued' });
     });

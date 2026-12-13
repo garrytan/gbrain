@@ -627,8 +627,9 @@ export function renderRepairResult(result: RepairResult, opts: { diff: boolean }
   const residuals = Object.entries(result.residuals).map(([k, v]) => `${k}=${v}`).join(', ');
   if (residuals) lines.push(`  ${residuals}`);
   const { llm_usd: llmUsd, llm_cap_remaining_usd: llmLeft } = result.cost;
+  const embeddingUnit = result.kind === 'embedding-effects' ? 'embedding effect(s) to retry' : 'page(s) to re-embed';
   lines.push(`  cost: ${result.cost.lifetime_ids} request ID(s), ${result.cost.receipt_bytes} receipt bytes, `
-    + `${result.cost.embedding_pages} page(s) to re-embed${result.cost.embedding_usd === null ? '' : ` (~$${result.cost.embedding_usd.toFixed(4)})`}`
+    + `${result.cost.embedding_pages} ${embeddingUnit}${result.cost.embedding_usd === null ? '' : ` (~$${result.cost.embedding_usd.toFixed(4)})`}`
     + `${llmUsd === undefined ? '' : `, paid model ${llmUsd === null ? 'unpriced' : result.mode === 'apply' ? `$${llmUsd.toFixed(4)} spent` : `~$${llmUsd.toFixed(4)}`}`
       + `${typeof llmLeft === 'number' ? ` ($${llmLeft.toFixed(4)} left under today's cap)` : ''}`}`);
   for (const c of result.capacity) lines.push(`  capacity ${c.scope} ${c.resource}: ${c.used} of ${c.limit} (stops at ${c.stop_at})`);
