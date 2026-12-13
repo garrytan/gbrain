@@ -393,7 +393,6 @@ src/commands/integrations.ts#readHeartbeat	catch_empty	2
 src/commands/integrations.ts#secretEnv	catch_empty	1
 src/commands/jobs-watch.ts#readSnapshot	capability_refusal_swallowed	2
 src/commands/jobs-watch.ts#readSnapshot	catch_empty	3
-src/commands/jobs/stats.ts#runJobsStats	capability_refusal_swallowed	5
 src/commands/jobs/stats.ts#runJobsStats	catch_empty	4
 src/commands/lint.ts#resolveLintContentSanity	catch_empty	3
 src/commands/lint.ts#runLintCore	promise_catch_empty	1

@@ -17,17 +17,59 @@
  * what postgres.js built from the equivalent tagged template, which is what
  * the SQL-text goldens (`test/fixtures/goldens/sql-text/`) pin.
  *
+ * A statement whose placeholders must keep a fixed numbering (one value bound
+ * once and named several times, as a hand-numbered main-branch statement does)
+ * binds through `numberedParams()` instead: each handle splices the same `$k`
+ * wherever it appears, and `renderNumbered` returns the list in bind order.
+ *
  * No identifier escaping: identifiers come only from constant allowlists.
  */
 
 const FRAGMENT = Symbol('gbrain.engine-sql.fragment');
 const TRUSTED = Symbol('gbrain.engine-sql.trusted');
+const NUMBERED = Symbol('gbrain.engine-sql.numbered');
 
 export interface SqlFragment {
   readonly [FRAGMENT]: true;
   /** Literal text pieces; `strings.length === values.length + 1`. */
   readonly strings: readonly string[];
   readonly values: readonly unknown[];
+  /** The `numberedParams` list whose handles the text already names (`$k`), if any. */
+  readonly numbered?: NumberedParams;
+}
+
+/** One value of a `numberedParams` list: it renders as the same `$k` wherever a fragment names it. */
+export interface NumberedParam {
+  readonly [NUMBERED]: { readonly list: NumberedParams; readonly index: number };
+}
+
+/** Parameters numbered in the order they are bound (`$1`, `$2`, ...), for a statement rendered by `renderNumbered`. */
+export interface NumberedParams {
+  readonly params: readonly unknown[];
+  bind(value: unknown): NumberedParam;
+}
+
+/** A new, empty numbered parameter list. See the module header. */
+export function numberedParams(): NumberedParams {
+  const params: unknown[] = [];
+  const list: NumberedParams = {
+    params,
+    bind(value) {
+      params.push(value);
+      return { [NUMBERED]: { list, index: params.length } };
+    },
+  };
+  return list;
+}
+
+function isNumbered(value: unknown): value is NumberedParam {
+  return typeof value === 'object' && value !== null && NUMBERED in value;
+}
+
+/** The one numbered list `a` and `b` name (a fragment never mixes two lists). */
+function sameList(a: NumberedParams | undefined, b: NumberedParams | undefined): NumberedParams | undefined {
+  if (a && b && a !== b) throw new Error('sqlFragment: one fragment names parameters of two numberedParams lists');
+  return a ?? b;
 }
 
 interface TrustedText {
@@ -46,13 +88,20 @@ function isTrusted(value: unknown): value is TrustedText {
 export function sqlFragment(template: TemplateStringsArray, ...args: unknown[]): SqlFragment {
   const strings: string[] = [template[0]];
   const values: unknown[] = [];
+  let numbered: NumberedParams | undefined;
   args.forEach((arg, i) => {
     const next = template[i + 1];
     if (isTrusted(arg)) {
       strings[strings.length - 1] += arg[TRUSTED] + next;
       return;
     }
+    if (isNumbered(arg)) {
+      numbered = sameList(numbered, arg[NUMBERED].list);
+      strings[strings.length - 1] += `$${arg[NUMBERED].index}` + next;
+      return;
+    }
     if (isFragment(arg)) {
+      numbered = sameList(numbered, arg.numbered);
       strings[strings.length - 1] += arg.strings[0];
       for (let k = 0; k < arg.values.length; k++) {
         values.push(arg.values[k]);
@@ -64,7 +113,7 @@ export function sqlFragment(template: TemplateStringsArray, ...args: unknown[]):
     values.push(arg);
     strings.push(next);
   });
-  return { [FRAGMENT]: true, strings, values };
+  return numbered ? { [FRAGMENT]: true, strings, values, numbered } : { [FRAGMENT]: true, strings, values };
 }
 
 /**
@@ -80,21 +129,34 @@ export function trustedSql(text: string): TrustedText {
 export function joinFragments(parts: readonly SqlFragment[], separator: string): SqlFragment {
   const strings: string[] = [''];
   const values: unknown[] = [];
+  let numbered: NumberedParams | undefined;
   parts.forEach((part, i) => {
+    numbered = sameList(numbered, part.numbered);
     strings[strings.length - 1] += (i > 0 ? separator : '') + part.strings[0];
     for (let k = 0; k < part.values.length; k++) {
       values.push(part.values[k]);
       strings.push(part.strings[k + 1]);
     }
   });
-  return { [FRAGMENT]: true, strings, values };
+  return numbered ? { [FRAGMENT]: true, strings, values, numbered } : { [FRAGMENT]: true, strings, values };
 }
 
 /** Render to positional text (`$1..$n`) and its parameter list. */
 export function renderFragment(fragment: SqlFragment): { text: string; params: unknown[] } {
+  if (fragment.numbered) throw new Error('renderFragment: a fragment that names numberedParams handles renders with renderNumbered');
   let text = fragment.strings[0];
   for (let i = 0; i < fragment.values.length; i++) text += `$${i + 1}` + fragment.strings[i + 1];
   return { text, params: [...fragment.values] };
+}
+
+/**
+ * Render a fragment whose every value is a handle of `list`: its text already carries each handle's `$k`, and the
+ * parameter list is `list` in bind order. A positional value or another list's handle is a programming error.
+ */
+export function renderNumbered(fragment: SqlFragment, list: NumberedParams): { text: string; params: unknown[] } {
+  if (fragment.values.length > 0) throw new Error('renderNumbered: the fragment binds positional values; bind every value through the numberedParams list');
+  sameList(fragment.numbered, list);
+  return { text: fragment.strings[0], params: [...list.params] };
 }
 
 /**
