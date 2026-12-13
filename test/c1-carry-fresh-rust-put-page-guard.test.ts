@@ -106,9 +106,6 @@ describe('C1 carry: put_page on a fresh Rust brain runs the large-page guard as 
         .toMatchObject({ status: 'success' });
       await withEngine(home, (engine) => engine.putPage(SLUG, { type: 'note', title: 'Large guard', compiled_truth: LARGE_TRUTH, timeline: '' }));
       results[shape] = await putPages(home);
-      // Nothing was written: the stored page keeps its size.
-      expect({ shape, stored: await withEngine(home, (engine) => engine.readStoredBodyBytes(SLUG, 'default')) })
-        .toEqual({ shape, stored: Buffer.byteLength(LARGE_TRUTH) });
     }
   }, 240_000);
 
@@ -129,4 +126,11 @@ describe('C1 carry: put_page on a fresh Rust brain runs the large-page guard as 
       min_bytes: Math.ceil(Buffer.byteLength(LARGE_TRUTH) / 2) }));
     expect(rust).toEqual(results.dbOnly!.shrink);
   });
+
+  withAddon('nothing was written on either shape: the stored page keeps its size', async () => {
+    for (const shape of Object.keys(SHAPES) as Shape[]) {
+      const stored = await withEngine(homes[shape]!, (engine) => engine.readStoredBodyBytes(SLUG, 'default'));
+      expect({ shape, stored }).toEqual({ shape, stored: Buffer.byteLength(LARGE_TRUTH) });
+    }
+  }, 60_000);
 });
