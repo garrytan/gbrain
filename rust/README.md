@@ -280,3 +280,5 @@ Places where a Rust brain prints other bytes than a SQL brain with the same rows
 - `listPoolUnbackedKeys` (the unbacked name keys that `gbrain query` and `gbrain recall` read) sorts its keys in byte
   order on a Rust brain. A SQL brain sorts them by the database collation, so on a Postgres brain whose collation is
   not C the order, and with the read's LIMIT which keys come back, can differ (the same class as `listPagesTitledIn`).
+- `readHeldCoverageRows` (the held-file counts per source behind search's `held_files` and `gbrain doctor`) lists
+  sources in byte order on a Rust brain; a SQL brain lists them by the database collation. The rows are the same.

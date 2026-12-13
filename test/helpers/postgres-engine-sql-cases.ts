@@ -917,6 +917,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'readGitHoldRetryRequest': OOS.part5_sync_hold_reads,
   'readGitHoldRow': OOS.part5_sync_hold_store,
   'readGitImageHoldCountRows': OOS.part5_sync_hold_store,
+  'readHeldCoverageRows': OOS.part5_sync_hold_store,
   'readGraduationGateRow': OOS.part5_connect_gate,
   'readHandoverRow': OOS.part5_handover_reads,
   'readIdentitySiblingCandidates': OOS.part5_entity_reads,

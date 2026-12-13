@@ -145,6 +145,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // Trust-tier reads (engine-sql/trust-tier-reads.ts; master text pinned by test/n3-sql-move-parity.test.ts)
   'listVersionTrustTiers', 'listVersionReasonWriters',   // Withdrawal discovery (engine-sql/withdrawal-discovery.ts)
   'readWithdrawalDiscovery',
+  // Held-file summary read (engine-sql/sync-hold-store.ts; master text pinned by test/held-coverage-master-sql-pin.test.ts)
+  'readHeldCoverageRows',
   // Lifecycle
   'connect', 'disconnect', 'reconnect', 'initSchema', 'transaction', 'transactionDirect', 'registerBeforeDisconnect', 'withReservedConnection',
   // Pages CRUD

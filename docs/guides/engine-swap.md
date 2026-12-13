@@ -60,6 +60,8 @@ different order. The rows are the same; only the order changes:
 - the unbacked name keys that `gbrain query` and `gbrain recall` read (`listPoolUnbackedKeys`): keys by source, then
   slug. On `en_US` the keys `a-b`, `ab`, `a-c` come in that order; on the Rust engine as `a-b`, `a-c`, `ab`. The read
   has a LIMIT, so when more keys match than the limit, the keys that come back can differ too.
+- the held-file counts per source that search, query, `gbrain doctor` and `gbrain pages unsearchable` report
+  (`readHeldCoverageRows`): sources by id, the same order as the source scan above.
 
 One more output differs after a swap, in key order, not row order:
 

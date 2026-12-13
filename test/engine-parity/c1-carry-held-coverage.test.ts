@@ -49,7 +49,7 @@ const NONE = { stale: 0, images: 0, fences: 0, concurrent: 0, stalled: 0, dirty:
 
 describe('C1 carry: held-file counts per source', () => {
   parityTest('readHeldCoverage reports each live source with held files, on every arm', {
-    methods: ['readSourceIncarnation', 'lockGitHoldSummary', 'adjustGitHoldSummary'],
+    methods: ['readSourceIncarnation', 'lockGitHoldSummary', 'adjustGitHoldSummary', 'readHeldCoverageRows'],
   }, async (raw, backend) => {
     for (const id of ['alpha', 'beta', 'zeta']) await createSource(raw, backend, id, {});
     const summary = async (id: string, delta: number, weights: Partial<typeof NONE>) => {
@@ -71,12 +71,16 @@ describe('C1 carry: held-file counts per source', () => {
       one: await readHeldCoverage(e, { sourceId: 'default' }),
       listed: await readHeldCoverage(e, { sourceIds: ['zeta', 'beta', 'alpha'] }),
       empty: await readHeldCoverage(e, { sourceIds: [] }),
+      // The typed member itself: the raw summary counters, before readHeldCoverage clamps them.
+      rows: await e.readHeldCoverageRows(null),
       // Search's held stamp for a call with no hits: every held file in scope could affect it, never a silent 0.
       couldAffect: (await stampHeldHits(e, [], {}, { all: false, types: [], patterns: [], pageIds: [], exactTopPageId: null, imageArm: false })).couldAffect,
     };
     const alpha = { source_id: 'alpha', missing: 2, stale: 2, concurrent: 1, stalled: 1, dirty: 1, drift: 1 };
     const fallback = { source_id: 'default', missing: 2, stale: 1, fences: 1 };
-    expect(answers).toEqual({ all: [alpha, fallback], allSources: [alpha, fallback], one: [fallback], listed: [alpha], empty: [], couldAffect: 7 });
+    const rows = [{ source_id: 'alpha', count: 4, stale: 2, fences: 0, concurrent: 1, stalled: 1, dirty: 1, drift: 3 },
+      { source_id: 'default', count: 3, stale: 1, fences: 1, concurrent: 0, stalled: 0, dirty: 0, drift: 0 }];
+    expect(answers).toEqual({ all: [alpha, fallback], allSources: [alpha, fallback], one: [fallback], listed: [alpha], empty: [], rows, couldAffect: 7 });
     return answers;
   });
 });

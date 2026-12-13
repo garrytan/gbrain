@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1495/1680
+# covered: 1496/1681
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -233,7 +233,7 @@
 # belief_purge_ledger_direct: 14/14
 # fact_purge_writes: 13/13
 # journal_receipt_reads: 6/6
-# sync_hold_checkpoint_store: 18/18
+# sync_hold_checkpoint_store: 19/19
 # named_sync_statements: 1/1
 # source_topology_store: 1/1
 # git_durability_store: 1/1
@@ -1174,6 +1174,7 @@ countGitHolds	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readGitHoldListingRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readGitHoldCodeCountRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readGitImageHoldCountRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+readHeldCoverageRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readSyncConversionRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 recordSyncConversion	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
