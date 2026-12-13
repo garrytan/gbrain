@@ -13,6 +13,7 @@
  * Retention: at most once an hour per process, rows older than RETENTION_DAYS and rows beyond MAX_ROWS (oldest
  * first) are deleted. Readers: `gbrain access log` and `gbrain access who-read` (commands/access-read-log.ts).
  */
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine } from '../engine.ts';
 import type { CallerAccess } from '../search/private-visibility.ts';
@@ -84,6 +85,7 @@ const INSERT_SQL = `INSERT INTO access_read_log (created_at, member, audience, o
 
 /** Retention: rows past the window by time, then rows beyond the cap by id (oldest first). */
 export async function pruneAccessReadLog(engine: BrainEngine, days = RETENTION_DAYS, maxRows = MAX_ROWS): Promise<void> {
+  if (lacksRawSql(engine)) return engine.pruneAccessReadLogRows(days, maxRows);
   await engine.executeRaw('DELETE FROM access_read_log WHERE created_at < now() - make_interval(days => $1::int)', [days]);
   await engine.executeRaw('DELETE FROM access_read_log WHERE id <= (SELECT max(id) FROM access_read_log) - $1::bigint', [maxRows]);
 }
@@ -115,7 +117,8 @@ class ReadLogWriter {
     const batch = this.rows.splice(0);
     this.inFlight = (async () => {
       try {
-        await this.engine.executeRaw(INSERT_SQL, [JSON.stringify(batch)]);
+        if (lacksRawSql(this.engine)) await this.engine.insertAccessReadLogRows(batch);
+        else await this.engine.executeRaw(INSERT_SQL, [JSON.stringify(batch)]);
         if (Date.now() - this.lastPrune >= PRUNE_EVERY_MS) {
           this.lastPrune = Date.now();
           await pruneAccessReadLog(this.engine);

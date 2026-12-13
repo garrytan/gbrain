@@ -1,3 +1,4 @@
+import { RetrievalStateSqlMembers } from './retrieval-state-facade.ts';
 /** The part 8 SQL facades, installed on both SQL engines next to the part 7b ones. */
 import { Part883SqlMembers } from './part8-83-facade.ts';
 import { Part56Carried83SqlMembers } from './part56-carried-83-facade.ts';
@@ -12,6 +13,7 @@ import { Part882SqlMembers } from './part8-82-facade.ts';
 export { PART7B_SQL_FACADES } from './part7b-facades.ts';
 
 export const PART8_SQL_FACADES = [
+  RetrievalStateSqlMembers,
   Part883SqlMembers,
   Part56Carried83SqlMembers,
   Part887SqlMembers,

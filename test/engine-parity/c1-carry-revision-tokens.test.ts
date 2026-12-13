@@ -32,7 +32,7 @@ parityTest('revision tokens preserve equality, stable reads, canonical transitio
   await engine.sealChunks(slug, [], { sourceId: 'default', expectedRevision: edited.revision });
   const final = tokens((await read())!);
   for (const token of final) expect(token).toMatch(UUID4);
-  const mapping = new Map([[initial[0], 'initial'], [final[0], 'edited']]);
+  const mapping = new Map<string | null | undefined, string>([[initial[0], 'initial'], [final[0], 'edited']]);
   const normalized = (values: typeof final) => values.map(value => mapping.get(value) ?? 'unmapped');
   expect(normalized(initial)).toEqual(['initial', 'initial', 'initial']);
   expect(normalized(final)).toEqual(['edited', 'edited', 'edited']);

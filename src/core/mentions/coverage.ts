@@ -17,10 +17,11 @@
  * `complete` carries `degraded: true` and a `[gbrain notice mention_index]`.
  */
 
+import { lacksRawSql } from '../engine-capabilities.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { linkableTypesFor, loadSourcePack, readMentionPolicy } from './policy.ts';
-import { INDEX_VERSION_STAMP, MENTION_EXTRACTOR_VERSION, countIndexDuePages, splitStoredFingerprint } from './pass.ts';
+import { INDEX_VERSION_STAMP, MENTION_EXTRACTOR_VERSION, ALIAS_DERIVATION_VERSION, countIndexDuePages, splitStoredFingerprint } from './pass.ts';
 
 export type CoverageState = 'complete' | 'pending' | 'disabled' | 'type_not_linkable' | 'failed';
 
@@ -50,9 +51,9 @@ const COUNTED_AT_MICROS = `to_char(counted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"
 const countedSince = (v: unknown): string | null => (typeof v === 'string' && MICRO_ISO.test(v) ? v : toIso(v));
 
 /** Coverage over `sourceIds` (the caller's permitted sources). */
-export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, sourceIds: string[]): Promise<MentionCoverage> {
+export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'> & Partial<Pick<BrainEngine, 'readMentionIndexStatus' | 'recountMentionIndexStatus' | 'countMentionDueSince' | 'countSourcePages' | 'countIndexDuePagesTyped'>>, sourceIds: string[]): Promise<MentionCoverage> {
   const policy = await readMentionPolicy(engine);
-  const rows = await engine.executeRaw<{ source_id: string; state: string; pending: number; counted_at: unknown; last_pass_at: unknown; policy_fingerprint: string | null }>(
+  const rows = lacksRawSql(engine as BrainEngine) ? await engine.readMentionIndexStatus!(sourceIds) : await engine.executeRaw<{ source_id: string; state: string; pending: number; counted_at: unknown; last_pass_at: unknown; policy_fingerprint: string | null }>(
     `SELECT source_id, state, pending, ${COUNTED_AT_MICROS} AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`, [sourceIds]);
   const bySource = new Map(rows.map(r => [r.source_id, r]));
   let pending = 0;
@@ -66,7 +67,7 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
     if (lastPass && (!last || lastPass > last)) last = lastPass;
     if (!policy.enabled) continue;
     if (!row || row.state === 'disabled') {
-      const [n] = await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL', [sourceId]);
+      const [n] = lacksRawSql(engine as BrainEngine) ? [{ n: await engine.countSourcePages!(sourceId) }] : await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL', [sourceId]);
       const sourcePending = Number(n?.n ?? 0);
       pending += sourcePending;
       if (sourcePending > 0) degradedSources.push(sourceId);
@@ -79,8 +80,10 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
     const stored = splitStoredFingerprint(row.policy_fingerprint);
     if (stored.versions !== INDEX_VERSION_STAMP) {
       // Counted by another binary: recount once (pages behind this binary's versions are due whatever their updated_at) and save it.
-      const due = await countIndexDuePages(engine, sourceId, linkableTypesFor(await loadSourcePack(engine, sourceId), policy));
-      await engine.executeRaw(
+      const types = linkableTypesFor(await loadSourcePack(engine, sourceId), policy);
+      const due = lacksRawSql(engine as BrainEngine) ? await engine.countIndexDuePagesTyped!(sourceId, types, MENTION_EXTRACTOR_VERSION, ALIAS_DERIVATION_VERSION) : await countIndexDuePages(engine, sourceId, types);
+      if (lacksRawSql(engine as BrainEngine)) await engine.recountMentionIndexStatus!({ sourceId, pending: due, fingerprint: `${stored.hash ?? ''};${INDEX_VERSION_STAMP}`, expectedFingerprint: row.policy_fingerprint }).catch(() => undefined);
+      else await engine.executeRaw(
         `UPDATE mention_index_status SET pending = $2, counted_at = now(), policy_fingerprint = $3, updated_at = now(),
                 state = CASE WHEN state = 'complete' AND $2::int > 0 THEN 'pending' ELSE state END
           WHERE source_id = $1 AND policy_fingerprint IS NOT DISTINCT FROM $4`,
@@ -90,7 +93,7 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
       continue;
     }
     // Pages written at or after the last count that are not scanned at their current content (the index on updated_at keeps it small).
-    const [since] = await engine.executeRaw<{ n: number }>(
+    const [since] = lacksRawSql(engine as BrainEngine) ? [{ n: await engine.countMentionDueSince!(sourceId, countedSince(row.counted_at) ?? '-infinity', MENTION_EXTRACTOR_VERSION) }] : await engine.executeRaw<{ n: number }>(
       `SELECT count(*)::int AS n FROM pages p LEFT JOIN page_mention_state s ON s.page_id = p.id
         WHERE p.source_id = $1 AND p.updated_at >= $2::text::timestamptz AND p.deleted_at IS NULL
           AND (s.page_id IS NULL OR s.mention_revision IS DISTINCT FROM p.knowledge_revision OR s.mention_version IS DISTINCT FROM $3)`,

@@ -226,6 +226,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   entity_anchor_reads: ['listPagesTitledIn'],
   access_diagnostics_direct: ['isAccessStateUnreadable','listAccessMemberRows','readFeedbackStatus'],
   search_telemetry_direct: ['recordSearchTelemetry','readSearchStats'],
+  retrieval_state: ['readMentionIndexStatus','recountMentionIndexStatus','countMentionDueSince','countIndexDuePagesTyped','insertAccessReadLogRows','pruneAccessReadLogRows'],
   retrieval_feedback_direct: ['insertRetrievalEvents','readRetrievalEvent','applyRetrievalRatings'],
   oauth_token_count_direct: ['countOauthAccessTokens'],
   withdrawal_claim_direct: ['readFactWithdrawalClaim'],

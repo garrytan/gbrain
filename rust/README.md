@@ -272,6 +272,8 @@ can reach.
 
 ## Named limits
 
+- Semantic query cache: not stored on Rust; `cache_stats` refuses. Result caching stays disabled on every engine.
+
 Places where a Rust brain prints other bytes than a SQL brain with the same rows. Each is named, not fixed.
 
 - `gbrain embed --stale --yes --json` refuses on a Rust brain (`engine_capability_missing`, `raw_sql`), even when
