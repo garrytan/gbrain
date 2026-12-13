@@ -1,0 +1,74 @@
+/**
+ * C1 recall: the remote world floor must read slot rows without opening private facts.
+ * Regression: poolArgs refused every world-only listSlotRows call, including anonymous MCP recall.
+ * Real engines; strict errors prevent the harness from accepting a capability refusal as success.
+ * Widened member/grant policies and sibling pool methods remain named Rust limits.
+ */
+import { expect } from 'bun:test';
+import { parityArms, createSource } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { remoteCallerAccess } from '../../src/core/access/caller.ts';
+import { operations } from '../../src/core/operations.ts';
+import { runRecall } from '../../src/commands/recall.ts';
+
+const { parityTest } = parityArms(testBackends());
+const ENTITY = 'people/alice-example';
+const scope = { sourceId: 'default', worldOnly: true, excludePrivate: true };
+const slots = [{ source_id: 'default', entity_slug: ENTITY, dimension: 'employer' }];
+const strict = async <T>(read: () => Promise<T>): Promise<T> => read().catch(error => {
+  throw new Error(`world slot read must complete: ${error.message}`, { cause: error });
+});
+
+parityTest('world slot reads keep private and other-source rows hidden for an anonymous caller', {
+  methods: ['insertFacts', 'listSlotRows'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'other');
+  for (const [sourceId, visibility, value] of [
+    ['default', 'world', 'Open Example'], ['default', 'private', 'Secret Example'], ['other', 'world', 'Other Example'],
+  ] as const) await engine.insertFacts([{
+    fact: `Alice Example works at ${value}.`, entity_slug: ENTITY, visibility,
+    source: 'cli:extract-conversation-facts:test', valid_from: new Date('2024-01-10T00:00:00Z'),
+    dimension: 'employer', value, row_num: visibility === 'private' ? 2 : 1, source_markdown_slug: 'meetings/example',
+  }], { source_id: sourceId });
+  const record = await remoteCallerAccess(engine, undefined, [], 'stdio');
+  const rows = await strict(() => withCallerAccess(record, () => engine.listSlotRows(scope, [
+    ...slots, { ...slots[0]!, source_id: 'other' },
+  ])));
+  expect(rows.map(row => row.fact)).toEqual(['Alice Example works at Open Example.']);
+  const local = await strict(() => engine.listSlotRows({ ...scope, worldOnly: false, excludePrivate: false }, slots));
+  expect(local.map(row => row.fact).sort()).toEqual(['Alice Example works at Open Example.', 'Alice Example works at Secret Example.']);
+  if (backend === 'rust') {
+    expect(await engine.listSlotRows({ ...scope, sourceIds: [] }, slots)).toEqual([]);
+    for (const access of [
+      { identity: ['member:alice-example'] },
+      { privateFactSources: ['default'] },
+      { identity: ['member:alice-example'], lineage: true },
+    ]) await expect(withCallerAccess(access, () => engine.listSlotRows(scope, slots))).rejects.toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
+    await expect(engine.listPoolEntityPairs(scope, {})).rejects.toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
+  }
+  return rows.map(row => ({ fact: row.fact, source_id: row.source_id, dimension: row.dimension }));
+});
+
+parityTest('anonymous remote recall returns the same readable claim as CLI recall', {
+  methods: ['insertFacts', 'listSlotRows'],
+}, async engine => {
+  const claim = 'Alice Example prefers green tea.';
+  await engine.insertFacts([{ fact: claim, entity_slug: ENTITY, visibility: 'world', source: 'manual' },
+    { fact: 'Alice Example keeps a private note.', entity_slug: ENTITY, visibility: 'private', source: 'manual' }], { source_id: 'default' });
+  let output = '';
+  const original = process.stdout.write;
+  process.stdout.write = ((chunk: unknown) => { output += String(chunk); return true; }) as typeof process.stdout.write;
+  try { await runRecall(engine, [ENTITY, '--json', '--source', 'default']); }
+  finally { process.stdout.write = original; }
+  const record = await remoteCallerAccess(engine, undefined, [], 'stdio');
+  const op = operations.find(operation => operation.name === 'recall')!;
+  const result = await strict(() => withCallerAccess(record, () => op.handler({
+    engine, config: { engine: engine.kind }, remote: true, dryRun: false, sourceId: 'default',
+    logger: { info() {}, warn() {}, error() {} },
+  } as never, { entity: ENTITY })));
+  const facts = (value: unknown) => (value as { facts: Array<{ fact: string }> }).facts.map(row => /```text\n([^\n]*)\n```/.exec(row.fact)?.[1] ?? row.fact);
+  expect(facts(result)).toEqual([claim]);
+  expect(facts(JSON.parse(output))).toContain(claim);
+  return facts(result);
+});
