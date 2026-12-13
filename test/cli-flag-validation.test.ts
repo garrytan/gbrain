@@ -17,6 +17,9 @@
  */
 import { describe, test, expect } from 'bun:test';
 import { spawnSync } from 'child_process';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import {
   validateCommandFlags,
   findUnknownFlag,
@@ -394,6 +397,78 @@ describe('#5700 parseOpArgs refuses to swallow a known flag as a value', () => {
     const put = operations.find(o => o.cliHints?.name === 'put')!;
     expect(findUnknownOpFlag(put, ['repro', '--source', 'default', BOGUS])).toBe(BOGUS);
     expect(findUnknownOpFlag(put, ['repro', '--content', 'body', BOGUS])).toBe(BOGUS);
+  });
+});
+
+describe('a value flag left last with no value is refused, not dropped', () => {
+  const put = () => operations.find(o => o.cliHints?.name === 'put')!;
+  const list = () => operations.find(o => o.cliHints?.name === 'list')!;
+  const search = () => operations.find(o => o.cliHints?.name === 'search')!;
+
+  test('put --source-id last: refused instead of writing to the default source', async () => {
+    const { parseOpArgs } = await import('../src/cli/main.ts');
+    expect(() => parseOpArgs(put(), ['repro', '--content', 'hi', '--source-id'])).toThrow(
+      '--source-id requires a value.',
+    );
+  });
+
+  test('put --source last (the CLI scope flag): refused the same way', async () => {
+    const { parseOpArgs } = await import('../src/cli/main.ts');
+    expect(() => parseOpArgs(put(), ['repro', '--content', 'hi', '--source'])).toThrow(
+      '--source requires a value.',
+    );
+  });
+
+  test('list --limit / list --type / search --limit last: refused instead of ignored', async () => {
+    const { parseOpArgs } = await import('../src/cli/main.ts');
+    expect(() => parseOpArgs(list(), ['--limit'])).toThrow('--limit requires a value.');
+    expect(() => parseOpArgs(list(), ['--type'])).toThrow('--type requires a value.');
+    expect(() => parseOpArgs(search(), ['needle', '--limit'])).toThrow('--limit requires a value.');
+  });
+
+  test('the error names the command help to read', async () => {
+    const { parseOpArgs } = await import('../src/cli/main.ts');
+    let caught: unknown;
+    try { parseOpArgs(put(), ['repro', '--source-id']); } catch (e) { caught = e; }
+    expect(JSON.stringify(caught, Object.getOwnPropertyNames(caught as object))).toContain('gbrain put --help');
+  });
+
+  test('a value given last still parses', async () => {
+    const { parseOpArgs } = await import('../src/cli/main.ts');
+    expect(parseOpArgs(put(), ['repro', '--content', 'hi', '--source-id', 'dev']).source_id).toBe('dev');
+    expect(parseOpArgs(list(), ['--limit', '3']).limit).toBe(3);
+  });
+
+  test('the stdin flag last still means "read stdin" and is not refused', async () => {
+    const { parseOpArgs } = await import('../src/cli/main.ts');
+    const p = parseOpArgs(put(), ['repro', '--source-id', 'dev', '--content']);
+    expect(p.content).toBeUndefined();
+    expect(p.source_id).toBe('dev');
+  });
+
+  test('flags that take no value stay accepted last', async () => {
+    const { parseOpArgs } = await import('../src/cli/main.ts');
+    expect(parseOpArgs(search(), ['needle', '--explain']).explain).toBe(true);
+    expect(parseOpArgs(search(), ['needle', '--json']).json).toBe(true);
+    expect(parseOpArgs(put(), ['repro', '--content', 'hi', '--force']).force).toBe(true);
+    expect(parseOpArgs(put(), ['repro', '--content', 'hi', '--no-force']).force).toBe(false);
+    expect(parseOpArgs(put(), ['repro', '--content', 'hi', '--dry-run']).dry_run).toBe(true);
+  });
+
+  test('subprocess: put with --source-id last exits 2 and writes nothing', () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-trailing-flag-'));
+    try {
+      const r = spawnSync('bun', ['src/cli.ts', 'put', 'trailing-flag-page', '--content', 'hello', '--source-id'], {
+        encoding: 'utf-8',
+        timeout: 30_000,
+        env: { ...process.env, GBRAIN_HOME: home, GBRAIN_SKIP_STARTUP_HOOKS: '1' },
+      });
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain('--source-id requires a value.');
+      expect(r.stdout).not.toContain('created_or_updated');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

@@ -1172,6 +1172,8 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
             `Warning: --${key.replace(/_/g, '-')} overwrites the positional value '${String(prevValue)}'.${fileHint}\n`,
           );
         }
+      } else if ((paramDef || key === 'source') && op.cliHints?.stdin !== key) { // a value flag typed last with no value is refused, not dropped (`put x --content hi --source-id` wrote to the default source); the stdin param last still reads stdin
+        throw usageError(`--${key.replace(/_/g, '-')} requires a value.`, `Pass --${key.replace(/_/g, '-')} a value (see \`gbrain ${op.cliHints?.name ?? op.name} --help\`).`);
       }
     } else if (posIdx < positional.length) {
       const key = positional[posIdx++];
