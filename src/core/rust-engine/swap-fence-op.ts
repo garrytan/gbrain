@@ -12,12 +12,16 @@ import { callerIsRemote } from './owner-ipc/client.ts';
 import { ownerIpcRefusal } from './owner-ipc/routes.ts';
 import type { RustStore, SwapFenceMarker } from './store.ts';
 
-export type SwapFenceOp = 'read' | 'install' | 'accept';
+/** `identity` reads the brain id of the open store (the engine swap binds its verification to it); the others are the fence marker's. */
+export type SwapFenceOp = 'read' | 'install' | 'accept' | 'identity';
 
-const OPS: ReadonlySet<string> = new Set<SwapFenceOp>(['read', 'install', 'accept']);
+/** What `identity` answers. */
+export interface SwapStoreIdentity { brain_id: string }
+
+const OPS: ReadonlySet<string> = new Set<SwapFenceOp>(['read', 'install', 'accept', 'identity']);
 
 /** Runs one fence call on the store `engine` owns. `engine` is the owner's engine: a `RustEngine` that holds the store. */
-export async function engineSwapFence(engine: object, op: SwapFenceOp, runId: string): Promise<SwapFenceMarker | null> {
+export async function engineSwapFence(engine: object, op: SwapFenceOp, runId: string): Promise<SwapFenceMarker | SwapStoreIdentity | null> {
   if (callerIsRemote()) throw ownerIpcRefusal('engineSwapFence', 'a remote caller may not fence the brain');
   if (!OPS.has(String(op))) throw new Error(`engineSwapFence: unknown op ${String(op)}`);
   // The open store, at once when there is one; a call that reaches an owner whose store is still opening waits for it.
@@ -29,5 +33,6 @@ export async function engineSwapFence(engine: object, op: SwapFenceOp, runId: st
     if (!served.storeFor) throw error;
     store = await served.storeFor('engineSwapFence');
   }
+  if (op === 'identity') return { brain_id: String((await store.brain.getBrainIdentity() as SwapStoreIdentity).brain_id) };
   return (await store.swapFence(op, String(runId))) ?? null;
 }

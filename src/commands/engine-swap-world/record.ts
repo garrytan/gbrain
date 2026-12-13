@@ -44,6 +44,9 @@ export interface SwapRecord {
     digests: Array<{ relation: string; rows: number; primary: string; rust: string }>;
     allocators: Array<{ relation: string; counter: string; floor: string | null; ok: boolean }>;
     probe: string;
+    /** The Rust store the verification compared (its brain id): the switch and a switched recovery refuse another store at the
+     * same path. Absent in a record an older build wrote, which is then not checked. */
+    store?: { brain_id: string };
     /** The count behind the fence of rows the Rust store has no home for (seed-gap-recheck.ts); always 0 on a verified run. */
     gaps?: { total: number; observed_at: string };
     at: string;

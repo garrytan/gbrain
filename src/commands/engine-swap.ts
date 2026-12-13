@@ -28,6 +28,7 @@ import type { BrainEngine } from '../core/engine.ts';
 import { noBrainError } from '../core/engine-connect.ts';
 import { opError, OperationError } from '../core/ops/contract.ts';
 import type { SwapFenceMarker } from '../core/rust-engine/store.ts';
+import type { SwapFenceOp } from '../core/rust-engine/swap-fence-op.ts';
 import { inspectLockHolder } from '../core/pglite-lock.ts';
 import { localHostId } from '../core/persistence/identity.ts';
 import { blockerRefusal } from './engine-swap-world/gates.ts';
@@ -173,7 +174,7 @@ export interface EngineSwapCliDeps extends Pick<SwapPlanInputs, 'readShadowStatu
   err?: (text: string) => void;
   writeError?: (e: unknown, opts: { json: boolean }) => number;
   /** The run's seams (tests): the Rust side of state 3, the route probe, the addon check, the lock check. */
-  run?: Partial<Pick<SwapRunDeps, 'openRust' | 'storeFence' | 'prober' | 'fs' | 'beforeState' | 'onStep' | 'intervalRows'>> & {
+  run?: Partial<Pick<SwapRunDeps, 'openRust' | 'storeFence' | 'storeIdentity' | 'prober' | 'fs' | 'beforeState' | 'onStep' | 'intervalRows'>> & {
     addonCheck?: () => Promise<OperationError | null>;
     brainInUse?: (databasePath: string) => boolean;
     /** A Postgres brain: other gbrain sessions on its database (default: pg_stat_activity by application_name). */
@@ -277,6 +278,23 @@ export function defaultStoreFence(
   rustStore: string,
   deps: { sleep?: (ms: number) => Promise<void>; env?: Record<string, string | undefined> } = {},
 ): NonNullable<SwapRunDeps['storeFence']> {
+  const call = storeOpCall(rustStore, deps);
+  return async (op, runId) => (await call(op, runId)) as SwapFenceMarker | null;
+}
+
+/** The brain id of the Rust store at `rustStore`, read the way the fence is (through its owner, else by opening it): what a run binds its verification to (MIG-01). */
+export function defaultStoreIdentity(
+  rustStore: string,
+  deps: { sleep?: (ms: number) => Promise<void>; env?: Record<string, string | undefined> } = {},
+): NonNullable<SwapRunDeps['storeIdentity']> {
+  const call = storeOpCall(rustStore, deps);
+  return async () => ((await call('identity', '')) as { brain_id: string }).brain_id;
+}
+
+function storeOpCall(
+  rustStore: string,
+  deps: { sleep?: (ms: number) => Promise<void>; env?: Record<string, string | undefined> },
+): (op: SwapFenceOp, runId: string) => Promise<SwapFenceMarker | { brain_id: string } | null> {
   return async (op, runId) => {
     const [{ loadRustAddon }, { openRustEngine }, { forwardWholeOperation }, { engineSwapFence }] = await Promise.all([
       import('../core/rust-engine/addon-loader.ts'), import('../core/rust-engine.ts'),
@@ -284,20 +302,20 @@ export function defaultStoreFence(
     ]);
     const addon = await loadRustAddon(deps.env ? { env: deps.env } : undefined);
     const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(r => setTimeout(r, ms)));
-    const once = async (): Promise<SwapFenceMarker | null> => {
+    const once = async (): Promise<SwapFenceMarker | { brain_id: string } | null> => {
       // The fence never creates a store: a directory without one (absent, an empty mount point, stray files) is a refusal, and nothing is made on disk.
       const { holdsRustStore } = await import('./doctor/missing-brain.ts');
       if (!holdsRustStore(rustStore)) throw opError('brain_missing', `There is no Rust store at ${rustStore}, so nothing was fenced.`, 'Restore the store or run the swap again from a seeded shadow.', { reason: 'missing_brain' });
       const engine = openRustEngine({ addon, databasePath: rustStore, createStore: false });
       try {
         await engine.connect({ engine: 'rust', database_path: rustStore } as never);
-        return await (forwardWholeOperation<SwapFenceMarker | null>(engine, 'engineSwapFence', [op, runId]) ?? engineSwapFence(engine, op, runId));
+        return await (forwardWholeOperation<SwapFenceMarker | { brain_id: string } | null>(engine, 'engineSwapFence', [op, runId]) ?? engineSwapFence(engine, op, runId));
       } finally {
         await engine.disconnect().catch(() => undefined);
       }
     };
     const ownerWentAway = (error: unknown) => error instanceof OperationError && error.code === 'owner_unavailable';
-    const attempt = (n: number): Promise<SwapFenceMarker | null> => once().catch(async (error: unknown) => {
+    const attempt = (n: number): Promise<SwapFenceMarker | { brain_id: string } | null> => once().catch(async (error: unknown) => {
       if (n >= STORE_FENCE_ATTEMPTS || !ownerWentAway(error)) throw error;
       await sleep(250 * n);
       return attempt(n + 1);
@@ -539,6 +557,7 @@ export async function runEngineSwap(args: readonly string[], deps: EngineSwapCli
       ...(postgresSource && config?.database_url ? { postgres: { url: config.database_url, tools: deps.run?.pgTools } } : {}),
       openRust: deps.run?.openRust ?? defaultOpenRust(engine, shadowDir),
       storeFence: deps.run?.storeFence ?? (defaultStoreFence(resumed ? resumed.record.rust_store : join(shadowDir, 'store'))),
+      storeIdentity: deps.run?.storeIdentity ?? defaultStoreIdentity(resumed ? resumed.record.rust_store : join(shadowDir, 'store')),
       prober: deps.run?.prober ?? subprocessProber(),
       routeCheck: () => routeOverrideRefusal(envNames, services),
       recordPath, fs: deps.run?.fs, now: deps.now ? () => deps.now! : undefined,
