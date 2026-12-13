@@ -180,6 +180,31 @@ describe('engine parity: segmented page bodies', () => {
       expect(Object.is(sealed.x, x)).toBe(true);
       return JSON.stringify(sealed);
     });
+  // Round 2 case-4 variant: 1e21 is a number serde writes as "1e21" and Postgres as
+  // 1000000000000000000000, so a Rust reread of the stored record runs on every build.
+  const SERDE_SPELLED = { data: NESTED_RESERVED, big: 1e21 };
+  parityTest('a nested reserved key beside a serde-spelled float reads back byte-identical after sealing',
+    { methods: ['createSegmentedPageShell', 'getPage', 'sealSegmentedPage'] }, async (engine) => {
+      const slug = 'notes/r2-reserved-serde-seal';
+      const { id: pageId } = await engine.createSegmentedPageShell(slug, { ...pageMeta('Reserved serde seal'), frontmatter: SERDE_SPELLED }, { sourceId: 'default' });
+      const shell = JSON.stringify((await engine.getPage(slug))!.frontmatter);
+      await engine.sealSegmentedPage(pageId);
+      const sealed = (await engine.getPage(slug))!.frontmatter;
+      expect(sealed).toEqual(SERDE_SPELLED);
+      expect(JSON.stringify(sealed)).toBe(shell);
+      return { shell, sealed: JSON.stringify(sealed) };
+    });
+  parityTest('a nested reserved key beside a serde-spelled float reads back byte-identical after a tag change',
+    { methods: ['createSegmentedPageShell', 'getPage', 'sealSegmentedPage', 'addTag'] }, async (engine) => {
+      const slug = 'notes/r2-reserved-serde-tag';
+      await engine.createSegmentedPageShell(slug, { ...pageMeta('Reserved serde tag'), frontmatter: SERDE_SPELLED }, { sourceId: 'default' });
+      const before = JSON.stringify((await engine.getPage(slug))!.frontmatter);
+      await engine.addTag(slug, 'r2-probe');
+      const tagged = (await engine.getPage(slug))!.frontmatter;
+      expect(tagged).toEqual(SERDE_SPELLED);
+      expect(JSON.stringify(tagged)).toBe(before);
+      return { before, tagged: JSON.stringify(tagged) };
+    });
 
   parityTest(
     'a segmented page publishes generation 1 from staged texts and manifest rows',

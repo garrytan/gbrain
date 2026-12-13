@@ -286,3 +286,23 @@ fn part8_r2_nested_reserved_key_with_max_float_keeps_no_text() {
     let exact = Exact::with_text(crate::jsonb::order_map(value), &raw);
     assert!(exact.kept().is_none(), "kept {:?}", exact.kept());
 }
+
+/// Round 2 case-4 variant: the record the store writes for a frontmatter with a nested reserved
+/// RawValue key and 1e21. serde spells the number "1e21" and Postgres 1000000000000000000000, so
+/// `may_lose_digits` is true and `with_text` compares against `reread` on every build; the number
+/// is serde's own spelling, so no digits need keeping. A reread that turns the nested object into
+/// its raw-value transport must not make `with_text` keep text.
+#[test]
+fn part8_r2_nested_reserved_key_beside_serde_spelled_float_keeps_no_text() {
+    let raw = r#"{"big":1e21,"data":{"$serde_json::private::RawValue":"0"}}"#;
+    let mut value = Map::new();
+    let mut data = Map::new();
+    data.insert(
+        "$serde_json::private::RawValue".into(),
+        Value::String("0".into()),
+    );
+    value.insert("big".into(), serde_json::json!(1e21));
+    value.insert("data".into(), Value::Object(data));
+    let exact = Exact::with_text(crate::jsonb::order_map(value), raw);
+    assert!(exact.kept().is_none(), "kept {:?}", exact.kept());
+}
