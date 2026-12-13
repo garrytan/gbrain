@@ -6,7 +6,7 @@ import { readMentionCoverage } from '../../src/core/mentions/coverage.ts';
 import { recordAccessRead, flushAccessReadLog, droppedAccessReads, __resetAccessReadLogForTests, pruneAccessReadLog } from '../../src/core/access/read-log.ts';
 const { parityTest } = parityArms(testBackends());
 const strict = async <T>(read: () => Promise<T>): Promise<T> => read().catch(error => { throw new Error(error.message, { cause: error }); });
-parityTest('mention coverage reads typed source status without losing pending pages', { methods: ['getConfig', 'putPage'] }, async engine => {
+parityTest('mention coverage reads typed source status without losing pending pages', { methods: ['putPage'] }, async engine => {
   await engine.putPage('notes/coverage-example', { type: 'note', title: 'Coverage example', compiled_truth: 'A page awaits scanning.', timeline: '', frontmatter: {} });
   const coverage = await strict(() => readMentionCoverage(engine, ['default']));
   expect(coverage.state).toBe('pending'); expect(coverage.pending_pages).toBe(1);
@@ -15,7 +15,7 @@ parityTest('mention coverage reads typed source status without losing pending pa
   expect((await strict(() => readMentionCoverage(engine, ['default']))).state).toBe('disabled');
   return coverage;
 });
-parityTest('buffered access reads persist and retention pruning uses typed members', { methods: ['getConfig'] }, async engine => {
+parityTest('buffered access reads persist and retention pruning uses typed members', { methods: [] }, async engine => {
   __resetAccessReadLogForTests();
   try {
     recordAccessRead(engine, { member: 'alice-example', audience: null, operation: 'search', transport: 'stdio', result_code: 'ok', page_ids: [] });
