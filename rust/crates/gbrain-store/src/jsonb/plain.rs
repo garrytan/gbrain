@@ -118,10 +118,25 @@ pub(crate) fn ser_page_frontmatter<S: serde::Serializer>(
 ) -> Result<S::Ok, S::Error> {
     use serde::Serialize;
     use serde::ser::SerializeStruct;
-    let text = value.pg_text();
-    if !text.contains("$serde_json::private::RawValue") {
+    // Without kept SQL digits, serialize the Value map directly: every key is plain data.
+    let Some(kept) = value.kept() else {
+        return value.serialize(s);
+    };
+    fn has_reserved_key(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => map.iter().any(|(key, value)| {
+                key == "$serde_json::private::RawValue" || has_reserved_key(value)
+            }),
+            Value::Array(values) => values.iter().any(has_reserved_key),
+            _ => false,
+        }
+    }
+    if !value.values().any(has_reserved_key)
+        && !value.contains_key("$serde_json::private::RawValue")
+    {
         return value.serialize(s);
     }
+    let text = kept.text();
     let mut decoder = serde_json::Deserializer::from_str(&text);
     de_map(&mut decoder).map_err(serde::ser::Error::custom)?;
     decoder.end().map_err(serde::ser::Error::custom)?;

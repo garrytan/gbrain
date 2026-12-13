@@ -227,7 +227,7 @@ impl<T: JsonbColumn> Exact<T> {
     }
 
     /// The value as jsonb with the kept digits laid over it; None when no text is kept.
-    fn kept(&self) -> Option<Jsonb> {
+    pub(crate) fn kept(&self) -> Option<Jsonb> {
         let kept = pg_jsonb::parse(self.text.as_deref()?)?;
         Some(self.value.overlay(&kept))
     }
