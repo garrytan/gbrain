@@ -297,6 +297,17 @@ function storeReplacedRefusal(record: SwapRecord, deps: SwapRunDeps, next: strin
   return swapRefusal('verification_incomplete', 'the Rust store at the path is not the one the final verification compared.', next);
 }
 
+/**
+ * True when the run went back to `fenced` because the store at the path was replaced (MIG-01), and the store the final
+ * verification compared is back at the path. That verification stands: the store may already carry this run's fence, which
+ * refuses the verification's own writes, and the `verified` step compares the store again, read-only, before the switch.
+ */
+async function verifiedStoreIsBack(record: SwapRecord, deps: SwapRunDeps): Promise<boolean> {
+  const want = record.verify?.store?.brain_id;
+  if (record.error?.code !== 'store_replaced' || want === undefined || !deps.storeIdentity) return false;
+  return (await deps.storeIdentity().catch(() => null)) === want;
+}
+
 /** The final verification, bound to the store that answered it: its identity is read before and after, and a store that changed in between is no verification. */
 async function verifyBoundToStore(record: SwapRecord, deps: SwapRunDeps, rust: RustSide): Promise<NonNullable<SwapRecord['verify']>> {
   const before = await deps.storeIdentity?.();
@@ -426,6 +437,10 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
     }
     if (state === 'fenced' || state === 'verified') await fencedManagedStep(record, deps, gate);
     if (state === 'fenced') {
+      if (await verifiedStoreIsBack(record, deps)) {
+        advance(record, deps, 'verified');
+        continue;
+      }
       const rust = await deps.openRust();
       try {
         record.verify = await verifyBoundToStore(record, deps, rust);
