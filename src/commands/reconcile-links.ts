@@ -35,6 +35,7 @@ import { isSegmentedPage } from '../core/page-body/page-shape.ts';
 import { bodyLines } from '../core/page-body/segment-lines.ts';
 import { slugifyCodePath } from '../core/sync.ts';
 import { createProgress } from '../core/progress.ts';
+import { plannerStatsForLinkDrain } from '../core/planner-stats.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
 import { ALL_SOURCES, resolveSourceId } from '../core/source-resolver.ts';
 import { flagValueError } from '../cli/flag-values.ts';
@@ -123,6 +124,11 @@ export async function runReconcileLinks(
   )).map(r => r.slug);
 
   progress.start('reconcile_links.scan', mdSlugs.length);
+  // PGLite has no autovacuum: a walk of a brain that grew since its last ANALYZE plans every getPage and addLink
+  // against stale statistics (#11760). Refresh them before the walk, then every import.analyze_every_pages pages that
+  // write links, as the stale link drains do; a no-op on Postgres, on walks under 500 pages and on a dry run.
+  const plannerTick = await plannerStatsForLinkDrain(engine, async () => opts.dryRun ? 0 : mdSlugs.length);
+  let linkedPages = 0;
 
   let codeRefsFound = 0;
   let edgesAttempted = 0;
@@ -184,6 +190,7 @@ export async function runReconcileLinks(
         edgesTargetsMissing++;
       }
     }
+    await plannerTick(++linkedPages);
     progress.tick(1, `${mdSlug} (+${refs.length} refs)`);
   }
 
