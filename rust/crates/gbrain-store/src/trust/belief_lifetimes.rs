@@ -12,7 +12,7 @@
 //! are the store clock at the write (`clock_timestamp()`). The table has no foreign key: a source
 //! delete keeps its lifetimes.
 
-use crate::error::{CONSTRAINT_VIOLATION, INVALID_TEXT_REPRESENTATION, Result, StoreError};
+use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
@@ -69,49 +69,7 @@ pub struct LifetimeMint {
     pub page_id: Option<i32>,
 }
 
-/// A UUID as Postgres prints it, from any spelling its `uuid` input takes (`string_to_uuid`): 32 hex digits, either
-/// case, with one optional hyphen after any group of four digits (but the last), the whole in a pair of braces or not.
-pub(crate) fn canonical_uuid(text: &str) -> Result<String> {
-    let bad = || {
-        StoreError::new(
-            INVALID_TEXT_REPRESENTATION,
-            format!("invalid input syntax for type uuid: \"{text}\""),
-        )
-    };
-    let b = text.as_bytes();
-    let braced = b.first() == Some(&b'{');
-    let mut at = usize::from(braced);
-    let mut digits = String::with_capacity(32);
-    for byte in 0..16 {
-        let pair = b.get(at..at + 2).ok_or_else(bad)?;
-        if !pair.iter().all(u8::is_ascii_hexdigit) {
-            return Err(bad());
-        }
-        digits.extend(pair.iter().map(|c| char::from(c.to_ascii_lowercase())));
-        at += 2;
-        if byte % 2 == 1 && byte < 15 && b.get(at) == Some(&b'-') {
-            at += 1;
-        }
-    }
-    if braced {
-        if b.get(at) != Some(&b'}') {
-            return Err(bad());
-        }
-        at += 1;
-    }
-    if at != b.len() {
-        return Err(bad());
-    }
-    let d = digits;
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &d[0..8],
-        &d[8..12],
-        &d[12..16],
-        &d[16..20],
-        &d[20..32]
-    ))
-}
+pub(crate) use crate::pg_input::canonical_uuid;
 
 /// `text::uuid` of a nullable value.
 pub(crate) fn cast_uuid(text: &Option<String>) -> Result<Option<String>> {
@@ -342,6 +300,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::INVALID_TEXT_REPRESENTATION;
     use crate::test_support::store;
 
     const INC: &str = "11111111-1111-1111-1111-111111111111";

@@ -13,7 +13,8 @@ use crate::Result;
 use crate::env::{days_from_civil, days_in_month};
 use crate::error::{
     DATETIME_FIELD_OVERFLOW, INVALID_BYTE_SEQUENCE, INVALID_DATETIME_FORMAT,
-    INVALID_TIME_ZONE_DISPLACEMENT, StoreError, UNMODELED_INPUT, VALUE_OUT_OF_RANGE,
+    INVALID_TEXT_REPRESENTATION, INVALID_TIME_ZONE_DISPLACEMENT, StoreError, UNMODELED_INPUT,
+    VALUE_OUT_OF_RANGE,
 };
 
 /// The bytes Postgres keeps for the fields of a timestamp text (`MAXDATELEN + MAXDATEFIELDS`), each field with its NUL; a
@@ -23,6 +24,50 @@ const FIELD_BUFFER: usize = 153;
 const MIN_US: i128 = -210_866_803_200_000_000;
 /// The first instant past the range Postgres stores (294277-01-01 00:00:00), in microseconds since 1970-01-01.
 const END_US: i128 = 9_224_318_016_000_000_000;
+
+/// A UUID as Postgres prints it, from any spelling its `uuid` input takes (`string_to_uuid`): 32 hex digits, either
+/// case, with one optional hyphen after any group of four digits (but the last), the whole in a pair of braces or not.
+pub(crate) fn canonical_uuid(text: &str) -> Result<String> {
+    let bad = || {
+        StoreError::new(
+            INVALID_TEXT_REPRESENTATION,
+            format!("invalid input syntax for type uuid: \"{text}\""),
+        )
+    };
+    let b = text.as_bytes();
+    let braced = b.first() == Some(&b'{');
+    let mut at = usize::from(braced);
+    let mut digits = String::with_capacity(32);
+    for byte in 0..16 {
+        let pair = b.get(at..at + 2).ok_or_else(bad)?;
+        if !pair.iter().all(u8::is_ascii_hexdigit) {
+            return Err(bad());
+        }
+        digits.extend(pair.iter().map(|c| char::from(c.to_ascii_lowercase())));
+        at += 2;
+        if byte % 2 == 1 && byte < 15 && b.get(at) == Some(&b'-') {
+            at += 1;
+        }
+    }
+    if braced {
+        if b.get(at) != Some(&b'}') {
+            return Err(bad());
+        }
+        at += 1;
+    }
+    if at != b.len() {
+        return Err(bad());
+    }
+    let d = digits;
+    Ok(format!(
+        "{}-{}-{}-{}-{}",
+        &d[0..8],
+        &d[8..12],
+        &d[12..16],
+        &d[16..20],
+        &d[20..32]
+    ))
+}
 
 /// Postgres refuses text that holds a NUL byte (SQLSTATE 22021) when it reads a text parameter.
 pub(crate) fn no_nul_pg(parts: &[&str]) -> Result<()> {
