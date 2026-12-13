@@ -144,6 +144,7 @@ describe('a backfill window bound that is not a whole number reaches no id windo
       }
     }
     // Whole bounds still work, as numbers.
-    for (const target of ['pages', 'chunks']) expect(await native.searchVectorBackfillBatch!(target, 0, 50_000)).toEqual({ hi: 0, n: 0, last: 0 });
+    // Since D6 a batch also carries the window's pages with their raw timelines (always empty for chunks; empty here).
+    for (const target of ['pages', 'chunks']) expect(await native.searchVectorBackfillBatch!(target, 0, 50_000)).toEqual({ hi: 0, n: 0, last: 0, pages: [] });
   }, 60_000);
 });
