@@ -33,5 +33,5 @@ parityTest('setup 0.53.0 preserves sorted active source identities and a nonempt
     expect(source.status).toBe('complete');
     expect(source.stages[0]!.reason).toStartWith('no_pages:');
   }
-  return { ...report, brain_id: '<generated-brain-id>', sources: report.sources.map(s => ({ ...s, source_incarnation: '<generated-incarnation>' })) };
+  return JSON.stringify({ ...report, brain_id: '<generated-brain-id>', sources: report.sources.map(s => ({ ...s, source_incarnation: '<generated-incarnation>' })) });
 });
