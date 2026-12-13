@@ -290,7 +290,7 @@ describe('a nudge write whose reply was lost, then replayed by a caller that fol
       await until(() => owner.server.stats().active === 0);
       expect(owner.rows.map(r => [r.source_id, r.take_id, r.nudge_pattern, r.wave_version])).toEqual([['default', 7, 'stale-take', 'v9.9.9.0']]);
       expect(seen).toHaveLength(1);
-      expect(error!.suggestion).toContain('run listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, fired since the call began)');
+      expect(error!.suggestion).toContain('run listTakeNudges for that source and the take or proposal the call named (look for that pattern and wave, with the fired_at the call passed, or, when it passed none, fired since the call began)');
       expect(error!.suggestion).toContain('only after the earlier insertTakeNudge call has ended');
     });
   }
