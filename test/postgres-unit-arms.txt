@@ -195,8 +195,8 @@ test/engine-parity/c1-carry-held-coverage.test.ts
 test/engine-parity/c1-carry-import-embeddings.test.ts
 test/engine-parity/c1-carry-journal.test.ts
 test/engine-parity/c1-carry-large-page-guard.test.ts
-test/engine-parity/c1-carry-page-batch-read.test.ts
 test/engine-parity/c1-carry-migrations.test.ts
+test/engine-parity/c1-carry-page-batch-read.test.ts
 test/engine-parity/c1-carry-purge.test.ts
 test/engine-parity/c1-carry-readiness-probes.test.ts
 test/engine-parity/c1-carry-reads.test.ts
