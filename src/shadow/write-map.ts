@@ -358,6 +358,7 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
  * changed, as for any member outside the map. The set is exact (test/shadow-follow-producer.test.ts).
  */
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
+  'recountMentionIndexStatus', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
   // part8-82: the evals' harness pause and restore write the brain row's enabled flag.
   'pauseManagedPersistence', 'restoreManagedPersistence',
   // Cut 8.1 extraction writes: no relation plan yet, so they invalidate like the rest of the list.

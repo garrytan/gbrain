@@ -17,17 +17,33 @@ parityTest('mention coverage reads typed source status without losing pending pa
   expect((await strict(() => readMentionCoverage(engine, ['default']))).state).toBe('disabled');
   return coverage;
 });
-parityTest('buffered access reads persist and retention pruning uses typed members', { methods: ['insertAccessReadLogRows', 'pruneAccessReadLogRows'] }, async engine => {
+parityTest('buffered access reads use raw SQL on SQL engines and typed members on Rust, with direct typed insert and prune parity', { methods: ['insertAccessReadLogRows', 'pruneAccessReadLogRows'] }, async (engine, backend) => {
   __resetAccessReadLogForTests();
   try {
     recordAccessRead(engine, { member: 'alice-example', audience: null, operation: 'search', transport: 'stdio', result_code: 'ok', page_ids: [] });
     await flushAccessReadLog();
-    // Typed empty insert and repeated retention preserve the buffered caller's successful result on every arm.
-    await strict(() => engine.insertAccessReadLogRows([]));
-    await strict(() => engine.pruneAccessReadLogRows(365, 1));
     expect(droppedAccessReads()).toBe(0);
     await strict(() => pruneAccessReadLog(engine, 365, 1));
-    return { dropped: droppedAccessReads() };
+    // coverage.test requires a nonempty declaration on each case. These disjoint direct calls back it on every arm.
+    const row = { member: 'typed-fixture', audience: null, transport: 'stdio', result_code: 'ok', page_ids: [] };
+    const inserted = await engine.insertAccessReadLogRows([
+      { ...row, created_at: '2000-01-01T00:00:00Z', operation: 'typed-remove' },
+      { ...row, created_at: '2099-01-01T00:00:00Z', operation: 'typed-keep' },
+    ]);
+    const read = async () => {
+      let rows: Array<{ member: string; operation: string; transport: string; result_code: string }>;
+      if (backend === 'rust') {
+        const brain = (await (engine as RustEngine).storeFor('insertAccessReadLogRows')).brain;
+        rows = await brain.readAccessReadLog({ since: '1970-01-01T00:00:00Z', member: 'typed-fixture', limit: 10 });
+      } else rows = await engine.executeRaw<typeof rows[number]>("SELECT member, operation, transport, result_code FROM access_read_log WHERE member='typed-fixture' ORDER BY id DESC");
+      return JSON.stringify(rows.map(({ member, operation, transport, result_code }) => ({ member, operation, transport, result_code })));
+    };
+    const before = await read();
+    expect(JSON.parse(before).map((r: { operation: string }) => r.operation)).toEqual(['typed-keep', 'typed-remove']);
+    const pruned = await engine.pruneAccessReadLogRows(365, 100);
+    const after = await read();
+    expect(JSON.parse(after).map((r: { operation: string }) => r.operation)).toEqual(['typed-keep']);
+    return { dropped: droppedAccessReads(), inserted, pruned, before, after };
   } finally { __resetAccessReadLogForTests(); }
 });
 

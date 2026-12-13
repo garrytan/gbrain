@@ -167,7 +167,8 @@ describe('the page, link, timeline and keyword-count reads under excludePrivate 
     const refused: Array<[string, () => Promise<unknown>, string]> = [
       ['getTimeline', () => rust.getTimeline(OPEN, { minTrust: 'unknown' } as never), 'minTrust'],
       ['getTimeline', () => rust.getTimeline(OPEN, { suppressFlagged: true } as never), 'suppressFlagged'],
-      ['getLinks', () => rust.getLinks(HUB, { page: { limit: 1 } } as never), 'page'],
+      ['getLinks', () => rust.getLinks(HUB, { page: { limit: 1, cursor: 'x' } } as never), 'page'],
+      ['getLinks', () => rust.getLinks(HUB, { page: { relationship: { policy: { minTrust: 'unknown' }, keep: 'hidden' } } } as never), 'page'],
       ['getBacklinks', () => rust.getBacklinks(OPEN, { temporal: { mode: 'present' } } as never), 'temporal'],
     ];
     for (const [op, run, option] of refused) {
@@ -175,6 +176,11 @@ describe('the page, link, timeline and keyword-count reads under excludePrivate 
       expect({ op, option, code: got.code, message: got.message })
         .toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining(`option ${option}`) });
     }
+  });
+  withAddon('a supported link page cuts the hub links with the same bytes', async () => {
+    expect((await primary.getLinks(HUB)).length).toBeGreaterThanOrEqual(2);
+    expect(await primary.getLinks(HUB, { page: { limit: 1 } })).toHaveLength(1);
+    expect(bytes(await rust.getLinks(HUB, { page: { limit: 1 } }))).toBe(bytes(await primary.getLinks(HUB, { page: { limit: 1 } })));
   });
 });
 

@@ -97,6 +97,7 @@ function writeTree(pages: Record<string, string>): string {
 /** Serial ids and instants masked; every other byte is kept. */
 const mask = (text: string) => text
   .replace(/("(?:id|chunk_id|page_id)"\s*:\s*)\d+/g, '$1<id>')
+  .replace(/(\\"(?:id|chunk_id|page_id)\\"\s*:\s*)\d+/g, '$1<id>')
   .replace(/\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}(\.\d+)?Z)?/g, m => m.replace(/\d/g, 'd'));
 
 /** The stored chunk bookkeeping of each page, read through typed members. */
