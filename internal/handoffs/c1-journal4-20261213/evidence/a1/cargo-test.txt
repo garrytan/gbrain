@@ -1,0 +1,11 @@
+   Compiling gbrain-store v0.0.0 (/var/tmp/c1/wt/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized] target(s) in 1m 26s
+     Running unittests src/lib.rs (target/debug/build/gbrain-store/9bfe99fa895672c2/out/gbrain_store-9bfe99fa895672c2)
+
+running 3 tests
+test persistence::effect_scans::tests::gated_mirror_requests_are_empty_and_refuse_a_non_uuid_host ... ok
+test persistence::effect_scans::tests::effect_recoveries_are_empty_on_a_fresh_store_and_refuse_bad_casts ... ok
+test persistence::worktree_claim_tests::the_recovery_scan_lists_due_recoveries_on_owned_worktrees_in_id_order ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 1794 filtered out; finished in 0.03s
+

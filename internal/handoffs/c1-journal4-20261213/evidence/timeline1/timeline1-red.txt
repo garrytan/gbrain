@@ -1,0 +1,82 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-canonical-timeline-insert.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) typed canonical timeline insert: body order, ON CONFLICT DO NOTHING, rollback and arm parity [261.20ms]
+(pass) canonical timeline insert SQL pglite: typed member sends the frozen statement and parameters, and its rows match the raw statement [119.13ms]
+(pass) canonical timeline insert SQL postgres: typed member sends the frozen statement and parameters, and its rows match the raw statement [46.94ms]
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=executeRaw capability=raw_sql outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "raw_sql",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/c1/wt/src/core/ops/contract.ts:206:13)
+      at refuse (/var/tmp/c1/wt/src/core/rust-engine.ts:913:29)
+      at reprojectTimelineRow (/var/tmp/c1/wt/src/core/persistence/canonical-projections.ts:618:9)
+      at <anonymous> (/var/tmp/c1/wt/test/engine-parity/c1-canonical-timeline-insert.test.ts:124:25)
+      at async withHeldPageKeys (/var/tmp/c1/wt/src/core/page-state/guards.ts:123:24)
+      at async _openGatedTransaction (/var/tmp/c1/wt/src/core/rust-engine.ts:728:31)
+      at async _openTransaction (/var/tmp/c1/wt/src/core/rust-engine.ts:666:25)
+(fail) held-removal re-projection inserts the body row through the typed member on every arm [118.98ms]
+163 |       await consumer.withBackgroundEffectsPaused(async () => {
+164 |         for (const [i, [slug, content]] of PAGES.entries()) {
+165 |           const request_id = `c0480000-0000-4000-8000-0000000003${String(i).padStart(2, '0')}`;
+166 |           const write = await dispatchToolCall(engine, 'put_page', { request_id, slug, content }, opts);
+167 |           const text = (write.content[0] as { text: string }).text;
+168 |           expect(sites.filter(sql => sql.startsWith('INSERT INTO timeline_entries'))).toEqual([]);
+                                                                                            ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   
++ "INSERT INTO timeline_entries (page_id,date,source,summary,detail)
++     SELECT $1,r.date::date,r.source,r.summary,r.detail FROM jsonb_to_recordset($2::text::jsonb) AS r(ord integer,date text,source text,summary text,detail text)
++     ORDER BY r.ord
++     ON CONFLICT (page_id,date,md5(summary),source) DO NOTHING"
++ ,
++ ]
+
+- Expected  - 1
++ Received  + 8
+
+      at <anonymous> (/var/tmp/c1/wt/test/engine-parity/c1-canonical-timeline-insert.test.ts:168:87)
+      at async withBackgroundEffectsPaused (/var/tmp/c1/wt/src/core/persistence/consumer.ts:1395:24)
+      at async <anonymous> (/var/tmp/c1/wt/test/engine-parity/c1-canonical-timeline-insert.test.ts:163:22)
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(fail) MCP put_page of pages with dated bullets commits and stores the same timeline rows on every arm [393.51ms]
+[pglite arm] test/engine-parity/c1-canonical-timeline-insert.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-canonical-timeline-insert.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-canonical-timeline-insert.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 2 fail
+ 25 expect() calls
+Ran 5 tests across 1 file. [6.20s]

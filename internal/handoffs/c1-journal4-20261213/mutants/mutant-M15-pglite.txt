@@ -1,0 +1,136 @@
+bun test v1.4.5 (a7733435c)
+[pglite arm] test/engine-parity/c1-effect-scans.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-scans.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+test/engine-parity/c1-effect-scans.test.ts:
+  Setting up brain schema (v350)...
+(pass) engine parity: C1 effect worker scans > listEffectRecoveries lists due recoveries on owned worktrees in id order, after the cursor, within the limit [356.76ms]
+190 |       gateOnly: shape(await scan(HOST, SEGMENTED_MIRROR_GATE_CODE, [SEGMENTED_MIRROR_GATE_CODE])),
+191 |       busyAllowed: shape(await scan(HOST, SEGMENTED_MIRROR_GATE_CODE, [...ALLOWED, 'git_busy'])),
+192 |       otherGate: shape(await scan(HOST, 'git_busy', ['git_busy'])),
+193 |       badHost: await refusalOf(() => engine.listGatedMirrorRequests('nope', SEGMENTED_MIRROR_GATE_CODE, ALLOWED)),
+194 |     };
+195 |     expect(answers).toMatchObject({
+                          ^
+error: [pglite] expect(received).toMatchObject(expected)
+
+  {
+    "badHost": "invalid input syntax for type uuid: "nope"",
++   "busyAllowed": [
++     {
++       "request": "busy",
++       "request_id": "b2000000-0000-4000-8000-0000000000b3",
++       "source_id": "default",
++     },
++     {
++       "request": "gated",
++       "request_id": "b2000000-0000-4000-8000-0000000000b1",
++       "source_id": "default",
++     },
++     {
++       "request": "withheld",
++       "request_id": "b2000000-0000-4000-8000-0000000000b2",
++       "source_id": "default",
++     },
++   ],
+    "empty": [],
++   "gateOnly": [
++     {
++       "request": "busy",
++       "request_id": "b2000000-0000-4000-8000-0000000000b3",
++       "source_id": "default",
++     },
++     {
++       "request": "gated",
++       "request_id": "b2000000-0000-4000-8000-0000000000b1",
++       "source_id": "default",
++     },
++     {
++       "request": "withheld",
++       "request_id": "b2000000-0000-4000-8000-0000000000b2",
++       "source_id": "default",
++     },
++   ],
+    "host": [
++     {
++       "request": "busy",
++       "request_id": "b2000000-0000-4000-8000-0000000000b3",
++       "source_id": "default",
++     },
+      {
+        "request": "gated",
+        "request_id": "b2000000-0000-4000-8000-0000000000b1",
+        "source_id": "default",
+      },
+      {
+        "request": "withheld",
+        "request_id": "b2000000-0000-4000-8000-0000000000b2",
+        "source_id": "default",
+      },
+    ],
++   "otherGate": [
++     {
++       "request": "otherCode",
++       "request_id": "b2000000-0000-4000-8000-0000000000b4",
++       "source_id": "default",
++     },
++   ],
+    "otherHost": [
+      {
+        "request": "other",
+        "request_id": "b2000000-0000-4000-8000-0000000000b5",
++       "source_id": "default",
++     },
++   ],
++   "upper": [
++     {
++       "request": "busy",
++       "request_id": "b2000000-0000-4000-8000-0000000000b3",
++       "source_id": "default",
++     },
++     {
++       "request": "gated",
++       "request_id": "b2000000-0000-4000-8000-0000000000b1",
++       "source_id": "default",
++     },
++     {
++       "request": "withheld",
++       "request_id": "b2000000-0000-4000-8000-0000000000b2",
+        "source_id": "default",
+      },
+    ],
+  }
+
+- Expected  - 0
++ Received  + 63
+
+      at <anonymous> (/var/tmp/c1/wt/test/engine-parity/c1-effect-scans.test.ts:195:21)
+      at async <anonymous> (/var/tmp/c1/wt/test/engine-parity/harness.ts:443:25)
+(fail) engine parity: C1 effect worker scans > listGatedMirrorRequests lists each owned request whose parked mirror waits only on the gate [140.63ms]
+209 | 
+210 | // Every scan must run on the Rust store: a refusal in any of them fails here and in the cases.
+211 | test('the Rust arm compares every C1 effect scan case, refusing none', () => {
+212 |   if (!rustArmRequested()) return;
+213 |   const tally = rustArmTally('test/engine-parity/c1-effect-scans.test.ts');
+214 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 2,
++   "compared": 1,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/c1/wt/test/engine-parity/c1-effect-scans.test.ts:214:90)
+(fail) the Rust arm compares every C1 effect scan case, refusing none [0.42ms]
+(pass) resumeGatedMirrors on Rust > a parked gated mirror is found, and its requeue refuses exactly, twice [53.02ms]
+
+ 2 pass
+ 2 fail
+ 20 expect() calls
+Ran 4 tests across 1 file. [4.20s]

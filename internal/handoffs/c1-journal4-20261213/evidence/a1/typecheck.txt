@@ -1,0 +1,2 @@
+$ node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/gbrain-typecheck.tsbuildinfo
+rc=0 (bun run typecheck, after the last test edit)

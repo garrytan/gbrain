@@ -1,0 +1,63 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+    Checking memchr v2.8.3
+   Compiling typenum v1.20.1
+   Compiling napi-build v2.6.0
+    Checking futures-core v0.3.34
+    Checking futures-sink v0.3.34
+    Checking pin-project-lite v0.2.19
+    Checking futures-task v0.3.34
+    Checking futures-io v0.3.34
+    Checking slab v0.4.12
+    Checking futures-channel v0.3.34
+   Compiling cpufeatures v0.2.17
+   Compiling unicode-segmentation v1.13.3
+   Compiling cfg-if v1.0.5
+   Compiling napi-sys v3.4.1
+    Checking libloading v0.9.1
+   Compiling semver v1.0.28
+   Compiling napi v3.16.2
+    Checking ctor v1.0.14
+    Checking serde_json v1.0.157
+    Checking rustc-hash v2.1.3
+    Checking nohash-hasher v0.2.0
+   Compiling convert_case v0.12.0
+   Compiling generic-array v0.14.7
+   Compiling syn v3.0.10
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling sha2 v0.10.9
+   Compiling gbrain-napi v0.0.0 (/var/tmp/c1/wt/rust/crates/gbrain-napi)
+   Compiling napi-derive-backend v7.0.1
+   Compiling serde_derive v1.0.230
+   Compiling futures-macro v0.3.34
+    Checking futures-util v0.3.34
+   Compiling napi-derive v3.7.1
+    Checking serde v1.0.230
+    Checking gbrain-store v0.0.0 (/var/tmp/c1/wt/rust/crates/gbrain-store)
+    Checking futures-executor v0.3.34
+    Checking futures v0.3.34
+warning: this `if` statement can be collapsed
+    --> crates/gbrain-store/src/jobs.rs:1981:5
+     |
+1981 | /     if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&at) {
+1982 | |         if let Ok(at) = i64::try_from(at) {
+1983 | |             return Ok(at);
+1984 | |         }
+1985 | |     }
+     | |_____^
+     |
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#collapsible_if
+     = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+     |
+1981 ~     if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&at)
+1982 ~         && let Ok(at) = i64::try_from(at) {
+1983 |             return Ok(at);
+1984 ~         }
+     |
+
+warning: `gbrain-store` (lib) generated 1 warning (run `cargo clippy --fix --lib -p gbrain-store -- ` to apply 1 suggestion)
+warning: `gbrain-store` (lib test) generated 1 warning (1 duplicate)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 17s

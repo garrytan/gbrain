@@ -1,0 +1,58 @@
+init rc=0 {"status":"success","engine":"rust","path":"/var/tmp/c1/probe-after/home/.gbrain/brain.rust","pages":0,"embedding_check":{"ok":true,"skipped":"no_embedding"},"content":{"version":1,"brain_id":"a4ac2f0
+engine=rust database_path=/var/tmp/c1/probe-after/home/.gbrain/brain.rust
+people/alice-example: isError=false state=committed 
+people/bob-example: isError=false state=committed 
+people/charlie-example: isError=false state=committed 
+people/dana-example: isError=false state=committed 
+people/erin-example: isError=false state=committed 
+people/frank-example: isError=false state=committed 
+companies/acme-example: isError=false state=committed 
+list_pages: {
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support listPages (option listColumnsOnly) yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=listPages (option listColumnsOnly) capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "erro
+get_timeline alice: {
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support listPageRefsByIds yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=listPageRefsByIds capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}
+COMMITTED 7/7
+[raw-site] sql="DELETE FROM session_context_state WHERE updated_at < now() - ($1 || ' days')::interval" at at gcSessionContextState (src/core/context/session-state.ts:389:18) | at <anonymous> (src/mcp/server.ts:651:5) | at async run (src/mcp/server.ts:95:19) | at async startMcpServer (src/mcp/server.ts:692:16) | at async serveBrain (src/commands/serve.ts:568:11) | at async run (src/cli/commands/serve.ts:13:9) | at async dispatchConnectedCommand (src/cli/main.ts:1878:31)
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support hasRearmableTargets yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT EXISTS (SELECT 1 FROM page_body_stagings) OR EXISTS (SELECT 1 FROM page_segment_texts) AS present" at at sweepSegmentStorage (src/core/persistence/journal.ts:1224:30) | at <anonymous> (src/core/persistence/consumer.ts:727:44)
+[raw-site] sql="UPDATE memory_proposals SET state='expired', reason=$1, decided_by='gbrain:expiry', decided_at=now(), updated_at=now() WHERE state='awaiting" at at runMemoryProposalUpkeep (src/core/persistence/memory-proposals.ts:193:28)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT f.*,f.updated_at<now()-($2::double precision*interval '1 millisecond') AS stale FROM persistence_worktree_refreshes f JOIN persistenc" at at resumeWorktreeRefreshes (src/core/persistence/worktree-refresh.ts:1243:29) | at async recoverSourceTopologies (src/core/persistence/topology-recovery.ts:223:9)
+[raw-site] sql="SELECT (SELECT COUNT(*)::int FROM pages WHERE deleted_at IS NULL) AS pages, (SELECT COUNT(*)::int FROM facts WHERE expired_at IS NULL) AS fa" at at brainMaturity (src/core/backup/coverage.ts:158:32) | at computeBackupCoverage (src/core/backup/coverage.ts:458:61) | at async getBackupStatus (src/core/backup/coverage.ts:539:25)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)

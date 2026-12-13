@@ -1,0 +1,76 @@
+bun test v1.4.5 (a7733435c)
+
+test/effect-order-model.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) effect order model (PGLite and Postgres against the reference state machine) > due and id ties: the oldest due wins, then the smallest numeric id, past the safe-integer range and across decimal widths [57.88ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > lease equality: a lease ending exactly now is still held; a queued effect due exactly now is claimable [18.09ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > renewal: only the current token extends the lease, and the extension moves the expiry [23.06ms]
+175 |       owner: r.owner === '' ? null : r.owner === SELF ? 'self' : r.owner, attempts: Number(r.attempts), error: r.error_code, outcome: r.outcome, data: r.data,
+176 |     }));
+177 |   }
+178 | 
+179 |   async check(step: string): Promise<void> {
+180 |     expect({ step, rows: await this.observe() }).toEqual({ step, rows: this.oracle.view() });
+                                                       ^
+error: [postgres] expect(received).toEqual(expected)
+
+  {
+    "rows": [
+      {
+        "attempts": 2,
+        "data": {},
+        "due": "0",
+        "error": null,
+        "id": "1",
+        "lease": null,
+        "outcome": {
+          "by": "B",
+        },
+        "owner": null,
+        "state": "committed",
+        "token": null,
+      },
+      {
+        "attempts": 1,
+        "data": {},
+        "due": "0",
+        "error": null,
+        "id": "2",
+-       "lease": null,
+-       "outcome": {
+-         "by": "C",
+-       },
+-       "owner": null,
+-       "state": "committed",
+-       "token": null,
++       "lease": "240000001",
++       "outcome": null,
++       "owner": "self",
++       "state": "running",
++       "token": "t3",
+      },
+    ],
+    "step": "its lease lapsed but nobody reclaimed it: the late completion lands",
+  }
+
+- Expected  - 7
++ Received  + 5
+
+      at check (/var/tmp/c1/wt/test/effect-order-model.test.ts:180:50)
+      at async complete (/var/tmp/c1/wt/test/effect-order-model.test.ts:207:16)
+      at async <anonymous> (/var/tmp/c1/wt/test/effect-order-model.test.ts:330:13)
+      at async <anonymous> (/var/tmp/c1/wt/test/effect-order-model.test.ts:266:21)
+(fail) effect order model (PGLite and Postgres against the reference state machine) > late completions: a superseded token changes nothing, and a still-current late token still lands [23.47ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > batch re-arm: queues each links effect once, drops the outcome, and fences the in-flight token [29.49ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > eligibility: host scope, a worktree recovery blocks its siblings, a queued mirror gates its request [33.38ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > crash boundaries: a claim rolled back leaves nothing; a dead owner is reclaimed before its lease lapses [15.77ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > systemic versus per-target retries: a plain retry charges no target budget; busy retries back off and reset [34.05ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > recovery scan: id order after a cursor, a wrap once when empty, a host change restarts, and a positive stored recovery [25.13ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > a fresh empty worker pass claims nothing and attempts nothing [10.05ms]
+(pass) effect order model on Rust > the worker pass refuses at its entry before any storage call (pinned until the links worker is served) [39.82ms]
+
+ 10 pass
+ 1 fail
+ 114 expect() calls
+Ran 11 tests across 1 file. [2.62s]

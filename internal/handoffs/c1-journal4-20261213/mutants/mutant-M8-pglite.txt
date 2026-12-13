@@ -1,0 +1,44 @@
+bun test v1.4.5 (a7733435c)
+
+test/effect-order-model.test.ts:
+  Setting up brain schema (v350)...
+(pass) effect order model (PGLite and Postgres against the reference state machine) > due and id ties: the oldest due wins, then the smallest numeric id, past the safe-integer range and across decimal widths [81.00ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > lease equality: a lease ending exactly now is still held; a queued effect due exactly now is claimable [11.64ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > renewal: only the current token extends the lease, and the extension moves the expiry [13.09ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > late completions: a superseded token changes nothing, and a still-current late token still lands [15.39ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > batch re-arm: queues each links effect once, drops the outcome, and fences the in-flight token [17.84ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > eligibility: host scope, a worktree recovery blocks its siblings, a queued mirror gates its request [19.04ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > crash boundaries: a claim rolled back leaves nothing; a dead owner is reclaimed before its lease lapses [12.52ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > systemic versus per-target retries: a plain retry charges no target budget; busy retries back off and reset [22.89ms]
+249 |   engineForPass(): BrainEngine { return this.engine; }
+250 | 
+251 |   async scan(step: string, host: string, limit: number): Promise<void> {
+252 |     const want = this.oracle.recoveryScan(host, limit).map(String);
+253 |     const got = (await selectEffectRecoveries(this.engine, host, limit)).map(row => String(row.id));
+254 |     expect({ step, scanned: got }).toEqual({ step, scanned: want });
+                                         ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+-   "scanned": [
+-     "1",
+-     "2",
+-   ],
++   "scanned": [],
+    "step": "past the end: wraps to the start once",
+  }
+
+- Expected  - 4
++ Received  + 1
+
+      at scan (/var/tmp/c1/wt/test/effect-order-model.test.ts:254:36)
+      at async <anonymous> (/var/tmp/c1/wt/test/effect-order-model.test.ts:405:13)
+      at async <anonymous> (/var/tmp/c1/wt/test/effect-order-model.test.ts:266:21)
+(fail) effect order model (PGLite and Postgres against the reference state machine) > recovery scan: id order after a cursor, a wrap once when empty, a host change restarts, and a positive stored recovery [15.10ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > a fresh empty worker pass claims nothing and attempts nothing [8.94ms]
+(pass) effect order model on Rust > the worker pass refuses at its entry before any storage call (pinned until the links worker is served) [72.18ms]
+
+ 10 pass
+ 1 fail
+ 110 expect() calls
+Ran 11 tests across 1 file. [4.06s]

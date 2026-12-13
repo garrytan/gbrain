@@ -1,0 +1,22 @@
+BASE-ONLY 1 LOG: execute _: SELECT EXISTS (SELECT 1 FROM persistence_requests r LEFT JOIN persistence_worktrees w ON w.id=
+BASE-ONLY 1 LOG: execute _: WITH waiting AS MATERIALIZED (SELECT f.worktree_id, max(f.sequence) AS last FROM (SELECT f.wor
+BASE-ONLY 1 LOG: statement: BEGIN READ WRITE 
+BASE-ONLY 1 LOG: statement: commit 
+BASE-ONLY 1 LOG: execute _: SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision
+BASE-ONLY 2 LOG: execute _: UPDATE persistence_requests SET state='running', execution_token=$2::uuid,claim_expires_at=now
+BASE-ONLY 2 LOG: statement: BEGIN READ ONLY; SET LOCAL statement_timeout = 29997 
+BASE-ONLY 2 LOG: statement: BEGIN READ ONLY; SET LOCAL statement_timeout = 29992 
+BASE-ONLY 2 LOG: execute _: UPDATE persistence_requests SET claim_expires_at=now()+($3::double precision*interval '1 milli
+BASE-ONLY 1 LOG: statement: BEGIN READ ONLY; SET LOCAL statement_timeout = 29999 
+BASE-ONLY 1 LOG: statement: BEGIN READ ONLY; SET LOCAL statement_timeout = 29988 
+NEW-ONLY 1 LOG: statement: begin read write 
+NEW-ONLY 1 LOG: execute _: commit 
+NEW-ONLY 1 LOG: execute _: SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision
+NEW-ONLY 2 LOG: execute _: UPDATE persistence_requests SET state='running', execution_token=$2::uuid,claim_expires_at=now
+NEW-ONLY 2 LOG: statement: BEGIN READ ONLY; SET LOCAL statement_timeout = 29998 
+NEW-ONLY 1 LOG: execute _: WITH waiting AS MATERIALIZED (SELECT f.worktree_id, max(f.sequence) AS last FROM (SELECT f.wor
+NEW-ONLY 2 LOG: execute _: UPDATE persistence_requests SET claim_expires_at=now()+($3::double precision*interval '1 milli
+NEW-ONLY 1 LOG: execute _: SELECT EXISTS (SELECT 1 FROM persistence_requests r LEFT JOIN persistence_worktrees w ON w.id=
+NEW-ONLY 1 LOG: statement: BEGIN READ ONLY; SET LOCAL statement_timeout = 30000 
+NEW-ONLY 1 LOG: statement: BEGIN READ ONLY; SET LOCAL statement_timeout = 29996 
+NEW-ONLY 2 LOG: statement: BEGIN READ ONLY; SET LOCAL statement_timeout = 29993 

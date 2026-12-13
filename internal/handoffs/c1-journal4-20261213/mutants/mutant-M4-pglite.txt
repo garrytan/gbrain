@@ -1,0 +1,41 @@
+bun test v1.4.5 (a7733435c)
+
+test/effect-order-model.test.ts:
+  Setting up brain schema (v350)...
+(pass) effect order model (PGLite and Postgres against the reference state machine) > due and id ties: the oldest due wins, then the smallest numeric id, past the safe-integer range and across decimal widths [65.75ms]
+182 | 
+183 |   /** The production claim and the oracle's; returns the claimed token label. */
+184 |   async claim(step: string, host = HOST, dead: readonly string[] = []): Promise<string | null> {
+185 |     const want = this.oracle.claim(host, dead);
+186 |     const got = await claimPersistenceEffect(this.engine, host, dead);
+187 |     expect({ step, claimed: got ? String(got.id) : null }).toEqual({ step, claimed: want ? String(want.id) : null });
+                                                                 ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+-   "claimed": null,
++   "claimed": "1",
+    "step": "lease == now: not expired, nothing to claim",
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at claim (/var/tmp/c1/wt/test/effect-order-model.test.ts:187:60)
+      at async <anonymous> (/var/tmp/c1/wt/test/effect-order-model.test.ts:298:13)
+      at async <anonymous> (/var/tmp/c1/wt/test/effect-order-model.test.ts:266:21)
+(fail) effect order model (PGLite and Postgres against the reference state machine) > lease equality: a lease ending exactly now is still held; a queued effect due exactly now is claimable [11.79ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > renewal: only the current token extends the lease, and the extension moves the expiry [15.70ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > late completions: a superseded token changes nothing, and a still-current late token still lands [16.42ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > batch re-arm: queues each links effect once, drops the outcome, and fences the in-flight token [20.76ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > eligibility: host scope, a worktree recovery blocks its siblings, a queued mirror gates its request [18.53ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > crash boundaries: a claim rolled back leaves nothing; a dead owner is reclaimed before its lease lapses [13.87ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > systemic versus per-target retries: a plain retry charges no target budget; busy retries back off and reset [26.53ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > recovery scan: id order after a cursor, a wrap once when empty, a host change restarts, and a positive stored recovery [17.65ms]
+(pass) effect order model (PGLite and Postgres against the reference state machine) > a fresh empty worker pass claims nothing and attempts nothing [9.18ms]
+(pass) effect order model on Rust > the worker pass refuses at its entry before any storage call (pinned until the links worker is served) [77.78ms]
+
+ 10 pass
+ 1 fail
+ 110 expect() calls
+Ran 11 tests across 1 file. [4.12s]

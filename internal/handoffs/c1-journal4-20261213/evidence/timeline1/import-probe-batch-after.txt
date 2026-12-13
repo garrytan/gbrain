@@ -1,0 +1,46 @@
+init rc=0 {"status":"success","engine":"rust","path":"/var/tmp/c1/probe-batch-after/home/.gbrain/brain.rust","pages":0,"embedding_check":{"ok":true,"skipped":"no_embedding"},"content":{"version":1,"brain_id":"6
+engine=rust database_path=/var/tmp/c1/probe-batch-after/home/.gbrain/brain.rust
+put_pages: isError=false {"batch_request_id":"5f26de01-7803-4ba0-8bc3-e53511b3227a","source_id":"default","state":"committed","terminal":true,"counts":{"total":7,"committed":7,"pending":0,"failed":0},"next":{"action":"done"},"links":{"state":"queued","pages":7,"added":0,"why":"Mention links from [[wikilinks]] to existing pages are built after commit; read this batch again with put_pages {request_id} to see them settle. Do not add them by hand."},"pages":[{"index":0,"slug":"people/alice-example","request_id":"3744906d-8940-5656-8857-d38c85802a83","state":"committed","revision":"ab0678df-fcc2-4b01-b31e-0fbceedc3e57","status":"created_or_updated","embedding_state":"disabled"},{"index":1,"slug":"people/bob-example","request_id":"3c2a1a59-f255-5fd3-88cb-487544e414dd","state":"committed","revision":"7f9f607d-c968-4451-81ce-56f24a47fd6b","status":"created_or_updated","embedding_state":"disabled"},{"index":2,"slug":"people/charlie-example","request_id":"ac99e120-92af-534f-893d-0080c26cdc09","state":"committed","revision":"70601ac8-b143-44eb-a730-811d924c990b","status":"created_or_updated","embedding_state":"disabled"},{"index":3,"slug":"people/dana-example","request_id":"39813b7f-07ea-589b-97bc-54ab4a88447d","state":"committed","revision":"0e1d0ef7-e4df-4026-8752-a5f8844b7804","status":"created_or_updated","embedding_state":"disabled"},{"index":4,"slug":"people/erin-example","request_id":"d30c71ad-5800-5847-a1c4-eafbce410b5c","state":"committed","revision":"a4a9d8d2-b2a5-423c-9268-c7eef05ee48f","status":"created_or_updated","embedding_state":"disabled"},{"index":5,"slug":"people/frank-example","request_id":"6f621c18-fb5b-50d3-a137-e61b65aaf622","state":"committed","revision":"c5a4930e-f683-49bd-86e0-4af227637217","status":"created_or_updated","embedding_state":"disabled"},{"index":6,"slug":"companies/acme-example","request_id":"63a06b5c-3a39-51fc-9034-38b0ec7878a5","state":"committed","revision":"bdbe1c5f-372e-466e-8c31-d564cbda9f1b","status":"created_or_updated","embedding_state":"disabled"}]}
+list_pages: {
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support listPages (option listColumnsOnly) yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=listPages (option listColumnsOnly) capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "erro
+get_timeline alice: {
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support listPageRefsByIds yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=listPageRefsByIds capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}
+COMMITTED 0/0
+[raw-site] sql="DELETE FROM session_context_state WHERE updated_at < now() - ($1 || ' days')::interval" at at gcSessionContextState (src/core/context/session-state.ts:389:18) | at <anonymous> (src/mcp/server.ts:651:5) | at async run (src/mcp/server.ts:95:19) | at async startMcpServer (src/mcp/server.ts:692:16) | at async serveBrain (src/commands/serve.ts:568:11) | at async run (src/cli/commands/serve.ts:13:9) | at async dispatchConnectedCommand (src/cli/main.ts:1878:31)
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support hasRearmableTargets yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT EXISTS (SELECT 1 FROM page_body_stagings) OR EXISTS (SELECT 1 FROM page_segment_texts) AS present" at at sweepSegmentStorage (src/core/persistence/journal.ts:1224:30) | at <anonymous> (src/core/persistence/consumer.ts:727:44)
+[raw-site] sql="UPDATE memory_proposals SET state='expired', reason=$1, decided_by='gbrain:expiry', decided_at=now(), updated_at=now() WHERE state='awaiting" at at runMemoryProposalUpkeep (src/core/persistence/memory-proposals.ts:193:28)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT f.*,f.updated_at<now()-($2::double precision*interval '1 millisecond') AS stale FROM persistence_worktree_refreshes f JOIN persistenc" at at resumeWorktreeRefreshes (src/core/persistence/worktree-refresh.ts:1243:29) | at async recoverSourceTopologies (src/core/persistence/topology-recovery.ts:223:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation, j.slug, j.revision::text AS revision FROM page_projection_jobs j" at at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts:235:29) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts:122:9)
+[raw-site] sql="SELECT (SELECT COUNT(*)::int FROM pages WHERE deleted_at IS NULL) AS pages, (SELECT COUNT(*)::int FROM facts WHERE expired_at IS NULL) AS fa" at at brainMaturity (src/core/backup/coverage.ts:158:32) | at computeBackupCoverage (src/core/backup/coverage.ts:458:61) | at async getBackupStatus (src/core/backup/coverage.ts:539:25)
