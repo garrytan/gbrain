@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 
 let stage = 'isolation';
-function dataBlock(reply) {
+export function dataBlock(reply) {
   assert(reply._meta?.degraded === undefined && reply.structuredContent === undefined);
   const notices = reply._meta?.gbrain_notices ?? [];
   assert(Array.isArray(notices) && notices.length <= 1);
@@ -197,7 +197,7 @@ async function check() {
   return noticeShape;
 }
 
-check().then(shape => console.log(`ok ${shape ?? 'no-notice'}`), error => {
+if (import.meta.main) check().then(shape => console.log(`ok ${shape ?? 'no-notice'}`), error => {
   const line = error.stack?.match(/reader\.mjs:(\d+):/)?.[1];
   const field = error.message.match(/^field [a-z_]+/)?.[0] ?? '';
   console.error(`FAIL ${stage} ${field} line ${line}`);

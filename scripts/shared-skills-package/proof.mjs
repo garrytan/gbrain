@@ -56,13 +56,13 @@ function isolated() {
   console.log('Isolated package proof passed; temporary install and fixture removed');
 }
 
-function fixture(source_id) {
+export function fixture(source_id, marker = randomBytes(16).toString('hex')) {
   const name = 'invoice-exception';
   const description = 'Review invoice exceptions for duplicate freight charges before payment.';
   const triggers = ['invoice exception', 'duplicate freight charges'];
   const content = ['---', `name: ${name}`, `description: ${description}`, 'triggers:', ...triggers.map(t => `  - ${t}`),
     'tools: []', '---', '', 'Compare the freight rows by shipment number. Flag duplicate charges and report the disputed total.',
-    '', `Sample: ${source_id} ${randomBytes(16).toString('hex')}`, ''].join('\n');
+    '', `Sample: ${source_id} ${marker}`, ''].join('\n');
   const path = `skills/${name}/SKILL.md`;
   return { name, description, triggers, path, content, size: Buffer.byteLength(content),
     sha256: createHash('sha256').update(content).digest('hex') };
@@ -252,11 +252,13 @@ async function owner(cli) {
   await serve(cli, url => check(url, true));
 }
 
-try {
-  if (process.argv[2] === '--owner') await owner(process.argv[3]);
-  else isolated();
-} catch (error) {
-  const line = error.stack?.match(/proof\.mjs:(\d+):/)?.[1];
-  console.error(`Failed: ${stage} at proof.mjs:${line}${error.message.startsWith(stage) ? ` (${error.message})` : ''}`);
-  process.exitCode = 1;
+if (import.meta.main) {
+  try {
+    if (process.argv[2] === '--owner') await owner(process.argv[3]);
+    else isolated();
+  } catch (error) {
+    const line = error.stack?.match(/proof\.mjs:(\d+):/)?.[1];
+    console.error(`Failed: ${stage} at proof.mjs:${line}${error.message.startsWith(stage) ? ` (${error.message})` : ''}`);
+    process.exitCode = 1;
+  }
 }
