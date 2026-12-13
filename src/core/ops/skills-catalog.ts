@@ -10,7 +10,6 @@ import type { Operation } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, invalidParam } from './op-fix.ts';
 import { sourceScopeOpts } from './context.ts';
-import { putSkillPreviewError } from '../shared-skills/put-preview.ts';
 import {
   LIST_SKILLS_DESCRIPTION,
   GET_SKILL_DESCRIPTION,
@@ -167,10 +166,7 @@ const put_skill: Operation = {
     requirements: { type: 'array', items: { type: 'string' }, description: 'Approved runtime and tool requirement tokens.' },
     private: { type: 'boolean', description: 'Exclude this skill from remote publication.' },
     files: { type: 'array', items: { type: 'object' }, required: true, description: 'Complete closure: path, content, encoding (utf8/base64), file_class, audience, media_type, depends_on.' } },
-  handler: async (ctx, p) => {
-    if (ctx.dryRun || p.dry_run) throw putSkillPreviewError();
-    return (await import('../shared-skills/catalog.ts')).submitSharedSkillMutation(ctx, 'put_skill', p);
-  },
+  handler: async (ctx, p) => (await import('../shared-skills/catalog.ts')).submitSharedSkillMutation(ctx, 'put_skill', p),
 };
 const delete_skill: Operation = {
   name: 'delete_skill', description: 'CAS-delete a canonical shared skill and revoke future managed activation. Previously downloaded bytes are not recalled.',

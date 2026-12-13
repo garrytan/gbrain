@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sha256 } from '../src/core/persistence/digest.ts';
 
 test('CLI put_skill previews refuse before changing the journal, catalog or files', async () => {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-skill-preview-'));
@@ -33,6 +34,9 @@ test('CLI put_skill previews refuse before changing the journal, catalog or file
     const files = [{ path, content: `---\nname: ${name}\ndescription: Example checklist\n---\nReview the checklist.\n`, file_class: 'prose' }];
     const params = { request_id: randomUUID(), source_id: 'default', source_incarnation, pack_id, name, expected_revision: null, files };
     const json = JSON.stringify(params);
+    const deletion = { name: before.skills[0].name, pack_id, source_id: 'default', source_incarnation,
+      request_id: randomUUID(), expected_revision: before.skills[0].revision, dry_run: true };
+    const proposal = { ...params, dry_run: true, expected_hashes: { [path]: null, 'skillpack.json': sha256(bytes) } };
     const on = JSON.stringify({ ...params, dry_run: true });
     const off = JSON.stringify({ ...params, dry_run: false });
     const flags = ['put-skill', '--name', name, '--source', 'default', '--pack-id', pack_id, '--request-id', params.request_id, '--files', JSON.stringify(files), '--json'];
@@ -44,6 +48,10 @@ test('CLI put_skill previews refuse before changing the journal, catalog or file
       ['call', 'put_skill', off, '--dry-run=true', '--source=default'],
       ['call', 'put_skill', on, '--dry-run=false'],
       ['call', 'put_skill', json, '--dry_run', 'true'],
+      ['call', 'import_skill_proposal', JSON.stringify(proposal)],
+      ['call', 'delete_skill', JSON.stringify(deletion)],
+      ['delete-skill', '--name', deletion.name, '--pack-id', pack_id, '--expected-revision', deletion.expected_revision,
+        '--request-id', deletion.request_id, '--dry-run', '--dry-run=false', '--json'],
       [...flags, '--dry-run'],
       [...flags, '--dry-run=true', '--dry-run=false'],
     ]) {

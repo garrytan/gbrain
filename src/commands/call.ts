@@ -15,7 +15,7 @@ import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { OperationError, opError } from '../core/ops/contract.ts';
 import { hasDryRunFlag } from '../core/op-flag-tokens.ts';
 import { isWriteErrorCode } from '../core/persistence/types.ts';
-import { putSkillPreviewError } from '../core/shared-skills/put-preview.ts';
+import { isSkillBundleWriter, skillBundlePreviewError } from '../core/shared-skills/bundle-preview.ts';
 
 /**
  * Write-path failures (a receipt, a write_error, a write refusal code, the
@@ -80,7 +80,7 @@ export async function runCall(
 
   const params = jsonStr ? JSON.parse(jsonStr) : {};
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Tool parameters must be a JSON object.');
-  if (tool === 'put_skill' && params.dry_run) return failCall(tool, putSkillPreviewError(), out);
+  if (isSkillBundleWriter(tool) && params.dry_run) return failCall(tool, skillBundlePreviewError(tool), out);
   // Parse and submit before acquiring PGLite. Keep the generated request ID
   // on the direct path as well, and never reconnect after ambiguous delivery.
   const wireParams = { ...params };

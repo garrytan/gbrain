@@ -54,7 +54,7 @@ import { curatedFlagError } from './help/validate.ts';
 import { cliCommandOf, exitCliError, exitOnRepairFailed, reportInBandFailure, unknownFlagError, usageError, writeCliError, writeCliNotice, writeFatalCliError } from './cli-error.ts';
 import type { Notice } from '../core/agent-output.ts';
 import { migrationsNotice, pendingUpgradeMigrationsNotice } from './migrations-notice.ts';
-import { putSkillPreviewError } from '../core/shared-skills/put-preview.ts';
+import { isSkillBundleWriter, skillBundlePreviewError } from '../core/shared-skills/bundle-preview.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
 import { opBooleanValue, opFlagValue, opParamValue, opStructuredValue } from './op-param-values.ts';
 import { parseGlobalFlags, setCliOptions, getCliOptions, THIN_CLIENT_BRAIN_FLAG_MESSAGE } from '../core/cli-options.ts';
@@ -553,7 +553,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   if (!meta) exitCliError(usageError(`Unknown command: ${command}`, 'Run `gbrain --help` for available commands.', { code: 'unknown_command' }), command);
   const { loadOperation } = await import('../core/operation-load.ts');
   const op = (await loadOperation(meta.name))!;
-  if (op.name === 'put_skill' && hasDryRunFlag(subArgs)) exitCliError(putSkillPreviewError(), command);
+  if (isSkillBundleWriter(op.name) && hasDryRunFlag(subArgs)) exitCliError(skillBundlePreviewError(op.name), command);
   // v0.31.1 (Issue #734, CDX-1): parse CLI args BEFORE engine connect so
   // the routing seam below can decide local-vs-remote without paying a
   // PGLite migration replay on thin-client installs. The arg parser, image transform and required-param

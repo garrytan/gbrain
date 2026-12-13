@@ -309,9 +309,10 @@ running harness unloaded or used those instructions.
 
 ## Update a shared skill
 
-`put_skill` publishes immediately or queues a write. It has no preview mode.
-It refuses `dry_run: true` and the CLI `--dry-run` flag. Older releases can
-publish despite those options. To check a staged folder without publishing,
+`put_skill`, `delete_skill` and `import_skill_proposal` submit real writes.
+They refuse `dry_run: true` and the CLI `--dry-run` flag. Older releases can
+publish or delete despite those options. Inspect the current revision with
+`get_skill` before deciding to delete. To check a staged folder without publishing,
 use `gbrain skills check <folder> --target local --json`. For a team proposal,
 use [the share preview](skill-development.md#team-skill-sharing). Neither
 check verifies that the canonical publisher will accept the write.

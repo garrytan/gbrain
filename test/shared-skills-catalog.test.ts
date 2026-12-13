@@ -535,6 +535,52 @@ test('retention budget provides real backpressure before canonical file effects'
 
 const postgresUrl = process.env.DATABASE_URL;
 for (const databaseUrl of postgresUrl ? [undefined, postgresUrl] : [undefined]) {
+  for (const operation of ['put_skill', 'delete_skill', 'import_skill_proposal'] as const) {
+    test(`${operation} preview leaves a published bundle unchanged (${databaseUrl ? 'Postgres' : 'PGLite'})`, () => fixture(async f => {
+      await put(f.local, 'alpha');
+      const initial = await getSharedSkill(f.reader, { name: 'alpha' });
+      const path = 'skills/alpha/SKILL.md';
+      const edited = prose('alpha', 'Reviewed instructions');
+      const importing = operation === 'import_skill_proposal';
+      if (importing) writeFileSync(join(f.root, path), edited.content);
+      const snapshot = async () => ({
+        entry: readFileSync(join(f.root, path), 'utf8'),
+        manifest: readFileSync(join(f.root, 'skillpack.json'), 'utf8'),
+        heads: await f.engine.executeRaw('SELECT revision, deleted FROM shared_skill_heads ORDER BY revision'),
+        revisions: await f.engine.executeRaw('SELECT revision FROM shared_skill_revisions ORDER BY revision'),
+        packs: await f.engine.executeRaw('SELECT revision, manifest_hash FROM shared_skill_packs ORDER BY revision'),
+        proposals: await f.engine.executeRaw("SELECT key, value FROM config WHERE key LIKE 'skill_share.proposal.v1.%' ORDER BY key"),
+        journal: await f.engine.executeRaw('SELECT request_id, state FROM persistence_requests ORDER BY request_id'),
+      });
+      const before = await snapshot();
+      const params = { name: 'alpha', source_id: 'default', source_incarnation: f.incarnation, pack_id: 'example-pack',
+        request_id: randomUUID(), expected_revision: initial.revision,
+        ...(operation === 'delete_skill' ? {} : { files: [edited] }),
+        ...(importing ? { expected_hashes: { [path]: sha256(before.entry), 'skillpack.json': sha256(before.manifest) } } : {}) };
+      const op = skillsCatalogOperations.find(o => o.name === operation)!;
+      const ctx = importing ? f.local : f.editor;
+      const preview = { ...params, dry_run: true };
+      if (importing) {
+        await expect(op.handler(f.editor, preview)).rejects.toMatchObject({ code: 'permission_denied' });
+      } else {
+        await expect(op.handler(f.reader, preview)).rejects.toMatchObject({ code: 'permission_denied' });
+        const remote = await dispatchToolCall(f.engine, operation, preview, {
+          remote: true, transport: 'http', auth: f.editor.auth, sourceId: 'default', config: f.editor.config,
+        });
+        expect(JSON.parse(remote.content[0].text)).toMatchObject({ code: 'invalid_params', message: expect.stringContaining(operation) });
+        expect(remote.isError).toBe(true);
+      }
+      await expect(op.handler(ctx, preview)).rejects.toMatchObject({ code: 'invalid_params', message: expect.stringContaining(operation) });
+      await expect(op.handler({ ...ctx, dryRun: true }, { ...params, dry_run: false })).rejects.toMatchObject({ code: 'invalid_params' });
+      expect(await snapshot()).toEqual(before);
+      expect((await getSharedSkill(f.reader, { name: 'alpha' })).revision).toBe(initial.revision);
+      const committed = await op.handler(ctx, { ...params, dry_run: false });
+      expect(committed).toMatchObject({ state: 'committed', status: operation === 'delete_skill' ? 'deleted' : 'published' });
+      if (operation === 'delete_skill') expect(existsSync(join(f.root, path))).toBe(false);
+      else expect((await getSharedSkill(f.reader, { name: 'alpha' })).body).toBe(edited.content);
+    }, databaseUrl), 120_000);
+  }
+
   test(`put_skill refuses previews before admission (${databaseUrl ? 'Postgres' : 'PGLite'})`, () => fixture(async f => {
     await setSharedSkillPolicy(f.local, 'default', fullPolicy);
     const params = { name: 'alpha', source_id: 'default', source_incarnation: f.incarnation, pack_id: 'example-pack',
