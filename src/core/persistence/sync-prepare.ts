@@ -36,6 +36,7 @@ import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { digest, gitBlobOid, sha256 } from './digest.ts';
+import { markdownByteRefusal } from '../markdown-bytes.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { storedWriterReadsHeld } from './page-visibility.ts';
@@ -351,7 +352,8 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
         && !!matchTrustAllowRule(gateSource.allowRules, { sourceId: gateSource.sourceId, sourceUri: gateTrust!.origin?.source_uri ?? null, families: gate.families as never }) } : {}),
     ...(newerWorkingTree ? { published: () => {
       const working = input.renamed ? null : readSyncFile(input.root, input.path);
-      return !!working && sha256(working) === input.rawHash && sameCanonicalImport(base!, parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack }));
+      return !!working && sha256(working) === input.rawHash && !markdownByteRefusal(sourcePath, working)
+        && sameCanonicalImport(base!, parseMarkdown(working.toString('utf8'), `${slug}.md`, { activePack }));
     } } : {}) });
   return { screen, parsedInput, newerWorkingTree };
 }

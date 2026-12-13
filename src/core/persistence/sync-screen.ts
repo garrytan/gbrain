@@ -165,7 +165,7 @@ export function encodingHold(cursor: SyncDiscovery, entry: SyncEntry, bytes: Buf
   if (!refusal || refusal.code === 'content_null_bytes') return null;
   const filter = filterOwnedRefusal(entry.path, '', entry.working ? null : pinnedFilterDriver(cursor, entry.path), cursor.sourceId, holdsOn);
   if (!holdsOn) throw opError(filter?.code ?? refusal.code, filter?.message ?? refusal.message,
-    'Nothing was imported from this file. Check the original, commit a verified UTF-8 copy and sync again.');
+    'Nothing was imported from this file. Check the original, commit a verified UTF-8 copy and sync again.', filter ? {} : { reason: refusal.reason });
   return { ...heldEntry(entry, entry.slug!, entry.pageId ?? null, filter ?? refusal, null, blob),
     upstream_version: sha256(bytes) };
 }
@@ -215,10 +215,10 @@ const INTENDED_HOLDS: Record<IntendedRefusal, { code: GitHoldCode; cause: string
 
 function heldEntry(entry: Pick<SyncEntry, 'path' | 'sourcePath' | 'working' | 'renameFrom' | 'renameHeld'>, slug: string, pageId: number | null,
   refusal: { code: GitHoldRecord['code']; reason?: GitHoldRecord['meta']['reason']; key?: string; line?: number; message: string; fence?: FenceMessageLocation },
-  content: string | null, blob: Pick<TreeBlob, 'oid'> | null | undefined): HeldEntry {
+  content: string | null, blob: Pick<TreeBlob, 'oid'> | null | undefined, workingHash?: string | null): HeldEntry {
   const line = refusal.line ?? (refusal.fence && content !== null ? fenceFileLine(content, parseMarkdown(content, entry.path), refusal.fence) ?? undefined : undefined);
   return { path: entry.path, source_path: entry.sourcePath, slug, page_id: pageId, code: refusal.code, message: refusal.message,
-    upstream_version: content === null ? null : sha256(content),
+    upstream_version: entry.working && workingHash ? workingHash : content === null ? null : sha256(content),
     meta: { ...(refusal.reason ? { reason: refusal.reason } : {}), ...(refusal.key ? { key: refusal.key } : {}), ...(line !== undefined ? { line } : {}),
       recovery_version: RECOVERY_VERSION, ...(refusal.fence ? { fence: refusal.fence, fence_version: FENCE_VERSION, quote_version: QUOTE_SCREEN_VERSION } : {}),
       ...(blob ? { blob_oid: blob.oid } : {}), ...(entry.working ? { working: true } : {}),
@@ -437,14 +437,14 @@ export async function screenFrozenImport(engine: BrainEngine, input: FrozenImpor
   const { gitRoot, target, entries } = input.cursor;
   const filtered = filterOwnedRefusal(entry.path, content, entry.working || !gitRoot || !target || !entries ? null
     : pinnedFilterDriver({ ...input.cursor, gitRoot, target, entries }, entry.path), input.cursor.sourceId, true);
-  if (filtered) return heldEntry(entry, slug, pageId, filtered, content, blob);
+  if (filtered) return heldEntry(entry, slug, pageId, filtered, content, blob, input.rawHash);
   await input.turn?.();
   // GBRA-133 S-39: text holding NUL cannot be stored or carried in the write intent; only this file is held. A slug conflict
   // still names the hold (#6749): its message carries the path alone, and the slug-conflicts lane reports NULL_BYTES as still_invalid.
   const nul = nullBytesRefusal(entry.path, content);
   // #6188: a fence Tier 1 rewrites is admitted (publication writes the normalized file back); with fences.normalize=false it is held.
   const screen = await screenFrozenContent(await frozenImportScreenInput(engine, { ...input, content }, run), run);
-  if (nul && !(screen.status === 'refused' && screen.refusal.code === 'frontmatter_slug_conflict')) return heldEntry(entry, slug, pageId, nul, content, blob);
+  if (nul && !(screen.status === 'refused' && screen.refusal.code === 'frontmatter_slug_conflict')) return heldEntry(entry, slug, pageId, nul, content, blob, input.rawHash);
   if (screen.status === 'importable' && screen.fences?.fixes.length) input.onNormalized?.(screen.fences.fixes);
   if (screen.status !== 'refused') return null;
   const refusal = screen.refusal;

@@ -89,6 +89,15 @@ export function readImportBytes(path: string): Buffer {
   return readFileSync(path);
 }
 
+export function importTargetHash(path: string, sourcePath: string): string | null {
+  if (!existsSync(path)) return null;
+  const bytes = readImportBytes(path);
+  const refusal = /\.mdx?$/i.test(path) && markdownByteRefusal(sourcePath, bytes);
+  if (refusal) throw opError('source_changed', `The existing canonical file cannot be replaced. ${refusal.message}`,
+    'Preserve the existing file and verify its text before importing a replacement.');
+  return sha256(bytes);
+}
+
 /** #5988: the typed import refusal; the wire `error` stays `invalid_params` as before. */
 function managedImportRefusal(refusal: ContentRefusal, sourcePath: string): OperationError {
   const suggestion = refusal.code === 'invalid_fence'
@@ -256,7 +265,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     if (sha256(readImportBytes(p.inputPath)) !== p.inputHash) throw opError('source_changed', 'The input file changed after import admission.',
       `${p.sourcePath} was edited after import request ${row.request_id} was accepted, so the request published nothing. Import it again to publish the current bytes.`,
       { fix: reimportFix(p.inputPath, row.source_id) });
-    if ((existsSync(path) ? sha256(readImportBytes(path)) : null) !== p.targetHash) throw opError('source_changed', 'The canonical file changed after import admission.',
+    if (importTargetHash(path, p.sourcePath) !== p.targetHash) throw opError('source_changed', 'The canonical file changed after import admission.',
       `The canonical copy of ${p.sourcePath} in source ${row.source_id} changed after import request ${row.request_id} was accepted, so it was not overwritten. Review that file, then import again if the import should still replace it.`,
       { fix: reimportFix(p.inputPath, row.source_id) });
   };

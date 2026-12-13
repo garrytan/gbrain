@@ -31,7 +31,7 @@ import {
   addRecovered, buildHoldReport, clearGitHold, clearGitHoldRetryPaths, gitHoldItem, holdRescreenDue, readGitHoldRetryPaths, readGitSourceHolds,
   readSyncHoldPolicy, recoveredReport, writeGitHold, type GitHoldCode, type GitHoldItem, type GitHoldRecord, type GitHoldReason, type SyncHoldPolicy,
 } from '../../core/persistence/sync-holds.ts';
-import { DEFAULT_SOURCE_ID, hasMalformedPathSegment, isCodeFilePath, resolveSlugForPath, sanitizePathForDisplay, slugifyPath } from '../../core/sync.ts';
+import { DEFAULT_SOURCE_ID, hasMalformedPathSegment, isCodeFilePath, isImageFilePath, isMarkdownFilePath, resolveSlugForPath, sanitizePathForDisplay, slugifyPath } from '../../core/sync.ts';
 import type { SyncActivePack } from './sync-run.ts';
 import { isPathContained } from '../../core/path-confine.ts';
 import { bytePathHoldGone } from '../../core/sync-byte-paths.ts';
@@ -93,7 +93,7 @@ export async function openLegacyHolds(engine: BrainEngine, sourceId: string | un
 function readImportContent(filePath: string, relPath = filePath) {
   if (lstatSync(filePath).size > importSizeLimit(filePath)) return null;
   const bytes = readSourceFileSync(filePath);
-  const refusal = isCodeFilePath(relPath) ? null : markdownByteRefusal(relPath, bytes);
+  const refusal = isMarkdownFilePath(relPath) ? markdownByteRefusal(relPath, bytes) : null;
   const content = refusal ? '' : bytes.toString('utf8').replace(/^\uFEFF/, '');
   return { content, refusal, upstreamVersion: createHash('sha256').update(refusal ? bytes : content).digest('hex') };
 }
@@ -172,7 +172,7 @@ export function screenLegacyFile(filePath: string, relPath: string, activePack?:
     return { refusal: null, upstreamVersion: null };
   }
   if (!read) return { refusal: { code: 'file_too_large', message: `File too large (${lstatSync(filePath).size} bytes, max ${importSizeLimit(filePath)}).` }, upstreamVersion: null };
-  if (hasMalformedPathSegment(relPath) || isCodeFilePath(relPath)) return { refusal: null, upstreamVersion: read.upstreamVersion };
+  if (hasMalformedPathSegment(relPath) || isCodeFilePath(relPath) || isImageFilePath(relPath)) return { refusal: null, upstreamVersion: read.upstreamVersion };
   if (read.refusal) return { refusal: read.refusal, upstreamVersion: read.upstreamVersion };
   const parsed = parseMarkdown(read.content, relPath, { validate: true, ...(activePack ? { activePack } : {}) });
   const refusal = classifyImportHold(parsed, { expectedSlug: slugifyPath(relPath) || null, createsPage: true, slugConflictMessage: (_found, expected) => slugConflictHoldMessage(relPath, expected) })

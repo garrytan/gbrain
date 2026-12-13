@@ -14,7 +14,7 @@ import { preparePageAdmission, submitPageMutation } from '../src/core/persistenc
 import { waitForWrite } from '../src/core/persistence/service.ts';
 import { managedSyncAuthority } from '../src/core/persistence/sync-authority.ts';
 import { receiptPageFaultHold } from '../src/core/persistence/sync-page-fault.ts';
-import type { SyncIntent } from '../src/core/persistence/sync-prepare.ts';
+import { screenSyncImport, type SyncIntent } from '../src/core/persistence/sync-prepare.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { holdVerdict } from '../src/core/persistence/sync-status.ts';
 import { writePageThrough } from '../src/core/write-through.ts';
@@ -22,6 +22,7 @@ import { durableGitRepo, git } from './helpers/git-publication.ts';
 import { managedBrain, type ManagedBrain } from './helpers/managed-brain.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const opts = { sourceId: 'default', noEmbed: true, noPull: true, noExtract: true, concurrency: 1 };
 const note = (body: string) => `---\ntitle: Byte example\ntype: note\n---\n\n${body}\n`;
@@ -36,6 +37,59 @@ const cursor = async (engine: ManagedBrain['engine']) =>
 
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
+  test(`classic sync does not apply Markdown validation to a binary image rename (${backend})`, async () => {
+    const { engine, close } = await isolatedSharedSkillsEngine(databaseUrl);
+    const root = mkdtempSync(join(tmpdir(), 'classic-rename-'));
+    try {
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await engine.executeRaw("UPDATE sources SET local_path=$1 WHERE id='default'", [root]);
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+      writeFileSync(join(root, 'old.png'), png);
+      durableGitRepo(root, ['old.png']);
+      await withEnv({ GBRAIN_EMBEDDING_MULTIMODAL: 'true' }, async () => {
+        const sync = (dryRun = false) => performSync(engine, { ...opts, repoPath: root, dryRun });
+        await sync();
+        const id = (await engine.getPage('old.png', opts))!.id;
+        git(root, 'mv', 'old.png', 'new.png');
+        git(root, 'commit', '-qm', 'Rename the image');
+        expect((await sync(true)).would_hold ?? []).toHaveLength(0);
+        expect((await sync()).held ?? []).toHaveLength(0);
+        expect((await engine.getPage('new.png', opts))?.id).toBe(id);
+        expect(readFileSync(join(root, 'new.png'))).toEqual(png);
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); await close(); }
+  }, 120_000);
+
+  test(`a separate import directory cannot overwrite an unreadable canonical file (${backend})`, () => managedBrain(async ({ engine, root }) => {
+    const incoming = mkdtempSync(join(tmpdir(), 'incoming-'));
+    try {
+      writeFileSync(join(root, 'existing.md'), legacy);
+      writeFileSync(join(root, 'binary.md'), nul);
+      for (const path of ['existing.md', 'binary.md', 'good.md']) writeFileSync(join(incoming, path), valid);
+      const result = await runImport(engine, [incoming, '--no-embed', '--fresh'], opts);
+      expect(readFileSync(join(root, 'existing.md'))).toEqual(legacy);
+      expect(readFileSync(join(root, 'binary.md'))).toEqual(nul);
+      expect(result.failures.map(f => f.path).sort()).toEqual(['binary.md', 'existing.md']);
+      expect((await engine.getPage('good', opts))?.compiled_truth).toBe('café 東京 \uFFFD');
+      expect(await engine.getPage('existing', opts)).toBeNull();
+      expect(await engine.getPage('binary', opts)).toBeNull();
+    } finally { rmSync(incoming, { recursive: true, force: true }); }
+  }, { databaseUrl }), 120_000);
+
+  test(`lossy working bytes are not proof of an already published page (${backend})`, () => managedBrain(async ({ engine, root }) => {
+    const path = 'page.md';
+    writeFileSync(join(root, path), legacy.toString('utf8'));
+    await runImport(engine, [join(root, path), '--no-embed'], opts);
+    const snapshot = await engine.readPageSnapshot('page', opts);
+    const screen = (bytes: Buffer) => {
+      writeFileSync(join(root, path), bytes);
+      return screenSyncImport({ root, slug: 'page', snapshot, base: snapshot, path, sourcePath: path,
+        content: note('Older committed text'), lineEndingOnly: false, rawHash: sha256(bytes), renamed: false }).screen.status;
+    };
+    expect(screen(Buffer.from(legacy.toString('utf8')))).toBe('published');
+    expect(screen(legacy)).not.toBe('published');
+  }, { databaseUrl }), 120_000);
+
   for (const [kind, bytes, reason] of [['encoding', legacy, 'UTF-8'], ['nul', nul, 'NUL']] as const) {
     test(`import isolates a bad ${kind} in a full batch, including on retry (${backend})`, () => managedBrain(async ({ engine, root, ctx }) => {
       const paths = Array.from({ length: 32 }, (_, i) => `note-${i}.md`);
@@ -142,13 +196,13 @@ for (const backend of testBackends()) {
     writeFileSync(path, legacy);
     await engine.setConfig('sync.holds', 'fail');
     const run = () => performSync(engine, { ...opts, workingTree: true });
-    await expect(run()).rejects.toMatchObject({ code: 'file_unreadable', message: expect.stringContaining('changed.md') });
+    await expect(run()).rejects.toMatchObject({ code: 'file_unreadable', reason: 'not_utf8', message: expect.stringContaining('changed.md') });
     expect(await cursor(engine)).toBe(head);
     expect(readFileSync(path)).toEqual(legacy);
     expect(await engine.getPage('changed', opts)).toBeNull();
     await engine.setConfig('sync.holds', 'hold');
     const updated = Buffer.from(note('caf\xe8'), 'latin1');
-    for (const bytes of [legacy, updated]) {
+    for (const bytes of [legacy, updated, Buffer.from([0xff, 0xfe, 65, 0]), Buffer.from([0xfe, 0xff, 65, 0])]) {
       writeFileSync(path, bytes);
       await run();
       const [{ holds }] = await readGitSourceHolds(engine, { sourceIds: ['default'] });
