@@ -259,6 +259,9 @@ export const listSourcePathPages: StoreMember<[sourceId: string], SourcePathPage
  * grant or folder rules count a page; under a remote caller's record it reads the record's coverage snapshot instead
  * of the live pending prefixes. So the record form is matched against the floor's own rendering, and the store judges
  * with the record's coverage and none of its readers, grant or rules (a labelled-only caller still refuses).
+ * Named limit: dropping `satisfiedRuleIds` is defence in depth, no observable effect through readSourcesNotReadable;
+ * no test can separate it. With `identity` emptied the store judges folder rules with no satisfied rule
+ * (gbrain-store facts/privacy.rs `member_access_allows_by`), as the SQL floor's `accessAllowedSql(alias, [], [])` does.
  */
 export const readSourcesNotReadable: StoreMember<[readable: readonly string[], opts: SourcesNotReadableOpts], boolean> = async (brain, readable, opts) => {
   const matched = opts.excludePrivate
