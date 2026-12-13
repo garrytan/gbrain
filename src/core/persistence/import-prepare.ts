@@ -342,7 +342,10 @@ export function sameSourcePath(a: string, b: string, separator: string = sep): b
 function assertImportBaseSnapshot(row: WriteRequest, p: ManagedImportIntent, snapshot: PageSnapshot | null): void {
   assertPageRevision(snapshot, { expectedRevision: p.expected_revision ?? null }); // null: admitted against an absent page; still a revision_conflict if one appeared (#5385)
   if ((snapshot?.page.id ?? null) !== row.page_id || snapshot?.page.source_path && !sameSourcePath(snapshot.page.source_path, p.sourcePath)) {
-    throw opError('page_identity_changed', 'The imported path no longer names the accepted page.',
+    const owner = snapshot?.page.source_path;
+    throw opError('page_identity_changed', owner && !sameSourcePath(owner, p.sourcePath) && slugifyPath(owner) === row.slug
+      ? `${owner} and ${p.sourcePath} both map to ${row.slug}, which ${owner} holds. Rename ${p.sourcePath} to import both, or give it that name to replace the page.`
+      : 'The imported path no longer names the accepted page.',
       `Page ${row.slug} in source ${row.source_id} was replaced, removed, or now maps to a different file than ${p.sourcePath}, so import request ${row.request_id} published nothing. Read the page before importing the file again.`,
       { fix: readFix(`Shows which page holds ${row.slug} in source ${row.source_id} now, with its source path and revision.`,
         { argv: ['gbrain', 'get', '--source', row.source_id, '--', row.slug] }) });
