@@ -284,6 +284,8 @@ const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosine
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // Lane-only receipt authority SELECT: master's raw SELECT published nothing.
   'localWriterReceiptGrant',
+  // Lane-only endpoint SELECT: red-first follower coverage proves master's raw read publishes nothing.
+  'listLinkEndpointPages',
   // part7b-71a
   // part7b-71b
   // part7b-72

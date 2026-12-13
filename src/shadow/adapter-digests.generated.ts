@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/part8.ts", "5ea3a03e4570610fb82836617f5879cc72e5747da422ad777ab047ed8e76243b"],
 
-  ["members/persistence.ts", "dfabc72008a2c3f6ba277c4d7e6f3f3f30e82026193e23c65f9cd0e7f9d19111"],
+  ["members/persistence.ts", "e7b7ea8ece7cf462af5031bbbe3391f53b45f0950f38a1cbfff097918502a4cc"],
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
@@ -151,7 +151,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/dream.ts", "b81cfdfadbd1c8f375ff12d09061fd209c19998351475ddbc31b45b5038d6853"],
 
-  ["store-members/effect-worker.ts", "eb4ca756b6af3025743983ee3e865036bf8573191d490f08a106ba44372693fe"],
+  ["store-members/effect-worker.ts", "1a06735bf2911e722ebcbda21e73f3a25e8f4ec3a9f11e7bc871829e1afa74eb"],
 
   ["store-members/embedding-catalog.ts", "01b3a6bd88fa64d514031521f39d1dac7755c091db87083169bc93a1d27347da"],
 

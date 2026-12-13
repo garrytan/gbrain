@@ -41,3 +41,7 @@ export const readRequestEffects: StoreMember<[requestId: string, kind?: 'git' | 
   const rows = await storeCall({ member: 'readRequestEffects' }, () => brain.readRequestEffects(requestId, kind === 'git' ? 'git' : undefined)) as import('../../engine-sql/persistence-effect-scans.ts').RequestEffectState[];
   return [...rows].sort((a, b) => a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0);
 };
+
+/** Lane-only preparation endpoint read over the existing native endpoint query. */
+export const listLinkEndpointPages: StoreMember<[sourceId: string, slugs: readonly string[], crossSourceSlugs: readonly string[]], import('../../engine-sql/link-endpoints.ts').LinkEndpointPage[]> = (brain, sourceId, slugs, crossSourceSlugs) =>
+  storeCall({ member: 'listLinkEndpointPages' }, () => brain.listLinkEndpointPages({ sourceId, slugs: [...slugs], crossSourceSlugs: [...crossSourceSlugs] }));

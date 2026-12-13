@@ -1,3 +1,4 @@
+import * as linkEndpointsImpl from './engine-sql/link-endpoints.ts';
 import * as SegmentedWritesSql from './engine-sql/segmented-writes.ts';
 import * as segmentedWritesImpl from './engine-sql/segmented-writes.ts';
 import * as catalogIdentityImpl from './engine-sql/shared-catalog-identity.ts';
@@ -681,6 +682,7 @@ export class PostgresEngine implements BrainEngine {
   declarePersistence(opts?: { durable?: DurablePersistenceSettings }) { return persistenceDeclarationImpl.declarePersistence(this, opts?.durable); }
   requireSynchronousCommit() { return persistenceDeclarationImpl.requireSynchronousCommit(this); }
   readLocalWriterRow(id: string, opts?: { lock?: boolean }) { return this.preparationRead(exec => persistenceStateImpl.readLocalWriterRow(unscopedExecutor(exec, 'persistence: local writer read ran unscoped through executeRaw'), id, opts), opts?.lock); }
+  listLinkEndpointPages(sourceId: string, slugs: readonly string[], crossSourceSlugs: readonly string[]) { return this.preparationRead(exec => linkEndpointsImpl.listLinkEndpointPages(unscopedExecutor(exec, 'links: endpoint preparation inherited an unscoped read'), sourceId, slugs, crossSourceSlugs)); }
   localWriterReceiptGrant(id: string, opts?: { lock?: boolean }) { return this.preparationRead(exec => persistenceStateImpl.localWriterReceiptGrant(unscopedExecutor(exec, 'persistence: receipt writer read ran unscoped through executeRaw'), id, opts), opts?.lock); }
   insertLocalWriterRow(row: persistenceStateImpl.LocalWriterInsert) { return persistenceStateImpl.insertLocalWriterRow(this.autocommitSql, row); }
   ownsSchemaTables() { return this.preparationRead(exec => persistenceJournalImpl.ownsSchemaTables(unscopedExecutor(exec, 'persistence: schema owner read ran unscoped through executeRaw'))); }

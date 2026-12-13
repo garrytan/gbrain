@@ -3,3 +3,5 @@ Remote writes no longer treat an engine capability refusal or a Rust store failu
 Write-receipt access checks now read OAuth clients, access tokens and local writer grants through typed engine reads. Denials keep the same code, message and suggestion on all engines.
 
 Write receipts now read Git and public effect states through typed engine reads, including Rust, without changing the SQL engines' statements or public receipt fields.
+
+Automatic link preparation now reads endpoint source, revision and update-time fields through the same typed read on every engine.

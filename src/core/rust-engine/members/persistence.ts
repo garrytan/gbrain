@@ -93,6 +93,7 @@ export const PERSISTENCE_MEMBERS = {
   persistenceUpkeepStore: 'managed_persistence',
   listLocalWriters: 'persistence_journal',
   localWriterReceiptGrant: 'persistence_journal',
+  listLinkEndpointPages: 'links',
   revokeLocalWriterRow: 'persistence_journal',
   readWriteRequestProgress: 'persistence_journal',
   countOutstandingBySource: 'persistence_journal',
