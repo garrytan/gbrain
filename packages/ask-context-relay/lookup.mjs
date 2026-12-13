@@ -119,6 +119,28 @@ function hasLiveAsk(messages, ask, opts, now) {
   });
 }
 
+/**
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {AbortSignal} signal
+ * @param {() => boolean} isExpired
+ * @returns {Promise<T | null>}
+ */
+async function awaitWhileActive(promise, signal, isExpired) {
+  if (signal.aborted || isExpired()) return null;
+  const stopped = /** @type {PromiseWithResolvers<null>} */ (Promise.withResolvers());
+  const onAbort = () => stopped.resolve(null);
+  signal.addEventListener('abort', onAbort, { once: true });
+  try {
+    const res = await Promise.race([promise, stopped.promise]);
+    return signal.aborted || isExpired() ? null : res;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+/** @typedef {{ outcome: 'result', result: LookupResult } | { outcome: 'poll', askExpires: number } | { outcome: 'aborted' } | { outcome: 'failed' }} InitialPhaseOutcome */
+
 /** @param {AskContextLookupOptions} opts @returns {ReturnType<import('./index.mjs').createAskContextLookup>} */
 export function createAskContextLookup(opts) {
   const relay = relayForPair(opts, opts.coordinatorPeer);
@@ -128,6 +150,8 @@ export function createAskContextLookup(opts) {
     callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS, sleep = defaultSleep,
   } = opts;
   if (!Number.isSafeInteger(maxPollsPerCall) || maxPollsPerCall < 0) throw new RangeError('Invalid poll limit');
+  /** @type {Map<string, Promise<InitialPhaseOutcome>>} */
+  const inFlight = new Map();
 
   return async function lookup(req, { signal: caller } = {}) {
     if (!validateLookupRequest(req)) return { status: 'unavailable' };
@@ -149,38 +173,74 @@ export function createAskContextLookup(opts) {
     }
     const ask = buildAskEnvelope(req);
     const match = { ...ask, trustedPeer: opts.coordinatorPeer, expectedAskDigest: ask.askDigest };
-    try {
-      const messages = await relay.history(signal, deadline);
-      if (!active()) return pending;
-      const result = reduceAnswerMessages(messages, match);
-      if (result) return finish(result);
+    const inFlightKey = JSON.stringify([ask.requestId, ask.askDigest]);
 
-      if (!hasLiveAsk(messages, ask, opts, relay.now())) {
-        const wire = serializeWireEnvelope(ask, opts.maxWireChars);
-        if (!wire.ok) return finish({ status: 'unavailable' });
-        if (!active()) return pending;
-        let needsReconcile = false;
-        try {
-          const sent = await relay.send(wire.text, signal, deadline);
-          if (!active()) return pending;
-          if (sent && (sent.credentials_masked === true || sent.withheld === true)) {
-            return finish({ status: 'unavailable' });
-          }
-          if (sent && (sent.ok === false || sent.delivered_whole === false)) {
+    /** @returns {Promise<InitialPhaseOutcome>} */
+    const runInitialPhase = async () => {
+      try {
+        const messages = await relay.history(signal, deadline);
+        if (!active()) return { outcome: 'aborted' };
+        const result = reduceAnswerMessages(messages, match);
+        if (result) return { outcome: 'result', result };
+
+        if (!hasLiveAsk(messages, ask, opts, relay.now())) {
+          const wire = serializeWireEnvelope(ask, opts.maxWireChars);
+          if (!wire.ok) return { outcome: 'result', result: { status: 'unavailable' } };
+          if (!active()) return { outcome: 'aborted' };
+          let needsReconcile = false;
+          try {
+            const sent = await relay.send(wire.text, signal, deadline);
+            if (!active()) return { outcome: 'aborted' };
+            if (sent && (sent.credentials_masked === true || sent.withheld === true)) {
+              return { outcome: 'result', result: { status: 'unavailable' } };
+            }
+            if (sent && (sent.ok === false || sent.delivered_whole === false)) {
+              needsReconcile = true;
+            }
+          } catch {
             needsReconcile = true;
           }
-        } catch {
-          needsReconcile = true;
+          if (needsReconcile) {
+            if (!active()) return { outcome: 'aborted' };
+            const snapshot = await relay.history(signal, deadline);
+            if (!active()) return { outcome: 'aborted' };
+            const reconciled = reduceAnswerMessages(snapshot, match);
+            if (reconciled) return { outcome: 'result', result: reconciled };
+          }
+          if (!active()) return { outcome: 'aborted' };
+          return { outcome: 'poll', askExpires: ask.expires };
         }
-        if (needsReconcile) {
-          if (!active()) return pending;
-          const snapshot = await relay.history(signal, deadline);
-          if (!active()) return pending;
-          const reconciled = reduceAnswerMessages(snapshot, match);
-          if (reconciled) return finish(reconciled);
-        }
-        if (!active()) return pending;
+        return { outcome: 'poll', askExpires: Infinity };
+      } catch {
+        return active() ? { outcome: 'failed' } : { outcome: 'aborted' };
       }
+    };
+
+    try {
+      while (active()) {
+        const existing = inFlight.get(inFlightKey);
+        if (existing) {
+          const shared = await awaitWhileActive(existing, signal, () => relay.now() >= deadline);
+          if (!shared || !active()) return pending;
+          if (shared.outcome === 'aborted' || (shared.outcome === 'poll' && shared.askExpires <= relay.now())) {
+            continue;
+          }
+          if (shared.outcome === 'failed') return pending;
+          if (shared.outcome === 'result') return finish(shared.result);
+          break;
+        }
+        /** @type {Promise<InitialPhaseOutcome>} */
+        let entry;
+        entry = runInitialPhase().finally(() => {
+          if (inFlight.get(inFlightKey) === entry) inFlight.delete(inFlightKey);
+        });
+        inFlight.set(inFlightKey, entry);
+        const mine = await entry;
+        if (!active() || mine.outcome === 'aborted' || mine.outcome === 'failed') return pending;
+        if (mine.outcome === 'result') return finish(mine.result);
+        break;
+      }
+      if (!active()) return pending;
 
       let delay = Math.min(initialPollMs, maxPollMs);
       for (let poll = 0; poll < maxPollsPerCall && active(); poll++) {

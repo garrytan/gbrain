@@ -222,6 +222,9 @@ export function createAskContextResponder(opts) {
   let activePoll = Promise.resolve();
   /** @type {Map<string, { key: string, expires: number }>} */
   const pendingFallbacks = new Map();
+  /** @type {Map<string, { key: string, expires: number, seq: number }>} */
+  const deferredFailed = new Map();
+  let failureSeq = 0;
   /** @param {string} fallbackKey @param {string} key @param {number} expires */
   const rememberFallback = (fallbackKey, key, expires) => {
     pendingFallbacks.delete(fallbackKey);
@@ -231,6 +234,16 @@ export function createAskContextResponder(opts) {
       pendingFallbacks.delete(oldest);
     }
     pendingFallbacks.set(fallbackKey, { key, expires });
+  };
+  /** @param {string} fallbackKey @param {string} key @param {number} expires */
+  const rememberFailed = (fallbackKey, key, expires) => {
+    deferredFailed.delete(fallbackKey);
+    while (deferredFailed.size >= MAX_PENDING_FALLBACKS) {
+      const oldest = deferredFailed.keys().next().value;
+      if (oldest === undefined) break;
+      deferredFailed.delete(oldest);
+    }
+    deferredFailed.set(fallbackKey, { key, expires, seq: ++failureSeq });
   };
   return {
     async pollOnce({ signal } = {}) {
@@ -252,13 +265,21 @@ export function createAskContextResponder(opts) {
         if (signal?.aborted) return stats;
         const pollNow = relay.now();
         const { work, answered, conflictAnswered } = collectAsks(messages, opts, pollNow, stats);
-        for (const [fbKey, meta] of pendingFallbacks.entries()) {
-          if (meta.expires <= pollNow || answered.has(fbKey) || conflictAnswered.has(meta.key)) {
-            pendingFallbacks.delete(fbKey);
+        for (const map of [pendingFallbacks, deferredFailed]) {
+          for (const [fbKey, meta] of map.entries()) {
+            if (meta.expires <= pollNow || answered.has(fbKey) || conflictAnswered.has(meta.key)) {
+              map.delete(fbKey);
+            }
           }
         }
+        const orderedWork = deferredFailed.size === 0 ? work : [...work].sort((a, b) => {
+          const aSeq = deferredFailed.get(JSON.stringify([a.key, a.ask.askDigest]))?.seq ?? 0;
+          const bSeq = deferredFailed.get(JSON.stringify([b.key, b.ask.askDigest]))?.seq ?? 0;
+          if ((aSeq === 0) !== (bSeq === 0)) return aSeq === 0 ? -1 : 1;
+          return aSeq !== bSeq ? aSeq - bSeq : byUrgency(a, b);
+        });
         let attempts = 0;
-        for (const item of work) {
+        for (const item of orderedWork) {
           if (attempts >= limit || signal?.aborted) break;
           const { req, ask } = item;
           if (relay.now() >= req.expires) continue;
@@ -286,13 +307,15 @@ export function createAskContextResponder(opts) {
               sent.credentials_masked === true || sent.withheld === true || sent.delivered_whole === false
             ));
             if (needsFallback) {
+              rememberFallback(fallbackKey, item.key, req.expires);
+              if (sent && sent.ok === false) rememberFailed(fallbackKey, item.key, req.expires);
               if (attempts >= limit) {
-                rememberFallback(fallbackKey, item.key, req.expires);
                 stats.errors++;
                 continue;
               }
               const fallback = serializeWireEnvelope(buildAnswerEnvelope(ask, { status: 'unavailable' }), opts.maxWireChars);
               if (!fallback.ok) {
+                rememberFailed(fallbackKey, item.key, req.expires);
                 stats.errors++;
                 continue;
               }
@@ -301,21 +324,27 @@ export function createAskContextResponder(opts) {
               const fallbackSent = await relay.send(fallback.text, signal, req.expires);
               if (signal?.aborted || relay.now() >= req.expires) continue;
               if (isSendRejected(fallbackSent)) {
-                rememberFallback(fallbackKey, item.key, req.expires);
+                rememberFailed(fallbackKey, item.key, req.expires);
                 stats.errors++;
                 continue;
               }
               pendingFallbacks.delete(fallbackKey);
+              deferredFailed.delete(fallbackKey);
               stats.answered++;
               continue;
             }
             if (isSendRejected(sent)) {
+              rememberFailed(fallbackKey, item.key, req.expires);
               stats.errors++;
               continue;
             }
             pendingFallbacks.delete(fallbackKey);
+            deferredFailed.delete(fallbackKey);
             stats.answered++;
           } catch {
+            if (!signal?.aborted && relay.now() < req.expires) {
+              rememberFailed(fallbackKey, item.key, req.expires);
+            }
             stats.errors++;
           }
         }

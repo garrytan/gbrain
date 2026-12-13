@@ -2670,6 +2670,546 @@ describe('ask-context-relay offline verification suite', () => {
           expect(sendCalls).toBe(0);
         }
       }
+
+    });
+
+    test('P4 #1 fairness: persistent rejected or thrown reply for A must not starve untried peer B within cap', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        // Pick asks with identical deadlines sorted deterministically by wire requestId
+        const cand1 = buildAskEnvelope({ ...baseReq, requestId: 'req-fair-1', expires: nowMs + 60_000 });
+        const cand2 = buildAskEnvelope({ ...baseReq, requestId: 'req-fair-2', expires: nowMs + 60_000 });
+        const cand3 = buildAskEnvelope({ ...baseReq, requestId: 'req-fair-3', expires: nowMs + 60_000 });
+        const [askA, askB, askC] = [cand1, cand2, cand3].sort((x, y) => x.requestId.localeCompare(y.requestId));
+
+        // 12a) maxResponsesPerPoll = 1 with persistent ok:false on A -> Poll 1 tries A, Poll 2 serves untried B, Poll 3 retries A & recovers
+        {
+          let failA = true;
+          const history: RelayHistoryMessage[] = [
+            { id: 'h1', from: hostPeer, text: JSON.stringify(askA), thread_id: null, created_at: null },
+            { id: 'h2', from: hostPeer, text: JSON.stringify(askB), thread_id: null, created_at: null },
+          ];
+          const attempted: string[] = [];
+          const responder = createAskContextResponder({
+            transport: {
+              async relayHistory() {
+                return { messages: [...history] };
+              },
+              async relaySend({ text }) {
+                const parsed = JSON.parse(text);
+                attempted.push(parsed.requestId);
+                if (parsed.requestId === askA.requestId && failA) {
+                  return { ok: false };
+                }
+                history.push({ id: 'ans-' + history.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+                return { ok: true, id: 'ans-' + history.length };
+              },
+            },
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            maxResponsesPerPoll: 1,
+            now: () => nowMs,
+          });
+
+          const p1 = await responder.pollOnce();
+          expect(p1.errors).toBe(1);
+          expect(p1.answered).toBe(0);
+
+          const p2 = await responder.pollOnce();
+          expect(p2.answered).toBe(1);
+          expect(p2.errors).toBe(0);
+
+          // Poll 3: B is answered -> retries A (still failing), cap <= 1
+          const p3 = await responder.pollOnce();
+          expect(p3.errors).toBe(1);
+          expect(p3.answered).toBe(0);
+
+          // Poll 4: A recovers -> answered cleanly
+          failA = false;
+          const p4 = await responder.pollOnce();
+          expect(p4.answered).toBe(1);
+          expect(p4.errors).toBe(0);
+          expect(attempted).toEqual([askA.requestId, askB.requestId, askA.requestId, askA.requestId]);
+        }
+
+        // 12b) maxResponsesPerPoll = 1 with thrown send on A & B -> round-robin A, B, A, B while newly arriving untried C jumps ahead
+        {
+          const history: RelayHistoryMessage[] = [
+            { id: 't1', from: hostPeer, text: JSON.stringify(askA), thread_id: null, created_at: null },
+            { id: 't2', from: hostPeer, text: JSON.stringify(askB), thread_id: null, created_at: null },
+          ];
+          const attempted: string[] = [];
+          const responder = createAskContextResponder({
+            transport: {
+              async relayHistory() {
+                return { messages: [...history] };
+              },
+              async relaySend({ text }) {
+                const parsed = JSON.parse(text);
+                attempted.push(parsed.requestId);
+                if (parsed.requestId === askA.requestId || parsed.requestId === askB.requestId) {
+                  throw new Error('transient-send-failure');
+                }
+                history.push({ id: 'ans-' + history.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+                return { ok: true, id: 'ans-' + history.length };
+              },
+            },
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            maxResponsesPerPoll: 1,
+            now: () => nowMs,
+          });
+
+          expect((await responder.pollOnce()).errors).toBe(1); // tries A
+          expect((await responder.pollOnce()).errors).toBe(1); // tries B (untried)
+          expect((await responder.pollOnce()).errors).toBe(1); // round-robins back to oldest-failed A
+          // Now C arrives -> untried C must jump ahead of both failing peers A & B!
+          history.push({ id: 't3', from: hostPeer, text: JSON.stringify(askC), thread_id: null, created_at: null });
+          const pC = await responder.pollOnce();
+          expect(pC.answered).toBe(1);
+          expect(pC.errors).toBe(0);
+          // Next poll resumes oldest-failed B
+          expect((await responder.pollOnce()).errors).toBe(1);
+          expect(attempted).toEqual([askA.requestId, askB.requestId, askA.requestId, askC.requestId, askB.requestId]);
+        }
+
+        // 12c) maxResponsesPerPoll = 2 with 2 failing asks A & B ahead of healthy C -> Poll 2 serves C first within cap
+        {
+          const history: RelayHistoryMessage[] = [
+            { id: 'm1', from: hostPeer, text: JSON.stringify(askA), thread_id: null, created_at: null },
+            { id: 'm2', from: hostPeer, text: JSON.stringify(askB), thread_id: null, created_at: null },
+            { id: 'm3', from: hostPeer, text: JSON.stringify(askC), thread_id: null, created_at: null },
+          ];
+          const batches: string[][] = [];
+          let current: string[] = [];
+          const responder = createAskContextResponder({
+            transport: {
+              async relayHistory() {
+                return { messages: [...history] };
+              },
+              async relaySend({ text }) {
+                const parsed = JSON.parse(text);
+                current.push(parsed.requestId);
+                if (parsed.requestId !== askC.requestId) return { ok: false };
+                history.push({ id: 'ans-' + history.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+                return { ok: true, id: 'ans-' + history.length };
+              },
+            },
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            maxResponsesPerPoll: 2,
+            now: () => nowMs,
+          });
+
+          current = [];
+          const r1 = await responder.pollOnce();
+          batches.push(current);
+          expect(r1.errors).toBe(2);
+          expect(r1.answered).toBe(0);
+
+          current = [];
+          const r2 = await responder.pollOnce();
+          batches.push(current);
+          expect(r2.answered).toBe(1);
+          expect(r2.errors).toBe(1);
+          expect(batches[0]).toEqual([askA.requestId, askB.requestId]);
+          expect(batches[1]).toEqual([askC.requestId, askA.requestId]);
+          expect(batches.every((b) => b.length <= 2)).toBe(true);
+        }
+      }
+
+    });
+
+    test('P4 #2 fallback persistence: thrown/timed-out compact unavailable remembers fallback without retrying answered', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      const baseReq = CONTRACT_FIXTURE.vectors.turn1Answered.request;
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const askA = buildAskEnvelope({ ...baseReq, requestId: 'req-fb-throw-A', expires: nowMs + 60_000 });
+        const askB = buildAskEnvelope({ ...baseReq, requestId: 'req-fb-throw-B', expires: nowMs + 60_001 });
+        for (const trigger of [{ ok: true, withheld: true }, { ok: true, credentials_masked: true }, { ok: true, delivered_whole: false }]) {
+          const history: RelayHistoryMessage[] = [
+            { id: 'f1', from: hostPeer, text: JSON.stringify(askA), thread_id: null, created_at: null },
+            { id: 'f2', from: hostPeer, text: JSON.stringify(askB), thread_id: null, created_at: null },
+          ];
+          const log: string[] = [];
+          let throwFallbackOnce = true;
+          const responder = createAskContextResponder({
+            transport: {
+              async relayHistory() {
+                return { messages: [...history] };
+              },
+              async relaySend({ text }) {
+                const parsed = JSON.parse(text);
+                log.push(parsed.requestId + ':' + parsed.status);
+                if (parsed.requestId === askA.requestId && parsed.status === 'answered') {
+                  return trigger;
+                }
+                if (parsed.requestId === askA.requestId && parsed.status === 'unavailable' && throwFallbackOnce) {
+                  throwFallbackOnce = false;
+                  throw new Error('fallback-send-timeout');
+                }
+                history.push({ id: 'fb-' + history.length, from: coordinatorPeer, text, thread_id: null, created_at: null });
+                return { ok: true, id: 'fb-' + history.length };
+              },
+            },
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            maxResponsesPerPoll: 2,
+            now: () => nowMs,
+          });
+
+          // Poll 1: A sends excerpt (withheld/masked/partial, attempt 1) -> tries compact unavailable (attempt 2) -> throws!
+          const p1 = await responder.pollOnce();
+          expect(p1.errors).toBe(1);
+          expect(p1.answered).toBe(0);
+
+          // Poll 2: Untried B runs first (attempt 1, answered), then A retries compact unavailable directly (attempt 2, answered) — NEVER retries answered!
+          const p2 = await responder.pollOnce();
+          expect(p2.answered).toBe(2);
+          expect(p2.errors).toBe(0);
+          expect(log).toEqual([
+            askA.requestId + ':answered',
+            askA.requestId + ':unavailable',
+            askB.requestId + ':answered',
+            askA.requestId + ':unavailable',
+          ]);
+
+          // Poll 3: both settled in history -> 0 sends
+          const p3 = await responder.pollOnce();
+          expect(p3.answered).toBe(0);
+          expect(p3.errors).toBe(0);
+          expect(log.length).toBe(4);
+        }
+
+        // If the thrown fallback actually landed on the broker, history reconciliation clears pending fallback with 0 extra sends
+        {
+          const history: RelayHistoryMessage[] = [
+            { id: 'fr1', from: hostPeer, text: JSON.stringify(askA), thread_id: null, created_at: null },
+          ];
+          const log: string[] = [];
+          const responder = createAskContextResponder({
+            transport: {
+              async relayHistory() {
+                return { messages: [...history] };
+              },
+              async relaySend({ text }) {
+                const parsed = JSON.parse(text);
+                log.push(parsed.requestId + ':' + parsed.status);
+                if (parsed.status === 'answered') return { ok: true, withheld: true };
+                // Broker persisted the fallback before client-side timeout threw
+                history.push({ id: 'fr-ans', from: coordinatorPeer, text, thread_id: null, created_at: null });
+                throw new Error('client-side-timeout-after-broker-commit');
+              },
+            },
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            maxResponsesPerPoll: 2,
+            now: () => nowMs,
+          });
+          expect((await responder.pollOnce()).errors).toBe(1);
+          const p2 = await responder.pollOnce();
+          expect(p2.answered).toBe(0);
+          expect(p2.errors).toBe(0);
+          expect(log).toEqual([askA.requestId + ':answered', askA.requestId + ':unavailable']);
+        }
+      }
+
+    });
+
+    test('P4 #3 same-instance coalescing: overlapping identical retries send once while preserving per-caller abort, deadline, limits & conflict', async () => {
+      const { hostPeer, coordinatorPeer } = CONTRACT_FIXTURE.peers;
+      {
+        const nowMs = CONTRACT_FIXTURE.nowMs;
+        const sharedReq: LookupRequest = {
+          ...CONTRACT_FIXTURE.vectors.turn1Answered.request,
+          requestId: 'req-coalesce-1',
+          expires: nowMs + 60_000,
+        };
+        const expectedAnswer = CONTRACT_FIXTURE.vectors.turn1Answered.expectedLookupResult;
+
+        // 14a) Three concurrent identical calls on one lookup instance produce exact 1 initial history read and exact 1 relaySend
+        {
+          const bus = createFakeRelayBus({ maxReturned: 100 });
+          const rawTransport = bus.transportFor(hostPeer);
+          const histGate = Promise.withResolvers<void>();
+          let initialHistCalls = 0;
+          let sendCalls = 0;
+          const lookup = createAskContextLookup({
+            transport: {
+              async relayHistory(args, callOpts) {
+                initialHistCalls++;
+                if (initialHistCalls === 1) await histGate.promise;
+                return rawTransport.relayHistory(args, callOpts);
+              },
+              async relaySend(args, callOpts) {
+                sendCalls++;
+                return rawTransport.relaySend(args, callOpts);
+              },
+            },
+            coordinatorPeer,
+            selfPeer: hostPeer,
+            waitBudgetMs: 2000,
+            initialPollMs: 10,
+            maxPollMs: 20,
+            maxPollsPerCall: 5,
+            now: () => nowMs,
+          });
+          const responder = createAskContextResponder({
+            transport: bus.transportFor(coordinatorPeer),
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            now: () => nowMs,
+          });
+
+          const p1 = lookup(sharedReq);
+          const p2 = lookup(sharedReq);
+          const p3 = lookup(sharedReq);
+          histGate.resolve();
+          // Wait a tick for the single send to land, then responder answers once
+          await new Promise((r) => setTimeout(r, 15));
+          expect(sendCalls).toBe(1);
+          expect((await responder.pollOnce()).answered).toBe(1);
+
+          const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+          expect(r1).toEqual(expectedAnswer);
+          expect(r2).toEqual(expectedAnswer);
+          expect(r3).toEqual(expectedAnswer);
+          expect(sendCalls).toBe(1);
+        }
+
+        // 14b) Follower abort returns pending immediately without cancelling leader's transport call
+        {
+          const bus = createFakeRelayBus({ maxReturned: 100 });
+          const rawTransport = bus.transportFor(hostPeer);
+          const histGate = Promise.withResolvers<void>();
+          let leaderSignalAborted = false;
+          let sendCalls = 0;
+          const lookup = createAskContextLookup({
+            transport: {
+              async relayHistory(args, callOpts) {
+                if (sendCalls === 0) {
+                  await histGate.promise;
+                  if (callOpts?.signal?.aborted) leaderSignalAborted = true;
+                }
+                return rawTransport.relayHistory(args, callOpts);
+              },
+              async relaySend(args, callOpts) {
+                sendCalls++;
+                return rawTransport.relaySend(args, callOpts);
+              },
+            },
+            coordinatorPeer,
+            selfPeer: hostPeer,
+            waitBudgetMs: 2000,
+            initialPollMs: 10,
+            maxPollMs: 20,
+            maxPollsPerCall: 5,
+            now: () => nowMs,
+          });
+          const responder = createAskContextResponder({
+            transport: bus.transportFor(coordinatorPeer),
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            now: () => nowMs,
+          });
+
+          const followerAc = new AbortController();
+          const pLeader = lookup(sharedReq);
+          const pFollower = lookup(sharedReq, { signal: followerAc.signal });
+          followerAc.abort(new Error('follower-cancelled'));
+          expect(await pFollower).toEqual({ status: 'pending' });
+          histGate.resolve();
+          await new Promise((r) => setTimeout(r, 15));
+          expect(leaderSignalAborted).toBe(false);
+          expect(sendCalls).toBe(1);
+          expect((await responder.pollOnce()).answered).toBe(1);
+          expect(await pLeader).toEqual(expectedAnswer);
+          expect(sendCalls).toBe(1);
+        }
+
+        // 14c) Leader abort hands off cleanly to ONE surviving follower (still exact 1 send, not 2)
+        {
+          const bus = createFakeRelayBus({ maxReturned: 100 });
+          const rawTransport = bus.transportFor(hostPeer);
+          let histCalls = 0;
+          let sendCalls = 0;
+          const lookup = createAskContextLookup({
+            transport: {
+              async relayHistory(args, callOpts) {
+                histCalls++;
+                if (histCalls === 1) {
+                  // Block leader until its signal aborts
+                  return new Promise((_res, rej) => {
+                    callOpts?.signal?.addEventListener('abort', () => rej(new Error('leader-aborted')), { once: true });
+                  });
+                }
+                return rawTransport.relayHistory(args, callOpts);
+              },
+              async relaySend(args, callOpts) {
+                sendCalls++;
+                return rawTransport.relaySend(args, callOpts);
+              },
+            },
+            coordinatorPeer,
+            selfPeer: hostPeer,
+            waitBudgetMs: 2000,
+            initialPollMs: 10,
+            maxPollMs: 20,
+            maxPollsPerCall: 5,
+            now: () => nowMs,
+          });
+          const responder = createAskContextResponder({
+            transport: bus.transportFor(coordinatorPeer),
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            now: () => nowMs,
+          });
+
+          const leaderAc = new AbortController();
+          const pLeader = lookup(sharedReq, { signal: leaderAc.signal });
+          const pF1 = lookup(sharedReq);
+          const pF2 = lookup(sharedReq);
+          leaderAc.abort(new Error('leader-cancel'));
+          expect(await pLeader).toEqual({ status: 'pending' });
+          await new Promise((r) => setTimeout(r, 15));
+          expect(sendCalls).toBe(1);
+          expect((await responder.pollOnce()).answered).toBe(1);
+          const [rF1, rF2] = await Promise.all([pF1, pF2]);
+          expect(rF1).toEqual(expectedAnswer);
+          expect(rF2).toEqual(expectedAnswer);
+          expect(sendCalls).toBe(1);
+        }
+
+        // 14d) Leader with short expiry does not fail surviving follower; different digests do not coalesce and still detect conflict
+        {
+          const bus = createFakeRelayBus({ maxReturned: 100 });
+          const rawTransport = bus.transportFor(hostPeer);
+          let clock = nowMs;
+          let histCalls = 0;
+          let sendCalls = 0;
+          const shortGate = Promise.withResolvers<void>();
+          const lookup = createAskContextLookup({
+            transport: {
+              async relayHistory(args, callOpts) {
+                histCalls++;
+                if (histCalls === 1) {
+                  await shortGate.promise;
+                  clock = nowMs + 100; // expires shortReq before leader returns
+                }
+                return rawTransport.relayHistory(args, callOpts);
+              },
+              async relaySend(args, callOpts) {
+                sendCalls++;
+                return rawTransport.relaySend(args, callOpts);
+              },
+            },
+            coordinatorPeer,
+            selfPeer: hostPeer,
+            waitBudgetMs: 2000,
+            initialPollMs: 10,
+            maxPollMs: 20,
+            maxPollsPerCall: 5,
+            now: () => clock,
+          });
+          const responder = createAskContextResponder({
+            transport: bus.transportFor(coordinatorPeer),
+            hostPeer,
+            selfPeer: coordinatorPeer,
+            approvedIndex: CONTRACT_FIXTURE.approvedIndex,
+            now: () => clock,
+          });
+
+          const shortReq: LookupRequest = { ...sharedReq, requestId: 'req-short-vs-long', expires: nowMs + 50 };
+          const longReq: LookupRequest = { ...sharedReq, requestId: 'req-short-vs-long', expires: nowMs + 60_000 };
+          const pShort = lookup(shortReq);
+          const pLong = lookup(longReq);
+          shortGate.resolve();
+          expect(await pShort).toEqual({ status: 'pending' });
+          await new Promise((r) => setTimeout(r, 15));
+          expect(sendCalls).toBe(1);
+          expect((await responder.pollOnce()).answered).toBe(1);
+          expect(await pLong).toEqual(expectedAnswer);
+
+          // Mutated digest reusing the same requestId is NOT coalesced with longReq and resolves to conflict
+          const conflictReq: LookupRequest = { ...longReq, question: 'Different question reusing requestId' };
+          expect(await lookup(conflictReq)).toEqual({ status: 'conflict' });
+        }
+
+        // 14e) When all overlapping callers abort, underlying transport signal aborts; masked/withheld coalesced send returns unavailable to active callers
+        {
+          let underlyingAborted = false;
+          const lookupAllAbort = createAskContextLookup({
+            transport: {
+              relayHistory(_args, callOpts) {
+                return new Promise((_res, rej) => {
+                  callOpts?.signal?.addEventListener('abort', () => {
+                    underlyingAborted = true;
+                    rej(new Error('transport-aborted'));
+                  }, { once: true });
+                });
+              },
+              async relaySend() {
+                throw new Error('should not send after abort');
+              },
+            },
+            coordinatorPeer,
+            selfPeer: hostPeer,
+            waitBudgetMs: 2000,
+            now: () => nowMs,
+          });
+          const ac1 = new AbortController();
+          const ac2 = new AbortController();
+          const pA = lookupAllAbort(sharedReq, { signal: ac1.signal });
+          const pB = lookupAllAbort(sharedReq, { signal: ac2.signal });
+          ac1.abort(new Error('cancel-1'));
+          ac2.abort(new Error('cancel-2'));
+          expect(await Promise.all([pA, pB])).toEqual([{ status: 'pending' }, { status: 'pending' }]);
+          expect(underlyingAborted).toBe(true);
+
+          // Masked coalesced send: active leader & active follower both get unavailable; aborted follower gets pending; exact 1 send
+          const gate = Promise.withResolvers<void>();
+          let maskedSends = 0;
+          const lookupMasked = createAskContextLookup({
+            transport: {
+              async relayHistory() {
+                await gate.promise;
+                return { messages: [] };
+              },
+              async relaySend() {
+                maskedSends++;
+                return { ok: true, credentials_masked: true };
+              },
+            },
+            coordinatorPeer,
+            selfPeer: hostPeer,
+            waitBudgetMs: 2000,
+            now: () => nowMs,
+          });
+          const cancelLate = new AbortController();
+          const m1 = lookupMasked(sharedReq);
+          const m2 = lookupMasked(sharedReq);
+          const m3 = lookupMasked(sharedReq, { signal: cancelLate.signal });
+          cancelLate.abort(new Error('cancel-3'));
+          gate.resolve();
+          expect(await Promise.all([m1, m2, m3])).toEqual([
+            { status: 'unavailable' },
+            { status: 'unavailable' },
+            { status: 'pending' },
+          ]);
+          expect(maskedSends).toBe(1);
+        }
+      }
     });
   });
 });
