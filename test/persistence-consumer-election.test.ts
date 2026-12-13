@@ -19,7 +19,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { LANE_BUSY, type PersistenceConsumer } from '../src/core/persistence/consumer.ts';
 import { DRAIN_BACK_HEALTHY_TICKS, electOwner, forceOwnConsumer, OWNER_RESTART_GRACE_MS, PROBE_TIMEOUT_MISSES, resetOwnConsumerForTest, WaiterOnlyConsumer } from '../src/core/persistence/consumer-election.ts';
-import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, type ListedConsumer } from '../src/core/persistence/consumer-heartbeat.ts';
+import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, resetConsumerIdentityForTest, type ListedConsumer } from '../src/core/persistence/consumer-heartbeat.ts';
 
 const CEILING = 600_000;
 
@@ -56,6 +56,19 @@ function harness(opts: { rows?: () => ListedConsumer[] | Promise<ListedConsumer[
     { kind: opts.kind ?? 'jobs', hostId: 'h', pollMs: 1_000_000, idleMaxMs: 1_000_000, phaseMs: 200, readConsumers: async () => opts.rows ? opts.rows() : [],
       singleConsumer: async () => opts.singleConsumer ? opts.singleConsumer() : (opts.switchOn ?? true), ceilingMs: async () => CEILING, heartbeatEveryMs: 1_000_000, log: line => logs.push(line), held: opts.held, now: opts.now });
   return { consumer, made, logs, fake };
+}
+
+async function capPromoted(rows: () => ListedConsumer[], kind = 'jobs') {
+  let probes = 0;
+  const h = harness({ kind, rows: () => {
+    if (probes++ < PROBE_TIMEOUT_MISSES) throw Object.assign(new Error('sorry, too many clients already'), { code: '53300' });
+    return rows();
+  } });
+  h.consumer.start();
+  for (let i = 0; i < PROBE_TIMEOUT_MISSES; i++) await h.consumer.probeTick();
+  expect(h.consumer.mode).toBe('promoted');
+  expect(h.fake.heartbeatModes()).toEqual(['promoted']);
+  return h;
 }
 
 afterEach(() => resetOwnConsumerForTest());
@@ -442,6 +455,104 @@ describe('WaiterOnlyConsumer mode machine', () => {
       await h.consumer.stop();
     }
   });
+  test('GST-6422: a probing retry honors single_consumer turning off after a capped row read', async () => {
+    let enabled = true;
+    let switches = 0;
+    let reads = 0;
+    const h = harness({
+      singleConsumer: () => { switches++; return enabled; },
+      rows: () => {
+        if (++reads === 1) throw Object.assign(new Error('sorry, too many clients already'), { code: '53300' });
+        return [row()];
+      },
+    });
+    h.consumer.start();
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('probing');
+    enabled = false;
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('full');
+    expect(switches).toBe(2);
+    expect(reads).toBe(1);
+    expect(h.fake.heartbeatModes()).toEqual(['full']);
+    await h.consumer.stop();
+  });
+  for (const [order, peerSeen] of [['serve first', true], ['peer first', true], ['peer first', false]] as const) {
+    test(`GST-6422: a promoted peer cannot mask a recovered serve (${order}, ${peerSeen ? 'peer already seen' : 'directly after cap promotion'})`, async () => {
+      const peer = row({ kind: 'sync', mode: 'promoted', pid: 8, nonce: 'n8' });
+      const serve = row();
+      let rows = [peer];
+      const h = await capPromoted(() => rows);
+      if (peerSeen) await h.consumer.probeTick();
+      rows = order === 'serve first' ? [serve, peer] : [peer, serve];
+      for (let i = 1; i <= DRAIN_BACK_HEALTHY_TICKS; i++) {
+        await h.consumer.probeTick();
+        expect(h.consumer.mode).toBe(i < DRAIN_BACK_HEALTHY_TICKS ? 'promoted' : 'waiter_only');
+      }
+      expect(h.consumer.electedOwner()).toMatchObject({ pid: serve.pid, nonce: serve.nonce, mode: 'full' });
+      expect(h.made[0]!.calls).toEqual(['start', 'stop']);
+      await h.consumer.stop();
+    });
+  }
+  test('GST-6422: both cap-promoted workers drain back when serve returns alongside both heartbeats', async () => {
+    const original = consumerIdentity();
+    const rows: ListedConsumer[] = [];
+    const a = await capPromoted(() => rows);
+    const second = resetConsumerIdentityForTest({ pid: original.pid + 1, nonce: 'worker-b' });
+    const b = await capPromoted(() => rows, 'sync').finally(() => resetConsumerIdentityForTest(original));
+    rows.push(row({ pid: original.pid, nonce: original.nonce, kind: 'jobs', mode: a.consumer.mode }),
+      row({ pid: second.pid, nonce: second.nonce, kind: 'sync', mode: b.consumer.mode }));
+    const tickBoth = () => Promise.all([a.consumer.probeTick(), b.consumer.probeTick()]);
+    await tickBoth();
+    expect([a.consumer.mode, b.consumer.mode]).toEqual(['promoted', 'promoted']);
+    rows.push(row());
+    for (let i = 1; i < DRAIN_BACK_HEALTHY_TICKS; i++) {
+      await tickBoth();
+      expect([a.consumer.mode, b.consumer.mode]).toEqual(['promoted', 'promoted']);
+    }
+    await tickBoth();
+    expect([a.consumer.mode, b.consumer.mode]).toEqual(['waiter_only', 'waiter_only']);
+    for (const h of [a, b]) {
+      expect(h.consumer.electedOwner()?.kind).toBe('serve');
+      expect(h.made[0]!.calls).toEqual(['start', 'stop']);
+      await h.consumer.stop();
+    }
+  });
+  test('GST-6422: a stale but not lapsed full owner resets the drain-back streak', async () => {
+    let owner = row({ renewed_age_ms: 25_000 });
+    const h = await capPromoted(() => [owner]);
+    await h.consumer.probeTick();
+    for (const renewed_age_ms of [34_000, 39_000]) {
+      owner = row({ renewed_age_ms, liveness: 'stale' });
+      await h.consumer.probeTick();
+      expect(h.consumer.mode).toBe('promoted');
+    }
+    owner = row();
+    for (let i = 1; i <= DRAIN_BACK_HEALTHY_TICKS; i++) {
+      await h.consumer.probeTick();
+      expect(h.consumer.mode).toBe(i < DRAIN_BACK_HEALTHY_TICKS ? 'promoted' : 'waiter_only');
+    }
+    await h.consumer.stop();
+  });
+  test('GST-6422: a replacement serve needs its own three live ticks even when the pid is reused', async () => {
+    const first = row();
+    const replacement = row({ nonce: 'new-serve' });
+    let rows = [first];
+    const h = await capPromoted(() => rows);
+    await h.consumer.probeTick();
+    await h.consumer.probeTick();
+    rows = [replacement];
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('promoted');
+    expect(h.consumer.electedOwner()?.nonce).toBe(replacement.nonce);
+    rows = [row({ pid: 9, nonce: 'another-live-owner' }), replacement];
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('promoted');
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('waiter_only');
+    expect(h.consumer.electedOwner()?.nonce).toBe(replacement.nonce);
+    await h.consumer.stop();
+  });
   test('GST-6422: sustained session-cap rejection promotes after bounded misses and drains back after three consecutive healthy serve ticks', async () => {
     const capErr = Object.assign(new Error('MaxClientsInSessionMode: max clients reached - in Session mode max clients are limited to pool_size'), { code: 'XX000' });
     let phase: 'capped' | 'peer' | 'healthy' = 'capped';
@@ -575,12 +686,18 @@ describe('WaiterOnlyConsumer mode machine', () => {
 
     // Shutdown (stop) during cap retry wait or in-flight cap rejection leaves zero consumers and zero statements.
     const inFlight = Promise.withResolvers<ListedConsumer[]>();
+    const readEntered = Promise.withResolvers<void>();
     let stopTick = 0;
-    const stopping = harness({ rows: () => (++stopTick === 1 ? Promise.reject(capErr) : inFlight.promise) });
+    const stopping = harness({ rows: () => {
+      if (++stopTick === 1) throw capErr;
+      readEntered.resolve();
+      return inFlight.promise;
+    } });
     stopping.consumer.start();
     await stopping.consumer.probeTick();
     expect(stopping.consumer.mode).toBe('probing');
     const tick2 = stopping.consumer.probeTick();
+    await readEntered.promise;
     const stopDone = stopping.consumer.stop();
     inFlight.reject(capErr);
     await tick2;
@@ -626,7 +743,8 @@ describe('WaiterOnlyConsumer mode machine', () => {
     expect(fp.made[0]!.calls).not.toContain('stop');
     await fp.consumer.stop();
   });
-  test('GST-6422: no double-execution and no falsely completed work across transient cap, promotion, and drain-back', async () => {
+  test('GST-6422: wrapper builds one inner consumer and drainBack awaits its stop() before deferring', async () => {
+    // This in-memory queue models settlement, not database claim or token fencing.
     const capErr = Object.assign(new Error('MaxClientsInSessionMode: max clients reached - in Session mode max clients are limited to pool_size'), { code: 'XX000' });
     type ItemState = 'queued' | 'running' | 'committed';
     interface Item { id: string; state: ItemState; owner: string | null; executions: number }
@@ -671,6 +789,7 @@ describe('WaiterOnlyConsumer mode machine', () => {
     // Part 2: sustained cap rejection -> promoted -> in-flight w2 settles before drainBack completes -> serve alone executes w3.
     dbCapped = true;
     const inFlightCommit = Promise.withResolvers<void>();
+    const stopEntered = Promise.withResolvers<void>();
     let inFlightItem: Item | null = null;
     let workerStopping = false;
     const promoted = harness({
@@ -682,6 +801,7 @@ describe('WaiterOnlyConsumer mode machine', () => {
           async stop() {
             calls.push('stop');
             workerStopping = true;
+            stopEntered.resolve();
             if (inFlightItem) {
               await inFlightCommit.promise;
               commit(inFlightItem, 'worker');
@@ -715,18 +835,22 @@ describe('WaiterOnlyConsumer mode machine', () => {
     expect(promoted.made).toHaveLength(1);
     expect(queue.get('w2')).toMatchObject({ state: 'running', owner: 'worker', executions: 0 });
     expect(promoted.consumer.holds('w2')).toBe(true);
-    // Serve cannot double-claim w2 while worker holds it, and w2 is not falsely completed.
+    // The stub queue still marks w2 as held by the worker.
     expect(claim('w2', 'serve')).toBeNull();
     // Three healthy serve ticks trigger drainBack; drainBack waits for in-flight w2 to commit before deferring.
     await promoted.consumer.probeTick();
     await promoted.consumer.probeTick();
     const draining = promoted.consumer.probeTick();
-    await Promise.resolve();
+    await stopEntered.promise;
+    // Give the fake heartbeat's already-resolved statements time to finish if drainBack skipped the await.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(promoted.consumer.probeTick()).toBe(draining);
     expect(queue.get('w2')).toMatchObject({ state: 'running', executions: 0 });
     expect(promoted.consumer.mode).toBe('promoted');
     inFlightCommit.resolve();
     await draining;
     expect(promoted.consumer.mode).toBe('waiter_only');
+    expect(promoted.made).toHaveLength(1);
     expect(queue.get('w2')).toMatchObject({ state: 'committed', owner: 'worker', executions: 1 });
     // After drainBack, worker claims nothing new (w3 is handled exclusively by serve).
     promoted.consumer.wake(true);

@@ -15,11 +15,11 @@
  *
  *               start()
  *                 │
- *            ┌────▼────┐  switch off · no live owner · probe error · 3 probe timeouts · forced
+ *            ┌────▼────┐  switch off · no live owner · non-cap error · 3 timeouts only · forced
  *            │ probing ├──────────────────────────────────────────────────────────────┐
  *            └────┬────┘                                                              │
  *                 │ live full resident owner (not this process, not wedged)           │
- *                 │ (3 pool-exhausted probe misses → promoted, so it drains back)     │
+ *                 │ (3 cap or mixed cap/timeout misses → promoted, so it drains back) │
  *          ┌──────▼──────┐  owner lapsed 60 s · wedged · not full · stopped 30 s  ┌───▼───┐
  *     ┌───►│ waiter_only ├────────────────────────────────────────────────────►┐  │ full  │  (never demoted)
  *     │    └──────▲──────┘                                                     │  └───▲───┘
@@ -60,7 +60,7 @@ import { connectionCapFailure } from './transient-retry.ts';
 export type ConsumerMode = 'probing' | 'full' | 'waiter_only' | 'promoted';
 /** Consecutive ticks a recovered owner must look healthy before a promoted consumer drains back. */
 export const DRAIN_BACK_HEALTHY_TICKS = 3;
-/** Consecutive probe timeouts before the consumer stops waiting for an answer and starts full. */
+/** Consecutive probe misses before fallback: timeouts alone start full; any pool-cap miss promotes. */
 export const PROBE_TIMEOUT_MISSES = 3;
 /** How long a waiter keeps deferring to an owner that stopped cleanly (its row removed) before it promotes. */
 export const OWNER_RESTART_GRACE_MS = CONSUMER_LIVE_MS;
@@ -212,7 +212,7 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
     let rows: ListedConsumer[];
     let ceiling: number;
     try {
-      if (!this.singleConsumerConfirmed) {
+      if (this._mode === 'probing' || !this.singleConsumerConfirmed) {
         const on = await bounded(this.opts.singleConsumer ? this.opts.singleConsumer() : readWriteSwitchSnapshot(this.statements, { signal: cancel.signal }).then(s => s.switches.single_consumer));
         if (this.stopping) return;
         if (!on) { await this.promote('single_consumer_off'); return; }
@@ -257,6 +257,19 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
     if (this.stopping) return;
     this.probeTimeouts = 0;
     this.probeCapMisses = 0;
+    if (this._mode === 'promoted') {
+      // Only a live full owner can end a promotion; waiter stickiness must not keep a stale row or a promoted peer.
+      const current = this.owner?.mode === 'full' ? this.owner : null;
+      const fullOwner = electOwner(rows.filter(row => row.mode === 'full' && row.renewed_age_ms < CONSUMER_LIVE_MS), current, ceiling, this.self);
+      this.owner = fullOwner;
+      if (!fullOwner) this.healthyOwnerTicks = 0;
+      else {
+        this.healthyOwnerTicks = current && current.pid === fullOwner.pid && current.nonce === fullOwner.nonce ? this.healthyOwnerTicks + 1 : 1;
+        if (this.healthyOwnerTicks >= DRAIN_BACK_HEALTHY_TICKS) { await this.drainBack(fullOwner); return; }
+      }
+      this.backoff();
+      return;
+    }
     const owner = electOwner(rows, this.owner ?? this.departedOwner, ceiling, this.self);
     if (this._mode === 'probing') {
       if (!owner) {
@@ -304,12 +317,6 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
       await this.becomeFull('promoted', 'owner_lapsed');
       return;
     }
-    // promoted: drain back once an elected (`full`) owner has been live and healthy for three consecutive ticks.
-    if (owner && owner.mode === 'full') {
-      this.owner = owner;
-      if (++this.healthyOwnerTicks >= DRAIN_BACK_HEALTHY_TICKS) { await this.drainBack(owner); return; }
-    } else { this.healthyOwnerTicks = 0; if (owner) this.owner = owner; }
-    this.backoff();
   }
   private becomeFull(mode: 'full' | 'promoted', reason: string): Promise<void> {
     if (this.transition) return this.transition;
