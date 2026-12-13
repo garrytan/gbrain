@@ -321,3 +321,72 @@ describe('a callback that wraps the error of a doomed call (round 23, mu-157)', 
     expect({ message: error?.message, runs }).toEqual({ message: 'save failed', runs: 1 });
   });
 });
+
+/**
+ * Round 24 B5. Protects: whether a failed run is run again is decided per attempt (the server answered that attempt's
+ * rollback as a lost commit), never by what the callback threw: an Error object a callback throws in every attempt is
+ * run again exactly as often as a fresh one each time (so one lost attempt does not make every later attempt look lost),
+ * and a thrown value that is not an object (`throw 'stop'`) after a doomed call is run again as in process
+ * (optimistic-transaction.ts asks the store whether the transaction was doomed, whatever was thrown).
+ * Fails on: the lost mark kept on the thrown Error object (a WeakSet), which sticks to a reused object and cannot be
+ * kept on a string. Embedded arm: the in-process engine decides by the store's doomed probe, not the error's shape
+ * (rust-engine-multiuser-transactions.serial.test.ts pins both thrown shapes); PGLite and Postgres never run a callback again.
+ */
+describe('which failed runs are run again (round 24, B5)', () => {
+  test('an Error object the callback throws in every attempt is not run again once an attempt that was not doomed throws it', async () => {
+    const engine = await servedEngine();
+    const reused = new Error('save failed');
+    let runs = 0;
+    doomed = 1;
+    const error = await engine.transaction(async tx => {
+      runs++;
+      // Only the first attempt is doomed (its rollback comes back as a lost commit); the second throws the same object undoomed.
+      rollbackLostCommit = runs === 1;
+      try { await tx.putPage(`notes/reused-${runs}`, {} as never); } catch { throw reused; }
+      throw reused;
+    }).then(() => null, (e: unknown) => e);
+    expect({ runs, same: error === reused, committed }).toEqual({ runs: 2, same: true, committed: [] });
+  });
+
+  test('an Error object thrown in every attempt, each one doomed, is run again as often as a fresh one: nine runs, then transaction_contention', async () => {
+    const engine = await servedEngine();
+    const reused = new Error('save failed');
+    let runs = 0;
+    doomed = 100;
+    rollbackLostCommit = true;
+    const error = await engine.transaction(async tx => {
+      runs++;
+      try { await tx.putPage(`notes/reused-doomed-${runs}`, {} as never); } catch { throw reused; }
+    }).then(() => null, (e: unknown) => e as { code?: string; reason?: string });
+    expect({ runs, code: (error as { code?: string }).code, reason: (error as { reason?: string }).reason }).toEqual({ runs: OPTIMISTIC_TRANSACTION_RETRIES + 1, code: 'revision_conflict', reason: 'transaction_contention' });
+  });
+
+  test('a string thrown after a doomed call is run again, as in process', async () => {
+    const engine = await servedEngine();
+    doomed = 1;
+    rollbackLostCommit = true;
+    let runs = 0;
+    const value = await engine.transaction(async tx => {
+      runs++;
+      try { await tx.putPage(`notes/stop-${runs}`, {} as never); } catch { throw 'stop'; }
+      return runs;
+    });
+    expect({ runs, value, committed }).toEqual({ runs: 2, value: 2, committed: ['notes/stop-2'] });
+  });
+
+  test('a string thrown with no doomed call behind it is its own answer and runs once', async () => {
+    const engine = await servedEngine();
+    let runs = 0;
+    const error = await engine.transaction(async () => { runs++; throw 'stop'; }).then(() => null, (e: unknown) => e);
+    expect({ error, runs }).toEqual({ error: 'stop', runs: 1 });
+  });
+
+  test('a rollback the server could not finish is never run again, a reused Error object included', async () => {
+    const engine = await servedEngine();
+    const reused = Object.assign(new Error('save failed'), { code: 'write_conflict' });
+    let runs = 0;
+    rollbackFails = true;
+    const error = await engine.transaction(async () => { runs++; throw reused; }).then(() => null, (e: { code?: string; cause?: unknown }) => e);
+    expect({ runs, code: error?.code, cause: error?.cause === reused }).toEqual({ runs: 1, code: 'rust_store_unreadable', cause: true });
+  });
+});
