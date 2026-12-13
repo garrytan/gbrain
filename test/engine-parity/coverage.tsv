@@ -525,7 +525,7 @@ upsertTakeHorizon	part7b_76_journal	yes	4	no	yes	yes	serves
 deleteTakeHorizon	part7b_76_journal	yes	3	no	yes	yes	serves
 listTakeHorizons	part7b_76_journal	yes	5	no	yes	yes	serves
 listHorizonScanRows	part7b_76_journal	yes	1	no	yes	yes	serves
-readForecastPredictions	part7b_76_journal	yes	3	no	yes	yes	serves
+readForecastPredictions	part7b_76_journal	yes	5	no	yes	yes	serves
 readPredictionLedgerEvents	part7b_76_journal	yes	1	no	yes	yes	serves
 readLatestTakeGrades	part7b_76_journal	yes	4	no	yes	yes	serves
 readDreamDeferralReceipt	part7b_76_journal	yes	1	no	yes	yes	serves
@@ -1212,7 +1212,7 @@ getPage	pages	yes	92	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	395	yes	yes	yes	serves
+putPage	pages	yes	397	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
@@ -1382,7 +1382,7 @@ upsertFile	raw_files	yes	7	no	yes	yes	serves
 getFile	raw_files	yes	5	no	yes	yes	serves
 listFilesForPage	raw_files	yes	3	no	yes	yes	serves
 listFiles	raw_files	no	0	no	-	-	-
-addTakesBatch	takes	yes	43	yes	yes	yes	serves
+addTakesBatch	takes	yes	45	yes	yes	yes	serves
 updateTakeEmbeddings	takes	yes	4	no	yes	yes	serves
 listTakes	takes	yes	22	no	yes	yes	serves
 searchTakes	takes	yes	2	no	yes	yes	serves
