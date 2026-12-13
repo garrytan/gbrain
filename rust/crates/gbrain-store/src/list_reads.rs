@@ -1209,9 +1209,15 @@ impl Store {
             .collect();
         crate::pg_input::no_nul_pg(&texts)?;
         let read = self.read()?;
+        // The SQL joins `sources` and keeps `NOT s.archived`: a page of an archived (or missing) source is left out.
+        let live_sources: std::collections::HashSet<String> = all_sources(&*read)?
+            .into_iter()
+            .filter(|s| !s.archived)
+            .map(|s| s.id)
+            .collect();
         let pages: HashMap<u64, PageRecord> = all_pages(&*read)?
             .into_iter()
-            .filter(|p| p.deleted_at_us.is_none())
+            .filter(|p| p.deleted_at_us.is_none() && live_sources.contains(&p.source_id))
             .map(|p| (p.id, p))
             .collect();
         let mut rows: Vec<PredictionRow> = Vec::new();

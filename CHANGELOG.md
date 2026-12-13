@@ -10,6 +10,72 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.846.0] - 2026-12-13
+
+**Asking to preview skill history cleanup no longer deletes old revisions.**
+
+### Fixed
+- `prune_skill_revisions` now refuses `dry_run: true` before removing revisions or expired leases. Use `get_skill_retention` to see how many revisions are eligible.
+
+<!-- behavior-change: skill_prune_refuse_preview -->
+
+## [0.60.845.0] - 2026-12-13
+
+**Batch link-target metadata reads during automatic link preparation instead of issuing per-candidate page lookups.**
+
+**A dry-run flag on `gbrain call` now stops the command instead of letting a write go through.**
+
+### Fixed
+- Automatic link extraction and preparation now preload eligible link-target metadata in chunked typed batches via `readReflexPages` and `readSiblingGroupRows` (falling back to `getPage` only for `needs_rederive`-hidden live pages and dynamic alias or search hits), and prefilter page-relative markdown and path-qualified wikilink basename buckets where semantics are equivalent. This prevents cumulative serial `getPage` round trips during coordinated write preparation from exhausting foreground preparation deadlines on remote Postgres while preserving exact graph, visibility, retirement, cross-source, OCC, and per-attempt freshness semantics.
+- Added `readReflexPages`, `readSiblingGroupRows`, and `readRetirementHop` to `TYPED_PREPARATION_READS` and routed `PostgresEngine.readReflexPages` through `ownRawRead` so all link-resolution batch metadata reads honor server-side preparation deadlines cleanly.
+
+- `gbrain call` refuses `--dry-run` before running any operation. Operations that support a JSON preview, such as `put_page`, still accept `"dry_run": true` in the request.
+- `put_skill`, `delete_skill` and `import_skill_proposal` refuse unsupported previews before queuing a write. Use `gbrain skills check` to check a folder locally or `gbrain skills share --dry-run` to preview a team proposal.
+
+<!-- behavior-change: put_skill_refuse_preview -->
+
+## [0.60.844.0] - 2026-12-13
+
+**Add the ownership opening to README.md and the open-memory essay.**
+
+<!-- readme-edit: Add approved ownership opening after the README product definition with link to docs/ethos/WHY_OPEN_MEMORY.md -->
+
+**Keep the HTTP server responsive during background post-sync ghost-page scans.**
+
+**New tests check that proposed ideas keep their exact quotes, speakers and counterexamples.**
+
+### Changed
+- Added the concise ownership passage after the first product definition in README.md, linked to the new docs/ethos/WHY_OPEN_MEMORY.md essay, and refreshed llms-full.txt.
+
+### Fixed
+- Background post-sync ghost-page scans now pause between pages on a 10 ms slice target and check cancellation signals inside the row loop, keeping concurrent requests and shutdown signals responsive while preserving full audits, repairs, held-page handling, and ambiguous-storage reporting.
+
+### Added
+- A versioned format and synthetic examples distinguish an editor’s suggestion from a verified record and a reader’s view. Nothing runs automatically or changes existing atoms.
+
+## [0.60.843.0] - 2026-12-13
+
+**A slow duplicate check no longer holds up confirmation for minutes after `remember` saves a fact on Postgres.**
+
+### Fixed
+- `remember` now limits the time Postgres spends checking for copies after a save. If the check times out, the saved fact stays committed and confirmed exact matches still appear. Some near matches may be missing from the notice.
+
+Reported by @andreineacsu and @mmakunas in #11598. Contributed by @Masashi-Ono0611 in #11617.
+
+## [0.60.842.0] - 2026-12-13
+
+**Prevent concurrent conversation extractions and concurrent fact expirations from overwriting winning facts.**
+
+**Doctor follow-up tests no longer leak privacy alias cache state across test files.**
+
+### Fixed
+- Managed conversation-fact publication now recomputes each member's frozen generation key under the per-page lock before applying, so a late batch built from an earlier snapshot is skipped with `revision_conflict` instead of expiring newer extracted facts and clearing their slot assignments (#11534, contributed by @Masashi-Ono0611).
+- Unmanaged `forgetFactInFence` now gates markdown fence strikes, database body mirrors, and `writeSingleFact` supersession links on whether this call actually committed the row's expiry, so a losing concurrent supersession or withdrawal returns `already_expired` or `not_found` instead of overwriting the winning end date, context, or `superseded_by` pointer (#11529, contributed by @Masashi-Ono0611).
+
+- Cleared the shared private-visibility test cache in `afterEach` and `afterAll` teardown of `test/doctor-priority-followups.test.ts` so an opt-out test no longer leaves stale process-wide state that fails later ontology parity tests in the same test shard.
+
+- Stale supervisor PID files left behind after a reboot or crash no longer block restart when the operating system reuses that PID for another program. The supervisor now pairs its PID file with a kernel-locked sibling file and checks live process identity before holding or replacing the lock, so `gbrain jobs supervisor start` recovers automatically, `status` and `doctor` report accurate liveness, and `gbrain jobs supervisor stop` never signals an unrelated process (#11511).
+
 ## [0.60.841.0] - 2026-12-12
 
 **Previewing repairs with `gbrain doctor --remediate --dry-run` no longer upgrades your database.**

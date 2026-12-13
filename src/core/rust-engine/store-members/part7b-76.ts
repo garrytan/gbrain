@@ -3,7 +3,7 @@ import type { DreamDeferralReceipt, HorizonScanRow, Part7b76Members, PredictionL
 import type { WriteRequest } from '../../persistence/model.ts';
 import { requestRow, uuidText, withDates } from '../store-codec.ts';
 import { refusing } from './constraint-errors.ts';
-import { dateOutOfRange, storeCall, type StoreMember } from './common.ts';
+import { dateOutOfRange, refuseMember, storeCall, type StoreMember } from './common.ts';
 import { checkPgIntegerList, checkPgIntegers } from './pg-integer.ts';
 
 type Member<K extends keyof Part7b76Members> = Part7b76Members[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -43,8 +43,10 @@ export const listHorizonScanRows: Member<'listHorizonScanRows'> = async (brain, 
   return rows.map((r): HorizonScanRow => ({ id: Number(r.id), claim: r.claim, since_date: r.since_date ?? null, basis: r.basis ?? null, claim_sha256: r.claim_sha256 ?? null, horizon_date: r.horizon_date ?? null }));
 };
 
-/** One read under one snapshot: the store filters by any listed holder and orders by source, slug (byte order) and row, as the SQL does. */
+/** One read under one snapshot: the store skips archived sources, filters by any listed holder and orders by source, slug (byte order) and row, as the SQL does. */
 export const readForecastPredictions: Member<'readForecastPredictions'> = async (brain, q) => {
+  // The store has no caller page or owner-only take policy, so a caller that asks for it is refused, never served unfiltered.
+  if (q.excludePrivate) refuseMember('readForecastPredictions', 'option excludePrivate');
   const rows = await storeCall({ member: 'readForecastPredictions' }, () => brain.readForecastPredictions({
     sourceIds: q.sourceIds ? [...q.sourceIds] : null, holders: q.holders ? [...new Set(q.holders)] : null, about: q.about, since: q.since, until: q.until })) as PredictionRow[];
   return rows.map(r => withDates(r, ['resolved_at']));

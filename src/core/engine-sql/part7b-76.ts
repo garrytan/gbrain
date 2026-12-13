@@ -1,7 +1,8 @@
-/** The write-journal SQL (part 7.6): the statements takes-horizon.ts, forecast-journal.ts and the dream cycle ran through `executeRaw` on master, moved unchanged. */
+/** The write-journal SQL (part 7.6): the statements takes-horizon.ts, forecast-journal.ts and the dream cycle ran through `executeRaw` on master, moved unchanged (the prediction read follows master's archived-source join and caller policy). */
 import type { SqlExecutor } from './executor.ts';
 import type { DreamDeferralReceipt, HorizonBasis, HorizonScanRow, PredictionLedgerEvent, PredictionQuery, PredictionRow, TakeGradeRow, TakeHorizonRow } from '../engine-members/part7b-76.ts';
 import type { WriteRequest } from '../persistence/model.ts';
+import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
 export async function readTakeClaim(exec: SqlExecutor, takeId: number): Promise<string | null> {
   const [take] = await exec.executeRaw<{ claim: string }>('SELECT claim FROM takes WHERE id = $1', [takeId]);
@@ -46,8 +47,9 @@ export function readForecastPredictions(exec: SqlExecutor, q: PredictionQuery): 
   return exec.executeRaw<PredictionRow>(
     `SELECT t.id, p.source_id, p.slug AS page_slug, t.row_num, t.claim, t.kind, t.holder, t.weight, t.since_date,
             t.resolved_quality, t.resolved_at, t.resolved_by, t.resolved_source
-       FROM takes t JOIN pages p ON p.id = t.page_id
-      WHERE p.deleted_at IS NULL AND t.active AND t.kind <> 'fact'
+       FROM takes t JOIN pages p ON p.id = t.page_id JOIN sources s ON s.id = p.source_id
+      WHERE NOT s.archived AND p.deleted_at IS NULL AND t.active AND t.kind <> 'fact'
+        ${q.excludePrivate ? `AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}` : ''}
         AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[]))
         AND ($2::text[] IS NULL OR t.holder = ANY($2::text[]))
         AND ($3::text IS NULL OR left(p.slug, length($3)) = $3)

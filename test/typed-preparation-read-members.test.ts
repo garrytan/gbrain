@@ -59,6 +59,9 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   // Part 7b group c2: the repair busy set a drift classification reads (persistence/repair-busy.ts): its rows and the sync manifest.
   readRepairBusyRows: (e) => e.readRepairBusyRows('default', 'inc', { ignoreNonSyncQueued: true }),
   readOpCheckpointRecord: (e) => e.readOpCheckpointRecord('managed-sync-manifest', 'run-1'),
+  readReflexPages: (e) => e.readReflexPages({ sourceIds: ['default'], privacy: 'none' }, { kind: 'slugs', slugs: ['people/a'] }),
+  readSiblingGroupRows: (e) => e.readSiblingGroupRows('default', ['people/a']),
+  readRetirementHop: (e) => e.readRetirementHop('default', 'people/a', 'none'),
 };
 
 test('labelledOnlyFor reads only the wanted member ids, one bounded by-id statement each', async () => {

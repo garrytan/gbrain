@@ -7,7 +7,8 @@ export interface TakeHorizonRow { take_id: number; horizon_date: string; basis: 
 /** A take on a live page with its horizon, if any: the rows `gbrain takes horizon scan` reads. */
 export interface HorizonScanRow { id: number; claim: string; since_date: string | null; basis: HorizonBasis | null; claim_sha256: string | null; horizon_date: string | null }
 /** The forecast journal's prediction filter: a null list or text is no filter. */
-export interface PredictionQuery { sourceIds: readonly string[] | null; holders: readonly string[] | null; about: string | null; since: string | null; until: string | null }
+/** `excludePrivate` applies the caller's private-page and owner-only take policy, as master's journal read does for remote callers. */
+export interface PredictionQuery { sourceIds: readonly string[] | null; holders: readonly string[] | null; about: string | null; since: string | null; until: string | null; excludePrivate?: boolean }
 export interface PredictionRow {
   id: number | string; source_id: string; page_slug: string; row_num: number; claim: string; kind: string; holder: string; weight: number | string | null;
   since_date: string | null; resolved_quality: string | null; resolved_at: string | Date | null; resolved_by: string | null; resolved_source: string | null;

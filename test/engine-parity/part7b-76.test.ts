@@ -9,7 +9,7 @@
  */
 import { afterAll, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { parityArms, createSource } from './harness.ts';
+import { parityArms, createSource, archiveSource } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PredictionQuery, TakeHorizonRow } from '../../src/core/engine-members/part7b-76.ts';
@@ -237,6 +237,43 @@ parityTest('forecast predictions: a holder list is one read in UTF-8 byte order,
   expect(at).toBeLessThanOrEqual(after + 5000);
   expect(open.resolved_at).toBeNull();
   return { ...answers, resolvedIsDate: resolved.resolved_at instanceof Date, resolvedQuality: resolved.resolved_quality, resolvedBy: resolved.resolved_by, open: open.resolved_at };
+});
+
+parityTest('forecast predictions: takes of an archived source are left out, as master\'s source join does', {
+  methods: ['readForecastPredictions', 'putPage', 'addTakesBatch'],
+}, async (raw, backend) => {
+  const e = strict(raw, backend);
+  await createSource(raw, backend as never, 'shelved');
+  const live = await e.putPage('people/pred-live', note('live'));
+  const shelved = await e.putPage('people/pred-shelved', note('shelved'), { sourceId: 'shelved' });
+  await e.addTakesBatch([
+    { page_id: Number(live.id), row_num: 1, claim: 'live bet', kind: 'bet', holder: 'alice' },
+    { page_id: Number(shelved.id), row_num: 1, claim: 'shelved bet', kind: 'bet', holder: 'alice' },
+  ]);
+  const none: PredictionQuery = { sourceIds: null, holders: null, about: null, since: null, until: null };
+  const claims = async (q: Partial<PredictionQuery>) => (await e.readForecastPredictions({ ...none, ...q })).map(r => r.claim);
+  const before = { all: await claims({}), shelved: await claims({ sourceIds: ['shelved'] }) };
+  await archiveSource(raw, backend as never, 'shelved');
+  const after = { all: await claims({}), shelved: await claims({ sourceIds: ['shelved'] }), named: await claims({ sourceIds: ['default', 'shelved'] }) };
+  expect(before).toEqual({ all: ['live bet', 'shelved bet'], shelved: ['shelved bet'] });
+  expect(after).toEqual({ all: ['live bet'], shelved: [], named: ['live bet'] });
+  return { before, after };
+});
+
+parityTest('forecast predictions: excludePrivate leaves out the takes of a private page (the Rust store may stop on a typed refusal)', {
+  methods: ['readForecastPredictions', 'putPage', 'addTakesBatch'],
+}, async (e) => {
+  const open = await e.putPage('people/pred-open', note('open'));
+  const hidden = await e.putPage('people/pred-hidden', { ...note('hidden'), frontmatter: { visibility: 'private' } });
+  await e.addTakesBatch([
+    { page_id: Number(open.id), row_num: 1, claim: 'open bet', kind: 'bet', holder: 'alice' },
+    { page_id: Number(hidden.id), row_num: 1, claim: 'hidden bet', kind: 'bet', holder: 'alice' },
+  ]);
+  const none: PredictionQuery = { sourceIds: null, holders: null, about: null, since: null, until: null };
+  const claims = async (q: Partial<PredictionQuery>) => (await e.readForecastPredictions({ ...none, ...q })).map(r => r.claim);
+  const out = { everything: await claims({}), excludePrivate: await claims({ excludePrivate: true }) };
+  expect(out).toEqual({ everything: ['hidden bet', 'open bet'], excludePrivate: ['open bet'] });
+  return out;
 });
 
 parityTest('prediction ledger events: take events and first publications of each listed page\'s open lifetime, by event id, without backfill or ended lifetimes', {

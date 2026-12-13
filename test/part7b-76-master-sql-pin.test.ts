@@ -6,6 +6,7 @@
 import { expect, test } from 'bun:test';
 import * as journal from '../src/core/engine-sql/part7b-76.ts';
 import type { SqlExecutor } from '../src/core/engine-sql/executor.ts';
+import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../src/core/search/private-visibility.ts';
 
 type Call = { text: string; params: unknown[] };
 function recorder(rows: unknown[][] = []): { exec: SqlExecutor; calls: Call[] } {
@@ -52,19 +53,29 @@ test('listHorizonScanRows retains its master statement and bind vector', async (
       ORDER BY t.id`, params: ['src'] }]);
 });
 
-test('readForecastPredictions retains its master statement and bind vector', async () => {
-  const { exec, calls } = recorder([[]]);
-  await journal.readForecastPredictions(exec, { sourceIds: ['a'], holders: ['h'], about: 'people/', since: '2024-01-01', until: '2025-01-01' });
-  expect(calls).toEqual([{ text: `SELECT t.id, p.source_id, p.slug AS page_slug, t.row_num, t.claim, t.kind, t.holder, t.weight, t.since_date,
+const PREDICTIONS_SQL = (privacy: string) => `SELECT t.id, p.source_id, p.slug AS page_slug, t.row_num, t.claim, t.kind, t.holder, t.weight, t.since_date,
             t.resolved_quality, t.resolved_at, t.resolved_by, t.resolved_source
-       FROM takes t JOIN pages p ON p.id = t.page_id
-      WHERE p.deleted_at IS NULL AND t.active AND t.kind <> 'fact'
+       FROM takes t JOIN pages p ON p.id = t.page_id JOIN sources s ON s.id = p.source_id
+      WHERE NOT s.archived AND p.deleted_at IS NULL AND t.active AND t.kind <> 'fact'
+        ${privacy}
         AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[]))
         AND ($2::text[] IS NULL OR t.holder = ANY($2::text[]))
         AND ($3::text IS NULL OR left(p.slug, length($3)) = $3)
         AND ($4::text IS NULL OR t.since_date >= $4)
         AND ($5::text IS NULL OR t.since_date <= $5)
-      ORDER BY p.source_id, p.slug, t.row_num`, params: [['a'], ['h'], 'people/', '2024-01-01', '2025-01-01'] }]);
+      ORDER BY p.source_id, p.slug, t.row_num`;
+
+// Master 5a597ea2db (#11642) joined the source to drop archived sources and added the caller's page and owner-only take policy.
+test('readForecastPredictions retains its master statement and bind vector', async () => {
+  const { exec, calls } = recorder([[]]);
+  await journal.readForecastPredictions(exec, { sourceIds: ['a'], holders: ['h'], about: 'people/', since: '2024-01-01', until: '2025-01-01' });
+  expect(calls).toEqual([{ text: PREDICTIONS_SQL(''), params: [['a'], ['h'], 'people/', '2024-01-01', '2025-01-01'] }]);
+});
+
+test('readForecastPredictions with excludePrivate adds master\'s page and owner-only take policy for the caller', async () => {
+  const { exec, calls } = recorder([[]]);
+  await journal.readForecastPredictions(exec, { sourceIds: null, holders: [], about: null, since: null, until: null, excludePrivate: true });
+  expect(calls).toEqual([{ text: PREDICTIONS_SQL(`AND ${privatePagesFilterForCaller('p')}${ownerOnlyTakeAllowedSql('t')}`), params: [null, [], null, null, null] }]);
 });
 
 test('readPredictionLedgerEvents retains its master statement and bind vector', async () => {
