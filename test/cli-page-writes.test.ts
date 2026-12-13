@@ -101,6 +101,7 @@ for (const backend of testBackends()) {
         ['put_page', json, '--dry_run', 'true'],
         ['put_page', json, '--dry-run=1'],
         ['put_page', json, '--dry-run', '--source', 'default', 'false'],
+        ['put_page', json, '--dry-run', '--quiet', 'false'],
         ['put_page', json, '--DRY-RUN'],
         ['--source=default', 'put_page', commit, '--dry-run=true', '--dry-run=false'],
         ['put_page', preview, '--dry-run', '--source', 'default'],

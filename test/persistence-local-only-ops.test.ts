@@ -112,6 +112,8 @@ describe('localOnly skill administration through a resident owner', () => {
     const request_id = crypto.randomUUID();
     const params = { slug, request_id, content: '# Example\n\nResident preview.\n' };
     const denied = await cli(['call', 'put_page', JSON.stringify(params), '--dry-run']);
+    const mixed = await cli(['call', 'put_page', JSON.stringify(params), '--dry-run', '--quiet', 'false']);
+    expect(mixed.code).toBe(2);
     expect({ exit: denied.code, ...JSON.parse(denied.stdout) }).toMatchObject({ exit: 2, code: 'invalid_params' });
     const preview = await call('put_page', { ...params, dry_run: true });
     expect(JSON.parse(preview.stdout)).toMatchObject({ dry_run: true, action: 'put_page' });

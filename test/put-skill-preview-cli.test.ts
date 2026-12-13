@@ -43,6 +43,7 @@ test('CLI put_skill previews refuse before changing the journal, catalog or file
     for (const args of [
       ['call', '--source', 'default', 'put_skill', on],
       ['call', 'put_skill', json, '--dry-run'],
+      ['call', 'put_skill', json, '--dry-run', '--quiet', 'false'],
       ['call', '--dry-run', 'put_skill', json],
       ['call', 'put_skill', '--dry-run', json],
       ['call', 'put_skill', off, '--dry-run=true', '--source=default'],
@@ -53,6 +54,7 @@ test('CLI put_skill previews refuse before changing the journal, catalog or file
       ['delete-skill', '--name', deletion.name, '--pack-id', pack_id, '--expected-revision', deletion.expected_revision,
         '--request-id', deletion.request_id, '--dry-run', '--dry-run=false', '--json'],
       [...flags, '--dry-run'],
+      [...flags, '--dry-run', '--quiet', 'false'],
       [...flags, '--dry-run=true', '--dry-run=false'],
     ]) {
       const result = await run(...args);

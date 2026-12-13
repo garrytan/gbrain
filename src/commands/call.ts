@@ -41,7 +41,7 @@ export async function runCall(
   // Test seam — production always uses the awaited-delivery writer (#3423).
   out: (payload: string) => Promise<void> = writeStdoutFinal,
 ) {
-  if (hasDryRunFlag(args)) {
+  if (getCliOptions().rawDryRun || hasDryRunFlag(args)) {
     return failCall('call', opError('invalid_params',
       '--dry-run is not supported by gbrain call. JSON dry_run support depends on the operation. No operation ran.',
       'Use dry_run: true inside the JSON object only if the operation documents a preview. Otherwise use a dedicated preview command.'), out);

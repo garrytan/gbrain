@@ -12,7 +12,7 @@ What failed, and can we retry it?"*
 
 ## Previewing a write
 
-`gbrain call` refuses `--dry-run` with `invalid_params` (exit 2), even after
+On the brain host, `gbrain call` refuses `--dry-run` with `invalid_params` (exit 2), even after
 the JSON argument or `--`. Older versions can ignore the flag and write.
 For an operation that supports a preview, put the option **inside** the JSON:
 
@@ -20,7 +20,8 @@ For an operation that supports a preview, put the option **inside** the JSON:
 gbrain call put_page '{"slug":"notes/example","content":"# Example","dry_run":true}'
 ```
 
-Expect `dry_run: true` in the response. Do not assume that every operation
+Expect `dry_run: true` in the response. Thin clients cannot run `gbrain call`.
+Use an authorized MCP tool that documents a preview instead. Do not assume that every operation
 supports JSON previews. For skills, use [the dedicated checks](shared-brain-skills.md#update-a-shared-skill).
 
 ## Where the reason appears
