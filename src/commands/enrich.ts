@@ -259,6 +259,9 @@ export const defaultSynthesize: SynthesizeFn = async ({ system, user, model, abo
     maxTokens: isThinkingModel(model) ? THINKING_MODEL_MAX_OUTPUT_TOKENS : 2048,
     abortSignal,
   });
+  if (res.stopReason !== 'end') {
+    throw new Error(`Incomplete synthesis (${res.stopReason}); page left unchanged`);
+  }
   return res.text;
 };
 
@@ -685,21 +688,48 @@ export async function runEnrichCore(
     };
 
     let lastFlush = 0;
-    let pool;
+    let failed = 0;
+    let firstFailure: { label: string; error: unknown } | undefined;
+    const writeRequests: WriteReceipt[] = [];
+    const flushFailures = () => {
+      if (failed === 0) return;
+      result.pages_failed = failed;
+      if (writeRequests.length) {
+        result.write_requests = writeRequests;
+        for (const receipt of writeRequests) process.stderr.write(`[enrich:${sourceId}] Write request ${receipt.request_id}: ${receipt.state}; inspect get_write_request before repeating enrichment.\n`);
+      }
+      // #2504 — pool.failures used to be write-only: an operator saw
+      // pages_failed:N with zero reason anywhere (the pricing hard-fail looked
+      // like a model/route problem). Log the first failure loud and carry it on
+      // the result so cycle/JSON consumers see WHY.
+      if (firstFailure) {
+        const fMsg = firstFailure.error instanceof Error ? firstFailure.error.message : String(firstFailure.error);
+        result.first_failure = `${firstFailure.label}: ${fMsg}`;
+        process.stderr.write(
+          `[enrich:${sourceId}] ${failed} page(s) failed; first: ${firstFailure.label}: ${fMsg}\n`,
+        );
+      }
+    };
     try {
-      pool = await runSlidingPool<EnrichCandidate>({
-      items: pending,
-      workers,
-      signal,
-      failureLabel: (c) => c.slug,
-      onItem: async (c) => {
-        await enrichOne(oneCtx, c);
-        // Periodic checkpoint flush so a crash mid-run doesn't lose progress.
-        if (!dryRun && done.size - lastFlush >= CHECKPOINT_FLUSH_EVERY) {
-          lastFlush = done.size;
-          await recordCompleted(engine, cpKey, [...done]);
-        }
-      },
+      await runSlidingPool<EnrichCandidate>({
+        items: pending,
+        workers,
+        signal,
+        failureLabel: (c) => c.slug,
+        onError: (err, c) => {
+          failed++;
+          firstFailure ??= { label: c.slug, error: err };
+          if (err instanceof OperationError && err.writeRequest) writeRequests.push(err.writeRequest);
+          return 'continue';
+        },
+        onItem: async (c) => {
+          await enrichOne(oneCtx, c);
+          // Periodic checkpoint flush so a crash mid-run doesn't lose progress.
+          if (!dryRun && done.size - lastFlush >= CHECKPOINT_FLUSH_EVERY) {
+            lastFlush = done.size;
+            await recordCompleted(engine, cpKey, [...done]);
+          }
+        },
       });
     } catch (err) {
       // P2#1 (codex): BudgetExhausted aborts the pool and propagates. Flush the
@@ -710,26 +740,8 @@ export async function runEnrichCore(
         await recordCompleted(engine, cpKey, [...done]);
       }
       throw err;
-    }
-
-    result.pages_failed = pool.errored;
-    const writeRequests = pool.failures.flatMap(f => f.error instanceof OperationError && f.error.writeRequest ? [f.error.writeRequest] : []);
-    if (writeRequests.length) {
-      result.write_requests = writeRequests;
-      for (const receipt of writeRequests) process.stderr.write(`[enrich:${sourceId}] Write request ${receipt.request_id}: ${receipt.state}; inspect get_write_request before repeating enrichment.\n`);
-    }
-
-    // #2504 — pool.failures used to be write-only: an operator saw
-    // pages_failed:N with zero reason anywhere (the pricing hard-fail looked
-    // like a model/route problem). Log the first failure loud and carry it on
-    // the result so cycle/JSON consumers see WHY.
-    if (pool.failures.length > 0) {
-      const f = pool.failures[0];
-      const fMsg = f.error instanceof Error ? f.error.message : String(f.error);
-      result.first_failure = `${f.label}: ${fMsg}`;
-      process.stderr.write(
-        `[enrich:${sourceId}] ${pool.errored} page(s) failed; first: ${f.label}: ${fMsg}\n`,
-      );
+    } finally {
+      flushFailures();
     }
 
     if (!dryRun) {
