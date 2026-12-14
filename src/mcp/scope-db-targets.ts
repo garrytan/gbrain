@@ -3,23 +3,28 @@ import { isOwnerOnlySourceConfig } from '../core/access/owner-only.ts';
 import { decodeDeepResearchId } from '../core/deep-research-id.ts';
 import { inspectSlugLineAnchor } from '../core/line-anchors.ts';
 import { isPrivatePage } from '../core/search/private-visibility.ts';
-import { isSharedSkillAudienceAllowed, type SharedSkillAudienceFilter } from '../core/shared-skills/model.ts';
+import { parseSkillPrivacyFrontmatter } from '../core/shared-skills/manifest.ts';
+import { approvedFiles, isSharedSkillAudienceAllowed, type SharedSkillAudienceFilter } from '../core/shared-skills/model.ts';
 import {
   readScopedEntityCandidates,
-  readScopedSkillRevisionAvailable,
+  readScopedSkillRevision,
   readScopedSkillTargets,
 } from '../core/engine-sql/shared-skills-resolve.ts';
 
 export const SKILL_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,127}$/;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const ENTITY_NAMES_MAX = 50;
 
 export const PAGE_SLUG_TARGET_OPS: ReadonlySet<string> = new Set([
+  'get_tags',
+  'get_links',
   'get_backlinks',
+  'traverse_graph',
   'get_timeline',
   'entity_timeline',
   'find_conflicts',
   'get_versions',
-  'list_tags',
+  'get_chunks',
 ]);
 
 export interface ParsedQualifiedSkill {
@@ -167,6 +172,7 @@ async function isPublishSkillsEnabled(engine: BrainEngine, config?: { mcp?: { pu
 
 async function resolveScopedDbSkillTarget(
   engine: BrainEngine,
+  toolName: 'get_skill' | 'get_skill_asset',
   params: Record<string, unknown>,
   grant: { namespace_id: string; agent_id: string; skill_audience?: SharedSkillAudienceFilter },
   liveSources: readonly string[],
@@ -174,6 +180,10 @@ async function resolveScopedDbSkillTarget(
   publishEnabled: boolean,
 ): Promise<ScopedDbResourceState | null> {
   if (!publishEnabled) return null;
+  if (toolName === 'get_skill_asset') {
+    if (typeof params.revision !== 'string' || !UUID_RE.test(params.revision)) return null;
+    if (typeof params.path !== 'string' || params.path.length === 0) return null;
+  }
   const parsedQid = typeof params.qualified_id === 'string' ? parseQualifiedSkillStrict(params.qualified_id) : null;
   if (params.qualified_id !== undefined && !parsedQid) return null;
   const selectorSource = parsedQid?.sourceId ?? (typeof params.source_id === 'string' ? params.source_id : null);
@@ -209,27 +219,52 @@ async function resolveScopedDbSkillTarget(
   });
   if (matches.length !== 1) return null;
   const target = matches[0]!;
-  let resolvedRevision = target.revision;
-  if (typeof params.revision === 'string' && params.revision.length > 0) {
-    if (UUID_RE.test(params.revision)) {
-      const exists = await readScopedSkillRevisionAvailable(engine, {
-        sourceId: target.source_id,
-        sourceIncarnation: target.source_incarnation,
-        packId: target.pack_id,
-        name: target.name,
-        revision: params.revision,
-      });
-      resolvedRevision = exists ? params.revision : `__unavailable__:${target.revision}`;
-    } else {
-      resolvedRevision = `__unavailable__:${target.revision}`;
-    }
+  const policy = target.current_policy ?? legacyPol;
+  const requestedRev = typeof params.revision === 'string' && params.revision.length > 0 ? params.revision : null;
+  if (requestedRev !== null && !UUID_RE.test(requestedRev)) {
+    return toolName === 'get_skill_asset' ? null : {
+      exists: true,
+      namespace_id: grant.namespace_id,
+      source_id: target.source_id,
+      qualified_id: formatQualifiedSkillId(target),
+      revision: `__unavailable__:${target.revision}`,
+    };
+  }
+  const revToLoad = requestedRev ?? target.revision;
+  const revRow = await readScopedSkillRevision(engine, {
+    sourceId: target.source_id,
+    sourceIncarnation: target.source_incarnation,
+    packId: target.pack_id,
+    name: target.name,
+    revision: revToLoad,
+  });
+  if (!revRow || revRow.deleted) {
+    if (toolName === 'get_skill_asset' || requestedRev === null) return null;
+    return {
+      exists: true,
+      namespace_id: grant.namespace_id,
+      source_id: target.source_id,
+      qualified_id: formatQualifiedSkillId(target),
+      revision: `__unavailable__:${target.revision}`,
+    };
+  }
+  if (revRow.metadata.private) return null;
+  if (!revRow.metadata.audience.some(a => isSharedSkillAudienceAllowed(a, policy, principal, audienceFilter))) return null;
+  const approved = approvedFiles(revRow.files, policy, principal, audienceFilter);
+  const main = approved.find(f => f.path === `skills/${target.name}/SKILL.md`);
+  if (!main) return null;
+  const mainBody = Buffer.from(main.content, 'base64').toString('utf8');
+  if (parseSkillPrivacyFrontmatter(mainBody).private) return null;
+  if (toolName === 'get_skill_asset') {
+    const asset = approved.find(f => f.path === params.path);
+    if (!asset) return null;
   }
   return {
     exists: true,
     namespace_id: grant.namespace_id,
     source_id: target.source_id,
     qualified_id: formatQualifiedSkillId(target),
-    revision: resolvedRevision,
+    revision: revRow.revision,
   };
 }
 
@@ -309,9 +344,16 @@ export async function resolveScopedDbTarget(
     const targetSources = explicitTargetSources(params, liveSources);
     const refs: string[] = [];
     if (Array.isArray(params.names) && params.names.length > 0 && params.name === undefined) {
+      if (params.names.length > ENTITY_NAMES_MAX) return { checked: true, resource: null };
+      const seen = new Set<string>();
       for (const n of params.names) {
         if (typeof n !== 'string' || n.trim().length === 0) return { checked: true, resource: null };
-        refs.push(n.trim());
+        const trimmed = n.trim();
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          refs.push(trimmed);
+        }
       }
     } else if (typeof params.name === 'string' && params.name.trim().length > 0) {
       refs.push(params.name.trim());
@@ -354,7 +396,7 @@ export async function resolveScopedDbTarget(
 
   if (toolName === 'get_skill' || toolName === 'get_skill_asset') {
     const enabled = await isPublishSkillsEnabled(engine, config);
-    const skillRes = await resolveScopedDbSkillTarget(engine, params, grant, liveSources, allowedSkillIds, enabled);
+    const skillRes = await resolveScopedDbSkillTarget(engine, toolName, params, grant, liveSources, allowedSkillIds, enabled);
     return { checked: true, resource: skillRes };
   }
 

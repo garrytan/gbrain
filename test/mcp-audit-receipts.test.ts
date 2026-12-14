@@ -269,6 +269,7 @@ describe('async-batched relay_audit sink and MCP non-exposure', () => {
     await Promise.all([sink.close(), sink.close()]);
     expect(sink.stats().errors).toBe(1);
     expect(sink.stats().written).toBe(1);
+    expect(sink.stats().dropped).toBe(1);
     expect(sink.record({
       namespace_id: 'a'.repeat(32),
       agent_id: 'w',
@@ -279,6 +280,36 @@ describe('async-batched relay_audit sink and MCP non-exposure', () => {
       code: 'OK',
       latency_ms: 3,
     })).toBe(false);
-    expect(sink.stats().dropped).toBe(1);
+    expect(sink.stats().dropped).toBe(2);
+
+    // Fallback stderr warning when onError is omitted and writeBatch fails (red-team#7)
+    const stderrChunks: string[] = [];
+    const origWrite = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((chunk: string | Uint8Array) => {
+      stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      const noErrSink = createRelayAuditSink({
+        maxBatchSize: 2,
+        flushIntervalMs: 10,
+        writer: { async writeBatch() { throw new Error('disk full'); } },
+      });
+      noErrSink.record({
+        namespace_id: 'a'.repeat(32), agent_id: 'w', grant_id: 'b'.repeat(32),
+        token_sha256: 'c'.repeat(64), tool: 'get_page', outcome: 'allow', code: 'OK', latency_ms: 1,
+      });
+      noErrSink.record({
+        namespace_id: 'a'.repeat(32), agent_id: 'w', grant_id: 'b'.repeat(32),
+        token_sha256: 'c'.repeat(64), tool: 'get_page', outcome: 'allow', code: 'OK', latency_ms: 2,
+      });
+      await noErrSink.close();
+      expect(noErrSink.stats().errors).toBe(1);
+      expect(noErrSink.stats().dropped).toBe(2);
+      expect(stderrChunks.join('')).toContain('2 records dropped');
+      expect(stderrChunks.join('')).toContain('disk full');
+    } finally {
+      process.stderr.write = origWrite;
+    }
   });
 });

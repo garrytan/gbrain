@@ -75,7 +75,7 @@ import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanRe
 import { withRemoteCaller } from '../core/remote-caller.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
-import { budgetMcpRecallResult } from './recall-inline-budget.ts'; import { currentScopedGrant, dispatchScopedToolCall, type ScopedGrantContext } from './scope-middleware.ts';
+import { budgetMcpRecallResult } from './recall-inline-budget.ts'; import { currentScopedGrant, dispatchScopedToolCall, scopeRefusalForEngine, type ScopedGrantContext } from './scope-middleware.ts';
 
 // WP3: normalization + validation moved to validate-params.ts (direct unit
 // surface). Re-exported here so existing imports/tests keep working.
@@ -1022,8 +1022,8 @@ export async function dispatchToolCall(
   // GBRA-498: a room declaration only marks the answer; its argument is taken out here, before any validation,
   // handler, cache, retry call or stored write intent sees it, and a trusted local caller's is ignored.
   // An engine without `access_control` (the Rust engine) answers only the trusted local caller (mcp/engine-access-refusal.ts).
+  const accessRefusal = remoteAccessRefusal(engine, name, opts.remote); if (accessRefusal) return opts.scopedGrant ? scopeRefusalForEngine(opts.scopedGrant, name) : errorResult(accessRefusal, opts, { op: name });
   if (opts.scopedGrant) return dispatchScopedToolCall(engine, name, params, opts, dispatchToolCall);
-  const accessRefusal = remoteAccessRefusal(engine, name, opts.remote); if (accessRefusal) return errorResult(accessRefusal, opts, { op: name });
   const roomRead = readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
   params = roomRead.args;
   const roomDeclaration = opts.remote === false ? undefined : roomRead.declaration ?? undefined;
@@ -1065,7 +1065,7 @@ export async function dispatchToolCall(
       // GST-3747: a read from a key bound to another member that reads the federated floor drops other members' personal sources too.
       else if (readOnly || op?.scope === 'read') scoped = await memberFloorScope(engine, resolved, async () => boundMemberId(await boundIdentity(engine, opts.auth, opts.transport, opts.transport === 'stdio' && !opts.auth ? opts.stdioMember : undefined)));
       if (roomDeclaration) scoped = { ...scoped, roomDeclaration, roomAttested: !!attested?.actor };
-      if (opts.enforcedMember) access = { ...access, hidePrivate: true, owner: false, privateReadableSources: [] };
+      if (opts.enforcedMember || currentScopedGrant()) access = { ...access, hidePrivate: true, owner: false, privateReadableSources: [], ...(currentScopedGrant() ? { remotePolicy: { ...(access.remotePolicy ?? { restricted: true }), privacyRelaxed: false } } : {}) };
       // GST-363: on a brain that serves several people, a read from a connection bound to nobody is refused (or, in its grace, noticed) before any work.
       // An op this connection cannot reach (hidden by its surface, localOnly off stdio, or cliOnly over MCP) keeps its own refusal instead.
       const reachable = !!op && (!opts.allowedOps || opts.allowedOps.has(name)) && (!op.localOnly || opts.transport === 'stdio') && !op.cliOnly;

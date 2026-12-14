@@ -66,14 +66,20 @@ export async function readBoundedStreamBody(
       req.removeListener('aborted', onError);
       resolve(outcome);
     };
-    const timer = setTimeout(() => finish({ status: 'timeout' }), Math.max(1, timeoutMs));
+    const abortStream = () => {
+      req.on('error', () => {});
+      req.destroy();
+    };
+    const timer = setTimeout(() => {
+      abortStream();
+      finish({ status: 'timeout' });
+    }, Math.max(1, timeoutMs));
     timer.unref?.();
     const onData = (chunk: Buffer | string) => {
       const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
       total += buf.byteLength;
       if (total > bodyCap) {
-        req.pause();
-        req.resume();
+        abortStream();
         finish({ status: 'too_large', bytes: total });
         return;
       }

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 353690,
-    "stdoutSha256": "0b9ab81fff6c741b455f73e1bbfc68f31523227899993651e311afacef0da22e",
+    "stdoutBytes": 353971,
+    "stdoutSha256": "e9676d68a01c5d58caee481f25364390277d42250466b8e4691064bad8ee79f0",
     "toolNames": [
       "remember",
       "entity",
@@ -3710,6 +3710,7 @@
           "include_explain": "boolean?",
           "limit": "number?",
           "query": "string",
+          "schema_version": "number?",
           "source_id": "string?"
         },
         "required_scopes": [],
@@ -3717,6 +3718,11 @@
           "properties": {
             "audience": {
               "description": "Optional audience filter: readers, others, or all.",
+              "enum": [
+                "readers",
+                "others",
+                "all"
+              ],
               "type": "string"
             },
             "include_explain": {
@@ -3730,6 +3736,10 @@
             "query": {
               "description": "Task description to match against authorized v2 shared skills.",
               "type": "string"
+            },
+            "schema_version": {
+              "description": "Shared skills schema version (must be 2 when supplied).",
+              "type": "number"
             },
             "source_id": {
               "description": "Optional single authorized source id filter.",

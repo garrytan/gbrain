@@ -695,8 +695,7 @@ function refuseDependentWidening(sourceId: string, rebuilt: Array<{ name: string
     for (const file of dependent.files) {
       const prior = was?.files.find(candidate => candidate.path === file.path);
       if (!prior) continue;
-      // 'readers' covers every principal (policy.ts approvedFiles), so a file already published to readers cannot widen.
-      const widens = !prior.audience.includes('readers') && file.audience.some(audience => !prior.audience.includes(audience));
+      const widens = file.audience.some(audience => !audienceCovers(prior.audience, audience));
       if (!widens && file.file_class === prior.file_class) continue;
       conflicted = true; paths.add(file.path);
       reasons.push(widens ? `skills/${dependent.name} would publish ${file.path} to a wider audience`
@@ -719,20 +718,37 @@ const bounded = (items: string[], separator = '; ') => items.slice(0, 3).join(se
  * file's own audience admit the caller under the source policy's approved audiences, and never shows a private skill to a
  * remote caller (catalog.ts).
  */
+const isBroadAudience = (audience: string): boolean => audience === 'readers' || audience === 'others';
+
+function audienceCovers(audiences: ReadonlySet<string> | readonly string[], target: string): boolean {
+  const has = (a: string) => Array.isArray(audiences) ? audiences.includes(a) : (audiences as ReadonlySet<string>).has(a);
+  return has(target) || (!isBroadAudience(target) && (has('readers') || has('others')));
+}
+
+function overlap(left: string[], right: string[]): string[] {
+  if (!left.length || !right.length) return [];
+  const out = new Set<string>();
+  const leftBroad = left.some(isBroadAudience);
+  const rightBroad = right.some(isBroadAudience);
+  for (const a of left) {
+    if (isBroadAudience(a)) {
+      if (right.includes(a)) out.add(a);
+      else if (rightBroad) out.add('others');
+    } else if (right.includes(a) || rightBroad) {
+      out.add(a);
+    }
+  }
+  for (const a of right) {
+    if (!isBroadAudience(a) && (left.includes(a) || leftBroad)) out.add(a);
+  }
+  return [...out];
+}
+
 function effectiveAudience(metadata: Pick<SkillMetadata, 'private' | 'audience'>, file: Pick<StoredSkillFile, 'audience'>, approved: string[]): string[] {
   if (metadata.private) return [];
   const skill = metadata.audience.filter(audience => approved.includes(audience));
   const own = file.audience.filter(audience => approved.includes(audience));
-  if (skill.includes('readers')) return own;
-  if (own.includes('readers')) return skill;
-  return own.filter(audience => skill.includes(audience));
-}
-
-/** The callers both audiences admit, where 'readers' admits every principal (policy.ts approvedFiles). */
-function overlap(left: string[], right: string[]): string[] {
-  if (left.includes('readers')) return right;
-  if (right.includes('readers')) return left;
-  return left.filter(audience => right.includes(audience));
+  return overlap(skill, own);
 }
 
 type Holder = { name: string; files: Array<Pick<StoredSkillFile, 'path' | 'audience'>>; metadata: Pick<SkillMetadata, 'private' | 'audience'> };
@@ -759,7 +775,7 @@ function exposureCandidates(affected: Holder[], sealed: StoredSkillRevision[], a
       overlap(effectiveAudience(was!.metadata, file, approved), effectiveAudience(skill.metadata, now, approved)).forEach(a => entry(file.path).prior.add(a));
     }
   }
-  for (const [path, { prior, after }] of found) if (prior.has('readers') || [...after].every(a => prior.has(a))) found.delete(path);
+  for (const [path, { prior, after }] of found) if ([...after].every(a => audienceCovers(prior, a))) found.delete(path);
   return found;
 }
 
@@ -796,16 +812,12 @@ async function refuseHiddenExposure(engine: BrainEngine, sourceId: string, incar
     const keeps = (skill: Holder) => skill.files.some(file => file.path === path);
     const reach = (skills: Holder[]) => skills.flatMap(skill => skill.files.filter(file => file.path === path).flatMap(file => effectiveAudience(skill.metadata, file, approved)));
     for (const a of reach(unchanged)) prior.add(a);
-    // 'readers' covers every principal (policy.ts approvedFiles), so a file some holder already shows to readers cannot widen.
-    if (prior.has('readers')) continue;
-    // Every skill that held the file and keeps it, whether this publication changes it or not. A new reach is authorized
-    // only as far as each of them now shows the file, so a skill that keeps hiding it limits every other skill's gain,
-    // including a skill in the same batch, while a sole holder may still widen its own publication.
+    if ([...after].every(a => audienceCovers(prior, a))) continue;
     const keepers = [...affected.filter(skill => sealedHolds(skill.name) && keeps(skill)), ...unchanged.filter(keeps)];
     if (!keepers.length) continue;
     const shown = (skill: Holder) => new Set(reach([skill]));
-    const covers = (audiences: Set<string>, a: string) => audiences.has('readers') || audiences.has(a);
-    const common = keepers.map(shown).reduce((left, right) => left.has('readers') ? right : new Set([...left].filter(a => covers(right, a))));
+    const covers = (audiences: Set<string>, a: string) => audienceCovers(audiences, a);
+    const common = keepers.map(shown).reduce((left, right) => new Set(overlap([...left], [...right])));
     const authorized = new Set([...prior, ...common]);
     if ([...after].every(a => covers(authorized, a))) continue;
     const remaining = keepers.filter(skill => [...after].some(a => !covers(shown(skill), a)));

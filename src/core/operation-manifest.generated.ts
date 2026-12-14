@@ -3315,12 +3315,22 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "audience": {
         "type": "string",
+        "enum": [
+          "readers",
+          "others",
+          "all"
+        ],
         "description": "Optional audience filter: readers, others, or all.",
         "fullSurfaceOnly": true
       },
       "include_explain": {
         "type": "boolean",
         "description": "Include matched fields, matched terms, and per-caller IDF terms.",
+        "fullSurfaceOnly": true
+      },
+      "schema_version": {
+        "type": "number",
+        "description": "Shared skills schema version (must be 2 when supplied).",
         "fullSurfaceOnly": true
       }
     },

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, test, expect } from 'bun:test';
 import { resetPgliteStateNarrow } from './helpers/reset-pglite.ts';
+import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operations } from '../src/core/operations.ts';
@@ -16,6 +17,7 @@ import {
   ScopedAttemptBudget,
   checkScopedHttpBodyBytes,
   createInMemoryScopedGrantStore,
+  createScopedHttpPreAuthMiddleware,
   enforceScopedToolCall,
   evaluateScopedAuthz,
   extractHeaderBearerToken,
@@ -25,6 +27,7 @@ import {
   isOpaqueId128,
   isToolAllowedByScopedGrant,
   matchesScopedSkillId,
+  validateScopedGrantPolicy,
   type ScopedCapabilityGrant,
   type ScopedResourceState,
 } from '../src/mcp/scope-middleware.ts';
@@ -619,7 +622,48 @@ describe('Minimal Rescope live PGLite blockers & fail-closed refusals (B1-B12)',
       expect(callDenyJson.result.isError).toBe(true);
       expect(JSON.parse(callDenyJson.result.content[0]!.text).code).toBe('DENIED');
 
-      // 7. Unscoped missing-auth request falls through to standard OAuth bearer challenge (401 with WWW-Authenticate)
+      // 7. Oversized HTTP response sets Connection: close (red-team#5)
+      expect(overRes.headers.get('connection')?.toLowerCase()).toBe('close');
+
+      // 8. Empty scoped POST /mcp body returns sanitized 403 DENIED + audit record (red-team#5)
+      const emptyRes = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${tok}` },
+        body: '',
+      });
+      expect(emptyRes.status).toBe(403);
+      expect(emptyRes.headers.get('cache-control')).toBe(CACHE_CONTROL_NO_STORE);
+      expect((await emptyRes.json() as { code: string }).code).toBe('DENIED');
+
+      // 9. Scoped HTTP rejects x-qm-actor, x-qm-audience, and resources/list fail-closed via JSON-RPC DENIED (specialist-batched#7)
+      const actorHdrRes = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${tok}`, 'x-qm-actor': 'member-1' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/list' }),
+      });
+      expect(actorHdrRes.headers.get('cache-control')).toBe(CACHE_CONTROL_NO_STORE);
+      const actorPayload = parseMcpPayload(await actorHdrRes.text()) as { error?: { data?: { code?: string }; message?: string } };
+      expect(actorPayload.error?.data?.code ?? actorPayload.error?.message).toContain('DENIED');
+
+      const audHdrRes = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${tok}`, 'x-qm-audience': 'member-1' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/list' }),
+      });
+      expect(audHdrRes.headers.get('cache-control')).toBe(CACHE_CONTROL_NO_STORE);
+      const audPayload = parseMcpPayload(await audHdrRes.text()) as { error?: { data?: { code?: string }; message?: string } };
+      expect(audPayload.error?.data?.code ?? audPayload.error?.message).toContain('DENIED');
+
+      const resourcesRes = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${tok}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'resources/list' }),
+      });
+      expect(resourcesRes.headers.get('cache-control')).toBe(CACHE_CONTROL_NO_STORE);
+      const resourcesPayload = parseMcpPayload(await resourcesRes.text()) as { error?: { data?: { code?: string }; message?: string } };
+      expect(resourcesPayload.error?.data?.code ?? resourcesPayload.error?.message).toContain('DENIED');
+
+      // 10. Unscoped missing-auth request falls through to standard OAuth bearer challenge (401 with WWW-Authenticate)
       const unscopedRes = await fetch(`${baseUrl}/mcp`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
@@ -628,13 +672,179 @@ describe('Minimal Rescope live PGLite blockers & fail-closed refusals (B1-B12)',
       expect(unscopedRes.status).toBe(401);
       expect(unscopedRes.headers.get('www-authenticate')).toContain('Bearer');
 
+      // 11. strictScopedOnly middleware rejects missing/unknown bearer with sanitized 401/403 + no-store (specialist-batched#7)
+      const strictApp = express();
+      strictApp.post('/strict', createScopedHttpPreAuthMiddleware({ grantStore, auditSink, strictScopedOnly: true }), (_req, res) => { res.json({ ok: true }); });
+      const strictSrv = strictApp.listen(0, '127.0.0.1');
+      try {
+        const sPort = (strictSrv.address() as AddressInfo).port;
+        const noAuth = await fetch(`http://127.0.0.1:${sPort}/strict`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        expect(noAuth.status).toBe(401);
+        expect(noAuth.headers.get('cache-control')).toBe(CACHE_CONTROL_NO_STORE);
+        expect((await noAuth.json() as { code: string }).code).toBe('UNAUTHORIZED');
+        const badAuth = await fetch(`http://127.0.0.1:${sPort}/strict`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer unknown-strict-tok' }, body: '{}' });
+        expect(badAuth.status).toBe(401);
+        expect(badAuth.headers.get('cache-control')).toBe(CACHE_CONTROL_NO_STORE);
+        expect((await badAuth.json() as { code: string }).code).toBe('REVOKED');
+      } finally {
+        await new Promise<void>(resolve => strictSrv.close(() => resolve()));
+      }
+
       await auditSink.flush();
-      expect(auditEvents.length).toBeGreaterThanOrEqual(5);
+      expect(auditEvents.length).toBeGreaterThanOrEqual(8);
       expect(auditEvents.some(e => e.tool === 'get_page' && e.outcome === 'allow')).toBe(true);
       expect(auditEvents.some(e => e.tool === 'put_page' && e.outcome === 'deny')).toBe(true);
+      expect(auditEvents.some(e => e.tool === 'http/preauth' && e.code === 'DENIED' && e.result_bytes === 0)).toBe(true);
     } finally {
       if (server) await new Promise<void>(resolve => server!.close(() => resolve()));
       await auditSink.close();
     }
+  });
+
+  test('Pass 1 security regressions: remote_private_pages isolation, get_tags/get_links/traverse_graph/get_chunks Step 4, entity names<=50, recall private-fact oracle, sanitized whoami, allow_owner_only rejection, engine access_control check, ambient opts strip, and per-namespace budget isolation', async () => {
+    await engine.executeRaw("INSERT INTO sources(id, name) VALUES('src-b', 'Source B') ON CONFLICT (id) DO NOTHING");
+    const pubPage = await engine.putPage('public/garden', {
+      title: 'Garden Notes', type: 'note',
+      compiled_truth: 'Tomatoes need morning sun and weekly compost.', timeline: '',
+      frontmatter: { title: 'Garden Notes', type: 'note' },
+    }, { sourceId: 'default' });
+    await engine.putPage('private/secret-journal', {
+      title: 'Private Journal', type: 'note',
+      compiled_truth: 'Confidential diary entry with keyword garden.', timeline: '',
+      frontmatter: { title: 'Private Journal', type: 'note', visibility: 'private' },
+    }, { sourceId: 'default' });
+    await engine.putPage('foreign/other-doc', {
+      title: 'Other Source Doc', type: 'note',
+      compiled_truth: 'Foreign source content.', timeline: '',
+      frontmatter: { title: 'Other Source Doc', type: 'note' },
+    }, { sourceId: 'src-b' });
+    // Insert a world-visibility fact attached to the private entity page (red-team#1)
+    await engine.executeRaw(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, source_markdown_slug)
+       VALUES ('default', 'private/secret-journal', 'World fact referencing private entity', 'fact', 'world', 'manual', 'private/secret-journal')`,
+    );
+
+    const tok = freshBearer('sec-regress');
+    const budget = new ScopedAttemptBudget(64, 16);
+    const grant = makeGrant(tok, {
+      allowed_tools: ['get_page', 'get_chunks', 'get_tags', 'get_links', 'traverse_graph', 'list_pages', 'find_pages', 'search_exact', 'resolve_slugs', 'search', 'query', 'entity', 'recall', 'whoami'],
+      allowed_source_ids: ['default'],
+      max_reads: 20,
+    });
+    const store = createInMemoryScopedGrantStore([grant], { budget });
+    const budgetKey = `${grant.token_sha256}:${grant.grant_id}`;
+    const call = (tool: string, args: Record<string, unknown>, extraOpts: Record<string, unknown> = {}) =>
+      dispatchToolCall(engine, tool, args, {
+        remote: true,
+        transport: 'http',
+        ...extraOpts,
+        scopedGrant: { tokenSha256: grant.token_sha256, grantStore: store, budget },
+      });
+
+    // 1. Host-wide remote_private_pages=visible + GBRAIN_REMOTE_PRIVATE_PAGES=1 NEVER expose private pages to scoped grants (specialist-batched#3 + Capy high)
+    await engine.setConfig('search.remote_private_pages', 'visible');
+    const prevHatch = process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+    process.env.GBRAIN_REMOTE_PRIVATE_PAGES = '1';
+    try {
+      const listRes = JSON.parse((await call('list_pages', { source_id: 'default' })).content[0]!.text) as { pages?: { slug: string }[] };
+      expect((listRes.pages ?? []).map(p => p.slug)).not.toContain('private/secret-journal');
+      const findRes = JSON.parse((await call('find_pages', { query: 'secret-journal', source_id: 'default' })).content[0]!.text) as { pages?: { slug: string }[]; matches?: { slug: string }[] };
+      expect(JSON.stringify(findRes)).not.toContain('private/secret-journal');
+      const exactRes = JSON.parse((await call('search_exact', { query: 'Confidential diary', source_id: 'default' })).content[0]!.text);
+      expect(JSON.stringify(exactRes)).not.toContain('Confidential diary');
+      const slugsRes = JSON.parse((await call('resolve_slugs', { query: 'secret-journal', source_id: 'default' })).content[0]!.text);
+      expect(JSON.stringify(slugsRes)).not.toContain('private/secret-journal');
+      const chunksPriv = await call('get_chunks', { slug: 'private/secret-journal' });
+      expect(chunksPriv.isError).toBe(true);
+      expect(JSON.parse(chunksPriv.content[0]!.text).code).toBe('DENIED');
+    } finally {
+      if (prevHatch === undefined) delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
+      else process.env.GBRAIN_REMOTE_PRIVATE_PAGES = prevHatch;
+      await engine.setConfig('search.remote_private_pages', 'hidden');
+    }
+
+    // 2. get_tags, get_links, traverse_graph, get_chunks enforce Step 4 DB checks (0 budget burned on foreign/private; 409 on stale revision) (specialist-batched#2)
+    const usedBefore = budget.readsUsed(budgetKey);
+    for (const opName of ['get_tags', 'get_links', 'traverse_graph', 'get_chunks'] as const) {
+      const foreignDeny = await call(opName, { slug: 'foreign/other-doc', expected_revision: 'stale-rev' });
+      expect(foreignDeny.isError).toBe(true);
+      expect(JSON.parse(foreignDeny.content[0]!.text).code).toBe('DENIED');
+      const privDeny = await call(opName, { slug: 'private/secret-journal', expected_revision: 'stale-rev' });
+      expect(privDeny.isError).toBe(true);
+      expect(JSON.parse(privDeny.content[0]!.text).code).toBe('DENIED');
+      const staleAuthorized = await call(opName, { slug: 'public/garden', expected_revision: 'definitely-stale' });
+      expect(staleAuthorized.isError).toBe(true);
+      expect(JSON.parse(staleAuthorized.content[0]!.text).code).toBe('REVISION_MISMATCH');
+    }
+    expect(budget.readsUsed(budgetKey)).toBe(usedBefore);
+    const snap = await engine.readPageSnapshot('public/garden', { sourceIds: ['default'], excludePrivate: true });
+    expect(snap).not.toBeNull();
+    const okTags = await call('get_tags', { slug: 'public/garden', expected_revision: snap!.revision });
+    expect(okTags.isError ?? false).toBe(false);
+    expect(pubPage.slug).toBe('public/garden');
+
+    // 3. entity caps params.names <= 50 before querying (0 budget burned) (specialist-batched#4)
+    const usedBeforeEntity = budget.readsUsed(budgetKey);
+    const tooManyNames = await call('entity', { names: Array.from({ length: 51 }, (_, i) => `n-${i}`) });
+    expect(tooManyNames.isError).toBe(true);
+    expect(JSON.parse(tooManyNames.content[0]!.text).code).toBe('DENIED');
+    expect(budget.readsUsed(budgetKey)).toBe(usedBeforeEntity);
+
+    // 4. recall on private entity with a world fact fails Step 4 with 403 DENIED and 0 budget burned (red-team#1)
+    const usedBeforeRecall = budget.readsUsed(budgetKey);
+    const privRecall = await call('recall', { entity: 'private/secret-journal', expected_revision: 'stale' });
+    expect(privRecall.isError).toBe(true);
+    expect(JSON.parse(privRecall.content[0]!.text).code).toBe('DENIED');
+    expect(budget.readsUsed(budgetKey)).toBe(usedBeforeRecall);
+
+    // 5. Scoped whoami returns ONLY sanitized scoped contract (no readiness/shared/grant_diagnosis/write_source) (red-team#3)
+    const whoamiRes = await call('whoami', {});
+    expect(whoamiRes.isError ?? false).toBe(false);
+    const whoamiJson = JSON.parse(whoamiRes.content[0]!.text) as Record<string, unknown>;
+    expect(whoamiJson.transport).toBe('scoped');
+    expect(whoamiJson.namespace_id).toBe(grant.namespace_id);
+    expect(whoamiJson.write_source).toBeNull();
+    expect(whoamiJson.read_only).toBe(true);
+    expect(whoamiJson.readiness).toBeUndefined();
+    expect(whoamiJson.shared).toBeUndefined();
+    expect(whoamiJson.grant_diagnosis).toBeUndefined();
+    expect(whoamiJson.access).toBeUndefined();
+
+    // 6. allow_owner_only: true fails closed in validateScopedGrantPolicy (specialist-batched#6)
+    const ownerTok = freshBearer('owner-only-grant');
+    const ownerGrant = makeGrant(ownerTok, { allow_owner_only: true });
+    expect(validateScopedGrantPolicy(ownerGrant)).toBe(false);
+
+    // 7. Ambient opts.actor / onBehalfOf / room are stripped on programmatic scoped dispatch (red-team#4)
+    const strippedOk = await call('get_page', { slug: 'public/garden' }, {
+      actor: { header: 'spoofed-actor' },
+      onBehalfOf: 'member:owner',
+      room: 'room-1',
+    });
+    expect(strippedOk.isError ?? false).toBe(false);
+
+    // 8. Engine without access_control returns sanitized 403 DENIED before Step 4 / budget (red-team#4)
+    const noAcEngine = Object.assign(Object.create(engine), { capabilities: new Set<string>() });
+    const usedBeforeNoAc = budget.readsUsed(budgetKey);
+    const noAcRes = await dispatchToolCall(noAcEngine, 'get_page', { slug: 'public/garden' }, {
+      remote: true,
+      transport: 'http',
+      scopedGrant: { tokenSha256: grant.token_sha256, grantStore: store, budget },
+    });
+    expect(noAcRes.isError).toBe(true);
+    expect(JSON.parse(noAcRes.content[0]!.text).code).toBe('DENIED');
+    expect(budget.readsUsed(budgetKey)).toBe(usedBeforeNoAc);
+
+    // 9. Per-namespace budget isolation + revocation eviction (red-team#6)
+    const isoBudget = new ScopedAttemptBudget(32, 8);
+    for (let i = 0; i < 8; i++) {
+      expect(isoBudget.consumeRead(`noisy:${i}`, 1, { namespaceId: 'ns-noisy', grantId: `g-${i}` })).toBe(true);
+    }
+    expect(isoBudget.consumeRead('noisy:overflow', 1, { namespaceId: 'ns-noisy', grantId: 'g-overflow' })).toBe(false);
+    // Unrelated namespace is NOT starved by ns-noisy!
+    expect(isoBudget.consumeRead('clean:0', 1, { namespaceId: 'ns-clean', grantId: 'g-clean' })).toBe(true);
+    // Revoking g-0 frees slot for ns-noisy
+    expect(isoBudget.evictGrant('g-0')).toBe(1);
+    expect(isoBudget.consumeRead('noisy:recovered', 1, { namespaceId: 'ns-noisy', grantId: 'g-rec' })).toBe(true);
   });
 });

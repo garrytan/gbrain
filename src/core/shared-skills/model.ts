@@ -139,6 +139,17 @@ export function isSharedSkillAudienceAllowed(
 }
 
 /** Combine an optional grant-level audience pin with an optional per-call audience filter (narrow-only). */
+export function approvedFiles(
+  files: StoredSkillFile[],
+  policy: SharedSkillPolicy,
+  principal: string,
+  audienceFilter: SharedSkillAudienceFilter = 'all',
+): StoredSkillFile[] {
+  if (!policy.enabled) return [];
+  const audience = (value: string) => isSharedSkillAudienceAllowed(value, policy, principal, audienceFilter);
+  return files.filter(f => policy.classes.includes(f.file_class) && f.audience.some(audience));
+}
+
 export function resolveEffectiveSkillAudience(
   grantAudience: 'readers' | 'others' | undefined,
   requestedAudience: SharedSkillAudienceFilter | undefined,

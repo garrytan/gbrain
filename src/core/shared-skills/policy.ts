@@ -13,8 +13,8 @@ import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
 import type { SqlEngine, WriteAuthority } from '../persistence/model.ts';
 import { stringList } from './manifest.ts';
-import { isSharedSkillAudienceAllowed, type SharedSkillAudienceFilter, type SharedSkillPolicy, type SkillFileClass, type StoredSkillFile } from './model.ts';
-export { isSharedSkillAudienceAllowed };
+import { approvedFiles, isSharedSkillAudienceAllowed, type SharedSkillAudienceFilter, type SharedSkillPolicy, type SkillFileClass, type StoredSkillFile } from './model.ts';
+export { approvedFiles, isSharedSkillAudienceAllowed };
 import { currentScopedGrant, grantAllowedSources, isToolAllowedByScopedGrant, validateScopedGrantPolicy } from '../../mcp/scope-middleware.ts';
 
 const SOURCES_FIX = readFix('Lists the registered sources and whether each is archived.', {
@@ -255,16 +255,6 @@ export async function readSharedSkillPolicy(engine: SqlEngine, sourceId: string,
 export function legacySharedSkillPolicy(legacyEnabled: boolean): { epoch: string; policy: SharedSkillPolicy } {
   return { epoch: legacyEnabled ? 'legacy-prose' : 'consent-required', policy: { version: 1, enabled: legacyEnabled,
     classes: ['prose'], audiences: ['readers'], requirements: [], allow_follow: false } };
-}
-export function approvedFiles(
-  files: StoredSkillFile[],
-  policy: SharedSkillPolicy,
-  principal: string,
-  audienceFilter: SharedSkillAudienceFilter = 'all',
-): StoredSkillFile[] {
-  if (!policy.enabled) return [];
-  const audience = (value: string) => isSharedSkillAudienceAllowed(value, policy, principal, audienceFilter);
-  return files.filter(f => policy.classes.includes(f.file_class) && f.audience.some(audience));
 }
 export async function setSharedSkillPolicy(ctx: OperationContext, sourceId: string, input: SharedSkillPolicy, expectedEpoch?: string | null): Promise<{ policy_epoch: string }> {
   assertSkillCapability(ctx, 'skill_publisher', 'set_skill_policy');

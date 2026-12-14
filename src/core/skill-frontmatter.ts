@@ -99,11 +99,11 @@ export interface ParsedFrontmatter {
  */
 export function parseSkillFrontmatter(content: string): ParsedFrontmatter | null {
   const normalized = content.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n');
+  const privacy = parseSkillPrivacyFrontmatter(content);
   const fmMatch = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
-  if (!fmMatch) return null;
+  if (!fmMatch) return privacy.explicit && privacy.private ? { raw: '', private: true } : null;
   const raw = fmMatch[1];
   const out: ParsedFrontmatter = { raw };
-  const privacy = parseSkillPrivacyFrontmatter(content);
   if (privacy.explicit) out.private = privacy.private;
 
   // --- name ---

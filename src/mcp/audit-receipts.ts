@@ -445,7 +445,12 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
         batches++;
       } catch (err) {
         errors++;
-        try { opts.onError?.(err); } catch { /* never let observer error crash drain */ }
+        dropped += batch.length;
+        if (opts.onError) {
+          try { opts.onError(err); } catch { /* never let observer error crash drain */ }
+        } else {
+          process.stderr.write(`[gbrain relay_audit] writeBatch failed (${batch.length} records dropped): ${err instanceof Error ? err.message : String(err)}\n`);
+        }
       }
     }
   };

@@ -1,7 +1,9 @@
 import type { RawQuery } from './executor.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 import type { SharedSkillPolicy, SkillMetadata, StoredSkillFile } from '../shared-skills/model.ts';
-import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { quarantineFilterFragment, quarantinedProvenanceFilterFragment } from '../quarantine.ts';
+import { privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy } from '../search/private-visibility.ts';
 
 export interface ResolveSharedSkillRow {
   source_id: string;
@@ -102,31 +104,39 @@ export async function readScopedSkillTargets(
   );
 }
 
+export interface ScopedSkillRevisionRow {
+  revision: string;
+  deleted: boolean;
+  metadata: SkillMetadata;
+  files: StoredSkillFile[];
+}
+
 /**
- * Check whether an exact pinned v2 skill revision exists, is non-deleted, and is non-private.
+ * Load an exact v2 skill revision (including metadata and file manifest) so Step 4 can verify
+ * deleted state, privacy metadata, SKILL.md privacy frontmatter, audience, and asset path/class.
  */
-export async function readScopedSkillRevisionAvailable(
+export async function readScopedSkillRevision(
   exec: RawQuery,
   params: { sourceId: string; sourceIncarnation: string; packId: string; name: string; revision: string },
-): Promise<boolean> {
-  const rows = await exec.executeRaw<{ revision: string }>(
-    `SELECT revision FROM shared_skill_revisions
+): Promise<ScopedSkillRevisionRow | null> {
+  const rows = await exec.executeRaw<ScopedSkillRevisionRow>(
+    `SELECT revision, deleted, metadata, files
+       FROM shared_skill_revisions
       WHERE source_id = $1
         AND source_incarnation = $2::uuid
         AND pack_id = $3
         AND name = $4
         AND revision = $5::uuid
-        AND NOT deleted
-        AND COALESCE((metadata->>'private')::boolean, false) = false
       LIMIT 1`,
     [params.sourceId, params.sourceIncarnation, params.packId, params.name, params.revision],
   );
-  return rows.length > 0;
+  return rows[0] ?? null;
 }
 
 /**
  * DB-first Step 4 candidate lookup for entity / recall target refs strictly within live sources.
- * Callers filter returned page rows through GBrain's canonical isPrivatePage predicate.
+ * Enforces the same page/fact visibility, provenance, deletion, re-derivation, and quarantine
+ * predicates as entity/recall so private, restricted, deleted, or quarantined entities never pass Step 4.
  */
 export async function readScopedEntityCandidates(
   exec: RawQuery,
@@ -139,6 +149,8 @@ export async function readScopedEntityCandidates(
      WHERE p.source_id = ANY(${params.sourceIds}::text[])
        AND NOT s.archived
        AND p.deleted_at IS NULL
+       AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
+       AND ${trustedSql(quarantineFilterFragment('p'))}
        AND ${trustedSql(privatePagesFilterForCaller('p'))}
        AND (
          lower(p.slug) = lower(${params.ref})
@@ -151,17 +163,32 @@ export async function readScopedEntityCandidates(
   if (!params.includeWorldFacts || pages.length > 0) {
     return { pages, hasWorldFact: false };
   }
-  const factRows = await exec.executeRaw<{ found: number }>(
-    `SELECT 1 AS found
-       FROM facts f
-       JOIN sources s ON s.id = f.source_id
-      WHERE f.source_id = ANY($1::text[])
-        AND NOT s.archived
-        AND f.visibility = 'world'
-        AND f.expired_at IS NULL
-        AND lower(f.entity_slug) = lower($2)
-      LIMIT 1`,
-    [params.sourceIds, params.ref],
-  );
+  const factQuery = renderFragment(sqlFragment`
+    SELECT 1 AS found
+      FROM facts f
+      JOIN sources s ON s.id = f.source_id
+     WHERE f.source_id = ANY(${params.sourceIds}::text[])
+       AND NOT s.archived
+       AND f.visibility = 'world'
+       AND f.expired_at IS NULL
+       AND lower(f.entity_slug) = lower(${params.ref})
+       AND ${trustedSql(deletedPageProjectionHiddenSql('facts', 'f'))}
+       AND ${trustedSql(rederiveHiddenSql('facts', 'f'))}
+       AND ${trustedSql(quarantinedProvenanceFilterFragment('f'))}
+       AND ${trustedSql(privateProvenanceFilterUnderPolicy('f'))}
+       AND NOT EXISTS (
+         SELECT 1 FROM pages ep
+          WHERE ep.source_id = f.source_id
+            AND lower(ep.slug) = lower(f.entity_slug)
+            AND (
+              ep.deleted_at IS NOT NULL
+              OR NOT (${trustedSql(privatePagesFilterForCaller('ep'))})
+              OR NOT (${trustedSql(rederiveHiddenSql('pages', 'ep'))})
+              OR NOT (${trustedSql(quarantineFilterFragment('ep'))})
+            )
+       )
+     LIMIT 1
+  `);
+  const factRows = await exec.executeRaw<{ found: number }>(factQuery.text, factQuery.params);
   return { pages, hasWorldFact: factRows.length > 0 };
 }

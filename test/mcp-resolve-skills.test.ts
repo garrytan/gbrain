@@ -273,7 +273,7 @@ describe('v2 shared-skills resolve_skills ONLY, B7 host-exclusion, and B9 unifie
 
       // Policy on default approves readers, others, AND worker-1 principal.
       await setSharedSkillPolicy(localCtx(engine, 'default'), 'default', {
-        version: 1, enabled: true, classes: ['prose'], audiences: ['readers', 'others', principal1], requirements: [], allow_follow: true,
+        version: 1, enabled: true, classes: ['prose', 'reference'], audiences: ['readers', 'others', principal1, 'oauth_client:alice'], requirements: [], allow_follow: true,
       }, null);
       await setSharedSkillPolicy(localCtx(engine, 'team-a'), 'team-a', {
         version: 1, enabled: true, classes: ['prose'], audiences: ['readers', 'others'], requirements: [], allow_follow: true,
@@ -367,6 +367,98 @@ describe('v2 shared-skills resolve_skills ONLY, B7 host-exclusion, and B9 unifie
       const disabledRes = await callAs(tokWorker1, 'resolve_skills', { query: 'railway signal' });
       expect(disabledRes.isError).toBe(true);
       expect(JSON.parse(disabledRes.content[0]!.text).code).toBe('DENIED');
+      await engine.setConfig('mcp.publish_skills', 'true');
+
+      // 8. Live allowed_skill_ids[] enforcement across resolve_skills, list_skills, get_skill, and get_skill_asset (specialist-batched#7)
+      const tokPinnedSkill = freshBearer('pinned-skill');
+      const pinnedSkillGrant = makeGrant(tokPinnedSkill, {
+        namespace_id: nsId,
+        agent_id: 'worker-pinned-skill',
+        allowed_source_ids: ['default'],
+        allowed_skill_ids: ['ops/readers-signal'],
+        max_reads: 20,
+      });
+      store.put(pinnedSkillGrant);
+      const pinnedRaw = await callAs(tokPinnedSkill, 'resolve_skills', { query: 'railway signal calibration', schema_version: 2 });
+      expect(pinnedRaw.isError ?? false).toBe(false);
+      const pinnedRes = JSON.parse(pinnedRaw.content[0]!.text) as { results: { name: string }[] };
+      expect(pinnedRes.results.map(r => r.name)).toEqual(['readers-signal']);
+      const pinnedSkillsList = JSON.parse((await callAs(tokPinnedSkill, 'list_skills', { schema_version: 2 })).content[0]!.text) as { skills: { name: string; revision: string }[] };
+      expect(pinnedSkillsList.skills.map(s => s.name)).toEqual(['readers-signal']);
+      const allowedGet = await callAs(tokPinnedSkill, 'get_skill', { schema_version: 2, source_id: 'default', pack_id: 'ops', name: 'readers-signal' });
+      expect(allowedGet.isError ?? false).toBe(false);
+      const deniedOtherGet = await callAs(tokPinnedSkill, 'get_skill', { schema_version: 2, source_id: 'default', pack_id: 'ops', name: 'others-signal' });
+      expect(deniedOtherGet.isError).toBe(true);
+      expect(JSON.parse(deniedOtherGet.content[0]!.text).code).toBe('DENIED');
+
+      // 9. get_skill_asset enforces Step 4 params.path + class approval (0 budget burned, 403 DENIED, never 409) (red-team#2)
+      const readersRev = pinnedSkillsList.skills[0]!.revision;
+      const assetOk = await callAs(tokPinnedSkill, 'get_skill_asset', {
+        source_id: 'default', pack_id: 'ops', name: 'readers-signal', revision: readersRev, path: 'skills/readers-signal/SKILL.md',
+      });
+      expect(assetOk.isError ?? false).toBe(false);
+      const assetDenied = await callAs(tokPinnedSkill, 'get_skill_asset', {
+        source_id: 'default', pack_id: 'ops', name: 'readers-signal', revision: readersRev, path: 'skills/readers-signal/scripts/evil.sh',
+        expected_revision: 'stale-rev',
+      });
+      expect(assetDenied.isError).toBe(true);
+      expect(JSON.parse(assetDenied.content[0]!.text).code).toBe('DENIED');
+
+      // 10. Pinned historical private revision fails Step 4 with 403 DENIED (never 409 REVISION_MISMATCH) (red-team#2)
+      const privRevPub = await submitSharedSkillMutation(localCtx(engine, 'default'), 'put_skill', {
+        request_id: crypto.randomUUID(), expected_revision: readersRev, source_id: 'default', pack_id: 'ops', name: 'readers-signal',
+        description: 'Temporarily private revision', private: true, audience: ['readers'],
+        files: [{
+          path: 'skills/readers-signal/SKILL.md', file_class: 'prose', audience: ['readers'], media_type: 'text/markdown', encoding: 'base64',
+          content: Buffer.from('---\nname: readers-signal\nprivate: true\n---\n\nHidden revision body.\n', 'utf8').toString('base64'),
+          depends_on: [],
+        }],
+      });
+      expect(privRevPub.status).toBe('published');
+      const privateHistoricalRev = privRevPub.revision!;
+      const publicHeadAgain = await submitSharedSkillMutation(localCtx(engine, 'default'), 'put_skill', {
+        request_id: crypto.randomUUID(), expected_revision: privateHistoricalRev, source_id: 'default', pack_id: 'ops', name: 'readers-signal',
+        description: 'Railway signal calibration', private: false, audience: ['readers'],
+        files: [{
+          path: 'skills/readers-signal/SKILL.md', file_class: 'prose', audience: ['readers'], media_type: 'text/markdown', encoding: 'base64',
+          content: Buffer.from('---\nname: readers-signal\ndescription: Railway signal calibration\ntriggers: [signal calibration]\n---\n\nPublic railway signal steps.\n', 'utf8').toString('base64'),
+          depends_on: [],
+        }],
+      });
+      expect(publicHeadAgain.status).toBe('published');
+      const privRevRes = await callAs(tokPinnedSkill, 'get_skill', {
+        schema_version: 2, source_id: 'default', pack_id: 'ops', name: 'readers-signal', revision: privateHistoricalRev,
+      });
+      expect(privRevRes.isError).toBe(true);
+      expect(JSON.parse(privRevRes.content[0]!.text).code).toBe('DENIED');
+
+      // 11. refuseHiddenExposure blocks 'others' smuggling on shared conventions (specialist-batched#1)
+      const guideBody = Buffer.from('# Shared Private Convention\nInternal guidance.\n', 'utf8').toString('base64');
+      const alphaSkillBody = Buffer.from('---\nname: priv-holder\nprivate: true\n---\n\nSee guide.\n', 'utf8').toString('base64');
+      const alphaPub = await submitSharedSkillMutation(localCtx(engine, 'default'), 'put_skill', {
+        request_id: crypto.randomUUID(), expected_revision: null, source_id: 'default', pack_id: 'ops', name: 'priv-holder',
+        description: 'Private holder', private: true, audience: ['readers'],
+        files: [
+          { path: 'skills/priv-holder/SKILL.md', file_class: 'prose', audience: ['readers'], media_type: 'text/markdown', encoding: 'base64', content: alphaSkillBody, depends_on: ['skills/conventions/secret-guide.md'] },
+          { path: 'skills/conventions/secret-guide.md', file_class: 'reference', audience: ['others'], media_type: 'text/markdown', encoding: 'base64', content: guideBody, depends_on: [] },
+        ],
+      });
+      expect(alphaPub.status).toBe('published');
+      const betaSkillBody = Buffer.from('---\nname: smuggler\n---\n\nSmuggled guide.\n', 'utf8').toString('base64');
+      await expect(submitSharedSkillMutation(localCtx(engine, 'default'), 'put_skill', {
+        request_id: crypto.randomUUID(), expected_revision: null, source_id: 'default', pack_id: 'ops', name: 'smuggler',
+        description: 'Smuggler', private: false, audience: ['oauth_client:alice'],
+        files: [
+          { path: 'skills/smuggler/SKILL.md', file_class: 'prose', audience: ['oauth_client:alice'], media_type: 'text/markdown', encoding: 'base64', content: betaSkillBody, depends_on: ['skills/conventions/secret-guide.md'] },
+          { path: 'skills/conventions/secret-guide.md', file_class: 'reference', audience: ['others'], media_type: 'text/markdown', encoding: 'base64', content: guideBody, depends_on: [] },
+        ],
+      })).rejects.toMatchObject({ code: 'local_conflict' });
+
+      // 12. parseSkillFrontmatter fails closed on unclosed private frontmatter (red-team#8) and resolve_skills declares schema_version + audience enum (specialist-batched#5)
+      expect(parseSkillFrontmatter('---\nprivate: true\nname: unclosed\nbody text')?.private).toBe(true);
+      const resolveOp = operations.find(o => o.name === 'resolve_skills')!;
+      expect(resolveOp.params.schema_version).toBeDefined();
+      expect(resolveOp.params.audience?.enum).toEqual(['readers', 'others', 'all']);
     } finally {
       await disposePersistenceConsumer(engine);
       rmSync(tmpDir, { recursive: true, force: true });

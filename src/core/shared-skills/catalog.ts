@@ -227,7 +227,7 @@ async function detail(active: OperationContext, params: SharedSkillSelector) {
   if (active.remote !== false && parseSkillPrivacyFrontmatter(body).private) {
     throw opError('revision_unavailable', 'The exact authorized revision is unavailable.',
       `That revision of ${selected.pack_id}/${selected.name} is private or has unreadable privacy frontmatter.`,
-      { fix: skillHeadFix(selected.source_id, selected.pack_id, selected.name) });
+      { fix: skillHeadFix(selected.source_id, selected.pack_id, selected.name), reason: 'private_skill_frontmatter' });
   }
   const visible = new Set(files.map(f => f.path));
   const complete = files.length === row.files.length && files.every(f => f.depends_on.every(d => visible.has(d)));
