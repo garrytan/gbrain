@@ -1397,6 +1397,23 @@ async function segmentedEditDiff(engine: BrainEngine, input: TextSource & { slug
 }
 
 /**
+ * A remote (or hidden-row-keeping) edit of a segmented page that cites a page its stored writer cannot read is refused
+ * before any match, diff or write: citation state is not carried across segment cuts, so a hidden citation block cannot
+ * be cut out of the edit view (the same rule refuses the page's partial reads, body_hidden_citation). The answer never
+ * depends on the edit, so an old_text naming hidden text and one naming nothing are refused alike.
+ */
+export async function assertSegmentedEditSeesHidden(engine: BrainEngine, authority: WriteRequest['authority'], sourceId: string, slug: string,
+  page: { id: number; generation?: number }): Promise<void> {
+  const hidden = await withCallerAccess(await storedWriterCallerAccess(engine, authority), async () => {
+    const [{ segmentedReadDocument }, { segmentedDocHidden }] = await Promise.all([import('../page-window/segmented.ts'), import('../ops/timeline-quote.ts')]);
+    const body = await openSegmentedBody(engine, { pageId: page.id, ...(page.generation !== undefined ? { generation: page.generation } : {}) });
+    return segmentedDocHidden({ engine }, sourceId, await segmentedReadDocument(engine, body));
+  });
+  if (hidden) throw editError('edit_protected_span', `edit_page cannot change ${slug} through this connection: the page cites a page this connection cannot read. Nothing was written.`,
+    'Ask the owner to share the cited page, or ask a writer who can read it to make the edit.');
+}
+
+/**
  * The segmented branch of edit_page's preparation (spec 6.3): locate the edits by streaming the segments, then splice
  * the touched range through the generation flip (persistence/page-append.ts prepareSegmentedSpliceMutation). Null
  * declines to the whole-body path (locateSegmentedEdits, or a splice that does not apply).
@@ -1408,6 +1425,7 @@ export async function prepareSegmentedEditMutation(engine: BrainEngine, row: Wri
   const head = serializePageToMarkdown({ ...withoutBody(stored.page), compiled_truth: '', timeline: '' } as Page, stored.tags).slice(0, -1);
   const readsHeld = await storedWriterReadsHeld(engine, row.authority);
   return prepareSegmentedSpliceMutation(engine, row, stored, { replacements: async page => {
+    if (row.authority.remote || row.intent?.keep_hidden_rows === true) await assertSegmentedEditSeesHidden(engine, row.authority, row.source_id, row.slug, page);
     const ledger = snapshotLedger(stored);
     const omitRows = readsHeld ? undefined
       : (await projectedLayout(engine, await openSegmentedBody(engine, { pageId: page.id, generation: page.generation, ledger, hideHeld: true }))).overlay?.held;
