@@ -32,11 +32,12 @@ export function statusModeEligible(args: readonly string[], hostBrain: boolean):
 export function preConnectStatusReason(): StatusReason | null {
   if (!loadConfig()) return 'no_brain';
   const probed = probeStatus();
-  return probed && (probed.reason === 'missing_brain' || probed.reason === 'repair_failed' || probed.reason === 'engine_graduated') ? probed.reason : null;
+  return probed && (probed.reason === 'database_path_relative' || probed.reason === 'missing_brain' || probed.reason === 'repair_failed' || probed.reason === 'engine_graduated') ? probed.reason : null;
 }
 
 /** Map a connect failure to a status reason; null when status mode does not apply. */
 export function statusReasonForError(e: unknown): StatusReason | null {
+  if ((e as { code?: unknown } | null)?.code === 'database_path_relative') return 'database_path_relative';
   if ((e as { code?: unknown } | null)?.code === 'pglite_busy') return 'lock_held';
   // The brain's sibling writer-lock file cannot be opened (missing parent, read-only drive, permissions).
   if (/Cannot open the stable writer lock file/.test(String((e as Error | null)?.message ?? ''))) return 'brain_unopenable';

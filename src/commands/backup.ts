@@ -51,7 +51,7 @@ function backupUsageError(sub: string, message: string): OperationError {
 }
 
 /** Codes a backup command reports as they are (each carries its own fix), instead of the generic storage failure. */
-const PASS_THROUGH_CODES: ReadonlySet<string> = new Set(['backup_too_large', 'unmanaged_database_path', 'restore_step_unsupported', 'rust_snapshot_stopped', 'rust_store_unreadable', 'rust_store_locked']);
+const PASS_THROUGH_CODES: ReadonlySet<string> = new Set(['backup_too_large', 'unmanaged_database_path', 'database_path_relative', 'restore_step_unsupported', 'pglite_restore_step_unsupported', 'rust_snapshot_stopped', 'rust_store_unreadable', 'rust_store_locked']);
 
 const SAFE_ERROR_FIELD = /^[A-Za-z0-9_.:-]{1,64}$/;
 
@@ -75,7 +75,7 @@ export function backupFailureMessage(error: unknown): string {
 }
 
 export interface BackupCliResult {
-  exitCode: 0 | 1 | 2;
+  exitCode: 0 | 1 | 2 | 3;
 }
 
 const HELP =
@@ -249,8 +249,10 @@ export async function runBackupCli(
       }
       if (error instanceof OperationError && PASS_THROUGH_CODES.has(error.code)) {
         const { writeCliError } = await import('../cli/cli-error.ts');
-        writeCliError(error, 'backup', { json, legacy: { ok: false, reason: error.code, ...(error.code === 'restore_step_unsupported' && error.reason ? { refusal_reason: error.reason } : {}), message: error.message } });
-        return { exitCode: 1 };
+        const unsupported = error.code === 'restore_step_unsupported' || error.code === 'pglite_restore_step_unsupported';
+        writeCliError(error, 'backup', { json, legacy: { ok: false, reason: error.code,
+          ...(unsupported && error.reason ? { refusal_reason: error.reason } : {}), message: error.message } });
+        return { exitCode: error.code === 'database_path_relative' ? 3 : 1 };
       }
       if (error instanceof OperationError && error.reason === 'pglite_required') {
         const { writeCliError } = await import('../cli/cli-error.ts');

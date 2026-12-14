@@ -107,7 +107,7 @@ const DELEGATED_MODULES: Record<string, string[]> = {
  * upgrade-binary-hints.ts prints scripts/install.sh recovery commands (`--no-init`,
  * `--prefix`, `--version`) for another executable, not flags parsed by upgrade or post-upgrade.
  */
-const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'upgrade-binary-hints.ts'];
+const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts', 'upgrade-binary-hints.ts', 'database-path.ts'];
 
 function isExcludedModule(p: string): boolean {
   // Basename comparison is path-separator agnostic: on Windows p ends in

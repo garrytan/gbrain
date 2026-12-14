@@ -43,7 +43,7 @@ function makeGitRepo(gitignoreContent = 'node_modules/\n'): string {
   return root;
 }
 
-const dummyEngine = new Proxy({}, { get() { throw new Error('engine should not be touched by attach'); } });
+const dummyEngine = { readSourceRow: async (id: string) => ({ id, archived: false }) };
 
 describe('GST-6367 Bug 2: local .gbrain ignores use git info/exclude, never tracked .gitignore', () => {
   test('gbrain sources attach excludes .gbrain-source in .git/info/exclude and leaves tracked .gitignore and git status clean', async () => {

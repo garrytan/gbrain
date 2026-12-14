@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { renderCliError } from '../agent-output.ts';
 import { gbrainPath, loadConfig, type GBrainConfig } from '../config.ts';
+import { isLegacyRelativeDatabasePath } from '../database-path.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { engineGraduatedFor, inspectGraduationPath } from './graduation-custody.ts';
 import { inProgressError } from './graduation-errors.ts';
@@ -30,7 +31,7 @@ export const GRADUATION_SERVE_EXIT = 75;
 
 /** The host brain's PGLite data dir, or null (Postgres, thin client, no config). */
 export function hostPgliteDataDir(cfg: GBrainConfig | null = loadConfig()): string | null {
-  if (!cfg || cfg.database_url || (cfg.engine ?? 'pglite') !== 'pglite' || cfg.remote_mcp) return null;
+  if (!cfg || cfg.database_url || (cfg.engine ?? 'pglite') !== 'pglite' || cfg.remote_mcp || isLegacyRelativeDatabasePath(cfg.database_path)) return null;
   return cfg.database_path ?? gbrainPath('brain.pglite');
 }
 

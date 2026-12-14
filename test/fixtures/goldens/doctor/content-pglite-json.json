@@ -552,6 +552,14 @@
         {
           "category": "ops",
           "elapsed_ms": "<volatile>",
+          "message": "No relative database_path found.",
+          "name": "database_path_relative",
+          "priority": "p0",
+          "status": "ok"
+        },
+        {
+          "category": "ops",
+          "elapsed_ms": "<volatile>",
           "message": "Not applicable: Rust engine shadow mode is off for this brain.",
           "name": "rust_engine_addon",
           "priority": "hygiene",

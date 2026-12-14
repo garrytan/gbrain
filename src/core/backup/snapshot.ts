@@ -7,6 +7,10 @@ import { VERSION } from '../../version.ts';
 import { PGLiteEngine } from '../pglite-engine.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { configDir, type GBrainConfig } from '../config.ts';
+import { assertHostDatabasePath } from '../database-path.ts';
+import { OperationError } from '../ops/contract.ts';
+import { pgliteRestoreUnsupported, preflightPgliteRestoreCompat, probePgliteRestoreSchema } from './pglite-restore-compat.ts';
+import { isMissingSchemaObject } from '../utils.ts';
 import { LATEST_VERSION } from '../migrate.ts';
 import { backupDumpFailed, sweepStaleRuntimeArtefacts } from './runtime-artefacts.ts';
 import { AgentInstallError, checkedManagedPaths, checkedRoot, confinedPath, privateWrite, readFileConfigState, readInstallReceipt, syncDirectory, type AgentInstallReceipt } from '../agent-install/state.ts';
@@ -140,6 +144,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     throw new AgentInstallError('pglite_required', 'Full local snapshots require an existing file-configured PGLite brain.');
   }
   const dbPath = state.config.database_path;
+  assertHostDatabasePath(dbPath, join(root, '.gbrain', 'config.json'));
   if (typeof dbPath !== 'string' || !existsSync(dbPath)) {
     throw new AgentInstallError('unmanaged_database_path', 'This recovery format requires .gbrain/brain.pglite within the selected root.');
   }
@@ -269,29 +274,37 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     extractPgliteDump(join(payload, 'database.tar'), dbPath);
     if (readFileSync(join(dbPath, 'PG_VERSION'), 'utf8').trim() !== '17') throw new AgentInstallError('unsupported_database_version', 'This runtime only restores PostgreSQL 17 PGLite clusters.');
     await engine.connectForRestore({ engine: 'pglite', database_path: dbPath });
-    const databaseSchema = Number(await engine.getConfig('version'));
+    const databaseSchema = Number(await engine.getConfig('version').catch(error => {
+      if (isMissingSchemaObject(error, 'table', ['config'])) pgliteRestoreUnsupported({ schemaVersion: metadata.schema_version, mode, into: root }, 'schema_below_floor', ['config']);
+      throw error;
+    }));
     if (!Number.isInteger(databaseSchema) || databaseSchema !== metadata.schema_version) {
       throw new AgentInstallError('backup_schema_mismatch', 'The archived database schema does not match the backup inventory. Preserve the archive and use a verified backup.');
     }
     // No initSchema, migration, sync, provider request, or worker is run here.
     // Restore changes are committed in ONE database transaction.
+    const compat = await probePgliteRestoreSchema(engine);
+    const purgeMirrorLines = readPurgeMirror(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE));
+    await preflightPgliteRestoreCompat(engine, compat, { schemaVersion: databaseSchema, mode, into: root, purgeMirrorLines, archivedAt: metadata.created_at });
     let quarantined = 0;
     let execution: RestoreQuarantine;
     let sharedSkills: SharedSkillRestore | null = null;
     let purgeReplay: PurgeReplayResult = { state: 'none', replays: [] };
     await engine.transaction(async tx => {
-      sharedSkills = await quarantineSharedSkillRestore(tx, restoreId, options);
+      sharedSkills = await quarantineSharedSkillRestore(tx, restoreId, options, compat);
       await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
       execution = await quarantineRestoredExecution(tx, { sources: metadata.sources, originalRoot: metadata.original_root, root, managedPaths: metadata.managed_paths, restoreId });
       const jobs = await tx.executeRaw<{ id: number }>(`UPDATE minion_jobs SET status = 'cancelled', lock_token = NULL, lock_until = NULL, finished_at = NOW(), updated_at = NOW(), error_text = 'quarantined by backup restore; inspect and explicitly resubmit', data = data || jsonb_build_object('__restore_previous_status', status, '__restore_id', $1::text) WHERE status NOT IN ('completed', 'failed', 'dead', 'cancelled') RETURNING id`, [restoreId]);
       quarantined = jobs.length;
       // W1 (BELIEF_LEDGER.md 8): purges made after the archive are replayed before the root is published; coverage.restored names the archive time.
-      purgeReplay = await replayPurgesInRestore(tx, { lines: readPurgeMirror(options.purgeMirror ?? join(metadata.original_root, '.gbrain', PURGE_MIRROR_FILE)),
-        archivedAt: metadata.created_at, restoreId });
+      purgeReplay = await replayPurgesInRestore(tx, { lines: purgeMirrorLines, archivedAt: metadata.created_at, restoreId, compat });
     });
     // #6696 (A1): the restore failed every pending effect; their requests give back their unused reservations.
-    await trueUpRequests(engine, (await engine.executeRaw<{ request_id: string }>(
-      "SELECT DISTINCT request_id FROM persistence_effects WHERE error_code IN ('restore_recovery','restore_new_brain')")).map(row => row.request_id));
+    if (compat.hasTable('persistence_effects') && compat.hasCol('persistence_effects', 'error_code')) {
+      const requestIds = (await engine.executeRaw<{ request_id: string }>(
+        "SELECT DISTINCT request_id FROM persistence_effects WHERE error_code IN ('restore_recovery','restore_new_brain')")).map(row => row.request_id);
+      if (requestIds.length) await trueUpRequests(engine, requestIds);
+    }
     await engine.executeRaw('CHECKPOINT');
     const restoredDatabase = engine.db;
     await engine.disconnect();
@@ -350,7 +363,9 @@ export async function restorePgliteBackup(options: { archive: string; into: stri
     published = true;
     return { root, quarantined_jobs: quarantined, reconnect_required: reconnect, shared_skills: sharedSkills, purge_replay: purgeReplay };
   } catch (error) {
-    privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'failed', mode, reason: error instanceof AgentInstallError ? error.code : 'restore_failed', original_preserved: true }) + '\n');
+    privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'failed', mode,
+      reason: error instanceof AgentInstallError || error instanceof OperationError ? error.code : 'restore_failed',
+      ...(error instanceof OperationError && error.reason ? { refusal_reason: error.reason } : {}), original_preserved: true }) + '\n');
     throw error;
   } finally {
     try { await engine.disconnect(); } finally {

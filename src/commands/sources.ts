@@ -33,7 +33,9 @@
  *   - MCP tool-def regen for full source-scoping of all ops (part of Step 2+5)
  */
 
-import { writeFileSync, unlinkSync, existsSync } from 'fs';
+import { readFileSync, statSync, writeFileSync, unlinkSync, existsSync } from 'fs';
+import { exitCliError } from '../cli/cli-error.ts';
+import { activeDefaultArchivedWarning, assertActiveSourceForSelection, readConfiguredDefaultSource, readSourceRowSafe, setDefaultSourceSafely } from '../core/source-default-guard.ts';
 import { ensureLocalGitExclude } from '../cli/local-git-exclude.ts';
 import { join } from 'path';
 import { createHash } from 'crypto';
@@ -67,6 +69,7 @@ import {
   SOURCE_TIER_NAMES,
 } from '../core/source-resolver.ts';
 import {
+  fetchSource,
   loadAllSources,
   parseSourceConfig,
   normalizeSourceConfig,
@@ -99,16 +102,6 @@ function validateSourceId(id: string): void {
 
 // ── Types ───────────────────────────────────────────────────
 
-interface SourceRow {
-  id: string;
-  name: string;
-  local_path: string | null;
-  last_commit: string | null;
-  last_sync_at: Date | null;
-  config: Record<string, unknown> | string;
-  created_at: Date;
-}
-
 interface SourceListEntry {
   id: string;
   name: string;
@@ -128,15 +121,6 @@ interface SourceListEntry {
 // with existing call sites that import `parseConfig`/`isFederated` by intent.
 const parseConfig = parseSourceConfig;
 const isFederated = isSourceFederated;
-
-async function fetchSource(engine: BrainEngine, id: string): Promise<SourceRow | null> {
-  const rows = await engine.executeRaw<SourceRow>(
-    `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at
-       FROM sources WHERE id = $1`,
-    [id],
-  );
-  return rows[0] ?? null;
-}
 
 async function countPages(engine: BrainEngine, sourceId: string): Promise<number> {
   const rows = await engine.executeRaw<{ n: number }>(
@@ -940,12 +924,16 @@ export async function runSetCrMode(engine: BrainEngine, args: string[]): Promise
   console.log((await import('./config/contextual-mode-hint.ts')).contextualModeHint(id));
 }
 
+function parseSourceIdArg(args: string[], usage: string, allowedFlags: readonly string[]): { id: string; json: boolean; dryRun: boolean } {
+  const unknown = args.find(a => a.startsWith('-') && !allowedFlags.includes(a));
+  if (unknown) { console.error(`Unknown flag: ${unknown}\nUsage: ${usage}`); process.exit(2); }
+  const id = args.find(a => !a.startsWith('-'));
+  if (!id) { console.error(`Usage: ${usage}`); process.exit(2); }
+  return { id, json: args.includes('--json'), dryRun: args.includes('--dry-run') };
+}
+
 async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args[0];
-  if (!id) {
-    console.error('Usage: gbrain sources archive <id>');
-    process.exit(2);
-  }
+  const { id, json, dryRun } = parseSourceIdArg(args, 'gbrain sources archive <id> [--dry-run] [--json]', ['--json', '--dry-run']);
 
   if (id === 'default') {
     console.error('Error: cannot archive the "default" source.');
@@ -959,6 +947,21 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
     process.exit(4);
   }
 
+  if (dryRun) {
+    const row = await readSourceRowSafe(engine, id);
+    if (row?.archived) {
+      if (json) console.log(JSON.stringify({ id, dry_run: true, archived: true, noop: true }));
+      else console.log(`Source "${id}" is already archived — nothing to do.`);
+      return;
+    }
+    const isDefault = (await readConfiguredDefaultSource(engine)) === id;
+    const warning = isDefault ? `Would archive active default source "${id}". Unqualified calls would fail until you choose another active source.` : null;
+    if (warning) console.error(`Warning: ${warning}`);
+    if (json) console.log(JSON.stringify({ id, dry_run: true, archived: false, ...impact, ...(warning ? { warning } : {}) }));
+    else console.log(`[dry-run] Would archive source "${id}" (${impact.pageCount} page(s)); no changes made.`);
+    return;
+  }
+
   const result = await softDeleteSource(engine, id);
   if (!result) {
     // #2792: softDeleteSource returns null both for "not found" (handled by
@@ -970,6 +973,7 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
       [id],
     );
     if (rows[0]?.archived) {
+      if (json) return console.log(JSON.stringify({ id, archived: true, noop: true }));
       console.log(`Source "${id}" is already archived — nothing to do.`);
       console.log(`  'gbrain sources archived' shows its purge expiry; 'gbrain sources restore ${id}' un-archives it.`);
       return;
@@ -978,7 +982,10 @@ async function runArchive(engine: BrainEngine, args: string[]): Promise<void> {
     process.exit(4);
   }
 
-  console.log(formatSoftDelete(result));
+  const warning = activeDefaultArchivedWarning(id, await readConfiguredDefaultSource(engine));
+  if (warning) console.error(`Warning: ${warning.message}`);
+  if (json) console.log(JSON.stringify({ ...result, archived: true, ...(warning ? { notices: [warning] } : {}) }));
+  else console.log(formatSoftDelete(result));
 }
 
 // ── Subcommand: restore ─────────────────────────────────────
@@ -1123,35 +1130,25 @@ async function runRename(engine: BrainEngine, args: string[]): Promise<void> {
 // ── Subcommand: default ─────────────────────────────────────
 
 async function runDefault(engine: BrainEngine, args: string[]): Promise<void> {
-  const id = args[0];
-  if (!id) {
-    console.error('Usage: gbrain sources default <id>');
-    process.exit(2);
-  }
-  const src = await fetchSource(engine, id);
-  if (!src) {
-    console.error(`Source "${id}" not found.`);
-    process.exit(4);
-  }
-  // Stored in the config table (not sources.config, because it's a brain-
-  // level preference not a per-source setting).
-  await engine.setConfig('sources.default', id);
-  console.log(`Default source set to "${id}".`);
+  const { id, json } = parseSourceIdArg(args, 'gbrain sources default <id> [--json]', ['--json']);
+  try { await setDefaultSourceSafely(engine, id); }
+  catch (error) { exitCliError(error, 'sources', { json }); }
+  console.log(json ? JSON.stringify({ source_id: id, default: id }) : `Default source set to "${id}".`);
 }
 
 // ── Subcommand: attach / detach (CWD dotfile) ──────────────
 
-function runAttach(args: string[]): void {
-  const id = args[0];
-  if (!id) {
-    console.error('Usage: gbrain sources attach <id>');
-    process.exit(2);
-  }
+async function runAttach(engine: BrainEngine, args: string[]): Promise<void> {
+  const { id, json } = parseSourceIdArg(args, 'gbrain sources attach <id> [--json]', ['--json']);
   validateSourceId(id);
   const cwd = process.cwd();
   const dotfile = join(cwd, '.gbrain-source');
+  const existingPin = existsSync(dotfile) && statSync(dotfile).isFile() ? readFileSync(dotfile, 'utf8').trim() : null;
+  try { await assertActiveSourceForSelection(engine, id, { target: 'attach', existingPin }); }
+  catch (error) { exitCliError(error, 'sources', { json }); }
   writeFileSync(dotfile, id + '\n', 'utf8');
   ensureLocalGitExclude(cwd, [dotfile]);
+  if (json) return console.log(JSON.stringify({ source_id: id, attached: cwd }));
   console.log(`Attached ${cwd} to source "${id}" via .gbrain-source.`);
   console.log(`Commands run from this directory (or any subdirectory) will default to this source.`);
 }
@@ -1660,7 +1657,6 @@ async function runAudit(engine: BrainEngine, args: string[]): Promise<void> {
     process.exit(2);
   }
 
-  const { fetchSource } = await import('../core/sources-load.ts');
   const src = await fetchSource(engine, sourceId);
   if (!src) {
     console.error(`Source not found: ${sourceId} (run \`gbrain sources list\` to see registered sources)`);
@@ -1936,7 +1932,7 @@ export async function runSources(engine: BrainEngine, args: string[]): Promise<v
     case 'remove':     return runRemove(engine, rest);
     case 'rename':     return runRename(engine, rest);
     case 'default':    return runDefault(engine, rest);
-    case 'attach':     runAttach(rest); return;
+    case 'attach':     return runAttach(engine, rest);
     case 'detach':     runDetach(); return;
     case 'federate':   return runFederate(engine, rest, true);
     case 'unfederate': return runFederate(engine, rest, false);

@@ -4,11 +4,12 @@ import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import type { EngineConfig } from '../core/types.ts';
-import { loadConfig, isThinClient, toEngineConfig } from '../core/config.ts';
+import { configPath, loadConfig, isThinClient, toEngineConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
+import { assertHostDatabasePath, databasePathRelativeError, isLegacyRelativeDatabasePath, usesLocalDatabasePath } from '../core/database-path.ts';
 import { flushDirectory } from '../core/fs-durable.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
-import { loadMounts } from '../core/brain-registry.ts';
+import { getMountsPath, loadMounts } from '../core/brain-registry.ts';
 import { readRepairSidecar } from '../core/pglite-repair.ts';
 import { applyAttendanceRepair, previewAttendanceRepair, attendanceRepairHash, assertAttendanceRepairAuthority,
   validateAttendanceRepairScope, ATTENDANCE_REPAIR_LIMIT, type AttendanceRepairPreview,
@@ -166,10 +167,14 @@ export async function runAttendanceRepairCli(args: string[], brainFlag: string |
   let connection: EngineConfig;
   if (brainId === 'host') {
     if (!config) throw new Error('Attendance repair requires an existing configured brain');
+    assertHostDatabasePath(config.database_path, configPath(), config);
     connection = toEngineConfig(config);
   } else {
     const mount = loadMounts().find(entry => entry.id === brainId && entry.enabled !== false);
     if (!mount) throw new Error('Attendance repair requires an existing direct local mount');
+    if (usesLocalDatabasePath(mount) && mount.database_path && isLegacyRelativeDatabasePath(mount.database_path)) {
+      throw databasePathRelativeError({ brainId, storedPath: mount.database_path, mountsPath: getMountsPath(), mountPath: mount.path });
+    }
     connection = { engine: mount.engine, database_url: mount.database_url, database_path: mount.database_path };
   }
   if (connection.engine === 'pglite') {

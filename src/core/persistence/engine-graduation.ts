@@ -21,7 +21,8 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { BrainEngine } from '../engine.ts';
 import type { EngineConfig } from '../types.ts';
-import { configDir, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
+import { configDir, configPath, loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts';
+import { assertHostDatabasePath } from '../database-path.ts';
 import { noBrainError } from '../engine-connect.ts';
 import { liveServeOwner } from '../exclusive-fix.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -409,6 +410,7 @@ function sourceDataDir(config: GBrainConfig): string {
       { why: 'Graduation copies a PGLite datastore into Postgres; other directions use the legacy copier.',
         fix: { argv: ['gbrain', 'engine', 'status', '--json'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Shows the configured engine and datastore.' } });
   }
+  assertHostDatabasePath(config.database_path, configPath(), config);
   return graduationDataDir(config.database_path);
 }
 
@@ -1425,7 +1427,9 @@ async function detectRollbackLosses(run: Run): Promise<RollbackLoss[]> {
 export async function graduationStatus(opts: Pick<GraduationInternals, 'manifestPath' | 'config' | 'deps'> = {}): Promise<GraduationStatusDoc> {
   const m = readGraduationManifest(opts.manifestPath ?? graduationManifestPath());
   const configured = opts.config ?? loadConfigFileOnly();
-  const dataDir = m?.source.dataDir ?? (configured?.engine === 'pglite' && configured.database_path ? graduationDataDir(configured.database_path) : null);
+  const configuredPath = !m && configured?.engine === 'pglite' ? configured.database_path : null;
+  if (configuredPath) assertHostDatabasePath(configuredPath, configPath(), configured ?? undefined);
+  const dataDir = m?.source.dataDir ?? (configuredPath ? graduationDataDir(configuredPath) : null);
   const path = dataDir ? inspectGraduationPath(dataDir) : null;
   const liveRun = path?.marker && path.liveness === 'alive' ? { pid: path.marker.pid } : null;
   if (!m) {

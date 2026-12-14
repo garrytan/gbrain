@@ -10,6 +10,7 @@
  * the call to the engine path, which reaches the owner as its client and refuses typed where a capability is missing.
  */
 import { join } from 'node:path';
+import { isLegacyRelativeDatabasePath } from '../database-path.ts';
 import { inspectLockHolder, type LockHolderInfo } from '../pglite-lock.ts';
 import { probeLivePgliteHolder } from '../bootstrap/uninstall.ts';
 import { localIpcSocketPath } from '../context/ipc-path.ts';
@@ -27,7 +28,7 @@ const LOCAL_ENGINE_LABELS: Readonly<Record<LocalBrainEngine, string>> = { pglite
 
 /** `pglite` or `rust` for a brain kept in a local directory; null for Postgres, a URL, or no path. */
 export function localBrainEngine(config: LocalBrainConfig | null | undefined): LocalBrainEngine | null {
-  if (!config?.database_path || config.database_url || !config.engine) return null;
+  if (!config?.database_path || config.database_url || !config.engine || isLegacyRelativeDatabasePath(config.database_path)) return null;
   return Object.hasOwn(LOCAL_ENGINE_LABELS, config.engine) ? config.engine as LocalBrainEngine : null;
 }
 

@@ -16,6 +16,7 @@ import { cliCommandOf } from '../cli/cli-error.ts';
 
 export async function reportPersistenceCliError(error: unknown, json = false,
   out: (payload: string) => Promise<void> = writeStdoutFinal): Promise<boolean> {
+
   if (!(error instanceof OperationError || error instanceof PersistenceIpcTransportError
     || error instanceof RemoteMcpError && (error.detail?.request_id || error.detail?.write_request))) return false;
   const detail = error.toJSON();
@@ -48,7 +49,7 @@ export async function reportPersistenceCliError(error: unknown, json = false,
     if (!acceptPending) console.error(`Exit ${PENDING_WRITE_EXIT_CODE}: accepted, not yet committed. Wait longer with --wait <seconds>, or pass --accept-pending to exit 0 (${WRITE_EXIT_DOCS}).`);
     else if (!acceptPendingCovers(pending)) console.error(`Exit ${PENDING_WRITE_EXIT_CODE}: accepted, but queued for an owner host that runs no consumer and has been quiet past the stale window (the receipt's diagnostic.owner); --accept-pending does not cover it. Run gbrain doctor --only owner_host_stale --json (${WRITE_EXIT_DOCS}).`);
   }
-  setCliExitVerdict(writeErrorExitCode(error, acceptPending));
+  setCliExitVerdict(error instanceof OperationError && error.code === 'database_path_relative' ? 3 : writeErrorExitCode(error, acceptPending));
   return true;
 }
 

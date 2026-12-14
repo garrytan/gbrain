@@ -17,12 +17,13 @@
  * takes a free-text query, so `search prewarm` would be a search.
  */
 import { existsSync } from 'node:fs';
-import { loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
+import { configPath, loadConfigFileOnly, saveConfig, toEngineConfig, type GBrainConfig } from '../core/config.ts';
+import { assertHostDatabasePath, databasePathRelativeError, isLegacyRelativeDatabasePath, usesLocalDatabasePath } from '../core/database-path.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { resolveBrainId } from '../core/brain-resolver.ts';
-import { loadMounts } from '../core/brain-registry.ts';
+import { getMountsPath, loadMounts } from '../core/brain-registry.ts';
 import { readContentChunksEmbeddingDim, resolveSchemaEmbeddingDim } from '../core/embedding-dim-check.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../core/stored-embedding-identity.ts';
 import { countStaleFactEmbeddings } from '../core/facts/embedding-identity.ts';
@@ -77,10 +78,16 @@ function parseEnableArgs(args: string[]): EnableOpts {
 }
 
 function targetConfig(host: GBrainConfig, brainId: string): GBrainConfig {
-  if (brainId === 'host') return host;
+  if (brainId === 'host') {
+    assertHostDatabasePath(host.database_path, configPath(), host);
+    return host;
+  }
   const mount = loadMounts().find(m => m.id === brainId || m.alias === brainId);
   if (!mount || mount.enabled === false) {
     throw opError('not_found', `Brain '${brainId}' is not an enabled mount.`, 'Run `gbrain mounts list` to see mounted brains.');
+  }
+  if (usesLocalDatabasePath(mount) && isLegacyRelativeDatabasePath(mount.database_path)) {
+    throw databasePathRelativeError({ brainId: mount.id, storedPath: mount.database_path!, mountsPath: getMountsPath(), mountPath: mount.path });
   }
   return { ...host, engine: mount.engine, database_path: mount.database_path, database_url: mount.database_url };
 }

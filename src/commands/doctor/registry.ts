@@ -37,6 +37,7 @@ import {
   homeDirInWorktreeEntry,
   defaultSourcePathEntry,
 } from './checks/local-audits.ts';
+import { databasePathEntry } from './checks/database-path.ts';
 import {
   pgliteDataDirEntry,
   offlineConnectionEntry,
@@ -255,6 +256,7 @@ export const DOCTOR_CHECK_REGISTRY: readonly DoctorEntry[] = [
   providerConsentEntry,
   harnessWiringDoctorEntry,
   agentContractEntry,
+  databasePathEntry,
   pgliteDataDirEntry,
   rustEngineAddonEntry,
   ipcSocketPathEntry,

@@ -29,7 +29,8 @@ import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
 import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
-import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
+import { configPath, loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
+import { assertHostDatabasePath, databasePathRelativeError, isLegacyRelativeDatabasePath, usesLocalDatabasePath } from './database-path.ts';
 
 /** Host brain id. Reserved — users cannot create a mount with this id. */
 export const HOST_BRAIN_ID = 'host';
@@ -320,7 +321,7 @@ export class BrainRegistry {
   private hostHandle: BrainHandle | null = null;
   private pendingHost: Promise<BrainHandle> | null = null;
 
-  constructor(mounts: MountEntry[]) {
+  constructor(mounts: MountEntry[], private readonly mountsPath = getMountsPath()) {
     this.mounts = new Map();
     for (const m of mounts) {
       if (m.enabled !== false) this.mounts.set(m.id, m);
@@ -403,6 +404,7 @@ export class BrainRegistry {
         "Run 'gbrain init' to configure the host brain",
       );
     }
+    assertHostDatabasePath(config.database_path, configPath(), config);
     const { createEngine } = await import('./engine-factory.ts');
     const engineConfig: EngineConfig = {
       engine: config.engine,
@@ -418,6 +420,9 @@ export class BrainRegistry {
   }
 
   private async initMountBrain(mount: MountEntry, opts?: { closingWaitCapMs?: number }): Promise<BrainHandle> {
+    if (usesLocalDatabasePath(mount) && mount.database_path && isLegacyRelativeDatabasePath(mount.database_path)) {
+      throw databasePathRelativeError({ brainId: mount.id, storedPath: mount.database_path, mountsPath: this.mountsPath, mountPath: mount.path });
+    }
     const { createEngine } = await import('./engine-factory.ts');
     const engineConfig = mountToEngineConfig(mount);
     const engine = await createEngine(engineConfig);
@@ -443,7 +448,7 @@ export class BrainRegistry {
 
 /** Convenience: build a registry from the default mounts.json location. */
 export function loadRegistry(mountsPath: string = getMountsPath()): BrainRegistry {
-  return new BrainRegistry(loadMounts(mountsPath));
+  return new BrainRegistry(loadMounts(mountsPath), mountsPath);
 }
 
 /** Exposed for tests. */

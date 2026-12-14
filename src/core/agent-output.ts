@@ -13,6 +13,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { VERSION } from '../version.ts';
+import { remoteDatabasePathRelativeError } from './database-path.ts';
 import { OperationError, __registerOperationErrorRenderer, provesNotAdmitted, type WithdrawnDetail } from './ops/contract.ts';
 import { StructuredAgentError } from './errors.ts';
 import { canonicalCodeFor, codeEntry, codeClass, codeRetryable, exitCodeForCode } from './error-catalogue.ts';
@@ -101,6 +102,7 @@ export interface RenderedNotice extends Omit<Notice, 'fix'> { fix?: RenderedActi
 export interface AgentEnvelope {
   error: string;
   code: string;
+  side_effects?: 'none';
   reason?: string;
   message: string;
   suggestion: string;
@@ -457,6 +459,7 @@ export function buildEnvelope(p: EnvelopeParts, ctx: RenderContext): AgentEnvelo
   return {
     error: p.error,
     code: p.code,
+    ...(p.code === 'database_path_relative' ? { side_effects: 'none' as const } : {}),
     message: p.message,
     suggestion,
     docs: docsUrl(docs),
@@ -611,6 +614,7 @@ const ROWS: Row[] = [
   {
     match: e => e instanceof OperationError,
     map: (e: OperationError, ctx) => {
+      if (e.code === 'database_path_relative' && ctx.transport !== 'cli') e = remoteDatabasePathRelativeError();
       const j = e.toJSON() as Record<string, unknown>;
       const receiptId = (j.write_request as { request_id?: string } | undefined)?.request_id;
       let fix = e.fix ?? registryTemplateFix(e.canonicalCode, e.receiptFields ? { ...e.receiptFields, request_id: receiptId } : undefined);

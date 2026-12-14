@@ -8,6 +8,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 import { saveConfig, loadConfig, loadConfigFileOnly, toEngineConfig, gbrainPath, configPath, isThinClient, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
+import { assertHostDatabasePath, canonicalizeDatabasePath } from '../core/database-path.ts';
+import { shellQuote } from '../core/shell-quote.ts';
 import { discoverOAuth, mintClientCredentialsToken, smokeTestMcp } from '../core/remote-mcp-probe.ts';
 import { runInitEmbedCheck } from '../core/init-embed-check.ts';
 import { PgliteBusyError } from '../core/pglite-lock.ts';
@@ -69,7 +71,7 @@ async function runInitBranches(args: string[]) {
   const keyIndex = args.indexOf('--key');
   const apiKey = keyIndex !== -1 ? args[keyIndex + 1] : null;
   const pathIndex = args.indexOf('--path');
-  const customPath = pathIndex !== -1 ? args[pathIndex + 1] : null;
+  const customPath = pathIndex !== -1 ? canonicalizeDatabasePath(args[pathIndex + 1]) : null;
   const contentRootIndex = args.indexOf('--content-root');
   if (args.includes('--git') && args.includes('--no-git')) failInitFlag('Choose --git or --no-git, not both.', jsonOutput);
   if (args.includes('--db-only') && (contentRootIndex !== -1 || args.includes('--git'))) failInitFlag('--db-only cannot be combined with --content-root or --git.', jsonOutput);
@@ -113,6 +115,8 @@ async function runInitBranches(args: string[]) {
   // trigger env-detection / picker / fail-loud paths designed for fresh
   // installs.
   if (isMigrateOnly) {
+    const migrateCfg = loadConfig();
+    assertHostDatabasePath(migrateCfg?.database_path, configPath(), migrateCfg ?? undefined);
     return initMigrateOnly({ jsonOutput });
   }
 
@@ -185,20 +189,24 @@ async function runInitBranches(args: string[]) {
 
   // --non-interactive with no engine flag keeps the brain the config file already names (PGLite or Postgres) instead
   // of demanding --url; an env DATABASE_URL keeps its precedence in the non-interactive branch below.
-  const keptCfg = isNonInteractive && !isPGLite && !isSupabase && !manualUrl && !args.includes('--prefer-postgres') && !isThinClient(existing) ? existing : null;
+  const local = !isThinClient(existing) ? existing : null;
   let keptPglitePath: string | null = null;
   let keptPostgresUrl: string | null = null;
-  const keptEngine = keptCfg?.engine;
+  const keptEngine = local?.engine ?? (local?.database_path ? 'pglite' : local?.database_url ? 'postgres' : undefined);
   switch (keptEngine) {
-    case undefined: break; // no config: the routing below is unchanged
-    case 'pglite': if (!effectiveEnvDatabaseUrl()) keptPglitePath = keptCfg?.database_path ?? gbrainPath('brain.pglite'); break;
-    case 'postgres': keptPostgresUrl = keptCfg?.database_url ?? null; break;
-    case 'rust': break; // a kept Rust brain was reported and returned above
+    case 'pglite': if (isPGLite || !isNonInteractive || !effectiveEnvDatabaseUrl()) keptPglitePath = local?.database_path ?? gbrainPath('brain.pglite'); break;
+    case 'postgres': if (!isSupabase) keptPostgresUrl = local?.database_url ?? null; break;
+    case 'rust': case undefined: break;
     default: { const unknownEngine: never = keptEngine; void unknownEngine; }
   }
 
   // Explicit PGLite mode
   if (!preservedPostgresUrl && (isPGLite || (!isSupabase && !manualUrl && (!isNonInteractive || keptPglitePath !== null)))) {
+    const retained = !customPath && keptPglitePath ? local?.database_path : null;
+    if (retained) {
+      assertHostDatabasePath(retained, configPath());
+      console.error(`[init] Keeping the existing PGLite database at ${retained}. Pass --path ${shellQuote(gbrainPath('brain.pglite'))} to switch back to the default store.`);
+    }
     // Smart detection: scan for .md files unless --pglite flag forces it
     if (!isPGLite && !isSupabase) {
       const fileCount = countMarkdownFiles(process.cwd());
@@ -213,9 +221,7 @@ async function runInitBranches(args: string[]) {
       }
     }
 
-    // A kept config here is PGLite (a kept Rust brain returned above): it keeps its database_path unless --path names another.
-    const pglitePath = customPath ?? keptPglitePath ?? kept?.database_path ?? null;
-    return initPGLite({ jsonOutput, apiKey, customPath: pglitePath, aiOpts, schemaPack, skipEmbedCheck, content });
+    return initPGLite({ jsonOutput, apiKey, customPath: customPath ?? retained ?? null, aiOpts, schemaPack, skipEmbedCheck, content });
   }
 
   // Supabase/Postgres mode
@@ -294,7 +300,7 @@ function validateInitFlags(args: string[]) {
     if (INIT_BOOLEAN_FLAGS.has(arg)) continue;
 
     if (INIT_VALUE_FLAGS.has(arg)) {
-      if (i + 1 >= args.length || args[i + 1].startsWith('-')) {
+      if (i + 1 >= args.length || args[i + 1].startsWith('-') || (arg === '--path' && !args[i + 1].trim())) {
         failInitFlag(`gbrain init: ${arg} requires a value`, args.includes('--json'));
       }
       i += 1;
@@ -1105,7 +1111,7 @@ export async function initPGLite(opts: {
   skipEmbedCheck?: boolean;
   content?: SharedContentOptions;
 }) {
-  const dbPath = opts.customPath || gbrainPath('brain.pglite');
+  const dbPath = opts.customPath ? canonicalizeDatabasePath(opts.customPath) : gbrainPath('brain.pglite');
   console.log(`Setting up local brain with PGLite (no server needed)...`);
 
   // v0.37.10.0 T6 (D11): preflight schema dim BEFORE any DB write or schema
@@ -1841,7 +1847,8 @@ OPTIONS
   --db-only             Keep memory database-only; shared publication needs export/adoption
   --git                 Authorize Git init in the new owned empty content directory
   --no-git              Keep a content directory without Git (default)
-  --path <DIR>          Override default brain path (PGLite only)
+  --path <DIR>          Override the saved PGLite path. Re-init keeps it unless you specify a new one.
+                        Use --path ~/.gbrain/brain.pglite to switch back to the default store.
   --key <APIKEY>        Provide an API key non-interactively (Supabase only)
   --embedding-model <PROVIDER:MODEL>
                         e.g. openai:text-embedding-3-large, voyage:voyage-multimodal-3

@@ -553,6 +553,14 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
+            "message": "No relative database_path found.",
+            "name": "database_path_relative",
+            "priority": "p0",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "elapsed_ms": "<volatile>",
             "message": "Not applicable: Rust engine shadow mode is off for this brain.",
             "name": "rust_engine_addon",
             "priority": "hygiene",
@@ -6665,6 +6673,14 @@
             "message": "No agent dead ends in the last 7 days (0 non-success event(s) logged).",
             "name": "agent_contract",
             "priority": "hygiene",
+            "status": "ok"
+          },
+          {
+            "category": "ops",
+            "elapsed_ms": "<volatile>",
+            "message": "No relative database_path found.",
+            "name": "database_path_relative",
+            "priority": "p0",
             "status": "ok"
           },
           {

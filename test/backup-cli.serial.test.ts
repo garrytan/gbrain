@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { BrainEngine } from '../src/core/engine.ts';
-import { runBackupCli } from '../src/commands/backup.ts';
+import { runBackupCli, type BackupCliResult } from '../src/commands/backup.ts';
 import { DEFAULT_CLI_OPTIONS, setCliOptions, _resetCliOptionsForTest } from '../src/core/cli-options.ts';
 import { __resetBackupRefreshForTests } from '../src/core/backup/coverage.ts';
 import {
@@ -164,7 +164,7 @@ function mkStatus(overall: 'ok' | 'warn', checkedAt: string): BackupStatus {
 async function run(
   args: string[],
   connect: () => Promise<BrainEngine>,
-): Promise<{ exitCode: 0 | 1 | 2; stdout: string; log: string; stderr: string }> {
+): Promise<BackupCliResult & { stdout: string; log: string; stderr: string }> {
   const out: string[] = [];
   const log: string[] = [];
   const errs: string[] = [];

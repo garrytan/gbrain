@@ -1,4 +1,5 @@
 import type { BrainEngine } from '../../../core/engine.ts';
+import { isLegacyRelativeDatabasePath } from '../../../core/database-path.ts';
 import type { PageReadScope } from '../../../core/types.ts';
 import type { Action } from '../../../core/agent-output.ts';
 import { probeProjectionReadiness } from '../../../core/search/projection-readiness.ts';
@@ -177,7 +178,7 @@ async function runProjectionResident(ctx: DoctorContext): Promise<Check[]> {
     brainId = resolveBrainId(getCliOptions().brain, process.cwd());
     config = persistenceConfigForBrain(loadConfig(), brainId, brainId === 'host' ? [] : loadMounts());
   } catch { return checks; }
-  if (config?.engine !== 'pglite' || !config.database_path || config.database_url) return checks;
+  if (config?.engine !== 'pglite' || !config.database_path || config.database_url || isLegacyRelativeDatabasePath(config.database_path)) return checks;
   const holder = inspectLockHolder(config.database_path);
   if (!holder.held) return checks;
   const socketPath = persistenceSocketPathForConfig(config);
