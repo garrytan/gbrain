@@ -1114,7 +1114,7 @@ export async function dispatchToolCall(
       // GST-1158 F2: a personal read's structuredContent repeats its JSON, so the final frame is measured again.
       if (!personal || shaped === out || shaped.isError || !QM_PERSONAL_OPS.has(name) || op?.mutating !== false) return shaped;
       const over = await frameOverCap(shaped, { remote: true, transport: opts.transport === 'stdio' ? 'stdio' : 'http', engine, config: opts.config ?? loadConfig() });
-      return over ? fitRefusalNotices(Array.isArray(out._meta?.gbrain_notices) ? out._meta.gbrain_notices as RenderedNotice[] : [], over.cap, carried => qmMemoryToolResult(name, errorResult(resultTooLargeError(name, callParams ?? {}, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true, renderedNotices: carried }), true)) : shaped;
+      return over ? fitRefusalNotices(Array.isArray(out._meta?.gbrain_notices) ? out._meta.gbrain_notices as RenderedNotice[] : [], over.cap, carried => qmMemoryToolResult(name, errorResult(resultTooLargeError(name, callParams ?? {}, over), scoped, { op: name, mutating: false, idempotent: op.idempotent === true, renderedNotices: carried }), true)) : shaped;
     });
   };
   if (name === 'search' || name === 'query') return withSearchConnectionBudget(() => withRequestConfigSnapshot(engine, run));

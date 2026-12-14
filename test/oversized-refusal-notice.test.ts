@@ -47,9 +47,9 @@ beforeAll(async () => {
   );
   expect(r1.status).toBe('imported');
 
-  // ~150 KiB page: fits under EGRESS_CAP_MIN (256 KiB) as plain JSON, but exceeds
-  // 256 KiB once QM's personal structuredContent duplicates it.
-  const qmBody = Array.from({ length: 2200 }, (_, i) => `item ${i} summary for acme-example quarterly review notes`).join('\n');
+  // ~150 KiB page: fits comfortably under EGRESS_CAP_MIN (256 KiB) as plain JSON,
+  // but exceeds 256 KiB cleanly once QM's personal structuredContent duplicates it.
+  const qmBody = Array.from({ length: 2600 }, (_, i) => `item ${i} summary for acme-example quarterly review notes`).join('\n');
   const r2 = await importFromContent(
     engine,
     'notes/qm-half-cap',
@@ -221,6 +221,17 @@ describe('oversized result_too_large refusals preserve claimed one-time safety n
           actor: { header: ALICE_QM_ID },
           auth: qmAuth,
         };
+        // Prove plain unattested read fits under EGRESS_CAP_MIN (so attested refusal exercises the structuredContent second cap at dispatch.ts:1117).
+        const plain = await dispatchToolCall(engine as never, 'get_page', { slug: 'notes/qm-half-cap', body: 'full' }, {
+          remote: true,
+          transport: 'http' as const,
+          sourceId: 'default',
+          config,
+          noticeLedger: new NoticeLedger(),
+        });
+        expect(plain.isError).toBeFalsy();
+        expect(encodedFrameBytes(plain)).toBeLessThanOrEqual(EGRESS_CAP_MIN);
+
         const refused = await dispatchToolCall(engine as never, 'get_page', { slug: 'notes/qm-half-cap', body: 'full' }, opts);
         expect(refused.isError).toBe(true);
         const env = parseEnvelope(refused);

@@ -96,6 +96,10 @@ function unmanaged(entry: Record<string, unknown>): string[] {
 }
 
 const tail = (s: string) => s.split('\n').filter(Boolean).slice(-3).join(' / ');
+const parseConnectTimeout = (v: unknown): number | null => {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
 
 /** Register (or update) gbrain's entry with `hermes mcp add`. Never throws. */
 export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
@@ -110,7 +114,7 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
     const prior = entry?.env && typeof entry.env === 'object' ? entry.env as Record<string, unknown> : {};
     const gbrainHome = o.gbrainHome ?? (typeof prior.GBRAIN_HOME === 'string' ? prior.GBRAIN_HOME : process.env.HOME?.trim() || homedir());
     const env = { GBRAIN_HOME: gbrainHome };
-    const timeout = typeof entry?.connect_timeout === 'number' && Number.isFinite(entry.connect_timeout) && entry.connect_timeout > 0 ? String(entry.connect_timeout) : '60';
+    const timeout = String(parseConnectTimeout(entry?.connect_timeout) ?? 60);
     const priorArgs = Array.isArray(entry?.args) ? (entry.args as unknown[]).map(String) : [];
     const member = priorArgs.includes(STDIO_MEMBER_FLAG) ? priorArgs[priorArgs.indexOf(STDIO_MEMBER_FLAG) + 1] : undefined;
     const wanted = { command: o.command, args: stdioServeArgv(o.gbrainBin, o.surface, o.advertise, member), env };
@@ -153,8 +157,7 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
       const out = added.timeoutSet ? (added.timeoutSet.output || added.add.output) : added.add.output;
       return fail(`hermes mcp add did not save the requested ${o.name} entry (${tail(out) || 'no output'}); run \`hermes mcp test ${o.name}\` to see why`);
     }
-    const savedTimeout = saved?.connect_timeout;
-    const timeoutApplied = (typeof savedTimeout === 'number' || typeof savedTimeout === 'string') && Number(savedTimeout) === Number(timeout);
+    const timeoutApplied = parseConnectTimeout(saved?.connect_timeout) === Number(timeout);
     if (added.timeoutSet && (!added.timeoutSet.ok || !timeoutApplied)) {
       return fail(`registered ${o.name}, but hermes config set mcp_servers.${o.name}.connect_timeout ${timeout} failed (${tail(added.timeoutSet.output) || 'no output'})`);
     }

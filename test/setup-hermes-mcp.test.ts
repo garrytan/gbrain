@@ -534,4 +534,57 @@ describe('gbrain setup hermes registers MCP through hermes mcp add', () => {
     expect(seenMarkersDuringRun).toEqual([false, false, false, true]);
     expect(readFileSync(cfgPath, 'utf8').split('\n').filter((l) => l === '# gbrain:turn-rule:begin')).toHaveLength(1);
   });
+
+  test('syncHermesMcp defaults non-positive connect_timeout to 60, preserves string timeouts across updates, and validates string savedTimeout', () => {
+    const b = box({ hermes: false });
+    const hermesHome = join(b.home, '.hermes');
+    const cfgPath = join(hermesHome, 'config.yaml');
+
+    // Non-positive connect_timeout (0, -5) falls back to 60 and string savedTimeout ("60") is accepted.
+    for (const invalid of [0, -5]) {
+      writeFileSync(cfgPath, dump({
+        model: { default: 'x' },
+        mcp_servers: { gbrain: { command: launcher(b), args: [b.bin, 'serve', '--surface', 'starter'], env: { GBRAIN_HOME: b.home }, connect_timeout: invalid, enabled: true } },
+      }));
+      const seenCfgArgs: string[][] = [];
+      const res = syncHermesMcp({
+        hermesHome, name: 'gbrain', command: launcher(b), gbrainBin: b.bin,
+        surface: 'full', advertise: null, gbrainHome: b.home, dryRun: false, bin: '/fake/hermes',
+        run: (argv) => {
+          if (argv[1] === 'mcp' && argv[2] === 'add' && argv.includes('--connect-timeout')) {
+            return { ok: false, output: 'hermes: error: unrecognized arguments: --connect-timeout' };
+          }
+          if (argv[1] === 'mcp' && argv[2] === 'add') {
+            writeFileSync(cfgPath, dump({
+              model: { default: 'x' },
+              mcp_servers: { gbrain: { command: launcher(b), args: [b.bin, 'serve', '--surface', 'full'], env: { GBRAIN_HOME: b.home }, enabled: true } },
+            }));
+            return { ok: true, output: 'Saved' };
+          }
+          if (argv[1] === 'config' && argv[2] === 'set') {
+            seenCfgArgs.push(argv);
+            const doc = load(readFileSync(cfgPath, 'utf8')) as any;
+            doc.mcp_servers.gbrain.connect_timeout = argv[4]; // string "60"
+            writeFileSync(cfgPath, dump(doc));
+            return { ok: true, output: 'Updated' };
+          }
+          return { ok: true, output: 'Connected' };
+        },
+      });
+      expect(res.action).toBe('write');
+      expect(seenCfgArgs).toEqual([['/fake/hermes', 'config', 'set', 'mcp_servers.gbrain.connect_timeout', '60']]);
+    }
+
+    // String-stored connect_timeout ("120") is symmetrically preserved on subsequent updates.
+    writeFileSync(cfgPath, dump({
+      model: { default: 'x' },
+      mcp_servers: { gbrain: { command: launcher(b), args: [b.bin, 'serve', '--surface', 'starter'], env: { GBRAIN_HOME: b.home }, connect_timeout: '120', enabled: true } },
+    }));
+    const preview = syncHermesMcp({
+      hermesHome, name: 'gbrain', command: launcher(b), gbrainBin: b.bin,
+      surface: 'full', advertise: null, gbrainHome: b.home, dryRun: true, bin: '/fake/hermes',
+    });
+    expect(preview.action).toBe('write');
+    expect(preview.command).toContain('--connect-timeout 120');
+  });
 });
