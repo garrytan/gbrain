@@ -388,6 +388,17 @@ export async function storedWriterCallerAccess(engine: BrainEngine, authority: W
 }
 
 /**
+ * Whether a stored write acts as a non-owner under the remote read policy (the stored-writer twin of readsAsNonOwner): a
+ * remote writer whose credential is not the brain owner's, and a local writer that keeps hidden rows (an enforced member,
+ * who is never the owner). A trusted local writer is not. The owner is read live from the stored credential; a failed
+ * read throws, so the answer is never "owner" by default.
+ */
+export async function storedWriterReadsAsNonOwner(engine: BrainEngine, authority: WriteAuthority, intent?: { keep_hidden_rows?: unknown } | null): Promise<boolean> {
+  if (!authority.remote) return intent?.keep_hidden_rows === true;
+  return (await storedWriterCallerAccess(engine, authority) as { owner?: boolean }).owner !== true;
+}
+
+/**
  * The sources whose private pages a stored writer's credential reads now (private_pages: granted_sources), as the
  * HTTP transport gives a read: a live token's or OAuth client's grant. A revoked token, a deleted client, an id that
  * names no row and every other principal read nothing private.

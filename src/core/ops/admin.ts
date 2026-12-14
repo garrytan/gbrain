@@ -1,3 +1,4 @@
+import { readsAsNonOwner } from '../access/read-audience.ts';
 import { PAGE_MUTATION_PARAMS, REASON_PARAM } from '../persistence/params.ts';
 import { readPolicyOpts } from './context.ts';
 import { attributeVersions, canReadWriteAttribution } from './attribution.ts';
@@ -336,7 +337,7 @@ const get_versions: Operation = {
       if (isSegmentedPage(v)) {
         const sized = await remoteVersionSize(ctx, v);
         const { compiled_truth: _b, timeline: _t, ...rest } = sized;
-        out.push({ ...rest, ...reason(v), ...('body_unreadable' in sized ? {} : { body_ref: { version_id: v.id, total_bytes: 'total_bytes' in sized ? sized.total_bytes : pageBodyBytes(v) } }) });
+        out.push({ ...rest, ...reason(v), ...('body_unreadable' in sized || readsAsNonOwner(ctx) ? {} : { body_ref: { version_id: v.id, total_bytes: 'total_bytes' in sized ? sized.total_bytes : pageBodyBytes(v) } }) });
         continue;
       }
       if (asRemote === false) { out.push(v); continue; }
@@ -394,7 +395,12 @@ async function remoteReasons(ctx: OperationContext, slug: string, versions: Read
  * version) is listed with `body_unreadable: true` and no size, instead of refusing the whole list.
  */
 async function remoteVersionSize<V extends { page_id: number; body_storage?: string; body_generation?: number; body_bytes?: number }>(ctx: OperationContext, v: V):
-  Promise<V | Omit<V, 'body_bytes'> & ({ total_bytes: number } | { body_unreadable: true })> {
+  Promise<V | Omit<V, 'body_bytes'> & ({ total_bytes: number } | { body_unreadable: true } | Record<never, never>)> {
+  if (v.body_storage === 'segmented' && readsAsNonOwner(ctx)) {
+    // A non-owner is told no size of a body stored in segments, not even the projection's: the answer is the same for every such version.
+    const { body_bytes: _stored, ...rest } = v;
+    return rest;
+  }
   if (ctx.remote === false || v.body_storage !== 'segmented') return v;
   const { body_bytes: _stored, ...rest } = v;
   try {

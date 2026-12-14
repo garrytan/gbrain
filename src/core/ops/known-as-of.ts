@@ -4,6 +4,8 @@
  * 10). Recorded time, read from the belief ledger's publication events
  * (`belief/page-at-time.ts`); `as_of` elsewhere is valid time.
  */
+import { readsAsNonOwner } from '../access/read-audience.ts';
+import { segmentedOwnerOnlyError } from '../access/segmented-owner-only.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { opTransport, readFix } from './op-fix.ts';
@@ -141,8 +143,10 @@ async function intervalView(ctx: OperationContext, sourceId: string, i: GatedInt
     ...(i.body_reason ? { body_reason: i.body_reason } : {}), ...(i.version_id != null ? { version_id: i.version_id } : {}),
     ...(i.page ? { title: i.page.title, type: i.page.type, tags: i.page.tags, frontmatter: i.page.frontmatter } : {}), ...(i.quarantined ? { quarantined: i.quarantined } : {}) };
   if (!i.page || i.quarantined?.body_omitted) return meta;
-  const bytes = i.page.body_bytes ?? 0;
   const segmented = i.body === 'segmented';
+  // A non-owner's list says only that the interval exists: no size, no body reference, no citation mark of a body stored in segments.
+  if (segmented && readsAsNonOwner(ctx)) return meta;
+  const bytes = i.page.body_bytes ?? 0;
   if (!opts.body || segmented || bytes > opts.inlineMax) {
     // No body is handed back, but the page still quotes what its stored body quotes: the room marker's citation check
     // judges that stored body, so a body_ref, a segmented interval and a body: 'none' read are marked as an inline one is.
@@ -205,6 +209,8 @@ export async function getPageKnownAsOf(ctx: OperationContext, p: Record<string, 
     minTrust: typeof p.min_trust === 'string' ? p.min_trust : undefined,
     body: typeof p.body === 'string' ? p.body : undefined,
   });
+  // A body recorded in segments is read only by the brain owner, whatever it holds.
+  if (current.body === 'segmented' && readsAsNonOwner(ctx)) throw segmentedOwnerOnlyError(slug, sourceId);
   const ignored = GET_PAGE_UNSUPPORTED.filter(k => p[k] !== undefined && p[k] !== false);
   const room: { cites?: RoomCitesCheck } = {};
   return keepRoomBody({ ...await intervalView(ctx, sourceId, current, { body: p.body !== 'none', inlineMax: await inlineBodyBytes(ctx), room }), ...ledgerView(read),

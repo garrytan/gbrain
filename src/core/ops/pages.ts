@@ -1,3 +1,4 @@
+import { assertSegmentedOwnerOnly } from '../access/segmented-owner-only.ts';
 import { sourceMentionPolicy, withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { alsoPrefixes } from './slug-params.ts';
 import { funnelPassThrough } from '../funnel.ts';
@@ -195,6 +196,8 @@ const get_page: Operation = {
     }
     const readable = precheckedReadable ?? await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
     if (!readable) throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam });
+    // A page stored in segments is read only by the brain owner: every read mode of it is refused before any body work.
+    assertSegmentedOwnerOnly(ctx, page);
 
     // v0.37.0 (D11): op-layer write-back for the `last_retrieved_at` stale
     // signal. Fire-and-forget — caller does NOT await. Internal callers
@@ -317,6 +320,7 @@ const fetch_page: Operation = {
     if (!page || (excludePrivate && isPrivatePageForCaller(page))) throw missing();
     const readable = await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
     if (!readable) throw missing();
+    assertSegmentedOwnerOnly(ctx, page);
     bumpLastRetrievedAt(ctx.engine, [page.id]);
     const tags = snapshot!.tags;
     // Same boundaries as get_page: untrusted readers other than the owner's own credential (GST-3058) never see takes or private facts fences, nor a quarantined body (#6259).

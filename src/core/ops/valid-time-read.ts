@@ -10,6 +10,8 @@
  * that edition (`v:<version id>`, or the current page's revision, found again among the versions if the page moved
  * on); an edition that has gone answers `history: incomplete` with no text.
  */
+import { readsAsNonOwner } from '../access/read-audience.ts';
+import { segmentedOwnerOnlyError } from '../access/segmented-owner-only.ts';
 import type { OperationContext, ParamDef } from './contract.ts';
 import { opError } from './contract.ts';
 import { hostFix, opTransport, readFix } from './op-fix.ts';
@@ -281,15 +283,17 @@ async function editionView(ctx: OperationContext, identity: Identity, e: Edition
   if (!e.segmented && offset === null && (ctx.remote === false || bytes <= await inlineBodyBytes(ctx))) return { ...meta, compiled_truth: fence(truth), timeline: fence(timeline) };
   let total: number, slice: WindowSlice, lines: number | undefined;
   if (e.segmented) {
+    // A historical edition stored in segments is read only by the brain owner, whatever it holds.
+    if (readsAsNonOwner(ctx)) throw segmentedOwnerOnlyError(identity.slug, identity.source_id);
     let seg: Awaited<ReturnType<typeof segmentedReadDocument>>;
     try {
       const body = await openSegmentedBody(ctx.engine, { pageId: identity.id, ...(e.generation !== undefined ? { generation: e.generation } : {}), hideHeld: worldOnlyFacts(ctx.remote) });
       seg = await segmentedReadDocument(ctx.engine, body);
     } catch { return 'gone'; }
     // A segmented historical edition with a citation this caller cannot read is refused like the live one.
+    // An owner whose reads are restricted is refused a segmented edition that cites a page the connection cannot open.
     if ((ctx.remote !== false || ctx.applyRemoteReadPolicy === true) && await (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, identity.source_id, seg)) {
-      throw opError('body_hidden_citation', `The body of page ${identity.slug} at ${asOf} is not readable through this connection.`,
-        'This page cites a page this connection cannot read, so its partial reads stay withheld. Ask the owner to share the cited page.');
+      throw segmentedOwnerOnlyError(identity.slug, identity.source_id);
     }
     room.cites = async access => withCallerAccess(access, async () => (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, identity.source_id, seg));
     total = seg.total;

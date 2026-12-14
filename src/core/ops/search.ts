@@ -1,3 +1,4 @@
+import { readsAsNonOwner } from '../access/read-audience.ts';
 import { searchAnswerFeedback } from '../feedback/record.ts';
 import { readSourceFreshness } from '../notifier/status.ts';
 import { recordRecallOutcome } from '../funnel.ts';
@@ -1343,7 +1344,8 @@ const assemble_evidence: Operation = {
     const scope = await trustedSearchScope(ctx, p, undefined);
     const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
     // One map for delivery and the filter: the filter judges each segmented window by the body its read confirmed.
-    const confirmedCites: ConfirmedSegmentCites = new Map();
+    // A non-owner's segmented pages are closed whatever they hold, so no window's citations are confirmed for them.
+    const confirmedCites: ConfirmedSegmentCites | undefined = readsAsNonOwner(ctx) ? undefined : new Map();
     const out = await assembleEvidenceForHits(ctx.engine, {
       hits: (hits as FrozenHit[]).map(h => ({ source_id: h.source_id, slug: h.slug, chunk_id: h.chunk_id })),
       return_unit: (p.return_unit as ReturnUnit | undefined) ?? 'page',

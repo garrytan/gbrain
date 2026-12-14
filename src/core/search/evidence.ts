@@ -1,3 +1,4 @@
+import { readsAsNonOwner } from '../access/read-audience.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { parseQueryOperators } from './query-operators.ts';
 import type { SearchOpts } from '../types.ts';
@@ -335,7 +336,9 @@ export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record
     const ref = refs.get(id);
     if (!ref) continue;
     if (ref.body_storage === 'segmented') {
-      states.set(id, await segmentedPageState(ctx, id, ref.source_id, segmentedDocHidden, confirmedCites));
+      // A page stored in segments is read only by the brain owner: for anyone else it is closed whatever it holds, and
+      // its text is never scanned.
+      states.set(id, readsAsNonOwner(ctx) ? { closed: true } : await segmentedPageState(ctx, id, ref.source_id, segmentedDocHidden, confirmedCites));
       continue;
     }
     const snap = snapshots.get(pageSnapshotKey(ref.source_id, ref.slug));
