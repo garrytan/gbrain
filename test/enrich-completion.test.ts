@@ -90,4 +90,64 @@ for (const backend of testBackends()) {
     writeFileSync(join(root, '.gitignore'), '\n');
     durableGitRepo(root, ['.gitignore']);
   } }), 180_000);
+
+  test(`enrich preserves incomplete-reply failure diagnostics when a later page hits the budget cap (${backend})`, () => managedBrain(async ({ engine, root, ctx }) => {
+    const secondSlug = 'people/second-example';
+    const secondOriginal = 'Keep this second note intact.';
+    await operationsByName.put_page!.handler(ctx, { slug, content: `---\ntype: person\ntitle: Case Example\n---\n\n${original}\n` });
+    await operationsByName.put_page!.handler(ctx, { slug: secondSlug, content: `---\ntype: person\ntitle: Second Example\n---\n\n${secondOriginal}\n` });
+    for (const month of ['march', 'april', 'may']) {
+      await operationsByName.put_page!.handler(ctx, {
+        slug: `notes/${month}`,
+        content: `---\ntype: note\ntitle: Calendar review for ${month}\n---\n\n[Case Example](${slug}) and [Second Example](${secondSlug}) run the weekly design review for the new calendar. The agenda covers print schedules and draft layouts.`,
+      });
+    }
+    await settleManagedGitEffects(engine);
+    await engine.setConfig('cycle.enrich_thin.enabled', 'true');
+    await engine.setConfig('cycle.enrich_thin.order', 'inbound-links');
+    await engine.setConfig('cycle.enrich_thin.max_cost_usd', '0.10');
+    await engine.setConfig('cycle.enrich_thin.max_total_cost_usd', '0.10');
+    const firstFile = join(root, `${slug}.md`);
+    const secondFile = join(root, `${secondSlug}.md`);
+    const beforeFirst = readFileSync(firstFile);
+    const beforeSecond = readFileSync(secondFile);
+    let calls = 0;
+    configureGateway({ chat_model: model, env: { ANTHROPIC_API_KEY: 'fake' } });
+    __setGenerateTextTransportForTests(async () => {
+      calls++;
+      return {
+        finishReason: 'length',
+        content: [{ type: 'text', text: '## Overview\nCut off mid-sentence' }],
+        usage: { inputTokens: 1000, outputTokens: 10000 },
+      } as never;
+    });
+    try {
+      const result = await runPhaseEnrichThin(engine, {});
+      expect(calls).toBe(1);
+      await settleManagedGitEffects(engine);
+      expect(readFileSync(firstFile)).toEqual(beforeFirst);
+      expect(readFileSync(secondFile)).toEqual(beforeSecond);
+      expect(await loadOpCheckpoint(engine, checkpoint)).toEqual([]);
+      expect(result.status).toBe('warn');
+      expect(result.summary).toContain('1 failed');
+      expect(result.details).toMatchObject({
+        pages_enriched: 0,
+        pages_failed: 1,
+        daily: { pages: 0 },
+        per_source: {
+          default: {
+            pages_failed: 1,
+            budget_exhausted: true,
+            first_failure: expect.stringContaining('length'),
+          },
+        },
+      });
+    } finally {
+      __setGenerateTextTransportForTests(null);
+      resetGateway();
+    }
+  }, { databaseUrl, setup: ({ root }) => {
+    writeFileSync(join(root, '.gitignore'), '\n');
+    durableGitRepo(root, ['.gitignore']);
+  } }), 180_000);
 }
