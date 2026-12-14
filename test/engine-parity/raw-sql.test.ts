@@ -271,22 +271,34 @@ describe('engine parity: raw_sql (a write path resolves its embedding column und
   test('the write resolver ignores a read deadline and throws when a deadline ends its config read', async () => {
     const rows = [{ key: 'embedding_columns', value: JSON.stringify({ [COLUMN]: { provider: MODEL, dimensions: 8, type: 'vector' } }) },
       { key: 'search_embedding_column', value: COLUMN }];
-    let seen: number | undefined = -1;
-    const live = { executeRaw: async () => [], getConfigValues: async () => { seen = readDeadline(); return rows; } };
-    const name = (engine: typeof live, write: boolean) => withReadDeadline(Date.now() + 60_000,
-      () => (write ? resolveWriteEmbeddingColumnFromEngine : resolveActiveEmbeddingColumnFromEngine)(engine)).then(c => c.name);
-    expect(await name(live, true)).toBe(COLUMN);
-    expect(seen).toBeUndefined();
-    expect(await name(live, false)).toBe(COLUMN);
-    expect(seen).toBeNumber();
-    for (const error of [new StatementDeadlineError(5), new ReadDeadlineError(), Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
-      new PreparationDeadlineError('embed', null), Object.assign(new Error('claim lost'), { code: 'claim_lost' })]) {
-      const ended = { executeRaw: async () => [], getConfigValues: async () => { throw error; } };
-      await expect(name(ended, true)).rejects.toBe(error);
-      expect(await name(ended, false)).toBe('embedding');
+    // An engine without raw_sql (the Rust engine) reads the rows through the typed keyed read; PGLite and Postgres
+    // (raw_sql served) send master's statement through executeRaw. Both follow the same deadline rules.
+    const MASTER_READ = `SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')`;
+    const typedOnly = new Set<string>();
+    type Stub = { executeRaw: (sql: string, params?: unknown[]) => Promise<unknown[]>; getConfigValues?: () => Promise<unknown[]>; capabilities?: ReadonlySet<string> };
+    const typed = (read: () => Promise<unknown[]>): Stub => ({ executeRaw: async () => { throw new Error('the typed path sent raw SQL'); }, getConfigValues: read, capabilities: typedOnly });
+    const sent: string[] = [];
+    const raw = (read: () => Promise<unknown[]>): Stub => ({ executeRaw: async (sql: string, params?: unknown[]) => { sent.push(`${sql} -- ${JSON.stringify(params ?? null)}`); return read(); },
+      getConfigValues: async () => { throw new Error('the raw_sql path used the typed read'); } });
+    const name = (engine: Stub, write: boolean) => withReadDeadline(Date.now() + 60_000,
+      () => (write ? resolveWriteEmbeddingColumnFromEngine : resolveActiveEmbeddingColumnFromEngine)(engine as never)).then(c => c.name);
+    for (const shape of [typed, raw]) {
+      let seen: number | undefined = -1;
+      const live = shape(async () => { seen = readDeadline(); return rows; });
+      expect(await name(live, true)).toBe(COLUMN);
+      expect(seen).toBeUndefined();
+      expect(await name(live, false)).toBe(COLUMN);
+      expect(seen).toBeNumber();
+      for (const error of [new StatementDeadlineError(5), new ReadDeadlineError(), Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
+        new PreparationDeadlineError('embed', null), Object.assign(new Error('claim lost'), { code: 'claim_lost' })]) {
+        const ended = shape(async () => { throw error; });
+        await expect(name(ended, true)).rejects.toBe(error);
+        expect(await name(ended, false)).toBe('embedding');
+      }
+      const missing = shape(async () => { throw Object.assign(new Error('relation "config" does not exist'), { code: '42P01' }); });
+      expect(await name(missing, true)).toBe('embedding');
     }
-    const missing = { executeRaw: async () => [], getConfigValues: async () => { throw Object.assign(new Error('relation "config" does not exist'), { code: '42P01' }); } };
-    expect(await name(missing, true)).toBe('embedding');
+    expect(new Set(sent)).toEqual(new Set([`${MASTER_READ} -- null`]));
   });
   postgresTest('through a preparation\'s bounded engine view, the write resolver rejects with the preparation deadline', async () => {
     const engine = arms().find(a => a.backend === 'postgres')!.engine;
@@ -321,7 +333,10 @@ describe('engine parity: raw_sql (a write path resolves its embedding column und
       const text = typeof args[1] === 'string' ? args[1] : '';
       const params = JSON.stringify(args[2] ?? null);
       sent?.push(`${text} -- ${params}`);
-      if (hold && /FROM config WHERE key = ANY/.test(text) && params.includes('embedding_columns')) {
+      // The keyed read (Rust) or master's statement (PGLite, Postgres) of the active-column resolver.
+      const resolverRead = (/FROM config WHERE key = ANY/.test(text) && params.includes('embedding_columns'))
+        || text.includes(`FROM config WHERE key IN ('search_embedding_column', 'embedding_columns')`);
+      if (hold && resolverRead) {
         const take = hold;
         hold = null;
         return take().then(outcome => { held = outcome; return original.apply(this, args); });

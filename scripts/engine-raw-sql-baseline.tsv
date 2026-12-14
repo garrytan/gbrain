@@ -987,6 +987,7 @@ src/core/schema-pack/sync.ts	execute_raw	3
 src/core/schema-pack/unify-types-handler.ts	execute_raw	1
 src/core/schema-verify.ts	execute_raw	2
 src/core/search-vector-backfill.ts	execute_raw	3
+src/core/search/embedding-column.ts	execute_raw	1	master's active-column config read stays byte for byte on PGLite and Postgres (the #6712 fold-hook pin); the Rust engine uses the typed read
 src/core/search/entity-anchor.ts	execute_raw	5
 src/core/search/entity-facts.ts	execute_raw	1
 src/core/search/exact-scan.ts	execute_raw	2
