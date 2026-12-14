@@ -1,0 +1,3 @@
+     13 J12TRACE pages readPageIndexingState at refuse (src/core/rust-engine.ts) | at indexingContext (src/core/page-state/projections.ts) | at async readGuardedProjectionSnapshot (src/core/page-state/projections.ts)
+      1 J12TRACE raw_sql executeRaw at refuse (src/core/rust-engine.ts) | at heldTakeRows (src/core/persistence/takes-prepare.ts) | at prepare (src/core/persistence/takes-prepare.ts) | at async prepareTakesMutation (src/core/persistence/takes-prepare.ts)
+      4 J12TRACE raw_sql executeRaw at refuse (src/core/rust-engine.ts) | at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts) | at runResidentProjectionInvocation (src/core/persistence/consumer.ts)
