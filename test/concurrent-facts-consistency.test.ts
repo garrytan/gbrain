@@ -514,7 +514,7 @@ for (const backend of testBackends()) {
   for (const change of ['delete', 'private']) {
     test(`${backend}: concurrent ${change} hides facts from world-only supersession, retirement and withdrawal`, async () => {
       await withFence(async (db, peer, file, ids) => {
-        const body = (await db.getPage(PERSON))!.compiled_truth;
+        const body = (await db.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth;
         for (const [i, options] of [winner, { retired: 'removed' }, { reason: 'withdraw' }].entries()) {
           const result = await afterFactRead(db, async () => {
             await peer.executeRaw(change === 'delete' ? 'DELETE FROM facts WHERE id=$1' : `UPDATE facts SET visibility='private' WHERE id=$1`, [ids[i]]);
@@ -522,7 +522,7 @@ for (const backend of testBackends()) {
           expect(result).toMatchObject({ ok: false, path: 'not_found' });
         }
         expect(readFileSync(file, 'utf8')).toBe(fence);
-        expect((await db.getPage(PERSON))!.compiled_truth).toBe(body);
+        expect((await db.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth).toBe(body);
         expect(await db.executeRaw('SELECT 1 FROM fact_withdrawals')).toHaveLength(0);
         expect(await db.executeRaw(`SELECT id FROM facts WHERE visibility='private' AND expired_at IS NULL`)).toHaveLength(change === 'delete' ? 0 : 3);
       });
@@ -700,7 +700,7 @@ for (const backend of testBackends()) {
           expect(result).toMatchObject({ ok: false, path: 'already_expired' });
           expect(await factRow(db, id)).toMatchObject({ expired: true, superseded_by: name === 'supersession' ? third : null,
             ...(name === 'supersession' ? { until: '2031-01-01' } : {}) });
-          const line = founded(writeThrough ? readFileSync(file, 'utf8') : (await db.getPage(PERSON))!.compiled_truth);
+          const line = founded(writeThrough ? readFileSync(file, 'utf8') : (await db.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth);
           expect(line).toContain(markers[name]);
           expect(line).not.toContain('superseded by #2');
           if (!writeThrough) expect(readFileSync(file, 'utf8')).toBe(fence);
@@ -750,6 +750,38 @@ for (const backend of testBackends()) {
         expect(result).toMatchObject({ ok: true, path: writeThrough ? 'fence' : 'legacy_db' });
         expect(await factRow(db, id)).toMatchObject({ expired: true, superseded_by: second });
       }, writeThrough);
+    }, 120_000);
+  }
+
+  for (const writeThrough of [true, false]) {
+    test(`${backend}: a later reconcile keeps the link of a supersession by a fact on another page (write-through=${writeThrough})`, async () => {
+      await withFence(async (db, _, file, [id, second]) => {
+        // A supersession by a fact on another page names no row, so forget writes the bare `superseded` marker.
+        expect(await forgetFactInFence(db, id, { supersededBy: { rowNum: null, factId: second } })).toMatchObject({ ok: true });
+        expect(founded(writeThrough ? readFileSync(file, 'utf8') : (await db.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth)).toMatch(/~~Founded acme-example~~.*\| superseded \|$/);
+        await runExtractFacts(db, { slugs: [PERSON] });
+        expect(await factRow(db, id)).toMatchObject({ expired: true, superseded_by: second });
+      }, writeThrough);
+    }, 120_000);
+  }
+
+  const unlinks = {
+    'the marker is removed': (line: string) => line.replace(/\| superseded \|$/, '|  |'),
+    'an edit makes the row active again': (line: string) => line.replace('~~Founded acme-example~~', 'Founded acme-example'),
+  };
+  for (const [edit, change] of Object.entries(unlinks)) {
+    test(`${backend}: a reconcile clears the link of a supersession by a fact on another page when ${edit}`, async () => {
+      await withFence(async (db, _, file, [id, second]) => {
+        expect(await forgetFactInFence(db, id, { supersededBy: { rowNum: null, factId: second } })).toMatchObject({ ok: true, path: 'fence' });
+        await runExtractFacts(db, { slugs: [PERSON] });
+        const body = readFileSync(file, 'utf8');
+        const edited = body.replace(founded(body), change(founded(body)));
+        expect(edited).not.toBe(body);
+        writeFileSync(file, edited);
+        expect((await importFromContent(db, PERSON, edited, { noEmbed: true, sourceId: 'default' })).status).toBe('imported');
+        await runExtractFacts(db, { slugs: [PERSON] });
+        expect(await factRow(db, id)).toMatchObject({ expired: edit !== 'an edit makes the row active again', superseded_by: null });
+      });
     }, 120_000);
   }
 
