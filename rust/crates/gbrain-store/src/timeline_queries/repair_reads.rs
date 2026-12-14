@@ -20,6 +20,7 @@ use super::{jsonb_field_text, own_entries};
 use crate::Store;
 use crate::error::Result;
 use crate::facts::md5_hex;
+use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::{PageRecord, all_pages, versions_of};
 use crate::sources::all_sources;
@@ -115,9 +116,9 @@ fn markup(text: &str) -> bool {
     text.contains("<!--") || text.contains("-->")
 }
 
-fn live_pages(store: &Store, sources: &BTreeSet<&str>) -> Result<Vec<PageRecord>> {
-    let read = store.read()?;
-    let mut pages: Vec<PageRecord> = all_pages(&*read)?
+/// The live pages of `sources` in `read`'s snapshot, by id.
+fn live_pages(read: &dyn KvRead, sources: &BTreeSet<&str>) -> Result<Vec<PageRecord>> {
+    let mut pages: Vec<PageRecord> = all_pages(read)?
         .into_iter()
         .filter(|p| p.deleted_at_us.is_none() && sources.contains(p.source_id.as_str()))
         .collect();
@@ -140,7 +141,9 @@ impl Store {
     /// `ids` those pages; else those after `afterId` holding an own row, at most `limit`.
     pub fn list_timeline_history_pages(&self, input: &TimelineHistoryInput) -> Result<Vec<Value>> {
         let sources: BTreeSet<&str> = input.source_ids.iter().map(String::as_str).collect();
-        let pages = live_pages(self, &sources)?.into_iter().filter(inline);
+        // One snapshot serves the page list and the entry check.
+        let read = self.read()?;
+        let pages = live_pages(&*read, &sources)?.into_iter().filter(inline);
         if let Some(ids) = &input.ids {
             let ids: BTreeSet<u64> = ids
                 .iter()
@@ -151,7 +154,6 @@ impl Store {
                 .map(|p| body(&p))
                 .collect());
         }
-        let read = self.read()?;
         let mut out = Vec::new();
         let limit = take(input.limit);
         let after_id = input.after_id.unwrap_or(0);
@@ -274,7 +276,8 @@ impl Store {
     ) -> Result<Vec<Value>> {
         let sources: BTreeSet<&str> = input.source_ids.iter().map(String::as_str).collect();
         let holds = |t: Option<&str>| t.is_some_and(|t| t.contains("gbrain:materialized"));
-        Ok(live_pages(self, &sources)?
+        let read = self.read()?;
+        Ok(live_pages(&*read, &sources)?
             .into_iter()
             .filter(|p| after(p, input.after_id))
             .filter(|p| holds(p.compiled_truth.as_deref()) || holds(p.timeline.as_deref()))
@@ -289,7 +292,8 @@ impl Store {
         let sources: BTreeSet<&str> = input.source_ids.iter().map(String::as_str).collect();
         let slugs: BTreeSet<&str> = input.slugs.iter().map(String::as_str).collect();
         let holds = |t: Option<&str>| t.is_some_and(has_date_bullet);
-        Ok(live_pages(self, &sources)?
+        let read = self.read()?;
+        Ok(live_pages(&*read, &sources)?
             .into_iter()
             .filter(|p| inline(p) && after(p, input.after_id))
             .filter(|p| holds(p.timeline.as_deref()) || holds(p.compiled_truth.as_deref()))
@@ -321,7 +325,7 @@ impl Store {
         let fenced = |t: Option<&str>| {
             t.is_some_and(|t| t.contains("gbrain:facts:") || t.contains("gbrain:takes:"))
         };
-        Ok(live_pages(self, &sources)?
+        Ok(live_pages(&*read, &sources)?
             .into_iter()
             .filter(|p| {
                 if input.segmented {

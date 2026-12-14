@@ -15,6 +15,7 @@ use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::{VersionRecord, read_page};
+use crate::pg_input::no_nul_pg;
 use crate::{Store, keys};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -112,6 +113,49 @@ impl Store {
         Ok(page_versions(&*read, source_id, slug)?
             .iter()
             .any(|row| row.compiled_truth.is_null()))
+    }
+
+    /// `readFenceOriginGone(sourceId, slug)`: whether the page at exactly that source and slug is deleted or does not
+    /// exist (the SQL reads `pages` by `source_id = $1 AND slug = $2`, so no slug is folded and an empty source names
+    /// no page).
+    pub fn read_fence_origin_gone(&self, source_id: &str, slug: &str) -> Result<bool> {
+        no_nul_pg(&[source_id, slug])?;
+        let read = self.read()?;
+        Ok(read_page(&*read, source_id, slug)?.is_none_or(|p| p.deleted_at_us.is_some()))
+    }
+
+    /// `readFenceHoldFiles(sourceIds, slugs)`: for each live page whose source is among `source_ids` and slug among
+    /// `slugs`, `{ source_id, slug, database_only }`, `database_only` being a source path that is empty after the
+    /// spaces around it are cut (`NULLIF(btrim(source_path), '') IS NULL`). One snapshot answers the whole list;
+    /// the pages are looked up by exact key, in sorted source then slug order.
+    pub fn read_fence_hold_files(&self, source_ids: &[String], slugs: &[String]) -> Result<Value> {
+        no_nul_pg(
+            &source_ids
+                .iter()
+                .chain(slugs)
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        )?;
+        let read = self.read()?;
+        let mut rows = Vec::new();
+        for source_id in source_ids.iter().collect::<BTreeSet<_>>() {
+            for slug in slugs.iter().collect::<BTreeSet<_>>() {
+                let Some(page) = read_page(&*read, source_id, slug)? else {
+                    continue;
+                };
+                if page.deleted_at_us.is_some() {
+                    continue;
+                }
+                let database_only = page
+                    .source_path
+                    .as_deref()
+                    .is_none_or(|path| path.trim_matches(' ').is_empty());
+                rows.push(json!({
+                    "source_id": source_id, "slug": slug, "database_only": database_only,
+                }));
+            }
+        }
+        Ok(Value::Array(rows))
     }
 
     /// `listFenceVersionBodies(sourceId, slug, before, limit)`: up to `limit` stored versions of
@@ -278,5 +322,99 @@ mod tests {
                 .code,
             INVALID_ARGUMENT
         );
+    }
+
+    fn put(store: &Store, slug: &str, source_path: Option<&str>) {
+        let input = crate::pages::PageInput {
+            page_type: "note".into(),
+            title: slug.into(),
+            compiled_truth: format!("body of {slug}"),
+            source_path: source_path.map(str::to_string),
+            ..crate::pages::PageInput::default()
+        };
+        store
+            .put_page(slug, &input, &crate::pages::PutPageOptions::default())
+            .unwrap();
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn origin_gone_reads_the_exact_page_and_hold_files_the_live_pages_by_exact_key() {
+        let store = store();
+        put(&store, "people/alice", Some("people/alice.md"));
+        put(&store, "people/blank", Some(" \t "));
+        put(&store, "people/spaced", Some("   "));
+        put(&store, "people/none", None);
+        put(&store, "people/gone", None);
+        store.soft_delete_page("people/gone", None).unwrap();
+        // A page, deleted or missing, is gone; a live page is not, whatever its origin; a slug is not folded.
+        for (source, slug, gone) in [
+            ("default", "people/alice", false),
+            ("default", "people/gone", true),
+            ("default", "People/Alice", true),
+            ("default", "people/missing", true),
+            ("", "people/alice", true),
+            ("other", "people/alice", true),
+        ] {
+            assert_eq!(
+                store.read_fence_origin_gone(source, slug).unwrap(),
+                gone,
+                "{source:?} {slug:?}"
+            );
+        }
+        let rows = store
+            .read_fence_hold_files(
+                &strings(&["default", "", "other", "default"]),
+                &strings(&[
+                    "people/spaced",
+                    "people/alice",
+                    "People/Alice",
+                    "people/blank",
+                    "people/none",
+                    "people/gone",
+                    "people/alice",
+                ]),
+            )
+            .unwrap();
+        // Each live page once; `btrim` cuts spaces only, so a tab keeps `people/blank` file-backed.
+        assert_eq!(
+            rows,
+            json!([
+                { "source_id": "default", "slug": "people/alice", "database_only": false },
+                { "source_id": "default", "slug": "people/blank", "database_only": false },
+                { "source_id": "default", "slug": "people/none", "database_only": true },
+                { "source_id": "default", "slug": "people/spaced", "database_only": true },
+            ])
+        );
+        assert_eq!(
+            store
+                .read_fence_hold_files(&[], &strings(&["people/alice"]))
+                .unwrap(),
+            json!([])
+        );
+    }
+
+    #[test]
+    fn a_nul_byte_is_refused_as_postgres_refuses_it_even_with_nothing_to_match() {
+        let store = store();
+        let nul = "invalid byte sequence for encoding \"UTF8\": 0x00";
+        for err in [
+            store.read_fence_origin_gone("default", "a\0b").unwrap_err(),
+            store.read_fence_origin_gone("de\0fault", "a").unwrap_err(),
+            store
+                .read_fence_hold_files(&strings(&["de\0fault"]), &[])
+                .unwrap_err(),
+            store
+                .read_fence_hold_files(&[], &strings(&["a\0b"]))
+                .unwrap_err(),
+        ] {
+            assert_eq!(
+                (err.code, err.message.as_str()),
+                ("invalid_byte_sequence", nul)
+            );
+        }
     }
 }

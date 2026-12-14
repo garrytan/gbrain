@@ -191,11 +191,7 @@ pub(crate) fn identity_downgrade_open(read: &dyn KvRead, page: &PageRecord) -> R
     let Some(at) = field_text(doc, "old_deleted_at") else {
         return Ok(false);
     };
-    let at = parse_timestamptz(&at, "old_deleted_at").map_err(|_| {
-        StoreError::invalid(format!(
-            "invalid input syntax for type timestamp with time zone: \"{at}\""
-        ))
-    })?;
+    let at = parse_timestamptz(&at, "old_deleted_at")?;
     Ok(page.deleted_at_us == Some(at))
 }
 

@@ -43,7 +43,7 @@ export function checkedRepairFilter(filter: GenerationRepairFilter): GenerationR
   return filter.since === undefined ? filter : { ...filter, since: repairSinceInstant(filter.since) };
 }
 
-function filterFragment(unchecked: GenerationRepairFilter): SqlFragment {
+export function filterFragment(unchecked: GenerationRepairFilter): SqlFragment {
   const filter = checkedRepairFilter(unchecked);
   return sqlFragment`${filter.runId !== undefined ? RUN_FILTER(filter.runId) : NO_FILTER}${filter.since !== undefined ? SINCE_FILTER(filter.since) : NO_FILTER}${
     filter.ownerKey !== undefined ? OWNER_FILTER(filter.ownerKey) : NO_FILTER}${filter.id !== undefined ? ID_FILTER(filter.id) : NO_FILTER}`;

@@ -90,3 +90,16 @@ export function namedSourceIds(ids: readonly unknown[]): string[] {
 export function settleEffect(brain: StoreBrain, member: string, claim: EffectClaimRef): Promise<boolean> {
   return storeCall({ member }, () => brain.settleEffect(member, { ...claim, id: String(claim.id) })) as Promise<boolean>;
 }
+
+/**
+ * The error Postgres raises for the cast of a `YYYY-MM-DD` text that is not a real calendar day, year 0001 to 9999
+ * (`date/time field value out of range`, SQLSTATE 22008), or null for a real day or a text of another shape. The check reads the
+ * parts, never a `Date`: an invalid one throws a `RangeError` on formatting.
+ */
+export function dateOutOfRange(day: string): Error | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const [year, month, date] = [Number(day.slice(0, 4)), Number(day.slice(5, 7)), Number(day.slice(8, 10))];
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const real = year >= 1 && month >= 1 && month <= 12 && date >= 1 && date <= (month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31);
+  return real ? null : Object.assign(new Error(`date/time field value out of range: "${day}"`), { code: '22008' });
+}

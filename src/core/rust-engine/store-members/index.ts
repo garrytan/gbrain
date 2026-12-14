@@ -5,6 +5,12 @@ import * as part7Facts from './part7-facts.ts';
 import * as chronicleReads from './chronicle-reads.ts';
 import * as chronicleLedger from './chronicle-ledger.ts';
 import * as track2Repair from './track2-repair.ts';
+import * as part7b71a from './part7b-71a.ts';
+import * as part7b71b from './part7b-71b.ts';
+import * as part7b72 from './part7b-72.ts';
+import * as part7b7375 from './part7b-7375.ts';
+import * as part7b74 from './part7b-74.ts';
+import * as part7b76 from './part7b-76.ts';
 import * as catalogHoldTriple from './catalog-hold-triple.ts';
 import * as poolPairs from './pool-pairs.ts';
 import * as originPurgeReads from './origin-purge-reads.ts';
@@ -157,6 +163,12 @@ const BASE_STORE_MEMBERS = {
   ...chronicleReads,
   ...chronicleLedger,
   ...track2Repair,
+  ...part7b71a,
+  ...part7b71b,
+  ...part7b72,
+  ...part7b7375,
+  ...part7b74,
+  ...part7b76,
   ...factsTrustReads,
   ...repairApplies,
 

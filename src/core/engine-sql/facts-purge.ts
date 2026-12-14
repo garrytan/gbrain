@@ -12,6 +12,7 @@ import { privateProvenanceFilterUnderPolicy, privatePagesFilterFragment, remoteP
 import type { BrainEngine, FactAttribution, FactRow } from '../engine.ts';
 import type { FenceRowInput, UnfencedFactRow } from '../facts/unfenced-facts.ts';
 import { holdingSlugSql } from '../facts-fence.ts';
+import { activationSuppressedSql } from '../eligibility/sql.ts';
 import { extractedFromPageSql } from '../facts/gone-page-facts.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { derivationAfterSql, type DerivationKey } from '../page-body/segment-derive.ts';
@@ -254,6 +255,7 @@ export async function countUnfencedFactGroups(raw: EngineRawRead, opts: { source
 /**
  * planUnfencedFacts: the active unfenced rows (no fence row, no ontology dimension) of one source or every source, with whether the entity has a live page, in byte order of source and entity (COLLATE "C", whatever the server locale), then id.
  * With `fenceableSourceIds` (#10005) only the rows that name an entity with a live page, in those sources, come back (all with `page_exists` true).
+ * Each row also carries its trust tier and the activation flag the fence adoption reads (the projections of the master caller, unfenced-facts.ts).
  */
 export async function listUnfencedFactRows(raw: EngineRawRead, opts: { sourceId?: string; fenceableSourceIds?: string[] }): Promise<UnfencedFactRow[]> {
   const fenceable = opts.fenceableSourceIds;
@@ -262,7 +264,7 @@ export async function listUnfencedFactRows(raw: EngineRawRead, opts: { sourceId?
   const { text, params } = renderFragment(sqlFragment`SELECT id, source_id, entity_slug, fact, kind, visibility, notability,
             context, valid_from, valid_until, source, confidence,
             claim_metric, claim_value, claim_unit, claim_period, attributed_to,
-            ${pageExists} AS page_exists
+            trust_tier, ${trustedSql(activationSuppressedSql('facts', 'f'))} AS flagged, ${pageExists} AS page_exists
        FROM facts f
       WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
         ${opts.sourceId !== undefined ? sqlFragment`AND source_id = ${opts.sourceId}` : sqlFragment``}

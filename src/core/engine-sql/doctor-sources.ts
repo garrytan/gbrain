@@ -16,7 +16,9 @@ import type { EngineRawRead } from './doctor-reads.ts';
  * src/core/statement-deadline.ts keeps that bound on them (BOUNDED_TYPED_READS).
  */
 export const DOCTOR_SRC_MEMBERS: readonly string[] = ['readDoctorSources', 'listGuestSourceRows', 'listCheckoutRoots', 'listPendingRoster',
-  'listOwnedContentRows', 'countDefaultSourceFiles'];
+  'listOwnedContentRows', 'countDefaultSourceFiles',
+  // purged_page_facts: the source list this check sent through the doctor's executeRaw on master.
+  'listAllSources'];
 
 /** `id, local_path, config` of a source; `config` as the driver returns it (an object, or JSON text on a historical row). */
 export interface SourceRootRow { id: string; local_path: string | null; config: unknown }

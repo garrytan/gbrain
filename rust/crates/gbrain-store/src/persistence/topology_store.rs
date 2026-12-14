@@ -1335,7 +1335,13 @@ fn jsonb_concat(base: Value, extra: &Value) -> Value {
 impl crate::Store {
     /// One `topologyStore()` read (`TopologyRead`) as JSON.
     pub fn topology_rows(&self, what: &TopologyRead) -> Result<Value> {
-        topology_rows_in(&*self.read()?, &*self.env, &self.brain_id(), what)
+        let read = self.read()?;
+        topology_rows_in(
+            &*read,
+            &*self.env,
+            &super::worktrees::brain_id_in(&*read)?,
+            what,
+        )
     }
 
     /// One `topologyStore()` write (`TopologyWrite`); its result as JSON.

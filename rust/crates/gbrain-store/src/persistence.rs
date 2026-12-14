@@ -77,6 +77,7 @@ mod effect_scans;
 mod effect_worker;
 pub(crate) mod effects;
 mod embedding_candidates;
+mod failed_write_scans;
 mod freshness;
 mod git_durability;
 mod git_effects;
@@ -123,6 +124,8 @@ mod receipt_list;
 mod refresh_store;
 mod retained_sources;
 mod retention_purge;
+#[cfg(test)]
+mod single_snapshot_tests;
 mod sync_conversions;
 mod sync_orphan_reads;
 mod sync_pass_pages;

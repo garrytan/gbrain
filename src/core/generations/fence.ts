@@ -20,7 +20,6 @@ import { digest } from '../persistence/digest.ts';
 import { renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { readGenerationsConfig } from './config.ts';
 import type { GenerationKey, HeldReason, Preimage } from './contract.ts';
-import { listOrphanedFenceHoldRows } from '../engine-sql/fence-holds.ts';
 import { activateGeneration, generationKeyLock, itemSetHash, readLiveGeneration, recordHeld, type LedgerItem } from './publish.ts';
 
 export const FACT_FENCE_KIND = 'fact_fence';
@@ -115,8 +114,7 @@ function storedBlocks(read: FenceRead): FenceBlocks | null {
 
 /** Whether `slug` is deleted (or gone) in `sourceId`, read under the caller's page key. */
 async function originGoneNow(tx: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
-  const rows = await tx.executeRaw<{ deleted: boolean }>('SELECT deleted_at IS NOT NULL AS deleted FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
-  return !rows.length || rows.every(row => row.deleted);
+  return tx.readFenceOriginGone(sourceId, slug);
 }
 
 /**
@@ -130,7 +128,7 @@ export async function publishFenceGeneration(tx: BrainEngine, request: FenceGene
     if (request.read.state === 'parsed') await clearFenceHold(tx, key);
     return { state: 'unchanged' };
   }
-  await tx.executeRaw('SELECT pg_advisory_xact_lock(hashtext($1)::bigint)', [generationKeyLock(key)]);
+  await tx.lockGenerationKey(generationKeyLock(key));
   const live = await readLiveGeneration(tx, key);
   const input = fenceInput(request.read);
   const setHash = itemSetHash(request.items);
@@ -180,13 +178,8 @@ export interface FenceHold { source_id: string; kind: FenceGenerationKind; slug:
 
 /** The held fence results of `sources` (one page with `slug`), oldest first. */
 export async function listFenceHolds(db: BrainEngine, sources: readonly string[], slug?: string): Promise<FenceHold[]> {
-  const params: unknown[] = [[...sources], [...FENCE_GENERATION_KINDS]];
-  if (slug !== undefined) params.push(fenceOwnerKey(slug));
-  const rows = await db.executeRaw<{ source_id: string; kind: FenceGenerationKind; owner_key: string; held_reason: HeldReason; held_context: Record<string, unknown> | null; created_at: string }>(
-    `SELECT source_id, kind, owner_key, held_reason, held_context, created_at::text AS created_at FROM derived_generations
-      WHERE source_id = ANY($1::text[]) AND kind = ANY($2::text[]) AND state = 'held'${slug === undefined ? '' : ' AND owner_key = $3'}
-      ORDER BY created_at, id`, params);
-  return rows.map(row => ({ source_id: row.source_id, kind: row.kind, slug: fenceSlugOf(row.owner_key) ?? row.owner_key, reason: row.held_reason,
+  const rows = await db.listFenceHoldRows(sources, FENCE_GENERATION_KINDS, slug === undefined ? undefined : fenceOwnerKey(slug));
+  return rows.map(row => ({ source_id: row.source_id, kind: row.kind as FenceGenerationKind, slug: fenceSlugOf(row.owner_key) ?? row.owner_key, reason: row.held_reason as HeldReason,
     read: String(row.held_context?.read ?? 'absent'), rows: Number(row.held_context?.rows ?? 0), since: row.created_at,
     writer: typeof row.held_context?.writer === 'string' ? row.held_context.writer : null }));
 }
@@ -196,12 +189,7 @@ export type FenceHoldEntry = FenceHold & { fix: Action };
 
 /** #10669: held fence rows whose page was physically purged (neither live nor soft-deleted) and has no active rows remaining. */
 export async function listOrphanedFenceHolds(db: BrainEngine, sources: readonly string[], slug?: string): Promise<Array<FenceHold & { id: number; hold_id: string }>> {
-  const rows = await listOrphanedFenceHoldRows(
-    db.executeRaw.bind(db),
-    sources,
-    FENCE_GENERATION_KINDS,
-    slug === undefined ? {} : { ownerKey: fenceOwnerKey(slug) },
-  );
+  const rows = await db.listOrphanedFenceHoldRows(sources, FENCE_GENERATION_KINDS, slug === undefined ? {} : { ownerKey: fenceOwnerKey(slug) });
   return rows.map(row => ({
     id: row.id,
     hold_id: row.hold_id,
@@ -228,9 +216,7 @@ export async function fenceHoldEntries(db: BrainEngine, sources: readonly string
   }
   const holds = allHolds.slice(0, opts.limit ?? 20);
   if (!holds.length) return [];
-  const files = await db.executeRaw<{ source_id: string; slug: string; database_only: boolean }>(
-    `SELECT source_id, slug, NULLIF(btrim(source_path), '') IS NULL AS database_only FROM pages
-      WHERE source_id = ANY($1::text[]) AND slug = ANY($2::text[]) AND deleted_at IS NULL`, [[...new Set(holds.map(hold => hold.source_id))], holds.map(hold => hold.slug)]);
+  const files = await db.readFenceHoldFiles([...new Set(holds.map(hold => hold.source_id))], holds.map(hold => hold.slug));
   const databaseOnly = new Map(files.map(row => [`${row.source_id}\u0000${row.slug}`, row.database_only === true]));
   return holds.map(hold => ({ ...hold, fix: fenceAbsentFix(hold, { databaseOnly: databaseOnly.get(`${hold.source_id}\u0000${hold.slug}`) ?? false }) }));
 }

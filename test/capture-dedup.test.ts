@@ -273,19 +273,15 @@ for (const mode of ['unmanaged', 'managed'] as const) {
       const claim = 'Alice Example reviews the Acme Example budget';
       await remember(claim, 'people/alice-example');
       extracts([{ fact: claim, entity: 'companies/acme-example' }]);
-      // Transaction handles inherit from the engine, so the wrapper keeps `this`.
-      const original = Object.getPrototypeOf(engine).executeRaw as BrainEngine['executeRaw'];
+      // The dedup candidates are read through the typed member; transaction handles inherit from the engine, so the wrapper reaches them.
       const warnings: string[] = [];
       const warn = console.warn;
-      engine.executeRaw = function (this: BrainEngine, sql: string, ...rest: unknown[]) {
-        if (sql.includes('gbrain_fact_fingerprint($3) AND expired_at IS NULL')) return Promise.reject(new Error('forced read failure'));
-        return (original as (...args: unknown[]) => Promise<unknown>).call(this, sql, ...rest);
-      } as typeof engine.executeRaw;
+      engine.listCaptureDuplicateCandidates = (() => Promise.reject(new Error('forced read failure'))) as typeof engine.listCaptureDuplicateCandidates;
       console.warn = (...args: unknown[]) => { warnings.push(args.join(' ')); };
       try {
         expect(await capture('hook:writeback', 'sess-10')).toMatchObject({ inserted: 1, duplicate: 0 });
       } finally {
-        delete (engine as { executeRaw?: unknown }).executeRaw;
+        delete (engine as { listCaptureDuplicateCandidates?: unknown }).listCaptureDuplicateCandidates;
         console.warn = warn;
       }
       expect(warnings.some(w => w.includes('capture dedup read failed: lane=hook:writeback'))).toBe(true);

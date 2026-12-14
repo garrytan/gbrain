@@ -87,6 +87,7 @@ const MOVED_CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   listAccessTokens: (e) => e.listAccessTokens(),
   hasNotifierCoverage: (e) => e.hasNotifierCoverage(),
   readOpCheckpointKeys: (e) => e.readOpCheckpointKeys('op', 'fingerprint'),
+  readOpCheckpointRecord: (e) => e.readOpCheckpointRecord('op', 'fingerprint'),
   readHealthMemoClock: (e) => e.readHealthMemoClock(),
   listSynopsisSourceIds: (e) => e.listSynopsisSourceIds(),
   expireMemoryProposals: (e) => e.expireMemoryProposals('reason'),

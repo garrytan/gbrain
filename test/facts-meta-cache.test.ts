@@ -198,10 +198,11 @@ describe('meta-hook cache hygiene (bounded, expired-entry eviction)', () => {
       : sql.includes('fact_withdrawals') ? [{ n: 0, at: null }]
         : sql.includes('AS flagged') ? ((params?.[0] as number[]) ?? []).map(id => ({ id, trust_tier: 'unknown', flagged: false }))
           : [];
+  const stubWatermark = async () => ({ n: 0, at: null, rules: null });
   /** Engine stub with no facts — every call takes the payload:undefined cache path. */
   function emptyEngine(): BrainEngine {
     return {
-      executeRaw: stubRaw,
+      executeRaw: stubRaw, readFactCacheWatermark: stubWatermark, readTrustGeneration: async () => '0',
       listFactsBySession: async () => [],
       listFactsSince: async () => [],
       listFactQuotedPageMatches: async () => [],
@@ -283,7 +284,7 @@ describe('meta-hook cache hygiene (bounded, expired-entry eviction)', () => {
     function countingEngine(validUntil: Date): { engine: BrainEngine; calls: () => number } {
       let n = 0;
       const engine = {
-        executeRaw: stubRaw,
+        executeRaw: stubRaw, readFactCacheWatermark: stubWatermark, readTrustGeneration: async () => '0',
         listFactsBySession: async () => [],
         listFactsSince: async () => { n++; return [factRow(validUntil)]; },
         listFactQuotedPageMatches: async () => [],

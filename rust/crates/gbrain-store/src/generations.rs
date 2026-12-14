@@ -91,7 +91,7 @@ pub(crate) use needs_rederive::{
     fact_hidden_by_rederive, page_marked, take_hidden_by_rederive, timeline_hidden_by_rederive,
 };
 pub use page_rows::GenerationPageRowsQuery;
-pub use repair::RepairFilter;
+pub use repair::{OrphanedHoldKey, RepairFilter};
 
 const RECORD: u8 = 0x01;
 const POINTER: u8 = 0x02;
@@ -458,15 +458,18 @@ fn delete_row(tx: &mut dyn KvWrite, record: &GenerationRecord) -> Result<()> {
     tx.delete(&record_key(record.id))
 }
 
-/// A JavaScript number bound to a `BIGINT` column: an integer, or refused.
+/// A JavaScript number bound to a `BIGINT` column, read as Postgres reads the text the SQL engines bind for it
+/// (`String(n)`): a whole number takes the digits JavaScript prints, so a number past 2^53 is the bigint those digits
+/// spell (`2**62` is `4611686018427388000`), and one whose digits pass the range is refused (`-(2**63)` prints
+/// `-9223372036854776000`). A fraction or a value that is not finite is refused too. The adapters check each bind first
+/// and answer Postgres's own 22P02 / 22003, so this refusal is the store's last guard.
 fn int8(op: &str, column: &str, value: f64) -> Result<i64> {
-    if value.fract() != 0.0 || !value.is_finite() || value.abs() > 9.007_199_254_740_992e15 {
-        return Err(StoreError::new(
+    crate::pg_input::js_bigint(value).ok_or_else(|| {
+        StoreError::new(
             INVALID_ARGUMENT,
             format!("{op}: invalid input syntax for type bigint: \"{value}\" ({column})"),
-        ));
-    }
-    Ok(value as i64)
+        )
+    })
 }
 
 /// `column::text` of JSON text bound to a `::text::jsonb` cast that `jsonb_text` took. `jsonb_text`
@@ -1753,6 +1756,34 @@ mod tests {
     use super::*;
     use crate::access_flag::RESTRICTIONS_PRESENT_KEY as FLAG;
     use crate::test_support::store;
+
+    /// A JavaScript number bound to a BIGINT column is every whole number the column holds, past 2^53 too
+    /// (the SQL engines bind the number's decimal text), and nothing the column cannot hold.
+    #[test]
+    fn int8_takes_every_whole_number_a_bigint_holds() {
+        for (value, want) in [
+            (0.0, 0_i64),
+            (-0.0, 0),
+            (9_007_199_254_740_992.0, 9_007_199_254_740_992),
+            // The digits JavaScript prints for 2^62, not the exact value the double holds.
+            (4_611_686_018_427_387_904.0, 4_611_686_018_427_388_000),
+        ] {
+            assert_eq!(int8("op", "id", value).unwrap(), want, "{value}");
+        }
+        // -2^63 prints as -9223372036854776000, which is past the range, as Postgres reads it.
+        for value in [
+            1.5,
+            f64::NAN,
+            f64::INFINITY,
+            -9_223_372_036_854_775_808.0,
+            9_223_372_036_854_775_808.0,
+            1e20,
+            -1e20,
+        ] {
+            let refusal = int8("op", "id", value).unwrap_err();
+            assert_eq!(refusal.code, INVALID_ARGUMENT, "{value}");
+        }
+    }
 
     /// A stored page with no readers (a real `put_page`), so a raw write can name its readers.
     fn put_open_page(store: &Store, slug: &str) {

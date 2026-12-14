@@ -7,16 +7,18 @@
 //! only reads it, through `generations::source_generation_views`.
 
 use super::purge::withdrawal_covers;
+use super::unwithdrawn_restore_write::pg_int;
 use super::{FactRecord, read_fact, source_rows};
 use crate::Store;
 use crate::env::iso;
-use crate::error::{Result, StoreError};
+use crate::error::Result;
 use crate::generations::{GenerationView, source_generation_views};
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
 use crate::timeline_queries::jsonb_field_text;
 use crate::trust::fingerprint::WithdrawalMatcher;
+use crate::trust::withdrawals::fact_withdrawal_keys;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -87,12 +89,11 @@ impl Store {
                 {
                     continue;
                 }
-                let text = field(pre, "id").unwrap_or_default();
-                let fact_id: i64 = text.trim().parse().map_err(|_| {
-                    StoreError::invalid(format!(
-                        "{op}: invalid input syntax for type bigint: \"{text}\""
-                    ))
-                })?;
+                // A null id casts to NULL in SQL and joins no fact: skip it, as the SQL rows do.
+                let Some(text) = field(pre, "id") else {
+                    continue;
+                };
+                let fact_id = pg_int(&text, 64, "bigint")?;
                 // DISTINCT ON (fact id) ORDER BY g.id DESC: the newest generation wins.
                 if retired.get(&fact_id).is_none_or(|r| r.generation.id < g.id) {
                     retired.insert(
@@ -131,7 +132,7 @@ impl Store {
                 continue;
             }
             if !withdrawals.contains_key(source) {
-                withdrawals.insert(source, self.withdrawal_keys(source)?);
+                withdrawals.insert(source, withdrawal_keys(&*read, source)?);
             }
             // The ledger matches the current and v1 fingerprint under the store's validated fold.
             let fingerprint = matcher.current(&f.fact);
@@ -184,9 +185,10 @@ impl Store {
                     "page_id": page.as_ref().map(|p| p.id),
                     // `p.deleted_at IS NOT NULL` over the LEFT JOIN: false with no page row.
                     "page_deleted": page.as_ref().is_some_and(|p| p.deleted_at_us.is_some()),
-                    // No member sets `version_history_gap_at` on Rust (page-state/versions.ts
-                    // writes it with raw SQL and refuses), so no page has a gap.
-                    "history_gap": false,
+                    // `p.version_history_gap_at IS NOT NULL` over the LEFT JOIN: set by a version
+                    // prune, a history gap a page write reports and a database import; false
+                    // with no page row.
+                    "history_gap": page.as_ref().is_some_and(|p| p.version_history_gap_at_us.is_some()),
                     "withdrawn": withdrawn,
                     "active_duplicate": active_duplicate,
                 }),
@@ -195,15 +197,14 @@ impl Store {
         rows.sort_by(|x, y| (&x.0, &x.1, x.2).cmp(&(&y.0, &y.1, y.2)));
         Ok(rows.into_iter().map(|(_, _, _, row)| row).collect())
     }
+}
 
-    /// The source's withdrawal keys as (visibility, fact_hash, subject).
-    fn withdrawal_keys(&self, source: &str) -> Result<BTreeSet<(String, String, String)>> {
-        Ok(self
-            .list_fact_withdrawal_keys(source, i64::MAX)?
-            .into_iter()
-            .map(|k| (k.visibility, k.fact_hash, k.subject))
-            .collect())
-    }
+/// The source's withdrawal keys as (visibility, fact_hash, subject), read in `read`'s snapshot.
+fn withdrawal_keys(read: &dyn KvRead, source: &str) -> Result<BTreeSet<(String, String, String)>> {
+    Ok(fact_withdrawal_keys(read, source)?
+        .into_iter()
+        .map(|k| (k.visibility, k.fact_hash, k.subject))
+        .collect())
 }
 
 /// `withdrawalCoversFactSql`: on a member page only that page's withdrawal covers the row;
@@ -248,6 +249,66 @@ mod tests {
             activation_id: None,
             locator: None,
         }
+    }
+
+    #[test]
+    fn a_retired_fact_id_reads_as_the_bigint_postgres_reads() {
+        let store = crate::test_support::store();
+        let insert: InsertFactsArgs = serde_json::from_value(json!({ "sourceId": "default",
+            "rows": [{ "fact": "a retired claim", "visibility": "world", "source": "mcp:put_page",
+                "valid_from": "2026-01-01T00:00:00.000Z" }] }))
+        .unwrap();
+        store.insert_facts(&insert).unwrap();
+        let expire = ExpireFactArgs {
+            id: 1.0,
+            superseded_by: None,
+            at: None,
+            successor_from: None,
+        };
+        assert!(store.expire_fact(&expire).unwrap());
+        let args = UnwithdrawnArgs {
+            source_ids: vec!["default".into()],
+            slug: None,
+            fence_kind: "fact_fence".into(),
+        };
+        let key = |owner: &str| GenerationKey {
+            source_id: "default".into(),
+            kind: "fact_fence".into(),
+            owner_key: owner.into(),
+        };
+        // `0x1`, ` 1_0 `-style spellings name fact 1 as `(preimage->>'id')::bigint` does.
+        let first = store
+            .activate_generation_rows(
+                &key("page:notes/a"),
+                None,
+                &activation("a1"),
+                &[retired(json!("0x1"))],
+            )
+            .unwrap();
+        assert_eq!(store.list_unwithdrawn_facts(&args).unwrap().len(), 1);
+        store
+            .activate_generation_rows(
+                &key("page:notes/a"),
+                Some(first as f64),
+                &activation("a2"),
+                &[retired(json!("\u{b}1"))],
+            )
+            .unwrap();
+        assert_eq!(store.list_unwithdrawn_facts(&args).unwrap().len(), 1);
+        let held = store
+            .activate_generation_rows(
+                &key("page:notes/b"),
+                None,
+                &activation("b1"),
+                &[retired(json!("9223372036854775808"))],
+            )
+            .unwrap();
+        let err = store.list_unwithdrawn_facts(&args).unwrap_err();
+        assert_eq!(
+            err.message,
+            "value \"9223372036854775808\" is out of range for type bigint"
+        );
+        let _ = held;
     }
 
     #[test]

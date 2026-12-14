@@ -104,6 +104,8 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
   'readSourceMembership', 'getWorktreeBinding', 'readLiveMember', 'readCredentialMemberId', 'readLinkedMember', 'readFolderAccess', 'readAccessMembers',
   'listGuestSourceIds', 'readDatabaseClock', 'listStoredTimelineRowsOrdered', 'matchTakeRows',
   'listFactWithdrawalDates', 'listCorePageRows', 'lockRegisteredSourceIds',
+  // The relink preparer's classify reads (relink-publish.ts): the page's same-claim fence row and the ontology twin of an observation.
+  'findSameClaimFenceRow', 'findOntologyTwin',
   'getConfig', 'getAllConfig', 'listConfigKeys', 'readStoredConfigValue', 'readPageSnapshot', 'getPage',
   'findDuplicatePage', 'findByTitleFuzzy', 'searchKeyword',
   'readReflexPages', 'readSiblingGroupRows', 'readRetirementHop',
@@ -116,7 +118,11 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
   // The fence overlay, stored-body and purge-ledger reads a page preparation makes (page-prepare.ts): raw statements before they became typed members.
   'readFenceOverlayRows', 'readLiveStoredBody', 'readSourcePurgeFlags', 'listPurgedTakeRows',
   // The named sync and import source-routing reads are preparation reads too: keep their Postgres statements under the claim deadline.
-  'readSourceMaxPageId', 'listFileClaimCandidates', 'readPageDatabaseOnlyReason', 'readStoredPageHead', 'readSourceLocalPath', 'readPageFileOrigin']);
+  'readSourceMaxPageId', 'listFileClaimCandidates', 'readPageDatabaseOnlyReason', 'readStoredPageHead', 'readSourceLocalPath', 'readPageFileOrigin',
+  // The repair busy set a drift classification reads (persistence/repair-busy.ts): the rows and the sync manifest it names.
+  'readRepairBusyRows', 'readOpCheckpointRecord',
+  // The stale-cache-file check of a page write (facts/file-body-guard.ts `replaceableFile`): the live page's and its newest versions' states.
+  'listPageStates']);
 
 /** Test seam (test/e2e/typed-preparation-reads-guard-postgres.test.ts): told of every engine method a bounded view hands out. */
 type PreparationMemberObserver = (member: string, typed: boolean, engineReads: boolean) => void;

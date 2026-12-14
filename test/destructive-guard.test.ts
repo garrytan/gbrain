@@ -19,6 +19,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { gbrainPath } from '../src/core/config.ts';
+import { listSourceOAuthClients } from '../src/core/engine-sql/part7b-7375-p.ts';
+import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
 import {
   assessDestructiveImpact,
   checkDestructiveConfirmation,
@@ -567,6 +569,8 @@ describe('soft-delete + restore lifecycle (column-based v0.26.5)', () => {
       throw Object.assign(new Error(message), { code }); // NOT the FK class
     },
     readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
+    listExpiredArchivedSources: async () => [{ id: 'boom', incarnation: '', config: {}, local_path: null }], // the typed listings: one candidate, no unverified archive
+    listUnverifiedArchivedSourceIds: async () => [],
   }) as never;
 
   test('gbrain#4115 — a NON-FK error re-raises instead of reading as blocked (review gap G8)', async () => {
@@ -587,6 +591,8 @@ describe('soft-delete + restore lifecycle (column-based v0.26.5)', () => {
         return []; // per-id DELETE re-checks the expiry predicate → 0 rows
       },
       readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
+      listExpiredArchivedSources: async () => [{ id: 'restored-mid-sweep', incarnation: '', config: {}, local_path: null }],
+      listUnverifiedArchivedSourceIds: async () => [],
     } as never;
     const { purged, blocked } = await purgeExpiredSources(stub);
     expect(purged).toEqual([]);
@@ -597,6 +603,9 @@ describe('soft-delete + restore lifecycle (column-based v0.26.5)', () => {
 // ── PR6 D5b: FK-RESTRICT lifecycle ──────────────────────────
 // oauth_clients.source_id is ON DELETE RESTRICT; the guard must surface the
 // block BEFORE a hard delete instead of letting the raw FK violation escape.
+
+/** The engine's typed oauth-client listing over a stub's raw reads: the degrade ladder lives in that listing now. */
+const typedOnRaw = (stub: { executeRaw: unknown }) => ({ listSourceOAuthClients: (id: string) => listSourceOAuthClients(stub.executeRaw as EngineRawRead, id) }) as never;
 
 describe('FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)', () => {
   // Own engine — the soft-delete describe's purge tests mutate every
@@ -758,7 +767,7 @@ describe('FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)', () => 
         throw Object.assign(new Error('relation "oauth_clients" does not exist'), { code: '42P01' });
       },
     } as any;
-    expect(await clientsReferencingSource(noTable, 'x')).toEqual([]);
+    expect(await clientsReferencingSource(typedOnRaw(noTable), 'x')).toEqual([]);
 
     // Pre-migration brain: deleted_at column missing → falls back to ALL
     // referents (the 42703-retry idiom), tagged live (deleted:false — the
@@ -771,7 +780,7 @@ describe('FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)', () => 
         return [{ client_id: 'c1', client_name: 'n1' }];
       },
     } as any;
-    expect(await clientsReferencingSource(noColumn, 'x')).toEqual([
+    expect(await clientsReferencingSource(typedOnRaw(noColumn), 'x')).toEqual([
       { clientId: 'c1', clientName: 'n1', deleted: false },
     ]);
 
@@ -780,7 +789,7 @@ describe('FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)', () => 
     const broken = {
       executeRaw: async () => { throw new Error('connection reset'); },
     } as any;
-    await expect(clientsReferencingSource(broken, 'x')).rejects.toThrow('connection reset');
+    await expect(clientsReferencingSource(typedOnRaw(broken), 'x')).rejects.toThrow('connection reset');
   });
 
   test('missing source_id column → [] (no column ⇒ no FK ⇒ no referents)', async () => {
@@ -790,7 +799,7 @@ describe('FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)', () => 
         throw Object.assign(new Error('column "source_id" does not exist'), { code: '42703' });
       },
     } as any;
-    expect(await clientsReferencingSource(noSourceId, 'x')).toEqual([]);
+    expect(await clientsReferencingSource(typedOnRaw(noSourceId), 'x')).toEqual([]);
 
     // Same brain shape must not break the purge path either. The per-source
     // sweep (chennai #4115) never queries oauth_clients at all — the FK, if
@@ -803,6 +812,8 @@ describe('FK-RESTRICT lifecycle (clientsReferencingSource + purge skip)', () => 
         return sql.includes('FROM persistence_brain') ? [{ enabled: false }] : []; // #6482: one well-formed unmanaged row
       },
       readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
+      listExpiredArchivedSources: async () => [],
+      listUnverifiedArchivedSourceIds: async () => [],
     } as any;
     expect(await purgeExpiredSources(purgeStub)).toEqual({ purged: [], blocked: [] });
     expect(sawOauthQuery).toBe(false);
@@ -895,6 +906,8 @@ describe('purgeExpiredSources — clone cleanup containment', () => {
         return [{ id }];
       },
       readManagedModeRows: async () => [{ enabled: false }], // the typed guard read: the same unmanaged row
+      listExpiredArchivedSources: async () => [{ id, incarnation: '', config: { kind: 'github', gh_managed: true }, local_path: localPath }],
+      listUnverifiedArchivedSourceIds: async () => [],
     } as never;
   }
 

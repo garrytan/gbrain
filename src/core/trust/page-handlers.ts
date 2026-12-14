@@ -83,7 +83,7 @@ export interface PageTrustState {
 export async function readPageTrustState(engine: BrainEngine, sourceId: string, slug: string): Promise<PageTrustState | null> {
   const snapshot = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot || snapshot.page.deleted_at) return null;
-  const [row] = await engine.executeRaw<{ trust_tier: string }>('SELECT trust_tier FROM pages WHERE id = $1', [snapshot.page.id]);
+  const row = await engine.readRowTrustTier('pages', snapshot.page.id);
   return {
     pageId: snapshot.page.id, sourceId, slug, tier: storedTrustTier(row?.trust_tier), revision: snapshot.revision,
     hasMarker: Object.hasOwn(snapshot.page.frontmatter ?? {}, 'trust_tier'), snapshot,
@@ -114,15 +114,12 @@ function versionMarkdown(snapshot: PageSnapshot, version: PageVersion): string {
 }
 
 export async function readPageVersion(engine: BrainEngine, pageId: number, versionId: number): Promise<(PageVersion & { trust_tier: string | null }) | null> {
-  const [version] = await engine.executeRaw<PageVersion & { trust_tier: string | null }>(
-    'SELECT * FROM page_versions WHERE id = $1 AND page_id = $2', [versionId, pageId]);
-  return version ?? null;
+  return engine.readPageVersion(versionId, pageId);
 }
 
 /** The most recent version of a page (the content just before its latest archived write). */
 export async function latestPageVersionId(engine: BrainEngine, pageId: number): Promise<number | null> {
-  const [row] = await engine.executeRaw<{ id: number }>('SELECT id FROM page_versions WHERE page_id = $1 ORDER BY id DESC LIMIT 1', [pageId]);
-  return row ? Number(row.id) : null;
+  return engine.readLatestVersionId(pageId);
 }
 
 const ownerTrust = (tier: TrustTier, channel: string, via: OwnerConfirmation['via']): WriteTrust =>
@@ -153,7 +150,7 @@ export async function setRowTier(engine: BrainEngine, input: {
   const changed = await engine.transaction(async tx => {
     const run = async () => {
       if (input.expect && !(await input.expect(tx))) return false;
-      const [prior] = await tx.executeRaw<{ trust_tier: string }>(`SELECT trust_tier FROM ${input.table} WHERE id = $1`, [input.id]);
+      const prior = await tx.readRowTrustTier(input.table, input.id);
       const decision = JSON.stringify({ tier: input.tier, at: new Date().toISOString(), publication_id: publicationId, ...input.note });
       const update = () => tx.setRowTrustTier(input.table, input.id, input.tier, decision);
       const rows = input.ceiling ? await withTrustPromotion(tx, input.ceiling, update) : await update();
@@ -217,9 +214,8 @@ type OwnerPageIntent = {
 async function closeProposal(tx: BrainEngine, proposal: PageActionInput['proposal'], by: Principal | null | undefined): Promise<void> {
   if (!proposal) return;
   // GST-2518: an accepted held-label proposal records the revision its accept wrote, so an undo applies only to that page.
-  const [accepted] = proposal.to === 'accepted' && heldPrivacyLabels(proposal.after) ? await tx.executeRaw<{ revision: string }>(`SELECT p.knowledge_revision::text AS revision
-    FROM trust_proposals t JOIN pages p ON p.id = t.target_id WHERE t.id = $1 AND t.target_table = 'pages'`, [proposal.id]) : [];
-  const after = accepted ? { ...proposal.after, accepted_revision: accepted.revision } : proposal.after;
+  const revision = proposal.to === 'accepted' && heldPrivacyLabels(proposal.after) ? await tx.readProposalTargetRevision(proposal.id) : null;
+  const after = revision !== null ? { ...proposal.after, accepted_revision: revision } : proposal.after;
   if (!(await transitionTrustProposal(tx, proposal.id, proposal.from ?? 'pending', proposal.to, { after, decidedBy: by ?? null }))) {
     throw opError('preview_changed', `Trust proposal tp${proposal.id} was decided by someone else meanwhile; nothing was changed.`,
       'Run gbrain trust review to see its current state.');
@@ -451,7 +447,7 @@ async function submitOwnerPage(engine: BrainEngine, input: PageActionInput, inte
   assertPersistenceAccepting(engine);
   await initializeLocalPersistence(ctx);
   const principal = await requestPrincipalForContext(ctx);
-  const [source] = await engine.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation, archived FROM sources WHERE id = $1', [input.sourceId]);
+  const source = await engine.readSourceWriteRow(input.sourceId);
   if (!source || source.archived) throw opError('source_changed', `Source ${input.sourceId} is archived or missing; nothing was changed.`, 'Restore the source first (the user\'s call).');
   const authority = await submissionAuthority(ctx, TRUST_OWNER_PAGE_OPERATION, input.sourceId, source.incarnation, input.slug);
   const snapshot = await engine.readPageSnapshot(input.slug, { sourceId: input.sourceId });

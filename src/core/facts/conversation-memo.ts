@@ -61,19 +61,13 @@ function inlineTerminalVersion(slug: string, sourceSession: string | null): { ha
 
 /** After a page's extraction completes: its paid-attempt memo for the content version that completed (replacing older ones). */
 export async function recordReextractMemo(db: BrainEngine, sourceId: string, slug: string): Promise<void> {
-  const [table] = await db.executeRaw<{ t: string | null }>(`SELECT to_regclass('fact_relink_attempts')::text AS t`);
-  if (!table?.t) return;
-  const [outcome] = await db.executeRaw<{ id: number | string; hash: string; effective_date: Date | string | null; source_session: string | null }>(
-    `SELECT f.id, f.source_session, COALESCE(p.content_hash, '') AS hash, p.effective_date FROM facts f JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
-      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source = $3 AND f.expired_at IS NULL ORDER BY f.id DESC LIMIT 1`, [sourceId, slug, TERMINAL_AUDIT_SOURCE]);
+  if (!await db.factRelinkAttemptsTableExists()) return;
+  const outcome = await db.readReextractOutcomeRow(sourceId, slug);
   if (!outcome) return;
   const terminal = inlineTerminalVersion(slug, outcome.source_session);
   const currentEffectiveDate = outcome.effective_date ? new Date(outcome.effective_date).toISOString().slice(0, 10) : 'none';
-  await db.executeRaw(`DELETE FROM fact_relink_attempts WHERE source_id = $1 AND tier = $2 AND target_slug = $3`, [sourceId, PAID_REEXTRACT, slug]);
+  await db.deleteFactRelinkMemos(sourceId, PAID_REEXTRACT, slug);
   if (terminal && outcome.hash && terminal.effectiveDate !== currentEffectiveDate) return;
   const memoHash = outcome.hash && terminal !== null ? terminal.hash : outcome.hash;
-  await db.executeRaw(`INSERT INTO fact_relink_attempts (source_id, fact_id, outcome, reason, tier, model, target_slug, run_id, attempted_at)
-    VALUES ($1, $2, $3, $4, $3, NULL, $5, NULL, now())
-    ON CONFLICT (source_id, fact_id) DO UPDATE SET outcome = EXCLUDED.outcome, reason = EXCLUDED.reason, tier = EXCLUDED.tier, target_slug = EXCLUDED.target_slug, attempted_at = EXCLUDED.attempted_at`,
-  [sourceId, Number(outcome.id), PAID_REEXTRACT, memoHash, slug]);
+  await db.upsertFactRelinkAttempt(sourceId, { factId: Number(outcome.id), outcome: PAID_REEXTRACT, reason: memoHash, tier: PAID_REEXTRACT, model: null, targetSlug: slug, runId: null }, { keepModelAndRun: true });
 }

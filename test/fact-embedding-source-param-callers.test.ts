@@ -18,6 +18,7 @@ import type { Check } from '../src/commands/doctor.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { factTakeVectorsEntry } from '../src/commands/doctor/checks/vector-coverage.ts';
 import { notWithdrawnEmbeddingFactSql, readOversizedStaleFacts } from '../src/core/facts/embedding-identity.ts';
+import { listOversizedStaleFacts } from '../src/core/engine-sql/part7b-71b.ts';
 import { planMigrationWorstCase } from '../src/core/embedding-migration-worst-case.ts';
 import { planEmbeddingMigration } from '../src/core/embedding-migration.ts';
 import { readFactsEmbeddingDim } from '../src/core/embedding-dim-check.ts';
@@ -31,7 +32,8 @@ const SCOPED_FIX = notWithdrawnEmbeddingFactSql('fp', { sourceParam: '$1' });
 const CALLERS = {
   doctor: (sql: string) => sql.includes('count(*) FILTER (WHERE f.embedding IS NULL)'),
   // Not 'octet_length(f.fact) >' alone: doctor's census carries that too, in its partially-embedded count.
-  oversized: (sql: string) => sql.includes('octet_length(f.fact) > $5::int'),
+  // The oversized member numbers its binds at render (sqlFragment), so no placeholder number is matched here.
+  oversized: (sql: string) => sql.includes('SELECT f.id::text, f.source_id, f.source_markdown_slug AS slug, f.fact FROM facts f'),
   worstCase: (sql: string) => sql.includes('ORDER BY f.source_id, f.id'),
 };
 
@@ -47,6 +49,14 @@ function recording(engine: BrainEngine, calls: Call[]): BrainEngine {
           calls.push({ sql, params: params ?? [], rows });
           return rows;
         };
+      }
+      // The oversized read is a typed member now; run its statement through the same recorded executeRaw.
+      if (key === 'listOversizedStaleFacts') {
+        return (opts: Parameters<typeof listOversizedStaleFacts>[1]) => listOversizedStaleFacts(async <R>(sql: string, params?: unknown[]) => {
+          const rows = await target.executeRaw<Record<string, unknown>>(sql, params as never);
+          calls.push({ sql, params: params ?? [], rows });
+          return rows as R[];
+        }, opts);
       }
       const value = Reflect.get(target, key, target);
       return typeof value === 'function' ? value.bind(target) : value;
@@ -144,9 +154,14 @@ for (const backend of testBackends()) describe(`callers of the scoped embedding 
     await readOversizedStaleFacts(target, { sourceId: OTHER, model: MODEL, dims, maxTokens: 3 });
     await planMigrationWorstCase(target, await worstCasePlan());
     for (const caller of Object.keys(CALLERS) as Array<keyof typeof CALLERS>) {
-      const { sql } = only(calls, caller);
-      expect({ caller, scoped: sql.includes(SCOPED_FIX) }).toEqual({ caller, scoped: true });
-      expect({ caller, outer: /\(\$1::text IS NULL OR f\.source_id ?= ?\$1\)/.test(sql) }).toEqual({ caller, outer: true });
+      const call = only(calls, caller);
+      // The oversized member renders one bind per use, so its `$1` is compared with the bound value inlined: the check
+      // and the source filter must carry the same value. The other callers still send the shared `$1` text.
+      const sql = caller === 'oversized' ? call.sql.replace(/\$(\d+)/g, (_m, n: string) => JSON.stringify(call.params[Number(n) - 1])) : call.sql;
+      const scopedFix = caller === 'oversized' ? SCOPED_FIX.replace(/\$1/g, JSON.stringify(OTHER)) : SCOPED_FIX;
+      const source = caller === 'oversized' ? JSON.stringify(OTHER).replace(/[\\"]/g, '\\$&') : '\\$1';
+      expect({ caller, scoped: sql.includes(scopedFix) }).toEqual({ caller, scoped: true });
+      expect({ caller, outer: new RegExp(`\\(${source}::text IS NULL OR f\\.source_id ?= ?${source}\\)`).test(sql) }).toEqual({ caller, outer: true });
     }
   });
 

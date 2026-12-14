@@ -213,11 +213,6 @@ function fenceFactsResult(outcome: UnfencedFactsOutcome): OrchestratorPhaseResul
   return { name: 'fence_facts', status: 'complete', detail };
 }
 
-interface SourceLookup {
-  id: string;
-  local_path: string | null;
-}
-
 // ── Phase C — Verify ────────────────────────────────────────
 
 /** Row numbers a drift detail names per side before it summarizes the rest. */
@@ -275,9 +270,7 @@ async function phaseCVerify(
     // Per touched page (= any page with a fenced row in the DB), re-parse
     // the fence (the canonical file, or the database copy on a managed
     // brain) and compare its row numbers to the DB's.
-    const sources = await engine.executeRaw<SourceLookup>(
-      `SELECT id, local_path FROM sources`,
-    );
+    const sources = await engine.listSourceRecords();
     const localPathById = new Map<string, string | null>();
     for (const s of sources) localPathById.set(s.id, s.local_path);
 
@@ -287,29 +280,7 @@ async function phaseCVerify(
     // expiry) (#10995) while fence-less miner rows stay excluded and
     // all_expired (#6685) keeps tracking only fence-owned rows.
     type CliRow = { row_num: number; fact: string; visibility: string; expired: boolean };
-    const groups = await engine.executeRaw<{
-      source_id: string;
-      source_markdown_slug: string;
-      row_nums: number[];
-      cli_rows: CliRow[] | string;
-      all_expired: boolean;
-    }>(
-      `SELECT source_id,
-              source_markdown_slug,
-              COALESCE(array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), ARRAY[]::integer[]) AS row_nums,
-              COALESCE(
-                json_agg(
-                  json_build_object('row_num', row_num, 'fact', fact, 'visibility', visibility, 'expired', expired_at IS NOT NULL)
-                  ORDER BY row_num
-                ) FILTER (WHERE COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'),
-                '[]'::json
-              ) AS cli_rows,
-              COALESCE(bool_and(expired_at IS NOT NULL) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:extract-conversation-facts%'), true) AS all_expired
-         FROM facts
-        WHERE row_num IS NOT NULL
-        GROUP BY source_id, source_markdown_slug
-        ORDER BY source_id, source_markdown_slug`,
-    );
+    const groups = await engine.listFenceRowGroups();
 
     const mismatches: string[] = [];
     let pagesChecked = 0;

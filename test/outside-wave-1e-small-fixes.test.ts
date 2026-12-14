@@ -14,6 +14,7 @@ import { classifyPgAccessError } from '../src/core/pg-access-classify.ts';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { assessContentSanity } from '../src/core/content-sanity.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { findBulkFactDays } from '../src/core/engine-sql/part7b-71b.ts';
 import type { CompletedMigrationEntry } from '../src/core/preferences.ts';
 
 describe('#10307 schema-pack advisor', () => {
@@ -29,7 +30,10 @@ describe('#10307 schema-pack advisor', () => {
 describe('#10275 fact_bulk_dates', () => {
   test('the diagnosis does not claim same-day dates are load dates', async () => {
     const day = { source_id: 'events', day: '2025-04-10', facts: 200, entities: 20, source_facts: 200, top_sources: [], dated_claims: 0 };
-    const engine = { executeRaw: async () => [day] } as unknown as BrainEngine;
+    const executeRaw = async () => [day];
+    // The day scan is the typed findBulkFactDays member; the real engine-sql member runs over the fake executeRaw, so the
+    // check reads the same row master's raw statement answered.
+    const engine = { executeRaw, findBulkFactDays: (ids: string[] | undefined, rule: never) => findBulkFactDays(executeRaw as never, ids, rule) } as unknown as BrainEngine;
     const check = await factBulkDatesCheck(engine, ['events']);
     expect(check.status).toBe('warn');
     expect(check.message).not.toContain('These dates record when the facts were loaded, not when they happened');

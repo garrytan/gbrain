@@ -29,14 +29,14 @@ const call = async (name: string, params: Record<string, unknown>, remote: boole
     { remote, transport: 'stdio', sourceId, ...(remote ? { auth } : {}), config: { engine: engine.kind } as never, logger: { info() {}, warn() {}, error() {} } });
   return r.content.map(c => (c as { text?: string }).text ?? '').join('\n') + '\n' + JSON.stringify(r._meta ?? {});
 };
-/** Runs `fn` with every observation-date page read failing (`this` kept: a transaction scope inherits the method). */
+/** Runs `fn` with every observation-date page read failing (`this` kept: a transaction scope inherits the method). The read is the typed member listAdmittedPageDateFields (master ran it as a raw statement). */
 async function observationReadFails<T>(fn: () => Promise<T>): Promise<T> {
-  const original = PGLiteEngine.prototype.executeRaw;
-  engine.executeRaw = (function (this: PGLiteEngine, sql: string, ...rest: unknown[]) {
-    if (sql.includes('p.import_filename FROM pages p') && sql.includes('unnest($1::text[], $2::text[])')) return Promise.reject(new Error('observation read failed'));
-    return (original as (...a: unknown[]) => unknown).call(this, sql, ...rest);
-  }) as typeof engine.executeRaw;
-  try { return await fn(); } finally { delete (engine as { executeRaw?: unknown }).executeRaw; }
+  const original = PGLiteEngine.prototype.listAdmittedPageDateFields;
+  engine.listAdmittedPageDateFields = (function (this: PGLiteEngine, ...rest: Parameters<typeof original>) {
+    void rest;
+    return Promise.reject(new Error('observation read failed'));
+  }) as typeof engine.listAdmittedPageDateFields;
+  try { return await fn(); } finally { delete (engine as { listAdmittedPageDateFields?: unknown }).listAdmittedPageDateFields; }
 }
 
 beforeAll(async () => {

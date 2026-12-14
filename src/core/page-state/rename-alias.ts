@@ -105,7 +105,7 @@ export async function moveSlugBindings(
 
 async function moveBindings(tx: Pick<BrainEngine, 'transaction' | 'executeRaw'>, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
   await tx.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
-  type Savepoint = Pick<BrainEngine, 'executeRaw'>;
+  type Savepoint = Pick<BrainEngine, 'executeRaw' | 'listRekeyLosers' | 'repointSupersededToKept' | 'clearOntologySlots' | 'deleteRekeyLosers'>;
   const sql = (text: string) => (savepoint: Savepoint) => savepoint.executeRaw(text, [sourceId, oldSlug, newSlug]);
   const statements: Array<(savepoint: Savepoint) => Promise<unknown>> = [
     savepoint => dropRekeyDuplicates(savepoint, sourceId, { where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [oldSlug, newSlug] }),

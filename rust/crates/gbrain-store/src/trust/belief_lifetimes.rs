@@ -69,30 +69,7 @@ pub struct LifetimeMint {
     pub page_id: Option<i32>,
 }
 
-/// A UUID as Postgres prints it, from any spelling the `uuid` input takes here: hyphenated
-/// (8-4-4-4-12) or 32 hex digits, either case.
-pub(crate) fn canonical_uuid(text: &str) -> Result<String> {
-    let bad = || StoreError::invalid(format!("invalid input syntax for type uuid: \"{text}\""));
-    let b = text.as_bytes();
-    let hyphenated = b.len() == 36 && [8, 13, 18, 23].iter().all(|&i| b[i] == b'-');
-    let digits = if hyphenated {
-        text.replace('-', "")
-    } else {
-        text.to_string()
-    };
-    if digits.len() != 32 || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(bad());
-    }
-    let d = digits.to_ascii_lowercase();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &d[0..8],
-        &d[8..12],
-        &d[12..16],
-        &d[16..20],
-        &d[20..32]
-    ))
-}
+pub(crate) use crate::pg_input::canonical_uuid;
 
 /// `text::uuid` of a nullable value.
 pub(crate) fn cast_uuid(text: &Option<String>) -> Result<Option<String>> {
@@ -323,6 +300,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::INVALID_TEXT_REPRESENTATION;
     use crate::test_support::store;
 
     const INC: &str = "11111111-1111-1111-1111-111111111111";
@@ -347,6 +325,56 @@ mod tests {
         store
             .read_open_belief_lifetimes(&[pair.clone(), pair])
             .unwrap()
+    }
+
+    #[test]
+    fn canonical_uuid_reads_every_spelling_the_uuid_input_takes() {
+        let bare = "a0eebc999c0b4ef8bb6d6bb9bd380a11";
+        let want = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+        for spelled in [
+            want.to_string(),
+            want.to_uppercase(),
+            bare.to_string(),
+            bare.to_uppercase(),
+            format!("{{{want}}}"),
+            format!("{{{bare}}}"),
+            "a0ee-bc99-9c0b-4ef8-bb6d-6bb9-bd38-0a11".to_string(),
+            "a0eebc99-9c0b4ef8-bb6d6bb9bd380a11".to_string(),
+            "{A0EEBC99-9C0B4EF8-BB6D6BB9BD380A11}".to_string(),
+        ] {
+            assert_eq!(canonical_uuid(&spelled).unwrap(), want, "{spelled}");
+        }
+    }
+
+    #[test]
+    fn canonical_uuid_refuses_the_rest_with_the_sql_message() {
+        let want = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+        let bare = want.replace('-', "");
+        for spelled in [
+            format!("{{{want}"),
+            format!("{want}}}"),
+            format!(" {want}"),
+            format!("{want} "),
+            format!("{{{{{want}}}}}"),
+            format!("{want}0"),
+            bare[1..].to_string(),
+            format!("{}-{}", &bare[..5], &bare[5..]),
+            format!("{}--{}", &want[..8], &want[9..]),
+            format!("-{bare}"),
+            "{}".to_string(),
+            String::new(),
+            format!("{}g", &bare[..31]),
+            format!("{want}-"),
+            "é0eebc999c0b4ef8bb6d6bb9bd380a11".to_string(),
+        ] {
+            let error = canonical_uuid(&spelled).unwrap_err();
+            assert_eq!(error.code, INVALID_TEXT_REPRESENTATION, "{spelled:?}");
+            assert_eq!(
+                error.message,
+                format!("invalid input syntax for type uuid: \"{spelled}\""),
+                "{spelled:?}"
+            );
+        }
     }
 
     #[test]

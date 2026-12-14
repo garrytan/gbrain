@@ -1028,6 +1028,18 @@ pub(crate) fn swap_config_value_in(
     Ok(true)
 }
 
+/// The brain id of the format record in `read`'s own snapshot (`persistence_brain.brain_id`, which the SQL reads join
+/// in the same statement as their other rows). The handle's own id moves after a restore's commit, so a read that
+/// took its rows from one snapshot and the id from the handle could join two identities. Empty when the snapshot
+/// holds no format record.
+pub(crate) fn brain_id_in(read: &dyn KvRead) -> Result<String> {
+    Ok(
+        get_json::<crate::StoredFormat>(read, &keys::meta("format"))?
+            .map(|format| format.brain_id)
+            .unwrap_or_default(),
+    )
+}
+
 impl Store {
     /// `listOrphanBindings({ limit })`.
     pub fn list_orphan_bindings(&self, limit: Option<usize>) -> Result<Vec<Value>> {
@@ -1062,7 +1074,8 @@ impl Store {
 
     /// `readWriterAdminState()`: the writer topology as jsonb text.
     pub fn writer_admin_state_text(&self) -> Result<String> {
-        writer_admin_state_text_in(&*self.read()?, &self.brain_id())
+        let read = self.read()?;
+        writer_admin_state_text_in(&*read, &brain_id_in(&*read)?)
     }
 
     /// The id of the worktree a prepared transfer holds, or None.
@@ -1097,9 +1110,10 @@ impl Store {
         host_id: &str,
         source_ids: Option<&[String]>,
     ) -> Result<Vec<Value>> {
+        let read = self.read()?;
         content_receipt_rows_in(
-            &*self.read()?,
-            &self.brain_id(),
+            &*read,
+            &brain_id_in(&*read)?,
             worktree_ids,
             host_id,
             source_ids,
@@ -1133,6 +1147,53 @@ impl Store {
         host_id: Option<&str>,
     ) -> Result<Option<Value>> {
         worktree_binding_in(&*self.read()?, source_id, host_id)
+    }
+
+    /// `readContentReceiptBinding(sourceId)`: the six-table join of the content receipt read, from one snapshot:
+    /// the source and its incarnation, the brain id, the receipt's config row, the source's binding to that
+    /// incarnation, the worktree's owner host and manifest, and the owner host's binding path. Any missing
+    /// piece is no row.
+    pub fn read_content_receipt_binding(&self, source_id: &str) -> Result<Option<Value>> {
+        crate::pg_input::no_nul_pg(&[source_id])?;
+        let read = self.read()?;
+        let Some(source) = read_source(&*read, source_id)? else {
+            return Ok(None);
+        };
+        let brain_id = brain_id_in(&*read)?;
+        if brain_id.is_empty() {
+            return Ok(None);
+        }
+        let incarnation = source.incarnation.to_lowercase();
+        let key = format!("shared_skills.content.v1.{source_id}.{incarnation}");
+        let Some(value) = read_config(&*read, &key)? else {
+            return Ok(None);
+        };
+        let Some(binding) = worktree_binding_in(&*read, source_id, None)? else {
+            return Ok(None);
+        };
+        let text = |field: &str| binding.get(field).and_then(Value::as_str);
+        let (Some(owner), Some(worktree)) = (text("owner_host_id"), text("worktree_id")) else {
+            return Ok(None);
+        };
+        if text("source_incarnation").map(str::to_lowercase).as_deref()
+            != Some(incarnation.as_str())
+        {
+            return Ok(None);
+        }
+        let Some(host) = host_binding_in(&*read, worktree, owner)? else {
+            return Ok(None);
+        };
+        let manifest = worktree_manifest_in(&*read, worktree)?.unwrap_or(Value::Null);
+        Ok(Some(json!({
+            "incarnation": incarnation,
+            "brain_id": brain_id,
+            "key": key,
+            "value": value,
+            "owner_host_id": owner,
+            "manifest": manifest,
+            "worktree_root": host.get("local_path").cloned().unwrap_or(Value::Null),
+            "relative_path": binding.get("relative_path").cloned().unwrap_or(Value::Null),
+        })))
     }
 
     /// `isSourceClaimed(sourceId)`.

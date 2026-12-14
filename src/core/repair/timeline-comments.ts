@@ -14,6 +14,7 @@
  * bullets by the next writer. Preview first; a second apply finds nothing.
  */
 import type { BrainEngine } from '../engine.ts';
+import type { TimelineMarkupRow } from '../engine-members/part7b-7375-f.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { TIMELINE_COMMENT_MARKUP } from '../persistence/canonical-projections.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
@@ -25,10 +26,8 @@ import { stripHtmlComments } from '../timeline-citations.ts';
 import { SEGMENTED_SAMPLE } from './timeline.ts';
 import { repairRequestId, type RepairHandler, type RepairItem, type RepairScope, type RepairCursor } from './core.ts';
 
-interface MarkupRow { id: number; page_id: number; source_id: string; slug: string; date: string; source: string; summary: string; detail: string; body_storage: string }
+type MarkupRow = TimelineMarkupRow;
 
-const MARKUP_SQL = `(t.summary LIKE '%<!--%' OR t.summary LIKE '%-->%' OR t.source LIKE '%<!--%' OR t.source LIKE '%-->%'
-  OR t.detail LIKE '%<!--%' OR t.detail LIKE '%-->%')`;
 const clean = (text: string) => stripHtmlComments(text).replace(/\s+/g, ' ').trim();
 
 /** The body without materialized bullets (marker, bullet, indented detail) whose bullet line carries comment markup. */
@@ -46,24 +45,39 @@ export function dropCommentBullets(body: string): string {
   return kept.join('\n');
 }
 
-async function markupRows(engine: BrainEngine, where: string, params: unknown[]): Promise<MarkupRow[]> {
-  return engine.executeRaw<MarkupRow>(`SELECT t.id, t.page_id, p.source_id, p.slug, t.date::text AS date, t.source, t.summary, t.detail, p.body_storage
-    FROM timeline_entries t JOIN pages p ON p.id=t.page_id
-    WHERE t.event_page_id IS NULL AND p.deleted_at IS NULL AND ${MARKUP_SQL} AND ${where} ORDER BY t.page_id, t.id`, params);
-}
-
 /** Rows of one page still carrying markup, fixed under the page lock: deleted, or rewritten to their stripped tuple. */
 async function cleanRows(engine: BrainEngine, page: { id: number; slug: string; source_id: string }): Promise<number> {
   const run = async (tx: BrainEngine) => {
     await tx.lockPageKeys([{ sourceId: page.source_id, slug: page.slug }]);
     let fixed = 0;
-    for (const row of await markupRows(tx, 't.page_id=$1', [page.id])) {
+    const markup = await tx.listTimelineMarkupRows({ pageId: page.id });
+    // The page's own rows, read once under the page lock and counted by `(date, source, summary)`, kept current as each row is
+    // deleted or rewritten, so the twin test sees what a fresh lookup would without reading the whole timeline per row.
+    const tupleOf = (date: string, source: string, summary: string) => JSON.stringify([date, source, summary]);
+    const tuples = new Map<number, string>();
+    const counts = new Map<string, number>();
+    const count = (tuple: string, by: number) => counts.set(tuple, (counts.get(tuple) ?? 0) + by);
+    if (markup.length) {
+      for (const r of await tx.listStoredTimelineRowsOrdered(page.id)) {
+        const tuple = tupleOf(r.date, r.source, r.summary);
+        tuples.set(Number(r.id), tuple);
+        count(tuple, 1);
+      }
+    }
+    for (const row of markup) {
       const next = { source: clean(row.source), summary: clean(row.summary), detail: clean(row.detail ?? '') };
-      const [twin] = next.summary ? await tx.executeRaw<{ id: number }>(`SELECT id FROM timeline_entries
-        WHERE page_id=$1 AND event_page_id IS NULL AND date=$2::date AND source=$3 AND summary=$4 AND id<>$5 LIMIT 1`,
-      [page.id, row.date, next.source, next.summary, row.id]) : [];
-      if (!next.summary || twin) await tx.executeRaw('DELETE FROM timeline_entries WHERE id=$1', [row.id]);
-      else await tx.rewriteTimelineRow({ id: row.id, source: next.source, summary: next.summary, detail: next.detail });
+      const id = Number(row.id);
+      const own = tuples.get(id);
+      const nextTuple = tupleOf(row.date, next.source, next.summary);
+      // A twin is another row of the same tuple: the tuple's count without this row's own.
+      const twin = next.summary && (counts.get(nextTuple) ?? 0) - (own === nextTuple ? 1 : 0) > 0;
+      if (!next.summary || twin) {
+        await tx.removeTimelineRows(page.id, [{ id: row.id, date: row.date, source: row.source, summary: row.summary, detail: row.detail, removed: false }]);
+        if (own !== undefined) { count(own, -1); tuples.delete(id); }
+      } else {
+        await tx.rewriteTimelineRow({ id: row.id, source: next.source, summary: next.summary, detail: next.detail });
+        if (own !== undefined) { count(own, -1); count(nextTuple, 1); tuples.set(id, nextTuple); }
+      }
       fixed++;
     }
     return fixed;
@@ -76,12 +90,10 @@ async function cleanRows(engine: BrainEngine, page: { id: number; slug: string; 
 export const timelineCommentsRepair: RepairHandler = {
   kind: 'timeline-comments',
   async plan(engine: BrainEngine, scope: RepairScope, after: RepairCursor | null) {
-    const all = await markupRows(engine, 'p.source_id=ANY($1::text[]) AND p.id>$2', [scope.source_ids, after?.id ?? 0]);
+    const all = await engine.listTimelineMarkupRows({ sourceIds: scope.source_ids, afterId: after?.id ?? 0 });
     const rows = all.filter(row => row.body_storage !== 'segmented');
     const segmented = [...new Map(all.filter(row => row.body_storage === 'segmented').map(row => [row.page_id, `${row.source_id}:${row.slug}`])).values()];
-    const pages = await engine.executeRaw<{ id: number; source_id: string; slug: string; compiled_truth: string; timeline: string | null }>(
-      `SELECT id, source_id, slug, compiled_truth, timeline FROM pages WHERE source_id=ANY($1::text[]) AND deleted_at IS NULL AND id>$2
-         AND (compiled_truth LIKE '%gbrain:materialized%' OR timeline LIKE '%gbrain:materialized%') ORDER BY id`, [scope.source_ids, after?.id ?? 0]);
+    const pages = await engine.listMaterializedMarkerPages(scope.source_ids, after?.id ?? 0);
     const bullets = new Map(pages.map(p => [p.id, p] as const));
     const byPage = new Map<number, { id: number; source_id: string; slug: string; rows: MarkupRow[]; bullets: boolean; chars: number }>();
     for (const page of pages) {
