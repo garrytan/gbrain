@@ -25,13 +25,15 @@ import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 import { performManagedSync } from '../../src/core/persistence/sync-run.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { installFaultHook } from '../../src/core/persistence/fault-points.ts';
-import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { operations, type OperationContext } from '../../src/core/operations.ts';
 import { withEnv } from './with-env.ts';
 import { withManagedFixtureWrite } from './managed-e2e-fixture-write.ts';
 import { conversationBody } from './conversation-page.ts';
 
 const SLUG = 'conversations/chat-example';
 const PATH = 'conversations/chat-example.md';
+const getPage = operations.find(o => o.name === 'get_page')!;
 
 function git(root: string, ...args: string[]): string { return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
 function commit(root: string): void { git(root, 'add', '-A'); git(root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', 'commit', '-qm', 'test content'); }
@@ -82,15 +84,18 @@ export function defineSegmentedSyncReplaceCases(opts: { getEngine: () => BrainEn
     const rows = await engine.executeRaw(`SELECT date_min::text, date_max::text FROM page_body_manifest
       WHERE page_id=$1 AND staging_id IS NULL AND gen_to IS NULL AND (date_min IS NOT NULL OR date_max IS NOT NULL)`, [pageId]);
     expect(rows).toEqual([{ date_min: '2024-02-29', date_max: '2024-03-01' }]);
-    const remote = { remote: true, transport: 'stdio', sourceId } as const;
-    const result = await dispatchToolCall(engine, 'get_page', { slug: SLUG, body: 'outline' }, remote);
-    const { outline } = JSON.parse(result.content[0]!.text) as { outline: PageOutline };
+    // A segmented page is read only by the brain owner (every other caller is refused: segmented-owner-only.test.ts),
+    // so a remote read here is the owner credential's.
+    const remote = { engine, config: {}, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true, transport: 'stdio', sourceId } as unknown as OperationContext;
+    const asOwner = async (params: Record<string, unknown>) => await withCallerAccess({ owner: true }, () => getPage.handler(remote, params)) as Record<string, any>;
+    const { outline } = await asOwner({ slug: SLUG, body: 'outline' }) as { outline: PageOutline };
     expect(outline.entries).toEqual(pageOutline(Buffer.from(body)).entries);
     expect(outline.entries.map(e => [e.date_min, e.date_max])).toEqual([
       [undefined, undefined], ['2024-02-29', '2024-03-01'], [undefined, undefined],
     ]);
-    const window = await dispatchToolCall(engine, 'get_page', { slug: SLUG, body: 'window', bytes: { offset: 0, length: 128 } }, remote);
-    expect(JSON.parse(window.content[0]!.text).window.text).toContain('The parser accepted 2026-02-31.');
+    const window = await asOwner({ slug: SLUG, body: 'window', bytes: { offset: 0, length: 128 } });
+    expect(window.window.text).toContain('The parser accepted 2026-02-31.');
+    await expect(getPage.handler(remote, { slug: SLUG, body: 'outline' })).rejects.toMatchObject({ code: 'segmented_page_owner_only' });
   }), 120_000);
 
   test('each tail-only replace commits in its own run while every version prunes, and leaves no staging live', async () => withEnv(env(), async () => {
