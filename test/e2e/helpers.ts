@@ -81,6 +81,7 @@ const ALL_TABLES = [
   // the request guard refuses to delete it (cascading from a source delete)
   // in any later protocol-1 session. TRUNCATE fires no row guard.
   'persistence_requests',
+  'owner_only_marks',
 ];
 
 /**
@@ -175,6 +176,15 @@ export async function setupDB(options: { replayMigrations?: boolean } = {}): Pro
     const code = (e as { code?: string })?.code;
     if (code !== '42P01' && code !== '42703') throw e; // missing table/column on older schemas
   }
+
+  // Must run after DELETE FROM sources above because deleting an owner_only source
+  // fires gbrain_owner_only_source_changed_trg, which re-calls gbrain_owner_only_hold().
+  await conn.unsafe(`DO $reset_owner_only$ BEGIN
+    IF pg_catalog.to_regclass('public.owner_only_marks') IS NOT NULL THEN
+      TRUNCATE public.owner_only_marks;
+      COMMENT ON TABLE public.owner_only_marks IS NULL;
+    END IF;
+  END $reset_owner_only$`);
 
   engine = new PostgresEngine();
   await engine.connect({ database_url: DATABASE_URL });

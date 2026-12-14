@@ -291,9 +291,24 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
   afterAll(async () => {
     if (backend === 'postgres') {
       const { teardownDB } = await import('./e2e/helpers.ts');
-      await teardownDB();
+      const seededSources = [...ALL_NON_OWNER_SOURCES, SRC_OWNER];
+      try {
+        if (engine) {
+          await engine.executeRaw('DELETE FROM facts WHERE source_id = ANY($1::text[])', [seededSources]);
+          await engine.executeRaw('DELETE FROM pages WHERE source_id = ANY($1::text[])', [seededSources]);
+          await engine.executeRaw('DELETE FROM sources WHERE id = ANY($1::text[])', [seededSources]);
+          await engine.executeRaw(`DO $cleanup_owner_only$ BEGIN
+            IF pg_catalog.to_regclass('public.owner_only_marks') IS NOT NULL THEN
+              TRUNCATE public.owner_only_marks;
+              COMMENT ON TABLE public.owner_only_marks IS NULL;
+            END IF;
+          END $cleanup_owner_only$`);
+        }
+      } finally {
+        await teardownDB();
+      }
     } else {
-      await engine.disconnect();
+      await engine?.disconnect();
     }
   });
 
@@ -515,4 +530,43 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
       });
     });
   }, 60_000);
+
 });
+
+if (testBackends().includes('postgres')) {
+  describe('setupDB owner_only_marks isolation (#11497)', () => {
+    afterAll(async () => {
+      const { teardownDB } = await import('./e2e/helpers.ts');
+      await teardownDB();
+    });
+
+    test('setupDB clears owner_only_marks and held table comment after an owner_only source', async () => {
+      const { setupDB, getEngine } = await import('./e2e/helpers.ts');
+      await setupDB();
+      const pg = getEngine();
+      await pg.executeRaw(
+        `INSERT INTO sources (id, name, config) VALUES ($1, $1, '{"owner_only":"true"}'::jsonb)
+         ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config`,
+        ['plan11497-setupdb-poison'],
+      );
+      await pg.executeRaw(
+        `INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', 'poison-1') ON CONFLICT DO NOTHING`,
+      );
+      const [before] = await pg.executeRaw<{ held: boolean; marks: number }>(
+        `SELECT gbrain_owner_only_held() AS held, (SELECT count(*)::int FROM owner_only_marks) AS marks`,
+      );
+      expect(before?.held).toBe(true);
+      expect(before?.marks).toBeGreaterThanOrEqual(1);
+
+      await setupDB();
+      const clean = getEngine();
+      const [after] = await clean.executeRaw<{ held: boolean; comment: string | null; marks: number; extra_sources: number }>(
+        `SELECT gbrain_owner_only_held() AS held,
+                pg_catalog.obj_description(pg_catalog.to_regclass('public.owner_only_marks'), 'pg_class') AS comment,
+                (SELECT count(*)::int FROM owner_only_marks) AS marks,
+                (SELECT count(*)::int FROM sources WHERE id <> 'default') AS extra_sources`,
+      );
+      expect(after).toEqual({ held: false, comment: null, marks: 0, extra_sources: 0 });
+    }, 60_000);
+  });
+}
