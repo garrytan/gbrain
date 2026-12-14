@@ -437,8 +437,7 @@ export async function assertNoOverlappingPath(
 async function insertApiSource(engine: BrainEngine, opts: AddSourceOpts, kind: 'meetings' | 'slack' | 'imessage' | 'apple-contacts' | 'published-works'): Promise<void> {
   if (kind === 'imessage') {
     const { imessageSourceConfig } = await import('./imessage/source-add.ts');
-    await engine.executeRaw('INSERT INTO sources (id, name, local_path, config) VALUES ($1, $2, NULL, $3::text::jsonb)',
-      [opts.id, opts.name ?? opts.id, JSON.stringify(imessageSourceConfig(opts.imessage!, opts.federated))]);
+    await engine.insertPathSource({ id: opts.id, name: opts.name ?? opts.id, local_path: null, config: imessageSourceConfig(opts.imessage!, opts.federated) });
     // GST-3032: with a delete trigger missing, removing this source later would leave no marks, so lineage reads closed now.
     await ensureOwnerOnlyMarkTriggersAtRun(engine, true);
     return;
@@ -454,22 +453,19 @@ async function insertApiSource(engine: BrainEngine, opts: AddSourceOpts, kind: '
   const request = kind === 'published-works' ? pwOpts! : kind === 'apple-contacts' ? opts.appleContacts! : kind === 'slack' ? opts.slack! : opts.meetings!;
   const choice = chooseMeetingsRecord(opts.id, request.record, request.dir, kind);
   if (choice.dir) {
-    const overlap = (await engine.executeRaw<{ id: string; local_path: string }>('SELECT id,local_path FROM sources WHERE local_path IS NOT NULL'))
+    // addSource refused a taken id first, so no path is this source's own.
+    const overlap = (await engine.listOtherSourcePaths(opts.id))
       .find(row => isPathContained(choice.dir!, row.local_path) || isPathContained(row.local_path, choice.dir!));
     if (overlap) throw new SourceOpError('overlapping_path',
       `${choice.dir} overlaps source "${overlap.id}" at ${overlap.local_path}; its pages would be imported by both sources. Choose a directory no other source covers.`);
     mkdirPrivate(choice.dir);
   }
-  await engine.executeRaw(
-    `INSERT INTO sources (id, name, local_path, config)
-         VALUES ($1, $2, $3, $4::text::jsonb)`,
-    [opts.id, opts.name ?? opts.id, choice.dir, JSON.stringify(kind === 'published-works'
-      ? (await import('./published-works/source-add.ts')).publishedWorksSourceConfig(pwOpts!, choice, opts.federated, false)
-      : kind === 'apple-contacts'
-      ? (await import('./apple-contacts/source-add.ts')).appleContactsSourceConfig(opts.appleContacts!, choice, opts.federated)
-      : kind === 'slack' ? slackSourceConfig(opts.slack!, choice, opts.federated, false)
-      : meetingsSourceConfig(opts.meetings!, choice, opts.federated, false))],
-  );
+  await engine.insertPathSource({ id: opts.id, name: opts.name ?? opts.id, local_path: choice.dir, config: kind === 'published-works'
+    ? (await import('./published-works/source-add.ts')).publishedWorksSourceConfig(pwOpts!, choice, opts.federated, false)
+    : kind === 'apple-contacts'
+    ? (await import('./apple-contacts/source-add.ts')).appleContactsSourceConfig(opts.appleContacts!, choice, opts.federated)
+    : kind === 'slack' ? slackSourceConfig(opts.slack!, choice, opts.federated, false)
+    : meetingsSourceConfig(opts.meetings!, choice, opts.federated, false) });
   // GST-3032: an apple-contacts source is owner-only, so lineage reads close now, as for imessage.
   if (kind === 'apple-contacts') await ensureOwnerOnlyMarkTriggersAtRun(engine, true);
 }
@@ -689,11 +685,7 @@ export async function addSource(
       }
     }
     const displayName = opts.name ?? opts.id;
-    await engine.executeRaw(
-      `INSERT INTO sources (id, name, local_path, config)
-           VALUES ($1, $2, $3, $4::text::jsonb)`,
-      [opts.id, displayName, finalPath, JSON.stringify(config)],
-    );
+    await engine.insertPathSource({ id: opts.id, name: displayName, local_path: finalPath, config });
   } else if (opts.google) {
     // ── Path D: --kind google (v0.47) ─────────────────────────────────────
     // API-backed source: no git repo, no clone. Credentials live in the
@@ -725,11 +717,7 @@ export async function addSource(
       federated: opts.federated ?? true,
     };
     const displayName = opts.name ?? opts.id;
-    await engine.executeRaw(
-      `INSERT INTO sources (id, name, local_path, config)
-           VALUES ($1, $2, $3, $4::text::jsonb)`,
-      [opts.id, displayName, finalPath, JSON.stringify(config)],
-    );
+    await engine.insertPathSource({ id: opts.id, name: displayName, local_path: finalPath, config });
   } else if (opts.meetings || opts.slack || opts.imessage || opts.appleContacts || opts.publishedWorks) {
     await insertApiSource(engine, opts, opts.publishedWorks ? 'published-works' : opts.appleContacts ? 'apple-contacts' : opts.imessage ? 'imessage' : opts.slack ? 'slack' : 'meetings');
   } else {
