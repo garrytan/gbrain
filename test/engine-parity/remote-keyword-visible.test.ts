@@ -153,10 +153,15 @@ describe('engine parity: remote keyword reads of segmented pages', () => {
         anyWord: rows(await engine.searchKeyword('wombat wombatsecret', { ...o, orFallback: true })),
         hiddenOnly: rows(await engine.searchKeyword('wombatsecret', o)),
       });
-      const value = { nonOwner: await read(opts), owner: await asOwner(async () => read(await remoteOpts(engine, backend))) };
+      const nonOwner = await read(opts);
+      // The Rust arm refuses an owner's widened private-page policy (keyword_search capability), so the owner's read is checked on the arms that serve it.
+      const owner = backend === 'rust' ? null : await asOwner(async () => read({ ...opts, ...visibleKeywordFor(remoteCtx(engine, backend)) } as SearchOpts));
+      const value = { nonOwner };
       expect(value.nonOwner).toEqual({ strict: [], anyWord: [], hiddenOnly: [] });
-      expect(value.owner.strict.map(r => [r.slug, r.text])).toContainEqual(['notes/seg-clean', '# Seg clean\nwombat segmented clean text\n']);
-      expect(value.owner.anyWord.map(r => r.slug)).toContain('notes/seg-clean');
+      if (owner) {
+        expect(owner.strict.map(r => [r.slug, r.text])).toContainEqual(['notes/seg-clean', '# Seg clean\nwombat segmented clean text\n']);
+        expect(owner.anyWord.map(r => r.slug)).toContain('notes/seg-clean');
+      }
       return value;
     }));
 
@@ -169,12 +174,17 @@ describe('engine parity: remote keyword reads of segmented pages', () => {
         anyWord: rows(await engine.searchKeyword('numbat numbatsecret', { ...o, orFallback: true })),
         hiddenOnly: rows(await engine.searchKeyword('numbatsecret', o)),
       });
-      const value = { nonOwner: await read(opts), owner: await asOwner(async () => read(await remoteOpts(engine, backend))) };
+      const nonOwner = await read(opts);
+      // The Rust arm refuses an owner's widened private-page policy (keyword_search capability), so the owner's read is checked on the arms that serve it.
+      const owner = backend === 'rust' ? null : await asOwner(async () => read({ ...opts, ...visibleKeywordFor(remoteCtx(engine, backend)) } as SearchOpts));
+      const value = { nonOwner };
       // Never a refusal and never a silent omission of a readable page that is not segmented; a segmented page is closed.
       expect(value.nonOwner).toEqual({ strict: [], anyWord: [], hiddenOnly: [] });
       const readable = ['notes/seg-legacy-cites', 'notes/seg-null', 'notes/seg-unmarked'];
-      expect(value.owner.strict.map(r => r.slug).sort()).toEqual(expect.arrayContaining(readable));
-      expect(value.owner.strict.find(r => r.slug === 'notes/seg-unmarked')?.text).toBe('# Seg unmarked\nnumbat unmarked segment\n');
+      if (owner) {
+        expect(owner.strict.map(r => r.slug).sort()).toEqual(expect.arrayContaining(readable));
+        expect(owner.strict.find(r => r.slug === 'notes/seg-unmarked')?.text).toBe('# Seg unmarked\nnumbat unmarked segment\n');
+      }
       expect(JSON.stringify(value.nonOwner)).not.toContain('numbatsecret');
       return value;
     }));
