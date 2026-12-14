@@ -43,7 +43,7 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { submitSharedSkillMutation } from '../src/core/shared-skills/publication.ts';
 import { getSharedSkillPolicy, setSharedSkillPolicy } from '../src/core/shared-skills/policy.ts';
 import { getLegacySharedSkill } from '../src/core/shared-skills/compatibility.ts';
-import type { OperationContext } from '../src/core/operations.ts';
+import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
@@ -121,6 +121,7 @@ function auditLoadedHardeningContract(loadedText: string, inlineMarker: string):
   const phase3 = sliceSection(hardening, '3. **Parse', '\n4. **Confirm');
   const phase4 = sliceSection(hardening, '4. **Confirm', '\n5. **Save');
   const phase5 = sliceSection(hardening, '5. **Save.**', '\n6. **Audit');
+  const phase6 = sliceSection(hardening, '6. **Audit', '\n## Edge Cases');
   const edgeFirstRun = sliceEdgeCasesFirstRunBullet(hardening);
 
   // Override banner: heading-based citations (no brittle line-number drift) + consistent legacy read vs write split.
@@ -141,6 +142,9 @@ function auditLoadedHardeningContract(loadedText: string, inlineMarker: string):
   }
   if (!/Only after Step 4 authorization[\s\S]*exactly one\*\*\s+`put_page\("ops\/tasks"/i.test(banner)) {
     failures.push('banner: must state single-write ops/tasks initialization runs only after Step 4 authorization');
+  }
+  if (!/unconditionally pass[\s\S]*legacy page's exact `source_id`[\s\S]*even when `"default"`/i.test(banner) || /when non-default/i.test(banner)) {
+    failures.push('banner: must unconditionally pass legacy page exact source_id (even when "default") without "when non-default" fallback');
   }
 
   // Phase 1 (Load): strictly read-only, zero writes, no template creation or legacy copy.
@@ -188,11 +192,12 @@ function auditLoadedHardeningContract(loadedText: string, inlineMarker: string):
   if (!/status: needs_confirmation, saved: false[\s\S]*zero\s+\n?\s*writes/i.test(phase4)) {
     failures.push('phase4: Confirm must return needs_confirmation and saved: false with zero writes until authorized');
   }
-  if (!/leaving `ops\/tasks\.md` in place/i.test(phase4)) {
-    failures.push('phase4: Confirm must disclose legacy ops/tasks.md carryover while leaving ops/tasks.md in place');
+  if (!/leaving `ops\/tasks\.md` in place[\s\S]*always\s+naming its exact `source_id`\s+\(even when `"default"`\)/i.test(phase4) || /when non-default/i.test(phase4)) {
+    failures.push('phase4: Confirm must unconditionally disclose legacy ops/tasks.md carryover and its exact source_id (even when "default")');
   }
 
-  // Phase 5 (Save): authorized valid add initializes in exactly one put_page write (legacy-preserving OR template-only).
+  // Phase 5 (Save): authorized valid add initializes in exactly one put_page write (legacy-preserving OR template-only),
+  // unconditionally propagating legacy page exact source_id (even when "default") so named ctx.sourceId sessions fail closed.
   if (!/Authorized valid `add` when canonical `ops\/tasks` is absent/i.test(phase5)) {
     failures.push('phase5: Save must scope first-run initialization to authorized valid add');
   }
@@ -202,8 +207,14 @@ function auditLoadedHardeningContract(loadedText: string, inlineMarker: string):
   if (!/\*\*exactly one\*\*\s+`put_page\("ops\/tasks"/i.test(phase5) || !/Never issue a\s+separate\s+blank-template\s+write/i.test(phase5)) {
     failures.push('phase5: Save must persist initial ops/tasks + validated task in exactly one put_page write');
   }
-  if (!/non-default source, pass that legacy page's\s+\n?\s*exact `source_id` on the initial `put_page\("ops\/tasks", \.\.\.\)` write[\s\S]*failing closed without falling back to the default source[\s\S]*skip Step 6 `add_timeline_entry`/i.test(phase5)) {
-    failures.push('phase5: Save creation must preserve non-default legacy source_id, fail closed if unwritable, and skip Step 6 timeline');
+  const phase5Create = sliceSection(phase5, 'Authorized valid `add`', '**Updating an existing');
+  if (!/unconditionally\s+pass\s+that\s+legacy\s+page's\s+exact\s+`source_id`\s+\(even\s+when\s+`"default"`\)\s+on\s+the\s+initial\s+`put_page\("ops\/tasks",\s+\.\.\.\)`\s+write[\s\S]*failing\s+closed\s+without\s+falling\s+back\s+to\s+`ctx\.sourceId`/i.test(phase5Create) || /when non-default/i.test(phase5Create)) {
+    failures.push('phase5: Save creation must unconditionally pass legacy exact source_id (even when "default") and fail closed without falling back to ctx.sourceId');
+  }
+
+  // Phase 6 (Audit): only when ops/tasks lives in connection's default source; source-mismatch permission_denied is a non-fatal audit skip.
+  if (!/connection's\s+default\s+source/i.test(phase6) || !/source-mismatch\s+`permission_denied`[\s\S]*non-fatal\s+audit\s+skip/i.test(phase6)) {
+    failures.push('phase6: Audit must target connection default source and treat source-mismatch permission_denied as a non-fatal audit skip');
   }
 
   // Edge Cases (full multi-line First run bullet block): no "before acting", zero writes on review/not_found/invalid add, single-write init post Step 2 + Step 4.
@@ -218,6 +229,9 @@ function auditLoadedHardeningContract(loadedText: string, inlineMarker: string):
     }
     if (!/Step 2 validation and Step 4 authorization[\s\S]*Output Format\s+\n?\s*template[\s\S]*\*\*exactly one\*\*\s+\n?\s*`put_page\("ops\/tasks"/i.test(edgeFirstRun)) {
       failures.push('edgeCases: First run bullet must require Step 2 + Step 4 + single-write put_page (legacy or template)');
+    }
+    if (!/unconditionally\s+passing\s+the\s+legacy\s+page's\s+exact\s+`source_id`\s+\(even\s+when\s+`"default"`\)/i.test(edgeFirstRun)) {
+      failures.push('edgeCases: First run bullet must require unconditional legacy source_id propagation (even when "default")');
     }
   }
 
@@ -254,6 +268,8 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
     expect(tail).toMatch(/invalid\s+`?add`?/i);
     expect(tail).toMatch(/Step 2 input validation[\s\S]*inspect legacy `ops\/tasks\.md` read-only/i);
     expect(tail).toMatch(/Only after owner authorization in `hardening\.md` Step 4[\s\S]*exactly one\*\* `put_page\("ops\/tasks"/i);
+    expect(tail).toMatch(/unconditionally passing the legacy page's exact `source_id` \(even when `"default"`\)/i);
+    expect(tail).not.toMatch(/when non-default/i);
 
     // Size budgets: SKILL.md <= 16 KiB default skill cap; hardening.md <= 32 KiB CLI inline cap.
     expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(SKILL_SIZE_CAP_BYTES);
@@ -299,13 +315,46 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
       { doc: 'hardening.md', asset: 'daily-task-manager/hardening.md' },
     ]);
 
-    // 3. MCP get_skill (getSkillDetail) for both local and remote callers
-    const localCtx = { remote: false, scopes: ['read', 'write', 'admin'] } as unknown as OperationContext;
-    const remoteCtx = { remote: true, scopes: ['read'] } as unknown as OperationContext;
+    // 3. MCP get_skill operation (operationsByName.get_skill) + getSkillDetail for both local and remote callers
+    const getSkillOp = operationsByName['get_skill'];
+    expect(getSkillOp).toBeDefined();
+    const mcpEngine = {
+      getConfig: async (key: string) => {
+        if (key === 'mcp.publish_skills') return 'true';
+        if (key === 'mcp.skills_dir') return join(ROOT, 'skills');
+        return null;
+      },
+      executeRaw: async () => [],
+    } as unknown as OperationContext['engine'];
+    const localCtx = {
+      engine: mcpEngine,
+      config: {} as OperationContext['config'],
+      logger: { info() {}, warn() {}, error() {}, debug() {} } as unknown as OperationContext['logger'],
+      dryRun: false,
+      remote: false,
+      scopes: ['read', 'write', 'admin'],
+    } as unknown as OperationContext;
+    const remoteCtx = {
+      engine: mcpEngine,
+      config: {} as OperationContext['config'],
+      logger: { info() {}, warn() {}, error() {}, debug() {} } as unknown as OperationContext['logger'],
+      dryRun: false,
+      remote: true,
+      scopes: ['read'],
+    } as unknown as OperationContext;
     for (const ctx of [localCtx, remoteCtx]) {
       const detail = getSkillDetail(ctx, join(ROOT, 'skills'), 'daily-task-manager');
       expect(detail.frontmatter.hardening_docs).toEqual(['hardening.md']);
       expect(auditLoadedHardeningContract(detail.body, 'Authoritative Hardening Doc: hardening.md')).toEqual({
+        ok: true,
+        failures: [],
+      });
+      const mcpResult = (await getSkillOp!.handler(ctx, { name: 'daily-task-manager' })) as {
+        body: string;
+        frontmatter?: { hardening_docs?: string[] };
+      };
+      expect(mcpResult.frontmatter?.hardening_docs).toEqual(['hardening.md']);
+      expect(auditLoadedHardeningContract(mcpResult.body, 'Authoritative Hardening Doc: hardening.md')).toEqual({
         ok: true,
         failures: [],
       });
@@ -343,6 +392,14 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
     } as OperationContext;
     const resident = await getResidentSkillDetail(residentCtx, 'default', 'daily-task-manager');
     expect(auditLoadedHardeningContract(resident.body, 'Authoritative Hardening Doc: hardening.md')).toEqual({
+      ok: true,
+      failures: [],
+    });
+    const residentMcp = (await getSkillOp!.handler(residentCtx, {
+      name: 'daily-task-manager',
+      source_id: 'default',
+    })) as { body: string };
+    expect(auditLoadedHardeningContract(residentMcp.body, 'Authoritative Hardening Doc: hardening.md')).toEqual({
       ok: true,
       failures: [],
     });
@@ -407,6 +464,11 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
         });
         const shared = await getLegacySharedSkill(local, 'daily-task-manager');
         expect(auditLoadedHardeningContract(shared.body, 'Authoritative Hardening Doc: hardening.md')).toEqual({
+          ok: true,
+          failures: [],
+        });
+        const sharedMcp = (await getSkillOp!.handler(local, { name: 'daily-task-manager' })) as { body: string };
+        expect(auditLoadedHardeningContract(sharedMcp.body, 'Authoritative Hardening Doc: hardening.md')).toEqual({
           ok: true,
           failures: [],
         });
