@@ -125,7 +125,7 @@ jobs:
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: ${{ runner.temp }}/public-base-images.tar.gz
-          key: harness-check-public-base-images-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.base-images.outputs.hash }}
+          key: ${{ format('harness-check-public-base-images-v1-{0}-{1}-{2}', runner.os, runner.arch, steps.base-images.outputs.hash) }}
       - name: Load or pull public upstream base images before build
         id: prepare-base-images
         if: steps.gate.outputs.run == 'true'
@@ -160,7 +160,7 @@ jobs:
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: ${{ runner.temp }}/public-base-images.tar.gz
-          key: harness-check-public-base-images-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.base-images.outputs.hash }}
+          key: ${{ format('harness-check-public-base-images-v1-{0}-{1}-{2}', runner.os, runner.arch, steps.base-images.outputs.hash) }}
       - if: steps.gate.outputs.run == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:

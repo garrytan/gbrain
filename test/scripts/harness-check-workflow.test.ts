@@ -44,7 +44,7 @@ describe('harness-check workflow public base-image cache safety invariants', () 
     const save = steps[saveIdx]!;
     expect(restore.with?.['restore-keys']).toBeUndefined();
     expect(save.with?.['restore-keys']).toBeUndefined();
-    expect(String(restore.with?.key)).toMatch(/^harness-check-public-base-images-v1-/);
+    expect(String(restore.with?.key)).toContain('harness-check-public-base-images-v1-');
     expect(String(save.with?.key)).toBe(String(restore.with?.key));
     expect(String(restore.with?.path)).toBe(String(save.with?.path));
     expect(String(restore.with?.path)).not.toMatch(/harness-evals|brain|gbrain-build|install/i);
