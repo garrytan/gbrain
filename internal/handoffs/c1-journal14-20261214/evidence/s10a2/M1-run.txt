@@ -1,0 +1,150 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-held-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+113 |     // word in the path). notes/gone.md, notes/unrelated.md and the older incarnation's hold do not match.
+114 |     // The member itself: page a's two holds in fingerprint order with the page's revision, then the count row alone.
+115 |     const hitRows = (await e.readHeldHitRows({ pageIds: [String(a.id)], sourceIds: ['default'], types: relevance.types, patterns: relevance.patterns }))
+116 |       .map(row => row.record ? { path: row.record.path, revision: row.revision === aRevision, could_affect: row.could_affect } : { path: null, revision: row.revision, could_affect: Number(row.could_affect) });
+117 |     const answers = { pages, marks, couldAffect: stamped.couldAffect, coverage: stamped.coverage, hitRows };
+118 |     expect(answers).toEqual({
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "couldAffect": 4,
+    "coverage": [
+      {
+        "missing": 2,
+        "source_id": "default",
+        "stale": 4,
+      },
+    ],
+    "hitRows": [
+      {
+        "could_affect": null,
+        "path": "notes/a.md",
+        "revision": true,
+      },
+      {
+        "could_affect": null,
+        "path": "notes/b.md",
+        "revision": true,
+      },
+      {
+        "could_affect": 4,
+        "path": null,
+        "revision": null,
+      },
+    ],
+    "marks": [
+      {
+        "page": "a",
+        "stale": {
+          "held_since": "2026-01-01T00:00:01.000Z",
+          "revision": true,
+        },
+      },
+      {
+        "page": "quiet",
+        "stale": null,
+      },
+    ],
+    "pages": [
+      {
+        "page": "a",
+-       "path": "notes/a.md",
++       "path": "notes/b.md",
+        "revision": true,
+-       "since": "2026-01-01T00:00:01.000Z",
++       "since": "2026-01-01T00:00:02.000Z",
+      },
+      {
+        "page": "typed",
+        "path": "concepts/typed.md",
+        "revision": true,
+        "since": "2026-01-01T00:00:03.000Z",
+      },
+      {
+        "page": "gone",
+        "path": "notes/gone.md",
+        "revision": true,
+        "since": "2026-01-01T00:00:04.000Z",
+      },
+    ],
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-held-pages.test.ts:118:21)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [358.80ms]
+[postgres arm] c1-held-pages collation: datcollate=en_US.utf8, fingerprint column collation=(database default), notes/a.md sorts first: true
+196 |           hitPaths: ['notes/a.md', 'notes/B.md'],
+197 |         });
+198 |         return byBytes;
+199 |       }
+200 |     }
+201 |     expect(answer).toEqual(byBytes);
+                         ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "hitPaths": [
+      "notes/B.md",
+      "notes/a.md",
+    ],
+    "mark": {
+      "revision": true,
+      "since": "2026-01-01T00:00:01.000Z",
+    },
+    "page": {
+-     "path": "notes/B.md",
++     "path": "notes/a.md",
+      "revision": true,
+-     "since": "2026-01-01T00:00:01.000Z",
++     "since": "2026-01-01T00:00:02.000Z",
+    },
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-held-pages.test.ts:201:20)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) C1 journal: hold marks on held pages and hits > two holds on one page whose paths sort differently by collation: Rust and PGLite keep byte order [142.93ms]
+(pass) the held page and hit reads are the statements held-reads ran [0.27ms]
+230 | 
+231 | // Every read must run on the Rust store: a refusal fails here and in the case.
+232 | test('the Rust arm compares every C1 journal held-page case, refusing none', () => {
+233 |   if (!rustArmRequested()) return;
+234 |   const tally = rustArmTally('test/engine-parity/c1-held-pages.test.ts');
+235 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 2,
++   "compared": 0,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-held-pages.test.ts:235:90)
+(fail) the Rust arm compares every C1 journal held-page case, refusing none [0.16ms]
+[pglite arm] test/engine-parity/c1-held-pages.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-held-pages.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-held-pages.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 3 fail
+ 14 expect() calls
+Ran 4 tests across 1 file. [4.87s]

@@ -1,0 +1,19 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-held-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [375.16ms]
+[postgres arm] c1-held-pages collation: datcollate=en_US.utf8, fingerprint column collation=(database default), notes/a.md sorts first: true
+(pass) C1 journal: hold marks on held pages and hits > two holds on one page whose paths sort differently by collation: Rust and PGLite keep byte order [145.74ms]
+(pass) the held page and hit reads are the statements held-reads ran [0.29ms]
+(pass) the Rust arm compares every C1 journal held-page case, refusing none [0.08ms]
+[pglite arm] test/engine-parity/c1-held-pages.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-held-pages.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-held-pages.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 22 expect() calls
+Ran 4 tests across 1 file. [4.78s]

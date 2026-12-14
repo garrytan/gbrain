@@ -1,0 +1,4 @@
+285c285
+<   return held.map(h => ({ record: h.record as never, revision: revisionOf.get(String(Number(h.pageId))) ?? null }));
+---
+>   return [...held].reverse().map(h => ({ record: h.record as never, revision: revisionOf.get(String(Number(h.pageId))) ?? null }));

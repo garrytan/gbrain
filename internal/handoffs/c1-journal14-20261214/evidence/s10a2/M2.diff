@@ -1,0 +1,6 @@
+295c295
+<   return await storeCall({ member }, () => brain.readHeldHitRows({
+---
+>   const rows = await storeCall({ member }, () => brain.readHeldHitRows({
+297a298
+>   return [...rows.filter(r => r.record).reverse(), ...rows.filter(r => !r.record)];

@@ -1,0 +1,62 @@
+bun test v1.4.4 (38afee6c8)
+
+test/part7-unfenced-facts-collation-report.test.ts:
+(pass) scanUnfencedFactRows named fixture documents the finite non-C byte-order contract [0.36ms]
+
+test/swap-report-known-order-lines.test.ts:
+(pass) the swap report names each byte-ordered list and the timeline key order, line by line [0.29ms]
+
+test/shadow-evidence.test.ts:
+(pass) evidence epoch manifest > a changed seed, addon digest, comparator, adapter, capability set or policy hash starts a new epoch; an identical set does not [8.04ms]
+(pass) evidence epoch manifest > going back to earlier inputs does not bring the earlier epoch back [1.46ms]
+(pass) evidence epoch manifest > two children that open the same new epoch agree on its id [1.45ms]
+(pass) evidence epoch manifest > the epoch input is the approved policy's policyHash; a filled-in brain_ref does not change it or the epoch [0.26ms]
+(pass) evidence epoch manifest > an unreadable manifest reads as no epoch [0.39ms]
+(pass) epoch build fields > recorded when the epoch starts, kept by an unrelated update, replaced only by a new epoch [1.27ms]
+(pass) epoch build fields > the build does not feed the epoch id, and an epoch from before the fields has no build and is never given one [0.87ms]
+(pass) epoch build fields > a malformed build in the manifest reads as no build [0.22ms]
+(pass) epoch build fields > the commit is the one a release build stamps with --define GBRAIN_BUILD_COMMIT; an unstamped run, or a malformed stamp, has none [550.18ms]
+(pass) collation order > compares the primary's rows re-sorted by the text key in C byte order, not JavaScript string order [0.43ms]
+(pass) collation order > listPages is text-ordered only for sort: slug, by slug then source id [0.20ms]
+(pass) collation order > qualifyMismatch names it before lag is considered, and only for an order-only difference of text-ordered rows [0.13ms]
+(pass) collation order > (p13-13) a mismatch while a relation is dirty is stale (relation_dirty) even when its rows sort into C order: never collation_order, never a successful read [0.05ms]
+(pass) collation order > collation_order is explained and successful: counted per operation class and printed, never unexplained [1.25ms]
+(pass) exactness table > every exact member, the trigram arm and the three ts_rank arms must match exactly; take searches count a different row set, and vector search counts under excludePrivate [0.16ms]
+(pass) exactness table > only a mismatch on an exactness comparison is qualified; lag decides stale [0.08ms]
+(pass) usage files > lines are filtered by epoch; a corrupt middle line is unreadable, a torn last line is skipped [0.48ms]
+(pass) reads > a class that was used but never compared is listed with 0 successes next to classes that were [0.47ms]
+(pass) reads > a class at 99 is named while the total is over 10,000; successful means a match or a collation_order [10.78ms]
+(pass) reads > collation_order counts toward the class minimum and the total, with its own count kept [9.33ms]
+(pass) reads > counts are scoped to the current epoch: rows of another epoch or of none are kept in the ledger and counted for nothing [2.43ms]
+(pass) reads > an adapter bump closes the private reads the old adapter could not compare: privacy_diverged returns and capability_missing_7d is 0 [1.64ms]
+(pass) reads > capability_missing rows count by reason, a named refusal apart from its capability, and the report prints them [0.54ms]
+(pass) reads > the 7-day windows use each row's own time, even inside one day file [0.42ms]
+(pass) reads > unexplained means an inconclusive or diverged exactness mismatch; stale, vector order differences, a vector diff without excludePrivate and matches are not [0.41ms]
+(pass) reads > absent, never zero: no epoch, a corrupt ledger day, a corrupt usage file, or nothing used [0.79ms]
+(pass) search arms > an arm with no comparisons is absent; disagreements count inconclusive and diverged rows only [0.75ms]
+(pass) search arms > (p13-12) a stale row (behind) adds nothing to a search arm: an arm whose only samples are stale publishes no disagreement count [0.47ms]
+(pass) search arms > a mismatch while a relation was dirty (stale, reason relation_dirty) is not compared: not a match, not unexplained, no arm or privacy field [0.53ms]
+(pass) search arms > an arm whose rows are all errors has no comparisons [0.31ms]
+(pass) child health > panics are internal errors plus SIGABRT exits; faults are exits and failed spawns; the whole history counts [1.06ms]
+(pass) child health > another epoch's faults, and an old child's late line, are not counted; an untagged fault counts only from the epoch start [1.38ms]
+(pass) child health > a fault file that cannot be read leaves child absent; a missing one is zero [0.33ms]
+(pass) epoch, earliest READY date and printed rules > the status names the epoch start and the earliest READY date for the duration it is given (default 14 days) [0.22ms]
+(pass) epoch, earliest READY date and printed rules > the text prints the minimum as an engineering default, the 7-day rust_error rule next to its count, and the panics label [0.31ms]
+(pass) through the status command, the report and the readiness evaluator > status --json carries the manifest epoch and the evidence fields, no recall before it is scored; the text status prints the dates [7.57ms]
+(pass) through the status command, the report and the readiness evaluator > the report carries the same evidence and prints the same rules [0.87ms]
+(pass) through the status command, the report and the readiness evaluator > evaluateReadiness > a healthy epoch passes criteria 2, 3, 6 and 9, and 4 once the recall fields exist; without them 4 stays missing and the verdict NOT READY [18.42ms]
+(pass) through the status command, the report and the readiness evaluator > evaluateReadiness > each field fails its criterion [10.38ms]
+(pass) through the status command, the report and the readiness evaluator > evaluateReadiness > a class that was used but never compared fails criterion 2 by name [7.14ms]
+(pass) opening an epoch from several processes > a child waits while another process holds the epoch lock, then opens the epoch [628.00ms]
+(pass) opening an epoch from several processes > processes that start together agree on one epoch, opened once [1788.98ms]
+(pass) opening an epoch from several processes > a lock left by a process that is gone is taken over [3.70ms]
+(pass) unreadable fault history > only an unfinished final line is tolerated; any malformed complete line or record makes child health absent [1.12ms]
+(pass) follower readiness inputs are reported only for the current epoch > probe, fingerprints, allocators and lag count when tagged with the manifest epoch, and not otherwise [4.26ms]
+(pass) follower readiness inputs are reported only for the current epoch > a reconcile pass counts only if it started and finished under the current epoch [1.83ms]
+(pass) follower readiness inputs are reported only for the current epoch > with no manifest on disk, follower evidence and reconcile passes another epoch tagged do not count (p19 review, outside-voice finding 6) [0.30ms]
+(pass) follower readiness inputs are reported only for the current epoch > with no epoch yet nothing is filtered and the status carries no epoch [0.21ms]
+
+ 50 pass
+ 0 fail
+ 267 expect() calls
+Ran 50 tests across 3 files. [3.32s]

@@ -1,0 +1,28 @@
+bun test v1.4.4 (38afee6c8)
+
+test/swap-report-known-order-lines.test.ts:
+20 |   },
+21 | };
+22 | 
+23 | test('the swap report names each byte-ordered list and the timeline key order, line by line', () => {
+24 |   const lines = renderEvidenceStatus(status);
+25 |   expect(lines.filter(l => l.startsWith('  Known Rust '))).toEqual([BYTE_ORDER_LINE, KEY_ORDER_LINE]);
+                                                                ^
+error: expect(received).toEqual(expected)
+
+  [
+-   "  Known Rust byte-order differences on non-C sources: scanUnfencedFactRows (entity_slug NULLS FIRST, id); listPagesTitledIn (source_id, slug; LIMIT 50); listPoolUnbackedKeys (source_id, entity_slug; LIMIT); readHeldCoverageRows (source id); readHeldPageRows and readHeldHitRows (hold source id, incarnation, path; the first hold names a page).",
++   "  Known Rust byte-order differences on non-C sources: scanUnfencedFactRows (entity_slug NULLS FIRST, id); listPagesTitledIn (source_id, slug; LIMIT 50); listPoolUnbackedKeys (source_id, entity_slug; LIMIT); readHeldCoverageRows (source id).",
+    "  Known Rust key-order difference (same rows, other key order): timeline --json prints the fresh-brain column order; a SQL brain created before v121 lists event_page_id where its table puts it.",
+  ]
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/swap-report-known-order-lines.test.ts:25:60)
+(fail) the swap report names each byte-ordered list and the timeline key order, line by line [0.68ms]
+
+ 0 pass
+ 1 fail
+ 1 expect() calls
+Ran 1 test across 1 file. [232.00ms]

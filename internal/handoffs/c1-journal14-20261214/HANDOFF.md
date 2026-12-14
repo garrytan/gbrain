@@ -1,4 +1,8 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a record)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a and 10a' record)
+
+Step 10a' update: `vorflux/c1-journal` is now at `0b5be4633c65aa95f54e53d6b9764d7ca828ef14` (tree beee952525). Step 10a'
+pins byte order for two holds on one page on Rust and PGLite, checks the database collation on Postgres, and names the
+held-read pair in the swap report; see "Step 10a'" below.
 
 Step 10a update: `vorflux/c1-journal` is now at `2b12ee3fc5acb2758b3aa47275d5ac87ba1d42d0` (tree 89061486d6). Step 10a
 built the held-read pair (readHeldPageRows, readHeldHitRows) on all three engines; see "Step 10a" below. The step 9 text
@@ -42,7 +46,8 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 3ba168943e | Step 6: readOwnerOnlySourcesPresent (trunk body plus fail-closed held clause) | accepted -51 |
 | 0aec56e600 | Step 7: ownerActivity call site through the topology store (option A) | accepted -53 |
 | ef8e1f9fa3 | Step 8: doctor owner_host_stale trunk shape | accepted -55 |
-| 2b12ee3fc5 | Step 10a: held-read pair readHeldPageRows, readHeldHitRows on all three engines | reported -57 |
+| 2b12ee3fc5 | Step 10a: held-read pair readHeldPageRows, readHeldHitRows on all three engines | accepted -57 |
+| 0b5be4633c | Step 10a': two-hold collation case, swap report line, engine-swap.md bullet | reported -58 |
 
 ## Gate
 
@@ -50,7 +55,10 @@ resolutions below at combine time, and build the held-read pair only if the lead
 part5-rule409 tests are in the extras. Step 8 receipt: 3048 pass / 0 fail / 10 skip / 1 todo, every file rc 0, tree
 start = end 1692a41567. List: `evidence/gate-files-206.txt`. 10a: 207 files (extras.txt 38 lines, adds
 test/engine-parity/c1-held-pages.test.ts), 3051 pass / 0 fail / 10 skip / 1 todo, every file rc 0, tree start = end
-5aa28beca3; the commit tree 89061486d6 adds only the changelog fragment (verify re-run green on it). Runners: `evidence/runners/`. Targeted tests carry 5 known
+5aa28beca3; the commit tree 89061486d6 adds only the changelog fragment (verify re-run green on it). 10a': 209 files
+(extras.txt 40 lines, adds test/swap-report-known-order-lines.test.ts and test/part7-unfenced-facts-collation-report.test.ts),
+3054 pass / 0 fail / 10 skip / 1 todo, guards 624 / 0, every check rc 0, tree start = end = commit tree beee952525
+(`evidence/s10a2/`). Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -115,7 +123,11 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 ## OWED
 
 - 10a, trunk landing: rust-engine/main 31dafce26a adds COLLATE "C" to both `ORDER BY h.fingerprint` (HELD_PAGES_SQL and
-  HELD_HIT_ROWS_SQL); journal keeps the old text with none. held-reads.ts Exec keeps readLastFinishedJobAt (journal's
+  HELD_HIT_ROWS_SQL); journal keeps the old text with none. 10a': when the trunk COLLATE "C" lands, Postgres picks by byte
+  order; then remove the swap line (BYTE_ORDER_LINE tail in test/swap-report-known-order-lines.test.ts and
+  KNOWN_COLLATION_ORDER_REPORT in src/shadow/evidence.ts), remove the engine-swap.md held-files bullet, and make the
+  non-C branch of the c1-held-pages two-hold case expect byte order. rust/README.md "Named limits" does not list these two
+  reads; this branch does not change rust/. held-reads.ts Exec keeps readLastFinishedJobAt (journal's
   fenceAutoRepairFor needs it). The member classification follows journal 746acc1557 (OWNER_IPC_LOCAL_ONLY_READS), not
   trunk routes.ts / typed-member-classes.ts.
 
@@ -133,6 +145,10 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 
 ## Mutant record
 
+- Step 10a' (`evidence/s10a2/M1.diff`, `M1-run.txt`, `M2.diff`, `M2-run.txt`; file restored, git hash-object checked): M1
+  reverses the readHeldPageRows `held.map`, M2 reverses the readHeldHitRows record rows (count row kept last), both in
+  src/core/rust-engine/store-members/sync-hold-store.ts. Both killed by the new two-hold case on the Rust arm; the old
+  case and the Rust tally test also fail under both.
 - Step 10a (`evidence/s10a/mut-results.json`, `mut-sig-results.json`, restored = true): 14 of 14 killed by
   c1-held-pages.test.ts (R1-R8 on the Rust store members, S1-S6 on the SQL text). held-read-signals.test.ts alone kills
   S1, S3, S4, S6; S2 and S5 (fingerprint order flipped) survive it, because its fixture holds one file per page.
@@ -308,6 +324,28 @@ Named gaps: production writeGitHold is still raw SQL on journal, so no productio
 still stops earlier at readPageTrustRows (carry), so the case runs at engine level; the Rust hold order is by listRows,
 the SQL order is by the database collation (no COLLATE).
 
+## Step 10a'
+
+Case: c1-held-pages.test.ts 'two holds on one page whose paths sort differently by collation: Rust and PGLite keep byte
+order'. Page notes/mixed, hold notes/a.md (held_at :02) written first, then notes/B.md (held_at :01). Byte order puts
+notes/B.md first (0x42 < 0x61); en_US puts notes/a.md first. Byte-order answer: page path notes/B.md, since :01, hit
+paths [notes/B.md, notes/a.md]. The Postgres arm reads datcollate, the fingerprint column collation and `$1::text <
+$2::text`; on a non-C order it expects the collation answer (notes/a.md, :02, [notes/a.md, notes/B.md]) and returns the
+byte-order answer for the cross-arm compare. Rust tally: compared 2.
+
+Collation result (`evidence/s10a2/arm1.txt`): this machine's databases are datcollate=en_US.utf8 (provider c), the
+fingerprint column uses the database default, and notes/a.md sorts first: the non-C branch ran. 4 pass / 0 fail on 3
+arms; pglite 2 served, postgres 2 served, rust 2 equal to PGLite.
+
+Swap line (test first, `swap-red.txt` then `swap-green.txt`): BYTE_ORDER_LINE and KNOWN_COLLATION_ORDER_REPORT end
+"readHeldPageRows and readHeldHitRows (hold source id, incarnation, path; the first hold names a page)." The swap tests
+(swap-report-known-order-lines, part7-unfenced-facts-collation-report, shadow-evidence) give 50 pass / 0 fail. A new
+engine-swap.md bullet and a changelog sentence describe the user-visible difference.
+
+Generated (generator): test/engine-parity/coverage.tsv (`bun test/engine-parity/coverage.ts --write`). Adapter digest
+unchanged (e35c9bc7...). Targeted run: 88 files, 1626 pass / 5 fail, the same 5 known failures by name.
+check-jsonb-pattern and check-jsonb-params clean.
+
 ## Losses
 
 - No test ran on a merged tree (part 8+journal or carry+journal). Conflict resolutions are from merge-tree reading only.
@@ -319,6 +357,10 @@ the SQL order is by the database collation (no COLLATE).
 - 10a: the first full gate had 3 failing tests (export-surface golden x2, RLS inventory) and 3 red checks
   (silent-read-catches, module-size, verify); all were stale goldens or baselines, fixed before the commit. The
   targeted run (5 known failures, no new ones) ran on tree c73ed45c4, before those fixes.
+- 10a': the first full gate (tree 112fffeb01) had guards rc 1 (623 / 1) and gate 3053 pass / 1 fail: "coverage.tsv is
+  fresh", because coverage.tsv was not regenerated after the new case. The runner's "gate rc" line said 0 although the
+  receipt listed the non-zero file. coverage.tsv was regenerated and the whole run repeated green
+  (`evidence/s10a2/gate-1-stale-coverage.txt`).
 
 ## Machine notes
 

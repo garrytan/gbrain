@@ -1,0 +1,1 @@
+FILES 88 TOTALS {'pass': 1626, 'fail': 5, 'skip': 0, 'todo': 0} NONZERO [('test/belief-ledger-purge-review.test.ts', 1, 2), ('test/managed-sync-lanes.test.ts', 1, 1), ('test/managed-sync-page-fault-holds.test.ts', 1, 1), ('test/refresh-barrier-state-audit.test.ts', 1, 1)]
