@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1561/1733
+# covered: 1562/1734
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -288,7 +288,7 @@
 # facts: 14/14
 # segmented_body: 15/17
 # versions: 4/4
-# stats_ingest: 5/5
+# stats_ingest: 6/6
 # sync_aliases: 10/10
 # config: 7/7
 # withdrawal_pages: 0/2
@@ -864,7 +864,7 @@ readActiveAccessTokenGrant	token_live_grants_direct	yes	3	no	yes	yes	serves
 accessTokenLive	token_live_grants_direct	yes	3	no	yes	yes	serves
 readLiveAccessTokenScope	c1_privacy_bindings	yes	1	no	yes	yes	serves
 readLabelGuardTiers	c1_privacy_bindings	yes	1	no	yes	yes	serves
-countBrainLivePages	c1_count_bindings	yes	1	no	yes	yes	serves
+countBrainLivePages	c1_count_bindings	yes	2	no	yes	yes	serves
 readTokenLifetimeClampedClients	client_lifetime_direct	yes	1	no	yes	yes	refuses:minion_queue
 setOauthClientTokenTtl	client_lifetime_direct	yes	2	no	yes	yes	serves
 oauthClientLive	client_lifetime_direct	yes	2	no	yes	yes	serves
@@ -1437,7 +1437,7 @@ readPageOrigin	write_guards	no	0	no	-	-	-
 sealImportedPage	write_guards	yes	1	no	yes	yes	serves
 readPageIndexingState	write_guards	no	0	no	-	-	-
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
-listSourceRecords	cli_reads_import	yes	6	no	yes	yes	serves
+listSourceRecords	cli_reads_import	yes	7	no	yes	yes	serves
 readGuestSourceRow	cli_reads_import	yes	1	no	yes	yes	serves
 readSourceIncarnation	cli_reads_import	yes	6	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	yes	1	no	yes	yes	serves
@@ -1457,18 +1457,18 @@ transaction	lifecycle	yes	143	no	yes	yes	serves
 transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	128	yes	yes	yes	serves
+getPage	pages	yes	129	yes	yes	yes	serves
 readValidTimeAdvisoryRow	pages	yes	3	no	yes	yes	serves
 readPageSnapshot	pages	yes	41	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	587	yes	yes	yes	serves
+putPage	pages	yes	588	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	155	yes	yes	yes	serves
+softDeletePage	pages	yes	156	yes	yes	yes	serves
 softDeletePages	pages	yes	8	yes	yes	yes	serves
 restorePage	pages	yes	12	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
@@ -1709,10 +1709,10 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	80	yes	yes	yes	serves
+insertFact	facts	yes	81	yes	yes	yes	serves
 insertFacts	facts	yes	100	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
-expireFact	facts	yes	31	no	yes	yes	serves
+expireFact	facts	yes	32	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	5	no	yes	yes	serves
@@ -1749,6 +1749,7 @@ getStats	stats_ingest	yes	4	yes	yes	yes	serves
 getHealth	stats_ingest	yes	5	yes	yes	yes	serves
 logIngest	stats_ingest	yes	3	no	yes	yes	serves
 getIngestLog	stats_ingest	yes	2	no	yes	yes	serves
+readBrainMaturity	stats_ingest	yes	2	no	yes	yes	serves
 updateSlug	sync_aliases	yes	26	no	yes	yes	serves
 rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves

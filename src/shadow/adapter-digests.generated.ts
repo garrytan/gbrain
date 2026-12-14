@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "7faf5c358291715fd190f275ce34c6665622dd8161bbb2f857129d8d012ce909"],
 
-  ["members.ts", "1b6b602165c8f58e082d43e38ff6dca7a5f2277ad670adf5202801e728e2babf"],
+  ["members.ts", "567f93969455443c9d0383f1e843cba6eb2eff493ec411a16773352e2265cc12"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -413,7 +413,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/sources.ts", "ffd220975c6c972d6d42c8807d3323aa45c5b59f8e18af461d2789e92a5af7df"],
 
-  ["store-members/stats.ts", "27751d241e649aa9860c1e6cc5ba23928aa7f31c9e2cdc0f1b987a72f84da8e1"],
+  ["store-members/stats.ts", "2bdcc2d423a0ebfac0b83e0e8bd718dac27c24aa2b208e423e60e2d73d660ef1"],
 
   ["store-members/sync-hold-store.ts", "91d9895bfa6c21a5ef36be3db7d75eb248b240f1cf010810f77f4dcd6863584b"],
 

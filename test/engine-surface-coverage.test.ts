@@ -103,6 +103,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'readMentionIndexStatus', 'recountMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
   // Real C1 reads: engine-parity/c1-count-bindings.test.ts and c1-privacy-bindings.test.ts.
   'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
+  // C1 backup maturity read: engine-parity/c1-brain-maturity.test.ts.
+  'readBrainMaturity',
   // Typed persistence effect, no-op embedding, and remember members (part 5b-02).
   'advanceEffectRow', 'retryEffectRow', 'retryBusyEffectRow', 'requeueEffectRow', 'parkEffectRow', 'selectClaimableEffect', 'readMirrorGateRows',
   'probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'settleNoopEmbeddingRows',

@@ -45,3 +45,5 @@ On a Rust brain, a facts extraction job queued after a page write now checks its
 On a Rust brain, `gbrain sources writer status`, `gbrain doctor` and the background consumer election now read the host's consumer list instead of failing on a refused read. The Rust store records no consumer processes, so the list is empty there and doctor shows no live consumers. PGLite and Postgres answer and send the same SQL as before.
 
 On a Rust brain, the page embedding lease (take, renew and release) now runs instead of refusing, with the same answers as PGLite and Postgres: one worker at a time embeds a page, a lost lease stops the install, and a release clears its own lease and expired ones. Embedding a page on a Rust brain still stops at the next refused read after the lease, so no embed finishes there yet.
+
+On a Rust brain, `gbrain backup status`, the doctor backup check and the advisor now read the brain's page and fact count and its age instead of reporting the backup check as degraded with "could not read the brain's page+fact count". PGLite and Postgres answer as before.

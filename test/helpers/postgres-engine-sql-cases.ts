@@ -606,6 +606,7 @@ export const DOMAIN_OF: Record<string, string> = {
   countBrainLivePages: 'out-of-scope:c1-count (engine-sql/c1-count.ts; parity: test/engine-parity/c1-count-bindings.test.ts)',
   readLabelGuardTiers: 'out-of-scope:c1-privacy (engine-sql/c1-privacy.ts; parity: test/engine-parity/c1-privacy-bindings.test.ts)',
   readLiveAccessTokenScope: 'out-of-scope:c1-privacy (engine-sql/c1-privacy.ts; parity: test/engine-parity/c1-privacy-bindings.test.ts)',
+  'readBrainMaturity': OOS.stats,
   // Part5 facade extraction exposes these already-implemented public members on the prototype.
   'accessTokenLive': OOS.part5_access_credentials,
   'activateGenerationRows': OOS.part5_derived_generations,

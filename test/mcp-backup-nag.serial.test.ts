@@ -30,6 +30,7 @@ import { encodeDeepResearchId } from '../src/core/deep-research-id.ts';
 import { fenceTranscriptText } from '../src/core/search/transcript-quote.ts';
 import { hasNotifierCoverage } from '../src/core/engine-sql/notifier.ts';
 import { countBrainLivePages } from '../src/core/engine-sql/c1-count.ts';
+import { readBrainMaturity as readBrainMaturitySql } from '../src/core/engine-sql/health.ts';
 
 let nextResults: unknown[] = [{ id: encodeDeepResearchId('default', 'a'), page_id: 1, source_id: 'default', slug: 'a', chunk_text: 'x' }];
 
@@ -71,6 +72,7 @@ const engineStub = {
   getConfig: async () => null,
   hasNotifierCoverage: () => hasNotifierCoverage(engineStub),
   countBrainLivePages: () => countBrainLivePages(engineStub),
+  readBrainMaturity() { return readBrainMaturitySql(this as never); },
   // Search reads result trust through this typed member; the stub has no pages.
   readPageTrustRows: async () => [],
   readRowTrustRows: async () => [],

@@ -4824,6 +4824,7 @@
         "readBodyManifestMeta": "none",
         "readBodyManifestOutline": "none",
         "readBodyManifestRows": "none",
+        "readBrainMaturity": "none",
         "readCallerPageAccess": "none",
         "readCapacityForecastInputs": "none",
         "readChatCensusRows": "none",

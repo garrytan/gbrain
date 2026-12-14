@@ -188,6 +188,7 @@ test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
 test/engine-parity/c1-basename-index.test.ts
+test/engine-parity/c1-brain-maturity.test.ts
 test/engine-parity/c1-brain-serves.test.ts
 test/engine-parity/c1-canonical-take-delete.test.ts
 test/engine-parity/c1-canonical-timeline-insert.test.ts
