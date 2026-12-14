@@ -139,7 +139,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/effect-worker.ts", "66fc652afa1b47165d24f794d1a03dbdf0e32f44d65a7950669c350c4b21b513"],
 
-  ["store-members/embed-stale-work.ts", "046c17ba60e63cd59503244cb85000ea326affd3e64d35089265195585ffefa6"],
+  ["store-members/embed-stale-work.ts", "6bcaa57a66a0465e6de0e01f57d5a6e4efbb55ba7e5455e54381816a33ecbb8e"],
 
   ["store-members/embedding-catalog.ts", "2560b70ae61b98bde50c117a1e37ff6e2013342544a6fae9eb144002e0529cb6"],
 
@@ -293,7 +293,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part7-facts.ts", "ff64c2da6cac6fa5db85af0ea6daa4ccb5f97e3b44e9436cda947297cd551f68"],
 
-  ["store-members/part7b-71a.ts", "69af7c942fa1dec4b57ef70811800515e63e4ef74d6331c5b329203a2c8ff10d"],
+  ["store-members/part7b-71a.ts", "8e2caa320f2682c4abb88641434094c01736222c269ee8f51b3f2bfb931f629a"],
 
   ["store-members/part7b-71b.ts", "46c11d3687d5ac5f7596449af49fdcdb4dbeb864e0f5b0c71653d3e21c7eb4b3"],
 
@@ -327,7 +327,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/part7b-74.ts", "9955812873290de49d175ce7c08c71e95d125d305ab3bfaa485a0cf63236a150"],
 
-  ["store-members/part7b-76.ts", "358e3a2445e89c429efe5529ae10596c42092ca369c2aad8a31f27daa6cb9bf2"],
+  ["store-members/part7b-76.ts", "d4c3809bb26bf5199ac77950e815be178dbc8464053dcc93f4fadc19e39d08c0"],
 
   ["store-members/part8-83.ts", "360dc97e96d5f0a11a1e99baf6674f92cc9ee101a72804484f742ec950874e44"],
 

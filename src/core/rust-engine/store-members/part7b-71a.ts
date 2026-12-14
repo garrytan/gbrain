@@ -50,7 +50,8 @@ export const readConversationSlotValueHash: Member<'readConversationSlotValueHas
     brain.readConversationSlotValueHash({ sourceId, entitySlug, dimension, validFrom: new Date(validFrom).toISOString() })));
 export const listPurgeTombstoneMatches: Member<'listPurgeTombstoneMatches'> = (brain, sourceId, claims) =>
   guarded(() => storeCall({ member: 'listPurgeTombstoneMatches', sourceId }, () => brain.listPurgeTombstoneMatches({
-    sourceId, claims: { facts: [...claims.facts], visibilities: [...claims.visibilities], entitySlugs: [...claims.entitySlugs], sources: [...claims.sources] } })));
+    sourceId, claims: { facts: [...claims.facts], visibilities: [...claims.visibilities], entitySlugs: [...claims.entitySlugs], sources: [...claims.sources],
+      ...(claims.page ? { page: { slug: claims.page.slug, validFroms: [...claims.page.validFroms] } } : {}) } })));
 export const findSameClaimFenceRow: Member<'findSameClaimFenceRow'> = (brain, sourceId, slug, fact, source) =>
   guarded(() => storeCall({ member: 'findSameClaimFenceRow', sourceId }, () => brain.findSameClaimFenceRow({ sourceId, slug, fact, source })));
 export const findOntologyTwin: Member<'findOntologyTwin'> = (brain, sourceId, slug, factId) => {

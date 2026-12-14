@@ -7,6 +7,7 @@ import { opError, OperationError, type OperationContext } from '../ops/contract.
 import { hostFix, readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { catalogFix, policyFix, skillHeadFix } from './fixes.ts';
+import { skillBundlePreviewError } from './bundle-preview.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence } from '../ops/context.ts';
 import { authorizeStoredRequest, authorizeWrite, submissionAuthority } from '../persistence/authority.ts';
 import { admitWrite, assertReplayIntent, assertSkillBundleGitConsumers, canonicalSkillOperation, getWriteRequest, intentDigest, isSkillGitOperation } from '../persistence/journal.ts';
@@ -238,6 +239,9 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   if (adoption && ctx.remote !== false) {
     throw opError('permission_denied', 'Pack adoption requires trusted host authority.',
       'Only the gbrain CLI on the brain host adopts canonical packs (gbrain init and the shared-content migration do it); a remote connection publishes individual skills with put_skill instead.');
+  }
+  if ((!adoption || adoption.mode === 'proposal') && (ctx.dryRun || params.dry_run)) {
+    throw skillBundlePreviewError(adoption ? 'import_skill_proposal' : operation);
   }
   const sourceId = pageMutationSource(ctx, params, operation);
   const name = skillName(params.name);

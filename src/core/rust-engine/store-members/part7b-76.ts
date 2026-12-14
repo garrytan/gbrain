@@ -4,6 +4,7 @@ import type { WriteRequest } from '../../persistence/model.ts';
 import { requestRow, uuidText, withDates } from '../store-codec.ts';
 import { refusing } from './constraint-errors.ts';
 import { dateOutOfRange, refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storePagePolicy } from './private-provenance.ts';
 
 type Member<K extends keyof Part7b76Members> = Part7b76Members[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 const ints = (member: string, values: readonly number[]): number[] => {
@@ -43,8 +44,11 @@ export const listHorizonScanRows: Member<'listHorizonScanRows'> = async (brain, 
 
 /** One read under one snapshot: the store filters by any listed holder and orders by source, slug (byte order) and row, as the SQL does. */
 export const readForecastPredictions: Member<'readForecastPredictions'> = async (brain, q) => {
+  // The caller's page policy rides along only when the query asks for it.
+  const excludePrivate = await storePagePolicy(brain, 'readForecastPredictions', q.excludePrivate, { callerReaders: true });
   const rows = await storeCall({ member: 'readForecastPredictions' }, () => brain.readForecastPredictions({
-    sourceIds: q.sourceIds ? [...q.sourceIds] : null, holders: q.holders ? [...new Set(q.holders)] : null, about: q.about, since: q.since, until: q.until })) as PredictionRow[];
+    sourceIds: q.sourceIds ? [...q.sourceIds] : null, holders: q.holders ? [...new Set(q.holders)] : null, about: q.about, since: q.since, until: q.until,
+    ...(excludePrivate ? { excludePrivate } : {}) })) as PredictionRow[];
   return rows.map(r => withDates(r, ['resolved_at']));
 };
 

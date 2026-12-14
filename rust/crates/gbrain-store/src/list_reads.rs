@@ -412,6 +412,9 @@ pub struct PredictionQuery {
     pub about: Option<String>,
     pub since: Option<String>,
     pub until: Option<String>,
+    /// `excludePrivate`: list only takes the policy lets the caller read
+    /// (`privatePagesFilterForCaller('p')` plus `ownerOnlyTakeAllowedSql('t')`).
+    pub exclude_private: Option<PrivacyPolicy>,
 }
 
 /// One prediction of the forecast journal (forecast-journal.ts `TakeRow`).
@@ -1196,9 +1199,15 @@ impl Store {
     /// `since_date` lies in [since, until] (text order), by (source, slug) in byte order then row.
     pub fn read_forecast_predictions(&self, q: &PredictionQuery) -> Result<Vec<PredictionRow>> {
         let read = self.read()?;
+        // `JOIN sources s ... WHERE NOT s.archived`: a page of an archived (or missing) source lists nothing.
+        let live_sources: std::collections::HashSet<String> = all_sources(&*read)?
+            .into_iter()
+            .filter(|s| !s.archived)
+            .map(|s| s.id)
+            .collect();
         let pages: HashMap<u64, PageRecord> = all_pages(&*read)?
             .into_iter()
-            .filter(|p| p.deleted_at_us.is_none())
+            .filter(|p| p.deleted_at_us.is_none() && live_sources.contains(&p.source_id))
             .map(|p| (p.id, p))
             .collect();
         let mut rows: Vec<PredictionRow> = Vec::new();
@@ -1227,6 +1236,9 @@ impl Store {
                     .as_deref()
                     .is_some_and(|u| !since.is_some_and(|d| d <= u))
             {
+                continue;
+            }
+            if crate::takes::private_take(&*read, &t, p, &q.exclude_private)? {
                 continue;
             }
             rows.push(PredictionRow {

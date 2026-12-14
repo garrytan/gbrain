@@ -220,6 +220,17 @@ pub struct TombstoneClaims {
     pub visibilities: Vec<Option<String>>,
     pub entity_slugs: Vec<Option<String>>,
     pub sources: Vec<Option<String>>,
+    /// The page the claims replay: with it every claim that is not an outcome marker answers a row
+    /// flagged `is_purged` and `is_superseded` (#10895).
+    pub page: Option<TombstonePage>,
+}
+
+/// `PurgeTombstoneClaims.page`: the claims' page and each claim's `valid_from` (ISO text or null).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct TombstonePage {
+    pub slug: String,
+    pub valid_froms: Vec<Option<String>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -381,6 +392,27 @@ fn source_pages(read: &dyn KvRead, source_id: &str) -> Result<Vec<PageHead>> {
         },
     )?;
     failure.map_or(Ok(out), Err)
+}
+
+/// `facts.source LIKE 'cli:extract-conversation-facts%'`: a row the conversation extractor wrote.
+const CONVERSATION_FACTS_PREFIX: &str = "cli:extract-conversation-facts";
+
+/// Whether a purge tombstone of the source covers the claim: `p.visibility = visibility`, subject
+/// `'*'` or the claim's entity, or any subject for an unbacked name key, and the claim's hash.
+fn purged_claim(
+    read: &dyn KvRead,
+    source_id: &str,
+    visibility: &str,
+    entity: Option<&str>,
+    hash: &str,
+) -> Result<bool> {
+    match entity {
+        Some(e) if !e.contains('/') && !live_page(read, source_id, e)? => {
+            purge_hash_under(read, source_id, visibility, None, hash)
+        }
+        Some(e) => purge_hash_under(read, source_id, visibility, Some(e), hash),
+        None => purge_hash_under(read, source_id, visibility, Some("*"), hash),
+    }
 }
 
 /// Whether the source has a live page `slug`.
@@ -723,6 +755,9 @@ impl Store {
             return Ok(Vec::new());
         }
         let at = |v: &[Option<String>], i: usize| v.get(i).cloned().flatten();
+        if let Some(page) = &c.page {
+            return self.list_page_tombstone_matches(a, page, len.max(page.valid_froms.len()));
+        }
         let read = self.read()?;
         let matcher = WithdrawalMatcher::load(&*read)?;
         let mut out = Vec::new();
@@ -742,16 +777,93 @@ impl Store {
             }
             let hash = matcher.current(&fact);
             let entity = at(&c.entity_slugs, i);
-            let hit = match entity.as_deref() {
-                Some(e) if !e.contains('/') && !live_page(&*read, &a.source_id, e)? => {
-                    purge_hash_under(&*read, &a.source_id, &visibility, None, &hash)?
-                }
-                Some(e) => purge_hash_under(&*read, &a.source_id, &visibility, Some(e), &hash)?,
-                None => purge_hash_under(&*read, &a.source_id, &visibility, Some("*"), &hash)?,
-            };
-            if hit {
+            if purged_claim(&*read, &a.source_id, &visibility, entity.as_deref(), &hash)? {
                 out.push(json!({ "ord": i + 1 }));
             }
+        }
+        Ok(out)
+    }
+
+    /// `listPurgeTombstoneMatches` with the claims' page: one row per claim the outcome-marker
+    /// test keeps, `{ ord, is_purged, is_superseded }`. Superseded: the page already holds an
+    /// extractor fact with a successor, the same entity and `valid_from` (NULL equal to NULL), and
+    /// the same fingerprint, at any visibility.
+    fn list_page_tombstone_matches(
+        &self,
+        a: &TombstoneMatchArgs,
+        page: &TombstonePage,
+        len: usize,
+    ) -> Result<Vec<Value>> {
+        let c = &a.claims;
+        let at = |v: &[Option<String>], i: usize| v.get(i).cloned().flatten();
+        // `$7::timestamptz[]` casts every element before any row is read.
+        let valid_froms = page
+            .valid_froms
+            .iter()
+            .map(|v| match v {
+                None => Ok(None),
+                Some(text) => parse_iso(text).map(Some).ok_or_else(|| {
+                    StoreError::invalid(format!(
+                        "listPurgeTombstoneMatches: invalid input syntax for type timestamp with time zone: \"{text}\""
+                    ))
+                }),
+            })
+            .collect::<Result<Vec<Option<i64>>>>()?;
+        if a.source_id.contains('\0') {
+            return Ok(Vec::new());
+        }
+        let read = self.read()?;
+        let matcher = WithdrawalMatcher::load(&*read)?;
+        let superseded_rows: Vec<FactRecord> = if page.slug.contains('\0') {
+            Vec::new()
+        } else {
+            super::page_rows(&*read, &a.source_id, &page.slug)?
+                .into_iter()
+                .filter(|f| {
+                    f.source_markdown_slug.as_deref() == Some(page.slug.as_str())
+                        && f.source.starts_with(CONVERSATION_FACTS_PREFIX)
+                        && f.superseded_by.is_some()
+                })
+                .collect()
+        };
+        let mut out = Vec::new();
+        for i in 0..len {
+            let fact = at(&c.facts, i);
+            let source = at(&c.sources, i);
+            // `NOT (source IN (...) AND fact IN (...))` in three-valued logic: the row stays only
+            // when the test is false; a NULL test drops it as a true one does.
+            let source_in = source.as_deref().map(|s| AUDIT_ROW_SOURCES.contains(&s));
+            let fact_in = fact.as_deref().map(|f| OUTCOME_MARKERS.contains(&f));
+            if source_in != Some(false) && fact_in != Some(false) {
+                continue;
+            }
+            let entity = at(&c.entity_slugs, i);
+            let (is_purged, is_superseded) = match &fact {
+                None => (false, false),
+                Some(fact) => {
+                    let hash = matcher.current(fact);
+                    let purged = match at(&c.visibilities, i) {
+                        Some(visibility) => purged_claim(
+                            &*read,
+                            &a.source_id,
+                            &visibility,
+                            entity.as_deref(),
+                            &hash,
+                        )?,
+                        None => false,
+                    };
+                    let valid_from = valid_froms.get(i).copied().flatten();
+                    let superseded = superseded_rows.iter().any(|f| {
+                        f.entity_slug == entity
+                            && f.valid_from() == valid_from
+                            && matcher.current(&f.fact) == hash
+                    });
+                    (purged, superseded)
+                }
+            };
+            out.push(
+                json!({ "ord": i + 1, "is_purged": is_purged, "is_superseded": is_superseded }),
+            );
         }
         Ok(out)
     }

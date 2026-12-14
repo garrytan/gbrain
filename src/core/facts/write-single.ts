@@ -250,10 +250,10 @@ export async function writeSingleFact(
     if (!result.stubGuardBlocked && !result.legacyFallback && !result.targetUnresolvable) {
       const newId = result.ids[0];
       if (supersedeId !== null && newId !== undefined) {
-        await expireSuperseded(engine, supersedeId, newId);
+        const superseded = await expireSuperseded(engine, supersedeId, newId);
         return {
           id: newId,
-          status: 'superseded',
+          status: superseded ? 'superseded' : 'inserted',
           entity_slug: resolvedSlug,
           valid_until: validUntil,
           degraded_dedup: degradedDedup,
@@ -301,7 +301,7 @@ export async function writeSingleFact(
  * failure is logged with both ids, never swallowed.
  */
 /** Supersede audit link (exported for the Exact-21 caller capture test). */
-export async function expireSuperseded(engine: BrainEngine, oldId: number, newId: number): Promise<void> {
+export async function expireSuperseded(engine: BrainEngine, oldId: number, newId: number): Promise<boolean> {
   const report = (step: string, err: unknown) => console.warn(
     `[facts.supersede] FACTS_SUPERSEDE_BOOKKEEPING_FAILED: ${step} for fact ${oldId} -> ${newId}: ${err instanceof Error ? err.message : String(err)}`,
   );
@@ -310,13 +310,10 @@ export async function expireSuperseded(engine: BrainEngine, oldId: number, newId
     const replacement = await engine.readSupersessionReplacement(newId, oldId);
     const rowNum = replacement?.same_page && replacement.row_num !== null ? Number(replacement.row_num) : null;
     const validUntil = replacement ? supersededValidUntil({ valid_from: replacement.old_from, valid_until: replacement.old_until }, replacement.valid_from == null ? null : new Date(replacement.valid_from)) : new Date();
-    await forgetFactInFence(engine, oldId, { supersededBy: { rowNum, validUntil } });
+    const res = await forgetFactInFence(engine, oldId, { supersededBy: { rowNum, validUntil, factId: newId } });
+    return res.ok;
   } catch (err) {
     report('fence strike', err);
-  }
-  try {
-    await maintenanceTransaction(engine, tx => tx.linkSupersededFact(oldId, newId));
-  } catch (err) {
-    report('superseded_by link', err);
+    return false;
   }
 }

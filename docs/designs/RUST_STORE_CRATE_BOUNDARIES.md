@@ -848,8 +848,8 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `takes` | `cascade` | 2 (test) | `cascade::remove_source_rows` | dev-dep facts → pages |
 | `takes` | `extraction` | 3 | `extraction::guest_sources` | dep facts → pages |
 | `takes` | `generations` | 6 | `generations::GenerationKey`, `generations::held_for`, `generations::take_hidden_by_rederive` | dep facts → pages |
-| `takes` | `pages` | 63 |  | dep facts → pages |
-| `takes` | `sources` | 8 | `sources::SourceInput`, `sources::read_source` | dep facts → pages |
+| `takes` | `pages` | 64 |  | dep facts → pages |
+| `takes` | `sources` | 19 | `sources::SourceInput`, `sources::read_source` | dep facts → pages |
 | `timeline_queries` | `generations` | 1 | `generations::timeline_hidden_by_rederive` | dep facts → pages |
 | `timeline_queries` | `pages` | 49 | `pages::PageInput` | dep facts → pages |
 | `timeline_queries` | `sources` | 6 | `sources::DEFAULT_SOURCE`, `sources::all_sources` | dep facts → pages |

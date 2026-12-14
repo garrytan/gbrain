@@ -55,7 +55,8 @@ import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
 import { extractFactsFromFenceText, pageFactDate } from './extract-from-fence.ts';
 import { logStubGuardEvent } from './stub-guard-audit.ts';
-import { isFactWithdrawn } from './withdrawal.ts';
+import { assertFactNotPurged, isBoundFactWithdrawn } from './withdrawal.ts';
+import { findUnrestrictedOriginalDuplicate } from './visibility.ts';
 import { managedPersistenceEnabled } from '../persistence/ownership.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { withPageTierKept } from '../trust/fence-append.ts';
@@ -88,11 +89,15 @@ export interface FenceTarget {
   resolutionSource: ResolutionSource | null;
   /** Automatic extraction (the facts backstop): a claim withdrawn at any visibility is skipped, not only at the fact's own. */
   automatic?: boolean;
+  /** Caller trust posture for original-subject read-only dedup inside the locked fence transaction. */
+  remote?: boolean;
+  excludePrivate?: boolean;
 }
 
 /** Input fact prepared by runPipelineWithBody (post-dedup). */
 export interface FenceInputFact {
   embedding_model?: string | null;
+  originalSubject?: string | null;
   fact: string;
   kind: NewFact['kind'];
   notability: NewFact['notability'];
@@ -157,6 +162,8 @@ export interface FenceWriteResult {
    * the Markdown fence as an active row.
    */
   withdrawnSkipped?: number;
+  /** Existing live fact IDs matched by read-only drop-only dedup on an unrestricted original subject. */
+  duplicateIds?: number[];
   /**
    * True when the shared page-target resolver could not produce a usable
    * fence file path (source tree missing / not a directory, or a hostile
@@ -310,6 +317,48 @@ export function stubEntityPage(
   return `---\ntype: ${yamlScalar(type)}\ntitle: ${yamlScalar(title)}\nslug: ${yamlScalar(slug)}\n---\n\n# ${title}\n`;
 }
 
+async function partitionFenceFacts(
+  engine: BrainEngine,
+  target: FenceTarget,
+  facts: FenceInputFact[],
+  managed = false,
+): Promise<{ kept: FenceInputFact[]; withdrawnSkipped: number; duplicateIds: number[] }> {
+  const kept: FenceInputFact[] = [];
+  let withdrawnSkipped = 0;
+  const duplicateIds: number[] = [];
+  for (const f of facts) {
+    if (managed) {
+      await assertFactNotPurged(engine, target.sourceId, { ...f, entity_slug: target.slug });
+      if (f.originalSubject && f.originalSubject !== target.slug) await assertFactNotPurged(engine, target.sourceId, { ...f, entity_slug: f.originalSubject });
+    }
+    if (await isBoundFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug, f.originalSubject)) {
+      withdrawnSkipped++;
+      continue;
+    }
+    if (!managed && f.originalSubject && f.originalSubject !== target.slug) {
+      const dupId = await findUnrestrictedOriginalDuplicate(
+        engine,
+        target.sourceId,
+        { entity_slug: target.slug, fact: f.fact, kind: (f.kind ?? 'fact') as FactKind, visibility: f.visibility, attributed_to: f.attributedTo ?? null },
+        f.originalSubject,
+        {
+          embedding: f.embedding,
+          embeddingModel: f.embedding_model ?? null,
+          lane: f.source,
+          remote: target.remote === true,
+          excludePrivate: target.excludePrivate,
+        },
+      );
+      if (dupId !== null) {
+        duplicateIds.push(dupId);
+        continue;
+      }
+    }
+    kept.push(f);
+  }
+  return { kept, withdrawnSkipped, duplicateIds };
+}
+
 /**
  * Run a markdown-first fence write for one entity. Acquires the page
  * lock, reads or stub-creates the file, appends each input fact to
@@ -344,11 +393,8 @@ export async function writeFactsToFence(
   if (await managedPersistenceEnabled(engine)) {
     // The coordinator owns the canonical file on a managed brain: publish the
     // fence rows through its fact intent instead of editing the file here.
-    const kept: FenceInputFact[] = [];
-    for (const f of facts) {
-      if (!await isFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug)) kept.push(f);
-    }
-    const withdrawnSkipped = facts.length - kept.length ? { withdrawnSkipped: facts.length - kept.length } : {};
+    const { kept, withdrawnSkipped: withdrawnCount } = await partitionFenceFacts(engine, target, facts, true);
+    const withdrawnSkipped = withdrawnCount ? { withdrawnSkipped: withdrawnCount } : {};
     if (!kept.length) return { inserted: 0, ids: [], ...withdrawnSkipped };
     const { publishManagedEntityFacts } = await import('./managed-fact-write.ts');
     const { inserted, ids } = await publishManagedEntityFacts(engine, target.sourceId, target.slug, kept);
@@ -390,16 +436,21 @@ export async function writeFactsToFence(
   }
   const tmpPath = `${filePath}.tmp`;
   const durabilityEnabled = isDurabilityHardened(writeRoot);
+  let totalWithdrawn = 0;
+  const totalDuplicateIds: number[] = [];
 
   return withPageLock(
     target.slug,
-    async () => {
-      const kept: FenceInputFact[] = [];
-      for (const f of facts) {
-        if (!await isFactWithdrawn(engine, target.sourceId, target.automatic ? null : f.visibility, f.fact, target.slug)) kept.push(f);
-      }
-      const withdrawnSkipped = facts.length - kept.length ? { withdrawnSkipped: facts.length - kept.length } : {};
-      facts = kept;
+    async (): Promise<FenceWriteResult> => {
+      for (;;) {
+      const pre = await partitionFenceFacts(engine, target, facts);
+      facts = pre.kept;
+      totalWithdrawn += pre.withdrawnSkipped;
+      totalDuplicateIds.push(...pre.duplicateIds);
+      const withdrawnSkipped = {
+        ...(totalWithdrawn > 0 ? { withdrawnSkipped: totalWithdrawn } : {}),
+        ...(totalDuplicateIds.length > 0 ? { duplicateIds: [...totalDuplicateIds] } : {}),
+      };
       if (!facts.length) return { inserted: 0, ids: [], ...withdrawnSkipped };
 
       // 1. Read existing body or stub-create.
@@ -591,6 +642,13 @@ export async function writeFactsToFence(
         rmSync(tmpPath, { force: true });
         return drift('during');
       }
+      if ('retry' in result) {
+        rmSync(tmpPath, { force: true });
+        facts = result.retry;
+        totalWithdrawn += result.withdrawnSkipped;
+        totalDuplicateIds.push(...result.duplicateIds);
+        continue;
+      }
       // v0.46 (#3014) — an unresolvable `superseded by #N` reference (self
       // / dangling / struck target) leaves superseded_by NULL; log it rather
       // than swallow it. The row still lands (expired_at set for struck
@@ -609,6 +667,7 @@ export async function writeFactsToFence(
         );
       }
       return { inserted: result.inserted, ids: result.ids, ...withdrawnSkipped };
+      }
     },
     { timeoutMs: 5_000 },
   );
@@ -634,6 +693,9 @@ async function commitFenceWriteTransaction(
   const { target, filePath, tmpPath, tmpBody, fileBefore, stored, enriched, facts, derivation, clearHold } = ctx;
   const unchanged = () => (fileBefore === null ? !existsSync(filePath) : existsSync(filePath) && readFileSync(filePath, 'utf-8') === fileBefore);
   return maintenanceTransaction(engine, async tx => {
+    await tx.lockSourceShared(target.sourceId);
+    const part = await partitionFenceFacts(tx, target, facts);
+    if (part.kept.length < facts.length) return { retry: part.kept, withdrawnSkipped: part.withdrawnSkipped, duplicateIds: part.duplicateIds };
     if (!unchanged()) return null;
     let mirrored = false;
     if (stored && !await bestEffortStoredBodyMirror(tx, target.sourceId, target.slug, stored,
