@@ -8,7 +8,7 @@ import { hasScope } from '../scope.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow, tokenGrantRowSelect, type TokenGrantRow } from '../grants/model.ts';
 import { readLocalWriter, currentVerifiedLocalWriter, takeRegisteredWriterRow, verifyLocalWriter, type LocalGrant } from './identity.ts';
-import { authorizedSlug, type Principal, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
+import { authorizedSlug, isTerminal, type Principal, type SqlEngine, type WriteAuthority, type WriteRequest } from './model.ts';
 import { canonicalSkillOperation } from './protocol.ts';
 import { authorizePageVisibility, excludesPrivateWritesAtAdmission } from './page-visibility.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
@@ -82,6 +82,11 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
     autoLinkTrusted: ctx.remote === false || ctx.viaSubagent === true && !ctx.auth && !!ctx.allowedSlugPrefixes?.length,
     takesHolders: ctx.remote === false ? null : [...(ctx.takesHoldersAllowList ?? ['world'])],
     scopes: [...(ctx.auth?.scopes ?? localGrant?.scopes ?? [])],
+    // The member the request is admitted under, compared with the credential's binding inside every locked
+    // authorization (assertStoredMemberLive). A snapshot's claim is used as is; a caller with no claim (a delegated
+    // job's tool runner) records the binding read now, so its queued write is judged too.
+    ...(principal.kind === 'legacy_token' || principal.kind === 'oauth_client'
+      ? { admissionMember: ctx.auth?.member !== undefined ? ctx.auth.member?.id ?? null : await ctx.engine.readWriteCredentialMember(principal.kind, principal.id) } : {}),
     operations: ctx.auth?.allowedOperations ? [...ctx.auth.allowedOperations] : localGrant?.operations ?? null,
     slugPrefixes: ctx.auth?.boundSlugPrefixes ? [...ctx.auth.boundSlugPrefixes] : localGrant?.slugPrefixes ?? null,
     ...(ctx.viaSubagent ? { restrictedNamespace: true, delegated: !!ctx.auth,
@@ -99,11 +104,54 @@ export async function submissionAuthority(ctx: OperationContext, operation: stri
 }
 
 /**
+ * A write must still name the member its credential's stored binding names now. `authorizeWrite` runs this after its
+ * credential grant read, so admission, the journal's locked admission, database-only writes, publication and receipt
+ * reads all refuse a request admitted under a member the credential was rebound or unbound away from
+ * (docs/designs/GIT_CANONICAL_MEMORY.md: live authorization inside the publication transaction). Under `lock` the
+ * grant read holds the credential row FOR SHARE first, so a rebind still open then commits before this read sees it.
+ * The binding, not the live member identity, is the thing compared: a disabled member keeps its binding, so its stored write is still refused by the page-visibility checks
+ * with the refusals they have always given (page_not_found, readable_by_invalid). A credential whose binding is
+ * gone entirely reads as nobody there — and page visibility alone would admit that nobody's write to an
+ * unrestricted page, so this check refuses it here, exactly as admission refuses the same snapshot: an unbind is a
+ * rebind to nobody. A request that claimed no member (a null claim) matches only a null binding, so it is refused
+ * once its credential binds to a member. A token or OAuth request that recorded no member at all (one admitted before
+ * this check existed) is refused only when `pending` says the caller is about to publish it: a request still queued at
+ * the upgrade, a replay of a stored request, or a journal admission. Everything else that re-authorizes under a
+ * stored authority (a receipt, and the after-commit work of a write that committed before the upgrade: the facts
+ * backstop, maintenance and repairs) keeps the checks it had before the member was recorded.
+ */
+async function assertStoredMemberLive(engine: AuthorityEngine, a: WriteAuthority, pending: boolean): Promise<void> {
+  const kind = a.principal.kind;
+  if (kind !== 'legacy_token' && kind !== 'oauth_client') return;
+  if (a.admissionMember === undefined) {
+    if (!pending) return;
+    deny('The stored request records no member for this credential; it was queued before this check existed. Send the write again.');
+  }
+  const binding = await engine.readWriteCredentialMember(kind, a.principal.id);
+  if (binding !== a.admissionMember) deny('The stored request names a member this credential is no longer bound to.');
+}
+
+/**
+ * The authority a committed write's after-commit work (its fact extraction) admits new requests under. A token or
+ * OAuth write that committed before admission recorded its member carries no member, and the journal admission and
+ * publication of the new requests refuse a memberless authority (`pending`). The copy records the credential's
+ * binding read now, as admission does for a caller with no claim, so a later rebind still refuses the new requests.
+ */
+export async function committedWorkAuthority(engine: Pick<BrainEngine, 'readWriteCredentialMember'>, committed: WriteAuthority): Promise<WriteAuthority> {
+  const a = structuredClone(committed);
+  const kind = a.principal.kind;
+  if ((kind === 'legacy_token' || kind === 'oauth_client') && a.admissionMember === undefined) {
+    a.admissionMember = await engine.readWriteCredentialMember(kind, a.principal.id);
+  }
+  return a;
+}
+
+/**
  * #5984: one local-writer read per transaction; a FOR SHARE read also answers a plain one. #6712 PR 4b: the read the
  * registration check just made answers the authorization that follows it (`withRegisteredLocalWriter`, once).
  */
 /** The engine authorization reads through: its raw statements plus the typed local writer and source membership reads. */
-export type AuthorityEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'hasLabelledOnlyMember' | 'getConfig' | 'readAccessMembers' | 'readLinkedMember' | 'readLocalWriterRow' | 'readSourceMembership' | 'readWriterSlugFence' | 'readWriteVisibilityProbe' | 'readOauthClient' | 'readOAuthClientWriteGrant' | 'readAccessTokenWriteGrant' | 'shareLockWriteCredential'>;
+export type AuthorityEngine = SqlEngine & Pick<BrainEngine, 'readLiveMember' | 'hasLabelledOnlyMember' | 'getConfig' | 'readAccessMembers' | 'readLinkedMember' | 'readLocalWriterRow' | 'readSourceMembership' | 'readWriterSlugFence' | 'readWriteVisibilityProbe' | 'readOAuthClientTakeHolders' | 'readOAuthClientWriteGrant' | 'readAccessTokenWriteGrant' | 'shareLockWriteCredential' | 'readWriteCredentialMember'>;
 function localWriterRow(engine: AuthorityEngine, id: string, lock: boolean): Promise<Array<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant }>> {
   const registered = lock ? undefined : takeRegisteredWriterRow(id);
   if (registered) return Promise.resolve([registered]);
@@ -154,7 +202,7 @@ async function replayedAuthority(engine: AuthorityEngine, stored: WriteAuthority
   const { databaseOnlyReason: _reason, takeHoldersUsed: _used, ...kept } = stored;
   const a: WriteAuthority = structuredClone(kept);
   if (!prefixAllowed(a.slugPrefixes, slug)) deny('The target is outside this writer grant.');
-  await authorizeWrite(engine, a, operation, slug);
+  await authorizeWrite(engine, a, operation, slug, false, true);
   if (!skillWrite(operation)) await authorizePageVisibility(engine, a, slug);
   return a;
 }
@@ -170,7 +218,7 @@ export async function slugDisclosable(engine: AuthorityEngine, a: WriteAuthority
   return authorizePageVisibility(engine, a, slug).then(() => true, () => false);
 }
 /** Caller holds source guards first. FOR SHARE serializes publication against revocation. */
-export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false): Promise<void> {
+export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority, operation: string, page: string, lock = false, pending = false): Promise<void> {
   const op = canonicalSkillOperation(operation);
   const slug = authorizedSlug(a, page);
   if (a.version !== 1 || !a.principal || !a.sourceId || !a.sourceIncarnation) deny('Missing durable write authority.');
@@ -201,6 +249,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
       if (!matchesSlugAllowList(slug, liveDelegation(row, a.delegatedJobId))) deny('The delegated namespace was narrowed.');
     } else if (!operationAllowed(row.allowed_operations, granted) ||
       (row.bound_slug_prefixes != null && (!strings(row.bound_slug_prefixes) || !prefixAllowed(row.bound_slug_prefixes, slug)))) deny('The current operation or slug grant excludes this write.');
+    await assertStoredMemberLive(engine, a, pending);
     return;
   }
   if (a.principal.kind === 'legacy_token') {
@@ -213,6 +262,7 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
     const liveOperations = grant.allowedOperations;
     if (!operationAllowed(liveOperations, granted) || skillWrite(op) && !liveOperations?.includes(op)) deny('The current legacy operation grant excludes this write.');
     if (!hasScope(grant.scopes, 'write') || !ownSource(authSourcesFromGrant(grant).sourceId, grant.sources.kind === 'none')) deny('The current token no longer permits this source write.');
+    await assertStoredMemberLive(engine, a, pending);
     return;
   }
   if (a.principal.kind === 'local_cli' || a.principal.kind === 'local_stdio') {
@@ -229,7 +279,9 @@ export async function authorizeWrite(engine: AuthorityEngine, a: WriteAuthority,
   deny('Application authority is unavailable through submitted write requests.');
 }
 /** `pageVisibility: false` is for a caller that checks the target's visibility itself after locking the page. */
-export async function authorizeStoredRequest(engine: AuthorityEngine, row: WriteRequest, lock = false, opts: { pageVisibility?: boolean } = {}): Promise<void> {
+export async function authorizeStoredRequest(engine: AuthorityEngine, row: WriteRequest, lock = false, opts: { pageVisibility?: boolean; receipt?: boolean } = {}): Promise<void> {
+  // Only a request still to publish must have recorded its member (assertStoredMemberLive); a receipt read or a settled request need not.
+  const pending = opts.receipt !== true && !isTerminal(row);
   // #5984: one membership read per source per transaction; a FOR SHARE read also answers a plain one.
   // The source lock and the writer check are sent together in lock order; a source refusal is reported first.
   await pipelined(engine, [
@@ -241,13 +293,13 @@ export async function authorizeStoredRequest(engine: AuthorityEngine, row: Write
           { fix: readFix(`Shows source ${row.source_id}'s current registration and requests, read-only.`, { argv: ['gbrain', 'sources', 'writer', 'status', '--source', row.source_id, '--json'] }) });
       }
     },
-    () => authorizeWrite(engine, row.authority, row.operation, row.slug, lock),
+    () => authorizeWrite(engine, row.authority, row.operation, row.slug, lock, pending),
   ]);
   if (skillWrite(row.operation)) {
     const affected = (row.authority as WriteAuthority & { skillSlugsUsed?: unknown }).skillSlugsUsed;
     if (affected !== undefined) {
       if (!strings(affected) || affected.length === 0) deny('The skill receipt has invalid retained target authority.');
-      for (const slug of affected) await authorizeWrite(engine, row.authority, row.operation, slug, lock);
+      for (const slug of affected) await authorizeWrite(engine, row.authority, row.operation, slug, lock, pending);
     }
   }
   if (!skillWrite(row.operation) && opts.pageVisibility !== false) await authorizePageVisibility(engine, row.authority, row.slug);
@@ -255,7 +307,7 @@ export async function authorizeStoredRequest(engine: AuthorityEngine, row: Write
     await authorizeStoredTakeHolders(engine, row);
   }
   if (row.outcome?.status === 'duplicate' && typeof row.outcome.slug === 'string' && row.outcome.slug !== row.slug) {
-    await authorizeWrite(engine, row.authority, row.operation, row.outcome.slug, lock);
+    await authorizeWrite(engine, row.authority, row.operation, row.outcome.slug, lock, pending);
     await authorizePageVisibility(engine, row.authority, row.outcome.slug);
   }
 }
@@ -321,7 +373,7 @@ export async function ownRequestAccessible(ctx: OperationContext, row: WriteRequ
     if (auth.principal.kind !== row.principal_kind || auth.principal.id !== row.principal_id) return false;
     // GST-359 C2: under one credential, a receipt belongs to the person or audience it was written for.
     if (!sameAttestedActor(row.authority?.actingFor)) return false;
-    await authorizeStoredRequest(engine, row);
+    await authorizeStoredRequest(engine, row, false, { receipt: true });
     return true;
   } catch (error) {
     if (error instanceof OperationError && ['permission_denied','source_changed','writer_registration_required','page_not_found'].includes(error.code)) return false;
@@ -336,11 +388,13 @@ export async function authorizeTakeHolder(engine: AuthorityEngine, authority: Wr
   if (!(authority.takesHolders ?? ['world']).includes(holder)) deny('The take holder exceeds the original grant.');
   let current = ['world'];
   if (authority.principal.kind === 'legacy_token') {
-    const [row] = await engine.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE id=$1 AND revoked_at IS NULL', [authority.principal.id]);
-    if (!row) deny('The owning token is revoked.');
+    // Named columns, not SELECT *: a plan cached before a migration added a token column fails 0A000 (GST-2314).
+    const row = await engine.readAccessTokenWriteGrant(authority.principal.id);
+    if (!row || row.revoked_at != null) deny('The owning token is revoked.');
     current = grantFromTokenRow(row).takesHolders ?? ['world'];
   } else if (authority.principal.kind === 'oauth_client') {
-    const found = await engine.readOauthClient(authority.principal.id);
+    // Named columns and the row's JSON, not SELECT *: a plan cached before a migration added a client column fails 0A000 (GST-2314).
+    const found = await engine.readOAuthClientTakeHolders(authority.principal.id);
     const row = found && found.deleted_at == null ? requireOauthClientColumns(found, ['takes_holders']) : undefined;
     if (!row) deny('The owning OAuth client is revoked.');
     current = row.takes_holders == null ? ['world'] : strings(row.takes_holders) ? row.takes_holders : [];

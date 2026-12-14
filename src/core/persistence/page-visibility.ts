@@ -303,13 +303,15 @@ export async function remoteReadersChecked<T extends { parsedPage: { frontmatter
  * preparation, so a binding removed after submission takes effect; a disabled member's page names a reader nobody
  * holds and is refused, and a binding or source table that cannot be read throws instead of publishing the page shared.
  */
-export async function defaultSourceMemberWriter(engine: BrainEngine, authority: Pick<WriteAuthority, 'remote' | 'actingFor' | 'principal' | 'sourceId'>): Promise<string | null> {
+export async function defaultSourceMemberWriter(engine: BrainEngine, authority: Pick<WriteAuthority, 'remote' | 'actingFor' | 'principal' | 'sourceId' | 'admissionMember'>): Promise<string | null> {
   const { principal } = authority;
   if (!authority.remote || authority.actingFor || (principal.kind !== 'legacy_token' && principal.kind !== 'oauth_client')) return null;
-  const [row] = await engine.executeRaw<{ member_id: string | null }>(principal.kind === 'legacy_token'
+  // The member the request was admitted under, when it recorded one: the binding read during preparation could be a
+  // brief unbind that is restored before publication compares it, and would leave the page without the member label.
+  const member = authority.admissionMember !== undefined ? authority.admissionMember : (await engine.executeRaw<{ member_id: string | null }>(principal.kind === 'legacy_token'
     ? 'SELECT member_id FROM access_tokens WHERE id::text = $1'
-    : 'SELECT member_id FROM oauth_clients WHERE client_id = $1', [principal.id]);
-  return row?.member_id && await noGrantFloorReads(engine, authority.sourceId) ? `member:${row.member_id}` : null;
+    : 'SELECT member_id FROM oauth_clients WHERE client_id = $1', [principal.id]))[0]?.member_id;
+  return member && await noGrantFloorReads(engine, authority.sourceId) ? `member:${member}` : null;
 }
 
 /**

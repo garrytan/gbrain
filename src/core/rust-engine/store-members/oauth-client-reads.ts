@@ -1,5 +1,5 @@
 import type {OauthClientInsert,OauthClientPatch,OauthClientPatched,OauthClientPatchGuard} from '../../engine-sql/oauth-clients.ts';
-import {OAUTH_CLIENT_PROBE_COLUMNS,type OauthClientProbe,type DeletedOAuthClient} from '../../engine-sql/access-credentials.ts';
+import {OAUTH_CLIENT_PROBE_COLUMNS,type OauthClientProbe,type DeletedOAuthClient,type OAuthClientTakeHolders} from '../../engine-sql/access-credentials.ts';
 import {refusing} from './constraint-errors.ts';
 import type {OauthClientGrantPersist} from '../../engine-sql/client-grants.ts';
 import type {ReceiptClientGrant} from '../../engine-sql/access-grants.ts';
@@ -24,6 +24,14 @@ export const oauthClientHoldsAuthorization: StoreMember<[clientId: string], bool
   (await storeCall({ member: 'oauthClientHoldsAuthorization' }, () => brain.oauthClientHoldsAuthorization(clientId))) === true;
 
 export const readOAuthClientReceiptGrant:StoreMember<[clientId:string,opts?:{lock?:boolean}],ReceiptClientGrant|undefined>=async(brain,clientId)=>{const raw=await storeCall({member:'readOAuthClientReceiptGrant'},()=>brain.readOauthClient(clientId)) as Record<string,unknown>|null;if(!raw)return undefined;const row=normalizeOauthClientRow(raw);return {scope:row.scope as string,deleted_at:row.deleted_at,allowed_operations:row.allowed_operations,source_id:row.source_id,bound_slug_prefixes:row.bound_slug_prefixes};};
+
+/** A write's take-holder check (engine-sql/access-credentials.ts `readOAuthClientTakeHolders`), read through `brain.readOauthClient`: only `deleted_at` and `takes_holders`, or null for no such client. */
+export const readOAuthClientTakeHolders: StoreMember<[clientId: string], OAuthClientTakeHolders | null> = async (brain, clientId) => {
+  const raw = await storeCall({ member: 'readOAuthClientTakeHolders' }, () => brain.readOauthClient(clientId)) as Record<string, unknown> | null;
+  if (!raw) return null;
+  const row = normalizeOauthClientRow(raw);
+  return Object.hasOwn(raw, 'takes_holders') ? { deleted_at: row.deleted_at, takes_holders: row.takes_holders } : { deleted_at: row.deleted_at };
+};
 
 export const deleteOauthTokenByHash: StoreMember<[hash: string, clientId: string], void> = async (brain, hash, clientId) => {
   await storeCall({ member: 'deleteOauthTokenByHash' }, () => brain.deleteOauthTokenByHash(hash, clientId));

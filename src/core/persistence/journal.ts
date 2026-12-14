@@ -328,7 +328,7 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
           throw new OperationError('source_changed', 'The write source is missing, archived, or was replaced.', 'Resolve the source again and submit a new request.');
         }
       },
-      () => authorizeWrite(tx, input.authority, input.operation, input.slug, true),
+      () => authorizeWrite(tx, input.authority, input.operation, input.slug, true, true),
       () => lockCounters(tx, ['brain', principalKey(input.principal)]),
       () => input.principal.kind === 'local_cli' ? tx.executeRaw('SELECT id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=$2::uuid', [input.principal.id, requestId])
         : Promise.resolve([]),
@@ -409,7 +409,7 @@ export async function admitWriteGroupInTransaction(tx: BrainEngine, inputs: Writ
     () => assertGraduationAdmission(tx),
     () => first.worktreeId ? assertWorktreeAdmission(tx, first) : Promise.resolve(),
     () => tx.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1 FOR SHARE', [first.sourceId]),
-    () => Promise.all(items.map(({ input }) => authorizeWrite(tx, input.authority, input.operation, input.slug, true))),
+    () => Promise.all(items.map(({ input }) => authorizeWrite(tx, input.authority, input.operation, input.slug, true, true))),
     () => lockCounters(tx, ['brain', principalKey(first.principal)]),
     () => first.principal.kind === 'local_cli'
       ? tx.executeRaw<{ request_id: string }>('SELECT request_id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=ANY($2::uuid[]) LIMIT 1', [first.principal.id, ids])

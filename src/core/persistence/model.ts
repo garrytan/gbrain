@@ -59,6 +59,13 @@ export interface WriteAuthority {
   takesHolders?: string[] | null;
   /** Actual holders touched by a published take mutation; retained after intent compaction. */
   takeHoldersUsed?: string[];
+  /**
+   * The member id a legacy-token or OAuth-client request was admitted under (null for none): the caller snapshot's
+   * claim, else the credential's binding at admission. Every `authorizeWrite` compares it with the credential's binding
+   * now and refuses a request whose credential was rebound or unbound since (`assertStoredMemberLive`); preparation
+   * stamps the default-source member label from it. Absent only on a request admitted before the field existed.
+   */
+  admissionMember?: string | null;
 }
 /** GST-2492: the slug a write is authorized as: a held remember's entity in place of the holding page, else the page itself. */
 export function authorizedSlug(authority: Pick<WriteAuthority, 'heldFor'>, slug: string): string {

@@ -114,6 +114,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
   quoted_takes_direct: ['listQuotedTakeRows'],
   vectorless_chunks_direct: ['listVectorlessChunkIndexes'],
   member_token_direct: ['readAccessTokenMemberGrant'],
+  write_credential_member_direct: ['readWriteCredentialMember'],
+  oauth_client_take_holders_direct: ['readOAuthClientTakeHolders'],
   receipt_client_direct: ['readOAuthClientReceiptGrant'],
   wake_reads_direct: ['listWakeWatches','countPendingWakeForgets'],
   oauth_refresh_direct: ['readOauthRefreshTokenForUpdate','deleteOauthRefreshToken'],

@@ -84,7 +84,7 @@ export async function deferredReplayRefusal(engine: AuthorityEngine, row: WriteR
   if (!refreshId && row.deferred_import_from == null) return null;
   const later = await laterWriteRefusal(engine, row);
   if (later || !refreshId) return later;
-  try { await authorizeWrite(engine, row.authority, row.operation, row.slug); } catch (error) {
+  try { await authorizeWrite(engine, row.authority, row.operation, row.slug, false, true); } catch (error) {
     if (!(error instanceof OperationError)) throw error;
     return { state: 'failed', failure: { code: error.code, message: `Request ${row.request_id} waited behind refresh ${refreshId}, and its credential no longer grants this write: ${error.message}` } };
   }

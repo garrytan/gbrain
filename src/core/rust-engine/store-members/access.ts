@@ -98,6 +98,13 @@ export const readCredentialBindingForUpdate: StoreMember<[target: CredentialTarg
     return row ? withDates(row, ['reads_unscoped']) as CredentialBindingRow : undefined;
   };
 
+/** The member a write's credential is bound to now (engine-sql/access-credentials.ts `readWriteCredentialMember`), read through `brain.readCredentialBinding`; null when unbound or gone. */
+export const readWriteCredentialMember: StoreMember<[kind: 'oauth_client' | 'legacy_token', id: string], string | null> = async (brain, kind, id) => {
+  const row = await storeCall({ member: 'readWriteCredentialMember' }, () =>
+    brain.readCredentialBinding(kind === 'legacy_token' ? 'token' : 'client', kind === 'legacy_token' ? uuidText(id) : id, false)) as { member_id?: unknown } | null;
+  return typeof row?.member_id === 'string' ? row.member_id : null;
+};
+
 export const writeCredentialBinding: StoreMember<[target: CredentialTarget, binding: CredentialBinding], void> = async (brain, target, binding) => {
   await write('writeCredentialBinding', () => brain.writeCredentialBinding(target.kind, target.id, binding));
 };

@@ -155,6 +155,10 @@ export interface PersistenceMembers {
   readAccessTokenWriteGrant(tokenId: string, opts?: { lock?: boolean }): Promise<AccessTokenWriteGrant | null>;
   /** Holds the OAuth client or legacy token row FOR SHARE for the caller's transaction (a missing row locks nothing). */
   shareLockWriteCredential(kind: 'oauth_client' | 'legacy_token', id: string): Promise<void>;
+  /** The member the OAuth client or legacy token is bound to now, or null when it is unbound or gone (a table older than its member_id column reads as unbound). */
+  readWriteCredentialMember(kind: 'oauth_client' | 'legacy_token', id: string): Promise<string | null>;
+  /** The OAuth client's `deleted_at` and `takes_holders` for a write's take-holder check (no `takes_holders` key on a table older than that column), or null for no such client. */
+  readOAuthClientTakeHolders(clientId: string): Promise<import('../engine-sql/access-credentials.ts').OAuthClientTakeHolders | null>;
   /** The existing counter rows of `keys` in key byte order, without a lock (a missing key has no row). */
   readCounterRows(keys: readonly string[]): Promise<CounterRow[]>;
   /** The brain's first request id and a sample of the latest 1,000 admissions (one principal's, or the brain's): count, age of the oldest, mean reservation, mean compacted size. `{ sample: false }` reads only the first request id. */

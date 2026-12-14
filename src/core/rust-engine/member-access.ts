@@ -180,6 +180,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listQuotedTakeRows',
   'listVectorlessChunkIndexes',
   'readAccessTokenMemberGrant',
+  'readWriteCredentialMember',
+  'readOAuthClientTakeHolders',
   'readOAuthClientReceiptGrant',
   'countPendingWakeForgets',
   'listWakeWatches',

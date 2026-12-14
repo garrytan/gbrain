@@ -32,6 +32,8 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   readOAuthClientWriteGrant: (e) => e.readOAuthClientWriteGrant('client-a'),
   readAccessTokenWriteGrant: (e) => e.readAccessTokenWriteGrant('00000000-0000-0000-0000-000000000001'),
   shareLockWriteCredential: (e) => e.shareLockWriteCredential('oauth_client', 'client-a'),
+  readWriteCredentialMember: (e) => e.readWriteCredentialMember('oauth_client', 'client-a'),
+  readOAuthClientTakeHolders: (e) => e.readOAuthClientTakeHolders('client-a'),
   readOauthClient: (e) => e.readOauthClient('client-a'),
   listGuestSourceIds: (e) => e.listGuestSourceIds(['default']),
   readSourceRow: (e) => e.readSourceRow('default'),

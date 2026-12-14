@@ -363,6 +363,9 @@ for (const backend of testBackends()) {
           version: 1,
           principal: { kind: 'oauth_client', id: 'poll-client' },
           remote: true,
+          // What submissionAuthority records for this unbound client; a stored authority without it is a request
+          // queued before admission recorded its member, which journal admission refuses.
+          admissionMember: null,
           excludePrivate: true,
           sourceId: 'default',
           sourceIncarnation: String(srcRow!.incarnation),
@@ -1959,6 +1962,8 @@ for (const backend of testBackends()) {
         version: 1 as const,
         principal: { kind: 'oauth_client' as const, id: 'admit-replay-client' },
         remote: true,
+        // As submissionAuthority records it for this unbound client (see the poll-client admission above).
+        admissionMember: null,
         excludePrivate: true,
         sourceId: 'default',
         sourceIncarnation: String(admitInc),
