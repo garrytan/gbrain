@@ -40,8 +40,9 @@ function checkBatch(member: string, n: number): void {
  * source not archived), so `live` says one was passed. The trust filters refuse when set: the store keeps no trust tiers.
  * `requireSafeChunks` changes nothing on these reads. `markerRead` is for the marker reads hybridSearch hands its whole
  * option bag: they also accept and ignore the bag's own keys (any other key still refuses) and serve `excludePrivate`
- * as the page policy `pageReadFilter` adds (private-provenance.ts `storePagePolicy`, which refuses a caller whose policy
- * is wider than the store's). The three marker reads (getContentFlagsByPageIds, getUnverifiedExtractionPageIds, getEffectiveDates) pass it.
+ * as the page policy `pageReadFilter` adds (private-provenance.ts `storePagePolicy`, with `callerReaders` as on trunk:
+ * a remote caller's reader identity and private-readable grant are served, and a caller whose folder rules or lineage
+ * widen the policy still refuses by name; hybridSearch's stamps fail open, so a refusal drops the marks). The three marker reads (getContentFlagsByPageIds, getUnverifiedExtractionPageIds, getEffectiveDates) pass it.
  */
 async function readScope(brain: StoreBrain, member: string, opts: PageReadScope | undefined, markerRead = false): Promise<Record<string, unknown>> {
   if (opts === undefined || opts === null) return {};
@@ -50,7 +51,7 @@ async function readScope(brain: StoreBrain, member: string, opts: PageReadScope 
   }
   const ignored = ['requireSafeChunks', 'excludePrivate', 'minTrust', 'suppressFlagged', ...(markerRead ? HYBRID_BAG_KEYS : [])];
   const taken = takeOptions(member, opts, ['sourceId', 'sourceIds'], ignored);
-  const excludePrivate = markerRead ? await storePagePolicy(brain, member, opts.excludePrivate) : undefined;
+  const excludePrivate = markerRead ? await storePagePolicy(brain, member, opts.excludePrivate, { callerReaders: true }) : undefined;
   await refuseUnmodelledLineage(brain, member, excludePrivate);
   return { ...taken, live: true, ...(excludePrivate ? { excludePrivate } : {}) };
 }
