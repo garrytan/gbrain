@@ -76,6 +76,23 @@ export function requireRawSql(engine: object, step: string, opts: { capability?:
   if (!reports(engine, 'raw_sql')) throw capabilityMissing(opts.capability ?? 'raw_sql', step, opts.outcome);
 }
 
+/**
+ * Whether `engine` can hold managed-checkout state at all. Without `managed_persistence` no worktree, refresh or
+ * worktree-owned write can exist (their admission refuses above), so an owner scan over them has nothing to find and
+ * returns empty instead of reading. PGLite, Postgres and transaction handles (no capability set) answer true.
+ */
+export function managesWorktrees(engine: object): boolean {
+  return reports(engine, 'managed_persistence');
+}
+
+/**
+ * Whether `engine` serves raw SQL. Callers with one raw statement ask it first, so an engine without `raw_sql` (the
+ * Rust engine) answers from typed members or refuses plainly. PGLite, Postgres and transaction handles answer true.
+ */
+export function servesRawSql(engine: object): boolean {
+  return reports(engine, 'raw_sql');
+}
+
 /** True unless `engine` carries a capability set without `capability`; an object with no set (a handle, a fake) passes. */
 function reports(engine: object, capability: Capability): boolean {
   const caps = (engine as { capabilities?: ReadonlySet<Capability> }).capabilities;

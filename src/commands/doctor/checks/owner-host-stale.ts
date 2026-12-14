@@ -13,11 +13,18 @@ import { ownerActivity, OWNER_STALE_MS } from '../../../core/persistence/owner-a
 import { PENDING_WRITE_EXIT_CODE } from '../../../core/exit-codes.ts';
 import { agentFix, checkError } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
+import { managesWorktrees, servesRawSql } from '../../../core/rust-engine/errors.ts';
 
 const DOCS = 'docs/guides/troubleshooting.md#owner-host-stale';
 
 export async function ownerHostStaleCheck(engine: BrainEngine): Promise<Check> {
   try {
+    // An engine that serves neither raw SQL nor managed mode (a user's Rust brain, the managed_persistence hold on) holds no
+    // worktree and no worktree-owned write, so the check skips by name, never a pass. A Rust brain that serves managed mode
+    // reads the waiting writes and the owners through the topology store's typed reads.
+    if (!servesRawSql(engine) && !managesWorktrees(engine)) return { name: 'owner_host_stale', status: 'ok',
+      message: 'Skipped: the owner-host read is not served by this engine yet (it needs the raw_sql capability). `gbrain sources writer status --json` shows each owner.',
+      details: { outcome: 'skipped', reason: 'raw_sql', count: 'unknown', stale_after_ms: OWNER_STALE_MS, docs: DOCS } };
     const [present] = await engine.executeRaw<{ managed: boolean }>(`SELECT to_regclass('public.persistence_requests') IS NOT NULL AND to_regclass('public.persistence_worktrees') IS NOT NULL AS managed`);
     if (!present?.managed) return { name: 'owner_host_stale', status: 'ok', message: 'This brain keeps no managed write journal.', details: { count: 0, stale_after_ms: OWNER_STALE_MS, stale: [], docs: DOCS } };
     const open = await engine.executeRaw<{ worktree_id: string; open_writes: number; oldest_open: string | Date; source_ids: string[] | null }>(`
