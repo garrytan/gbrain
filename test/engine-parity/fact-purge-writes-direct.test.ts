@@ -127,7 +127,8 @@ parityTest('planFactPurgeIds enforces multi-source, unbacked-entity, outcome-mar
   const [claimHash, completeHash, naHash] = await engine.computeFactFingerprints([claim, 'EXTRACTION_COMPLETE', 'EXTRACTION_NOT_APPLICABLE']);
   const query = async (sourceId: string, visibility: string, hash: string, subject: string) => {
     const rows = await engine.planFactPurgeIds(sourceId, visibility, hash, subject);
-    const ids = rows.map(r => Number(r.id));
+    for (const r of rows) expect(typeof r.id).toBe('number');
+    const ids = rows.map(r => r.id);
     expect(ids).toEqual([...ids].sort((a, b) => a - b));
     return ids.map(id => labels.get(id)!);
   };
