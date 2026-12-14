@@ -270,7 +270,7 @@ export function spliceTimelineIntoFileText(fileText: string, date: string, block
     const descending = bullets.length >= 2 && bullets[0].date > bullets[bullets.length - 1].date;
     let before = -1;
     for (const b of bullets) {
-      if (descending ? b.date < date : b.date > date) {
+      if (descending ? b.date <= date : b.date > date) {
         before = b.index;
         break;
       }
