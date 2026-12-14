@@ -182,6 +182,7 @@ import * as accessCredentials from '../engine-sql/access-credentials.ts';
 import * as accessTokens from '../engine-sql/access-tokens.ts';
 import * as c1Privacy from '../engine-sql/c1-privacy.ts';
 import * as c1Count from '../engine-sql/c1-count.ts';
+import * as sweepReadsImpl from '../engine-sql/sweep-reads.ts';
 import type { OauthClientGrantInsert, OauthTokenRung, TokenByHashCaller } from '../engine-sql/access-credentials.ts';
 import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
 
@@ -637,6 +638,10 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readLiveAccessTokenScope(id: string) { return c1Privacy.readLiveAccessTokenScope(this, id); }
     readLabelGuardTiers(pageId: number) { return c1Privacy.readLabelGuardTiers(this, pageId); }
     countBrainLivePages() { return c1Count.countBrainLivePages(this); }
+    listFactsFencePages(q: sweepReadsImpl.FactsFencePagesQuery) { return sweepReadsImpl.listFactsFencePages(this, q); }
+    listSweepStalePages(q: sweepReadsImpl.SweepStalePagesQuery) { return sweepReadsImpl.listSweepStalePages(this, q); }
+    listSweepDeferredPages(q: sweepReadsImpl.SweepDeferredPagesQuery) { return sweepReadsImpl.listSweepDeferredPages(this, q); }
+    listPageRefsForSlugs(slugs: readonly string[]) { return sweepReadsImpl.listPageRefsForSlugs(this, slugs); }
     revokeAccessTokensNamed(name: string) { return accessCredentials.revokeAccessTokensNamed(this, name); }
     revokeAccessToken(id: string) { return accessCredentials.revokeAccessToken(this, id); }
     insertOauthClientGrant(row: OauthClientGrantInsert) { return accessCredentials.insertOauthClientGrant(this, row); }
