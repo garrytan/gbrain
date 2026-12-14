@@ -105,7 +105,7 @@ describe('doctor startup boundary (#11523)', () => {
       const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true);
       try {
         const argv: string[] = [...args];
-        if (!args.includes('--remediate') && !args.includes('--remediation-plan')) argv.push('--skills-dir', h.skillsDir);
+        if (!argv.includes('--remediate') && !argv.includes('--remediation-plan')) argv.push('--skills-dir', h.skillsDir);
         if (startup) argv.push('--expect', await remediationPlanHash(keepAlive, args));
         await run(argv, ctx);
         expect(connectEngine).toHaveBeenCalledTimes(1);
