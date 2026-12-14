@@ -1565,3 +1565,30 @@ fn a_keyed_brain_holding_a_guest_mark_still_refuses_restore_by_name() {
         "unclassified_state: 1 (tag 0x7e)"
     );
 }
+
+#[test]
+fn a_rebased_origin_on_a_page_with_a_deep_write_origin_is_written_with_the_origin_kept() {
+    use crate::write_trust::{WRITE_ORIGIN, WRITE_TRUST_TIER};
+    let store = store();
+    source(&store, "managed", Some("/old/m"), json!({}));
+    let origin = format!(r#"{{"origin":{}0{}}}"#, "[".repeat(127), "]".repeat(127));
+    let names = [WRITE_TRUST_TIER.to_string(), WRITE_ORIGIN.to_string()];
+    store
+        .apply_write_trust(&names, &["operator_curated".into(), origin.clone()])
+        .unwrap();
+    page(&store, "managed", "notes/a", "/old/m/a.md");
+    store.clear_write_trust();
+    let report = store
+        .restore_quarantine(&plan(
+            json!([{ "id": "default", "local_path": null, "rebased_path": null },
+                   { "id": "managed", "local_path": "/old/m", "rebased_path": "/new/m" }]),
+            json!([]),
+        ))
+        .unwrap();
+    assert_eq!(report.rebased_origins, 1);
+    let after = crate::pages::read_page(&*store.read().unwrap(), "managed", "notes/a")
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.source_path.as_deref(), Some("/new/m/a.md"));
+    assert_eq!(after.write_origin.unwrap().to_string(), origin);
+}

@@ -186,11 +186,7 @@ impl Store {
                 .timeline
                 .clone()
                 .map_or_else(crate::pages::PageText::null, Into::into);
-            crate::put_json(
-                tx,
-                &crate::keys::version(version.page_id, version.id),
-                &version,
-            )
+            crate::pages::put_version_record(tx, &version)
         })
     }
 
@@ -223,11 +219,7 @@ impl Store {
                     continue;
                 }
                 version.change_reason = Some("[purged]".to_string());
-                crate::put_json(
-                    tx,
-                    &crate::keys::version(version.page_id, version.id),
-                    &version,
-                )?;
+                crate::pages::put_version_record(tx, &version)?;
                 redacted.push(version.id);
             }
             redacted.sort_unstable();

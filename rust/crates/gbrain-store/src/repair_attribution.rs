@@ -19,7 +19,6 @@ use crate::kv::KvRead;
 use crate::pages::{PageRecord, all_pages, proven_revision_actor, read_page_by_id};
 use crate::persistence::all_requests;
 use crate::trust::tier_reads::all_versions;
-use crate::{keys, put_json};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -318,22 +317,21 @@ impl Store {
                     "pages" => match read_page_by_id(&*tx, entry.id)? {
                         Some(mut page) => {
                             page.revision_receipt = actor;
-                            put_json(tx, &keys::page(&page.source_id, &page.slug), &page)?;
+                            crate::pages::put_page_record(tx, &page)?;
                             true
                         }
                         None => false,
                     },
-                    "page_versions" => match all_versions(&*tx)?
-                        .into_iter()
-                        .find(|v| v.id == entry.id)
-                    {
-                        Some(mut version) => {
-                            version.receipt.written = actor;
-                            put_json(tx, &keys::version(version.page_id, version.id), &version)?;
-                            true
+                    "page_versions" => {
+                        match all_versions(&*tx)?.into_iter().find(|v| v.id == entry.id) {
+                            Some(mut version) => {
+                                version.receipt.written = actor;
+                                crate::pages::put_version_record(tx, &version)?;
+                                true
+                            }
+                            None => false,
                         }
-                        None => false,
-                    },
+                    }
                     _ => match read_fact(&*tx, entry.id)? {
                         Some(mut fact) => {
                             fact.receipt.write_request_id = actor.request_id;

@@ -29,7 +29,6 @@ use crate::error::Result;
 use crate::keys;
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{PruneByIdSpec, VersionRecord, read_page_by_id, versions_of, write_page};
-use crate::put_json;
 
 /// `PAGE_INLINE_MAX_BYTES` (`src/core/page-size-policy.ts`): a page whose inline body is over this
 /// many bytes is large.
@@ -270,7 +269,7 @@ fn mark_pruned_history(
     marked.dedup();
     for mut row in retained.into_iter().filter(|r| marked.contains(&r.id)) {
         row.successor_pruned = true;
-        put_json(tx, &keys::version(page_id, row.id), &row)?;
+        crate::pages::put_version_record(tx, &row)?;
     }
     record_history_gap(tx, env, page_id)
 }

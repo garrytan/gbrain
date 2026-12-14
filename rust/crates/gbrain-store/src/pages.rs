@@ -718,6 +718,24 @@ fn write_page_as(
     store_page(tx, before.as_ref(), &stamped, sets_vector)
 }
 
+/// Rewrites a stored page record in place (an `UPDATE pages` that leaves `write_origin` as it is), with the
+/// origin's depth room [`write_page`] gives it, so a page stored with a deep origin can still be updated.
+pub(crate) fn put_page_record(tx: &mut dyn KvWrite, page: &PageRecord) -> Result<()> {
+    put_origin_record(
+        tx,
+        &page_key(&page.source_id, &page.slug),
+        page,
+        page.write_origin.as_ref(),
+    )
+}
+
+/// Rewrites a stored version record in place (an `UPDATE page_versions`), with the origin's depth room the
+/// snapshot writer gives it, so a version stored with a deep origin can still be updated.
+pub(crate) fn put_version_record(tx: &mut dyn KvWrite, version: &VersionRecord) -> Result<()> {
+    let key = keys::version(version.page_id, version.id);
+    put_origin_record(tx, &key, version, version.write_origin.as_ref())
+}
+
 /// Page and version records use the ordinary depth guard unless an origin needs
 /// extra room. In that case the plain record reader checks the limit on every field.
 fn put_origin_record<T: Serialize>(

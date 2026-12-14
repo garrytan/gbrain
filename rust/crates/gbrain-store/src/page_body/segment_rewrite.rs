@@ -13,7 +13,7 @@ use super::{
 use crate::env::{iso, parse_iso};
 use crate::kv::KvRead;
 use crate::pages::{PageRecord, read_page_by_id, versions_of, write_page};
-use crate::{Result, Store, StoreError, keys, put_json};
+use crate::{Result, Store, StoreError, put_json};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -271,7 +271,7 @@ impl Store {
                 {
                     row.content_hash = Some(content_hash.to_string());
                     row.body_bytes = Some(body_bytes);
-                    put_json(tx, &keys::version(page, row.id), &row)?;
+                    crate::pages::put_version_record(tx, &row)?;
                 }
             }
             Ok(())

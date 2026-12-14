@@ -531,3 +531,28 @@ parityTest('the purge replay reads find the page, facts, takes and pages an inte
   expect(JSON.parse(settings.within ?? 'null')).toEqual(['work', 'second']);
   return { pages, facts, takesOut, listed, settings: { before: settings.before, within: JSON.parse(settings.within ?? 'null'), after } };
 });
+
+/** An origin whose JSON nests `depth` containers deep (part 8 R1 stores up to 128). */
+const deepOrigin = (depth: number) => JSON.stringify({ origin: JSON.parse(`${'['.repeat(depth - 1)}0${']'.repeat(depth - 1)}`) });
+
+parityTest('fillProvenAttribution fills a page and its version stored under a 128-deep write origin, in place', {
+  methods: ['transaction', 'applyTransactionSettings', 'putPage', 'createVersion', 'readLivePageIdText', 'readLivePageRevisionText', 'fillProvenAttribution', 'countUnfilledAttribution'],
+}, async (e, b) => {
+  await createSource(e, b, 'work');
+  const slug = 'notes/deep-origin';
+  const versionId = await e.transaction(async tx => {
+    await tx.applyTransactionSettings(['gbrain.write_trust_tier', 'gbrain.write_origin'], ['operator_curated', deepOrigin(128)]);
+    await tx.putPage(slug, note('deep'), { sourceId: 'work' });
+    return Number((await tx.createVersion(slug, { sourceId: 'work' })).id);
+  });
+  const pageId = Number((await e.readLivePageIdText('work', slug))!);
+  await seed(e, b, new Labels(), 'request-71', 71, { operation: 'put_page', sourceId: 'work', slug, done: committedPut((await e.readLivePageRevisionText('work', slug))!) });
+  const fill = (table: 'pages' | 'page_versions', id: number) => strict(b, 'fillProvenAttribution', () => e.fillProvenAttribution(table, ['work'], id, id));
+  const out = {
+    pages: (await fill('pages', pageId)).map(id => (id === pageId ? 'page' : `other:${id}`)),
+    versions: (await fill('page_versions', versionId)).map(id => (id === versionId ? 'version' : `other:${id}`)),
+    unfilled: [await strict(b, 'countUnfilledAttribution', () => e.countUnfilledAttribution('pages', ['work'])), await strict(b, 'countUnfilledAttribution', () => e.countUnfilledAttribution('page_versions', ['work']))],
+  };
+  expect(out).toEqual({ pages: ['page'], versions: ['version'], unfilled: [0, 0] });
+  return out;
+});

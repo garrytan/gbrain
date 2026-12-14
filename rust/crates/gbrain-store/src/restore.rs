@@ -597,7 +597,7 @@ fn quarantine_source(
         for (before, next) in moved {
             let mut after = before.clone();
             after.source_path = Some(next);
-            put_json(tx, &keys::page(&after.source_id, &after.slug), &after)?;
+            crate::pages::put_page_record(tx, &after)?;
             // The origin index (`o`) holds live pages only, in step with `source_path`.
             if let Some(old) = claimed_origin(&before) {
                 tx.delete(&keys::page_origin(&before.source_id, &old, before.id))?;
