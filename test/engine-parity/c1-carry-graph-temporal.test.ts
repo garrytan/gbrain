@@ -16,6 +16,9 @@
  *    c1-carry-link-reads.test.ts read getLinks / getBacklinks, not walks.
  *  - Fixture: an ended relationship is written as its relationship state rows (writeLinkRelationshipState, as
  *    part6-links-proof.test.ts writes a live one): a dated add_link writes its transitions through `executeRaw`.
+ *  - Boundaries: a second step is filtered like the first; a walk with a page policy reads the world scope of a
+ *    relationship and one without reads the `all` scope; a private seed starts no walk for such a caller. A private link
+ *    origin (privateLinkOriginFilterForCaller) is not covered here.
  *  - Seam: none. Real engines and the operation handler with a CLI-shaped context.
  */
 import { expect, test } from 'bun:test';
@@ -43,6 +46,13 @@ function state(from: number, to: number, ranges: string, status: 'live' | 'ended
     undated_present: 0, undated_past: 0, disputed: false, recorded_at: '2026-01-01T00:00:00.000Z', retired_at: null,
     evidence_hash: (scope === 'all' ? 'c' : 'd').repeat(64),
   }) as RelationshipStateRow);
+}
+
+/** One relationship whose two scopes disagree: live for a caller who sees every page (`all`), ended for the world scope. */
+function splitState(from: number, to: number): RelationshipStateRow[] {
+  const [all] = state(from, to, '{[2024-01-01,)}', 'live', null);
+  const [, world] = state(from, to, '{[2023-01-01,2024-06-01)}', 'ended', '2024-06-01');
+  return [all!, world!];
 }
 
 /** The seed works at LIVE now, worked at ENDED until mid-2024, and links a private page. */
@@ -104,8 +114,41 @@ parityTest('traverse_graph answers local, local status all and remote calls the 
   return out;
 });
 
+const ROWAN = 'companies/rowan-example';
+
+parityTest('a walk filters every step, reads the scope its page policy names, and starts nowhere from a private seed', {
+  methods: ['putPage', 'addLinksBatch', 'writeLinkRelationshipState', 'traverseGraph', 'traversePathsDetailed'],
+}, async (engine) => {
+  await fixture(engine);
+  // A second step: LIVE works with ROWAN, live in the `all` scope and ended in the `world` scope.
+  const live = (await engine.getPage(LIVE))!;
+  const rowan = await engine.putPage(ROWAN, page('Rowan'));
+  expect(await engine.addLinksBatch([{ from_slug: LIVE, to_slug: ROWAN, link_type: 'works_at', context: 'Larch and Rowan',
+    link_source: 'manual', from_source_id: 'default', to_source_id: 'default' }])).toBe(1);
+  const rows = splitState(live.id, rowan.id);
+  expect(await engine.writeLinkRelationshipState({ upserts: rows, removals: [], changed: rows.length })).toBe(2);
+  const today = { status: 'live' as const, asOf: '2026-12-01' };
+  const world = { ...today, excludePrivate: true as const };
+  const out = {
+    depth2All: JSON.stringify(await engine.traverseGraph(SEED, 2, { temporal: today })),
+    depth2World: JSON.stringify(await engine.traverseGraph(SEED, 2, { excludePrivate: true, temporal: world })),
+    paths2All: JSON.stringify(await engine.traversePathsDetailed(SEED, { depth: 2, temporal: today })),
+    paths2World: JSON.stringify(await engine.traversePathsDetailed(SEED, { depth: 2, direction: 'both', excludePrivate: true, temporal: world })),
+    privateSeedGraph: JSON.stringify(await engine.traverseGraph(HIDDEN, 2, { excludePrivate: true, temporal: world })),
+    privateSeedPaths: JSON.stringify(await engine.traversePathsDetailed(HIDDEN, { depth: 2, direction: 'both', excludePrivate: true, temporal: world })),
+  };
+  expect(slugs(JSON.parse(out.depth2All))).toContain(ROWAN);
+  expect(slugs(JSON.parse(out.depth2World))).not.toContain(ROWAN);
+  expect(slugs(JSON.parse(out.paths2All))).toContain(ROWAN);
+  expect(slugs(JSON.parse(out.paths2World))).not.toContain(ROWAN);
+  expect(slugs(JSON.parse(out.paths2World))).toContain(LIVE);
+  expect(slugs(JSON.parse(out.privateSeedGraph))).toEqual([]);
+  expect(slugs(JSON.parse(out.privateSeedPaths))).toEqual([]);
+  return out;
+});
+
 test('the Rust arm compares every graph walk case and refuses none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-graph-temporal.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
 });

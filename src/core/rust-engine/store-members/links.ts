@@ -3,7 +3,7 @@ import { relationshipRefreshContext } from '../relationship-refresh.ts';
 import type { LinkBatchInput } from '../../engine.ts';
 import { annotateTemporalRow, type LinkReadPage, type LinkReadScope } from '../../link-validity.ts';
 import type { Link } from '../../types.ts';
-import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, takeOptions, TEMPORAL_FIELDS, throwIfAborted, type StoreMember } from './common.ts';
 import type { StoreBrain } from '../store.ts';
 import { CALLER_RECORD, callerTiers, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
@@ -39,8 +39,6 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
     return storeCall({ member: 'removeLink', slug: from }, () => brain.removeLink(from, to, { linkType, linkSource, ...sources, refresh }));
   };
 
-/** The fields of EdgeTemporalOpts (link-validity.ts) the store reads. */
-export const TEMPORAL_FIELDS: readonly string[] = ['status', 'asOf', 'during', 'excludePrivate', 'disabled'];
 
 /**
  * The scope of `getLinks` / `getBacklinks`: the source filter, and `excludePrivate` as the page policy the SQL applies

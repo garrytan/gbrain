@@ -9,8 +9,7 @@ import type { TraverseGraphOpts } from '../../engine.ts';
 import type { LinkReadScope } from '../../link-validity.ts';
 import type { GraphNode, GraphPath, PageReadScope } from '../../types.ts';
 import type { StoreBrain } from '../store.ts';
-import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { TEMPORAL_FIELDS } from './links.ts';
+import { refuseMember, storeCall, takeOptions, TEMPORAL_FIELDS, type StoreMember } from './common.ts';
 import { CALLER_RECORD, callerTiers, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 type PathOpts = { depth?: number; linkType?: string; direction?: 'in' | 'out' | 'both' };
