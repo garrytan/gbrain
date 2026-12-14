@@ -264,6 +264,8 @@ for (const backend of testBackends()) {
     }, { databaseUrl });
   }, 120_000);
 
+  // scope 'full' is a control: a full publication inserts rows, so the page already looked changed before this fix.
+  // scope 'partial' is the regression case: it narrows the claim in place and inserts no row.
   for (const scope of ['full', 'partial'] as const) {
     test(`${backend}: an older world entry cannot undo a ${scope} publication that narrowed a claim to private`, async () => {
       await managedBrain(async brain => {
