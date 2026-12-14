@@ -316,7 +316,7 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
 }
 
 export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown> | undefined, rows: SearchResult[], confirmedCites?: ConfirmedSegmentCites): Promise<SearchResult[]> {
-  if (ctx.remote === false || rows.length === 0) return rows;
+  if ((ctx.remote === false && ctx.applyRemoteReadPolicy !== true) || rows.length === 0) return rows;
   // Saved-fact rows use the synthetic page id 0. They passed the fact arm's
   // own source-read policy already; do not treat them as an unresolved page
   // when they share a response with ordinary page hits.

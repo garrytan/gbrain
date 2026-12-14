@@ -287,7 +287,7 @@ async function editionView(ctx: OperationContext, identity: Identity, e: Edition
       seg = await segmentedReadDocument(ctx.engine, body);
     } catch { return 'gone'; }
     // A segmented historical edition with a citation this caller cannot read is refused like the live one.
-    if (ctx.remote !== false && await (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, identity.source_id, seg)) {
+    if ((ctx.remote !== false || ctx.applyRemoteReadPolicy === true) && await (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, identity.source_id, seg)) {
       throw opError('body_hidden_citation', `The body of page ${identity.slug} at ${asOf} is not readable through this connection.`,
         'This page cites a page this connection cannot read, so its partial reads stay withheld. Ask the owner to share the cited page.');
     }

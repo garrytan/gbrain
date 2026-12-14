@@ -221,8 +221,9 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
  */
 async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], plan: EvidencePlan | null,
   scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators, citationParams = p): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
-  const deliveryScope = { ...scope, requireSafeChunks: ctx.remote !== false };
-  if (ctx.remote !== false) results = await visibleOpHits(ctx, citationParams, results, deliveryScope, meta, operators);
+  const citationFiltered = ctx.remote !== false || ctx.applyRemoteReadPolicy === true;
+  const deliveryScope = { ...scope, requireSafeChunks: citationFiltered };
+  if (citationFiltered) results = await visibleOpHits(ctx, citationParams, results, deliveryScope, meta, operators);
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
   if (!applied) return { rows: results };
   const q = operators ? operators.cleanQuery : (typeof p.query === 'string' ? p.query : undefined);

@@ -38,7 +38,7 @@ export function recallVisibleKeywordFilter(ctx: OperationContext, queryText: str
 
 export async function visibleRecallPageRows(ctx: OperationContext, query: string, rows: SearchResult[], searched: boolean,
   opts: SearchOpts, operators?: ParsedQueryOperators): Promise<SearchResult[]> {
-  if (ctx.remote === false) return rows;
+  if ((ctx.remote === false && ctx.applyRemoteReadPolicy !== true)) return rows;
   return searched ? visibleOpHits(ctx, { query }, rows, opts, null, operators) : visibleRecallKeywordRows(ctx, query, rows, opts, operators);
 }
 

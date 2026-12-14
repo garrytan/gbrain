@@ -32,7 +32,7 @@ export interface VisibleKeyword {
 }
 
 export function visibleKeywordFor(ctx: OperationContext): { visibleKeyword?: VisibleKeyword } {
-  if (ctx.remote === false) return {};
+  if ((ctx.remote === false && ctx.applyRemoteReadPolicy !== true)) return {};
   const witness = (query: string, opts: SearchOpts, rows: SearchResult[], superset = false) =>
     // A recovered row is marked: the original statement dropped it, so every later check judges it against the original query over its readable text.
     withoutHiddenCitationHits(ctx, { query, match: 'keyword', __keywordOpts: opts, ...(superset ? { __keywordCandidateSuperset: true } : {}) },

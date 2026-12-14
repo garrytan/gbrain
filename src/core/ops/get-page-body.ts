@@ -449,7 +449,7 @@ async function aroundChunk(ctx: OperationContext, page: Page, doc: WindowDocumen
     : row.chunk_text;
   // The chunk-centered fallback answers through the same hidden-citation filter: a chunk that no longer matches the
   // caller's visible document (its text was a hidden citation) never returns its raw stored text.
-  const shownChunkText = ctx.remote === false ? chunkText
+  const shownChunkText = (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) ? chunkText
     : await (async () => {
       const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('./timeline-quote.ts');
       if (doc.segments) {
@@ -596,7 +596,7 @@ async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, 
   const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...input.pin, revision }, hideHeld: worldOnlyFacts(ctx.remote) });
   // A segmented page's citation blocks cannot be carried safely across segment cuts for a caller who cannot read
   // them, so its partial reads are refused (body_hidden_citation) and its tail digest withheld, never leaked.
-  const citationHidden = ctx.remote !== false
+  const citationHidden = ctx.remote !== false || ctx.applyRemoteReadPolicy === true
     ? await (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, page.source_id, await segmentedReadDocument(ctx.engine, body)) : false;
   if (citationHidden && mode !== 'none') {
     throw opError('body_hidden_citation', `The body of page ${page.slug} is not readable through this connection.`, 'This page cites a page this connection cannot read, so its partial reads stay withheld. Ask the owner to share the cited page, or read the pages you can.');

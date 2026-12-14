@@ -30,7 +30,7 @@ async function titleWitness(ctx: OperationContext, row: SearchResult, query: str
 
 export async function visibleOpHits(ctx: OperationContext, p: Record<string, unknown>, rows: SearchResult[], scope: DeliveryScope,
   meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<SearchResult[]> {
-  if (ctx.remote === false || p.match === 'keyword') return withoutHiddenCitationHits(ctx, p, rows);
+  if ((ctx.remote === false && ctx.applyRemoteReadPolicy !== true) || p.match === 'keyword') return withoutHiddenCitationHits(ctx, p, rows);
   const opts: SearchOpts = { ...scope, requireSafeChunks: true,
     ...(Array.isArray(p.types) ? { types: p.types as string[] } : {}),
     ...queryKeywordCountFilters(p, p.where as SearchOpts['where']),

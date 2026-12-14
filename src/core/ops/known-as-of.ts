@@ -230,7 +230,7 @@ export async function getVersionsKnownAsOf(ctx: OperationContext, p: Record<stri
       if (!(x?.page) || x.body === 'segmented' || x.quarantined?.body_omitted) return null;
       const held = await heldRowsForCaller(ctx.engine, ctx.remote, { ...(x.live ?? { sourceId, slug: x.slug }), compiled_truth: x.page.compiled_truth ?? '', timeline: x.page.timeline });
       const raw = `${x.page.compiled_truth ?? ''}${x.page.timeline ? `\n${x.page.timeline}` : ''}`;
-      return ctx.remote === false ? raw : await withoutHiddenSourceBullets(ctx, sourceId,
+      return (ctx.remote === false && ctx.applyRemoteReadPolicy !== true) ? raw : await withoutHiddenSourceBullets(ctx, sourceId,
         sanitizeRemoteBody(raw, { includeWithdrawn: true, keepMaterializedMarkers: true, omitRows: held, owner: x.ownerRead ? ownerFenceView(readHolders(ctx)) : undefined }));
     };
     const [a, b] = [prev ? await text(prev) : '', await text(i)];
