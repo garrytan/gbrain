@@ -14,9 +14,11 @@
  *    file in `failures` with the limit, exits nonzero, retries only that file on a rerun, and writes nothing for it; a
  *    page that grows over 1 MiB keeps its old body; an import a second process sends to the brain's owner fails only
  *    that file too (the owner socket keeps the named refusal); the boundary sits at 1048576 bytes (inline at, refused
- *    above); PGLite and Postgres still import the same folder whole.
+ *    above); a refused page prints no content-sanity size line while a stored page over the warn threshold does; a
+ *    large page with a Facts fence refuses by name too; PGLite and Postgres still import the same folder whole and
+ *    still print the size line for the large page.
  * 2. Fails when: the large-page refusal stops the import engine-wide again, the guard moves after a write or after a
- *    raw read, the owner socket drops the named refusal, another capability refusal is turned into a per-file
+ *    raw read, the size warning prints for a page the guard refuses, the owner socket drops the named refusal, another capability refusal is turned into a per-file
  *    failure, or a SQL engine stops storing large pages.
  * 3. Existing coverage: test/import-capability-refusal.test.ts pins the engine-wide stop for other refusals on a
  *    stand-in; nothing ran the real Rust engine over a large page.
@@ -32,6 +34,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runImport } from '../src/commands/import.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { parseMarkdown } from '../src/core/markdown.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
@@ -192,6 +195,36 @@ describe('Rust brain: a page over 1 MiB fails only its own file', () => {
     const exact = await cli(brain, ['get', 'notes/exact']);
     expect(exact.exitCode, exact.stderr).toBe(0);
     expect(exact.stdout).toContain(textOfBytes(MiB, 'Exact'));
+    expect(run.stderr).toContain(`[gbrain] content-sanity warn: notes/exact (${MiB} bytes)`);
+    expect(run.stderr).not.toMatch(/content-sanity[^\n]*notes\/over/);
+  }, 300_000);
+
+  withAddon('a refused page prints no content-sanity line; a stored page over the warn threshold still does', async () => {
+    // The size warning says "stored and searchable": it must print only for a page the engine stores (GAP-C).
+    const brain = makeRustBrain('warn');
+    const dir = folder('warn-src', { mid: page('Mid', 60_000), large: page('Large', LARGE) });
+    const run = await importJson(brain, dir);
+    expect(run.exitCode, run.stdout + run.stderr).toBe(1);
+    expect(run.json, run.stdout).toMatchObject({ status: 'partial', imported: 1, errors: 1, failures: [{ path: 'notes/large.md', error: refusalText('notes/large', LARGE) }] });
+    expect(run.stderr).toContain('[gbrain] content-sanity warn: notes/mid (60000 bytes) — exceeds warn threshold; stored and searchable, no action needed\n');
+    expect(run.stderr).not.toMatch(/content-sanity[^\n]*notes\/large/);
+    expect(await heldSlugs(brain)).toEqual(['notes/mid']);
+  }, 300_000);
+
+  withAddon('a page over 1 MiB with a Facts fence fails only its own file, by name', async () => {
+    const fence = ['', '## Facts', '', '<!--- gbrain:facts:begin -->',
+      '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
+      '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
+      '| 1 | Acme Example ARR was 100 units | fact | 1.0 | private | medium | 2026-01-01 |  | test |  |',
+      '<!--- gbrain:facts:end -->'].join('\n');
+    const content = `---\ntype: note\ntitle: Facts\n---\n${textOfBytes(LARGE, 'Facts')}\n${fence}\n`;
+    const parsed = parseMarkdown(content, 'notes/facts.md');
+    const bytes = Buffer.byteLength(parsed.compiled_truth) + Buffer.byteLength(parsed.timeline ?? '');
+    const brain = makeRustBrain('facts');
+    const run = await importJson(brain, folder('facts-src', { a: small('a'), facts: content }));
+    expect(run.exitCode, run.stdout + run.stderr).toBe(1);
+    expect(run.json, run.stdout).toMatchObject({ status: 'partial', imported: 1, errors: 1, failures: [{ path: 'notes/facts.md', error: refusalText('notes/facts', bytes) }] });
+    expect(await heldSlugs(brain)).toEqual(['notes/a']);
   }, 300_000);
 
   withAddon('a page that grows over 1 MiB refuses by name on reimport and keeps its old body', async () => {
@@ -353,13 +386,18 @@ for (const kind of testBackends()) {
 
     test('10 small pages and one 1.8 MB page all import; the large one is segmented', async () => {
       const lines: string[] = [];
+      const errLines: string[] = [];
       const log = console.log;
+      const write = process.stderr.write;
       console.log = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
+      process.stderr.write = ((chunk: string | Uint8Array) => { errLines.push(String(chunk)); return true; }) as typeof process.stderr.write;
       try {
         const home = mkdtempSync(join(tmpdir(), 'gbrain-home-'));
         await withEnv({ GBRAIN_HOME: home, GBRAIN_SYNC_FAILURES_DIR: home }, () => runImport(engine, [folder(`sql-${kind}`, elevenFiles()), '--no-embed', '--json']));
-      } finally { console.log = log; }
+      } finally { console.log = log; process.stderr.write = write; }
       expect(JSON.parse(lines.join('\n'))).toMatchObject({ status: 'success', imported: 11, errors: 0, failures: [] });
+      // A SQL engine stores the large page, so its size warning still prints.
+      expect(errLines.join('')).toContain(`[gbrain] content-sanity warn: notes/m-large (${LARGE} bytes) — exceeds warn threshold; stored and searchable, no action needed\n`);
       const rows = await engine.executeRaw<{ slug: string; body_storage: string; body_bytes: number | string }>(
         "SELECT slug, body_storage, body_bytes FROM pages WHERE slug LIKE 'notes/%' ORDER BY slug");
       expect(rows.map(r => r.slug)).toEqual([...SMALL_NAMES.slice(0, 5), 'm-large', ...SMALL_NAMES.slice(5)].map(n => `notes/${n}`));

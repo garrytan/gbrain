@@ -388,6 +388,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   writer?.stamp(parsed.frontmatter);
   const sanity = await loadImportSanityConfig(engine);
   if (writeGateApplies(writeGate.tier, sanity.writeGate ?? DEFAULT_WRITE_GATE_CONFIG)) return hold(slug, size, `the write gate scans the whole body of a ${writeGate.tier} page`);
+  refuseRustSegmentedBody(engine, slug, scan.truthBytes + scan.timelineBytes); // before the size gate prints "stored" for a page Rust refuses
   const bodyBytes = scan.truthBytes + (scan.timelineBytes ? 1 + scan.timelineBytes : 0);
   const body: BodyPiece[] = [...scan.truth, ...(scan.timelineBytes ? [{ text: '\n' }, ...scan.timeline] : [])];
   const sample = [0, Math.floor((bodyBytes - JUNK_SAMPLE_CHARS) / 2), bodyBytes - JUNK_SAMPLE_CHARS];
@@ -420,7 +421,6 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   if (typeof fmId === 'string' && fmId.length > 0) return hold(slug, size, 'identity dedup by frontmatter id compares whole bodies');
   parsed.tags.sort();
   const { mode, corpusGeneration } = await resolveImportContextualMode(engine, sourceId, parsed.frontmatter, false);
-  refuseRustSegmentedBody(engine, slug, scan.truthBytes + scan.timelineBytes);
   let owner: SegmentedStagingOwner;
   if (opts.coordinated) owner = opts.coordinated.owner;
   else {

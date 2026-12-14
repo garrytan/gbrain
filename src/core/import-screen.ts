@@ -37,6 +37,8 @@ import { fenceIssuesWire, fenceStep, type FenceIssueWire } from './fence-repair/
 import type { FenceCtx, FenceFix, FencePage, FenceReason } from './fence-repair/types.ts';
 import { effectiveVisibility } from './search/private-visibility.ts';
 import { CODE_FILE_MAX_BYTES, PAGE_MAX_BYTES } from './page-size-policy.ts';
+import { chooseBodyStorage, readPageBodyPolicy, SEGMENTED_PROMOTE_ABOVE_BYTES } from './page-body/limits.ts';
+import { segmentedBodyRefusal } from './rust-engine/errors.ts';
 import { sliceMemo } from './persistence/slice-memo.ts';
 import { noncanonicalPrivateHold } from './persistence/visibility-request.ts';
 import { noncanonicalReadersHold, READERS_FIX_EFFECT } from './persistence/readers-request.ts';
@@ -111,6 +113,21 @@ export async function effectiveBytesBlock(engine: BrainEngine): Promise<number> 
   return Math.min(block, PAGE_MAX_BYTES);
 }
 
+/**
+ * The Rust engine cannot store a segmented body yet (rust-engine/errors.ts `segmentedBodyRefusal`): refuse a string
+ * write whose body would be segmented before the size gate prints "stored and searchable" for it. The measure is the
+ * one the writer uses later (compiled_truth + timeline bytes, persistence/segmented-apply.ts `stringWriteStorage`);
+ * fence carry-over can only grow the body after this point, so the writer's own guard still catches the rest.
+ */
+async function refuseRustSegmentedString(engine: BrainEngine, slug: string, parsed: Pick<ParsedMarkdown, 'compiled_truth' | 'timeline'>): Promise<void> {
+  if (engine.kind !== 'rust') return;
+  const bodyBytes = Buffer.byteLength(parsed.compiled_truth, 'utf-8') + Buffer.byteLength(parsed.timeline ?? '', 'utf-8');
+  if (bodyBytes <= SEGMENTED_PROMOTE_ABOVE_BYTES) return;
+  if (chooseBodyStorage({ policy: await readPageBodyPolicy(engine), bodyBytes, current: null, pageKind: 'markdown' }) === 'segmented') {
+    throw segmentedBodyRefusal(slug, bodyBytes);
+  }
+}
+
 export interface ContentDispositionContext {
   slug: string;
   sourceId?: string;
@@ -163,6 +180,7 @@ export interface ContentDisposition {
  */
 export async function settleContentDisposition(engine: BrainEngine, parsed: ParsedMarkdown, ctx: ContentDispositionContext): Promise<ContentDisposition> {
   const { slug, sourceId } = ctx;
+  if (ctx.bodyBytes === undefined) await refuseRustSegmentedString(engine, slug, parsed);
   let pageQuarantined = false;
   let pageFlagged = false;
   let pageFlagReason: ContentDisposition['flagReason'];
