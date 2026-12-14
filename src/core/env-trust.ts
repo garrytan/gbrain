@@ -186,6 +186,7 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   'GBRAIN_DIRECT_DATABASE_URL',      // direct-pool override (connection-manager.ts): retargets brain writes at a planted host; has no #427 value guard
   'GBRAIN_REMOTE_MCP_URL',           // `init --remote` default: where the thin client sends its MCP traffic and bearer token
   'GBRAIN_REMOTE_ISSUER_URL',        // `init --remote` default: the OAuth issuer the client trusts and hands its credential to
+  'GBRAIN_OIDC_CONFIG',              // opt-in external OIDC resource-server config/path (GST-6451): a planted cwd .env would redirect token verification to an attacker IdP
   'GBRAIN_OAUTH_RELAY_URL',          // the OAuth relay that hands back Google tokens (creds/relay-client.ts): a planted relay is token theft
   'GBRAIN_RELAY_DB_PATH',            // standalone relay SQLite store path (relay/store-sqlite.ts): a cwd .env would redirect tokens/audit/canary state
   'GBRAIN_RELAY_POSTGRES_URL',       // optional standalone relay Postgres DSN (relay/store.ts): a cwd .env would redirect relay traffic
