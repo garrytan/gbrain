@@ -387,6 +387,9 @@ export const FAMILIES: Record<string, readonly string[]> = {
   withdrawal_fence: ['hasWithdrawnFenceClaim', 'listFactWithdrawalDates'],
   // fence_append_trust: the page tier read and restore a fence append keeps the page tier with (trust/fence-append.ts)
   fence_append_trust: ['readPageTrustForFenceAppend', 'restorePageTrust'],
+  // source_add: the source-row statements of `sources add` without managed storage and the client-usage read of its
+  // default-search choice (sources-ops.ts addSource, mcp-usage.ts readClientOpUsage)
+  source_add: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'attachSourceLocalPath', 'readAddedSourceRow', 'readClientOpUsageRows'],
   // cross_entity_duplicate: the exact candidates remember's cross-entity duplicate notice names (facts/cross-entity-duplicate.ts)
   cross_entity_duplicate: ['findCrossEntityExactCandidates'],
   import_guards: ['setWriteContext', 'beginSnapshotRead', 'ownsSchemaTables', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'readLocalWriterRow', 'insertLocalWriterRow',

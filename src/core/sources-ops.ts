@@ -307,20 +307,7 @@ function getRemoteUrl(config: unknown): string | null {
 }
 
 async function fetchSourceRow(engine: BrainEngine, id: string): Promise<SourceRow | null> {
-  const rows = await engine.executeRaw<{
-    id: string;
-    name: string;
-    local_path: string | null;
-    last_commit: string | null;
-    last_sync_at: Date | null;
-    config: unknown;
-    created_at: Date;
-  }>(
-    `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at
-       FROM sources WHERE id = $1`,
-    [id],
-  );
-  const r = rows[0];
+  const r = await engine.readAddedSourceRow(id);
   if (!r) return null;
   return { ...r, config: parseConfig(r.config) };
 }
@@ -399,10 +386,7 @@ export async function assertNoOverlappingPath(
   id: string,
   path: string,
 ): Promise<void> {
-  const others = await engine.executeRaw<{ id: string; local_path: string }>(
-    `SELECT id, local_path FROM sources WHERE local_path IS NOT NULL AND id != $1`,
-    [id],
-  );
+  const others = await engine.listOtherSourcePaths(id);
   // Compare by spelling AND by realpath: a symlink whose spelling shares no
   // prefix with another source's tree still resolves onto that tree, and the
   // sibling may itself be registered via a symlink. Realpath only when the
@@ -556,10 +540,8 @@ export async function addSource(
   }
 
   // Q4: pre-flight collision check before any clone work.
-  const existing = await engine.executeRaw<{ id: string; local_path: string | null }>(
-    `SELECT id, local_path FROM sources WHERE id = $1`,
-    [opts.id],
-  );
+  const existingRow = await engine.readSourceIdAndPath(opts.id);
+  const existing = existingRow ? [existingRow] : [];
   // #3903: attach, don't collide. `gbrain sync --source X` on a path-less
   // source prints "Run: gbrain sources add X --path <path>" — so when the
   // existing row has NO local_path and the caller supplies exactly a --path
@@ -792,27 +774,14 @@ export async function addSource(
       // typed them). Unmentioned fields, other config keys, and pages all
       // survive. No JSON.stringify into ::jsonb — the federated flag merges
       // via jsonb_build_object on a bound boolean.
-      await engine.executeRaw(
-        `UPDATE sources
-            SET local_path = $2,
-                name = COALESCE($3, name),
-                config = CASE WHEN $4::boolean IS NULL THEN config
-                              ELSE COALESCE(config, '{}'::jsonb)
-                                   || jsonb_build_object('federated', $4::boolean) END
-          WHERE id = $1`,
-        [opts.id, finalPath, opts.name ?? null, opts.federated ?? null],
-      );
+      await engine.attachSourceLocalPath(opts.id, finalPath!, opts.name ?? null, opts.federated ?? null);
     } else {
       const config: Record<string, unknown> = {};
       if (opts.federated !== null && opts.federated !== undefined) {
         config.federated = opts.federated;
       }
       const displayName = opts.name ?? opts.id;
-      await engine.executeRaw(
-        `INSERT INTO sources (id, name, local_path, config)
-             VALUES ($1, $2, $3, $4::text::jsonb)`,
-        [opts.id, displayName, finalPath, JSON.stringify(config)],
-      );
+      await engine.insertPathSource({ id: opts.id, name: displayName, local_path: finalPath, config });
     }
   }
 

@@ -225,6 +225,7 @@ test/engine-parity/c1-carry-saved-facts-world-only.test.ts
 test/engine-parity/c1-carry-saved-facts.test.ts
 test/engine-parity/c1-carry-scoped-link-hint.test.ts
 test/engine-parity/c1-carry-setup-migration.test.ts
+test/engine-parity/c1-carry-sources-add.test.ts
 test/engine-parity/c1-carry-sources-not-readable.test.ts
 test/engine-parity/c1-carry-sweep-reads.test.ts
 test/engine-parity/c1-carry-telemetry.test.ts

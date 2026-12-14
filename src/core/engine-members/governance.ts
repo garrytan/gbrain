@@ -1,6 +1,7 @@
 import type * as SourceArchiveSql from '../engine-sql/source-archive.ts';
 
 import type * as FenceAppendTrustSql from '../engine-sql/fence-append-trust.ts';
+import type * as SourceAddSql from '../engine-sql/source-add.ts';
 import type * as TrustWithdrawalsSql from '../engine-sql/trust-withdrawals.ts';
 import type * as TrustWriteGateSql from '../engine-sql/trust-write-gate.ts';
 
@@ -15,6 +16,20 @@ export interface GovernanceMembers {
   readPageTrustForFenceAppend(target: FenceAppendTrustSql.FenceAppendPageTarget): Promise<FenceAppendTrustSql.FenceAppendPageTrust | null>;
   /** Sets a page's trust tier and write origin (JSON text, or null) back after a fence append, through the tier stamp: a raise needs a promotion that covers it. */
   restorePageTrust(pageId: number, trustTier: string, writeOrigin: string | null): Promise<void>;
+  // `sources add` without managed storage (sources-ops.ts addSource) and the client-usage read of its default-search choice
+  // (mcp-usage.ts readClientOpUsage): engine-sql/source-add.ts.
+  /** The source's id and local path, archived or not; null when there is no such source. */
+  readSourceIdAndPath(sourceId: string): Promise<SourceAddSql.SourceIdPath | null>;
+  /** Every other source (archived ones too) that has a local path, in no set order. */
+  listOtherSourcePaths(sourceId: string): Promise<Array<{ id: string; local_path: string }>>;
+  /** Inserts a source with a new incarnation and `config` as given; a taken id or name fails as the unique keys do. */
+  insertPathSource(row: SourceAddSql.PathSourceInsert): Promise<void>;
+  /** #3903: sets a path-less source's local path, its name when given and `config.federated` when given; other fields stay. No source, no change. */
+  attachSourceLocalPath(sourceId: string, localPath: string, name: string | null, federated: boolean | null): Promise<void>;
+  /** The row `sources add` prints (dates as Dates; config as stored); null when there is no such source. */
+  readAddedSourceRow(sourceId: string): Promise<SourceAddSql.AddedSourceRow | null>;
+  /** Successful MCP requests per (client, operation) created in the trailing `days` (an integer in [1, 3650]); no-client rows left out. No set order. */
+  readClientOpUsageRows(days: number): Promise<SourceAddSql.ClientOpUsageRow[]>;
   /** The earliest withdrawal of each fence row of `claims` (fingerprint or v1 fingerprint, at its visibility, subject '*' or `subject`; any subject when null). No set order; [] for no claims. */
   listFactWithdrawalDates(sourceId: string, claims: readonly TrustWithdrawalsSql.WithdrawalClaimRow[], subject: string | null): Promise<TrustWithdrawalsSql.WithdrawalDateRow[]>;
   /** Records a withdrawal of `claim` (by its fingerprint) for `subject`, at `withdrawnAt` (an ISO time) or now; false when that withdrawal was already recorded. */

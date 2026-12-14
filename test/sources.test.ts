@@ -14,6 +14,7 @@ import { join } from 'path';
 import { runSources } from '../src/commands/sources.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { readScopeSourceConfigs } from '../src/core/engine-sql/access-credentials.ts';
+import * as sourceAddSql from '../src/core/engine-sql/source-add.ts';
 
 // ── Stub engine that records queries ───────────────────────
 
@@ -53,6 +54,18 @@ function makeStub(rowsByPattern: Record<string, unknown[]> = {}): {
     // The scope-source check (access/attest-sources.ts) reads through the typed readScopeSourceConfigs member; it runs
     // the real engine-sql member over the recording executeRaw, so it sends and answers the statement the raw path did.
     readScopeSourceConfigs: (ids: readonly string[], lock?: 'share' | 'update') => readScopeSourceConfigs({ executeRaw } as never, ids, lock),
+    // `sources add` reads and writes through the typed source-add members; like readScopeSourceConfigs they run the
+    // real engine-sql member over the recording executeRaw, so the recorded statements are the ones the raw path sent.
+    readSourceIdAndPath: (id: string) => sourceAddSql.readSourceIdAndPath({ executeRaw } as never, id),
+    listOtherSourcePaths: (id: string) => sourceAddSql.listOtherSourcePaths({ executeRaw } as never, id),
+    insertPathSource: (row: sourceAddSql.PathSourceInsert) => sourceAddSql.insertPathSource({ executeRaw } as never, row),
+    attachSourceLocalPath: (id: string, path: string, name: string | null, federated: boolean | null) =>
+      sourceAddSql.attachSourceLocalPath({ executeRaw } as never, id, path, name, federated),
+    readAddedSourceRow: (id: string) => sourceAddSql.readAddedSourceRow({ executeRaw } as never, id),
+    readClientOpUsageRows: (days: number) => sourceAddSql.readClientOpUsageRows({ executeRaw } as never, days),
+    // The default-search choice asks whether the id is a path-less source being attached (source-default-search.ts:39);
+    // no stub brain holds the source before its add.
+    getSource: async () => null,
     setConfig,
     transaction: async (fn: (tx: BrainEngine) => Promise<unknown>) => fn(engine),
     // Unused methods throw if called accidentally during these tests.

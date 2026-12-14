@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**1470 of 1694 members (86.8%)** run on the Rust engine: 62 lifecycle members the engine class handles itself and 1408 served by the store. 223 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**1485 of 1708 members (86.9%)** run on the Rust engine: 62 lifecycle members the engine class handles itself and 1423 served by the store. 222 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -26,7 +26,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | embeddings | 29 | 29 | yes |
 | entity_identities | 1 | 1 | yes |
 | eval_capture | 43 | 43 | yes |
-| facts | 240 | 243 | no |
+| facts | 243 | 246 | no |
 | files | 20 | 20 | yes |
 | graph | 9 | 9 | yes |
 | health | 21 | 22 | no |
@@ -38,16 +38,16 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | ontology | 5 | 5 | yes |
 | page_body | 33 | 37 | no |
 | page_versions | 16 | 16 | yes |
-| pages | 224 | 321 | no |
+| pages | 230 | 327 | no |
 | persistence_journal | 224 | 272 | no |
 | raw_data | 2 | 2 | yes |
-| raw_sql | 1 | 41 | no |
+| raw_sql | 1 | 40 | no |
 | salience | 5 | 5 | yes |
 | schema | 9 | 9 | yes |
-| sources | 78 | 78 | yes |
+| sources | 83 | 83 | yes |
 | tags | 5 | 5 | yes |
 | takes | 83 | 84 | no |
-| telemetry | 21 | 21 | yes |
+| telemetry | 22 | 22 | yes |
 | timeline | 18 | 20 | no |
 | transactions | 11 | 13 | no |
 | vector_search | 2 | 2 | yes |

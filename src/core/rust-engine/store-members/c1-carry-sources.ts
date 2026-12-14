@@ -1,0 +1,78 @@
+/**
+ * The Rust store adapters for `sources add` on a brain without managed storage (sources-ops.ts addSource: the id
+ * check, the overlap check, Path B's insert, the #3903 attach and the printed row) and for the client-usage read its
+ * default-search choice makes (mcp-usage.ts readClientOpUsage). engine-sql/source-add.ts holds the SQL the other
+ * engines send. The native store and N-API members were already here; these adapters expose them.
+ *
+ * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves: index.ts
+ * spreads the whole module into STORE_MEMBERS, so every export is served. Helpers stay unexported.
+ */
+import type { BrainEngine, SourceDetailRow } from '../../engine.ts';
+import type { SourceRecordRow } from '../../engine.ts';
+import { isValidSourceId } from '../../source-id.ts';
+import { withDates } from '../store-codec.ts';
+import type { StoreBrain } from '../store.ts';
+import { refusing } from './constraint-errors.ts';
+import { refuseMember, storeCall, type StoreMember } from './common.ts';
+
+type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
+
+/** The source record, archived or not (gbrain-store sources.rs `get_source`); null for an unknown source. */
+function sourceDetail(brain: StoreBrain, member: string, sourceId: string): Promise<SourceDetailRow | null> {
+  return storeCall({ member, sourceId }, () => brain.getSource(sourceId)) as Promise<SourceDetailRow | null>;
+}
+
+/** The id and path of the source, archived or not, from the store's source record; null for an unknown source. */
+export const readSourceIdAndPath: Member<'readSourceIdAndPath'> = async (brain, sourceId) => {
+  const row = await sourceDetail(brain, 'readSourceIdAndPath', sourceId);
+  return row ? { id: row.id, local_path: row.local_path ?? null } : null;
+};
+
+/** Every other source that has a local path, archived ones too, as the SELECT keeps them (store order: by id). */
+export const listOtherSourcePaths: Member<'listOtherSourcePaths'> = async (brain, sourceId) => {
+  const rows = (await storeCall({ member: 'listOtherSourcePaths' }, () => brain.listSourceRecords())) as SourceRecordRow[];
+  return rows.filter(r => r.local_path !== null && r.local_path !== undefined && r.id !== sourceId).map(r => ({ id: r.id, local_path: r.local_path! }));
+};
+
+/**
+ * Path B's insert through the store's source insert (cli_reads/sources.rs `insert_source`): a taken id or name refuses
+ * as the unique keys do, and an owner-only config holds as the sources trigger does. An id outside the source grammar
+ * refuses before the store is asked.
+ */
+export const insertPathSource: Member<'insertPathSource'> = async (brain, row) => {
+  if (!isValidSourceId(row.id)) refuseMember('insertPathSource', 'a source ID outside the native source-record grammar');
+  await refusing('insertPathSource', () => storeCall({ member: 'insertPathSource', sourceId: row.id },
+    () => brain.insertSource(row.id, row.name, row.local_path, row.config)));
+};
+
+/**
+ * #3903's attach. The UPDATE is one statement; the store has no one write for it, so this reads the source, then sets
+ * the path and the given name (sources.rs `upsert_source`: the guest-source path guard and the unique name hold), then
+ * merges `{ federated }` into the config (`update_source_config`). The config merge runs with an empty patch when no
+ * federated flag is given, because the UPDATE always names `config` and the owner-only trigger fires on it. An unknown
+ * source changes nothing, as the UPDATE matches no row; the read keeps the upsert from creating one.
+ */
+export const attachSourceLocalPath: Member<'attachSourceLocalPath'> = async (brain, sourceId, localPath, name, federated) => {
+  if (!(await sourceDetail(brain, 'attachSourceLocalPath', sourceId))) return;
+  await refusing('attachSourceLocalPath', () => storeCall({ member: 'attachSourceLocalPath', sourceId },
+    () => brain.upsertSource({ id: sourceId, local_path: localPath, ...(name !== null ? { name } : {}) })));
+  await storeCall({ member: 'attachSourceLocalPath', sourceId },
+    () => brain.updateSourceConfig(sourceId, federated === null ? {} : { federated }));
+};
+
+/** The printed row from the store's source record; `last_sync_at` and `created_at` come back as Dates. */
+export const readAddedSourceRow: Member<'readAddedSourceRow'> = async (brain, sourceId) => {
+  const row = await sourceDetail(brain, 'readAddedSourceRow', sourceId);
+  if (!row) return null;
+  const dated = withDates(row, ['last_sync_at', 'created_at']);
+  return { id: dated.id, name: dated.name, local_path: dated.local_path ?? null, last_commit: dated.last_commit ?? null,
+    last_sync_at: dated.last_sync_at ?? null, config: dated.config, created_at: dated.created_at };
+};
+
+/**
+ * The store's client-usage read (telemetry.rs `read_client_op_usage`): the same window (created after now minus the
+ * day count), the same three successful statuses and no-client rows left out, with `last_seen` as ISO text. Rows come
+ * in (client, operation) order; the SQL gives no set order and the caller keys them.
+ */
+export const readClientOpUsageRows: Member<'readClientOpUsageRows'> = (brain, days) =>
+  storeCall({ member: 'readClientOpUsageRows' }, () => brain.readClientOpUsage(days));

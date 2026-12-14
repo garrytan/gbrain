@@ -89,6 +89,12 @@ export const LEDGER_MEMBERS = {
   readPageTrustForFenceAppend: 'pages',
   findCrossEntityExactCandidates: 'facts',
   restorePageTrust: 'pages',
+  readSourceIdAndPath: 'sources',
+  listOtherSourcePaths: 'sources',
+  insertPathSource: 'sources',
+  attachSourceLocalPath: 'sources',
+  readAddedSourceRow: 'sources',
+  readClientOpUsageRows: 'telemetry',
   listValidTimeIdentities: 'pages',
   pickValidTimeEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
   listAmendmentsNotApplied: 'links',

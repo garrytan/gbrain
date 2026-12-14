@@ -94,7 +94,7 @@ describe('the confirming read for each forwarded write', () => {
     upsertExtractRollupDay: ['readExtractKindRollup7d'],
   };
   test('Own-33 and Exact-21 writes without a public confirmation read require operator inspection and never promise a retry', () => {
-    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(53);
+    expect(OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED.size).toBe(55);
     for (const member of OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED) {
       expect(writes).toContain(member);
       expect(OWNER_IPC_CONFIRMING_READS[member]).toBe('operator inspection required');
