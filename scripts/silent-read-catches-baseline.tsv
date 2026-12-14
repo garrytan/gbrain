@@ -1330,7 +1330,6 @@ src/core/persistence/group-publish.ts#publishGroup	capability_refusal_swallowed	
 src/core/persistence/group-publish.ts#publishGroup<anon@5>	promise_catch_empty	1
 src/core/persistence/head-blocker.ts#readHeadBlockers	promise_catch_empty	1
 src/core/persistence/head-blocker.ts#readQueuedHeadBlockers	promise_catch_empty	1
-src/core/persistence/held-reads.ts#stampHeldHits	capability_refusal_swallowed	1
 src/core/persistence/identity.ts#readMachineId	catch_empty	1
 src/core/persistence/identity.ts#rotateLocalWriter	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/import-mutations.ts#importPlanned	capability_refusal_swallowed	2

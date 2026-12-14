@@ -4,7 +4,7 @@ import type { IdleProbeRow, IdleProbeSpec } from '../engine-sql/persistence-idle
 import type { EffectClaim, MirrorGateRow } from '../engine-sql/persistence-effect-worker.ts';
 import type { NoopSettleCandidate, NoopSettleCandidateSpec, NoopSettledRow, NoopSettleWindow } from '../engine-sql/persistence-embedding-noop-settle.ts';
 import type { FenceHoldRow } from '../engine-sql/fence-holds.ts';
-import type { WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts';
+import type { HeldHitQuery, HeldHitRow, WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts';
 import type { TopologyChangeInsert } from '../engine-sql/persistence-claims.ts';
 import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../engine-sql/persistence-claims.ts';
 import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary, SourceMovementBinding, SourceMovementRows } from '../engine-sql/applied-watermark-reads.ts';
@@ -195,6 +195,10 @@ export interface PersistenceMembers {
   // Write-journal statements (engine-sql/persistence-journal.ts): the text journal.ts, limits.ts and held-reads.ts sent through executeRaw.
   /** The journal limit config rows, then one row with a null key: the largest page stored in segments, or 'unindexed'. */
   readJournalLimitRows(): Promise<Array<{ key: string | null; value: string | null }>>;
+  /** The current-incarnation hold rows (`record`, page `revision`) naming these page ids, in fingerprint order. */
+  readHeldPageRows<R = Record<string, unknown>>(pageIds: string[]): Promise<Array<{ record: R; revision: string | null }>>;
+  /** The holds naming a read's hit pages (`record`, page `revision`) in fingerprint order, then one row with how many held files could affect the read (stampHeldHits). */
+  readHeldHitRows<R = Record<string, unknown>>(query: HeldHitQuery): Promise<Array<HeldHitRow<R>>>;
   /** The source's purge epoch as stored, which every fact purge bumps, or null for an unknown source (SQL in engine-sql/sync-reason-reads.ts). */
   readSourcePurgeEpoch(sourceId: string): Promise<string | number | null>;
   /** The request a principal admitted under `requestId` (a uuid), or null. */

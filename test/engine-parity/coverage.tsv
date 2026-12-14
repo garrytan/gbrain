@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1572/1741
+# covered: 1574/1743
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -257,7 +257,7 @@
 # trust: 6/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 50/58
+# persistence_journal: 52/60
 # facts_recall: 2/2
 # facts_trust: 3/7
 # purge_plan: 1/3
@@ -1184,17 +1184,17 @@ revokeLocalWriterRow	journal_receipt_reads	yes	2	no	yes	yes	serves
 readGitHoldRecords	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
 readGitHoldRetryRequest	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
 readGitHoldReportInputs	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
-lockGitHoldSummary	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
-adjustGitHoldSummary	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
+lockGitHoldSummary	sync_hold_checkpoint_store	yes	3	no	yes	yes	serves
+adjustGitHoldSummary	sync_hold_checkpoint_store	yes	3	no	yes	yes	serves
 readGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
-writeGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
+writeGitHoldRow	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
 replaceGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 deleteGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 countGitHolds	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readGitHoldListingRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readGitHoldCodeCountRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readGitImageHoldCountRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
-readHeldCoverageRows	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
+readHeldCoverageRows	sync_hold_checkpoint_store	yes	3	no	yes	yes	serves
 readSyncConversionRows	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 recordSyncConversion	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
@@ -1319,6 +1319,8 @@ requireSynchronousCommit	persistence_journal	yes	2	no	yes	yes	serves
 claimHousekeepingTurn	persistence_journal	yes	3	no	yes	yes	serves
 completeHousekeepingTurn	persistence_journal	yes	3	no	yes	yes	serves
 readJournalLimitRows	persistence_journal	yes	5	no	yes	yes	serves
+readHeldPageRows	persistence_journal	yes	1	no	yes	yes	serves
+readHeldHitRows	persistence_journal	yes	1	no	yes	yes	serves
 readSourcePurgeEpoch	persistence_journal	yes	4	no	yes	yes	refuses:pages
 readWriteRequest	persistence_journal	yes	6	no	yes	yes	serves
 readWriteRequestsByRequestIds	persistence_journal	yes	6	no	yes	yes	serves
@@ -1440,7 +1442,7 @@ readPageIndexingState	write_guards	no	0	no	-	-	-
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
 listSourceRecords	cli_reads_import	yes	7	no	yes	yes	serves
 readGuestSourceRow	cli_reads_import	yes	1	no	yes	yes	serves
-readSourceIncarnation	cli_reads_import	yes	6	no	yes	yes	serves
+readSourceIncarnation	cli_reads_import	yes	7	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	yes	1	no	yes	yes	serves
 listGuestSourceIds	cli_reads_import	yes	2	no	yes	yes	serves
 readPageTrustRows	cli_reads_import	yes	5	no	yes	yes	refuses:pages
@@ -1458,18 +1460,18 @@ transaction	lifecycle	yes	147	no	yes	yes	serves
 transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	129	yes	yes	yes	serves
+getPage	pages	yes	130	yes	yes	yes	serves
 readValidTimeAdvisoryRow	pages	yes	3	no	yes	yes	serves
 readPageSnapshot	pages	yes	41	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	589	yes	yes	yes	serves
+putPage	pages	yes	590	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	157	yes	yes	yes	serves
+softDeletePage	pages	yes	158	yes	yes	yes	serves
 softDeletePages	pages	yes	8	yes	yes	yes	serves
 restorePage	pages	yes	12	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves

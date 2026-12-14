@@ -1311,6 +1311,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'readDeletePageRequest': OOS.factsPurgeSites,
   'readFenceOverlayRows': OOS.cliReadsOps,
   'readJournalLimitRows': OOS.journal,
+  'readHeldPageRows': OOS.journal,
+  'readHeldHitRows': OOS.journal,
   'readLinkContextMatches': OOS.linkReads,
   'readLinkContextOriginPages': OOS.linkReads,
   'readLiveStoredBody': OOS.factsCycleSites,

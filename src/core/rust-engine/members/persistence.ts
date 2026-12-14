@@ -152,6 +152,8 @@ export const PERSISTENCE_MEMBERS = {
   listRetryTrackedEffects: 'persistence_journal',
   lockEffectRow: 'persistence_journal',
   readJournalLimitRows: 'persistence_journal',
+  readHeldPageRows: 'persistence_journal',
+  readHeldHitRows: 'persistence_journal',
   readSourcePurgeEpoch: 'pages', // held: no Rust store member yet; served later as 'facts'
   hasPersistenceTable: 'persistence_journal',
   listManagedRootBindings: 'persistence_journal',
