@@ -94,6 +94,7 @@ interface AttendedEdgeRow {
   meeting_source_id: string;
   attendee_slug: string;
   attendee_source_id: string;
+  attendee_archived: boolean;
 }
 
 const BATCH_SIZE = 200;
@@ -141,11 +142,13 @@ export async function extractTimelineFromMeetings(
   const meetingKeys = new Set(meetings.map((m) => `${m.source_id}::${m.slug}`));
   const attendedEdges = await engine.executeRaw<AttendedEdgeRow>(
     `SELECT meeting.slug AS meeting_slug, meeting.source_id AS meeting_source_id,
-            attendee.slug AS attendee_slug, attendee.source_id AS attendee_source_id
+            attendee.slug AS attendee_slug, attendee.source_id AS attendee_source_id,
+            attendee_src.archived AS attendee_archived
        FROM links l
        JOIN pages meeting ON meeting.id IN (l.from_page_id, l.to_page_id)
        JOIN pages attendee ON attendee.id = CASE WHEN meeting.id = l.from_page_id
          THEN l.to_page_id ELSE l.from_page_id END
+       JOIN sources attendee_src ON attendee_src.id = attendee.source_id
       WHERE l.link_type = 'attended'
         AND ${MEETING_EDGE_PREDICATE}
         AND attendee.type = 'person'
@@ -295,7 +298,7 @@ export async function extractTimelineFromMeetings(
     const crossSource = allowCrossSource && !ownerOnlySources.get(meeting.source_id);
     const targets = new Map<string, { slug: string; source_id: string; attendedOnly: boolean }>();
     for (const e of attendees) {
-      if (!crossSource && e.attendee_source_id !== meeting.source_id) continue;
+      if (e.attendee_source_id !== meeting.source_id && (!crossSource || e.attendee_archived)) continue;
       targets.set(`${e.attendee_source_id}::${e.attendee_slug}`, {
         slug: e.attendee_slug,
         source_id: e.attendee_source_id,
