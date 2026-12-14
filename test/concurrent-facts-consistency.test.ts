@@ -58,15 +58,15 @@ async function freeze(db: BrainEngine, authority: MaintenanceAuthority, value: s
 const CLAIM = 'Alice Example plans to leave acme-example next quarter';
 
 /** One entry for PAGE at its current generation: CLAIM (marked private when `privateClaim`), plus the outcome row when `scope` is full. */
-async function freezeClaim(db: BrainEngine, authority: MaintenanceAuthority, opts: { scope: 'full' | 'partial'; attempt: number; privateClaim: boolean }) {
+async function freezeClaim(db: BrainEngine, authority: MaintenanceAuthority, opts: { scope: 'full' | 'partial'; attempt: number; privateClaim: boolean; claims?: string[] }) {
   const page = (await db.getPage(PAGE, { sourceId: 'default' }))!;
   const versionToken = await currentConversationVersionToken(db, page);
   const input = { slug: PAGE, versionToken, since: null, segmentLimit: 10 };
   const generation = await conversationGeneration(db, authority, { ...input, page });
-  const rows = [{ row_num: 0, source_markdown_slug: PAGE, source: CONVERSATION_FACTS_SOURCE_PREFIX, fact: CLAIM,
-    ...(opts.privateClaim ? { visibility: 'private' as const } : {}) }];
+  const rows = (opts.claims ?? [CLAIM]).map((fact, row_num) => ({ row_num, source_markdown_slug: PAGE, source: CONVERSATION_FACTS_SOURCE_PREFIX, fact,
+    ...(opts.privateClaim && fact === CLAIM ? { visibility: 'private' as const } : {}) }));
   const source_session = [TERMINAL_AUDIT_SOURCE, PAGE, versionToken].join(':');
-  if (opts.scope === 'full') rows.push({ row_num: 1, source_markdown_slug: PAGE, source: TERMINAL_AUDIT_SOURCE, fact: 'EXTRACTION_COMPLETE',
+  if (opts.scope === 'full') rows.push({ row_num: rows.length, source_markdown_slug: PAGE, source: TERMINAL_AUDIT_SOURCE, fact: 'EXTRACTION_COMPLETE',
     source_session } as never);
   return buildConversationPage(db, { engine: db.kind }, { ...input, generation, attempt: opts.attempt, scope: opts.scope },
     rows as never, { newestEnd: null, visibility: 'world' });
@@ -204,6 +204,30 @@ for (const backend of testBackends()) {
     });
   }
 
+  /**
+   * `db` as forget sees it: `intervene` runs once after the expiry commits and before forget takes the page lock (forget
+   * reads the source path there on the file tier, and the write-through setting on the database-only tier).
+   */
+  function inGap(db: BrainEngine, writeThrough: boolean, intervene: () => Promise<unknown>) {
+    let fired = false;
+    const method = writeThrough ? 'readSourceLocalPath' : 'getConfig';
+    const actor = new Proxy(db, { get(target, prop) {
+      const value = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      if (prop !== method) return value.bind(target);
+      return async (...args: unknown[]) => {
+        if (!fired && (writeThrough || args[0] === 'sync.write_through')) { fired = true; await intervene(); }
+        return value.apply(target, args);
+      };
+    } });
+    return { actor, fired: () => fired };
+  }
+
+  const founded = (body: string) => body.split('\n').find(line => line.includes('Founded acme-example'))!;
+  const factRow = async (db: BrainEngine, id: number) => (await db.executeRaw<{ expired: boolean; superseded_by: number | null; until: string | null }>(
+    `SELECT expired_at IS NOT NULL AS expired, superseded_by::int AS superseded_by, to_char(valid_until AT TIME ZONE 'UTC','YYYY-MM-DD') AS until
+       FROM facts WHERE id=$1`, [id]))[0];
+
   for (const prior of [false, true]) {
     test(`${backend}: late extraction cannot replace another batch on an unchanged page (prior=${prior})`, async () => {
       await managedActors(async (brain, peer, reopen) => {
@@ -290,6 +314,26 @@ for (const backend of testBackends()) {
       }, { databaseUrl });
     }, 120_000);
   }
+
+  test(`${backend}: an older world entry cannot publish a claim that a partial publication marked private before any copy was stored`, async () => {
+    await managedBrain(async brain => {
+      const db = brain.engine;
+      const auth = await putMeetings(brain, PAGE);
+      const prior = 'Bob Example reviews the project plan';
+      // The page already has another active conversation fact, so the partial publication below retires nothing.
+      expect(await submitConversationPages(db, auth, [await freezeClaim(db, auth, { scope: 'full', attempt: 0, privateClaim: false, claims: [prior] })]))
+        .toMatchObject({ state: 'committed', committed: 1 });
+      const narrowing = await freezeClaim(db, auth, { scope: 'partial', attempt: 1, privateClaim: true });
+      const stale = await freezeClaim(db, auth, { scope: 'full', attempt: 2, privateClaim: false, claims: [prior, CLAIM] });
+      expect(stale.generation).toBe(narrowing.generation);
+      expect(await submitConversationPages(db, auth, [narrowing])).toMatchObject({ state: 'committed', committed: 1 });
+      expect(await activeClaimVisibility(db)).toEqual([]);
+      expect(await submitConversationPages(db, auth, [stale])).toMatchObject({
+        pages: [{ status: 'skipped', reason: 'revision_conflict', deleted: 0, facts_inserted: 0 }],
+      });
+      expect(await activeClaimVisibility(db)).toEqual([]);
+    }, { databaseUrl });
+  }, 120_000);
 
   test(`${backend}: a stale entry with malformed selectors is skipped like a stale valid one, and plants no outcome`, async () => {
     await managedBrain(async brain => {
@@ -632,22 +676,81 @@ for (const backend of testBackends()) {
     });
   }, 120_000);
 
-  test(`${backend}: a database-only supersession that cannot take the page lock still expires the row and says so`, async () => {
-    await withFence(async (db, _, file, [id, second]) => {
-      const held = await acquirePageLock(PERSON, { timeoutMs: 5_000 });
-      expect(held).not.toBeNull();
-      let result: ForgetFactResult;
-      try {
-        result = await forgetFactInFence(db, id, { supersededBy: { ...winner.supersededBy, factId: second } });
-      } finally { await held!.release(); }
-      expect(result).toMatchObject({ ok: true, path: 'legacy_db' });
-      // The expiry committed before the lock wait; the body strike did not run, and the result names the busy lock.
-      expect(result.warning).toMatch(/page_body_not_struck.*could not acquire lock/);
-      expect((await db.executeRaw<{ expired: boolean }>('SELECT expired_at IS NOT NULL AS expired FROM facts WHERE id=$1', [id]))[0])
-        .toEqual({ expired: true });
-      expect(readFileSync(file, 'utf8')).toBe(fence);
-    }, false);
-  }, 120_000);
+  const competitors = {
+    supersession: (third: number) => ({ supersededBy: { ...loser.supersededBy, factId: third } }),
+    retirement: () => ({ retired: 'removed' }),
+    withdrawal: () => ({ reason: 'removed' }),
+  };
+  const markers = { supersession: 'superseded by #3', retirement: 'retired: removed', withdrawal: 'forgotten: removed' };
+
+  for (const writeThrough of [true, false]) {
+    for (const name of ['supersession', 'retirement', 'withdrawal'] as const) {
+      test(`${backend}: a ${name} that wins after a reconcile in the supersession's gap is the only strike (write-through=${writeThrough})`, async () => {
+        await withFence(async (db, peer, file, [id, second, third]) => {
+          let competitor: ForgetFactResult | undefined;
+          // The reconcile reactivates the expired row; the competing forget then expires, links and strikes it first.
+          const gap = inGap(db, writeThrough, async () => {
+            await runExtractFacts(peer, { slugs: [PERSON] });
+            competitor = await forgetFactInFence(peer, id, competitors[name](third));
+          });
+          const result = await forgetFactInFence(gap.actor, id, { supersededBy: { ...winner.supersededBy, factId: second } });
+          expect(gap.fired()).toBe(true);
+          expect(competitor).toMatchObject({ ok: true, path: writeThrough ? 'fence' : 'legacy_db' });
+          expect(result).toMatchObject({ ok: false, path: 'already_expired' });
+          expect(await factRow(db, id)).toMatchObject({ expired: true, superseded_by: name === 'supersession' ? third : null,
+            ...(name === 'supersession' ? { until: '2031-01-01' } : {}) });
+          const line = founded(writeThrough ? readFileSync(file, 'utf8') : (await db.getPage(PERSON))!.compiled_truth);
+          expect(line).toContain(markers[name]);
+          expect(line).not.toContain('superseded by #2');
+          if (!writeThrough) expect(readFileSync(file, 'utf8')).toBe(fence);
+          expect(await db.executeRaw('SELECT 1 FROM fact_withdrawals')).toHaveLength(name === 'withdrawal' ? 1 : 0);
+        }, writeThrough);
+      }, 120_000);
+    }
+  }
+
+  for (const name of ['supersession', 'retirement', 'withdrawal'] as const) {
+    const outcome = name === 'withdrawal' ? 'still expires the row and says so' : 'fails closed';
+    test(`${backend}: a database-only ${name} that cannot take the page lock after a reconcile in its gap ${outcome}`, async () => {
+      await withFence(async (db, peer, file, [id, second]) => {
+        let held: Awaited<ReturnType<typeof acquirePageLock>> = null;
+        const gap = inGap(db, false, async () => {
+          await runExtractFacts(peer, { slugs: [PERSON] });
+          held = await acquirePageLock(PERSON, { timeoutMs: 5_000 });
+        });
+        const options = name === 'supersession' ? { supersededBy: { ...winner.supersededBy, factId: second } } : competitors[name]();
+        const pending = forgetFactInFence(gap.actor, id, options);
+        try {
+          if (name === 'withdrawal') {
+            const result = await pending;
+            // The durable withdrawal keeps the row expired; only the locked body strike was lost, and the result says so.
+            expect(result).toMatchObject({ ok: true, path: 'legacy_db' });
+            expect(result.warning).toMatch(/page_body_not_struck.*could not acquire lock/);
+          } else await expect(pending).rejects.toThrow(/could not acquire lock/);
+        } finally { await held?.release(); }
+        expect(gap.fired()).toBe(true);
+        expect(held).not.toBeNull();
+        // A supersession or retirement could not restore its expiry over the reconcile, so it reports a failure instead of success.
+        expect(await factRow(db, id)).toMatchObject({ expired: name === 'withdrawal', superseded_by: null });
+        expect(readFileSync(file, 'utf8')).toBe(fence);
+        expect(await db.executeRaw('SELECT 1 FROM fact_withdrawals')).toHaveLength(name === 'withdrawal' ? 1 : 0);
+      }, false);
+    }, 120_000);
+  }
+
+  for (const writeThrough of [true, false]) {
+    test(`${backend}: a cleared link on an expired cross-page supersession in its gap is restored (write-through=${writeThrough})`, async () => {
+      await withFence(async (db, peer, _, [id, second]) => {
+        // A reconcile whose plan read the row before the expiry committed clears its link in the supersession sync and
+        // leaves it expired. This is that write.
+        const gap = inGap(db, writeThrough, () => peer.setFactSupersededBy('default', id, null));
+        const result = await forgetFactInFence(gap.actor, id, { supersededBy: { rowNum: null, factId: second } });
+        expect(gap.fired()).toBe(true);
+        expect(result).toMatchObject({ ok: true, path: writeThrough ? 'fence' : 'legacy_db' });
+        expect(await factRow(db, id)).toMatchObject({ expired: true, superseded_by: second });
+      }, writeThrough);
+    }, 120_000);
+  }
 
   test(`${backend}: uninterrupted scope check, supersession, retirement and withdrawal`, async () => {
     await withFence(async (db, _, file, [id, second, third]) => {
