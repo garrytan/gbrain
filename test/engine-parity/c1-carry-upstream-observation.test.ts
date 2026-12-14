@@ -9,12 +9,12 @@
  *    fast-forwards, a second sync records zero behind and doctor finds the source up to date, not "upstream unknown".
  *    Direct calls: an unknown source and a source with no upstream record nothing; a later observation of the same
  *    upstream commit with an older check time keeps the newer time (#9933).
- *    doctor's status, message and details are the same literal on every arm, plus on Rust the named PACK_NOTE.
+ *    doctor's status, message and details are the same literal on every arm.
  *  - Regression: on Rust the observation read its source through `executeRaw` (sync-upstream.ts:75), which refused;
  *    the catch swallowed it, so `sources.upstream_*` stayed NULL and doctor said "upstream unknown (never checked)".
  *  - Rust end: the sync case checks the recorded observation and the doctor result on every arm, then ends on the
- *    typed refusals swallowed on the way (endOn, SYNC_REFUSALS): doctor's adopted skill-pack and stopped-connector
- *    reads. The observation itself must not be among them.
+ *    typed refusals swallowed on the way (endOn, SYNC_REFUSALS): doctor's stopped-connector read, once per doctor
+ *    call. The observation itself must not be among them.
  *  - Why existing coverage misses it: test/sync-upstream-empty-fetch-head-9933.test.ts runs on PGLite only, and the
  *    typed members writeSourceUpstreamObservation and getSource are compared elsewhere without this caller.
  *  - Seam: none. Real engines, a real bare remote, real fetches.
@@ -130,15 +130,7 @@ function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
  * connector source is never reported STOPPED there. A git source like this one has no connector state either way.
  */
 const CONNECTOR = 'executeRaw: SELECT incarnation::text,EXISTS (SELECT 1 FROM p';
-/**
- * doctor sync_freshness's adopted skill-pack read (shared-skills/adopted-packs.ts adoptedSkillPackSourceIds, raw SQL):
- * on Rust it refuses, so the check judges every source as a git source and appends PACK_NOTE to its message and
- * details. A named limit: the typed member listAdoptedSkillPackSourceIds exists on every arm, but moving the reader
- * onto it changes doctor's stub-engine tests, so it is its own item.
- */
-const PACK = "executeRaw: SELECT s.id FROM sources s WHERE s.id <> 'defaul";
-const PACK_NOTE = "read-only skill-pack exemption unavailable (This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.); those sources were judged as git sources";
-const SYNC_REFUSALS = [PACK, CONNECTOR, PACK, CONNECTOR];
+const SYNC_REFUSALS = [CONNECTOR, CONNECTOR];
 
 /**
  * The stored observation, with the check time as an age bucket (fresh when under an hour old) and the commit as
@@ -179,13 +171,12 @@ describe('c1 carry: the upstream observation of a sync', () => {
     const result = { first, second, behind: view(behind), caughtUp: view(caughtUp) };
     expect(result.behind.observed).toEqual({ commit: 'upstream', behind: 1, checked: 'fresh', at: undefined });
     expect(result.caughtUp.observed).toEqual({ commit: 'upstream', behind: 0, checked: 'fresh', at: undefined });
-    // doctor sync_freshness, whole: the same verdict, text and details on every arm, except the named Rust note (PACK_NOTE).
-    const note = backend === 'rust' ? { message: `. ${PACK_NOTE}`, details: { read_only_pack_note: PACK_NOTE } } : { message: '', details: {} };
+    // doctor sync_freshness, whole: the same verdict, text and details on every arm.
     expect(result.behind.doctor).toEqual({ status: 'warn',
-      message: "Source 'notes' upstream 1 commit(s) ahead of the synced commit; local projection is not proof of freshness. Fix: gbrain sync --source notes (docs/guides/write-refusals.md#managed_pull_skipped). Run `gbrain sync --source <id>` to refresh" + note.message,
-      details: { unchanged_count: 0, synced_recently_count: 1, stale_count: 0, ...note.details, upstream_behind_count: 1 } });
-    expect(result.caughtUp.doctor).toEqual({ status: 'ok', message: 'All 1 federated source(s) synced recently' + (backend === 'rust' ? `. ${PACK_NOTE}` : ''),
-      details: { unchanged_count: 0, synced_recently_count: 1, stale_count: 0, ...note.details } });
+      message: "Source 'notes' upstream 1 commit(s) ahead of the synced commit; local projection is not proof of freshness. Fix: gbrain sync --source notes (docs/guides/write-refusals.md#managed_pull_skipped). Run `gbrain sync --source <id>` to refresh",
+      details: { unchanged_count: 0, synced_recently_count: 1, stale_count: 0, upstream_behind_count: 1 } });
+    expect(result.caughtUp.doctor).toEqual({ status: 'ok', message: 'All 1 federated source(s) synced recently',
+      details: { unchanged_count: 0, synced_recently_count: 1, stale_count: 0 } });
     return endOn(errors, SYNC_REFUSALS, result);
   }));
 
@@ -231,7 +222,7 @@ describe('c1 carry: the upstream observation of a sync', () => {
 });
 
 // Carry alone: the direct case is compared. The sync case checks on Rust that both syncs recorded the upstream they
-// saw and that doctor reads it as on PGLite, then ends on the refusals in SYNC_REFUSALS (doctor's skill-pack and connector reads).
+// saw and that doctor reads it as on PGLite, then ends on the refusals in SYNC_REFUSALS (doctor's connector read).
 // An observation that starts refusing on Rust again, or a sync that runs clean, changes this pin.
 test('the Rust arm compares the direct case and stops the sync case where its comment names', () => {
   if (!rustArmRequested()) return;

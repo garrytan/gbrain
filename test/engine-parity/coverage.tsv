@@ -1237,13 +1237,13 @@ readChatUsage	telemetry	yes	4	no	yes	yes	serves
 countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
 renameSource	sources	yes	2	no	yes	yes	serves
 advanceSourceCommit	sources	yes	7	no	yes	yes	serves
-readDoctorSources	sources	yes	9	no	yes	yes	serves
+readDoctorSources	sources	yes	10	no	yes	yes	serves
 listGuestSourceRows	sources	yes	2	no	yes	yes	serves
 listCheckoutRoots	sources	yes	3	no	yes	yes	serves
 listPendingRoster	sources	yes	3	no	yes	yes	serves
 countDefaultSourceFiles	sources	yes	3	no	yes	yes	serves
 countSharedSourcePaths	sources	yes	2	no	yes	yes	serves
-listAdoptedSkillPackSourceIds	sources	yes	1	no	yes	yes	serves
+listAdoptedSkillPackSourceIds	sources	yes	3	no	yes	yes	serves
 listTrustClaimTargets	sources	yes	1	no	yes	yes	serves
 listStaleSyncSourceIds	sources	yes	1	no	yes	yes	serves
 readSoleSourceId	sources	yes	2	no	yes	yes	serves
