@@ -181,12 +181,20 @@ export async function forgetFactInFence(
   // A stale source file or rebuilt index must not silently restore an exact
   // withdrawn claim. Intent commits independently of filesystem availability.
   // A supersession or a retirement only expires the row; a supersession with a date ends it there (supersede-interval.ts).
+  // The row is expired (and linked to its replacement) here, before the page lock. A fence reconcile that takes the
+  // page lock before the strike still reads the row as active and reactivates it, so `reassertExpiry` runs first under
+  // that lock and restores this call's expiry: the fence is not struck yet, so nothing else can have restored the row.
+  let reassertExpiry = async (): Promise<void> => {};
   if (supersession || opts.retired !== undefined) {
+    const expire = (tx: BrainEngine, validUntil: string | null) => tx.executeRaw<{ valid_until: Date | string }>(
+      `UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = now()
+        WHERE id = $1 AND source_id = $3 AND ($4::boolean = false OR visibility = 'world') AND expired_at IS NULL RETURNING valid_until`,
+      [factId, validUntil, opts.sourceId ?? row.source_id, opts.worldOnly === true]);
+    let expiredUntil: string | null = null;
     const outcome = await maintenanceTransaction(engine, async tx => {
-      const updated = await tx.executeRaw(`UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = now()
-        WHERE id = $1 AND source_id = $3 AND ($4::boolean = false OR visibility = 'world') AND expired_at IS NULL RETURNING id`,
-      [factId, supersession?.validUntil?.toISOString() ?? null, opts.sourceId ?? row.source_id, opts.worldOnly === true]);
-      if (updated.length) {
+      const [updated] = await expire(tx, supersession?.validUntil?.toISOString() ?? null);
+      if (updated) {
+        expiredUntil = new Date(updated.valid_until).toISOString();
         if (supersession?.factId !== undefined) await tx.linkSupersededFact(factId, supersession.factId);
         return 'expired';
       }
@@ -194,6 +202,10 @@ export async function forgetFactInFence(
       return !current || !inScope(current) ? 'not_found' : 'already_expired';
     });
     if (outcome !== 'expired') return { ok: false, path: outcome, reason };
+    reassertExpiry = () => maintenanceTransaction(engine, async tx => {
+      const [restored] = await expire(tx, expiredUntil);
+      if (restored && supersession?.factId !== undefined) await tx.linkSupersededFact(factId, supersession.factId);
+    });
   } else {
     // W1 #6783 §5.1: the withdrawal's ledger publication is marked committed once its transaction commits.
     const publicationId = randomUUID();
@@ -253,7 +265,7 @@ export async function forgetFactInFence(
   const legacyExpire = async (locked = false): Promise<ForgetFactResult> => {
     if (row.source_markdown_slug !== null) {
       const slug = row.source_markdown_slug;
-      await (locked ? strikeDbBody() : withPageLock(slug, strikeDbBody, { timeoutMs: 5_000 }))
+      await (locked ? strikeDbBody() : withPageLock(slug, async () => { await reassertExpiry(); await strikeDbBody(); }, { timeoutMs: 5_000 }))
         .catch(err => { if (classifyItemFailure(err).scope === 'run') throw err; });
     }
     return { ok: true, path: 'legacy_db', reason, ...(mirrorWarning ? { warning: mirrorWarning } : {}) };
@@ -296,6 +308,7 @@ export async function forgetFactInFence(
     }
 
     return withPageLock(slug, async () => {
+      await reassertExpiry();
       const body = readFileSync(filePath, 'utf-8');
       const page = await engine.getPage(slug, { sourceId: row.source_id });
       const segmented = page && isSegmentedPage(page);

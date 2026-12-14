@@ -20,9 +20,12 @@
  * generation, keyed by the intent protocol, the source incarnation, the page
  * id, its revision and parser-input version token (sidecar bytes included),
  * the extractor version (`CONVERSATION_EXTRACTOR_VERSION`), the selectors
- * (`--since`, `--segment-limit`) and the page's newest extractor row id (so
- * every committed batch, an approved repair or `--force` after a commit
- * starts the next generation). A batch's request id is the digest of its
+ * (`--since`, `--segment-limit`) and the state of the page's extractor rows:
+ * the id, visibility and expiry of every one (so every committed batch, also a
+ * partial one that only narrows a claim to private without inserting a row,
+ * an approved repair or `--force` after a commit starts the next generation).
+ * An entry also carries that state (`base_state`), so one whose selectors are
+ * too malformed to recompute its key is still skipped once the rows moved. A batch's request id is the digest of its
  * members' (generation, attempt) pairs; an id another write already holds,
  * or a receipt that lost its intent without committing, moves the batch to
  * its members' next attempt (#7516). Before a page's model work the run
@@ -154,6 +157,8 @@ export interface ConversationPageEntry {
   generation: string;
   attempt: number;
   selectors: { since: string | null; segment_limit: number };
+  /** The page's extractor-row state the generation was keyed on; absent on entries frozen before it (#11568 follow-up). */
+  base_state?: string | null;
   /** True when the entry carries the page outcome (EXTRACTION_COMPLETE / EXTRACTION_NOT_APPLICABLE). */
   complete: boolean;
   /** What the run saw of the page (#7013); absent on entries frozen before it (`applyEntry` derives it from the outcome and selectors). */
@@ -186,24 +191,31 @@ export interface ConversationPageResult {
   newest_end: string | null;
 }
 
-export interface Generation { key: string; revision: string; pageId: number }
+/** `base`: the extractor-row state the key covers (absent on a Generation built without one). */
+export interface Generation { key: string; revision: string; pageId: number; base?: string | null }
 
 const receiptFix = (requestId: string) => readFix('Reads the conversation facts request\'s durable receipt: its state, outcome and recorded error, read-only.',
   { argv: ['gbrain', 'write-request', '--', requestId] });
 
-async function readNewestConversationFactId(db: BrainEngine, sourceId: string, slug: string): Promise<number | null> {
-  const [base] = await db.executeRaw<{ id: number | string | null }>(
-    `SELECT max(id) AS id FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'`,
+/**
+ * The state of the page's extractor rows: a digest of every row's id, visibility and expiry, or null when it has none.
+ * The newest row id alone missed a publication that changes rows without inserting one (a partial entry narrowing a
+ * claim to private, a segmented clear), so an older entry frozen at the same generation republished the claim.
+ */
+async function readConversationBaseState(db: BrainEngine, sourceId: string, slug: string): Promise<string | null> {
+  const [base] = await db.executeRaw<{ state: string | null }>(
+    `SELECT md5(string_agg(id::text || ':' || visibility || ':' || (expired_at IS NULL)::text, ',' ORDER BY id)) AS state
+       FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'`,
     [sourceId, slug]);
-  return base?.id == null ? null : Number(base.id);
+  return base?.state ?? null;
 }
 
 function conversationGenerationKey(input: {
   sourceIncarnation: string; pageId: number; revision: string; versionToken: string;
-  extractorVersion: number; since: string | null; segmentLimit: number; baseFactId: number | null;
+  extractorVersion: number; since: string | null; segmentLimit: number; baseState: string | null;
 }): string {
   return digest(['conversation-facts', CONVERSATION_FACTS_PROTOCOL, input.sourceIncarnation, input.pageId, input.revision,
-    input.versionToken, input.extractorVersion, input.since, input.segmentLimit, input.baseFactId]);
+    input.versionToken, input.extractorVersion, input.since, input.segmentLimit, input.baseState]);
 }
 
 /** The page's generation as it is now; throws `revision_conflict` when it moved since the caller read it. */
@@ -215,12 +227,13 @@ export async function conversationGeneration(engine: BrainEngine, authority: Mai
     throw opError('revision_conflict', 'The conversation page changed before extraction started; nothing was submitted.',
       `Page ${input.slug} in source ${sourceId} changed or was replaced after it was read, so no model work ran for it. The next run extracts the current page.`);
   }
+  const base = await readConversationBaseState(engine, sourceId, input.slug);
   const key = conversationGenerationKey({
     sourceIncarnation: authority.writer.sourceIncarnation, pageId: snapshot.page.id, revision: snapshot.revision,
     versionToken: input.versionToken, extractorVersion: CONVERSATION_EXTRACTOR_VERSION, since: input.since,
-    segmentLimit: input.segmentLimit, baseFactId: await readNewestConversationFactId(engine, sourceId, input.slug),
+    segmentLimit: input.segmentLimit, baseState: base,
   });
-  return { key, revision: snapshot.revision, pageId: snapshot.page.id };
+  return { key, revision: snapshot.revision, pageId: snapshot.page.id, base };
 }
 
 function batchRequestId(sourceIncarnation: string, pages: ReadonlyArray<Pick<ConversationPageEntry, 'generation' | 'attempt'>>): string {
@@ -399,6 +412,7 @@ export async function buildConversationPage(engine: BrainEngine, config: GBrainC
   return {
     slug: input.slug, page_id: input.generation.pageId, expected_revision: input.generation.revision, version_token: input.versionToken,
     extractor_version: CONVERSATION_EXTRACTOR_VERSION, generation: input.generation.key, attempt: input.attempt,
+    ...(input.generation.base !== undefined ? { base_state: input.generation.base } : {}),
     selectors: { since: input.since, segment_limit: input.segmentLimit }, complete: rows.some(row => OUTCOME_SOURCES.has(row.source)), scope: input.scope,
     newest_end: opts.newestEnd, visibility: opts.visibility, embedding: signature,
     rows: rows.map(row => freezeRow(keep(row) ? { ...row, embedding_model: signature!.model } : { ...row, embedding: null }, opts.visibility)),
@@ -762,14 +776,17 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
     && (entry.selectors.since === null || typeof entry.selectors.since === 'string')
     && Number.isSafeInteger(entry.selectors.segment_limit);
   const problem = validSelectors ? entryProblem(entry) : 'it carries an invalid extractor version or selectors';
+  const baseState = await readConversationBaseState(tx, row.source_id, entry.slug);
   if (!problem || (validSelectors && typeof entry.generation === 'string' && /^[0-9a-f]{64}$/.test(entry.generation))) {
-    const baseFactId = await readNewestConversationFactId(tx, row.source_id, entry.slug);
     const currentGeneration = conversationGenerationKey({
       sourceIncarnation: row.source_incarnation ?? row.authority.sourceIncarnation, pageId: page.id, revision: page.knowledge_revision,
       versionToken: token, extractorVersion: entry.extractor_version, since: entry.selectors.since,
-      segmentLimit: entry.selectors.segment_limit, baseFactId,
+      segmentLimit: entry.selectors.segment_limit, baseState,
     });
     if (currentGeneration !== entry.generation) return { ...base, status: 'skipped', reason: 'revision_conflict' };
+  } else if (Object.hasOwn(entry, 'base_state') && entry.base_state !== baseState) {
+    // The key cannot be recomputed from malformed selectors, but the rows it was frozen on moved: stale, not blocked.
+    return { ...base, status: 'skipped', reason: 'revision_conflict' };
   }
   if (problem) {
     const top = await tx.maxConversationRowNum(row.source_id, entry.slug);
