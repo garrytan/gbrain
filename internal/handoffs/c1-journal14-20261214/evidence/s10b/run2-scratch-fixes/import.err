@@ -1,0 +1,10 @@
+UPGRADE_AVAILABLE 0.60.840.0 0.60.844.0
+[gbrain phase] import.collect_files start dir=/var/tmp/p10b-home-6EV7/notes strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=4
+Found 4 markdown files
+[import.files] start
+[import.files] 4/4 (100%) imported=4 skipped=0 errors=0
+[import.files] 4/4 (100%) done
+[extract.stale] start
+[extract.stale] 4/4 (100%)
+[extract.stale] 4/4 (100%) done

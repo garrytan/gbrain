@@ -7,7 +7,7 @@ ADDON = os.environ.get('ADDON', str(ROOT / 'rust/target/addon/gbrain_engine.linu
 out = pathlib.Path(sys.argv[1]); out.mkdir(parents=True, exist_ok=True)
 workers = int(sys.argv[2]) if len(sys.argv) > 2 else 4
 extra = sys.argv[3:]
-files = json.load(open('/var/tmp/j14/runners/gate-files.json')) + [
+files = json.load(open(os.environ.get('GATE_FILES_JSON', '/var/tmp/j14/runners/gate-files.json'))) + [
     'test/engine-parity/c1-valid-time-advisory.test.ts', 'test/engine-parity/c1-link-effect-states.test.ts',
     'test/engine-parity/c1-links-rearm.test.ts', 'test/guard-fix-store-origin.test.ts',
     'test/guard-fix-fact-sql-variants.test.ts'] + extra
@@ -38,3 +38,5 @@ with cf.ThreadPoolExecutor(workers) as ex: results = list(ex.map(run, files))
 tot = {k: sum(r[k] for r in results) for k in ['pass', 'fail', 'skip', 'todo']}
 bad = [r for r in results if r['rc'] != 0 or r['fail']]
 print('FILES', len(results), 'TOTALS', tot, 'NONZERO', [(r['file'], r['rc'], r['fail']) for r in bad])
+# 10d: a failing file (non-zero rc, timeout or any fail line) makes the runner exit non-zero.
+sys.exit(1 if bad else 0)

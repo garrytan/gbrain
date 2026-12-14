@@ -1,0 +1,80 @@
+== mcp@m1:recall {"question":"what does alice prefer"} isError=true
+{
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=readPageTrustRows capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}
+== mcp@m1:search {"query":"ranking"} isError=true
+{
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=readPageTrustRows capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}
+== mcp@m1:remember {"fact":"Alice prefers green tea","entity":"people/alice-example","provenance":"probe 10b m1","content_origin":"user_said"} isError=true
+{
+  "error": "unavailable",
+  "code": "unavailable",
+  "message": "The write did not commit: it ended with storage_error, and nothing was saved.",
+  "suggestion": "Resolve the reported write failure before starting a corrected attempt. Submit any corrected write with a new request_id. Reusing this request_id returns the same outcome. Next: get_write_request {\"request_id\":\"a188c6ef-7138-41d3-93c2-bc78abbe3b8f\"}",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable",
+  "detail": "storage_error",
+  "protocol_version": 1,
+  "write_request": {
+    "request_id": "a188c6ef-7138-41d3-93c2-bc78abbe3b8f",
+    "state": "failed",
+    "retry_after_ms": null,
+    "outcome": {},
+    "created_at": "2026-12-14T21:19:29.443Z",
+    "updated_at": "2026-12-14T21:19:29.488Z",
+    "target": {
+      "slug": "people/alice-example",
+      "entity_slug": "people/alice-example"
+    }
+  },
+  "write_error": "storage_error",
+  "fix": {
+    "mcp": {
+      "tool": "get_write_request",
+      "arguments": {
+        "request_id": "a188c6ef-7138-41d3-93c2-bc78abbe3b8f"
+      }
+    },
+    "consent": [],
+    "actor": "agent",
+    "next": "run",
+    "why": "The receipt is final; read it (and the target) before deciding whether a new write is needed.",
+    "requires_exclusive": false
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "unavailable"
+  ],
+  "class": "unavailable",
+  "retryable": false,
+  "contract_version": 1
+}

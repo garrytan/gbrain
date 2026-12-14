@@ -1,0 +1,3 @@
+receipt: a step rc is non-zero: gate rc=1 
+receipt: gate NONZERO list is not empty: [('test/zz-10d-inject.test.ts', 1, 1)]
+receipt: gate fail total is not 0

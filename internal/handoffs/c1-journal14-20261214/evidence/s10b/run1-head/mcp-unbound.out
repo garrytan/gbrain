@@ -1,0 +1,114 @@
+== mcp:remember {"fact":"Alice prefers green tea","entity":"concepts/ranking-notes","provenance":"probe 10b mcp","content_origin":"user_said"} isError=true
+{
+  "error": "unavailable",
+  "code": "unavailable",
+  "message": "The write did not commit: it ended with storage_error, and nothing was saved.",
+  "suggestion": "Resolve the reported write failure before starting a corrected attempt. Submit any corrected write with a new request_id. Reusing this request_id returns the same outcome. Next: get_write_request {\"request_id\":\"e91d6082-7b5c-43cf-8ca8-be3ee2bbf87f\"}",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable",
+  "detail": "storage_error",
+  "protocol_version": 1,
+  "write_request": {
+    "request_id": "e91d6082-7b5c-43cf-8ca8-be3ee2bbf87f",
+    "state": "failed",
+    "retry_after_ms": null,
+    "outcome": {},
+    "created_at": "2026-12-14T21:18:03.664Z",
+    "updated_at": "2026-12-14T21:18:03.733Z",
+    "target": {
+      "slug": "concepts/ranking-notes",
+      "entity_slug": "concepts/ranking-notes"
+    }
+  },
+  "write_error": "storage_error",
+  "fix": {
+    "mcp": {
+      "tool": "get_write_request",
+      "arguments": {
+        "request_id": "e91d6082-7b5c-43cf-8ca8-be3ee2bbf87f"
+      }
+    },
+    "consent": [],
+    "actor": "agent",
+    "next": "run",
+    "why": "The receipt is final; read it (and the target) before deciding whether a new write is needed.",
+    "requires_exclusive": false
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "unavailable"
+  ],
+  "class": "unavailable",
+  "retryable": false,
+  "contract_version": 1
+}
+== mcp:recall {"question":"what does alice prefer"} isError=true
+{
+  "error": "unavailable",
+  "code": "unavailable",
+  "message": "recall could not rank facts for this question: the facts read failed.",
+  "suggestion": "Retry the same call in a few seconds; if it keeps failing, run `gbrain doctor --json`. Next: recall {\"question\":\"what does alice prefer\"}",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable",
+  "protocol_version": 1,
+  "reason": "facts_read_failed",
+  "why": "Reading the fact candidates failed (This brain's engine does not support listFactsForRelevance (the caller-dependent world-only widening not yet ported to this slice) yet (it needs the facts capab); an empty list here would read as \"no saved facts\".",
+  "fix": {
+    "argv": [
+      "gbrain",
+      "recall",
+      "--question",
+      "what does alice prefer",
+      "--brain",
+      "host",
+      "--source",
+      "default"
+    ],
+    "command": "gbrain recall --question 'what does alice prefer' --brain host --source default",
+    "mcp": {
+      "tool": "recall",
+      "arguments": {
+        "question": "what does alice prefer"
+      }
+    },
+    "consent": [],
+    "actor": "provider",
+    "next": "wait",
+    "why": "Retry the same recall after a few seconds.",
+    "verify": {
+      "argv": [
+        "gbrain",
+        "doctor",
+        "--json",
+        "--brain",
+        "host"
+      ]
+    },
+    "requires_exclusive": false
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "unavailable"
+  ],
+  "class": "unavailable",
+  "retryable": false,
+  "contract_version": 1
+}
+== mcp:search {"query":"ranking"} isError=true
+{
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=readPageTrustRows capability=pages outcome=none written=nothing",
+  "reason": "pages",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}

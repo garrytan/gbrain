@@ -1,0 +1,9 @@
+init rc=0 :: init --rust --no-embedding --non-interactive --json
+import rc=0 :: import /var/tmp/p10b-home-6EV7/notes --no-embed --json
+remember-1 rc=1 :: remember Alice prefers green tea --entity people/alice-example --content-origin user_said --provenance probe 10b --json
+remember-dup rc=1 :: remember Alice prefers green tea --entity concepts/widget-co --content-origin user_said --provenance probe 10b --json
+mcp-unbound rc=0 member=
+member-add rc=1 :: access member add m1 --name Member One --json
+mcp-m1 rc=0 member=m1
+search-as-m1 rc=1 :: search ranking --as m1 --json
+HOME=/var/tmp/p10b-home-6EV7

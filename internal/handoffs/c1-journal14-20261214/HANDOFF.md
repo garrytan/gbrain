@@ -1,4 +1,8 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a and 10a' record)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a, 10a' and 10d record)
+
+Step 10d update: `vorflux/c1-journal` is now at `b819a1cf5c013c73ebb7ba863e24f23d9c2f7de8` (tree d54f9047fc). Step 10d
+adds the held-read pair to rust/README.md "Named limits" (docs only, the branch's one rust/ change) and fixes the gate
+runner's exit code; see "Step 10d" below. The step 10b probe record is in "Step 10b probes".
 
 Step 10a' update: `vorflux/c1-journal` is now at `0b5be4633c65aa95f54e53d6b9764d7ca828ef14` (tree beee952525). Step 10a'
 pins byte order for two holds on one page on Rust and PGLite, checks the database collation on Postgres, and names the
@@ -47,7 +51,8 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 0aec56e600 | Step 7: ownerActivity call site through the topology store (option A) | accepted -53 |
 | ef8e1f9fa3 | Step 8: doctor owner_host_stale trunk shape | accepted -55 |
 | 2b12ee3fc5 | Step 10a: held-read pair readHeldPageRows, readHeldHitRows on all three engines | accepted -57 |
-| 0b5be4633c | Step 10a': two-hold collation case, swap report line, engine-swap.md bullet | reported -58 |
+| 0b5be4633c | Step 10a': two-hold collation case, swap report line, engine-swap.md bullet | accepted -58 |
+| b819a1cf5c | Step 10d: rust/README.md "Named limits" bullet for the held-read pair, OWED text | reported -60 |
 
 ## Gate
 
@@ -58,7 +63,8 @@ test/engine-parity/c1-held-pages.test.ts), 3051 pass / 0 fail / 10 skip / 1 todo
 5aa28beca3; the commit tree 89061486d6 adds only the changelog fragment (verify re-run green on it). 10a': 209 files
 (extras.txt 40 lines, adds test/swap-report-known-order-lines.test.ts and test/part7-unfenced-facts-collation-report.test.ts),
 3054 pass / 0 fail / 10 skip / 1 todo, guards 624 / 0, every check rc 0, tree start = end = commit tree beee952525
-(`evidence/s10a2/`). Runners: `evidence/runners/`. Targeted tests carry 5 known
+(`evidence/s10a2/`). 10d: the same 209 files, 3054 pass / 0 fail / 10 skip / 1 todo, guards 624 / 0, every check rc 0,
+overall rc=0, "receipt: clean", tree start = end = commit tree d54f9047fc (`evidence/s10d/`). Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -346,6 +352,46 @@ Generated (generator): test/engine-parity/coverage.tsv (`bun test/engine-parity/
 unchanged (e35c9bc7...). Targeted run: 88 files, 1626 pass / 5 fail, the same 5 known failures by name.
 check-jsonb-pattern and check-jsonb-params clean.
 
+## Step 10d
+
+Docs: rust/README.md "Named limits" gets one bullet after readHeldCoverageRows: readHeldPageRows and readHeldHitRows list
+holds by source, incarnation, then path, so when two held files name one page, Rust picks the first by byte order and a
+non-C Postgres by its own order (`notes/B.md`/`notes/a.md`: non-C Postgres shows `notes/a.md`'s hold time, Rust
+`notes/B.md`'s) until the SQL reads sort the path with COLLATE "C". The changelog agent note (OWED) now says to remove that
+bullet at the trunk landing and that it is the branch's only rust/ change. No test pins the rust/README text.
+
+Runner rc fix: run-gate.py and run-list.py always exited 0; they now end with `sys.exit(1 if bad else 0)`. run-gate.py
+takes `GATE_FILES_JSON` to override gate-files.json. New `receipt-check.sh <outdir>` fails, naming each problem, on a
+non-zero step rc, a missing FILES line, a non-empty NONZERO list, a missing `'fail': 0,`, a guards fail sum above 0 or no
+guards pass line, or start_tree != end_tree; otherwise it prints "receipt: clean". full-j13.sh takes `EXTRAS`, writes
+`receipt-check.txt`, appends `overall rc=N` to rc.txt and exits non-zero. Checked on old receipts: s10a2
+gate-1-stale-coverage gives rc 1 and names 4 problems; s10a2 gate gives rc 0.
+
+Demo (`evidence/s10d/inject.txt`): `GATE_FILES_JSON=gate-files-empty.json EXTRAS=extras-inject.txt` with an injected
+failing test test/zz-10d-inject.test.ts (removed after the run): gate rc=1, every other step 0, overall rc=1, runner
+rc=1, receipt names the non-zero step, the NONZERO file and the fail total; FILES 20, 126 pass / 1 fail.
+
+Lesson: before 10d, read the receipt (FILES/NONZERO/guards lines and the trees), never rc.txt alone: rc.txt said "gate
+rc=0" on the 10a' red run. From 10d on, `overall rc` and `receipt-check.txt` carry it; still read both.
+
+Gate: see "Gate". Digest unchanged (e35c9bc7...). check-jsonb-pattern and check-jsonb-params clean. No targeted run
+(docs-only step).
+
+## Step 10b probes (no commit; fresh `init --rust` brain at 0b5be4633c)
+
+Setup imports people/alice-example, concepts/widget-co, concepts/ranking-notes (content_flag unsafe_instructions) and
+stubs/ranking-stub (auto-extracted, unverified). Probe worktree logs each engine_capability_missing with its stack
+(`evidence/s10b/`: probe.sh, mcp.ts, run1-head/, run2-scratch-fixes/, scratch-fixes.diff).
+
+| Probe | Result | Reaches |
+|---|---|---|
+| `remember "Alice prefers green tea" --entity people/alice-example ... --json`, then the same with `--entity concepts/widget-co` | both rc=1 `{"code":"unavailable",...,"write_error":"storage_error"}`; first refusal executeRaw at facts/withdrawal.ts:222 withdrawalDates (import-file.ts:471) | none: stops before A; A tested at engine level |
+| MCP remember (unbound stdio) | same storage_error; first refusal executeRaw at page-body/projection.ts:235 (carry) | none |
+| MCP recall `{question:"what does alice prefer"}` | isError `unavailable`, reason facts_read_failed, listFactsForRelevance refused | B (facts-trust.ts:18); A (pool-pairs.ts:19) in the bound run |
+| MCP search `{query:"ranking"}` | marker reads refuse at private-provenance.ts:562 via page-ops.ts:53 ("member pages, grants or lineage widen the policy"); listPoolUnbackedKeys refuses; then search fails at eligibility/stamp.ts:47 readPageTrustRows (carry stop) | C and A; C tested at engine level |
+| `access member add m1`, `search --as m1` | executeRaw at access/members.ts:124 getMember | widened callers cannot be built through the CLI on Rust; built at engine level |
+| Scratch run with all three fixes | C, A and B refusals gone; recall stops at stamp.ts:81 and search at ops/search.ts:236 (readPageTrustRows); remember unchanged | next stop is carry's |
+
 ## Losses
 
 - No test ran on a merged tree (part 8+journal or carry+journal). Conflict resolutions are from merge-tree reading only.
@@ -361,6 +407,9 @@ check-jsonb-pattern and check-jsonb-params clean.
   fresh", because coverage.tsv was not regenerated after the new case. The runner's "gate rc" line said 0 although the
   receipt listed the non-zero file. coverage.tsv was regenerated and the whole run repeated green
   (`evidence/s10a2/gate-1-stale-coverage.txt`).
+- Until 10d the runners exited 0 on any test failure; every earlier "rc=0" line is only as good as its receipt, which
+  was read by hand each step. 10d fixed the runners (see "Step 10d").
+- 10b probes: remember and MCP search stop before A and C on journal, so A and C are proven at engine level only.
 
 ## Machine notes
 

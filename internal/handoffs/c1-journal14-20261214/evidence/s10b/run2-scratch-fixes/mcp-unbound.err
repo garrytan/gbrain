@@ -1,0 +1,9 @@
+[gbrain serve] surface=full (source: default)
+[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting to full (~200 tools, ~40K+ tokens per tools/list). Pass --surface core (25 memory tools, <5K tokens), --surface starter, or --surface full (or set `gbrain config set mcp_surface core`) to silence this warning.
+Starting GBrain MCP server (stdio)...
+[serve-sync] on-commit: owner of this host's notifier (serve, fence 1)
+[serve-sync] on-commit: default: not watched here: no local checkout path
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[persistence] phase=preparation reason=engine_capability_missing message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." request_id=41b2c5a8-bac0-4f24-98f0-f780fa84efcb operation=remember source=default slug=concepts/ranking-notes principal=local_stdio elapsed_ms=70; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.
+GBrain MCP server: graceful exit (stdin-end)

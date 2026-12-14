@@ -38,3 +38,5 @@ with cf.ThreadPoolExecutor(workers) as ex: results = list(ex.map(run, files))
 tot = {k: sum(r[k] for r in results) for k in ['pass', 'fail', 'skip', 'todo']}
 bad = [r for r in results if r['rc'] != 0 or r['fail']]
 print('FILES', len(results), 'TOTALS', tot, 'NONZERO', [(r['file'], r['rc'], r['fail']) for r in bad])
+# 10d: a failing file (non-zero rc, timeout or any fail line) makes the runner exit non-zero.
+sys.exit(1 if bad else 0)

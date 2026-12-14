@@ -1,0 +1,53 @@
+diff --git a/src/core/rust-engine/store-members/facts-trust.ts b/src/core/rust-engine/store-members/facts-trust.ts
+index 0283218e57..68677fb6c1 100644
+--- a/src/core/rust-engine/store-members/facts-trust.ts
++++ b/src/core/rust-engine/store-members/facts-trust.ts
+@@ -8,6 +8,7 @@ import { privateProvenanceFilterUnderPolicy } from '../../search/private-visibil
+ import { refuseUnmodelledLineage, storePrivacyPolicy } from './private-provenance.ts';
+ import { refuseMember,storeCall,type StoreMember } from './common.ts';
+ import { withDates } from '../store-codec.ts';
++import { factVisibilitySql } from '../../access/member-facts.ts';
+ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A,R> : never;
+ export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (brain,q) => {
+   const member = 'listFactsForRelevance';
+@@ -15,13 +16,13 @@ export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (bra
+   if (q.arm === 'entity_ended') refuseMember(member,'the history arm reads a withdrawal ledger policy not yet ported');
+   if (q.arm === 'keyword' && getFtsLanguage() !== 'english') refuseMember(member,'a non-English FTS configuration');
+   if (q.vector && q.vector.type !== 'halfvec') refuseMember(member,'a vector-typed facts embedding column');
+-  if (q.scope.worldOnly) refuseMember(member,'the caller-dependent world-only widening not yet ported to this slice');
++  if (q.scope.worldOnly && factVisibilitySql('facts', ['world']) !== "facts.visibility IN ('world')") refuseMember(member,'visibility widened by member pages or grants');
+   const grep = q.filters?.grep?.trim();
+   const excludePrivate=await storePrivacyPolicy(brain, member,q.scope.excludePrivate,() => privateProvenanceFilterUnderPolicy('facts'),{callerReaders:true});
+   await refuseUnmodelledLineage(brain,member,excludePrivate);
+   const pool = {
+     sourceIds:[...new Set(q.scope.sourceIds?.length ? q.scope.sourceIds : [q.scope.sourceId ?? 'default'])],
+-    worldOnly:false,
++    worldOnly:q.scope.worldOnly,
+     excludePrivate,
+     minTrust:q.scope.minTrust || null,suppressFlagged:q.scope.suppressFlagged === true,
+     ...(q.filters?.entities ? {entities:q.filters.entities.map(e => ({sourceId:e.sourceId,slug:e.slug}))} : {}),
+diff --git a/src/core/rust-engine/store-members/page-ops.ts b/src/core/rust-engine/store-members/page-ops.ts
+index fb9220b684..cca904795b 100644
+--- a/src/core/rust-engine/store-members/page-ops.ts
++++ b/src/core/rust-engine/store-members/page-ops.ts
+@@ -50,7 +50,7 @@ async function readScope(brain: StoreBrain, member: string, opts: PageReadScope
+   }
+   const ignored = ['requireSafeChunks', 'excludePrivate', 'minTrust', 'suppressFlagged', ...(markerRead ? HYBRID_BAG_KEYS : [])];
+   const taken = takeOptions(member, opts, ['sourceId', 'sourceIds'], ignored);
+-  const excludePrivate = markerRead ? await storePagePolicy(brain, member, opts.excludePrivate) : undefined;
++  const excludePrivate = markerRead ? await storePagePolicy(brain, member, opts.excludePrivate, { callerReaders: true }) : undefined;
+   await refuseUnmodelledLineage(brain, member, excludePrivate);
+   return { ...taken, live: true, ...(excludePrivate ? { excludePrivate } : {}) };
+ }
+diff --git a/src/core/rust-engine/store-members/pool-pairs.ts b/src/core/rust-engine/store-members/pool-pairs.ts
+index 34c5bfe228..5a31b4fac0 100644
+--- a/src/core/rust-engine/store-members/pool-pairs.ts
++++ b/src/core/rust-engine/store-members/pool-pairs.ts
+@@ -16,7 +16,6 @@ type Row=Record<string,unknown>;
+ async function poolArgs(brain: StoreBrain, member: string, scope: FactPoolScope, filters: FactPoolFilters | undefined): Promise<Row> {
+   // A world-only pool is widened per row for the caller's member page and private-facts grant, as the fact lists are.
+   if (scope.worldOnly) {
+-    if (member !== 'listSlotRows') refuseMember(member, 'world-only policy not yet ported in this slice');
+     if (factVisibilitySql('facts', ['world']) !== "facts.visibility IN ('world')") {
+       refuseMember(member, 'visibility widened by member pages or grants');
+     }

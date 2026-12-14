@@ -1,0 +1,4 @@
+[persistence] phase=preparation reason=engine_capability_missing message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." request_id=4ee0fdc8-f1a6-4fc4-97e7-11e1548771c3 operation=remember source=default slug=concepts/widget-co principal=local_cli elapsed_ms=69; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+Error [storage_error]: The write did not commit: it ended with storage_error, and nothing was saved.
+Fix: Resolve the reported write failure before starting a corrected attempt. Submit any corrected write with a new request_id. Reusing this request_id returns the same outcome.
+Request: 4ee0fdc8-f1a6-4fc4-97e7-11e1548771c3 (failed)
