@@ -390,6 +390,7 @@ test/engine-parity/part7b-review-a-reads.test.ts
 test/engine-parity/part8-83-served.test.ts
 test/engine-parity/part8-84-served.test.ts
 test/engine-parity/part8-deep-origin-rewrites.test.ts
+test/engine-parity/part8-generation-bigint-binds.test.ts
 test/engine-parity/part8-master-merge-parity.test.ts
 test/engine-parity/part8-pg-integer-id-lists.test.ts
 test/engine-parity/part8-seeded-copy-privacy.test.ts
