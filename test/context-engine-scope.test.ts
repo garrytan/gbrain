@@ -191,6 +191,30 @@ for (const backend of testBackends()) {
 
       const unscopedAfter = await withLocalScope(() => getBrainHotMemoryMeta('turn_context', metaCtx, callOpts));
       expect(unscopedAfter).toBeUndefined();
+
+      // Local --as preview (remote:false with applyRemoteReadPolicy:true) must never hit an
+      // unrestricted remote:false cache entry or share cache across owner-only forms.
+      const localCtx: OperationContext = { ...metaCtx, remote: false, sessionId: 'scope-as-preview-session' };
+      const localOpts = { untrusted: false, allowWidenedFallback: true };
+      const unrestricted = await withEngineScope(engine, () => getBrainHotMemoryMeta('turn_context', localCtx, localOpts));
+      const unrestrictedText = ((unrestricted?.brain_hot_memory as { facts?: Array<{ fact: string }> } | undefined)?.facts ?? [])
+        .map(f => f.fact).join('\n');
+      expect(unrestrictedText).toContain('Harbor Example ships weekly builds.');
+
+      const asMemberClosed = await withLocalScope(() => withCallerAccess(
+        { applyRemoteReadPolicy: true, hidePrivate: true, owner: false, identity: ['member-a'] },
+        () => getBrainHotMemoryMeta('turn_context', localCtx, localOpts),
+      ));
+      expect(asMemberClosed).toBeUndefined();
+
+      const asMemberScoped = await withEngineScope(engine, () => withCallerAccess(
+        { applyRemoteReadPolicy: true, hidePrivate: true, owner: false, identity: ['member-a'] },
+        () => getBrainHotMemoryMeta('turn_context', localCtx, localOpts),
+      ));
+      const asMemberText = ((asMemberScoped?.brain_hot_memory as { facts?: Array<{ fact: string }> } | undefined)?.facts ?? [])
+        .map(f => f.fact).join('\n');
+      expect(asMemberText).toContain('Harbor Example ships weekly builds.');
+      expect(asMemberText).not.toContain('Vault confidential note fact.');
     });
   });
 
