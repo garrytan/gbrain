@@ -34,9 +34,17 @@ const NAMED_REFUSALS = ['suppress_flagged_unseeded', 'owner_only_lineage', 'owne
   'private_grant', 'folder_rules_unseeded', 'empty_source_scope', 'segmented_body_limit'] as const;
 export type NamedRefusal = typeof NAMED_REFUSALS[number];
 
-/** `value` if it is a named refusal: the owner socket sends the name as text (owner-ipc/codec.ts), checked here. */
-export function asNamedRefusal(value: unknown): NamedRefusal | undefined {
-  return (NAMED_REFUSALS as readonly unknown[]).includes(value) ? value as NamedRefusal : undefined;
+/**
+ * The named refusals the owner socket carries (owner-ipc/codec.ts), sent as text: only `segmented_body_limit`, which a
+ * client's import loop reads to fail one file, not the run. Every other name stays on the owner's side, so a client
+ * refuses by the gate's message, as it did before the socket carried names (rust-engine-private-reads "stamped shadow
+ * child").
+ */
+const SOCKET_NAMED_REFUSALS: readonly NamedRefusal[] = ['segmented_body_limit'];
+
+/** `value` if it is a named refusal the owner socket carries, checked on both ends of the socket. */
+export function asSocketNamedRefusal(value: unknown): NamedRefusal | undefined {
+  return (SOCKET_NAMED_REFUSALS as readonly unknown[]).includes(value) ? value as NamedRefusal : undefined;
 }
 const NAMED_REFUSAL = Symbol('gbrain.namedRefusal');
 

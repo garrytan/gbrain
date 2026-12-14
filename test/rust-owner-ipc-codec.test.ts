@@ -23,7 +23,7 @@ import {
 } from '../src/core/derived-links.ts';
 import { guardSegmentedBody } from '../src/core/page-body/page-shape.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
-import { capabilityMissing, isSegmentedBodyRefusal, namedRefusalOf, segmentedBodyRefusal } from '../src/core/rust-engine/errors.ts';
+import { capabilityMissing, isSegmentedBodyRefusal, nameRefusal, namedRefusalOf, segmentedBodyRefusal } from '../src/core/rust-engine/errors.ts';
 
 /** What the owner sends: through the real JSON wire, as the socket carries it. */
 function crossTheSocket<T>(value: T): T {
@@ -136,5 +136,16 @@ describe('a named refusal crosses the owner socket (the import loop fails one fi
     expect(namedRefusalOf(decodeError(encodeError(capabilityMissing('page_body', 'openBodyStaging'))))).toBeUndefined();
     const forged = { ...(encodeError(refusal) as Record<string, unknown>), refusal: 'not_a_refusal' };
     expect(namedRefusalOf(decodeError(forged as never))).toBeUndefined();
+  });
+
+  test('a privacy gate\'s name stays on the owner side: the client refuses by the gate\'s message', () => {
+    const gate = nameRefusal(capabilityMissing('pages', 'getPage (the store holds no folder rules)'), 'folder_rules_unseeded');
+    const wire = encodeError(gate) as Record<string, unknown>;
+    expect('refusal' in wire).toBe(false);
+    const back = decodeError(JSON.parse(JSON.stringify(wire))) as Error;
+    expect(namedRefusalOf(back)).toBeUndefined();
+    expect(back.message).toBe(gate.message);
+    // A wire that names it anyway (an owner on another build) is not believed either.
+    expect(namedRefusalOf(decodeError({ ...wire, refusal: 'folder_rules_unseeded' } as never))).toBeUndefined();
   });
 });
