@@ -4,10 +4,10 @@
  * wrong rule for this: a closing fence line ending in a non-breaking space closes the scan's fence but not the walk's, so
  * the walk read the prose after it as code and the record missed that prose's citation.
  *
- * The scan reads whole `\n` lines. A segmenter line is one of those unless a bare `\r` split it (the scan line then holds
- * a `\r`, which no fence line can: it never opens or closes anything) or it is a piece of a line longer than a segment.
- * A long line that could be a fence line is not judged: the state becomes `unknown` and every later segment's record is
- * unjudgeable (null), so the read falls back to the stream scan.
+ * The scan reads whole `\n` lines, a CRLF line's `\r` included (the fence rule reads it as trailing whitespace). A
+ * segmenter line is one of those unless a bare `\r` ends it (the scan line runs on past it, unseen here) or it is a
+ * piece of a line longer than a segment. Such a line that could be a fence line is not judged: the state becomes
+ * `unknown` and every later segment's record is unjudgeable (null), so the read falls back to the stream scan.
  */
 import { fenceAfter, fenceMarker } from '../citation-fence.ts';
 import type { EntryState } from './entry-state.ts';
@@ -26,9 +26,9 @@ export function stepCiteFence(st: EntryState, text: string, term: string | null,
   if (before === 'unknown') return null;
   let marker = null;
   if (at === 'lf') {
-    if (term === null) {
+    if (term === null || term === '\r') {
       if (FENCE_PREFIX.test(text)) { st.citeFence = 'unknown'; return null; }
-    } else if (!term.includes('\r')) marker = fenceMarker(text);
+    } else marker = fenceMarker(term === '\r\n' ? `${text}\r` : text);
   }
   const after = fenceAfter(before, marker);
   if (after) st.citeFence = after;

@@ -12,9 +12,11 @@ export interface ScanFence { c: '`' | '~'; n: number }
 /** A line that reads as a fence line: up to 3 spaces, a run of 3+ backticks or tildes, then the rest of the line. */
 export interface FenceMarker { c: '`' | '~'; n: number; tick: boolean; blank: boolean }
 
-const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// The rest of the line is `[^\n]*`, stripCodeBlocks' own class: a `\r` (a CRLF line end), U+2028 or U+2029 is part of
+// it, and `trim()` drops each, so a fence line written with any of them opens and closes as the extractor reads it.
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/;
 
-/** The fence marker `line` holds, or null when it holds none (`.` stops at any line terminator, so a line holding one never matches). */
+/** The fence marker `line` (one `\n`-split scan line) holds, or null when it holds none. */
 export function fenceMarker(line: string): FenceMarker | null {
   const m = FENCE_LINE.exec(line);
   return m ? { c: m[1]![0] as '`' | '~', n: m[1]!.length, tick: m[2]!.includes('`'), blank: !m[2]!.trim() } : null;
