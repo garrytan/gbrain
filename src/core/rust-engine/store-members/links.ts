@@ -40,7 +40,7 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
   };
 
 /** The fields of EdgeTemporalOpts (link-validity.ts) the store reads. */
-const TEMPORAL_FIELDS: readonly string[] = ['status', 'asOf', 'during', 'excludePrivate', 'disabled'];
+export const TEMPORAL_FIELDS: readonly string[] = ['status', 'asOf', 'during', 'excludePrivate', 'disabled'];
 
 /**
  * The scope of `getLinks` / `getBacklinks`: the source filter, and `excludePrivate` as the page policy the SQL applies

@@ -363,15 +363,19 @@ async function rotateLocalWriter(engine: BrainEngine, lane: 'cli' | 'stdio', gra
  * was opened with) records it, which is what the immediate insert required too.
  */
 type PendingRegistration = { lane: 'cli' | 'stdio'; credentialHash: string; grant: LocalGrant };
-const pendingRegistrations = new WeakMap<object, Map<string, PendingRegistration>>();
+/** The engine's own (non-enumerable) slot that holds its pending registrations: per-engine state, not module state. */
+const PENDING_REGISTRATIONS = Symbol('gbrain.pendingLocalWriterRegistrations');
 /** This brain's pending registrations: one map per engine (`engineKey`), so a pending credential never verifies on another brain. */
 function pendingFor(engine: object): Map<string, PendingRegistration> {
   // A Rust transaction clone (`_txScope`, prototype = the engine that opened it) carries no ENGINE_ROOT; walk to its engine.
   let root = engine;
   while (Object.hasOwn(root, '_txScope')) root = Object.getPrototypeOf(root) as object;
   const key = engineKey(root);
-  let pending = pendingRegistrations.get(key);
-  if (!pending) pendingRegistrations.set(key, pending = new Map());
+  // An own-descriptor read: a proxy's `get` trap never answers it, and a clone or spread of the engine never copies it.
+  const held = Reflect.getOwnPropertyDescriptor(key, PENDING_REGISTRATIONS)?.value as Map<string, PendingRegistration> | undefined;
+  if (held) return held;
+  const pending = new Map<string, PendingRegistration>();
+  Object.defineProperty(key, PENDING_REGISTRATIONS, { value: pending, enumerable: false });
   return pending;
 }
 /** This engine's pending registrations that have no stored row yet (LW-1): the writers master would have found stored. */

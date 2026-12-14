@@ -763,6 +763,7 @@ src/core/rust-engine/store-members/page-body.ts	refreshPageBody	call:refreshPage
 src/core/rust-engine/store-members/part7b-72.ts	listInlineVersionTexts	field	INLINE	part 7b: the Rust arm of engine-sql/part7b-72.ts listInlineVersionTexts; maps the store's rows (page_versions that hold a body copy, compiled_truth IS NOT NULL); a segmented version is not returned
 src/core/rust-engine/store-members/page-ops.ts	toDomainBankRow	field	INLINE	copies the domain-bank body the Rust store returned; the store keeps every body inline
 src/core/rust-engine/store-members/pages.ts	putPage	call:putPage	INLINE	forwards the caller's page to the Rust store, which keeps every body inline; it reads no stored body
+src/core/rust-engine/store-members/pages.ts	toListColumnsPage	field	INLINE	the Rust arm of listColumnsOnly: tests only whether the store's compiled_truth / timeline is null (a segmented page; the store sends no body_storage or body_bytes) and refuses that list; it copies no body (rowToPage gets '')
 src/core/schema-migrations/v091-pages-generation-trigger-and-bookmark.ts	v091	sql	NONE	not the page body: historical generation trigger
 src/core/schema-migrations/v123-configurable-fts-language.ts	v123	sql	NONE	not the page body: historical
 src/core/schema-migrations/v124-page-search-vector-drop-compiled-truth.ts	v124	sql	NONE	not the page body: historical search-vector trigger
