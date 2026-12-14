@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1569/1741
+# covered: 1570/1741
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -257,7 +257,7 @@
 # trust: 6/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 49/58
+# persistence_journal: 50/58
 # facts_recall: 2/2
 # facts_trust: 3/7
 # purge_plan: 1/3
@@ -1000,8 +1000,8 @@ continueDerivationSweep	derivation_sweep_direct	yes	2	no	yes	yes	serves
 listWantedPages	wanted_pages_direct	yes	9	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	2	no	yes	yes	serves
-stampEffectClaim	effect_claim_stamp_direct	yes	12	no	yes	yes	serves
-selectClaimableEffect	effect_settle_direct	yes	11	no	yes	yes	serves
+stampEffectClaim	effect_claim_stamp_direct	yes	13	no	yes	yes	serves
+selectClaimableEffect	effect_settle_direct	yes	12	no	yes	yes	serves
 advanceEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryEffectRow	effect_settle_direct	yes	2	no	yes	yes	serves
 retryBusyEffectRow	effect_settle_direct	yes	2	no	yes	yes	serves
@@ -1147,7 +1147,7 @@ groupPublishStore	group_publish_direct	yes	2	no	yes	yes	serves
 listWriteRequestsByRequestIds	journal_group_direct	yes	6	no	yes	yes	serves
 listWriteRequestRows	journal_group_direct	yes	1	no	yes	yes	serves
 cancelWriteRow	journal_group_direct	yes	1	no	yes	yes	serves
-persistenceUpkeepStore	persistence_upkeep_direct	yes	5	no	yes	yes	serves
+persistenceUpkeepStore	persistence_upkeep_direct	yes	9	no	yes	yes	serves
 listDerivedStreamSlugs	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listMissingPreimages	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 redactPurgedBeliefKeys	belief_purge_ledger_direct	yes	3	no	yes	yes	serves
@@ -1341,16 +1341,16 @@ completeWriteRow	persistence_journal	yes	13	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
 insertPublicationEffects	persistence_journal	yes	5	no	yes	yes	serves
-readSourceMembership	persistence_journal	yes	57	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	58	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	4	no	yes	yes	serves
 readCapacityForecastInputs	persistence_journal	yes	2	no	yes	yes	serves
 deleteProjectionJob	persistence_journal	no	0	no	-	-	-
 readLinkEffectStates	persistence_journal	yes	1	no	yes	yes	serves
-readRequestEffects	persistence_journal	yes	3	no	yes	yes	serves
-renewEffectClaim	persistence_journal	no	0	no	-	-	-
-completeEffectRow	persistence_journal	yes	7	no	yes	yes	serves
+readRequestEffects	persistence_journal	yes	4	no	yes	yes	serves
+renewEffectClaim	persistence_journal	yes	2	no	yes	yes	serves
+completeEffectRow	persistence_journal	yes	9	no	yes	yes	serves
 failEffectRow	persistence_journal	yes	2	no	yes	yes	serves
 lockEffectGuard	persistence_journal	yes	2	no	yes	yes	serves
 readSegmentedGateEvidence	persistence_journal	yes	1	no	yes	yes	serves
@@ -1429,7 +1429,7 @@ rearmLinksEffects	remote_links	yes	2	no	yes	yes	serves
 readSourceRequestById	effect_retry	yes	5	no	yes	yes	serves
 listSourceRequestsByRequestId	effect_retry	yes	3	no	yes	yes	serves
 listRetryTrackedEffects	effect_retry	yes	5	no	yes	yes	serves
-lockEffectRow	effect_retry	yes	5	no	yes	yes	serves
+lockEffectRow	effect_retry	yes	8	no	yes	yes	serves
 listTrueUpRequests	true_up	yes	4	no	yes	yes	serves
 trueUpReservations	true_up	yes	4	no	yes	yes	serves
 readWriteVisibilityProbe	page_visibility	yes	1	no	yes	yes	serves
@@ -1463,13 +1463,13 @@ readValidTimeAdvisoryRow	pages	yes	3	no	yes	yes	serves
 readPageSnapshot	pages	yes	41	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	588	yes	yes	yes	serves
+putPage	pages	yes	589	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	156	yes	yes	yes	serves
+softDeletePage	pages	yes	157	yes	yes	yes	serves
 softDeletePages	pages	yes	8	yes	yes	yes	serves
 restorePage	pages	yes	12	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
@@ -1925,7 +1925,7 @@ readWriterAdminState	write_misc	yes	9	no	yes	yes	serves
 readWorktreeManifest	write_misc	no	0	no	-	-	-
 writerAdminStore	write_misc	no	0	no	-	-	-
 chronicleStore	write_misc	yes	1	no	yes	yes	serves
-publicationJournalStore	write_misc	yes	2	no	yes	yes	serves
+publicationJournalStore	write_misc	yes	4	no	yes	yes	serves
 hasExtractedEvents	write_misc	yes	1	no	yes	yes	serves
 upsertChronicleRow	write_misc	yes	1	no	yes	yes	serves
 readChronicleRow	write_misc	no	0	no	-	-	-

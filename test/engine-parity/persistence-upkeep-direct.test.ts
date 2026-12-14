@@ -18,10 +18,11 @@ async function fixtureStore(engine: BrainEngine, backend: string) {
   if (backend === 'rust') {
     const rust = engine as RustEngine;
     const held = await rust.persistenceUpkeepStore();
-    await expect(held.nextScanSlug('default', null)).rejects.toMatchObject({ code: 'engine_capability_missing' });
-    // The hold covers every statement but the re-arm pair, which any brain's effect pass runs, and the
-    // preparation-attempt floor, which any brain's consumer runs on a preparation past its ceiling.
-    const exempt = ['lockRearmableEffects', 'rearmEffect', 'floorPreparationAttempts'];
+    await expect(held.renewHeldEffectClaim(99999, id)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    // The hold covers every statement but the re-arm pair, which any brain's effect pass runs, the
+    // preparation-attempt floor, which any brain's consumer runs on a preparation past its ceiling, and the source-scan
+    // cursor, the recovery check and the skipped-target write, which any brain's effect pass and recordFailure run.
+    const exempt = ['lockRearmableEffects', 'rearmEffect', 'floorPreparationAttempts', 'nextScanSlug', 'effectRecovering', 'recordSkippedTarget'];
     const refused: string[] = [];
     for (const [key, method] of Object.entries(held)) {
       if (exempt.includes(key)) continue;
@@ -39,7 +40,7 @@ async function fixtureStore(engine: BrainEngine, backend: string) {
 parityTest('journal upkeep missing targets have no effects or invented receipts', {
   methods: ['persistenceUpkeepStore'],
 }, async (engine, backend) => {
-  if (backend === 'rust') return refusal(async () => (await engine.persistenceUpkeepStore()).nextScanSlug('default', null));
+  if (backend === 'rust') return refusal(async () => (await engine.persistenceUpkeepStore()).renewHeldEffectClaim(99999, id));
   const store = await fixtureStore(engine, backend);
   const rows = {
     receipt: await store.lockCompactionReceipt(id, null), unfinished: await store.hasUnfinishedEffect(id),

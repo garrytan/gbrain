@@ -10,8 +10,11 @@
  *   the preparation-attempt floor (`floorPreparationAttempts`). None of them is managed-mode state: an effect parked
  *   behind a withdrawal mirror is re-armed by the effect pass of a remember or put_pages write on any brain
  *   (persistence/effect-journal.ts `rearmWithheldTargets`), and any brain's consumer floors a preparation that outlived
- *   its ceiling so the next claim ends it preparation_stalled (persistence/consumer.ts `abandonedRootBlock`). The store
- *   has one connection, so `direct` changes nothing here.
+ *   its ceiling so the next claim ends it preparation_stalled (persistence/consumer.ts `abandonedRootBlock`). The hold
+ *   also skips the source-scan cursor (`nextScanSlug`), the recovery check (`effectRecovering`) and the skipped-target
+ *   write (`recordSkippedTarget`): the effect pass (persistence/effects.ts `selectedEffectPage`, `recordSkippedTarget`)
+ *   and its failure path (`recordFailure`) run them on journal-owned effect rows on any brain. The store has one
+ *   connection, so `direct` changes nothing here.
  *
  * What each statement answers and why: rust/docs/store/persistence.md ("Upkeep").
  */
@@ -52,5 +55,6 @@ export const persistenceUpkeepStore = async function(this: RustEngine, brain: St
     listOwnedBoundSources: (hostId) => call<string[]>('listOwnedBoundSources', hostId),
   };
   return { ...heldStore(this, store), lockRearmableEffects: store.lockRearmableEffects, rearmEffect: store.rearmEffect,
-    floorPreparationAttempts: store.floorPreparationAttempts };
+    floorPreparationAttempts: store.floorPreparationAttempts, nextScanSlug: store.nextScanSlug,
+    effectRecovering: store.effectRecovering, recordSkippedTarget: store.recordSkippedTarget };
 };

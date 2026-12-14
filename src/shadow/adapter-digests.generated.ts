@@ -153,7 +153,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/effect-retry.ts", "28607e16b45d422eca687d938c5e74c7412d7d85674923acef5291904b1222ae"],
 
-  ["store-members/effect-worker.ts", "016e7a639d40f5aeccd79abd2566826342cf520a60846e514a2a0e84e9c1635d"],
+  ["store-members/effect-worker.ts", "a6d640a7113336d00b8a994793c36d02a24789a40378d7a584f82bbcd17487fd"],
 
   ["store-members/embed-stale-work.ts", "046c17ba60e63cd59503244cb85000ea326affd3e64d35089265195585ffefa6"],
 
@@ -363,7 +363,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/persistence-identity.ts", "3a6bda53508acbf39700ae1165245a08cb74a0666c5365d6b5a3bc7f231d773a"],
 
-  ["store-members/persistence-upkeep.ts", "2155dd085d0f91a605f9a4f6397d7bd8b2f9d9e342436343d4fa89525a16229f"],
+  ["store-members/persistence-upkeep.ts", "92d1ae7c86ad39982a0821bfe86102bb389b372099e3a75f03834a0eeae01fb3"],
 
   ["store-members/persistence.ts", "7e1686e79f78c1d7c15375467776d6c2a21b7a8da92c3520acd3bdaedffe0ef1"],
 

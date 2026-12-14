@@ -17,6 +17,10 @@ export const probeIdleWork: StoreMember<[spec: IdleProbeSpec, opts?: { signal?: 
 
 type Settle<Extra> = StoreMember<[claim: EffectClaimRef & Extra], void>;
 
+/** True while the effect runs under the token with no recovery; the direct lane is every store write. */
+export const renewEffectClaim: StoreMember<[claim: EffectClaimRef, opts?: { direct?: boolean }], boolean> = (brain, claim) =>
+  settleEffect(brain, 'renewEffectClaim', claim);
+
 export const advanceEffectRow: Settle<{ slug: string }> = async (brain, claim) => { await settleEffect(brain, 'advanceEffectRow', claim); };
 export const retryEffectRow: Settle<{ reason: string; delayMs: number }> = async (brain, claim) => { await settleEffect(brain, 'retryEffectRow', claim); };
 export const retryBusyEffectRow: Settle<{ dataJson: string; delayMs: number }> = async (brain, claim) => { await settleEffect(brain, 'retryBusyEffectRow', claim); };

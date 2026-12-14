@@ -665,6 +665,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'moveFactWithdrawalSubject',
   'continueDerivationSweep',
   'stampEffectClaim',
+  'renewEffectClaim',
   'advanceEffectRow',
   'retryEffectRow',
   'retryBusyEffectRow',
