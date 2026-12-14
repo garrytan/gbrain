@@ -190,14 +190,24 @@ function factCellsDiffer(stored: ExistingPageFact, desired: FenceExtractedFact):
     || (desiredActive && timeOf(stored.valid_until) !== timeOf(desired.valid_until));
 }
 
-/** Resolve one fence row's `superseded by #N` against the page's row -> id map. */
+/** forget's marker for a supersession by a fact on another page (no `#N`): the row's stored link is the only record of the target. */
+const BARE_SUPERSEDED_MARKER = /^superseded\s*(\||$)/i;
+
+/**
+ * Resolve one fence row's `superseded by #N` against the page's row -> id map. A struck row whose context opens with the
+ * bare `superseded` marker keeps its `stored` link; removing the marker or the strike clears it.
+ */
 function resolveSupersession(
   desired: FenceExtractedFact,
   byRow: ReadonlyMap<number, SupersedeTarget>,
   chain: SupersessionChain,
   slug: string,
+  stored: number | null,
 ): { superseded_by: number | null; warning: string | null } {
-  if (desired.superseded_by_row === undefined) return { superseded_by: null, warning: null };
+  if (desired.superseded_by_row === undefined) {
+    const bare = desired.expired_at != null && BARE_SUPERSEDED_MARKER.test(desired.context?.trim() ?? '');
+    return { superseded_by: bare ? stored : null, warning: null };
+  }
   return resolveSupersededByRow(desired.row_num, desired.superseded_by_row, byRow.get(desired.superseded_by_row), slug, chain);
 }
 
@@ -228,8 +238,9 @@ async function syncSupersession(
   for (const f of desired) {
     const row = rows.get(f.row_num);
     if (!row) continue;
-    const { superseded_by, warning } = resolveSupersession(f, byRow, chain, slug);
-    const differs = superseded_by !== (row.superseded_by == null ? null : Number(row.superseded_by));
+    const stored = row.superseded_by == null ? null : Number(row.superseded_by);
+    const { superseded_by, warning } = resolveSupersession(f, byRow, chain, slug, stored);
+    const differs = superseded_by !== stored;
     if (warning && (differs || inserted.has(f.row_num))) warnings.push(warning);
     if (!differs) continue;
     changed.push(f.row_num);
@@ -516,8 +527,9 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   if (retired.length === 0 && updates.length === 0 && toInsert.length === 0) {
     const byRow = new Map([...matched].map(([row, fact]) => [row, { id: Number(fact.id), struck: fact.expired_at != null }]));
     inSync = extracted.every(f => {
-      const stored = matched.get(f.row_num)!.superseded_by;
-      return resolveSupersession(f, byRow, chain, slug).superseded_by === (stored == null ? null : Number(stored));
+      const raw = matched.get(f.row_num)!.superseded_by;
+      const stored = raw == null ? null : Number(raw);
+      return resolveSupersession(f, byRow, chain, slug, stored).superseded_by === stored;
     });
   }
   const read: FenceRead = segmented ? fenceReadOf(segmented.blocks) : readFenceBlocks(page, 'facts');
