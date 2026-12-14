@@ -152,12 +152,12 @@ export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolSc
   const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.entity_slug = ANY(${[...keys]}::text[])
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
      ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C" LIMIT ${limit}`);
-  return raw<{ source_id: string; entity_slug: string }>(text, params);
+  return raw<{ source_id: string; entity_slug: string }>(text, params, scope.excludePrivate ? { jitOff: true } : undefined);
 }
 
 export async function listPoolEntityPairs(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
   const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, filters)} AND f.entity_slug IS NOT NULL ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C"`);
-  return raw<{ source_id: string; entity_slug: string }>(text, params);
+  return raw<{ source_id: string; entity_slug: string }>(text, params, { jitOff: true });
 }
 
 export async function listPooledFactRows(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<FactRowSqlShape[]> {
@@ -178,7 +178,7 @@ export async function listCallOffCueFacts(raw: EngineRawRead, scope: FactPoolSco
        FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.valid_from IS NOT NULL AND f.fact ~* ${CALL_OFF_SQL}
          AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${pairs.map(p => p.source_id)}::text[], ${pairs.map(p => p.entity_slug)}::text[]))) f
      WHERE f.call_off_rank <= ${CALL_OFF_DEPTH}`);
-  return raw<FactCandidate>(text, params);
+  return raw<FactCandidate>(text, params, scope.excludePrivate ? { jitOff: true } : undefined);
 }
 
 export type PoolFactRow = FactCandidate & { similarity?: number | null };
@@ -205,11 +205,11 @@ export async function listNearestFacts(raw: EngineRawRead, transaction: EngineRa
        SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${relevanceSimilarity(v)}, f.embedding <=> ${v.literal}${trustedSql(cast)} AS distance FROM facts f WHERE ${poolWhere(q.scope, q.filters)} AND f.embedding IS NOT NULL AND f.embedding_model = ${v.model}${dimsMatch}
         ORDER BY f.embedding <=> ${v.literal}${trustedSql(cast)} LIMIT ${q.limit}) f
        ORDER BY f.distance, f.id`);
-  if (!q.hnswIterativeScan) return raw<PoolFactRow>(text, params);
+  if (!q.hnswIterativeScan) return raw<PoolFactRow>(text, params, { jitOff: true });
   const mode = q.hnswIterativeScan;
   return transaction(async tx => {
     const iterative = mode !== 'off' && supportsHnswIterativeScan((await tx<{ extversion: string }>(VECTOR_EXTENSION_VERSION_SQL))[0]?.extversion);
-    return withVectorSettings((s, vals) => tx(s, vals), iterative, q.limit, 20_000, () => tx<PoolFactRow>(text, params), undefined, mode);
+    return withVectorSettings((s, vals) => tx(s, vals), iterative, q.limit, 20_000, () => tx<PoolFactRow>(text, params, { jitOff: true }), undefined, mode);
   });
 }
 export type {FactRowSqlShape};
