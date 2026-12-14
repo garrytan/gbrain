@@ -269,3 +269,7 @@ can reach.
 - To go back to the normal gbrain path, `unset GBRAIN_RUST_ENGINE_ADDON`.
 - `GBRAIN_TEST_BACKEND=rust bun test <file>` arrives with the Rust test arm in a later change. It
   does not exist yet.
+
+## Named limits
+
+- On a Rust brain, whoami's and doctor's embeddings fix names `gbrain init --force --embedding-model`, which leaves the brain unchanged on Rust (exit 0, config unchanged) until the Rust embedding upgrade lands. The honest refusal waits on branch vorflux/rust-embedding-refusal-held.
