@@ -1,5 +1,9 @@
 # HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a, 10a' and 10d record)
 
+Step 10b C update: `vorflux/c1-journal` is now at `594afce6255dfa54479787cd8ac9a54d49c353cb` (tree e4ba3a7772). Step C
+lets Rust remote search read the page marks (content flag, status, unverified mark, recency date) under the same caller
+policy as SQL; see "Step 10b C" below. The end-to-end proof comes in the merged-tree run after carry lands those reads.
+
 Step 10d update: `vorflux/c1-journal` is now at `b819a1cf5c013c73ebb7ba863e24f23d9c2f7de8` (tree d54f9047fc). Step 10d
 adds the held-read pair to rust/README.md "Named limits" (docs only, the branch's one rust/ change) and fixes the gate
 runner's exit code; see "Step 10d" below. The step 10b probe record is in "Step 10b probes".
@@ -52,7 +56,8 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | ef8e1f9fa3 | Step 8: doctor owner_host_stale trunk shape | accepted -55 |
 | 2b12ee3fc5 | Step 10a: held-read pair readHeldPageRows, readHeldHitRows on all three engines | accepted -57 |
 | 0b5be4633c | Step 10a': two-hold collation case, swap report line, engine-swap.md bullet | accepted -58 |
-| b819a1cf5c | Step 10d: rust/README.md "Named limits" bullet for the held-read pair, OWED text | reported -60 |
+| b819a1cf5c | Step 10d: rust/README.md "Named limits" bullet for the held-read pair, OWED text | accepted -60 |
+| 594afce625 | Step 10b C: page read scope passes callerReaders, so remote search keeps the page marks on Rust | reported -61 |
 
 ## Gate
 
@@ -64,7 +69,10 @@ test/engine-parity/c1-held-pages.test.ts), 3051 pass / 0 fail / 10 skip / 1 todo
 (extras.txt 40 lines, adds test/swap-report-known-order-lines.test.ts and test/part7-unfenced-facts-collation-report.test.ts),
 3054 pass / 0 fail / 10 skip / 1 todo, guards 624 / 0, every check rc 0, tree start = end = commit tree beee952525
 (`evidence/s10a2/`). 10d: the same 209 files, 3054 pass / 0 fail / 10 skip / 1 todo, guards 624 / 0, every check rc 0,
-overall rc=0, "receipt: clean", tree start = end = commit tree d54f9047fc (`evidence/s10d/`). Runners: `evidence/runners/`. Targeted tests carry 5 known
+overall rc=0, "receipt: clean", tree start = end = commit tree d54f9047fc (`evidence/s10d/`). 10b C: 210 files
+(extras.txt 41 lines, adds test/engine-parity/c1-caller-marker-reads.test.ts), 3061 pass / 0 fail / 10 skip / 1 todo,
+NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = commit tree e4ba3a7772
+(`evidence/s10b-c/gate/`); targeted 89 files, the same 5 known failures, no new ones. Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -84,8 +92,17 @@ All moves sit inside the single evidence-epoch reset of -24.
   store-members/sync-hold-store.ts digests). Line: "Before: on a Rust brain, when sync held a file, get_page showed the
   page's older revision with no file_held warning, and search hits showed no stale mark and an unknown held-file count.
   After: Rust get/search show the same file_held, stale and count as PGLite/Postgres; remote callers still get no path."
-- Current: generated = runtime = e35c9bc74abe662be07d4e501e1e387cb7530f9123439952438324da0b1f1eda, version
-  -e35c9bc74abe662b.rules-7cf5ff9c.
+- Step 10b C: the marker reads (getContentFlagsByPageIds, getUnverifiedExtractionPageIds, getEffectiveDates) READ,
+  e35c9bc7 -> f3cf3ca7 (store-members/page-ops.ts digest). Line: "PRIVACY FLAG (C, fixed on journal at 594afce625): On
+  Rust, search for any remote caller (MCP) lost four safety signals without an error: the content_flag warning, the page
+  status, the unverified mark, and the recency boost. So an unverified auto-extracted stub kept the compiled-truth boost
+  and could rank like a verified page. After the fix, the three marker reads serve an anonymous remote caller and a
+  reader-identity caller with the same pages as SQL, never more. A caller widened by folder rules or lineage still
+  refuses by name, and every caller read on a seeded copy (nativeStore !== true) still refuses (folder_rules_unseeded).
+  The search stamps still fail open, so such a refusal drops the marks silently; MCP search on journal still stops later
+  at readPageTrustRows (carry)."
+- Current: generated = runtime = f3cf3ca7e796099ad862f9cd1357ed2daf5ff95c5d350512e65e543391810386, version
+  -f3cf3ca7e796099a.rules-7cf5ff9c.
 
 ## PR body items (from changelog.d/vorflux-c1-journal.md)
 
@@ -151,6 +168,9 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 
 ## Mutant record
 
+- Step 10b C (`evidence/s10b-c/mutant-drop-callerReaders.txt`): the pre-fix call (no `{ callerReaders: true }` in
+  page-ops.ts readScope) fails cases 1-3 on the Rust arm only; cases 4-7 pass. Killed. PGLite and Postgres pass before
+  and after, so the red is Rust-only.
 - Step 10a' (`evidence/s10a2/M1.diff`, `M1-run.txt`, `M2.diff`, `M2-run.txt`; file restored, git hash-object checked): M1
   reverses the readHeldPageRows `held.map`, M2 reverses the readHeldHitRows record rows (count row kept last), both in
   src/core/rust-engine/store-members/sync-hold-store.ts. Both killed by the new two-hold case on the Rust arm; the old
@@ -392,6 +412,33 @@ stubs/ranking-stub (auto-extracted, unverified). Probe worktree logs each engine
 | `access member add m1`, `search --as m1` | executeRaw at access/members.ts:124 getMember | widened callers cannot be built through the CLI on Rust; built at engine level |
 | Scratch run with all three fixes | C, A and B refusals gone; recall stops at stamp.ts:81 and search at ops/search.ts:236 (readPageTrustRows); remember unchanged | next stop is carry's |
 
+## Step 10b C
+
+Code: src/core/rust-engine/store-members/page-ops.ts readScope passes `{ callerReaders: true }` to storePagePolicy, as
+trunk 31dafce26a page-ops.ts:68 does. Generated: src/shadow/adapter-digests.generated.ts (`bun scripts/build-adapter-digests.ts`)
+and test/engine-parity/coverage.tsv (`bun test/engine-parity/coverage.ts --write`). Test:
+test/engine-parity/c1-caller-marker-reads.test.ts (7 cases; added to test/postgres-unit-arms.txt).
+
+| Case | SQL arms | Rust |
+|---|---|---|
+| Anonymous remote caller, 3 marker reads | notes/open only | same as PGLite |
+| Reader identity `member:alice-example` | notes/open, notes/readers | same as PGLite |
+| Search stamps under the anonymous caller | notes/open flagged, unverified | same as PGLite |
+| Folder-rules caller | no notes/private | refuses: "excludePrivate for a caller whose member pages, grants or lineage widen the policy" |
+| Lineage caller | no notes/private | refuses: the same message |
+| Seeded copy, unrestricted and restricted reader | n/a | refuses folder_rules_unseeded: "excludePrivate for a caller on a restricted brain: the store holds no folder rules"; no store read but storedSeedId and ownerOnlyMarkState |
+
+The two Rust refusal messages: (1) "excludePrivate for a caller whose member pages, grants or lineage widen the policy"
+(engine_capability_missing, private-provenance.ts:193) is the loud widened-caller refusal the condition asks for; (2)
+"excludePrivate for a caller on a restricted brain: the store holds no folder rules" (folder_rules_unseeded,
+private-provenance.ts:171) is the seeded-copy refusal (`evidence/s10b-c/refusal-messages.txt`).
+
+Seam: access/members.ts:124 getMember (raw SQL) is a NAMED GAP (owner multi-user); `access member` is not a C1 verb, so
+the widened callers are built at engine level through withCallerAccess (named in the test header). CLI remember stops at
+withdrawal.ts:222 (carry R7), MCP remember at page-body/projection.ts:235 (carry), MCP search and recall at
+readPageTrustRows (stamp.ts:47/:81, ops/search.ts:236, carry): the end-to-end proof comes in the merged-tree run after
+carry lands those reads.
+
 ## Losses
 
 - No test ran on a merged tree (part 8+journal or carry+journal). Conflict resolutions are from merge-tree reading only.
@@ -410,6 +457,10 @@ stubs/ranking-stub (auto-extracted, unverified). Probe worktree logs each engine
 - Until 10d the runners exited 0 on any test failure; every earlier "rc=0" line is only as good as its receipt, which
   was read by hand each step. 10d fixed the runners (see "Step 10d").
 - 10b probes: remember and MCP search stop before A and C on journal, so A and C are proven at engine level only.
+- 10b C: the first full gate (tree 2df7d36f2b) had gate 3053 pass / 8 fail (test/shadow-adapter-identity.test.ts), guards
+  616 / 8, check:regen-all and verify rc 1, overall rc=1: src/shadow/adapter-digests.generated.ts was stale, because
+  page-ops.ts is a shadow adapter file. The receipt check named all four problems. The digests were regenerated and the
+  whole run repeated green (`evidence/s10b-c/run1-stale/`).
 
 ## Machine notes
 

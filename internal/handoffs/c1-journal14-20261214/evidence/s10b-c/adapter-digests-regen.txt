@@ -1,0 +1,2 @@
+wrote src/shadow/adapter-digests.generated.ts
+src/shadow/adapter-digests.generated.ts: up to date

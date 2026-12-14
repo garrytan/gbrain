@@ -38,3 +38,4 @@ test/engine-parity/c1-owner-host-stale.test.ts
 test/engine-parity/c1-held-pages.test.ts
 test/swap-report-known-order-lines.test.ts
 test/part7-unfenced-facts-collation-report.test.ts
+test/engine-parity/c1-caller-marker-reads.test.ts
