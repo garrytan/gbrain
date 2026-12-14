@@ -135,6 +135,72 @@ describe('C1 journal: hold marks on held pages and hits', () => {
     });
     return answers;
   });
+
+  // Two holds on one page whose paths sort one way by bytes and the other way under a linguistic collation: by bytes
+  // 'notes/B.md' (0x42) comes before 'notes/a.md' (0x61); en_US puts a before B. Rust and PGLite pick by bytes. Postgres
+  // orders by fingerprint under the column's collation, so on a non-C database it picks the other hold (the named
+  // byte-order difference in src/shadow/evidence.ts). The Postgres arm logs the collation, checks the hold that the
+  // collation gives, and returns the byte-order answer for the cross-arm comparison.
+  parityTest('two holds on one page whose paths sort differently by collation: Rust and PGLite keep byte order', {
+    methods: ['readSourceIncarnation', 'putPage', 'getPage', 'lockGitHoldSummary', 'writeGitHoldRow', 'adjustGitHoldSummary', 'readHeldCoverageRows', 'readHeldPageRows', 'readHeldHitRows'],
+  }, async (raw, backend) => {
+    const inc = (await raw.readSourceIncarnation('default'))!.incarnation;
+    const mixed = await raw.putPage('notes/mixed', page('Mixed'));
+    const revision = (await raw.getPage('notes/mixed'))?.knowledge_revision ?? null;
+    const hold = async (path: string, heldAt: string) => {
+      const record: GitHoldRecord = {
+        version: 1, source_id: 'default', incarnation: inc, path, source_path: path, slug: 'notes/mixed', page_id: Number(mixed.id),
+        code: 'invalid_frontmatter', message: 'line 1: bad key', upstream_version: 'v1', observed_at: heldAt,
+        run_id: 'run-1', mode: 'managed', meta: { attempts: 1 }, held_at: heldAt, updated_at: heldAt,
+      } as GitHoldRecord;
+      await raw.lockGitHoldSummary('default', inc);
+      await raw.writeGitHoldRow('default', inc, path, record);
+      await raw.adjustGitHoldSummary('default', inc, 1, { ...NONE, stale: 1 });
+    };
+    // Written opposite to byte order, so insertion order cannot pass for it.
+    await hold('notes/a.md', '2026-01-01T00:00:02.000Z');
+    await hold('notes/B.md', '2026-01-01T00:00:01.000Z');
+
+    const e = strict(raw);
+    const held = (await readHeldPages(e, [Number(mixed.id)])).get(Number(mixed.id));
+    const hits: Array<{ page_id: number; stale?: boolean | StaleHit }> = [{ page_id: Number(mixed.id) }];
+    const relevance = coverageRelevance(hits, 'zebra', [], new Set());
+    await stampHeldHits(e, hits, { sourceId: 'default' }, relevance);
+    const mark = hits[0]!.stale && typeof hits[0]!.stale === 'object' ? hits[0]!.stale : null;
+    const hitPaths = (await e.readHeldHitRows({ pageIds: [String(mixed.id)], sourceIds: ['default'], types: relevance.types, patterns: relevance.patterns }))
+      .flatMap(row => row.record ? [row.record.path] : []);
+    const answer = {
+      page: { path: held?.record.path ?? null, since: held?.record.held_at ?? null, revision: held?.revision === revision },
+      mark: { since: mark?.held_since ?? null, revision: mark?.last_indexed_revision === revision },
+      hitPaths,
+    };
+    const byBytes = {
+      page: { path: 'notes/B.md', since: '2026-01-01T00:00:01.000Z', revision: true },
+      mark: { since: '2026-01-01T00:00:01.000Z', revision: true },
+      hitPaths: ['notes/B.md', 'notes/a.md'],
+    };
+    if (backend === 'postgres') {
+      const sql = raw as unknown as { executeRaw<R>(q: string, params?: unknown[]): Promise<R[]> };
+      const [db] = await sql.executeRaw<{ datcollate: string; column_collation: string | null; a_first: boolean }>(
+        `SELECT d.datcollate,
+           (SELECT c.collation_name FROM information_schema.columns c WHERE c.table_name='op_checkpoints' AND c.column_name='fingerprint' LIMIT 1) AS column_collation,
+           ($1::text < $2::text) AS a_first
+         FROM pg_database d WHERE d.datname=current_database()`,
+        [`default:${inc}:notes/a.md`, `default:${inc}:notes/B.md`]);
+      console.log(`[postgres arm] c1-held-pages collation: datcollate=${db!.datcollate}, fingerprint column collation=${db!.column_collation ?? '(database default)'}, notes/a.md sorts first: ${db!.a_first}`);
+      if (db!.a_first) {
+        // A non-C database: Postgres picks by collation, the named byte-order difference.
+        expect(answer).toEqual({
+          page: { path: 'notes/a.md', since: '2026-01-01T00:00:02.000Z', revision: true },
+          mark: { since: '2026-01-01T00:00:02.000Z', revision: true },
+          hitPaths: ['notes/a.md', 'notes/B.md'],
+        });
+        return byBytes;
+      }
+    }
+    expect(answer).toEqual(byBytes);
+    return answer;
+  });
 });
 
 // The two reads moved behind engine members; their text and parameters must stay what held-reads.ts sent through executeRaw.
@@ -166,5 +232,5 @@ test('the held page and hit reads are the statements held-reads ran', async () =
 test('the Rust arm compares every C1 journal held-page case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-held-pages.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });

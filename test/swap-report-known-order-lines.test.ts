@@ -7,7 +7,8 @@ import { expect, test } from 'bun:test';
 import { renderEvidenceStatus, type EvidenceStatus } from '../src/shadow/evidence.ts';
 
 const BYTE_ORDER_LINE = '  Known Rust byte-order differences on non-C sources: scanUnfencedFactRows (entity_slug NULLS FIRST, id); '
-  + 'listPagesTitledIn (source_id, slug; LIMIT 50); listPoolUnbackedKeys (source_id, entity_slug; LIMIT); readHeldCoverageRows (source id).';
+  + 'listPagesTitledIn (source_id, slug; LIMIT 50); listPoolUnbackedKeys (source_id, entity_slug; LIMIT); readHeldCoverageRows (source id); '
+  + 'readHeldPageRows and readHeldHitRows (hold source id, incarnation, path; the first hold names a page).';
 const KEY_ORDER_LINE = '  Known Rust key-order difference (same rows, other key order): timeline --json prints the fresh-brain column order; '
   + 'a SQL brain created before v121 lists event_page_id where its table puts it.';
 
