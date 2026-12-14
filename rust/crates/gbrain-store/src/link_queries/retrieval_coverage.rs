@@ -299,18 +299,10 @@ fn embedding_held(read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
     if page.frontmatter.contains_key("embed_skip") {
         return Ok(false);
     }
-    let Some((state, reason)) = crate::page_embedding_budget::read_state_reason(read, page.id)?
-    else {
-        return Ok(false);
-    };
-    if state == "open" {
-        return Ok(false);
-    }
-    if matches!(
-        reason.as_deref(),
-        Some("archive_backfill" | "archive_open_day" | "call_import")
-    ) {
-        return Ok(true);
+    match crate::search::embedding_budget_hold(read, page.id)? {
+        crate::search::BudgetHold::None => return Ok(false),
+        crate::search::BudgetHold::AnySize => return Ok(true),
+        crate::search::BudgetHold::OverInlineLimit => {}
     }
     let bytes = match crate::page_body::segmented_reference(read, page.id)? {
         Some((_, bytes)) => bytes,
