@@ -335,3 +335,6 @@ Each line is a user-facing PR-body note in plain English. PGLite/Postgres SQL te
 - Large pages: a page over 1 MiB (truth plus timeline) refuses on Rust with `segmented_body_limit`.
 - Carry alone: Rust `gbrain put` needs the journal's typed fix for journal.ts:257 (assertPageRequestIdentity); carry ships after the journal lane.
 - 1d CROSS-ENTITY-DUP remote shape (EMBER-c1-102, pending build): on Rust the cross-entity duplicate read refuses for a remote caller with a typed refusal. Not reachable on the C1 path: owner-ipc/client.ts:319 refuses a remote write, so a remote remember never reaches the lookup.
+
+## PR-body notes, r10 (EMBER-c1-104 onward)
+- 0 STORE-BOUNDARIES (db4cf352bd): Rust store internals only, no user-visible change. The retrieval-coverage hold check now asks the search domain for the embedding-budget hold decision instead of importing a search-domain helper, so the store-crate boundary check passes again. Same hold rules as before; no allowlist row added. The design doc's derived import totals now match the live tree.
