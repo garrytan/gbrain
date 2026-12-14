@@ -25,6 +25,7 @@ import { join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/operations.ts';
 import { operationsByName } from '../src/core/operations.ts';
+import type { OperationError } from '../src/core/ops/contract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { createEngine } from '../src/core/engine-factory.ts';
 import { capabilityMissing } from '../src/core/rust-engine/errors.ts';
@@ -43,6 +44,12 @@ import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecy
 import { managedSyncAuthority } from '../src/core/persistence/sync-authority.ts';
 import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
 import { runImport } from '../src/commands/import.ts';
+import { leaveBrain, syncBrain } from '../src/core/shared-skills/membership.ts';
+import { embedStaleFacts } from '../src/core/embed-facts.ts';
+import { inspectCompanyBrain } from '../src/core/company-brain/inspection.ts';
+import { previewCompanyBrain } from '../src/core/company-brain/admission.ts';
+import { makeGitFixture } from './helpers/git-fixture.ts';
+import { execFileSync } from 'node:child_process';
 
 const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
@@ -346,6 +353,84 @@ describe('LW-1: a refused CLI write leaves no local writer behind', () => {
       const refused = await afterFirstWrite(true, 'cli', grant);
       expect(refused.writers).toEqual([]);
       expect(refused.result).toEqual({ sourceId: 'default', slug: 'notes/first', incarnation: refused.incarnation });
+    }, 120_000);
+
+    // EMBER-c1-086 must-fix 1: after a refused first write the writer is pending, not stored. Register compares its grant
+    // against the pending one, so a different grant refuses with master's writer_regrant_required and the same grant
+    // registers as master's idempotent register does.
+    test('after a refused first CLI write, register answers as it does with the writer row stored (different and same grant)', async () => {
+      const register = (params: Record<string, unknown>) => async (engine: BrainEngine) => {
+        try {
+          const out = await runPersistenceAdministration(engine, 'local_writer_register', { lane: 'cli', ...params });
+          return { ...out, id: typeof out.id };
+        } catch (error) {
+          const e = error as OperationError;
+          return { code: e.code, message: e.message, suggestion: e.suggestion };
+        }
+      };
+      const regrant = register({ scopes: ['read'] });
+      const stored = await afterFirstWrite(false, 'cli', regrant);
+      expect({ code: (stored.result as { code?: string }).code, writers: stored.writers }).toEqual({ code: 'writer_regrant_required', writers: ['cli'] });
+      const refused = await afterFirstWrite(true, 'cli', regrant);
+      expect({ result: refused.result, writers: refused.writers }).toEqual({ result: stored.result, writers: [] });
+      const same = register({});
+      const storedSame = await afterFirstWrite(false, 'cli', same);
+      expect({ registered: (storedSame.result as { registered?: boolean }).registered, writers: storedSame.writers }).toEqual({ registered: true, writers: ['cli'] });
+      const refusedSame = await afterFirstWrite(true, 'cli', same);
+      expect({ result: refusedSame.result, writers: refusedSame.writers }).toEqual({ result: storedSame.result, writers: ['cli'] });
+    }, 120_000);
+
+    // EMBER-c1-086 must-fix 2: the company-brain connect preview reports how many broad read grants already exist. A
+    // pending stdio writer with a wildcard read grant can read in this process, so it counts as master counted its row.
+    test('after a refused first stdio write, the company-brain preview counts that writer as a broad grant, as with the row stored', async () => {
+      const preview = async (engine: BrainEngine) => {
+        // The preview refuses a brain that holds pages under another schema; the stored control's page is removed first.
+        await engine.executeRaw('DELETE FROM pages');
+        const root = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-company-'));
+        await makeGitFixture(root);
+        mkdirSync(join(root, 'customers'));
+        writeFileSync(join(root, 'customers/account.md'), '---\ntype: customer\ntitle: Example Account\naudience: internal\n---\n# Example Account\nA synthetic account.\n');
+        execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-C', root, 'add', '.']);
+        execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-C', root, 'commit', '-qm', 'Synthetic source fixture']);
+        const plan = await inspectCompanyBrain({ path: root, profile: 'company-brain' });
+        try {
+          return (await previewCompanyBrain(engine, { brainId: 'company-example', sourceId: 'company-lw1', path: root, plan, remote: false })).policy;
+        } finally { rmSync(root, { recursive: true, force: true }); }
+      };
+      const stored = await afterFirstWrite(false, 'stdio', preview);
+      expect({ policy: stored.result, writers: stored.writers }).toMatchObject({ policy: { existingBroadGrants: 1 }, writers: ['stdio'] });
+      const refused = await afterFirstWrite(true, 'stdio', preview);
+      expect({ policy: refused.result, writers: refused.writers }).toEqual({ policy: stored.result, writers: [] });
+    }, 120_000);
+
+    // EMBER-c1-086 (iii a): fact backfill reads the verified writer's row to check its slug prefixes. After a refused first
+    // write that writer is pending; its pending grant is read, as master read the stored row, instead of refusing.
+    test('after a refused first CLI write, a fact backfill preview under that verified writer answers as with the row stored', async () => {
+      const preview = async (engine: BrainEngine) => {
+        try {
+          return await withVerifiedLocalRegistration(engine, await readLocalWriter(engine, 'cli'), () => embedStaleFacts(engine, { sourceId: 'default' }));
+        } catch (error) { return { code: (error as OperationError).code, message: (error as OperationError).message }; }
+      };
+      const stored = await afterFirstWrite(false, 'cli', preview);
+      expect({ dryRun: (stored.result as { dryRun?: boolean }).dryRun, writers: stored.writers }).toEqual({ dryRun: true, writers: ['cli'] });
+      const refused = await afterFirstWrite(true, 'cli', preview);
+      expect({ result: refused.result, writers: refused.writers }).toEqual({ result: stored.result, writers: [] });
+    }, 120_000);
+
+    // EMBER-c1-086 (iii a): leave_brain and sync_brain_skills read the CLI writer's member grant FOR SHARE. After a refused
+    // first write that writer is pending; they answer as master answers with the row stored (no enrollment of that writer).
+    test('after a refused first CLI write, leave_brain and sync_brain_skills answer as with the writer row stored', async () => {
+      const member = async (engine: BrainEngine) => {
+        const answer = async (call: () => Promise<unknown>) => {
+          try { return { ok: await call() }; } catch (error) { return { code: (error as OperationError).code, message: (error as OperationError).message }; }
+        };
+        const params = { installation_id: '00000000-0000-4000-8000-000000000001', enrollment_epoch: 1 };
+        return { epoch: typeof (await engine.executeRaw('SELECT serving_epoch FROM shared_skill_state WHERE singleton=1'))[0],
+          leave: await answer(() => leaveBrain(sqlCtx(engine), params)), sync: await answer(() => syncBrain(sqlCtx(engine), params)) };
+      };
+      const stored = await afterFirstWrite(false, 'cli', member);
+      const refused = await afterFirstWrite(true, 'cli', member);
+      expect({ result: refused.result, writers: refused.writers }).toEqual({ result: stored.result, writers: [] });
     }, 120_000);
 
     // EMBER-c1-085 1c: lockTopologyPrincipal reads the administering writer FOR SHARE. After a refused first write that

@@ -374,6 +374,12 @@ function pendingFor(engine: object): Map<string, PendingRegistration> {
   if (!pending) pendingRegistrations.set(key, pending = new Map());
   return pending;
 }
+/** This engine's pending registrations that have no stored row yet (LW-1): the writers master would have found stored. */
+export async function unstoredPendingWriters(engine: LocalWriterEngine): Promise<Array<{ id: string } & PendingRegistration>> {
+  const out: Array<{ id: string } & PendingRegistration> = [];
+  for (const [id, pending] of pendingFor(engine)) if (!await engine.readLocalWriterRow(id)) out.push({ id, ...pending });
+  return out;
+}
 /** The row a pending registration will insert, as the unlocked pre-admission reads see it; undefined when none is pending. */
 export function pendingWriterRow(engine: object, id: string): LocalWriterRow | undefined {
   const pending = pendingFor(engine).get(id);

@@ -12,7 +12,7 @@ import { isWriteRequestId } from './types.ts';
 import { writerDiagnostics } from './control.ts';
 import { acceptWriterTransfer, claimWorktree, getWorktreeBinding, humanManifestProgress, prepareWriterTransfer, readManagedMode, storedManifestScope, worktreeManifest, type StoredWorktreeManifest } from './ownership.ts';
 import { inspectPersistenceBrain } from './managed-mode.ts';
-import { currentVerifiedLocalWriter, persistenceHome, readLocalWriter, registerLocalWriter, revokeLocalWriter, type LocalGrant, existingHostIdFor } from './identity.ts';
+import { currentVerifiedLocalWriter, pendingWriterRow, persistenceHome, readLocalWriter, registerLocalWriter, revokeLocalWriter, type LocalGrant, existingHostIdFor } from './identity.ts';
 import type { PersistenceAdminOperation } from './admin-contract.ts';
 import { operationScopesAllowed } from '../scope.ts';
 import { assertWriterAdminState, requireWriterAdminIntent, writerAdminState, WRITER_INSPECTION_HINT } from './admin-intent.ts';
@@ -453,8 +453,9 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       try { existing = await readLocalWriter(engine, params.lane); }
       catch (error) { if (!(error instanceof OperationError && error.code === 'writer_registration_required')) throw error; }
       if (existing) {
-        const [row] = await engine.executeRaw<{ grant_ceiling: LocalGrant }>('SELECT grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid', [existing.id]);
-        // LW-1: a credential whose first write was refused in this process has no row yet; it registers like a new one.
+        const [stored] = await engine.executeRaw<{ grant_ceiling: LocalGrant }>('SELECT grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid', [existing.id]);
+        // LW-1: a credential whose first write was refused in this process is still pending; its pending grant is compared, as master compared the stored row.
+        const row = stored ?? pendingWriterRow(engine, existing.id);
         if (row && !sameGrant(row.grant_ceiling, grant)) {
           throw new OperationError('writer_regrant_required', 'This lane already has a different grant.', 'Use register --replace with the complete reviewed grant; the previous registration will be revoked.');
         }
