@@ -3892,6 +3892,18 @@ DO $rls$ BEGIN
 END $rls$;
 -- END GENERATED from src/core/learning/schema.ts (LEARNING_ITEMS_SCHEMA_SQL)
 
+-- Conversation facts publication clock (migration v351; src/core/facts/conversation-publication.ts): per conversation
+-- page, a counter every committed conversation facts publication of the page advances; a frozen entry's generation names it.
+CREATE TABLE IF NOT EXISTS conversation_publication_clock (
+  page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+  seq     BIGINT  NOT NULL CHECK (seq > 0)
+);
+DO $rls$ BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
+    ALTER TABLE conversation_publication_clock ENABLE ROW LEVEL SECURITY;
+  END IF;
+END $rls$;
+
 -- Last statement: pg_temp ends every gbrain function's pinned search_path (#7632), after any CREATE OR REPLACE above reset it.
 -- BEGIN GENERATED from src/core/function-search-path.ts (FUNCTION_SEARCH_PATH_HARDENING_SQL). Edit that file, then run: bun run build:schema
 DO $harden$
