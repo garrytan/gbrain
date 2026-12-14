@@ -1,5 +1,6 @@
 import type * as SourceArchiveSql from '../engine-sql/source-archive.ts';
 
+import type * as FenceAppendTrustSql from '../engine-sql/fence-append-trust.ts';
 import type * as TrustWithdrawalsSql from '../engine-sql/trust-withdrawals.ts';
 import type * as TrustWriteGateSql from '../engine-sql/trust-write-gate.ts';
 
@@ -10,6 +11,10 @@ export interface GovernanceMembers {
   moveFactWithdrawalSubject(sourceId: string, oldSlug: string, newSlug: string): Promise<void>;
   isFactWithdrawn(sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null): Promise<boolean>;
   hasCoveringFactWithdrawal(sourceId: string, visibility: string, factHash: string, claim: string, subject: string): Promise<boolean>;
+  /** The id, stored trust tier and write origin of the live page at (source, slug), or of the page with that id (deleted or not); null when there is none (trust/fence-append.ts). */
+  readPageTrustForFenceAppend(target: FenceAppendTrustSql.FenceAppendPageTarget): Promise<FenceAppendTrustSql.FenceAppendPageTrust | null>;
+  /** Sets a page's trust tier and write origin (JSON text, or null) back after a fence append, through the tier stamp: a raise needs a promotion that covers it. */
+  restorePageTrust(pageId: number, trustTier: string, writeOrigin: string | null): Promise<void>;
   /** The earliest withdrawal of each fence row of `claims` (fingerprint or v1 fingerprint, at its visibility, subject '*' or `subject`; any subject when null). No set order; [] for no claims. */
   listFactWithdrawalDates(sourceId: string, claims: readonly TrustWithdrawalsSql.WithdrawalClaimRow[], subject: string | null): Promise<TrustWithdrawalsSql.WithdrawalDateRow[]>;
   /** Records a withdrawal of `claim` (by its fingerprint) for `subject`, at `withdrawnAt` (an ISO time) or now; false when that withdrawal was already recorded. */

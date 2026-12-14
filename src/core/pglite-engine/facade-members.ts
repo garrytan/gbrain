@@ -127,6 +127,7 @@ import type { BrainEngine, PageTrustLookup, RowTrustLookup } from '../engine.ts'
 import type { SqlExecutor } from '../engine-sql/executor.ts';
 import * as syncReasonReadsImpl from '../engine-sql/sync-reason-reads.ts';
 import * as trustWithdrawalsImpl from '../engine-sql/trust-withdrawals.ts';
+import * as fenceAppendTrustImpl from '../engine-sql/fence-append-trust.ts';
 import * as beliefLedgerImpl from '../engine-sql/belief-ledger.ts';
 import * as beliefStateImpl from '../engine-sql/belief-state.ts';
 import * as beliefPurgeImpl from '../engine-sql/belief-purge.ts';
@@ -627,6 +628,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     continueDerivationSweep(sourceId: string, opts: purgeReceiptImpl.DerivationSweepOptions, limits: purgeReceiptImpl.DerivationSweepLimits, hooks?: purgeReceiptImpl.DerivationSweepHooks) { return runDerivationSweep(this, sourceId, opts, limits, hooks); }
     readPrivateOnlySlugs(slugs: readonly string[], scope?: pageVisibilityImpl.PrivateOnlySlugScope, opts?: { includeDeleted?: boolean }) { return pageVisibilityImpl.readPrivateOnlySlugs(this.untimedRead, slugs, scope, opts); }
     isFactWithdrawn(sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null) { return trustWithdrawalsImpl.isFactWithdrawn(unscopedExecutor(this.engineSql, 'trust: the withdrawn-claim check ran through executeRaw unscoped'), sourceId, visibility, claim, entitySlug, memberPage); }
+    readPageTrustForFenceAppend(target: fenceAppendTrustImpl.FenceAppendPageTarget) { return fenceAppendTrustImpl.readPageTrustForFenceAppend(this, target); }
+    restorePageTrust(pageId: number, trustTier: string, writeOrigin: string | null) { return fenceAppendTrustImpl.restorePageTrust(this, pageId, trustTier, writeOrigin); }
     listFactWithdrawalDates(sourceId: string, claims: readonly trustWithdrawalsImpl.WithdrawalClaimRow[], subject: string | null) { return trustWithdrawalsImpl.listFactWithdrawalDates(unscopedExecutor(this.engineSql, 'trust: the withdrawal and purge ledger read ran through executeRaw unscoped'), sourceId, claims, subject); }
     readPageHiddenFromCaller(sourceId: string, slug: string, opts: { policy: pageVisibilityImpl.PagePolicyPart }) { return pageVisibilityImpl.readPageHiddenFromCaller(unscopedExecutor(this.engineSql, 'page visibility: caller policy read ran unscoped through executeRaw'), sourceId, slug, opts); }
     readCallerPageAccess(pages: readonly { source_id: string; slug: string }[], opts: { policy: pageVisibilityImpl.PagePolicyPart }) { return pageVisibilityImpl.readCallerPageAccess(unscopedExecutor(this.engineSql, 'page visibility: caller policy read ran unscoped through executeRaw'), pages, opts); }

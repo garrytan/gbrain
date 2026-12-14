@@ -167,6 +167,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // Withdrawal fence check (engine-sql/withdrawal-fence.ts; SQL text pinned by test/withdrawal-fence-sql-pin.test.ts)
   'listFactWithdrawalDates',
   // Withdrawal dates a fence rewrite strikes rows with (engine-sql/trust-withdrawals.ts; pinned by test/fact-withdrawal-dates-sql-pin.test.ts)
+  'readPageTrustForFenceAppend', 'restorePageTrust',
+  // Page tier read and restore of a fence append (engine-sql/fence-append-trust.ts; pinned by test/fence-append-trust-sql-pin.test.ts)
   'listSegmentedPages', 'invalidateWithdrawnPages',
   // Withdrawal page statements (engine-sql/withdrawal-pages.ts; SQL text pinned by test/withdrawal-pages-sql-pin.test.ts)
   'listPagesTitledIn',

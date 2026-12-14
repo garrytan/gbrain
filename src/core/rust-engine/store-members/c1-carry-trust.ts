@@ -45,3 +45,31 @@ export const pageAwaitsRederive: Member<'pageAwaitsRederive'> = async (brain, pa
   if (!Number.isSafeInteger(pageId)) refuseMember('pageAwaitsRederive', 'a page id that is not an integer');
   return storeCall({ member: 'pageAwaitsRederive' }, () => brain.pageAwaitsRederive(pageId));
 };
+
+/**
+ * The fence append's trust read (engine-sql/fence-append-trust.ts): the id, stored tier and write origin of the live page
+ * at (source, slug), or of the page with that id, deleted or not. Served from the store's page trust rows
+ * (rust/crates/gbrain-store/src/cli_reads/import.rs `read_page_trust_rows`), whose by-key read keeps live pages only and
+ * whose by-id read keeps deleted ones too, as the two statements do. No `flagged` column is read, so a seeded store
+ * answers it too. An id that is not a non-negative integer names no page.
+ */
+export const readPageTrustForFenceAppend: Member<'readPageTrustForFenceAppend'> = async (brain, target) => {
+  const byId = 'id' in target;
+  if (byId && !(Number.isSafeInteger(target.id) && target.id >= 0)) return null;
+  const rows: Array<{ id: number; trust_tier: string; write_origin: unknown }> = await storeCall({ member: 'readPageTrustForFenceAppend' },
+    () => brain.readPageTrustRows(byId
+      ? { ids: [target.id], keys: [], includeDeleted: false }
+      : { ids: [], keys: [{ source_id: target.sourceId, slug: target.slug }], includeDeleted: false }));
+  const row = rows[0];
+  return row ? { id: Number(row.id), trust_tier: row.trust_tier, write_origin: row.write_origin ?? null } : null;
+};
+
+/**
+ * Sets a page's tier and origin back after a fence append (engine-sql/fence-append-trust.ts), through the store's trust
+ * stamp (rust/crates/gbrain-store/src/pages.rs `restore_page_trust`): a raise is kept only under a promotion that covers
+ * it. An id that is not a non-negative integer names no page, so nothing is written.
+ */
+export const restorePageTrust: Member<'restorePageTrust'> = async (brain, pageId, trustTier, writeOrigin) => {
+  if (!(Number.isSafeInteger(pageId) && pageId >= 0)) return;
+  await storeCall({ member: 'restorePageTrust' }, () => brain.restorePageTrust({ pageId, trustTier, writeOrigin }));
+};

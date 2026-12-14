@@ -385,6 +385,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // withdrawal_fence: the withdrawal check a prepared import runs on a malformed facts fence, and the dates it strikes
   // withdrawn rows with
   withdrawal_fence: ['hasWithdrawnFenceClaim', 'listFactWithdrawalDates'],
+  // fence_append_trust: the page tier read and restore a fence append keeps the page tier with (trust/fence-append.ts)
+  fence_append_trust: ['readPageTrustForFenceAppend', 'restorePageTrust'],
   import_guards: ['setWriteContext', 'beginSnapshotRead', 'ownsSchemaTables', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'readLocalWriterRow', 'insertLocalWriterRow',
     'readTransactionSettings', 'applyTransactionSettings', 'readLedgerSource', 'isFolderRestricted'],
   cycle_locks: ['releasePageEmbeddingLease', 'renewPageEmbeddingLease', 'takePageEmbeddingLease', 'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale'],
