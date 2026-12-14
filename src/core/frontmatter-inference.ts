@@ -274,6 +274,7 @@ export function extractTitleFromHeading(content: string): string | null {
  * @returns Inferred frontmatter fields
  */
 export function inferFrontmatter(relativePath: string, content: string): InferredFrontmatter {
+  relativePath = relativePath.replace(/\\/g, '/'); // a Windows import passes `people\x.md`; the rules below are written with `/`
   // Check if file already has frontmatter
   const firstNonEmpty = content.split('\n').find(l => l.trim().length > 0);
   if (firstNonEmpty?.trim() === '---') {
