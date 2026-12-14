@@ -304,8 +304,8 @@ jobs:
             exit 1
           fi
   # Pre-gate only: nightly-watch does not watch this workflow. scripts/engine-pregate-issue.ts updates the standing
-  # known-red issue only when the report proves the run failed on the known Rust refusal alone, and comments on the
-  # open issue for a repeated Rust import refusal alone; anything else, a missing report included, opens a new issue.
+  # known-red issue only when the report proves the run failed on the known Rust refusal alone; anything else, a
+  # missing report included, opens a new issue.
   issue:
     name: File the nightly issue
     needs: pregate
