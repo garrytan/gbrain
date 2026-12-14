@@ -148,7 +148,7 @@ for (const backend of testBackends()) describe(`[${backend}] importer trust foll
 
   for (const step of [{ name: 'a maintenance tag change with no request', run: maintenanceTag }, { name: 'a local tag change whose request was compacted', run: compactedLocalTag }]) {
     for (const w of writes) {
-      test(`remote ${w.name}, then ${step.name}: the page stays untrusted and keeps its first-ingest record`, async () => {
+      test(`remote ${w.name}, then ${step.name}: the page ${w.large ? 'is refused the write, stays as imported' : 'stays untrusted'} and keeps its first-ingest record`, async () => {
         const id = randomUUID().slice(0, 8);
         const slug = `conversations/sessions/2026-01-02-codex-${id}`;
         expect((await importer(slug, transcript(id, w.large ? LARGE : 'Short body.'))).status).toBe('imported');
@@ -156,10 +156,14 @@ for (const backend of testBackends()) describe(`[${backend}] importer trust foll
         const before = await firstIngest(slug);
         expect(before).toMatchObject({ source_kind: 'transcript:codex', ingested_via: VIA });
         expect(before.ingested_at).not.toBeNull();
-        await w.write(slug);
-        expect(await trust(slug)).toEqual(UNTRUSTED);
+        // A page stored in segments is changed only by the brain owner: the remote agent's write is refused, so nothing
+        // lowers the page's trust and the page stays as the importer wrote it.
+        const lowered = w.large ? TRUSTED : UNTRUSTED;
+        if (w.large) await expect(w.write(slug)).rejects.toThrow('segmented_page_owner_only');
+        else await w.write(slug);
+        expect(await trust(slug)).toEqual(lowered);
         await step.run(slug);
-        expect(await trust(slug)).toEqual(UNTRUSTED);
+        expect(await trust(slug)).toEqual(lowered);
         expect(await firstIngest(slug)).toEqual(before);
         // The importer writing the page again takes it back.
         expect((await importer(slug, transcript(id, 'Short body, imported again.'))).status).toBe('imported');
