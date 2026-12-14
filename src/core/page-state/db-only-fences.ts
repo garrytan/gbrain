@@ -211,7 +211,7 @@ export function extractAndStripManagedFences(
   return { stripped: stripCollectedSpans(text, disjoint), spans: disjoint, unbalancedKinds };
 }
 
-function normalizeForOutsideFenceComparison(text: string): string {
+export function normalizeForOutsideFenceComparison(text: string): string {
   const trimmed = text.replace(/^(?:\r?\n)+/, '').replace(/(?:\r?\n)+$/, '');
   const codeAt = unclosedCodeFenceStart(trimmed);
   if (codeAt > 0) {
@@ -226,7 +226,7 @@ function formatSpan(span: ExtractedFenceSpan, bodyEndingHeading: string | null):
   return `${span.headingLine}\n\n${span.block}`;
 }
 
-function appendExtractedFences(body: string, spans: readonly ExtractedFenceSpan[]): string {
+export function appendExtractedFences(body: string, spans: readonly ExtractedFenceSpan[]): string {
   if (spans.length === 0) return body;
   const codeAt = unclosedCodeFenceStart(body);
   const head = (codeAt === -1 ? body : body.slice(0, codeAt)).replace(/(?:\r?\n)+$/, '');

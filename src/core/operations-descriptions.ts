@@ -284,7 +284,7 @@ const DYNAMIC_TOOL_DESCRIPTIONS: Readonly<Record<string, (c: CallableToolPredica
     return 'Facts by entity, since or session_id' + (c('query') ? '; `query` also searches pages' : '') + '. Remote: world facts only.' + (tail.length ? ' ' + tail.join('; ') + '.' : '');
   },
   remember: c =>
-    'Save {fact, provenance (required), `entity` (subject' + (c('recall') ? '; recall needs it' : '') + ')} or items[]. Branch on `status`' + (c('get_write_request') ? '; write_pending: poll get_write_request' : '') + '.',
+    'Save {fact, provenance, `entity`} or items[]. Skip no-change/meta. Update: new value + replaces. ' + (c('get_write_request') ? '`status` write_pending: poll get_write_request.' : 'Branch on `status`.'),
   entity: c =>
     'Entity card, zero LLM. Fetch page before stating status/dates. Miss: found:false with near matches (create_safety).' +
     (c('recall') ? ' Facts: recall.' : ''),

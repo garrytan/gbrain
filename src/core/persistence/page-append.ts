@@ -34,6 +34,8 @@ import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { LINKS_FENCE_BEGIN, LINKS_FENCE_END } from '../links-fence.ts';
 import { bareTimelineSectionLine, FENCE_TOGGLE_RE, isBareTimelineHeading, parseMarkdown, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { buildContentFlagMarker, CONTENT_FLAG_KEY, isQuarantined } from '../quarantine.ts';
+import { isEmbedSkipped } from '../embed-skip.ts';
+import { contentWarningForSize } from './content-warning.ts';
 import { sizeStateField } from '../page-embedding-budget.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
@@ -468,7 +470,8 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
   const trust = pageWriteTrust(row, frontmatter);
   assertNotLoweringTrust(row, trust, storedTier);
   const gateTrust = pageGateTrust(row, trust, storedTier);
-  const gateConfig = (await loadImportSanityConfig(engine)).writeGate ?? DEFAULT_WRITE_GATE_CONFIG;
+  const sanityCfg = await loadImportSanityConfig(engine);
+  const gateConfig = sanityCfg.writeGate ?? DEFAULT_WRITE_GATE_CONFIG;
   if (gateTrust?.tier === 'external_untrusted' && writeGateApplies(gateTrust.tier, gateConfig)) return null;
   const pageId = Number(stored.page.id);
   const page = await splicePage(engine, pageId);
@@ -512,12 +515,20 @@ export async function prepareSegmentedSpliceMutation(engine: BrainEngine, row: W
         if (applied.complete) await sealSegmentedPage(tx, pageId);
         if (gate) await recordPageGateReceipt(tx, { slug: row.slug, sourceId: row.source_id, assessment: gate, requestId: row.id });
         const gateOutcome = gateField(gate, `p:${row.source_id}/${row.slug}`, null);
+        const contentWarning = quarantined ? undefined : contentWarningForSize(prepared.body.body_bytes, {
+          disabled: sanityCfg.disabled,
+          bytesWarn: sanityCfg.cs.bytes_warn,
+          bytesBlock: sanityCfg.cs.bytes_block,
+          defaultBytesBlock: policy.maxBytes,
+          embedSkipped: isEmbedSkipped(frontmatter),
+        });
         const [after] = await tx.executeRaw<{ body_bytes: string }>('SELECT body_bytes::text AS body_bytes FROM pages WHERE id=$1', [pageId]);
         return { ...remoteLinkHint(row), status: 'created_or_updated', slug: row.slug, source_id: row.source_id, chunks: prepared.rows.chunks, noop: false,
           searchable: quarantined ? false : applied.complete ? true : 'pending', ...(applied.complete ? {} : { projection: 'pending' }),
           ...(splice.rescanned ? { rescanned: true } : {}), ...(lowered ? { trust_lowered: lowered } : {}),
           body_bytes: Number(after?.body_bytes ?? prepared.body.body_bytes), chunks_new: prepared.rows.chunks, ...built.outcome,
           ...await sizeStateField(tx, row.source_id, row.slug, { body_storage: 'segmented', body_bytes: prepared.body.body_bytes, frontmatter }),
+          ...(contentWarning ? { content_warning: contentWarning } : {}),
           ...(gateOutcome ? { gate: gateOutcome } : {}) };
       },
       afterCommit: async target => {

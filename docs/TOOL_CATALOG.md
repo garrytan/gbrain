@@ -197,7 +197,7 @@ Every non-localOnly operation on the MCP surface: 199 tools across 32 areas. **S
 | `entity` | Entity card, zero LLM. | read | yes |  |
 | `forget` | Expire a fact by fact_id (not slug). | write | yes |  |
 | `recall` | Facts by entity, since or session_id; `query` also searches pages. | read | yes |  |
-| `remember` | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. | write | yes |  |
+| `remember` | Save {fact, provenance, `entity`} or items[]. | write | yes |  |
 | `synthesize` | [EXPENSIVE / SLOW: LLM calls] Cited answer to a broad question across pages. | read | yes |  |
 
 ## onboarding

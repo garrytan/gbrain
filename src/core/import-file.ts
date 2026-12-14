@@ -73,6 +73,8 @@ import { bodyUnread, pageBodySegmentedError } from './page-body/page-shape.ts';
 import { carryStoredDbOnlyLabels, preserveDbOnlyBodyFences, unbalancedStoredFenceRefusal } from './page-state/db-only-fences.ts';
 import { isImportDbOnlySlug } from './persistence/source-storage.ts';
 import { mergeHiddenFactRows } from './import-hidden-rows.ts';
+import type { ContentWarning } from './persistence/content-warning.ts';
+import { preserveOmittedFactsFence } from './facts/preserve-put-fences.ts';
 import { abortSegmentedStaging, bodyStorageOf, demoteSegmentedPage, materializedPage, materializedSnapshot, sealSegmentedPage, stageSegmentedImport,
   stringWriteStorage, type SegmentedImport } from './persistence/segmented-apply.ts';
 import type { SegmentedStagingOwner } from './page-body/ingest.ts';
@@ -116,11 +118,13 @@ export interface ImportResult {
   quarantined?: boolean;
   /** GST-3064: private fact rows a remote write left out or reworded, kept as stored, and its reworded rows stored beside them. */
   privateRowsKept?: { count: number; renumbered: number };
+  factsFencePreserved?: boolean;
   /** True when the page landed with a `content_flag` marker (fuzzy
    *  markup-heavy or oversize — stays searchable, agent warned). */
   flagged?: boolean;
   /** Which flag tier fired, when `flagged` (`instruction_like`: the #5575 write gate). */
   flag_reason?: 'markup_heavy' | 'oversized' | 'instruction_like';
+  content_warning?: ContentWarning;
   gate?: WriteGateAssessment; // #5575: the write-gate assessment, when the caller passed writeGate
   /** Wave B: whether search sees a segmented write on return (searchable.ts), outside the coordinator or through a managed import. */
   searchable?: boolean | 'pending';
@@ -334,6 +338,7 @@ export async function importFromContent(
     expectedBaseRevision?: string | null;
     /** #11182: `storage.db_only` file imports preserve omitted managed fences (`## Takes`/`## Facts`/`## Links`) from the stored DB page. */
     preserveDbOnlyFences?: boolean;
+    preserveRemoteFactsFence?: boolean;
     onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void;
   } & ImportFenceOptions = {},
 ): Promise<ImportResult> {
@@ -440,22 +445,8 @@ export async function importFromContent(
       return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
     }
 
-    // #2044 / #4548: remote get_page/fetch intentionally strip non-'world'
-    // facts rows before an untrusted caller ever sees them. A documented
-    // get_page -> edit -> put_page round-trip therefore arrives MISSING rows
-    // the caller structurally could never have seen — their absence is not an
-    // intentional delete. Restore exactly those rows via the row-level,
-    // visibility-aware merge (restoreHiddenFactRows): world-visible rows the
-    // caller saw in full are never restored, so a legitimate edit/deletion of
-    // a visible row — including deleting a pure-world fence outright — is
-    // honored as written (#4554). Trusted local writers see everything, so
-    // the merge never fires for them.
-    // The same hazard covers the `timeline` column (#4546): a Facts fence
-    // below the `<!-- timeline -->` sentinel is a normal placement, and #4547
-    // strips its non-'world' rows for remote readers too — so a round-trip
-    // write-back arrives missing those rows as well. Each column merges
-    // against its own existing counterpart (fences don't migrate between
-    // columns here; splitBody keeps them where the caller wrote them).
+    // #2044 / #4548: a supplied fence edits visible rows but restores rows hidden from remote reads.
+    // A remote prose update omitting the entire fence keeps both kinds of rows in their original sections.
     // #6188 (E7): Tier 1 in place before the hidden-row merge and withdrawal preservation; the hash covers the normalized body.
     const fences = await applyImportFences({ engine, sourceId: sourceId ?? 'default', slug, mode: opts.fences ?? 'lenient', screened: opts.fenceScreen, screen, parsed, activePack: opts.activePack, remote: opts.remote === true, existing });
     if (fences.refused) return fences.refused;
@@ -463,9 +454,12 @@ export async function importFromContent(
       ? preserveDbOnlyBodyFences({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: existing.compiled_truth, tail: existing.timeline ?? '' }) : null;
     if (carried?.unbalancedKinds.length) return unbalancedStoredFenceRefusal(slug, carried.unbalancedKinds);
     if (carried) { parsed.compiled_truth = carried.body; parsed.timeline = carried.tail; }
-    const kept = opts.remote === true && existing && !(carried?.preservedKinds.includes('facts') && !carried.unbalancedKinds.includes('facts'))
+    const preservedFacts = opts.preserveRemoteFactsFence === true && existing && !existing.deleted_at && !bodyUnread(existing) && !carried?.preservedKinds.includes('facts')
+      ? preserveOmittedFactsFence({ body: parsed.compiled_truth, tail: parsed.timeline }, { body: existing.compiled_truth, tail: existing.timeline ?? '' }, slug) : null;
+    if (preservedFacts?.preserved) { parsed.compiled_truth = preservedFacts.body; parsed.timeline = preservedFacts.tail; }
+    const kept = opts.remote === true && existing && !carried?.preservedKinds.includes('facts') && !preservedFacts?.preserved
       ? await mergeHiddenFactRows(engine, slug, parsed, existing, opts.restoreHeldRows) : null;
-    const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}) };
+    const fenceFields = { ...fences.fields, ...(kept?.count ? { privateRowsKept: kept } : {}), ...(preservedFacts?.preserved ? { factsFencePreserved: true } : {}) };
     const { assertPreparedFactWithdrawals, preserveWithdrawnFenceRows } = await import('./facts/withdrawal.ts');
     parsed.compiled_truth = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed.compiled_truth, slug)).trim();
     parsed.timeline = (await preserveWithdrawnFenceRows(engine, sourceId ?? 'default', parsed.timeline, slug)).trim();
@@ -872,7 +866,7 @@ export async function importFromContent(
     if (opts.prepare) return opts.prepare({
       slug, parsedPage, observedRevision: (existing as (typeof existing & { knowledge_revision?: string }) | null)?.knowledge_revision ?? null,
       noop: false, contentHash: hash, result: { slug, status: 'imported', chunks: segmented ? segmented.prepared.rows.chunks : chunks.length, parsedPage,
-        ...(pageQuarantined ? { quarantined: true } : {}), ...(pageFlagged ? { flagged: true, flag_reason: pageFlagReason } : {}), ...(disposition.gate ? { gate: disposition.gate } : {}), ...fenceFields },
+        ...(pageQuarantined ? { quarantined: true } : {}), ...(pageFlagged ? { flagged: true, flag_reason: pageFlagReason } : {}), ...(disposition.contentWarning ? { content_warning: disposition.contentWarning } : {}), ...(disposition.gate ? { gate: disposition.gate } : {}), ...fenceFields },
       validate: tx => assertPreparedFactWithdrawals(tx, txOpts.sourceId, parsed.compiled_truth, parsed.timeline || '', slug),
       apply: applyPrepared, ...(segmented ? { afterCommit: async (target: BrainEngine) => { await segmented.afterCommit(target); }, segmented }
         : opts.boundedChunkWrites ? { afterCommit: async (target: BrainEngine) => { if (chunkReplacementDeferred) await continueDeferredProjection(target, txOpts.sourceId, slug); } } : {}),
@@ -918,7 +912,7 @@ export async function importFromContent(
       chunks: segmented ? segmented.prepared.rows.chunks : chunks.length,
       parsedPage,
       ...(pageQuarantined ? { quarantined: true } : {}),
-      ...(pageFlagged ? { flagged: true, flag_reason: pageFlagReason } : {}),
+      ...(pageFlagged ? { flagged: true, flag_reason: pageFlagReason } : {}), ...(disposition.contentWarning ? { content_warning: disposition.contentWarning } : {}),
       ...(typeWarning ? { type_warning: typeWarning } : {}),
       ...(embeddingDeferred ? { embedding_deferred: true } : {}), ...fenceFields, ...(searchable !== undefined ? { searchable } : {}),
     };

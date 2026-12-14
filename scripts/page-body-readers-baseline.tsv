@@ -321,6 +321,7 @@ src/core/facts/file-body-guard.ts	storedBodyUnchanged	field	SEGW	compares the in
 src/core/facts/forget.ts	forgetFactInFence	call:contentHash	META	inline pages only
 src/core/facts/forget.ts	forgetFactInFence	call:refreshPageBody	SEGW	assertInlineBody first
 src/core/facts/forget.ts	forgetFactInFence	field	SEGW	assertInlineBody before the DB strike/mirror (best-effort: the withdrawal record stays authoritative)
+src/core/facts/preserve-put-fences.ts	assertForcedFactsFenceUnchanged	field	SEGW	prepareInlineOrSegmentedMutation checks !bodyUnread on the materialized snapshot before comparing the stored fences to the parsed replacement
 src/core/facts/proposal-supersede.ts	acceptUnmanaged	field	SEGW	mirrorBody refuses a segmented page before the file publish
 src/core/facts/proposal-supersede.ts	mirrorBody	call:contentHash	META	inline pages only
 src/core/facts/proposal-supersede.ts	mirrorBody	call:refreshPageBody	SEGW	assertInlineBody first

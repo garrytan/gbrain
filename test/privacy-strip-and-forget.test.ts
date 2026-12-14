@@ -21,6 +21,7 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { chunkText } from '../src/core/chunkers/recursive.ts';
 import { forgetFactInFence } from '../src/core/facts/forget.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../src/core/facts-fence.ts';
+import { emptyFenceBlock } from '../src/core/generations/fence.ts';
 import { operations } from '../src/core/operations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 
@@ -442,10 +443,8 @@ describe('#4548 row-level visibility-aware fence merge (remote write-back)', () 
 });
 
 // ─────────────────────────────────────────────────────────────────
-// #4554: a fully-visible world-only fence deletion is a legitimate edit —
-// under the row-level merge it stays deleted (no whole-block resurrection),
-// and the old "#2044 restoration ... may have genuinely deleted" warn
-// (#4555) no longer misfires: nothing world-visible is ever restored.
+// #4554: explicit deletions stay deleted; omitting a managed fence on a
+// remote prose update keeps it in place. Neither triggers a #2044 warning.
 // ─────────────────────────────────────────────────────────────────
 
 describe('#4554 world-only fence deletion honored (no resurrection, no misfiring warn)', () => {
@@ -467,7 +466,7 @@ describe('#4554 world-only fence deletion honored (no resurrection, no misfiring
   } });
   const getPageOp = () => operations.find((o) => o.name === 'get_page')!;
 
-  test('deleting a world-only fence over remote round-trip: deletion sticks, no restoration warn fires', async () => {
+  test('remote prose edits keep a world-only fence; an explicit empty fence retires it without a warning or hold', async () => {
     const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const slug = 'people/p2-worldonly-honored';
@@ -483,17 +482,21 @@ describe('#4554 world-only fence deletion honored (no resurrection, no misfiring
       const body = remote.content ?? '';
       const factsHeadingIdx = body.indexOf('## Facts');
       const fenceEndIdx = body.indexOf(FACTS_FENCE_END) + FACTS_FENCE_END.length;
-      const edited = body.slice(0, factsHeadingIdx).replace('Some text.', 'Some text, fence removed.')
-        + body.slice(fenceEndIdx);
+      const edited = body.slice(0, factsHeadingIdx).replace('Some text.', 'Some text, edited.');
+      const check = async (present: boolean) => {
+        const raw = await engine.getPage(slug, { sourceId: 'default' });
+        expect(raw?.compiled_truth.includes('WORLD_ONLY_P2_FACT')).toBe(present);
+        expect(await engine.executeRaw(`SELECT fact FROM facts WHERE source_id='default' AND source_markdown_slug=$1
+          AND expired_at IS NULL`, [slug])).toEqual(present ? [{ fact: 'WORLD_ONLY_P2_FACT' }] : []);
+        expect(await engine.executeRaw(`SELECT kind FROM derived_generations WHERE source_id='default' AND owner_key=$1
+          AND state='held' AND held_reason='fence_absent'`, [`page:${slug}`])).toEqual([]);
+        expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('#2044'))).toBe(false);
+      };
       warnSpy.mockClear();
-      await putPageOp().handler(makeCtx({ remote: true }), { slug, content: edited });
-
-      // The caller saw the whole fence and chose to remove it — honored.
-      const raw = await engine.getPage(slug, { sourceId: 'default' });
-      expect((raw?.compiled_truth ?? '')).not.toContain('WORLD_ONLY_P2_FACT');
-      // And no "#2044 restoration"/"#2044" warn misfires about it.
-      const anyWarning = warnSpy.mock.calls.some((c) => String(c[0]).includes('#2044'));
-      expect(anyWarning).toBe(false);
+      await putPageOp().handler(makeCtx({ remote: true }), { slug, content: edited + body.slice(fenceEndIdx) });
+      await check(true);
+      await putPageOp().handler(makeCtx({ remote: true }), { slug, content: edited + emptyFenceBlock('facts') + body.slice(fenceEndIdx) });
+      await check(false);
     } finally {
       warnSpy.mockRestore();
     }

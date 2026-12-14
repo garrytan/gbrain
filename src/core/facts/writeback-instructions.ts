@@ -47,9 +47,9 @@ export function buildAmbientWritebackSection(opts: AmbientWritebackOpts): string
     ? 'Save the durable, notable ones: preferences, corrections, decisions, commitments, relationships, and project-state changes.'
     : 'Save every direct factual statement the user makes — still excluding operational chatter, assistant-generated content, secrets or credentials, and quoted third-party material.';
   const multiFact = opts.extractFactsAvailable === true
-    ? 'For a raw turn carrying several facts, submit the turn text once through extract_facts instead of many remember calls.'
+    ? 'For a raw turn carrying several new facts, submit the turn text once through extract_facts instead of many remember calls (use remember with replaces for updates to existing facts).'
     : opts.extractFactsAvailable === 'unknown'
-      ? 'For a raw turn carrying several facts, submit the turn text once through extract_facts when that tool is in your tool list; otherwise distill them yourself and call remember once per claim.'
+      ? 'For a raw turn carrying several new facts, submit the turn text once through extract_facts when that tool is in your tool list (use remember with replaces for updates to existing facts); otherwise distill them yourself and call remember once per claim.'
       : 'When a turn carries several facts, distill them yourself and call remember once per claim.';
   // Surface-honest like the multi-fact line: only warn about extract_facts'
   // missing ttl parameter when the tool may actually be advertised.
@@ -64,8 +64,8 @@ export function buildAmbientWritebackSection(opts: AmbientWritebackOpts): string
     ? 'Pass visibility: "world" explicitly on every save. "world" means readable by agents authorized on THIS brain — not the public internet. Never widen a private fact on your own.'
     : 'Pass visibility: "private" explicitly on every save — this brain\'s operator keeps facts private by default (omitting visibility would silently widen: remember defaults to world). Private facts are readable by the local CLI only, not by remote sessions: you, and every other MCP or HTTP session, cannot recall or forget a fact you save as private. Never widen to world on your own.';
   const lookupLine = opts.recallAvailable === false
-    ? 'Avoid saving a duplicate of a claim already covered in this conversation; when updating a known fact on the same entity, pass its id as replaces.'
-    : "Look up first: call recall on the claim without entity so copies filed under another entity appear. Skip only if the target write source already stores the same claim for the same subject; if it changed in that source, pass the old fact's id as replaces (same entity), or save the new one and forget an obsolete entity-scoped copy.";
+    ? "Avoid saving a duplicate of a claim already covered in this conversation; if nothing changed, save nothing. When a literal or value changed on the same entity, save ONLY the new current claim (never embed the superseded old value, even negated) and pass the old fact's id as replaces."
+    : "Look up first: call recall on the claim without entity so copies filed under another entity appear. Skip if nothing changed or the target write source already stores the same claim for the same subject; when a value or literal changed in that source, save ONLY the new current claim (never embed the superseded old value, even negated) and pass the old fact's id as replaces (same entity), or save the new one and forget an obsolete entity-scoped copy.";
   const header = opts.origin === 'conversation'
     ? `Memory writeback for the rest of this conversation (the user asked for it — mode: ${opts.mode}):`
     : `Ambient memory writeback (enabled by this brain's operator — mode: ${opts.mode}):`;
@@ -78,7 +78,7 @@ export function buildAmbientWritebackSection(opts: AmbientWritebackOpts): string
 6. Durable facts (preferences, corrections, decisions, commitments, relationships, project state): omit ttl — they never expire.
 7. Transient facts (current health, location, travel, mood, near-term schedule): ${transientLine}
 8. Skip: greetings, acknowledgements, questions that carry no new facts, tool output, quoted third-party material, and pasted or imported text — unless the user explicitly asks you to remember it.
-9. Never store your own inference, diagnosis, speculation, or interpretation as a user fact. Never store raw transcripts.
+9. Never store your own inference, diagnosis, speculation, or interpretation as a user fact, and never store no-change or negative meta-facts ("no change", "still true", "nothing new", "already saved", or empty status checks; real negative user facts like "does not eat meat" are fine). Never store raw transcripts.
 10. ${visibilityLine}
 11. Stay within the authenticated brain and source scope; write nowhere else.
 12. Write silently — no routine "saved to memory" receipts; mention memory only when the user asks.`;
