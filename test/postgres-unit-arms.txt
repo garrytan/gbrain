@@ -586,6 +586,7 @@ test/hidden-citation-forced-cut.test.ts
 test/hidden-citation-hybrid-search.test.ts
 test/hidden-citation-image-op.serial.test.ts
 test/hidden-citation-inline-and-markers.test.ts
+test/hidden-citation-keyword-handle-score.test.ts
 test/hidden-citation-keyword-recall.test.ts
 test/hidden-citation-known-as-of.test.ts
 test/hidden-citation-owner-ipc-keyword.test.ts
@@ -1149,6 +1150,8 @@ test/search/rerank-gate-telemetry.test.ts
 test/secret-store-backup.test.ts
 test/secret-store-purge.test.ts
 test/secret-store.test.ts
+test/section-edit-hidden-heading.test.ts
+test/segmented-owner-only.test.ts
 test/segmented-untiled-hold-gst1209.test.ts
 test/serve-head-watcher-managed.serial.test.ts
 test/serve-http-access.test.ts
