@@ -67,7 +67,7 @@ for (const kind of testBackends()) {
       // Citation state cannot be carried across segment cuts for a reader who cannot open the cited
       // page, so every partial read of such a page is refused with the typed code, never leaked.
       expect({ error: u.error, code: codeOf(u.text), leak: u.text.includes(SECRET) || u.text.includes(DETAIL) })
-        .toEqual({ error: true, code: 'body_hidden_citation', leak: false });
+        .toEqual({ error: true, code: 'segmented_page_owner_only', leak: false });
     }, 180_000);
   }
 
@@ -85,7 +85,7 @@ for (const kind of testBackends()) {
       const before = await revision(parent);
       const u = await call(engine, unlisted, 'edit_page', { slug: parent, expected_revision: before, ...params });
       expect({ error: u.error, code: codeOf(u.text), leak: u.text.includes(SECRET) || u.text.includes(DETAIL), diff: /"diff"|@@/.test(u.text) })
-        .toEqual({ error: true, code: 'edit_protected_span', leak: false, diff: false });
+        .toEqual({ error: true, code: 'segmented_page_owner_only', leak: false, diff: false });
       expect(await revision(parent)).toBe(before);
     }, 180_000);
   }

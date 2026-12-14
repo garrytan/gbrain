@@ -2,7 +2,8 @@
  * #10002: remote get_versions of a page with one segmented version whose generation rows no longer tile (a page
  * repair segmented-tiling republished keeps its damaged generation as a version by reference).
  * Protects: the list still returns every version; the unreadable one is flagged body_unreadable with no size and no
- * body_ref, the readable ones keep total_bytes / body_ref, and the live page reads as before.
+ * body_ref, the readable ones keep total_bytes / body_ref, and the live page reads as before, for the brain owner. A reader
+ * who is not the owner is told no size, ref or flag of any segmented version.
  * Fails when: one unreadable version refuses the whole list with page_body_rows_unreadable.
  * PGLite.
  */
@@ -14,6 +15,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import { conversationBody } from '../helpers/conversation-page.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
 const home = mkdtempSync(join(tmpdir(), 'gbrain-untiled-version-'));
@@ -41,9 +43,17 @@ test('remote get_versions lists a version whose generation rows do not tile, fla
   expect(removed).toHaveLength(1);
 
   const remote = { engine, config: { engine: 'pglite' }, logger, dryRun: false, remote: true, transport: 'stdio', takesHoldersAllowList: ['world'] } as never;
+  const listAs = (owner: boolean, include_body: boolean) => withCallerAccess(owner ? { owner: true } : {}, () =>
+    operationsByName.get_versions!.handler(remote, { slug: SLUG, include_body })) as Promise<Array<Record<string, unknown>>>;
   for (const include_body of [false, true]) {
-    const listed = await operationsByName.get_versions!.handler(remote, { slug: SLUG, include_body }) as Array<Record<string, unknown>>;
+    // A reader who is not the brain owner is told nothing of a segmented version's body: no size, no ref, and no flag
+    // that tells the unreadable version from the readable one.
+    for (const v of await listAs(false, include_body)) {
+      for (const key of ['body_unreadable', 'total_bytes', 'body_bytes', 'body_ref']) expect(v).not.toHaveProperty(key);
+    }
+    const listed = await listAs(true, include_body);
     expect(listed.map(v => Number(v.id)).sort()).toEqual(versions.map(v => Number(v.id)).sort());
+    expect((await listAs(false, include_body)).map(v => Number(v.id)).sort()).toEqual(versions.map(v => Number(v.id)).sort());
     const bad = listed.find(v => Number(v.id) === Number(damaged.id))!;
     const good = listed.find(v => Number(v.id) === Number(versions[1]!.id))!;
     expect(bad).toMatchObject({ body_unreadable: true });
@@ -56,6 +66,6 @@ test('remote get_versions lists a version whose generation rows do not tile, fla
   }
   const local = await operationsByName.get_versions!.handler({ engine, config: { engine: 'pglite' }, logger, dryRun: false, remote: false } as never, { slug: SLUG }) as unknown[];
   expect(local).toHaveLength(2);
-  const live = await operationsByName.get_page!.handler(remote, { slug: SLUG, max_bytes: 1024 }).then(() => 'read', (error: { code?: string }) => error.code);
+  const live = await withCallerAccess({ owner: true }, () => operationsByName.get_page!.handler(remote, { slug: SLUG, max_bytes: 1024 })).then(() => 'read', (error: { code?: string }) => error.code);
   expect(live).not.toBe('page_body_rows_unreadable');
 }), 300_000);

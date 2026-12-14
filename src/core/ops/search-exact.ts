@@ -18,7 +18,7 @@ import type { BrainEngine } from '../engine.ts';
 import { heldFenceLines } from '../eligibility/stamp.ts';
 import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { readsAsRemote } from '../access/read-audience.ts';
+import { readsAsNonOwner, readsAsRemote } from '../access/read-audience.ts';
 
 const TYPE_NAME = /^[A-Za-z0-9_.:/-]+$/;
 
@@ -66,6 +66,12 @@ async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, ma
   });
 }
 
+/** The slug, source and body storage of each of these pages, by page id. */
+async function pageRefs(ctx: OperationContext, ids: number[]): Promise<Map<number, { id: unknown; slug: string; source_id: string; body_storage: string | null }>> {
+  return new Map((await ctx.engine.executeRaw<{ id: unknown; slug: string; source_id: string; body_storage: string | null }>(
+    'SELECT id, slug, source_id, body_storage FROM pages WHERE id = ANY($1)', [ids])).map(r => [Number(r.id), r] as const));
+}
+
 /**
  * C3-4: a snippet cut from a citation block naming a page this remote caller cannot read discloses that
  * page's text. Each snippet is re-cut to the text its page shows this caller (visibleCanon +
@@ -76,8 +82,7 @@ async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, ma
 async function withoutHiddenExactSnippets(ctx: OperationContext, matches: ExactMatch[], find: (text: string) => [number, number] | null): Promise<ExactMatch[]> {
   if (!matches.length) return matches;
   const ids = [...new Set(matches.map(m => m.page_id))];
-  const refs = new Map((await ctx.engine.executeRaw<{ id: unknown; slug: string; source_id: string; body_storage: string | null }>(
-    'SELECT id, slug, source_id, body_storage FROM pages WHERE id = ANY($1)', [ids])).map(r => [Number(r.id), r] as const));
+  const refs = await pageRefs(ctx, ids);
   const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('./timeline-quote.ts');
   const canons = new Map<number, { canon: string[]; hasHidden: boolean }>();
   const out: ExactMatch[] = [];
@@ -85,9 +90,12 @@ async function withoutHiddenExactSnippets(ctx: OperationContext, matches: ExactM
     const ref = refs.get(match.page_id);
     if (!ref) continue; // fail closed: a page this caller cannot even resolve keeps neither match nor snippet
     if (ref.body_storage === 'segmented') {
-      // A segmented page with a citation this caller cannot read cannot be cut safely: its snippets go. A body that
-      // cannot be opened cannot be judged, so its match goes too (fail closed, never the raw read error).
+      // A page stored in segments is read only by the brain owner: for anyone else it is closed, so a match with
+      // snippets goes and its text is never scanned. For an owner whose reads are restricted, a segmented page with a
+      // citation this caller cannot read cannot be cut safely, so its snippets go; a body that cannot be opened cannot
+      // be judged, so its match goes too (fail closed, never the raw read error).
       if (match.snippets.length) {
+        if (readsAsNonOwner(ctx)) continue;
         const hidden = await (async () => {
           const body = await (await import('../page-body/read-range.ts')).openSegmentedBody(ctx.engine, { pageId: match.page_id });
           return segmentedDocHidden(ctx, ref.source_id, await (await import('../page-window/segmented.ts')).segmentedReadDocument(ctx.engine, body));
@@ -130,6 +138,13 @@ async function withoutHiddenExactSnippets(ctx: OperationContext, matches: ExactM
     out.push({ ...match, matching_chunks: snippets.length, snippets: snippets.slice(0, EXACT_SNIPPETS_PER_PAGE) });
   }
   return out;
+}
+
+/** The matches of pages not stored in segments: a non-owner is shown no text of a segmented page, and the scan never judges it. */
+async function withoutSegmentedMatches(ctx: OperationContext, matches: ExactMatch[]): Promise<ExactMatch[]> {
+  if (!matches.length) return matches;
+  const refs = await pageRefs(ctx, [...new Set(matches.map(m => m.page_id))]);
+  return matches.filter(m => refs.get(m.page_id)?.body_storage !== 'segmented');
 }
 
 function parseParams(ctx: OperationContext, p: Record<string, unknown>) {
@@ -225,7 +240,10 @@ const search_exact: Operation = {
       const held = worldOnlyFacts(ctx.remote)
         ? pattern ? await withoutHeldSnippets(ctx.engine, candidates, find, excludePrivate) : []
         : candidates;
-      return readsAsRemote(ctx) ? withoutHiddenExactSnippets(ctx, held, find) : held;
+      if (!readsAsRemote(ctx)) return held;
+      // A remote reader and a member preview (local, `--as`) cut hidden snippets alike; a non-owner is shown no page stored in segments.
+      const shown = await withoutHiddenExactSnippets(ctx, held, find);
+      return readsAsNonOwner(ctx) ? withoutSegmentedMatches(ctx, shown) : shown;
     });
     const matches = await stampPageTrust(ctx.engine, result.matches.map(m => ({ ...m, chunk_text: m.snippets.map(s => s.text).join('\n') })), floor);    // GST-687: an untrusted reader gets a chat page's snippets, or snippets below the owner's tier, quoted (tool calls summarized on a chat page).
     const { quotePageText, quotesStored } = await import('../search/transcript-quote.ts');

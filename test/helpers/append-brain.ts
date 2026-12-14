@@ -18,6 +18,10 @@ import { resolveActiveEmbeddingColumnFromEngine } from '../../src/core/search/em
 import { materializeSegmentedBody } from '../../src/core/page-body/ingest.ts';
 import { isolatedPersistencePostgres } from './persistence-postgres.ts';
 import { withEnv } from './with-env.ts';
+import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { setOwner } from '../../src/core/access/owner.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
 
 export interface AppendBrain {
   engine: BrainEngine;
@@ -27,7 +31,8 @@ export interface AppendBrain {
   embedded: string[];
   /** A direct import (the seed path for pages too large to put in one call). */
   seed(slug: string, content: string): Promise<void>;
-  call(name: string, params: Record<string, unknown>, opts?: { remote?: boolean }): Promise<{ isError: boolean; body: Record<string, any> }>;
+  /** `owner` makes a remote call the brain owner's credential (a member set as the owner; a segmented page is read and changed only by the owner). */
+  call(name: string, params: Record<string, unknown>, opts?: { remote?: boolean; owner?: boolean }): Promise<{ isError: boolean; body: Record<string, any> }>;
   /** The stored body (truth + timeline), however it is stored. */
   body(slug: string): Promise<{ storage: string; truth: string; timeline: string }>;
   close(): Promise<void>;
@@ -61,12 +66,23 @@ export async function openAppendBrain(kind: 'pglite' | 'postgres', opts: { repo?
   const [cli, remote] = await withEnv(env, async () => [await registerLocalWriter(engine, 'cli'),
     await registerLocalWriter(engine, 'stdio', { sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: ['notes'] })] as [LocalRegistration, LocalRegistration]);
   const remoteAuth = { token: 'fixture', clientId: 'fixture-client', scopes: ['read', 'write'], sourceId: 'default', boundSlugPrefixes: ['notes'] };
+  let ownerAuth: typeof remoteAuth | undefined;
+  const asOwner = async () => {
+    if (ownerAuth) return ownerAuth;
+    await addMember(engine, 'append-brain-owner');
+    await setOwner(engine, 'append-brain-owner');
+    __resetPrivateVisibilityCacheForTests();
+    const t = await mintLegacyToken(engine, { name: 'append-brain-owner', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+    await bindCredential(engine, { kind: 'token', id: t.id }, { member: 'append-brain-owner' });
+    return ownerAuth = { ...remoteAuth, token: t.token, principal: { kind: 'legacy_token', id: t.id } } as typeof remoteAuth;
+  };
   return {
     engine, root, embedded,
     seed: async (slug, content) => { await importFromContent(engine, slug, content, { noEmbed: true }); },
     call: async (name, params, opts = {}) => withEnv(env, async () => {
+      const auth = opts.remote && opts.owner ? await asOwner() : remoteAuth;
       const response = await withVerifiedLocalRegistration(engine, opts.remote ? remote : cli, () => dispatchToolCall(engine, name, params, {
-        remote: opts.remote === true, config: { engine: kind }, sourceId: 'default', ...(opts.remote ? { auth: remoteAuth } : {}),
+        remote: opts.remote === true, config: { engine: kind }, sourceId: 'default', ...(opts.remote ? { auth } : {}),
         logger: { info() {}, warn() {}, error() {} } }));
       return { isError: response.isError === true, body: JSON.parse((response.content[0] as { text: string }).text) };
     }),

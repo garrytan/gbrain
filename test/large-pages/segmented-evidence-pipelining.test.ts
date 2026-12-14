@@ -19,6 +19,7 @@ import { openSegmentedBody } from '../../src/core/page-body/read-range.ts';
 import { readBodyLedger } from '../../src/core/page-body/segment-ledger.ts';
 import { conversationPage } from '../helpers/conversation-page.ts';
 import { importSegmented } from '../helpers/segmented-privacy-fixture.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 
 const PAGE_BYTES = 1536 * 1024;
 const assemble = operations.find(o => o.name === 'assemble_evidence')!;
@@ -63,8 +64,8 @@ const isLedger = (slug: string): Match => e => e.sql.startsWith('WITH chosen AS'
 
 async function evidence(slugs: string[]) {
   events.length = 0;
-  const out = await assemble.handler(ctx(), { hits: slugs.map(slug => ({ source_id: 'default', slug, chunk_id: pages[slug]!.chunk })), return_unit: 'window', return_window: 2,
-    token_budget: 30_000 }) as { results: Array<{ slug: string; chunk_text: string; delivered: { unit: string } }> };
+  const out = await withCallerAccess({ owner: true }, () => assemble.handler(ctx(), { hits: slugs.map(slug => ({ source_id: 'default', slug, chunk_id: pages[slug]!.chunk })), return_unit: 'window', return_window: 2,
+    token_budget: 30_000 })) as { results: Array<{ slug: string; chunk_text: string; delivered: { unit: string } }> };
   return out.results;
 }
 

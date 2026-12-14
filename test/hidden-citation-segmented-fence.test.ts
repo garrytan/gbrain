@@ -3,7 +3,7 @@
  * citation in the prose right after a fenced code block that holds a blank line. The blank line used to split the
  * paragraph group, so the closing fence read as an opener and the prose after it as code: the segment recorded no
  * source, the read guard trusted that, and a remote partial read delivered the hidden citation's text. The read is now
- * refused (body_hidden_citation).
+ * refused (segmented_page_owner_only).
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -18,6 +18,7 @@ import { segmentString } from '../src/core/page-body/segmenter.ts';
 import { initialEntryState } from '../src/core/page-body/entry-state.ts';
 import { scanCitations, unitSources } from '../src/core/timeline-source-blocks.ts';
 import { importSegmented, pageContent } from './helpers/segmented-privacy-fixture.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 
 const OWNER = 'fencecite-owner';
 const HIDDEN = 'notes/fencecite-private-source';
@@ -193,8 +194,9 @@ for (const kind of testBackends()) {
   const remote = (): OperationContext => ({ engine, config: {} as GBrainConfig, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true,
     transport: 'http', sourceId: 'default', auth: { token: 'fixture', clientId: 'fencecite', principal: { kind: 'oauth_client', id: 'fencecite' }, scopes: ['read'],
       sourceId: 'default', allowedSources: ['default'] } } as unknown as OperationContext);
-  const read = async (slug: string): Promise<{ code: string; text: string }> => {
-    try { return { code: '', text: JSON.stringify(await getPage.handler(remote(), { slug, body: 'window', bytes: { offset: 0, length: 40_000 } })) }; }
+  const read = async (slug: string, asOwner = false): Promise<{ code: string; text: string }> => {
+    const run = () => getPage.handler(remote(), { slug, body: 'window', bytes: { offset: 0, length: 40_000 } });
+    try { return { code: '', text: JSON.stringify(await (asOwner ? withCallerAccess({ owner: true }, run) : run())) }; }
     catch (error) { return { code: (error as { code?: string }).code ?? 'thrown', text: String(error) }; }
   };
   const manifestCites = async (slug: string): Promise<unknown[]> => (await engine.executeRaw<{ cite: unknown }>(
@@ -204,7 +206,7 @@ for (const kind of testBackends()) {
 
   test(`control: a segmented page citing a hidden page without a fence before it is refused remotely (${kind})`, async () => {
     expect((await manifestCites(CONTROL))[0]).toEqual([HIDDEN]);
-    expect((await read(CONTROL)).code).toBe('body_hidden_citation');
+    expect((await read(CONTROL)).code).toBe('segmented_page_owner_only');
   });
 
   test(`the first segment records the citation after a fenced block holding a blank line (or is unjudgeable) (${kind})`, async () => {
@@ -216,7 +218,7 @@ for (const kind of testBackends()) {
   test(`a remote partial read of the segmented page never delivers the citation after the fence (${kind})`, async () => {
     const out = await read(FENCED);
     expect(out.text.includes(SECRET)).toBe(false);
-    expect(out.code).toBe('body_hidden_citation');
+    expect(out.code).toBe('segmented_page_owner_only');
   });
 
   test(`the first segment names the citation after a fence closed by a non-breaking space (${kind})`, async () => {
@@ -228,23 +230,25 @@ for (const kind of testBackends()) {
   test(`a remote partial read never delivers the citation after a fence closed by a non-breaking space (${kind})`, async () => {
     const out = await read(NBSP_FENCED);
     expect(out.text.includes(NBSP_SECRET)).toBe(false);
-    expect(out.code).toBe('body_hidden_citation');
+    expect(out.code).toBe('segmented_page_owner_only');
   });
 
   test(`a remote partial read never delivers the citation after a fence closed by a byte order mark (${kind})`, async () => {
     expect((await manifestCites(BOM_FENCED))[0]).toEqual([HIDDEN]);
     const out = await read(BOM_FENCED);
     expect(out.text.includes(BOM_SECRET)).toBe(false);
-    expect(out.code).toBe('body_hidden_citation');
+    expect(out.code).toBe('segmented_page_owner_only');
   });
 
   test(`a large page whose fence line ends in U+0085 reads remotely the same as an inline page with that text (${kind})`, async () => {
     // U+0085 closes no fence, so the [Source:] after it is code for the scan, the segment record and the inline filter alike.
     expect((await manifestCites(NEL_FENCED))[0]).toEqual([]);
-    const segmented = await read(NEL_FENCED);
+    // The brain owner reads the segmented page; every other caller is refused it alike (segmented_page_owner_only).
+    const segmented = await read(NEL_FENCED, true);
     const inline = await read(NEL_INLINE);
     expect(inline.code).toBe('');
     expect(segmented.code).toBe('');
+    expect((await read(NEL_FENCED)).code).toBe('segmented_page_owner_only');
     expect(segmented.text.includes(NEL_SECRET)).toBe(inline.text.includes(NEL_SECRET));
   });
 }

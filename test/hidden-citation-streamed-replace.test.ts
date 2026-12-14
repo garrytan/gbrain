@@ -139,11 +139,12 @@ for (const kind of testBackends()) {
     const stored = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
     expect(stored.page.body_storage).toBe('segmented');
     expect(Number(stored.page.body_bytes)).toBeGreaterThan(PAGE_MAX_BYTES);
-    // An unlisted writer replacing it in a stream would drop the citation.
+    // An unlisted writer replacing it in a stream would drop the citation. A page stored in segments is changed only by
+    // the brain owner, so the replace is refused for that reason before any body is judged.
     const text = conversation(PAGE_MAX_BYTES + MiB, 'unlisted-over');
     const id = await staged(writer, text, slug, { expected_revision: stored.revision });
     const refused = await refusalOf(() => commit(writer, { upload_id: id }));
-    expect(refused?.code).toBe('invalid_params');
+    expect(refused?.code).toBe('segmented_page_owner_only');
     expect(await revisionOf(slug)).toBe(stored.revision);
   }, 900_000);
 }

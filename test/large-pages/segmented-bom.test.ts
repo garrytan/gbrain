@@ -25,8 +25,12 @@ import { readBodyRange } from '../../src/core/page-body/read-range.ts';
 import { bodyBlocks } from '../../src/core/page-body/segment-blocks.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 
 const getPage = operations.find(o => o.name === 'get_page')!;
+// A segmented page is read only by the brain owner (every other caller is refused: segmented-owner-only.test.ts),
+// so a remote read here is the owner credential's.
+const readAs = (c: OperationContext, params: Record<string, unknown>) => c.remote ? withCallerAccess({ owner: true }, () => getPage.handler(c, params)) : getPage.handler(c, params);
 const SLUG = 'notes/bom-example';
 const BOM = '\uFEFF';
 const noopLogger = { info: () => {}, warn: () => {}, error: () => {} };
@@ -119,12 +123,12 @@ for (const kind of testBackends()) {
           const extra = view === 'markdown' ? { view } : {};
           const walk = async (engine: BrainEngine) => {
             const texts: string[] = [];
-            let r = await getPage.handler(ctx(engine), { slug: SLUG, body: 'window', max_bytes: 300_000, ...extra }) as Record<string, any>;
+            let r = await readAs(ctx(engine), { slug: SLUG, body: 'window', max_bytes: 300_000, ...extra }) as Record<string, any>;
             const first = r;
             for (;;) {
               texts.push(String(r.window?.text ?? ''));
               if (!r.next_cursor) break;
-              r = await getPage.handler(ctx(engine), { slug: SLUG, cursor: r.next_cursor, ...extra }) as Record<string, any>;
+              r = await readAs(ctx(engine), { slug: SLUG, cursor: r.next_cursor, ...extra }) as Record<string, any>;
             }
             return { text: texts.join(''), first };
           };

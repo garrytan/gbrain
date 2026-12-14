@@ -48,7 +48,8 @@ import { assertReadersKeyCanonical } from './readers-request.ts';
 import { admitPolicyFrontmatter } from '../policy/admission.ts';
 import { admitRuleFrontmatter } from '../rules/admission.ts';
 import { withCallerAccess } from '../search/private-visibility.ts';
-import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked, storedWriterCallerAccess, storedWriterReadsHeld } from './page-visibility.ts';
+import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders, ownerRewriteOf, remoteLabelsChecked, storedWriterCallerAccess, storedWriterReadsAsNonOwner, storedWriterReadsHeld } from './page-visibility.ts';
+import { segmentedOwnerOnlyError } from '../access/segmented-owner-only.ts';
 
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
 
@@ -108,6 +109,9 @@ async function assertNothingHiddenDropped(engine: BrainEngine, row: WriteRequest
  * on its manifest's citation sources, falling back to a bounded stream scan: the body is never held as one string.
  */
 async function assertStreamedReplaceSeesHidden(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot): Promise<void> {
+  // A page stored in segments is changed only by the brain owner, so a non-owner's replace is refused the same way for
+  // every such page; the scan below (accepted or refused by what the page cites) never answers a non-owner.
+  if (isSegmentedPage(snapshot.page) && await storedWriterReadsAsNonOwner(engine, row.authority, row.intent)) throw segmentedOwnerOnlyError(row.slug, row.source_id);
   const hidden = await withCallerAccess(await storedWriterCallerAccess(engine, row.authority), async () => {
     if (!isSegmentedPage(snapshot.page)) return (await hiddenEditSources(engine, row.source_id, snapshot.page)).size > 0;
     const body = await openSegmentedBody(engine, { pageId: Number(snapshot.page.id), generation: snapshot.bodyGeneration });

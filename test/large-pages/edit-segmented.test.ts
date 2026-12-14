@@ -19,6 +19,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { conversationBody } from '../helpers/conversation-page.ts';
 import { FACTS_BLOCK } from '../helpers/segment-bodies.ts';
+// Remote calls here are the brain owner's credential: a segmented page is read and changed only by the owner (segmented-owner-only.test.ts covers everyone else).
 import { openAppendBrain, type AppendBrain } from '../helpers/append-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { splicePage, spliceWork } from '../../src/core/page-body/splice.ts';
@@ -49,9 +50,9 @@ for (const kind of testBackends()) {
     const row = async (slug: string) => (await brain.engine.executeRaw<{ id: number; content_hash: string; body_bytes: string }>(
       "SELECT id, content_hash, body_bytes::text AS body_bytes FROM pages WHERE source_id='default' AND slug=$1", [slug]))[0]!;
     const cuts = async (slug: string) => (await brain.engine.readManifest(Number((await row(slug)).id))).map(r => [r.region, Number(r.byteStart), r.byteLen]);
-    const revision = async (slug: string, remote = false) => (await brain.call('get_page', { slug, body: 'none' }, { remote })).body.revision as string;
+    const revision = async (slug: string, remote = false) => (await brain.call('get_page', { slug, body: 'none' }, { remote, owner: true })).body.revision as string;
     const edit = (slug: string, rev: string, old_text: string, new_text: string, within?: unknown, remote = false) =>
-      brain.call('edit_page', { slug, expected_revision: rev, edits: [{ old_text, new_text }], request_id: randomUUID(), ...(within ? { within } : {}) }, { remote });
+      brain.call('edit_page', { slug, expected_revision: rev, edits: [{ old_text, new_text }], request_id: randomUUID(), ...(within ? { within } : {}) }, { remote, owner: true });
     /** The edited page equals a fresh import of its own body (the CLI writer stamps agent_written, as the twin carries). */
     const matchesFreshImport = async (slug: string, twin: string) => {
       const body = await brain.body(slug);
@@ -120,12 +121,12 @@ for (const kind of testBackends()) {
       const offset = Buffer.byteLength(body) - 5000;
       const trusted = (await brain.call('get_page', { slug: FENCED, body: 'window', bytes: { offset, length: 200 } })).body;
       expect(trusted.edit_target).toMatchObject({ revision: rev });
-      const remote = (await brain.call('get_page', { slug: FENCED, body: 'window', bytes: { offset: 0, length: 200 } }, { remote: true })).body;
+      const remote = (await brain.call('get_page', { slug: FENCED, body: 'window', bytes: { offset: 0, length: 200 } }, { remote: true, owner: true })).body;
       expect(remote.window.text.length).toBeGreaterThan(0);
-      const later = (await brain.call('get_page', { slug: FENCED, body: 'window', bytes: { offset: 100_000, length: 200 } }, { remote: true })).body;
+      const later = (await brain.call('get_page', { slug: FENCED, body: 'window', bytes: { offset: 100_000, length: 200 } }, { remote: true, owner: true })).body;
       expect(later.window.text.length).toBeGreaterThan(0);
       expect(later.edit_target).toBeUndefined();
-      expect((await brain.call('get_page', { slug: FENCED, body: 'none' }, { remote: true })).body.size.tail_sha256).toBeDefined();
+      expect((await brain.call('get_page', { slug: FENCED, body: 'none' }, { remote: true, owner: true })).body.size.tail_sha256).toBeDefined();
     }, 600_000);
 
     test('a remote edit after hidden text: the diff never shows it, and its line numbers are the remote view\'s', async () => {
@@ -178,7 +179,7 @@ for (const kind of testBackends()) {
       const editRecorded = async (slug: string, remote: boolean, marker: string) => {
         const request_id = randomUUID();
         const res = await brain.call('edit_page', { slug, expected_revision: await revision(slug, remote), request_id,
-          edits: [{ old_text: 'After the fence line.', new_text: `After the fence line ${marker}.` }] }, { remote });
+          edits: [{ old_text: 'After the fence line.', new_text: `After the fence line ${marker}.` }] }, { remote, owner: true });
         expect(res).toMatchObject({ isError: false, body: { status: 'created_or_updated' } });
         expect(res.body.diff).toContain(`+After the fence line ${marker}.`);
         expect(res.body.diff).toContain('gbrain:facts:end');
@@ -224,7 +225,7 @@ for (const kind of testBackends()) {
         const at = truth.indexOf(Buffer.from(after));
         const rev = await revision(slug, true);
         const call = (edits: Array<{ old_text: string; new_text: string }>, within: { byte_start: number; byte_end: number }) =>
-          brain.call('edit_page', { slug, expected_revision: rev, edits, within, request_id: randomUUID() }, { remote: true });
+          brain.call('edit_page', { slug, expected_revision: rev, edits, within, request_id: randomUUID() }, { remote: true, owner: true });
         // Exactly around the line (base: edited) and one byte short (base: edit_no_match) would measure the hidden rows.
         const probes = [
           await call([{ old_text: after, new_text: 'x' }], { byte_start: at, byte_end: at + after.length }),
@@ -235,7 +236,7 @@ for (const kind of testBackends()) {
         expect((await brain.body(slug)).truth).toBe(truth.toString('utf8'));
       }
       // A range with nothing hidden before it: edit_target is given (segmented) and works, as a range before the fence does inline.
-      const win = (await brain.call('get_page', { slug: WITHIN_SEG, body: 'window', bytes: { offset: 0, length: before.length } }, { remote: true })).body;
+      const win = (await brain.call('get_page', { slug: WITHIN_SEG, body: 'window', bytes: { offset: 0, length: before.length } }, { remote: true, owner: true })).body;
       expect(win.edit_target).toMatchObject({ byte_start: 0 });
       const ok = await edit(WITHIN_SEG, win.edit_target.revision, before, 'Edited before the fence.', { byte_start: win.edit_target.byte_start, byte_end: win.edit_target.byte_end }, true);
       expect(ok).toMatchObject({ isError: false });
@@ -283,7 +284,7 @@ for (const kind of testBackends()) {
       // Seeded alike, so both writes carry the same gate tier (a stored tier lowers the writer's).
       await brain.seed(GATED_INLINE, fm('Vendor') + 'A short vendor note.\n');
       const put = await brain.call('put_page', { slug: GATED_INLINE, content: fm('Vendor') + ATTACK + '\n', request_id: randomUUID(),
-        expected_revision: (await brain.call('get_page', { slug: GATED_INLINE, body: 'none' }, { remote: true })).body.revision }, { remote: true });
+        expected_revision: (await brain.call('get_page', { slug: GATED_INLINE, body: 'none' }, { remote: true, owner: true })).body.revision }, { remote: true, owner: true });
       expect(put).toMatchObject({ isError: false, body: { gate: { verdict: 'flag' } } });
       await brain.seed(GATED, fm('Gated') + 'The unique line to replace.\n\n' + conversationBody(1_200_000, { seed: 11 }) + '\n');
       expect((await brain.body(GATED)).storage).toBe('segmented');
@@ -302,7 +303,7 @@ for (const kind of testBackends()) {
       expect(await brain.call('put_page', { slug: INLINE, content, request_id: randomUUID() })).toMatchObject({ isError: false });
       const truth = (await brain.body(INLINE)).truth;
       const second = Buffer.from(truth).lastIndexOf(Buffer.from(DUP));
-      const win = (await brain.call('get_page', { slug: INLINE, body: 'window', bytes: { offset: second, length: DUP.length } }, { remote: true })).body;
+      const win = (await brain.call('get_page', { slug: INLINE, body: 'window', bytes: { offset: second, length: DUP.length } }, { remote: true, owner: true })).body;
       expect(win.edit_target).toMatchObject({ byte_start: second, byte_end: second + DUP.length });
       const res = await edit(INLINE, win.edit_target.revision, DUP, 'Second status.', { byte_start: win.edit_target.byte_start, byte_end: win.edit_target.byte_end }, true);
       expect(res).toMatchObject({ isError: false });
@@ -345,7 +346,7 @@ for (const kind of testBackends()) {
       expect((await brain.body(SEG_SEC)).storage).toBe('segmented');
 
       // get_page section: reports duplicate_headings_count and edit_target
-      const readNotes = (await brain.call('get_page', { slug: SEG_SEC, section: 'Notes' }, { remote: true })).body;
+      const readNotes = (await brain.call('get_page', { slug: SEG_SEC, section: 'Notes' }, { remote: true, owner: true })).body;
       expect(readNotes.duplicate_headings_count).toBe(2);
       expect(readNotes.edit_target?.byte_start).toBeGreaterThan(0);
 
@@ -354,7 +355,7 @@ for (const kind of testBackends()) {
       const dupFail = await brain.call('edit_page', {
         slug: SEG_SEC, expected_revision: rev0, request_id: randomUUID(),
         section: { heading: 'Notes', mode: 'replace', content: 'Updated.' },
-      }, { remote: true });
+      }, { remote: true, owner: true });
       expect(dupFail.isError).toBe(true);
       expect(dupFail.body.error).toBe('edit_ambiguous_match');
 
@@ -362,7 +363,7 @@ for (const kind of testBackends()) {
       const occ2 = await brain.call('edit_page', {
         slug: SEG_SEC, expected_revision: rev0, request_id: randomUUID(),
         section: { heading: 'Notes', mode: 'replace', content: 'Second notes updated.', occurrence: 2 },
-      }, { remote: true });
+      }, { remote: true, owner: true });
       expect({ isError: occ2.isError, body: occ2.body }).toMatchObject({ isError: false });
       const afterOcc2 = await brain.body(SEG_SEC);
       expect(afterOcc2.truth).toContain('First notes.');
@@ -374,7 +375,7 @@ for (const kind of testBackends()) {
       const stale = await brain.call('edit_page', {
         slug: SEG_SEC, expected_revision: rev0, request_id: randomUUID(),
         section: { heading: 'Goals', mode: 'append', content: '- Stale' },
-      }, { remote: true });
+      }, { remote: true, owner: true });
       expect(stale.isError).toBe(true);
       expect(stale.body.error).toBe('revision_conflict');
 
@@ -383,15 +384,15 @@ for (const kind of testBackends()) {
       const app = await brain.call('edit_page', {
         slug: SEG_SEC, expected_revision: rev1, request_id: randomUUID(),
         section: { heading: 'Goals', mode: 'append', content: '- Item 2' },
-      }, { remote: true });
+      }, { remote: true, owner: true });
       expect(app.isError).toBe(false);
       const rev2 = await revision(SEG_SEC, true);
       const pre = await brain.call('edit_page', {
         slug: SEG_SEC, expected_revision: rev2, request_id: randomUUID(),
         section: { heading: 'Goals', mode: 'prepend', content: '- Item 0' },
-      }, { remote: true });
+      }, { remote: true, owner: true });
       expect(pre.isError).toBe(false);
-      const goalsRead = (await brain.call('get_page', { slug: SEG_SEC, section: 'Goals' }, { remote: true })).body;
+      const goalsRead = (await brain.call('get_page', { slug: SEG_SEC, section: 'Goals' }, { remote: true, owner: true })).body;
       expect(goalsRead.section.text).toContain('- Item 0');
       expect(goalsRead.section.text).toContain('- Item 1');
       expect(goalsRead.section.text).toContain('---');
@@ -404,7 +405,7 @@ for (const kind of testBackends()) {
       const created = await brain.call('edit_page', {
         slug: SEG_SEC, expected_revision: rev3, request_id: randomUUID(),
         section: { heading: 'Open Questions', mode: 'append', content: '- How fast is segmented splice?', create_if_missing: true },
-      }, { remote: true });
+      }, { remote: true, owner: true });
       expect({ isError: created.isError, body: created.body }).toMatchObject({ isError: false });
       const afterCreate = await brain.body(SEG_SEC);
       expect(afterCreate.truth).toContain('## Open Questions\n\n- How fast is segmented splice?');
@@ -417,7 +418,7 @@ for (const kind of testBackends()) {
       const bigRep = await brain.call('edit_page', {
         slug: SEG_SEC, expected_revision: rev4, request_id: randomUUID(),
         section: { heading: 'Open Questions', mode: 'replace', content: bigBody },
-      }, { remote: true });
+      }, { remote: true, owner: true });
       expect(bigRep.isError).toBe(false);
       expect(bigRep.body.diff_truncated).toBe(true);
       expect(Buffer.byteLength(JSON.stringify(bigRep.body.diff))).toBeLessThanOrEqual(8192);
@@ -449,7 +450,7 @@ for (const kind of testBackends()) {
         const refusedRes = await brain.call('edit_page', {
           slug: SEG_PF, expected_revision: rev, request_id: randomUUID(),
           section: { heading: 'Protected Section', mode: 'replace', content: 'Overwrite.' },
-        }, { remote });
+        }, { remote, owner: true });
         expect(refusedRes.isError).toBe(true);
         expect(refusedRes.body.error).toBe('protected_fence_in_section');
       }
@@ -457,7 +458,7 @@ for (const kind of testBackends()) {
       const clean = await brain.call('edit_page', {
         slug: SEG_PF, expected_revision: rev, request_id: randomUUID(),
         section: { heading: 'Clean Section', mode: 'replace', content: 'Updated segmented prose.' },
-      }, { remote: true });
+      }, { remote: true, owner: true });
       expect(clean.isError).toBe(false);
       expect(clean.body.diff).toContain('+Updated segmented prose.');
       expect((await brain.body(SEG_PF)).truth).toContain('Updated segmented prose.');
@@ -741,14 +742,14 @@ for (const kind of testBackends()) {
       expect(localEof.body.section.text).not.toContain('Private trailing take line');
       expect(localEof.body.edit_target).toBeUndefined();
 
-      const remoteEof = await brain.call('get_page', { slug: SLUG_HID, section: 'LastSectionBeforeHiddenTail' }, { remote: true });
+      const remoteEof = await brain.call('get_page', { slug: SLUG_HID, section: 'LastSectionBeforeHiddenTail' }, { remote: true, owner: true });
       expect(remoteEof.isError).toBe(false);
       expect(remoteEof.body.section.text).toContain('REPLACE_ONE_BYTE_MARKER: X');
       expect(remoteEof.body.edit_target).toBeUndefined();
 
       // Remote plain window read reaching projected EOF before trailing zero-byte hidden takes MUST also omit edit_target
       const totalProj = localEof.body.size.total_bytes as number;
-      const remoteWinEof = await brain.call('get_page', { slug: SLUG_HID, body: 'window', bytes: { offset: Math.max(0, totalProj - 200), length: 400 } }, { remote: true });
+      const remoteWinEof = await brain.call('get_page', { slug: SLUG_HID, body: 'window', bytes: { offset: Math.max(0, totalProj - 200), length: 400 } }, { remote: true, owner: true });
       expect(remoteWinEof.isError).toBe(false);
       expect(remoteWinEof.body.window.byte_end).toBe(totalProj);
       expect(remoteWinEof.body.edit_target).toBeUndefined();

@@ -61,6 +61,7 @@ import type { GuestSource } from '../guests/sources.ts';
 import { admitGuestOperation, assertGuestFrontmatter, assertGuestReaders, GUEST_NOTE_INTENT_KEY, guestPageImmutable, guestSourcesUnreadable, refuseRemoteGuestDelete, schemaBehindGuests } from '../guests/admission.ts';
 import { currentCallerAccess, withCallerAccess } from '../search/private-visibility.ts';
 import { storedWriterCallerAccess } from './page-visibility.ts';
+import { assertSegmentedOwnerOnly } from '../access/segmented-owner-only.ts';
 import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
 import { OWNED_FOLDER_KINDS } from '../owned-folder/paths.ts';
 import { assertPolicySlugWrite } from '../policy/admission.ts';
@@ -627,7 +628,7 @@ export async function preparePageAdmission(ctx: OperationContext,
     ? suffixedSlugAdmission(ctx, slug, !!snapshot && !snapshot.page.deleted_at, input.operation) : null;
   // #5616: typed edit refusals before admission; publication repeats them on the locked snapshot.
   if (input.operation === 'edit_page') {
-    const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, assertSegmentedEditSeesHidden, hiddenEditSources, parseEditTarget } = await import('./page-edit.ts');
+    const { applyPageEdits, applyPageSectionEdit, assertEditRevision, assertSegmentedEditFences, hiddenEditSources, parseEditTarget } = await import('./page-edit.ts');
     if (!snapshot || snapshot.page.deleted_at) throw new OperationError('page_not_found', `Page not found: ${slug}`, 'edit_page changes an existing page; create it with put_page.');
     assertEditRevision(snapshot.revision, p.expected_revision);
     const target = parseEditTarget(p);
@@ -641,7 +642,8 @@ export async function preparePageAdmission(ctx: OperationContext,
       if (target.kind === 'edits') applyPageEdits(snapshot.page, snapshot.tags, ctx.remote !== false, target.edits, target.within, undefined, undefined, hiddenSources);
       else applyPageSectionEdit(snapshot.page, snapshot.tags, ctx.remote !== false, target.section, undefined, undefined, hiddenSources);
     } else {
-      if (ctx.remote !== false) await assertSegmentedEditSeesHidden(ctx.engine, authority, sourceId, slug, { id: Number(snapshot.page.id), generation: snapshot.bodyGeneration });
+      // A page stored in segments is edited only by the brain owner, whatever the edit and the page hold.
+      assertSegmentedOwnerOnly(ctx, snapshot.page);
       await assertSegmentedEditFences(ctx.engine, snapshot.page, target.kind === 'edits' ? target.within : undefined, ctx.remote !== false);
     }
   }
@@ -649,6 +651,8 @@ export async function preparePageAdmission(ctx: OperationContext,
   if (input.operation === 'append_page' && (!snapshot || snapshot.page.deleted_at)) {
     throw new OperationError('page_not_found', `Page not found: ${slug}`, 'append_page adds to an existing page; create it with put_page.');
   }
+  // A page stored in segments is appended to only by the brain owner, before any tail or digest is read.
+  if (input.operation === 'append_page' && snapshot) assertSegmentedOwnerOnly(ctx, snapshot.page);
   let binding = boundAtStart;
   const sandbox = ctx.viaSubagent === true && !(ctx.allowedSlugPrefixes?.length);
   const configuredWriteThrough = !/^(false|0|off|no)$/i.test(writeThroughSetting ?? 'true');

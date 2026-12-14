@@ -117,7 +117,7 @@ export function defineConversationFactsDeletionCases(opts: { getBrain: () => App
     await extract(brain.engine, slug);
     const before = await factsOf(brain.engine, slug);
     // Three hundred more turns on the last day: its windows move to the occurrences the append makes.
-    expect(await brain.call('append_page', { slug, text: turns(3899, 50, 300, 31), request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+    expect(await brain.call('append_page', { slug, text: turns(3899, 50, 300, 31), request_id: randomUUID() }, { remote: true, owner: true })).toMatchObject({ isError: false });
     const outcomes: unknown[] = [];
     for (const abortAfter of [2, 3]) {
       await extract(brain.engine, slug, { abortAfter }).catch(() => undefined);
@@ -140,7 +140,7 @@ export function defineConversationFactsDeletionCases(opts: { getBrain: () => App
     await extract(brain.engine, slug);
     const before = await factsOf(brain.engine, slug);
     // Two more turns on the last day: its last window grows, and the window it was is retired.
-    expect(await brain.call('append_page', { slug, text: turns(3999, 50, 2, 32), request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+    expect(await brain.call('append_page', { slug, text: turns(3999, 50, 2, 32), request_id: randomUUID() }, { remote: true, owner: true })).toMatchObject({ isError: false });
     let grown = null as string | null;
     const failOn = (text: string) => { grown ??= text; return text === grown; };
     for (let run = 1; run <= WINDOW_FAILURE_LIMIT; run++) await extract(brain.engine, slug, { failOn });
@@ -187,7 +187,7 @@ export function defineConversationFactsDeletionCases(opts: { getBrain: () => App
       await brain.engine.executeRaw(`UPDATE page_segment_derivations SET pipeline_version = 1, output = $1::jsonb WHERE page_id = $2 AND pipeline = 'conversation_facts' AND occurrence_id = $3`,
         [JSON.stringify({ ...output, windows }), pageId, row.occurrenceId]);
     }
-    expect(await brain.call('append_page', { slug, text: turns(4199, 50, 2, 34), request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+    expect(await brain.call('append_page', { slug, text: turns(4199, 50, 2, 34), request_id: randomUUID() }, { remote: true, owner: true })).toMatchObject({ isError: false });
     const limited = await extract(brain.engine, slug, { segmentLimit: 1 });
     const after = await factsOf(brain.engine, slug);
     expect({ calls: limited.calls.length, facts: after.length, lost: before.filter(f => !after.some(a => a.id === f.id)).length, cleaned: limited.result.orphan_facts_cleaned })
@@ -201,7 +201,7 @@ export function defineConversationFactsDeletionCases(opts: { getBrain: () => App
     await brain.seed(slug, chatPage('Concurrent append', chatDays(4400, 100, 37)));
     await extract(brain.engine, slug);
     // Two new days: one or two new windows, fewer than a checkpoint, so the only publication after them is the final one.
-    expect(await brain.call('append_page', { slug, text: chatDays(4500, 2, 37), request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+    expect(await brain.call('append_page', { slug, text: chatDays(4500, 2, 37), request_id: randomUUID() }, { remote: true, owner: true })).toMatchObject({ isError: false });
     const before = (await factsOf(brain.engine, slug)).map(f => f.id);
     let armed = false;
     let injected = 0;
@@ -211,7 +211,7 @@ export function defineConversationFactsDeletionCases(opts: { getBrain: () => App
       if (armed && this === brain.engine && (new Error().stack ?? '').includes('maintenanceTransaction')) {
         armed = false;
         injected++;
-        expect(await brain.call('append_page', { slug, text: chatDays(4502, 1, 37), request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+        expect(await brain.call('append_page', { slug, text: chatDays(4502, 1, 37), request_id: randomUUID() }, { remote: true, owner: true })).toMatchObject({ isError: false });
       }
       return transaction.apply(this, args);
     }) as typeof brain.engine.transaction);
@@ -568,7 +568,7 @@ export function defineConversationFactsGrammarChoiceCases(opts: { getBrain: () =
     const chosen = await extract(brain.engine, slug, { grammar: 'plain-role-no-time' });
     const same = summary(await extract(brain.engine, slug));
     const facts = (await factsOf(brain.engine, slug)).map(f => f.id);
-    expect(await brain.call('append_page', { slug, text: '\nUser: a new message after the choice.\nAssistant: an appended response.', request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+    expect(await brain.call('append_page', { slug, text: '\nUser: a new message after the choice.\nAssistant: an appended response.', request_id: randomUUID() }, { remote: true, owner: true })).toMatchObject({ isError: false });
     expect(await undetected(brain, slug)).toBeNull();
     const after = summary(await extract(brain.engine, slug));
     const again = summary(await extract(brain.engine, slug));

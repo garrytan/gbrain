@@ -13,7 +13,7 @@
  *    or shrink guard is skipped for a large replace, or the write gate is bypassed for an agent-written page.
  * 3. Runs on PGLite, and on Postgres when DATABASE_URL is set (no embedding, no model calls).
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { GBrainConfig } from '../../src/core/config.ts';
@@ -25,6 +25,10 @@ import { materializeSegmentedBody } from '../../src/core/page-body/ingest.ts';
 import { ContentHashStream } from '../../src/core/page-body/content-hash-stream.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../../src/core/facts-fence.ts';
 import { segmentedFactsFenceView } from '../../src/core/page-body/segment-facts.ts';
+import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { setOwner } from '../../src/core/access/owner.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { TEST_WRITE_ATTRIBUTION } from '../helpers/write-attribution.ts';
@@ -51,9 +55,23 @@ for (const kind of testBackends()) {
     let engine: BrainEngine;
     let close: () => Promise<void>;
 
+    // A page stored in segments is read and changed only by the brain owner: the replace tests of such a page use the owner's credential.
+    let ownerAuth: Record<string, unknown> | undefined;
+    const useOwner = async () => {
+      if (!ownerAuth) {
+        await addMember(engine, 'upload-owner');
+        await setOwner(engine, 'upload-owner');
+        const t = await mintLegacyToken(engine, { name: 'upload-owner', scopes: ['read', 'write'], sourceGrant: ['default'], takesHolders: ['world'] });
+        await bindCredential(engine, { kind: 'token', id: t.id }, { member: 'upload-owner' });
+        ownerAuth = { token: t.token, clientId: 'upload-owner', principal: { kind: 'legacy_token', id: t.id }, scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] };
+      }
+      __resetPrivateVisibilityCacheForTests();
+      acting = ownerAuth;
+    };
+    let acting: Record<string, unknown> | undefined;
     const ctx = (): OperationContext => ({
       engine, config: {} as GBrainConfig, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true, sourceId: 'default',
-      transport: 'http', inboundFrameBytes: 4 * MiB, auth: { token: 'fixture', clientId: 'upload-big', principal: { kind: 'oauth_client', id: 'upload-big' },
+      transport: 'http', inboundFrameBytes: 4 * MiB, auth: acting ?? { token: 'fixture', clientId: 'upload-big', principal: { kind: 'oauth_client', id: 'upload-big' },
         scopes: ['read', 'write'], sourceId: 'default', allowedSources: ['default'] } } as unknown as OperationContext);
     const call = async (name: string, params: Record<string, unknown>) => await op(name).handler(ctx(), params) as Record<string, any>;
     const refusal = async (name: string, params: Record<string, unknown>) => {
@@ -111,6 +129,7 @@ for (const kind of testBackends()) {
       await engine.executeRaw(`INSERT INTO oauth_clients(client_id,client_secret_hash,client_name,scope,source_id)
         VALUES('upload-big','fixture-hash','upload-client','read write','default') ON CONFLICT (client_id) DO NOTHING`);
     }, 120_000);
+    afterEach(() => { acting = undefined; });
     afterAll(async () => { await close(); });
 
     test('under the default write gate a remote writer is refused file_too_large at begin and nothing is staged', async () => {
@@ -164,6 +183,7 @@ for (const kind of testBackends()) {
     }
 
     test('a replace above 24 MiB commits at its expected_revision and refuses with revision_changed after the page moved', async () => {
+      await useOwner();
       const slug = 'notes/huge-conversation';
       const v2 = conversation(25.5 * MiB, 'replace');
       const id = await staged(v2, slug, { mode: 'replace', expected_revision: await revisionOf(slug) });
@@ -181,7 +201,16 @@ for (const kind of testBackends()) {
       expect(hex(body.compiled_truth)).toBe(hex(v2));
     }, 600_000);
 
+    test('a replace above 24 MiB of a page stored in segments is refused to a writer who is not the brain owner, and the page is unchanged', async () => {
+      const slug = 'notes/huge-conversation';
+      const before = await revisionOf(slug);
+      const id = await staged(conversation(25 * MiB, 'not-owner'), slug, { mode: 'replace', expected_revision: before });
+      expect((await commitRefusal({ upload_id: id })).code).toBe('segmented_page_owner_only');
+      expect(await revisionOf(slug)).toBe(before);
+    }, 600_000);
+
     test('the shrink guard applies to a replace above 24 MiB: a 50 MiB page replaced by 24.5 MiB refuses until allow_shrink', async () => {
+      await useOwner();
       const slug = 'notes/huger-conversation';
       const original = conversation(50 * MiB, 'original');
       await commit({ upload_id: await staged(original, slug) });

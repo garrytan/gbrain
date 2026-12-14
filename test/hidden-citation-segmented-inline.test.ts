@@ -84,7 +84,7 @@ for (const kind of testBackends()) {
     const denied = await call(engine, unlisted, 'get_page', { slug: SEG_PARENT, lines: { from: 1, count: 40 } });
     const code = (() => { try { return JSON.parse(denied.text).code; } catch { return undefined; } })();
     expect({ error: denied.error, code, leak: denied.text.includes(SECRET) || denied.text.includes(HIDDEN) })
-      .toEqual({ error: true, code: 'body_hidden_citation', leak: false });
+      .toEqual({ error: true, code: 'segmented_page_owner_only', leak: false });
   }, 180_000);
 
   test(`streamCitationSources names the page's inline citation source (${kind})`, async () => {

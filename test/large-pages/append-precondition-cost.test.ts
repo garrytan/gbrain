@@ -67,12 +67,12 @@ for (const kind of testBackends()) {
       `SELECT COALESCE(sum(byte_len),0)::text AS n FROM page_body_manifest WHERE page_id=$1 AND staging_id IS NULL AND region='truth'`, [await pageId(slug)]))[0]!.n);
 
     /** One prepared append (the precondition runs inside it), with its readSegmentTexts traffic counted. */
-    const measureAppend = async (slug: string, remote: boolean): Promise<ReadStats> => {
+    const measureAppend = async (slug: string, remote: boolean, as: { id: string; ownerWrite?: string } = { id: writerId, ownerWrite: `member:${OWNER}` }): Promise<ReadStats> => {
       const snapshot = (await brain.engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
       const [source] = await brain.engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', ['default']);
-      const authority = { version: 1 as const, principal: { kind: 'legacy_token' as const, id: writerId }, remote,
-        sourceId: 'default', sourceIncarnation: source!.incarnation, scopes: ['write'], operations: null, slugPrefixes: null, ownerWrite: `member:${OWNER}` };
-      const row = { id: randomUUID(), principal_kind: 'legacy_token', principal_id: writerId, request_id: randomUUID(), operation: 'append_page',
+      const authority = { version: 1 as const, principal: { kind: 'legacy_token' as const, id: as.id }, remote,
+        sourceId: 'default', sourceIncarnation: source!.incarnation, scopes: ['write'], operations: null, slugPrefixes: null, ...(as.ownerWrite ? { ownerWrite: as.ownerWrite } : {}) };
+      const row = { id: randomUUID(), principal_kind: 'legacy_token', principal_id: as.id, request_id: randomUUID(), operation: 'append_page',
         source_id: 'default', source_incarnation: source!.incarnation, page_id: Number(snapshot.page.id), slug, worktree_id: null,
         topology_generation: null, digest: 'cost-test', intent: { kind: 'append_page', text: TEXT, region: 'truth', separator: 'auto', preconditions: {} },
         authority, sequence: 1, state: 'preparing', execution_token: null };
@@ -120,6 +120,29 @@ for (const kind of testBackends()) {
       const body = await openSegmentedBody(brain.engine, { pageId: await pageId(PAGE_B) });
       const owner = { identity: [`member:${OWNER}`], hidePrivate: true, applyRemoteReadPolicy: true, restricted: true };
       expect(await withCallerAccess(owner, () => tailDigest(brain.engine, body, true))).not.toEqual({});
+    }, 600_000);
+
+    test('an owner append reads at most the 8 newest manifest rows of its tail; a writer who is not the owner is refused before any tail is read', async () => {
+      const tailRows: number[] = [];
+      const engine = brain.engine as unknown as { executeRaw: BrainEngine['executeRaw'] };
+      const original = engine.executeRaw;
+      engine.executeRaw = (async (sql: string, params?: unknown[]) => {
+        const rows = await original.call(brain.engine, sql, params);
+        if (/FROM page_body_manifest/.test(sql) && /ORDER BY seq DESC LIMIT 8/.test(sql)) tailRows.push((rows as unknown[]).length);
+        return rows;
+      }) as BrainEngine['executeRaw'];
+      let owner: ReadStats;
+      try { owner = await measureAppend(PAGE_B, true); } finally { engine.executeRaw = original; }
+      expect(tailRows.length).toBeGreaterThan(0);
+      expect(Math.max(...tailRows)).toBeLessThanOrEqual(8);
+      expect(owner.bytes).toBeLessThan(await regionBytes(PAGE_B));
+      expect(owner.bytes).toBeLessThanOrEqual(8 * 256 * 1024);
+      // A remote writer whose credential is not the owner's: refused with no segment text read at all.
+      const refusedAs = { id: unlisted.principal.id };
+      let refused: unknown;
+      const reads = await measureAppend(PAGE_B, true, refusedAs).catch(err => { refused = err; return { calls: -1, bytes: -1 }; });
+      expect(reads).toEqual({ calls: -1, bytes: -1 });
+      expect(JSON.stringify((refused as { code?: string; message?: string })?.code ?? refused)).toContain('segmented_page_owner_only');
     }, 600_000);
 
     test('a remote tail digest is withheld on a page whose tail cites an unreadable page, and a local one is shown', async () => {

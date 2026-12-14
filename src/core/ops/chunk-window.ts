@@ -10,13 +10,14 @@
  * - A page with a citation this caller cannot read does not report its raw chunk count (it counts the hidden chunks).
  * - A segmented body that cannot be opened fails closed: no chunk text, no raw error, no count.
  */
+import { readsAsNonOwner } from '../access/read-audience.ts';
+import { segmentedOwnerOnlyError } from '../access/segmented-owner-only.ts';
 import type { Chunk } from '../types.ts';
 import { dropHeldFenceRows, stampPageTrust } from '../eligibility/stamp.ts';
 import { worldOnlyFacts } from '../search/private-visibility.ts';
 import { pageQuoteInfoById, quotePageText, quotesStored } from '../search/transcript-quote.ts';
 import { isOperatorMeetingRow } from '../search/operator-meetings.ts';
 import type { OperationContext } from './contract.ts';
-import { opError } from './contract.ts';
 import type { readPolicyOpts } from './context.ts';
 import { visibleCanon, visibleChunkTextFor, segmentedDocHidden } from './timeline-quote.ts';
 
@@ -110,6 +111,8 @@ async function pageState(ctx: OperationContext, slug: string, ref: { slug: strin
   if (!ref) return { canon: [], hasHidden: true };
   const [meta] = await ctx.engine.executeRaw<{ body_storage: string | null }>('SELECT body_storage FROM pages WHERE id=$1', [pageId]);
   if (meta?.body_storage === 'segmented') {
+    // A non-owner never reaches this scan (get_chunks refuses first). The scan is for an owner whose reads are restricted.
+    if (readsAsNonOwner(ctx)) throw segmentedOwnerOnlyError(slug, ref.source_id);
     let docHidden: boolean;
     try {
       const body = await (await import('../page-body/read-range.ts')).openSegmentedBody(ctx.engine, { pageId });
@@ -118,7 +121,7 @@ async function pageState(ctx: OperationContext, slug: string, ref: { slug: strin
     } catch {
       return { canon: [], hasHidden: true, failed: true };
     }
-    if (docHidden) throw opError('body_hidden_citation', `The chunks of page ${slug} are not readable through this connection.`, 'This page cites a page this connection cannot read, so its chunk text stays withheld. Read the page with get_page instead.');
+    if (docHidden) throw segmentedOwnerOnlyError(slug, ref.source_id);
     return { canon: null, hasHidden: false };
   }
   const snap = await ctx.engine.readPageSnapshot(ref.slug, { sourceId: ref.source_id });

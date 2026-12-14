@@ -14,6 +14,10 @@ import { invalidParam } from './op-fix.ts';
 import { GET_CHUNKS_DEFAULT_LIMIT, GET_CHUNKS_REMOTE_MAX_LIMIT, pagingLimit, reportChunkPage } from './read-paging.ts';
 import { withoutHiddenSourceBullets } from './timeline-quote.ts';
 import { readChunkWindows } from './chunk-window.ts';
+import { readsAsNonOwner } from '../access/read-audience.ts';
+import { assertSegmentedOwnerOnly } from '../access/segmented-owner-only.ts';
+import { isPrivatePageForCaller } from '../search/private-visibility.ts';
+import { pageTrustForRead } from './get-page-projection.ts';
 
 // --- Resolution & Chunks ---
 
@@ -71,6 +75,13 @@ const get_chunks: Operation = {
     const { floor } = await resolveReadEligibility(ctx, { minTrust: p.min_trust });
     // Large pages: one range of chunk_index per call, never every chunk. A remote reader's hidden-citation filter
     // drops whole chunks before the list is cut, and a page it thins keeps its raw chunk count (ops/chunk-window.ts).
+    // A page stored in segments has no chunk list for a non-owner, whatever its window holds: the refusal comes before any
+    // chunk is read, so an empty window and a populated one are answered alike.
+    if (readsAsNonOwner(ctx)) {
+      const snapshot = await ctx.engine.readPageSnapshot(p.slug as string, { ...scope, resolveAlias: true });
+      const found = snapshot?.page;
+      if (found && !(scope.excludePrivate && isPrivatePageForCaller(found)) && await pageTrustForRead(ctx, found, p.min_trust)) assertSegmentedOwnerOnly(ctx, found);
+    }
     const page = await readChunkWindows(ctx, p.slug as string, scope, floor, fromIndex, limit);
     const chunks = page.chunks;
     const more = page.cutAt !== undefined || (!page.failed && page.maxChunkIndex !== null && page.maxChunkIndex >= page.windowFrom + limit);

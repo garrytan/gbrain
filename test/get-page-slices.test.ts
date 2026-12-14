@@ -32,6 +32,7 @@ import { formatGetPage } from '../src/cli/page-render.ts';
 import { parseOpArgs } from '../src/cli/main.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { PRIVATE, importSegmented, privacyFacts, privacyTakes, privateTokensIn } from './helpers/segmented-privacy-fixture.ts';
 import { asOwner } from './helpers/owner-tier.ts';
 
@@ -42,6 +43,8 @@ const ctx = (remote: boolean): OperationContext => ({ engine, config: {} as GBra
   sourceId: 'default', ...(remote ? { transport: 'http', auth: { token: 'fixture', clientId: 'slice-client', principal: { kind: 'oauth_client', id: 'slice-client' },
     scopes: ['read'], sourceId: 'default', allowedSources: ['default'] } } : {}) } as unknown as OperationContext);
 const get = async (params: Record<string, unknown>, remote = false) => await getPage.handler(ctx(remote), params) as Record<string, any>;
+/** A page stored in segments is read only by the brain owner: the remote reader of one is the owner's own credential. */
+const getOwned = async (params: Record<string, unknown>, remote = false) => remote ? await withCallerAccess({ owner: true }, () => get(params, true)) : await get(params, false);
 
 async function refusal(p: Promise<unknown>): Promise<OperationError> {
   try { await p; } catch (e) { if (e instanceof OperationError) return e; throw e; }
@@ -62,8 +65,8 @@ async function projectionLines(slug: string): Promise<string[]> {
 const lineOf = (lines: string[], needle: string) => lines.findIndex(l => l.includes(needle));
 
 /** What body: 'window' returns for lines [from, to]: the read-back check for a slice's line numbers. */
-async function windowLines(slug: string, from: number, to: number, remote = false): Promise<string> {
-  const r = await get({ slug, body: 'window', lines: { from, count: to - from + 1 }, max_bytes: 1_000_000 }, remote);
+async function windowLines(slug: string, from: number, to: number, remote = false, read = get): Promise<string> {
+  const r = await read({ slug, body: 'window', lines: { from, count: to - from + 1 }, max_bytes: 1_000_000 }, remote);
   return r.window.text.replace(/\n+$/, '');
 }
 
@@ -337,25 +340,27 @@ for (const kind of testBackends()) {
         const cases: Array<Record<string, unknown>> = [{ section: 'Day 150' }, { section: 'day 3' }, { grep: 'zzuniquetoken', context: 1 }, { grep: 'acme-example', context: 0 }];
         for (const remote of [false, true]) {
           for (const c of cases) {
-            const a = await get({ slug: 'logs/days-segmented', ...c }, remote);
-            const b = await get({ slug: 'logs/days-inline', ...c }, remote);
+            const a = await getOwned({ slug: 'logs/days-segmented', ...c }, remote);
+            const b = await getOwned({ slug: 'logs/days-inline', ...c }, remote);
             expect(a.body_storage).toBe('segmented');
             expect({ c, remote, r: strip(a) }).toEqual({ c, remote, r: strip(b) });
           }
         }
-        const unique = await get({ slug: 'logs/days-segmented', grep: 'zzuniquetoken', context: 0 }, true);
+        // Anyone but the owner is refused the body of a page stored in segments, whatever slice they ask for.
+        for (const c of cases) expect((await refusal(get({ slug: 'logs/days-segmented', ...c }, true))).code).toBe('segmented_page_owner_only');
+        const unique = await getOwned({ slug: 'logs/days-segmented', grep: 'zzuniquetoken', context: 0 }, true);
         expect(unique.grep.total_matches).toBe(1);
         expect(unique.grep.blocks[0].text).toContain('- 150.7 alice-example');
-        expect(await windowLines('logs/days-segmented', unique.grep.blocks[0].line_start, unique.grep.blocks[0].line_end, true)).toBe(unique.grep.blocks[0].text);
-        const capped = await get({ slug: 'logs/days-segmented', grep: 'acme-example', context: 0 }, true);
+        expect(await windowLines('logs/days-segmented', unique.grep.blocks[0].line_start, unique.grep.blocks[0].line_end, true, getOwned)).toBe(unique.grep.blocks[0].text);
+        const capped = await getOwned({ slug: 'logs/days-segmented', grep: 'acme-example', context: 0 }, true);
         expect(capped.truncated).toBe(true);
         expect(capped.grep.total_matches).toBeGreaterThan(240);
       });
 
       test('an early section stops reading once it ends', async () => {
-        const none = await get({ slug: 'logs/days-segmented', body: 'none' });
+        const none = await getOwned({ slug: 'logs/days-segmented', body: 'none' });
         segmentedReadWork.bytes = 0;
-        const r = await get({ slug: 'logs/days-segmented', section: 'Day 2' });
+        const r = await getOwned({ slug: 'logs/days-segmented', section: 'Day 2' });
         expect(r.section.heading_path).toEqual(['Day 2']);
         expect(r.edit_target).toMatchObject({ revision: none.revision });
         expect(r.edit_target.byte_end).toBeGreaterThan(r.edit_target.byte_start);
@@ -392,9 +397,9 @@ for (const kind of testBackends()) {
           '## Summary\n\nSecond summary.\n',
         ].join('\n');
         await importSegmented(engine, 'logs/dup-segmented', dupSegDoc);
-        const dupNone = await get({ slug: 'logs/dup-segmented', body: 'none' });
+        const dupNone = await getOwned({ slug: 'logs/dup-segmented', body: 'none' });
         segmentedReadWork.bytes = 0;
-        const dupSeg = await get({ slug: 'logs/dup-segmented', section: 'Summary' }, true);
+        const dupSeg = await getOwned({ slug: 'logs/dup-segmented', section: 'Summary' }, true);
         expect(dupSeg.duplicate_headings_count).toBe(2);
         expect(dupSeg.edit_target).toMatchObject({ revision: dupNone.revision, byte_start: 0 });
         expect(segmentedReadWork.bytes).toBeLessThan(Number(dupNone.size.total_bytes) / 4);
@@ -457,10 +462,10 @@ for (const kind of testBackends()) {
           '<!-- timeline -->\n\n## Timeline\n\n- 2026-03-01: Segmented timeline event.\n',
         ].join('\n');
         await importSegmented(engine, 'logs/nested-fence-seg', segNested);
-        const segSum = await get({ slug: 'logs/nested-fence-seg', section: 'Summary' }, true);
+        const segSum = await getOwned({ slug: 'logs/nested-fence-seg', section: 'Summary' }, true);
         expect(segSum.duplicate_headings_count).toBeUndefined();
         expect(segSum.edit_target).toBeDefined();
-        const segTl = await get({ slug: 'logs/nested-fence-seg', section: 'Timeline' }, true);
+        const segTl = await getOwned({ slug: 'logs/nested-fence-seg', section: 'Timeline' }, true);
         expect(segTl.section.heading_path).toEqual(['Timeline']);
         expect(segTl.section.text).toContain('Segmented timeline event.');
         expect(segTl.edit_target).toBeUndefined();
@@ -473,7 +478,7 @@ for (const kind of testBackends()) {
           '## Recap\r\n\r\nSecond CRLF recap.\r\n',
         ].join('\r\n');
         await importSegmented(engine, 'logs/crlf-seg', segCrlf);
-        const crlfRead = await get({ slug: 'logs/crlf-seg', section: 'Recap' }, true);
+        const crlfRead = await getOwned({ slug: 'logs/crlf-seg', section: 'Recap' }, true);
         expect(crlfRead.duplicate_headings_count).toBe(2);
       });
     });
@@ -482,8 +487,8 @@ for (const kind of testBackends()) {
       test('bare #line=N and range #line=N-M match across inline and segmented pages and reject conflicts', async () => {
         for (const anchor of ['#line=42', '#line=42-60']) {
           for (const remote of [false, true]) {
-            const seg = await get({ slug: `logs/days-segmented${anchor}` }, remote);
-            const inl = await get({ slug: `logs/days-inline${anchor}` }, remote);
+            const seg = await getOwned({ slug: `logs/days-segmented${anchor}` }, remote);
+            const inl = await getOwned({ slug: `logs/days-inline${anchor}` }, remote);
             expect(seg.body_storage).toBe('segmented');
             expect(seg.line_start).toBe(inl.line_start);
             expect(seg.line_end).toBe(inl.line_end);

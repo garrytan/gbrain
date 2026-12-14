@@ -25,6 +25,7 @@ import { formatGetPage, printPagedPage, streamSegmentedGet } from '../../src/cli
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { importSegmented } from '../helpers/segmented-privacy-fixture.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 
 const getPage = operations.find(o => o.name === 'get_page')!;
 let engine: BrainEngine;
@@ -32,7 +33,9 @@ let engine: BrainEngine;
 const ctx = (remote: boolean, thinClient = false): OperationContext => ({ engine, config: {} as GBrainConfig, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote,
   sourceId: 'default', ...(remote ? { transport: 'http', thinClient, auth: { token: 'fixture', clientId: 'cli-client', principal: { kind: 'oauth_client', id: 'cli-client' },
     scopes: ['read'], sourceId: 'default', allowedSources: ['default'] } } : {}) } as unknown as OperationContext);
-const get = async (params: Record<string, unknown>, remote = false, thin = false) => await getPage.handler(ctx(remote, thin), params) as Record<string, any>;
+// A segmented page is read only by the brain owner (every other caller is refused: segmented-owner-only.test.ts),
+// so a remote read here is the owner credential's.
+const get = async (params: Record<string, unknown>, remote = false, thin = false) => await (remote ? withCallerAccess({ owner: true }, () => getPage.handler(ctx(remote, thin), params)) : getPage.handler(ctx(remote, thin), params)) as Record<string, any>;
 async function refusal(p: Promise<unknown>): Promise<OperationError> {
   try { await p; } catch (e) { if (e instanceof OperationError) return e; throw e; }
   throw new Error('expected a refusal');

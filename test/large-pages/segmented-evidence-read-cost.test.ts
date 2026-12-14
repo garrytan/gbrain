@@ -24,6 +24,7 @@ import { EVIDENCE_OMISSION } from '../../src/core/search/evidence-delivery.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { conversationPage } from '../helpers/conversation-page.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 
 const PAGE_BYTES = 40 * 2 ** 20;
 const NEEDLES = [{ at: 0.1, word: 'zzcostone' }, { at: 0.5, word: 'zzcosttwo' }, { at: 0.9, word: 'zzcostthree' }];
@@ -71,7 +72,7 @@ for (const kind of testBackends()) {
         return texts;
       };
       const ctx = { engine, config: {}, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true, sourceId: 'default', emitResponseMeta: () => {} } as unknown as OperationContext;
-      const out = await assemble.handler(ctx, { hits: hits.map(h => ({ source_id: 'default', slug: 'chat/cost-example', chunk_id: Number(h.id) })), return_unit: 'window', token_budget: 20_000 }) as { results: Array<{ chunk_text: string; delivered: { unit: string } }> };
+      const out = await withCallerAccess({ owner: true }, () => assemble.handler(ctx, { hits: hits.map(h => ({ source_id: 'default', slug: 'chat/cost-example', chunk_id: Number(h.id) })), return_unit: 'window', token_budget: 20_000 })) as { results: Array<{ chunk_text: string; delivered: { unit: string } }> };
       engine.readSegmentTexts = read;
 
       expect(out.results.length).toBe(1);

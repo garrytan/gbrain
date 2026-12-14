@@ -2,7 +2,7 @@
  * The derived per-segment citation state (page_body_manifest.entry_state.cite, written by the
  * segmenter) must keep the segmented privacy guard's refusals without its cost: a remote
  * partial read of a segmented page whose citation sits in a region the read never returns is
- * still refused (body_hidden_citation), and the refusal — like every remote read — is decided
+ * still refused (segmented_page_owner_only), and the refusal — like every remote read — is decided
  * from bounded manifest metadata, not by streaming the body (a read costs what it returns).
  * A page whose every citation is readable keeps its remote reads.
  */
@@ -15,6 +15,7 @@ import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts'
 import { testBackends } from '../helpers/test-backends.ts';
 import { addMember } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { importFromFile } from '../../src/core/import-file.ts';
 import { readPageBodyPolicy } from '../../src/core/page-body/limits.ts';
 import { SEGMENT_MAX_BYTES } from '../../src/core/page-body/limits.ts';
@@ -128,6 +129,14 @@ for (const kind of testBackends()) {
     try { await call(slug, params); return ''; }
     catch (error) { return (error as { code?: string }).code ?? ''; }
   };
+  /** The refusal a non-owner gets: its code and message (a message holds no size, digest or page text). */
+  const refusal = async (slug: string, params: Record<string, unknown>): Promise<{ code: string; message: string }> => {
+    try { await call(slug, params); return { code: '', message: '' }; }
+    catch (error) { return { code: (error as { code?: string }).code ?? '', message: String((error as { message?: string }).message ?? error) }; }
+  };
+  const REFUSED = 'segmented_page_owner_only';
+  /** The same read as the brain owner, whose reads still judge the page's citations. */
+  const callAsOwner = (slug: string, params: Record<string, unknown>) => withCallerAccess({ owner: true }, () => call(slug, params));
   /** Segment text bytes a call loads from storage (the call may refuse), after one warm-up call fills the view caches. */
   async function loaded(call: () => Promise<unknown>): Promise<number> {
     await call().catch(() => undefined);
@@ -146,24 +155,27 @@ for (const kind of testBackends()) {
   test(`a hidden citation outside the read region still refuses remote partial reads, from metadata alone (${kind})`, async () => {
     // The citation is the body's last line; neither an early window nor the first outline page returns it.
     for (const params of [{ body: 'outline' }, { body: 'window', bytes: { offset: 0, length: 40_000 } }]) {
-      expect(await errorCode(CITED, params)).toBe('body_hidden_citation');
+      expect(await errorCode(CITED, params)).toBe('segmented_page_owner_only');
       // The refusal is decided from the manifest's derived state, not by streaming the body.
       expect(await loaded(() => call(CITED, params)) <= 2 * SEGMENT_MAX_BYTES).toBe(true);
     }
-    // body:'none' is allowed but its tail digest stays withheld (the citation is in the tail), still from metadata alone.
-    const none = await call(CITED, { body: 'none' });
-    expect((none.size as Record<string, unknown>).tail_sha256).toBeUndefined();
+    // body:'none' is refused too, for a non-owner: it answers no size and no tail digest of a page stored in segments.
+    const none = await refusal(CITED, { body: 'none' });
+    expect(none.code).toBe(REFUSED);
+    expect(none.message).not.toContain('tail_sha256');
     expect(await loaded(() => call(CITED, { body: 'none' })) <= 2 * SEGMENT_MAX_BYTES).toBe(true);
-    expect(JSON.stringify(none).includes(SECRET)).toBe(false);
+    expect(none.message.includes(SECRET)).toBe(false);
   }, 300_000);
 
   test(`a page whose citations are readable keeps its remote partial reads (${kind})`, async () => {
     for (const params of [{ body: 'outline' }, { body: 'window', bytes: { offset: 0, length: 40_000 } }, { body: 'none' }]) {
-      const out = await call(`${CITED}-visible`, params);
+      const out = await callAsOwner(`${CITED}-visible`, params);
       expect(out.error).toBeUndefined();
       expect(JSON.stringify(out).includes(SECRET)).toBe(false);
+      // Every other caller is refused the same page alike, whatever it cites.
+      expect((await refusal(`${CITED}-visible`, params)).code).toBe(REFUSED);
     }
-    expect((await call(`${CITED}-visible`, { body: 'none' })).size).toHaveProperty('tail_sha256');
+    expect((await callAsOwner(`${CITED}-visible`, { body: 'none' })).size).toHaveProperty('tail_sha256');
   }, 300_000);
 
   const manifestCites = async (slug: string): Promise<unknown[]> => (await engine.executeRaw<{ cite: unknown }>(
@@ -177,10 +189,11 @@ for (const kind of testBackends()) {
     expect(cites.some(c => c === null || (c as string[]).includes(HIDDEN))).toBe(true);
     for (const params of [{ body: 'outline' }, { body: 'window', bytes: { offset: 0, length: 40_000 } }, { body: 'window', bytes: { offset: 600_000, length: 200_000 } }]) {
       const out = await errorCode(WRAPPED, params);
-      expect({ params, out }).toEqual({ params, out: 'body_hidden_citation' });
+      expect({ params, out }).toEqual({ params, out: 'segmented_page_owner_only' });
     }
-    const none = await call(WRAPPED, { body: 'none' });
-    expect(JSON.stringify(none).includes(WRAPPED_SECRET)).toBe(false);
+    const none = await refusal(WRAPPED, { body: 'none' });
+    expect(none.code).toBe(REFUSED);
+    expect(none.message.includes(WRAPPED_SECRET)).toBe(false);
   }, 300_000);
 
   test(`a citation wrapped over a segment cut leaves that segment unjudgeable and the page refused (${kind})`, async () => {
@@ -188,10 +201,11 @@ for (const kind of testBackends()) {
     expect(cites.length).toBeGreaterThan(1);
     expect(cites[0]).toBeNull();
     for (const params of [{ body: 'outline' }, { body: 'window', bytes: { offset: 0, length: 40_000 } }]) {
-      expect({ params, out: await errorCode(WRAPPED_CUT, params) }).toEqual({ params, out: 'body_hidden_citation' });
+      expect({ params, out: await errorCode(WRAPPED_CUT, params) }).toEqual({ params, out: 'segmented_page_owner_only' });
     }
-    const none = await call(WRAPPED_CUT, { body: 'none' });
-    expect(JSON.stringify(none).includes(WRAPPED_SECRET)).toBe(false);
-    expect((none.size as Record<string, unknown>).tail_sha256).toBeUndefined();
+    const none = await refusal(WRAPPED_CUT, { body: 'none' });
+    expect(none.code).toBe(REFUSED);
+    expect(none.message.includes(WRAPPED_SECRET)).toBe(false);
+    expect(none.message).not.toContain('tail_sha256');
   }, 300_000);
 }

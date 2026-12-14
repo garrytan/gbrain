@@ -28,6 +28,7 @@ import type { SearchResult } from '../../src/core/types.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { mulberry32 } from '../helpers/seeded-random.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import {
   PRIVATE, PUBLIC, importSegmented, inlineProjection, pageContent, privacyText, privateTokensIn, seedLedger, storedOffsets,
 } from '../helpers/segmented-privacy-fixture.ts';
@@ -40,7 +41,7 @@ const ctx = (): OperationContext => ({ engine, config: {}, logger: { info() {}, 
 interface Delivered { chunk_text: string; delivered: { unit: string; chunk_ids: number[]; match_spans: Array<{ chunk_id: number; start: number; end: number }>; fallback_reason?: string } }
 
 async function evidence(slug: string, chunkIds: number[], unit: string): Promise<Delivered[]> {
-  const out = await assemble.handler(ctx(), { hits: chunkIds.map(chunk_id => ({ source_id: 'default', slug, chunk_id })), return_unit: unit, return_window: 2, token_budget: 30_000 }) as { results: Delivered[] };
+  const out = await withCallerAccess({ owner: true }, () => assemble.handler(ctx(), { hits: chunkIds.map(chunk_id => ({ source_id: 'default', slug, chunk_id })), return_unit: unit, return_window: 2, token_budget: 30_000 })) as { results: Delivered[] };
   return out.results;
 }
 

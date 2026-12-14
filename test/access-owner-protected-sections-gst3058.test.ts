@@ -59,7 +59,7 @@ for (const kind of testBackends()) {
     let engine: BrainEngine; let close: () => Promise<void>;
     const tokens: Record<string, string> = {};
     const provider = () => new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
-    async function call(who: Caller, op: string, params: Record<string, unknown>): Promise<string> {
+    async function run(who: Caller, op: string, params: Record<string, unknown>) {
       __resetPrivateVisibilityCacheForTests();
       let out;
       if (who === 'local') out = await dispatchToolCall(engine, op, { ...params }, { remote: false, sourceId: 'default' });
@@ -72,9 +72,17 @@ for (const kind of testBackends()) {
           ...(who === 'channel' ? { onBehalfOf: { header: 'member:' + OWNER + ',member:' + BOB } } : {}),
         });
       }
-      const text = out.content.map(c => c.text).join('\n');
-      expect(out.isError, who + ' ' + op + ': ' + text.slice(0, 300)).toBeFalsy();
+      return { isError: out.isError, text: out.content.map(c => c.text).join('\n') };
+    }
+    async function call(who: Caller, op: string, params: Record<string, unknown>): Promise<string> {
+      const { isError, text } = await run(who, op, params);
+      expect(isError, who + ' ' + op + ': ' + text.slice(0, 300)).toBeFalsy();
       return text;
+    }
+    // A segmented page's body is read only by the brain owner: every other credential gets this one refusal and no row.
+    async function expectOwnerOnly(who: Caller, op: string, params: Record<string, unknown>, secrets: readonly string[]) {
+      const { isError, text } = await run(who, op, params);
+      expect({ who, isError, code: text.includes('segmented_page_owner_only'), leaked: secrets.filter(c => text.includes(c)) }).toEqual({ who, isError: true, code: true, leaked: [] });
     }
     const put = (slug: string, content: string) => call('local', 'put_page', { slug, content, request_id: randomUUID() });
     const holdRow = (canary: string) => engine.transaction(tx => withCoordinatedWrite(tx, ['default'],
@@ -222,6 +230,11 @@ for (const kind of testBackends()) {
       } finally { if (before !== null && before !== undefined) await engine.setConfig('pages.segmented_storage', before); }
       const markdown = { body: 'window', view: 'markdown', bytes: { offset: 0, length: 100_000 } };
       for (const who of CALLERS) {
+        if (who !== 'local' && who !== 'ownerT' && who !== 'ownerC') {
+          await expectOwnerOnly(who, 'get_page', { slug: SEG, ...markdown }, ['Seg world', PRIV]);
+          await expectOwnerOnly(who, 'get_page', { slug: SEG, bytes: { offset: 0, length: 100_000 } }, ['Seg world', PRIV]);
+          continue;
+        }
         const md = await call(who, 'get_page', { slug: SEG, ...markdown });
         expect({ who, world: md.includes('Seg world'), priv: md.includes(PRIV) }).toEqual({ who, world: true, priv: who === 'local' || who === 'ownerC' });
         expect({ who, readView: (await call(who, 'get_page', { slug: SEG, bytes: { offset: 0, length: 100_000 } })).includes(PRIV) }).toEqual({ who, readView: false });
@@ -300,7 +313,7 @@ for (const kind of testBackends()) {
       expect(await roomMark('ownerC', 'get_page', md)).toEqual({ priv: false, mark: { readable: true } });
       expect(await localMark(md)).toEqual({ priv: true, mark: NOT_READABLE });
       expect(await roomMark('ownerT', 'get_page', md)).toEqual({ priv: false, mark: { readable: true } });
-      expect(await roomMark('bobR', 'get_page', md)).toEqual({ priv: false, mark: { readable: true } });
+      await expectOwnerOnly('bobR', 'get_page', md, ['Seg world', PRIV]);
       for (const who of ['ownerC', 'bobR'] as Caller[]) {
         const text = await call(who, 'fetch', { id: LIA, room: ['member:' + BOB] });
         expect({ who, priv: text.includes(PRIV), readableTrue: text.includes('"readable":true') }).toEqual({ who, priv: false, readableTrue: false });

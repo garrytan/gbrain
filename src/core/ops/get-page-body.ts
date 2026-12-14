@@ -34,6 +34,8 @@
  */
 import type { Page } from '../types.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
+import { assertSegmentedOwnerOnly, segmentedOwnerOnlyError } from '../access/segmented-owner-only.ts';
+import { readsAsNonOwner } from '../access/read-audience.ts';
 import { isPrivatePageForCaller, storedFactsShown, withCallerAccess, worldOnlyFacts } from '../search/private-visibility.ts';
 import { scanCitations, unitSources } from '../timeline-source-blocks.ts';
 import { writtenSourceHidden } from '../persistence/citation-source.ts';
@@ -361,6 +363,8 @@ export async function assertFullReadFits(ctx: OperationContext, page: Pick<Page,
  * would say how much text the projection hides.
  */
 export async function segmentedFullReadError(ctx: OperationContext, page: Page, req: BodyRequest, pin: BodyPin): Promise<OperationError> {
+  // A non-owner is told nothing that depends on the page: no size, no piece to read it by.
+  if (readsAsNonOwner(ctx)) return segmentedOwnerOnlyError(page.slug, page.source_id);
   let total = pageBodyBytes(page);
   if (ctx.remote !== false) {
     const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin, hideHeld: worldOnlyFacts(ctx.remote) });
@@ -595,13 +599,11 @@ export function partialBodyStrips(ctx: OperationContext, input: Pick<PartialRead
 async function segmentedWindows(ctx: OperationContext, input: PartialReadInput, req: BodyRequest, mode: BodyMode): Promise<{ doc: WindowDocument; size: Record<string, unknown> }> {
   const { page, revision, tags } = input;
   const body = await openSegmentedBody(ctx.engine, { pageId: page.id, pin: { ...input.pin, revision }, hideHeld: worldOnlyFacts(ctx.remote) });
-  // A segmented page's citation blocks cannot be carried safely across segment cuts for a caller who cannot read
-  // them, so its partial reads are refused (body_hidden_citation) and its tail digest withheld, never leaked.
+  // A non-owner never reaches this read (readPartialBody refuses it first). The scan below is for an owner whose reads are
+  // restricted: a citation the connection cannot open still withholds the partial read and the tail digest.
   const citationHidden = ctx.remote !== false || ctx.applyRemoteReadPolicy === true
     ? await (await import('./timeline-quote.ts')).segmentedDocHidden(ctx, page.source_id, await segmentedReadDocument(ctx.engine, body)) : false;
-  if (citationHidden && mode !== 'none') {
-    throw opError('body_hidden_citation', `The body of page ${page.slug} is not readable through this connection.`, 'This page cites a page this connection cannot read, so its partial reads stay withheld. Ask the owner to share the cited page, or read the pages you can.');
-  }
+  if (citationHidden && mode !== 'none') throw segmentedOwnerOnlyError(page.slug, page.source_id);
   const audience = ctx.remote === false ? 'trusted' : 'remote';
   const stored = audience === 'trusted' ? { body_bytes: body.bodyBytes, body_lines: body.bodyLines } : {};
   let seg: SegmentedDocument;
@@ -778,6 +780,7 @@ async function noneResult(ctx: OperationContext, page: Page, out: Record<string,
  */
 export async function readPartialBody(ctx: OperationContext, input: PartialReadInput, req: BodyRequest): Promise<Record<string, unknown>> {
   const { page, revision, tags, quarantined, trust } = input;
+  assertSegmentedOwnerOnly(ctx, page);
   const omitted = quarantined?.body_omitted === true;
   const extras = omitted ? { ...input.extras } : input.extras;
   if (omitted) delete extras.timeline_entries;
