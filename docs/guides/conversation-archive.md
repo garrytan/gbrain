@@ -12,6 +12,7 @@ gbrain transcripts archive run --dry-run               # preview the last two lo
 gbrain transcripts archive run                         # write them (keyword-only by default)
 gbrain transcripts archive run --embed                 # write, release today's open-day holds, and embed now
 gbrain transcripts archive run --quiet-minutes 0       # release today's open-day holds immediately without waiting
+gbrain transcripts archive run --reproject             # opt-in re-projection of already-closed days (use --dry-run first)
 gbrain transcripts archive backfill --from 2026-09-01  # older history, newest days first
 gbrain transcripts archive status                      # readers as of the last run, timezone, archived and held days
 gbrain doctor --only transcript_archive_freshness      # is it keeping up?
@@ -75,9 +76,11 @@ and is not written again.
 ## Search
 
 An archive page ranks a little below a page you wrote that scores close to it (rank prior 0.8), and one result list
-holds at most two archive hits for the same day. A question about a conversation or a date ("what did we discuss",
-"when did ...", "yesterday", `2026-11-02`) ranks archive pages like any other. `gbrain config set search.rank_priors
-false` turns both off.
+holds at most two archive hits for the same day. Top-5 retrieval also caps repetitive numbered-series buckets
+(such as flat `pr-<N>` stubs) and same-day archive bursts to at most 2 of the Top-5 slots when score-qualified hits
+from other buckets exist, while leaving entity folders (`people/`, `companies/`, `meetings/`) uncapped. A question
+about a conversation or a date ("what did we discuss", "when did ...", "yesterday", `2026-11-02`) ranks archive
+pages like any other. `gbrain config set search.rank_priors false` turns these priors and Top-5 bucket diversity off.
 
 ## Doctor
 
@@ -112,7 +115,16 @@ Every command takes `--json` and `--source <id>` (the archive source, `conversat
 Frontmatter carries `transcript_archive` (harness, day, timezone, message count, first and last timestamp, whether
 the day is complete) beside the usual `transcript_import` block.
 
-Running the archive again on the same input changes nothing. A day still in progress is rewritten in place as it
+When `facts.agent_noise_scrubber` is `on` (the default), archive pages strip harness boilerplate (`[tool: ...]`,
+`[tool result]`, `[thinking]`, `[image]`, CLI startup/OAuth banners, and exact XML harness wrappers) after
+message-id calculation and secret redaction, while keeping raw session readers and `gbrain transcripts ingest`
+untouched. Coding sessions prepend a compact zero-LLM `## Session Takeaway` header (repo, edited files, test
+commands, error signatures — secret-redacted before truncation) on part 1 with no automatic `facts` writes. New
+days containing only scrubbed noise are skipped (`skipped_noise`), while an existing written day is never
+overwritten with an all-noise result.
+
+Running the archive again on the same input changes nothing, and already-closed unchanged days stay untouched until
+you opt in with `--reproject` (preview with `--reproject --dry-run`). A day still in progress is rewritten in place as it
 grows, and closes once its last message is older than `transcripts.archive.quiet_minutes` (default 180; set to `0` or pass `--quiet-minutes 0` to release open-day holds immediately, or pass `--embed` on `run` to release open-day holds and embed touched pages right away while keeping backfill approval unchanged).
 
 ## Days and timezone

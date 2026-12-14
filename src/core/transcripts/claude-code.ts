@@ -223,6 +223,7 @@ export const claudeCodeAdapter: TranscriptAdapter = {
           timestamp: utcTimestamp(t.timestamp),
           text: t.text,
         })),
+        ...(r.codingSignals?.length ? { codingSignals: r.codingSignals } : {}),
       };
     }
     // A file with NO turn-shaped records never had anything to import: a

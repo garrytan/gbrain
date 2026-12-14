@@ -35,6 +35,8 @@ import { detectWslMountRoot, translateWindowsPath } from '../wsl-paths.ts';
 import { stripPastedContent } from './pasted-content.ts';
 import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.ts';
 import type { WindowTurn } from '../context/entity-salience.ts';
+import { extractErrorSignatures, extractToolCallSignals } from './session-takeaway.ts';
+import { utcTimestamp, type TranscriptCodingSignal } from './types.ts';
 
 // ── Spec target [ENG-7 discipline, G3/A6] ───────────────────────────────────
 
@@ -649,16 +651,33 @@ export function capToolCallInput(value: unknown, depth = 0): unknown {
   return value;
 }
 
-/** tool_result blocks in one entry → [{tool_use_id, ok}]. `ok` is `is_error !== true`. */
-function entryToToolResults(entry: unknown): Array<{ tool_use_id: string; ok: boolean }> {
+function toolResultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const item of content) {
+      if (typeof item === 'string') parts.push(item);
+      else if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).text === 'string') {
+        parts.push((item as Record<string, unknown>).text as string);
+      }
+    }
+    return parts.join('\n');
+  }
+  return '';
+}
+
+/** tool_result blocks in one entry → [{tool_use_id, ok, errorText?}]. `ok` is `is_error !== true`. */
+function entryToToolResults(entry: unknown): Array<{ tool_use_id: string; ok: boolean; errorText?: string }> {
   const content = entryContentBlocks(entry);
   if (!content) return [];
-  const out: Array<{ tool_use_id: string; ok: boolean }> = [];
+  const out: Array<{ tool_use_id: string; ok: boolean; errorText?: string }> = [];
   for (const block of content) {
     if (typeof block !== 'object' || block === null) continue;
     const b = block as Record<string, unknown>;
     if (b.type === 'tool_result' && typeof b.tool_use_id === 'string') {
-      out.push({ tool_use_id: b.tool_use_id, ok: b.is_error !== true });
+      const ok = b.is_error !== true;
+      const errorText = ok ? undefined : toolResultText(b.content);
+      out.push({ tool_use_id: b.tool_use_id, ok, ...(errorText ? { errorText } : {}) });
     }
   }
   return out;
@@ -708,6 +727,8 @@ export interface ParsedClaudeSession {
    * program or another agent, so its user turns stay speaker-unknown.
    */
   interactive: boolean;
+  /** Read-only allowlisted coding signals for archive-day Session Takeaway headers (GST-6366, C1). */
+  codingSignals?: TranscriptCodingSignal[];
 }
 
 /**
@@ -733,6 +754,10 @@ export function parseClaudeSessionFile(
   let turnShapedLines = 0;
   let excludedUserLines = 0;
   const userEntrypoints = new Set<unknown>();
+  const pendingCalls: Array<{ name: string; input: unknown; id?: string; timestamp: string }> = [];
+  const resultsById = new Map<string, boolean>();
+  const errorSignals: TranscriptCodingSignal[] = [];
+  let lastTs = '';
   for (const line of raw.split('\n')) {
     const t = line.trim();
     if (!t) continue;
@@ -746,6 +771,18 @@ export function parseClaudeSessionFile(
     const e = entry as Record<string, unknown>;
     if (!sessionId && typeof e.sessionId === 'string' && e.sessionId) sessionId = e.sessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
+    const rawTs = typeof e.timestamp === 'string' ? e.timestamp : '';
+    const normTs = utcTimestamp(rawTs) || lastTs;
+    if (normTs) lastTs = normTs;
+    for (const c of entryToToolCalls(entry)) {
+      pendingCalls.push({ name: c.name, input: c.input, id: c.id, timestamp: normTs });
+    }
+    for (const r of entryToToolResults(entry)) {
+      resultsById.set(r.tool_use_id, r.ok);
+      if (!r.ok && r.errorText) {
+        errorSignals.push(...extractErrorSignatures(r.errorText, normTs));
+      }
+    }
     const turn = entryToTurn(entry);
     if (
       !isSkippedTurnEntry(e) && (e.type === 'user' || e.type === 'assistant') &&
@@ -756,9 +793,15 @@ export function parseClaudeSessionFile(
     if (e.type === 'user' && (isSkippedTurnEntry(e) || hasNonHumanOrigin(e))) excludedUserLines++;
     if (!turn) continue;
     if (turn.turn.role === 'user') userEntrypoints.add(e.entrypoint);
-    const timestamp = typeof e.timestamp === 'string' ? e.timestamp : '';
-    turns.push({ role: turn.turn.role, text: turn.turn.text, timestamp });
+    turns.push({ role: turn.turn.role, text: turn.turn.text, timestamp: rawTs });
   }
+  const codingSignals: TranscriptCodingSignal[] = [];
+  for (const call of pendingCalls) {
+    const joined = call.id !== undefined ? resultsById.get(call.id) : undefined;
+    const outcome = joined === true ? 'passed' : joined === false ? 'failed' : 'attempted';
+    codingSignals.push(...extractToolCallSignals(call.name, call.input, call.timestamp, outcome, cwd));
+  }
+  codingSignals.push(...errorSignals);
   return {
     sessionId,
     cwd,
@@ -769,6 +812,7 @@ export function parseClaudeSessionFile(
     turnShapedLines,
     excludedUserLines,
     interactive: userEntrypoints.size === 1 && userEntrypoints.has('cli'),
+    ...(codingSignals.length ? { codingSignals } : {}),
   };
 }
 

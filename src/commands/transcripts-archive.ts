@@ -16,8 +16,8 @@ import type { CliDispatchContext } from '../cli/command-table.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 
 const HELP = `Usage:
-  gbrain transcripts archive run [--dry-run] [--embed] [--quiet-minutes N] [--source S] [--json]
-  gbrain transcripts archive backfill --from YYYY-MM-DD [--to YYYY-MM-DD] [--dry-run] [--source S] [--json]
+  gbrain transcripts archive run [--dry-run] [--embed] [--quiet-minutes N] [--reproject] [--source S] [--json]
+  gbrain transcripts archive backfill --from YYYY-MM-DD [--to YYYY-MM-DD] [--dry-run] [--reproject] [--source S] [--json]
   gbrain transcripts archive status [--source S] [--json]
   gbrain transcripts archive adopt-legacy --dir <folder> [--dry-run | --apply] [--source S] [--json]
   gbrain transcripts archive on | off [--json]
@@ -107,6 +107,7 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
   }
   const dryRun = rest.includes('--dry-run');
   const embed = rest.includes('--embed');
+  const reproject = rest.includes('--reproject');
   if (embed && sub === 'backfill') {
     const { exitCliError, usageError } = await import('../cli/cli-error.ts');
     exitCliError(usageError('--embed is only supported on "gbrain transcripts archive run", not backfill.', 'Run "gbrain transcripts archive backfill" first, then approve cost with "gbrain embed --held --dry-run".'), 'transcripts', { json });
@@ -129,6 +130,7 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
   const result = await archive.runTranscriptArchive(engine, {
     mode: sub, dryRun, sourceId,
     ...(embed ? { embed: true } : {}),
+    ...(reproject ? { reproject: true } : {}),
     ...(quietMinutes !== undefined ? { quietMinutes } : {}),
     ...(makeContext ? { makeContext: (source: string) => makeContext(engine, { source }) } : {}),
     ...(sub === 'backfill' ? { from: flag(rest, '--from'), to: flag(rest, '--to') } : {}),
@@ -138,7 +140,7 @@ export async function runTranscriptsArchive(engine: BrainEngine, args: string[],
     if (result.fix?.argv) console.log('  next: ' + result.fix.argv.join(' '));
     if (!result.enabled && !result.dry_run) return;
     console.log('conversation archive ' + sub + (result.dry_run ? ' (dry run)' : '') + ': ' + result.from + ' to ' + result.to + ' in ' + result.timezone + ', source ' + result.source_id + ' (' + result.write_mode + ')');
-    console.log('  days written ' + result.written + ', unchanged ' + result.unchanged + ', held ' + result.held + ', planned ' + result.planned + ', covered by legacy ' + result.skipped_legacy);
+    console.log('  days written ' + result.written + ', unchanged ' + result.unchanged + ', held ' + result.held + ', planned ' + result.planned + ', covered by legacy ' + result.skipped_legacy + (result.skipped_noise ? ', skipped noise ' + result.skipped_noise : ''));
     const redacted = result.days.filter(d => (d.redactions ?? 0) > 0);
     if (redacted.length) console.log('  redacted values on ' + redacted.length + ' page(s): ' + redacted.map(d => d.slug + ' (' + d.redactions + ')').join(', '));
     for (const d of result.days.filter(d => d.status === 'held')) console.log('  held: ' + d.harness + ' ' + d.day + ' (' + d.code + ')');

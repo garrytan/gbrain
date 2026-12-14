@@ -51,7 +51,7 @@ export interface LinksEffect {
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const SEP = '\u0000';
-const SETTLED = new Set(['written', 'unchanged', 'accepted', 'kept', 'skipped_legacy']);
+const SETTLED = new Set(['written', 'unchanged', 'accepted', 'kept', 'skipped_legacy', 'skipped_noise']);
 
 /** Session roots the import reads: the harness's own folders, or one folder holding claude-code/, codex/ and openclaw/. */
 export function historyRoots(opts: { dir?: string; env?: NodeJS.ProcessEnv; home?: string } = {}): Array<{ harness: HistoryHarness; root: string }> {
@@ -214,9 +214,10 @@ export async function importFiles(engine: BrainEngine, opts: ImportFilesOpts): P
     const key = conversationKey(k);
     const rest = days.filter(d => d >= run.from && d <= run.to && !settled.has(key + SEP + d));
     if (!rest.length) continue;
-    const archived = !rest.some(d => deferredDays.has(d)) && rest.every(d => { const e = ledger.get(key + SEP + d); return !!e?.hash && e.complete && !e.held; });
-    if (archived) imported.add(key);
-    else deferred++;
+    const settledInLedger = !rest.some(d => deferredDays.has(d)) && rest.every(d => { const e = ledger.get(key + SEP + d); return (!!e?.hash || e?.noise === true) && e.complete && !e.held; });
+    if (settledInLedger) {
+      if (rest.some(d => !!ledger.get(key + SEP + d)?.hash)) imported.add(key);
+    } else deferred++;
   }
   if (imported.size === 0 && run.errors.length) {
     throw opError(opts.failure.code, opts.failure.subject + ' wrote nothing: ' + run.errors.map(e => e.code + ' (' + e.harness + ')').slice(0, 5).join(', ') + '.', opts.failure.suggestion);

@@ -29,9 +29,11 @@ import type {
   ParsedSession,
   ParseSessionsOpts,
   TranscriptAdapter,
+  TranscriptCodingSignal,
   TranscriptMessage,
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
+import { extractToolCallSignals } from './session-takeaway.ts';
 
 /**
  * Head window kept when a rollout exceeds the parse budget. Only needs to
@@ -108,7 +110,7 @@ export type CodexLineResult =
   | { kind: 'session'; sessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; source?: string }
   | { kind: 'user'; message: TranscriptMessage }
   | { kind: 'assistant'; message: TranscriptMessage }
-  | { kind: 'tool_call'; name: string; input: unknown }
+  | { kind: 'tool_call'; name: string; input: unknown; timestamp?: string }
   | { kind: 'boundary' }
   | { kind: 'skip' };
 
@@ -174,7 +176,7 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
     const name = typeof payload.name === 'string' && payload.name ? payload.name : null;
     if (!name) return { kind: 'skip' };
     const rawArgs = payload.type === 'custom_tool_call' ? payload.input : payload.arguments;
-    return { kind: 'tool_call', name, input: tolerantJson(rawArgs) };
+    return { kind: 'tool_call', name, input: tolerantJson(rawArgs), ...(lineTs ? { timestamp: lineTs } : {}) };
   }
   // reasoning, *_output rows, injected user/developer response_items,
   // telemetry events: skipped by design.
@@ -249,6 +251,7 @@ export const codexAdapter: TranscriptAdapter = {
     let subagent = false;
     let interactive = false;
     const messages: TranscriptMessage[] = [];
+    const codingSignals: TranscriptCodingSignal[] = [];
     let rawMeta: Record<string, unknown> | undefined;
 
     for (const line of raw.split('\n')) {
@@ -285,9 +288,12 @@ export const codexAdapter: TranscriptAdapter = {
         messages.push(mapped.message);
         continue;
       }
-      // tool_call / boundary / skip: the ARCHIVE records conversation text
-      // only (lossy by design) — the hook lane's parseCodexHookTranscript is
-      // the consumer that keeps calls and boundary positions.
+      if (mapped.kind === 'tool_call') {
+        const ts = mapped.timestamp || messages.at(-1)?.timestamp || startedAt || '';
+        codingSignals.push(...extractToolCallSignals(mapped.name, mapped.input, ts, 'attempted', cwd));
+      }
+      // tool_call / boundary / skip: messages keep conversation text only
+      // (lossy by design); allowlisted coding signals ride read-only sidecar metadata.
     }
 
     const userless = messages.length > 0 && !messages.some((m) => m.role === 'user');
@@ -305,6 +311,7 @@ export const codexAdapter: TranscriptAdapter = {
           ...(interactive ? { ownerBasis: 'session_user' as const } : {}),
         },
         messages,
+        ...(codingSignals.length ? { codingSignals } : {}),
       };
     }
     return {

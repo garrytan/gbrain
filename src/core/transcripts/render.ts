@@ -254,6 +254,8 @@ export function redactSession(
   });
   for (const text of turns?.get(undefined) ?? []) planMessage(text);
   const titlePlan = session.meta.title ? plan(session.meta.title) : undefined;
+  const cwdPlan = session.meta.cwd ? plan(session.meta.cwd) : undefined;
+  const signalPlans = session.codingSignals?.map((s) => ({ s, value: plan(s.value) }));
   // Flatness is ENFORCED, not assumed: strings are planned; primitive
   // scalars pass; anything nested (arrays/objects an adapter let through
   // from hostile export data) is DROPPED — it would reach putRawData
@@ -276,13 +278,21 @@ export function redactSession(
   }));
   const meta = { ...session.meta };
   if (titlePlan) meta.title = apply(titlePlan);
+  if (cwdPlan) meta.cwd = apply(cwdPlan);
   if (meta.raw) {
     const raw: Record<string, unknown> = {};
     for (const e of rawEntries) raw[e.key] = e.plan ? apply(e.plan) : e.scalar;
     meta.raw = raw;
   }
+  const codingSignals = signalPlans?.map(({ s, value }) => ({ ...s, value: apply(value) }));
 
-  return { session: { meta, messages }, redactionCount, imperativesFlagged, imperativeFlags, ...(echoValues.size ? { echoValues } : {}) };
+  return {
+    session: { meta, messages, ...(codingSignals ? { codingSignals } : {}) },
+    redactionCount,
+    imperativesFlagged,
+    imperativeFlags,
+    ...(echoValues.size ? { echoValues } : {}),
+  };
 }
 
 // ── Rendering ────────────────────────────────────────────────────────────────
@@ -332,6 +342,11 @@ function speakerLabel(m: TranscriptMessage): string {
   if (!raw) return m.role === 'user' ? 'User' : 'Assistant';
   const cleaned = ensureWellFormed(raw).replace(/\*/g, '').replace(/[()\n:]/g, ' ').trim();
   return cleaned || (m.role === 'user' ? 'User' : 'Assistant');
+}
+
+/** Exact single-block anchor+text rendering a transcript turn produces on archive/ingest pages. */
+export function formatRenderedTurnBlock(m: TranscriptMessage, fallbackTs: string): string {
+  return `**${speakerLabel(m)}** (${anchorTimestamp(m.timestamp || fallbackTs)}): ${neutralizeOutsideText(m.text)}`;
 }
 
 /** GST-3216: the speaker_owner marker for one page's messages, when the adapter showed the user-role turns are the owner's. */

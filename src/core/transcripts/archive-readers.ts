@@ -14,8 +14,9 @@ import { detectAdapter, harnessRoots, type HarnessRoot } from './detect.ts';
 import { discoverTranscriptFiles } from './discover.ts';
 import { openclawGatewayReader } from './openclaw-gateway.ts';
 import { archiveMessageId, type ArchiveConversation, type ArchiveReader } from './archive.ts';
+import { collectScanContextDigests, finalizeScanContextSig } from './archive-day.ts';
 import { addScanOnlyTurn, scanOnlyTurns, setScanOnlyTurns, type ScanOnlyTurns } from './render.ts';
-import type { ParsedSession, TranscriptFormat, TranscriptMessage } from './types.ts';
+import type { ParsedSession, TranscriptCodingSignal, TranscriptFormat, TranscriptMessage } from './types.ts';
 
 const NO_SESSIONS = (harness: string) => 'no readable sessions for ' + harness + '; use gbrain connectors or an export with gbrain transcripts ingest';
 
@@ -27,7 +28,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
     ...(present ? {} : { unavailable: NO_SESSIONS(root.format) }),
     async *scan({ sinceMs, minMtimeMs, dayOf }) {
       const floor = minMtimeMs ?? sinceMs;
-      const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; newest?: string; paths: string[] }>();
+      const found = new Map<string, { harness: TranscriptFormat; sessionId: string; dayIds: Map<string, Set<string>>; contextDigests: Set<string>; newest?: string; paths: string[] }>();
       let readerErr: unknown;
       for (const file of discoverTranscriptFiles([root], { includeArchived: true })) {
         if (floor !== undefined) {
@@ -36,7 +37,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
         try {
           for await (const session of parseFile(file.path, file.format, { strict: root.format === 'hermes' })) {
             const key = session.meta.harness + '\u0000' + session.meta.sessionId;
-            const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), paths: [] };
+            const seen = found.get(key) ?? { harness: session.meta.harness, sessionId: session.meta.sessionId, dayIds: new Map<string, Set<string>>(), contextDigests: new Set<string>(), paths: [] };
             found.set(key, seen);
             if (!seen.paths.includes(file.path)) seen.paths.push(file.path);
             for (const m of session.messages) {
@@ -46,6 +47,7 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
               seen.dayIds.set(day, ids.add(archiveMessageId(m)));
               if (!seen.newest || m.timestamp > seen.newest) seen.newest = m.timestamp;
             }
+            collectScanContextDigests(session, seen.contextDigests);
           }
         } catch (err) {
           if (classifyItemFailure(err).scope === 'run') throw err;
@@ -53,9 +55,11 @@ export function fileReader(root: HarnessRoot): ArchiveReader {
         }
       }
       for (const s of found.values()) {
+        const scanContextSig = finalizeScanContextSig(s.contextDigests);
         yield {
           harness: s.harness, conversationKey: s.sessionId, sessionId: s.sessionId, via: 'file' as const,
           days: [...s.dayIds.keys()], dayIds: Object.fromEntries([...s.dayIds].map(([d, ids]) => [d, [...ids]])), ...(s.newest ? { newest: s.newest } : {}),
+          ...(scanContextSig ? { scanContextSig } : {}),
           load: () => loadSession(s.harness, s.sessionId, s.paths),
         };
       }
@@ -92,6 +96,8 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
   const seen = new Map<string, TranscriptMessage>();
   const turns: ScanOnlyTurns = new Map();
   const messages: TranscriptMessage[] = [];
+  const seenSignals = new Set<string>();
+  const codingSignals: TranscriptCodingSignal[] = [];
   const filteredIds = new Set<string>();
   let allMutableClean = paths.length > 0;
   for (const path of paths) {
@@ -111,6 +117,12 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
         seen.set(id, m);
         messages.push(m);
       }
+      for (const sig of session.codingSignals ?? []) {
+        const sigKey = sig.kind + '\u0000' + sig.timestamp + '\u0000' + sig.value + '\u0000' + (sig.outcome ?? '');
+        if (seenSignals.has(sigKey)) continue;
+        seenSignals.add(sigKey);
+        codingSignals.push(sig);
+      }
       for (const [next, texts] of scanOnlyTurns(session) ?? []) {
         const retained = next && seen.get(archiveMessageId(next));
         for (const text of texts) addScanOnlyTurn(turns, retained, text);
@@ -126,7 +138,13 @@ export async function loadSession(harness: TranscriptFormat, sessionId: string, 
     meta = { ...meta, raw: { ...meta.raw, mutable_clean_parse: false } };
   }
   messages.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
-  const session = { meta, messages, ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}) };
+  codingSignals.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0));
+  const session: ParsedSession = {
+    meta,
+    messages,
+    ...(codingSignals.length ? { codingSignals } : {}),
+    ...(filteredIds.size ? { filteredMessageIds: [...filteredIds] } : {}),
+  };
   setScanOnlyTurns(session, turns);
   return { harness, conversationKey: sessionId, session, via: 'file' };
 }
