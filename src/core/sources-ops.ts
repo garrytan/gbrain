@@ -312,20 +312,14 @@ async function fetchSourceRow(engine: BrainEngine, id: string): Promise<SourceRo
   return { ...r, config: parseConfig(r.config) };
 }
 
+// Both counts read through the typed member: its SQL arms run master's statements (engine-sql/sources.ts), and Rust
+// serves it.
 async function countAllPages(engine: BrainEngine, id: string): Promise<number> {
-  const rows = await engine.executeRaw<{ n: number }>(
-    `SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1`,
-    [id],
-  );
-  return rows[0]?.n ?? 0;
+  return engine.countSourcePages(id, { includeDeleted: true });
 }
 
 async function countVisiblePages(engine: BrainEngine, id: string): Promise<number> {
-  const rows = await engine.executeRaw<{ n: number }>(
-    `SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL`,
-    [id],
-  );
-  return rows[0]?.n ?? 0;
+  return engine.countSourcePages(id);
 }
 
 /** Temp clone dir under $GBRAIN_HOME/clones/.tmp/<id>-<rand>/ */

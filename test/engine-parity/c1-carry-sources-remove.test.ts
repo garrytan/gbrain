@@ -7,9 +7,11 @@
  *  - Contract: deleteSourceRow (src/core/source-delete.ts) deletes the sources row with its pages and returns true,
  *    and returns false for a missing or already deleted source; with expiredArchiveOnly it keeps a live source and an
  *    archive whose window has not elapsed. Inside a transaction that then fails, the source and its pages stay.
- *    removeSource (the MCP sources_remove handler) removes a source with pages and reports the page count.
+ *    removeSource (the MCP sources_remove handler) removes an empty source and a source with pages and reports the page
+ *    count; `gbrain sources remove` prints the same lines for both.
  *  - Regression: on Rust, deleteSourceRow sent its delete statement through executeRaw and refused with
- *    engine_capability_missing, so no Rust brain could remove or purge a source.
+ *    engine_capability_missing, so no Rust brain could remove or purge a source. Then removeSource refused at its page
+ *    count and the CLI remove at the owned-folder read, the apple-contacts kind read and the OAuth client recheck.
  *  - Rust end: the Rust store removes a source's pages with the source (one KV write); it has no foreign key that can
  *    be missing or disabled, so `stranded` is always 0 there and source_pages_remain never fires.
  *  - Why existing coverage misses it: source-delete-direct.test.ts calls the member, not deleteSourceRow or its callers;
@@ -206,10 +208,22 @@ describe('c1 carry: removing a source', () => {
     return result;
   });
 
+  parityTest('removeSource (MCP sources_remove) removes an empty source', { methods: ['listAllSources', 'getPage'], timeout: 60000 }, async (raw, backend) => {
+    const errors: Refusal[] = [];
+    await workWithPages(raw, backend);
+    await createSource(raw, backend, 'empty', {}, '/srv/brain/empty');
+    const engine = strict(raw, errors);
+    const removed = await removeSource(engine, { id: 'empty', yes: true, keepStorage: true });
+    const result = { removed: { id: removed.id, pages_deleted: removed.pages_deleted, clone_removed: removed.clone_removed, dryRun: removed.dryRun }, left: await left(raw) };
+    expect({ ...result, refusals: errors.map(e => e.at) }).toEqual({ removed: { id: 'empty', pages_deleted: 0, clone_removed: false, dryRun: false },
+      left: { ids: ['default', 'work'], work: ['Work A', 'Work B'], default: 'Default A' }, refusals: [] });
+    return result;
+  });
+
   // `gbrain sources remove` / `sources purge`: (a) an empty source, (b) a source with pages, (c) an unknown id, (d) the
   // expired-archive purge with only an unexpired archive. Each arm prints the same lines (pinned by digest here; the
-  // Rust arm is also compared with PGLite whole). (a) and (b) stop on Rust before the delete: the impact preview's
-  // owned-folder read (owned-folder/remove.ts:23, from sources.ts:793) is raw SQL.
+  // Rust arm is also compared with PGLite whole). On Rust the owned-folder read, the apple-contacts kind read and the
+  // in-transaction OAuth client recheck go through typed members (readSourceIncarnation, listSourceOAuthClients).
   parityTest('gbrain sources remove prints the same lines for an empty source and a source with pages', { methods: ['listAllSources', 'getPage'], timeout: 60000 }, async (raw, backend) => {
     await workWithPages(raw, backend);
     await createSource(raw, backend, 'empty', {}, '/srv/brain/empty');
@@ -235,11 +249,11 @@ describe('c1 carry: removing a source', () => {
   });
 });
 
-// On Rust the deleteSourceRow cases and the unknown-id/purge CLI case compare. removeSource (MCP sources_remove) stops at
-// countAllPages (sources-ops.ts:316, raw SQL) and the CLI remove at the owned-folder preview (owned-folder/remove.ts:23),
-// both before the delete; serving those reads moves this pin.
-test('the Rust arm compares the source-removal cases up to the next raw-SQL read on the CLI and MCP paths', () => {
+// On Rust every case compares: the page counts read through countSourcePages, and the owned-folder, apple-contacts kind
+// and OAuth client reads through typed members. An apple-contacts source with person-page rows still stops at
+// retireAllPersonFacts (apple-contacts/person-facts.ts, raw SQL); no case here reaches it.
+test('the Rust arm compares every source-removal case on the CLI and MCP paths', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-sources-remove.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 2, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 8, refused: 0, diverged: 0 });
 });

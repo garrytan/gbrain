@@ -13,13 +13,21 @@ import { OperationError, opError } from '../ops/contract.ts';
 import type { ConnectorKind } from '../persistence/connector-kinds.ts';
 import { defaultCheckout } from './destination.ts';
 import { isOwnedFolderKind, OWNED_FOLDER_ROOT, ownedFolderRel } from './paths.ts';
+import { isRustEngineKind } from '../sql-engine-kind.ts';
 import { adoptRedactions, commitOwnedBatch, OWNER_FILE, readOwnedState, README_FILE, writeOwnedState, type OwnedFolderState } from './writer.ts';
 
-type Exec = Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'getConfig'>>;
+type Exec = Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'getConfig' | 'kind' | 'readSourceIncarnation'>>;
 
 export interface OwnedRemoval { files: number; removed: number; kept: string[]; sha: string | null; kept_storage: boolean }
 
+// A Rust brain reads the source's config and incarnation through the typed member (the only fields used here); the
+// SQL arms keep the statement below.
 async function ownedSource(engine: Exec, sourceId: string) {
+  if (isRustEngineKind(engine.kind) && engine.readSourceIncarnation) {
+    const row = await engine.readSourceIncarnation(sourceId);
+    const config = (row?.config ?? null) as Record<string, unknown> | null;
+    return row && isOwnedFolderKind(config) ? { incarnation: String(row.incarnation), config } : null;
+  }
   const [src] = await engine.executeRaw<{ incarnation: string; local_path: string | null; config: Record<string, unknown> | null }>(
     'SELECT incarnation::text AS incarnation, local_path, config FROM sources WHERE id=$1', [sourceId]);
   return src && isOwnedFolderKind(src.config) ? src : null;

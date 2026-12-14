@@ -16,6 +16,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { canonicalPhone } from '../phone-key.ts';
+import { isRustEngineKind } from '../sql-engine-kind.ts';
 import { retireConnectorFacts } from '../persistence/connector-fact-retirement.ts';
 
 /** op_checkpoints row (fingerprint = source id): each person page carrying this source's facts, and the contact behind it. */
@@ -147,8 +148,11 @@ export async function retireAllPersonFacts(engine: BrainEngine, contactsSourceId
 
 /** The step every source removal runs before the row delete: an apple-contacts source retires its person-page rows first. */
 export async function retirePersonFactsBeforeRemove(engine: BrainEngine, sourceId: string): Promise<void> {
-  const [src] = await engine.executeRaw<{ kind: string | null }>("SELECT config->>'kind' AS kind FROM sources WHERE id=$1", [sourceId]);
-  if (src?.kind === 'apple-contacts') await retireAllPersonFacts(engine, sourceId);
+  // A Rust brain reads the kind from the source config through the typed member; the SQL arms keep the statement.
+  const kind = isRustEngineKind(engine.kind)
+    ? ((await engine.readSourceIncarnation(sourceId))?.config as { kind?: unknown } | null | undefined)?.kind
+    : (await engine.executeRaw<{ kind: string | null }>("SELECT config->>'kind' AS kind FROM sources WHERE id=$1", [sourceId]))[0]?.kind;
+  if (kind === 'apple-contacts') await retireAllPersonFacts(engine, sourceId);
 }
 
 export type PersonFactHolders = Record<string, string>;
