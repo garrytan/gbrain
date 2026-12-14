@@ -588,6 +588,8 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
         ['pages', `0${bobId}`, SRC_MAIN],
         ['pages', 'not-a-numeric-page-id', SRC_MAIN],
         ['pages', '2147483648', SRC_MAIN],
+        ['pages', '9223372036854775807', SRC_MAIN],
+        ['pages', '9223372036854775808', SRC_MAIN],
         ['pages', '99999999999999999999', SRC_MAIN],
         ['pages', '-42', SRC_MAIN],
         ['facts', String(semFactIds.null_null), SRC_MAIN],
