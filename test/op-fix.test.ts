@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { hostFix, hostOnlyError, invalidParam, opTransport, paramUse, readFix, trustedCliRequired } from '../src/core/ops/op-fix.ts';
+import { hostFix, hostOnlyError, invalidParam, opTransport, paramUse, readFix, rejectDryRun, trustedCliRequired } from '../src/core/ops/op-fix.ts';
 import { renderAction, cliRenderContext, toAgentError } from '../src/core/agent-output.ts';
 
 const cli = { remote: false } as const;
@@ -66,5 +66,12 @@ describe('op-fix builders', () => {
     const e = trustedCliRequired('Sync requires a current trusted CLI registration.');
     expect(e).toMatchObject({ code: 'permission_denied', reason: 'trusted_cli_required', message: 'Sync requires a current trusted CLI registration.' });
     expect(renderAction(e.fix!, cliRenderContext())).toMatchObject({ command: 'gbrain auth local-writer list --json', actor: 'user', next: 'tell_user_to_run' });
+  });
+
+  test('rejectDryRun refuses context or param previews and tolerates omitted params', () => {
+    expect(() => rejectDryRun({ dryRun: false } as never, undefined, 'onboarding_off', 'Use onboarding_status.')).not.toThrow();
+    expect(() => rejectDryRun({ dryRun: false } as never, { dry_run: false }, 'onboarding_off', 'Use onboarding_status.')).not.toThrow();
+    expect(() => rejectDryRun({ dryRun: true } as never, undefined, 'onboarding_off', 'Use onboarding_status.')).toThrow(/dry_run/);
+    expect(() => rejectDryRun({ dryRun: false } as never, { dry_run: true }, 'onboarding_off', 'Use onboarding_status.')).toThrow(/dry_run/);
   });
 });
