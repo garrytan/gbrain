@@ -64,8 +64,9 @@ async function freezeClaim(db: BrainEngine, authority: MaintenanceAuthority, opt
   const generation = await conversationGeneration(db, authority, { ...input, page });
   const rows = [{ row_num: 0, source_markdown_slug: PAGE, source: CONVERSATION_FACTS_SOURCE_PREFIX, fact: CLAIM,
     ...(opts.privateClaim ? { visibility: 'private' as const } : {}) }];
+  const source_session = [TERMINAL_AUDIT_SOURCE, PAGE, versionToken].join(':');
   if (opts.scope === 'full') rows.push({ row_num: 1, source_markdown_slug: PAGE, source: TERMINAL_AUDIT_SOURCE, fact: 'EXTRACTION_COMPLETE',
-    source_session: [TERMINAL_AUDIT_SOURCE, PAGE, versionToken].join(':') } as never);
+    source_session } as never);
   return buildConversationPage(db, { engine: db.kind }, { ...input, generation, attempt: opts.attempt, scope: opts.scope },
     rows as never, { newestEnd: null, visibility: 'world' });
 }
