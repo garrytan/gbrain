@@ -21,6 +21,7 @@
 import { readPressureGate } from '../core/context/pressure.ts';
 import type { Server } from 'node:net';
 import type { BrainEngine } from '../core/engine.ts';
+import { withEngineScope } from '../core/engine-scope.ts';
 import { loadConfig } from '../core/config.ts';
 import {
   CONTEXT_PACK_SERVER_BUDGET_MS,
@@ -102,7 +103,11 @@ function defaultRebindDelayMs(): number {
  * leads the text. Off, this is the legacy assembly exactly. Always assembles
  * against the serve's OWN registered source [CX2-10].
  */
-export async function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock()): Promise<TurnContextResult> {
+export function turnContextWithBrief(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock = turnBriefClock()): Promise<TurnContextResult> {
+  return withEngineScope(engine, () => assembleScopedTurn(engine, sourceId, req, clock));
+}
+
+async function assembleScopedTurn(engine: BrainEngine, sourceId: string, req: TurnContextRequest, clock: BriefClock): Promise<TurnContextResult> {
   const briefOn = await briefEnabled(engine);
   const base = await assembleTurnContext(engine, {
     sourceId,
@@ -281,24 +286,26 @@ export async function bindResolveIpcForServe(
       // reaches this handler is the bound one or absent — and the handler
       // resolves against the server's OWN registered source regardless.
       resolve: (req) =>
-        resolveEntitiesToPointers(
-          engine,
-          defaultSource,
-          req.candidates ?? [],
-          {
-            priorContextText: req.priorContextText,
-            maxPointers: req.maxPointers,
-            suppression: req.suppression,
-            // v0.46.15 kill switch: either side may disable — a client
-            // `false` wins, else the server's own file-config gate.
-            // Config is re-read PER REQUEST (adversarial F3): `gbrain
-            // serve` is long-running, and the switch's whole value is
-            // reverting a false-fire regression on the NEXT TURN with a
-            // config edit — a startup snapshot would freeze it until a
-            // serve restart. loadConfig is a file read (~1ms) inside the
-            // 400ms IPC budget.
-            lexicalArms: req.lexicalArms === false ? false : lexicalArmsEnabled(loadConfig()),
-          },
+        withEngineScope(engine, () =>
+          resolveEntitiesToPointers(
+            engine,
+            defaultSource,
+            req.candidates ?? [],
+            {
+              priorContextText: req.priorContextText,
+              maxPointers: req.maxPointers,
+              suppression: req.suppression,
+              // v0.46.15 kill switch: either side may disable — a client
+              // `false` wins, else the server's own file-config gate.
+              // Config is re-read PER REQUEST (adversarial F3): `gbrain
+              // serve` is long-running, and the switch's whole value is
+              // reverting a false-fire regression on the NEXT TURN with a
+              // config edit — a startup snapshot would freeze it until a
+              // serve restart. loadConfig is a file read (~1ms) inside the
+              // 400ms IPC budget.
+              lexicalArms: req.lexicalArms === false ? false : lexicalArmsEnabled(loadConfig()),
+            },
+          ),
         ),
       // IPC v2 [ENG-3]: per-turn context assembly for the hook command.
       // [CX2-10] Always assembles against the server's OWN registered
