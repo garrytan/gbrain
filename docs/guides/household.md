@@ -95,7 +95,10 @@ many there are, for example when the brain starts
 serving several people. Run it right after you add the second person: until it runs, records written while the brain
 served one person carry no reader list. `household_due` leaves them out for remote callers and says so
 (`household_placement_stale`), but a direct page read still returns them, and making a subject a child counts them as
-shared with helpers, so it is refused until the replace runs.
+shared with helpers, so it is refused until the replace runs. Explicitly passing a blank, empty, or malformed
+`--about`, `--role`, or `--source` selector (or an empty `about` array on `household_replace`) fails closed with
+`invalid_params` before changing any record instead of falling back to a whole-source replace; `gbrain household due`,
+`add`, `mark`, and `list` likewise reject blank scoping flags (and `due` rejects multi-slug `--about`).
 
 To set up the people, groups, folder rules and keys in one step, run `gbrain setup <harness> --shape household`
 ([tutorial](../tutorials/household-brain.md)).
