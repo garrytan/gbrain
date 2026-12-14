@@ -901,7 +901,7 @@ deleteOauthTokenByHash	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientTokens	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientCodes	oauth_revokes_direct	yes	1	no	yes	yes	serves
 issueOauthTokens	issue_tokens_direct	yes	6	no	yes	yes	serves
-matchSavedFacts	saved_match_direct	yes	6	no	yes	yes	serves
+matchSavedFacts	saved_match_direct	yes	8	no	yes	yes	serves
 countUncomparableFacts	uncomparable_facts_direct	yes	2	no	yes	yes	serves
 readLinkRelationshipEvidence	link_evidence_direct	yes	4	no	yes	yes	serves
 readEntityNewestFacts	newest_facts_direct	yes	2	no	yes	yes	serves
@@ -1674,7 +1674,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	80	yes	yes	yes	serves
-insertFacts	facts	yes	95	no	yes	yes	serves
+insertFacts	facts	yes	98	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	31	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
@@ -1857,7 +1857,7 @@ listClaimPendingSourceIds	trust_tier_reads	no	0	no	-	-	-
 readTrustScanCeilings	trust_tier_reads	no	0	no	-	-	-
 readBeliefHistoryRows	trust_tier_reads	no	0	no	-	-	-
 listVisibleBeliefLifetimes	trust_tier_reads	no	0	no	-	-	-
-listPageRefsByIds	trust_tier_reads	yes	1	no	yes	yes	refuses:pages
+listPageRefsByIds	trust_tier_reads	yes	1	no	yes	yes	serves
 listPageTrustTiersByKey	trust_tier_reads	yes	1	no	yes	yes	serves
 lockLivePagesByKey	trust_tier_reads	yes	1	no	yes	yes	serves
 listValidTimeIdentities	trust_tier_reads	no	0	no	-	-	-

@@ -63,7 +63,8 @@ if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
 type Backend = 'pglite' | 'rust';
 interface Brain { backend: Backend; home: string; db: string }
 type BrainName = Backend | 'mirror';
-interface Run { exitCode: number; stdout: string; stderr: string }
+/** `window`: the wall-clock span [spawn, exit] in ms of this machine's clock, which holds the child's query time. */
+interface Run { exitCode: number; stdout: string; stderr: string; window: [number, number] }
 
 let root = '';
 const brains = {} as Record<BrainName, Brain>;
@@ -94,9 +95,10 @@ interface CliExtra { preload?: string; env?: Record<string, string> }
 
 async function cli(brain: Brain, args: string[], extra: CliExtra = {}): Promise<Run> {
   const run = extra.preload ? ['bun', 'run', '--preload', extra.preload, CLI] : ['bun', 'run', CLI];
+  const started = Date.now();
   const proc = Bun.spawn([...run, ...args], { cwd: root, env: { ...childEnv(brain), ...extra.env }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  return { stdout, stderr, exitCode };
+  return { stdout, stderr, exitCode, window: [started, Date.now()] };
 }
 
 function makeBrain(backend: Backend, name: BrainName = backend): Brain {
@@ -154,16 +156,23 @@ const pathsOf = (brain: Brain): Array<[string, string]> => [[brain.db, '<db>'], 
  */
 const DECAYED_BOUND = 2e-8;
 const DAY_MS = 86_400_000;
+/** The printed `updated_at` is rounded to the millisecond (the Rust store keeps sub-millisecond time). */
+const CLOCK_SLACK_MS = 2;
 
 /**
  * Whether one brain's `salience --json` scores are the score SQL of engine-sql/salience.ts at one query time:
  * `emotional_weight * 5 + ln(1 + take_count) + 1 / (1 + days since updated_at)` (the flat recency term, halflife 1,
  * coefficient 1). The query time is implied by each row (its `updated_at` plus the age its recency term encodes); the
- * median one must give every row's score to DECAYED_BOUND. Each brain runs on its own clock (its pages were imported
+ * median one must give every row's score to DECAYED_BOUND, and it must fall inside `window`, the span the CLI child
+ * ran in (one machine clock; CLOCK_SLACK_MS covers the millisecond rounding of the printed `updated_at`). The window is
+ * what pins the clock: the fixture's pages are all imported within the same second, so without it one uniform error
+ * in every score would be absorbed into another implied query time. With it, a uniform error larger than about
+ * (window length / one day) fails (a 2 s run: about 2.3e-5); a smaller uniform error is not detectable from pages
+ * of the same age. Each brain runs on its own clock (its pages were imported
  * and read at other instants than the reference's), so its scores are checked against its own rows, never against
  * the reference's numbers; the byte comparison already proved the rows, their order and the score spelling equal.
  */
-function salienceFitsOneClock(stdout: string): boolean {
+function salienceFitsOneClock(stdout: string, window: readonly [number, number]): boolean {
   const rows = parseJson(stdout);
   if (!Array.isArray(rows) || rows.length === 0) return false;
   const parts = rows.map((row) => {
@@ -175,6 +184,7 @@ function salienceFitsOneClock(stdout: string): boolean {
   if (parts.some((p) => !Number.isFinite(p.score) || !Number.isFinite(p.updated) || !Number.isFinite(p.base) || p.score - p.base <= 0)) return false;
   const implied = parts.map((p) => p.updated + (1 / (p.score - p.base) - 1) * DAY_MS).sort((x, y) => x - y);
   const now = implied[Math.floor(implied.length / 2)]!;
+  if (now < window[0] - CLOCK_SLACK_MS || now > window[1] + CLOCK_SLACK_MS) return false;
   return parts.every((p) => Math.abs(p.score - (p.base + 1 / (1 + (now - p.updated) / DAY_MS))) <= DECAYED_BOUND * Math.abs(p.score));
 }
 
@@ -183,9 +193,9 @@ function salienceFitsOneClock(stdout: string): boolean {
  * (salienceFitsOneClock, the reference's too, so the formula itself is checked); for every other command each value
  * equals the reference's to DECAYED_BOUND.
  */
-function decayedAgree(args: string[], refStdout: string, rustStdout: string, a: number[], b: number[]): boolean {
+function decayedAgree(args: string[], ref: Run, rust: Run, a: number[], b: number[]): boolean {
   if (a.length !== b.length) return false;
-  if (args[0] === 'salience') return salienceFitsOneClock(refStdout) && salienceFitsOneClock(rustStdout);
+  if (args[0] === 'salience') return salienceFitsOneClock(ref.stdout, ref.window) && salienceFitsOneClock(rust.stdout, rust.window);
   return a.every((x, i) => Math.abs(x - b[i]!) <= DECAYED_BOUND * Math.max(Math.abs(x), Math.abs(b[i]!)));
 }
 
@@ -354,6 +364,26 @@ function printTable(): void {
   console.log(lines.join('\n'));
 }
 
+test('the salience clock check holds only scores of the formula at a query time inside the CLI run', () => {
+  // Pages imported within one second, read 2 s later by a CLI run that lasted 2 s (the shape of the fixture).
+  const window: [number, number] = [Date.UTC(2026, 0, 2), Date.UTC(2026, 0, 2) + 2000];
+  const queried = window[0] + 1000;
+  const pages = [[0.2, 0], [0, 2], [0.6, 1]].map(([weight, takes], i) => ({ weight: weight!, takes: takes!, updated: window[0] - 2000 - 300 * i }));
+  const stdout = (score: (p: (typeof pages)[number], at: number) => number, at = queried) => JSON.stringify(pages.map((p) => ({
+    updated_at: new Date(p.updated).toISOString(), emotional_weight: p.weight, take_count: p.takes, score: score(p, at),
+  })));
+  const exact = (p: (typeof pages)[number], at: number) => p.weight * 5 + Math.log(1 + p.takes) + 1 / (1 + (at - p.updated) / DAY_MS);
+  expect(salienceFitsOneClock(stdout(exact), window)).toBe(true);
+  // A uniform error in every score moves the implied query time out of the run (2.3e-5 is about 2 s of a day).
+  expect(salienceFitsOneClock(stdout((p, at) => exact(p, at) + 0.003), window)).toBe(false);
+  expect(salienceFitsOneClock(stdout((p, at) => exact(p, at) - 1e-4), window)).toBe(false);
+  // Scores of the formula at a time outside the run (another clock) fail; so does another halflife or one row's error.
+  expect(salienceFitsOneClock(stdout(exact, window[1] + 60_000), window)).toBe(false);
+  expect(salienceFitsOneClock(stdout((p, at) => p.weight * 5 + Math.log(1 + p.takes) + 2 / (2 + (at - p.updated) / DAY_MS)), window)).toBe(false);
+  expect(salienceFitsOneClock(stdout((p, at) => exact(p, at) * (p === pages[1] ? 1 + 5e-8 : 1)), window)).toBe(false);
+  expect(salienceFitsOneClock('[]', window)).toBe(false);
+});
+
 describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a PGLite brain', () => {
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), 'gb-rust-cli-parity-'));
@@ -413,7 +443,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       const want = normalizeStdout(ref.stdout, pathsOf(refBrain));
       const got = normalizeStdout(rust.stdout, pathsOf(brains.rust));
       const difference = firstByteDifference(want.text, got.text);
-      const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(args, ref.stdout, rust.stdout, want.decayed, got.decayed);
+      const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(args, ref, rust, want.decayed, got.decayed);
       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
