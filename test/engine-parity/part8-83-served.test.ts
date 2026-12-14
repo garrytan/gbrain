@@ -331,6 +331,26 @@ describe('engine parity: 8.3 members are served', () => {
     ]);
     return out;
   });
+
+  // probeSlugSources orders its rows by slug as the C collation does, by UTF-8 bytes. JavaScript's `<` compares UTF-16
+  // code units, which puts a supplementary character (a surrogate pair from U+D800) before U+E000..U+FFFF. Each arm
+  // checks its own rows as a set. The Rust arm's order is compared to PGLite's (C.UTF-8, byte order); the en_US.utf8
+  // Postgres test database orders these slugs by its own collation, so that arm answers its rows in byte order.
+  parityTest('probeSlugSources orders slugs by UTF-8 bytes, so U+E000 and U+F900 sort before U+10000 and U+20000', { methods: ['putPage', 'probeSlugSources'] },
+    async (engine: BrainEngine, backend) => {
+      await engine.putPage('notes/zz-example', note('Zz Example'));
+      const slugs = ['notes/\u{20000}', 'notes/\u{F900}', 'notes/zz-example', 'notes/\u{10000}', 'notes/\u{E000}'];
+      const rows = await served(backend, 'probeSlugSources', async () => (await engine.probeSlugSources(slugs, 'default')).map(r => ({ ...r })));
+      const bytes = (a: { slug: string }, b: { slug: string }) => Buffer.compare(Buffer.from(a.slug), Buffer.from(b.slug));
+      expect([...rows].sort(bytes)).toEqual([
+        { slug: 'notes/zz-example', source_id: 'default' },
+        { slug: 'notes/\u{E000}', source_id: null },
+        { slug: 'notes/\u{F900}', source_id: null },
+        { slug: 'notes/\u{10000}', source_id: null },
+        { slug: 'notes/\u{20000}', source_id: null },
+      ]);
+      return backend === 'postgres' ? [...rows].sort(bytes) : rows;
+    });
 });
 
 /**

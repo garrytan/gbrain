@@ -117,8 +117,9 @@ export const listSupportedChunkIds: StoreMember<[chunkIds: readonly number[], la
 
 /**
  * The live slugs of `default` and of `sourceId` (one store read each, one when they are the same source), then one row
- * per candidate and holder (a null holder when neither has the slug), by slug then source in code-unit order with the
- * null row last. The SQL engines order by their collation, so the order can differ on a non-C collation; the caller
+ * per candidate and holder (a null holder when neither has the slug), by slug then source in UTF-8 byte order (the C
+ * collation; JavaScript's `<` compares UTF-16 code units, which puts U+10000 and above before U+E000) with the null row
+ * last. The SQL engines order by their collation, so the order can differ on a non-C collation; the caller
  * reads the rows into a map.
  */
 export const probeSlugSources: Member<'probeSlugSources'> = async (brain, slugs, sourceId) => {
@@ -132,10 +133,10 @@ export const probeSlugSources: Member<'probeSlugSources'> = async (brain, slugs,
       holders.get(slug)!.add(id);
     }
   }
-  const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+  const byBytes = (a: string, b: string): number => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
   const rows: Array<{ slug: string; source_id: string | null }> = [];
-  for (const slug of [...slugs].sort(byCodeUnit)) {
-    const held = [...(holders.get(slug) ?? [])].sort(byCodeUnit);
+  for (const slug of [...slugs].sort(byBytes)) {
+    const held = [...(holders.get(slug) ?? [])].sort(byBytes);
     if (held.length === 0) rows.push({ slug, source_id: null });
     else for (const id of held) rows.push({ slug, source_id: id });
   }
