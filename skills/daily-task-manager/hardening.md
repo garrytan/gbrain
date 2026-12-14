@@ -1,13 +1,13 @@
 # daily-task-manager — Hardening notes (#11257)
 
-Full eval-loop hardened operational workflow for `skills/daily-task-manager/SKILL.md` (referenced via `hardening_docs` in frontmatter and surfaced automatically by GBrain's skill loaders so the calibrated `v0.60.781.0` 4,096-byte BM25F routing prefix stays byte-identical).
+Full eval-loop hardened operational workflow for `skills/daily-task-manager/SKILL.md` (referenced via `hardening_docs` in frontmatter and auto-inlined by inlining GBrain skill loaders — `gbrain bundled-skill`, MCP v1 `get_skill`, brain-resident `locate`, and `getLegacySharedSkill` — so the calibrated `v0.60.781.0` 4,096-byte BM25F routing prefix stays byte-identical).
 
 ## Authoritative Override of SKILL.md Summary (Read-Only Load vs Authorized Initialization)
 
 Because `skills/daily-task-manager/SKILL.md` is byte-locked inside `[0, 4096)` for calibrated routing (`#11257`), **this document supersedes `SKILL.md` `## Phases` Step 1 (`Load`) and `## Edge Cases` (`First run`) wherever they conflict**, reconciling them with `## Phases` Step 4 (`Review: Read-only. Never mutates.`):
 - **Read-only `Load` and `review` / `list`:** `Load` is strictly read-only (`get_page("ops/tasks")` only). When canonical `ops/tasks` is absent — both with no legacy data and when legacy `ops/tasks.md` exists — read-only `review` / `list` performs **zero writes** (`put_page` and `add_timeline_entry` are never called, `saved: false`) and **never requests page creation or legacy copy**.
 - **Validate before initialization:** Any invalid `add` (missing/blank description, invalid priority, or invalid due date) and any `complete` / `defer` / `reprioritize` / `remove` on an absent canonical page fails validation or returns `not_found` with **zero writes** (`saved: false`) before any legacy lookup or page initialization.
-- **Read-only legacy check, then authorized single-write initialization (valid `add` only):** Only after a valid `add` passes Step 2 input validation when `ops/tasks` is absent, inspect legacy `ops/tasks.md` read-only with `{ slug: "ops/tasks.md", include_content: true, body: "full", source_id: "__all__" }` (if present) for near-duplicate checking, monotonic ID minting, and Step 4 carryover disclosure. Only after Step 4 authorization, build the initial `ops/tasks` page in memory (preserving legacy tasks while leaving `ops/tasks.md` in place, or starting from the Output Format template if absent), apply the validated task, and persist in **exactly one** `put_page("ops/tasks", ...)` write — unconditionally pass the legacy page's exact `source_id` (even when `"default"`) so non-writable sources fail closed, and run Step 6 `add_timeline_entry` only when `ops/tasks` lives in the connection's default source (treating a source-mismatch `permission_denied` as a non-fatal audit skip).
+- **Read-only legacy check, then authorized single-write initialization (valid `add` only):** Only after a valid `add` passes Step 2 input validation when `ops/tasks` is absent, inspect legacy `ops/tasks.md` read-only with `{ slug: "ops/tasks.md", include_content: true, body: "full", source_id: "__all__" }` (if present) for near-duplicate checking, monotonic ID minting, and Step 4 carryover disclosure. Only after Step 4 authorization, start from legacy `ops/tasks.md`'s full `content` (preserving its `visibility`, `readers`, `tags`, custom frontmatter, non-task sections, and timeline while leaving `ops/tasks.md` in place, or start from the Output Format template if absent), apply the validated task, and persist in **exactly one** `put_page("ops/tasks", ...)` write — unconditionally pass the legacy page's exact `source_id` (even when `"default"`) so non-writable sources fail closed, and run Step 6 `add_timeline_entry` only when the saved `source_id` is confirmed to equal the connection's bound write source (`ctx.sourceId ?? 'default'`; treating source-mismatch `permission_denied`, `page_not_found`, or `revision_conflict` as a non-fatal audit skip).
 - **Ordinary review stays strictly read-only:** Reviewing an existing `ops/tasks` page never mutates state (`saved: false`, zero writes).
 
 Deterministic lifecycle manager for the owner's canonical task page
@@ -44,11 +44,13 @@ Use ONLY the declared tools. `get_page("ops/tasks")` to read,
 this skill; the tools are the interface. (When the user runs this manually
 outside an agent, the CLI equivalents are `gbrain get ops/tasks` /
 `gbrain put ops/tasks --expected-revision <rev> --request-id <uuid> --source-id <source> < tasks.md`
-and `gbrain timeline-add ops/tasks <YYYY-MM-DD> "<summary>"` (on the default
-source; `timeline-add` does not accept `--source-id`) — equivalents only, not
-the skill's interface. Put it back to the source the
-`get` read it from: add `--source-id <that source>`, or the put is refused
-when `ops/tasks` lives in another source.)
+and `gbrain timeline-add ops/tasks <YYYY-MM-DD> "<summary>"` (on the
+connection's bound write source — `GBRAIN_SOURCE` / `.gbrain-source` /
+checkout cwd, falling back to `default`; `timeline-add` does not accept
+`--source-id`) — equivalents only, not the skill's interface. Put it back to
+the exact source the `get` read it from: always pass `--source-id <that source>`
+(even when `"default"`), or the put can miss or be refused when the bound
+write source differs.)
 
 - **MCP surface note:** on starter-surface MCP hosts, `put_page` does **not**
   accept `content_origin` (`param_not_on_surface`). Omit `content_origin` on
@@ -56,9 +58,15 @@ when `ops/tasks` lives in another source.)
   **never** hard-code `content_origin: "user_said"` on a whole-page rewrite
   that carries migrated lines, older tasks, or tasks extracted from email/meetings.
 - **Multi-source timeline note:** neither MCP `add_timeline_entry` nor CLI
-  `gbrain timeline-add` accepts `--source-id` and both target the default
-  source; when `ops/tasks` lives in a non-default source, skip the timeline
-  entry rather than writing an audit entry to the wrong source.
+  `gbrain timeline-add` accepts `source_id` / `--source-id`, and both target
+  the connection's bound write source (`ctx.sourceId ?? 'default'`; locally
+  `GBRAIN_SOURCE` / `.gbrain-source` / checkout cwd), not literally
+  `"default"`. Call `add_timeline_entry` only when the saved `ops/tasks`
+  page's `source_id` is confirmed to equal that bound write source (pass
+  `put_page`'s returned `expected_revision` on full/local surfaces when
+  available so a different source's `ops/tasks` fails closed with
+  `revision_conflict`), and never assume literal `"default"` matches the
+  connection's bound write source.
 
 ## Action Routing
 
@@ -126,21 +134,26 @@ when `ops/tasks` lives in another source.)
    wait for the owner's explicit authorization before calling `put_page`.
 5. **Save.** `put_page("ops/tasks")` after validated, authorized mutation:
    - **Authorized valid `add` when canonical `ops/tasks` is absent:** build the
-     initial `ops/tasks` page in memory — preserving all tasks from legacy
-     `ops/tasks.md` (leaving `ops/tasks.md` in place) if that page exists, or
-     starting from the Output Format template otherwise — insert the validated
-     new task, and persist in **exactly one** `put_page("ops/tasks", ...)` write
-     with a **fresh** UUID `request_id` (omit `expected_revision` on creation;
-     note `"initialized"` once `saved: true`). When carrying over from a legacy
-     `ops/tasks.md`, unconditionally pass that legacy page's exact `source_id`
-     (even when `"default"`) on the initial `put_page("ops/tasks", ...)` write
-     (failing closed without falling back to `ctx.sourceId` if that source is
-     not writable). Never issue a separate blank-template write followed by a
+     initial `ops/tasks` page in memory — starting from the full `content` of
+     legacy `ops/tasks.md` when present (preserving its frontmatter including
+     `visibility`, `readers`, `tags`, and custom keys, plus all tasks,
+     unrecognized non-task sections, and timeline while leaving `ops/tasks.md`
+     in place, so private/restricted legacy pages are never downgraded to
+     `world` visibility) or starting from the Output Format template otherwise —
+     insert the validated new task, and persist in **exactly one**
+     `put_page("ops/tasks", ...)` write with a **fresh** UUID `request_id`
+     (omit `expected_revision` on creation; note `"initialized"` once
+     `saved: true`). When carrying over from a legacy `ops/tasks.md`,
+     unconditionally pass that legacy page's exact `source_id` (even when
+     `"default"`) on the initial `put_page("ops/tasks", ...)` write (failing
+     closed without falling back to `ctx.sourceId` if that source is not
+     writable). Never issue a separate blank-template write followed by a
      second add write.
    - **Updating an existing `ops/tasks`:** pass `expected_revision` (from Step
-     1), the page's exact `source_id` if non-default, and a **fresh** UUID
-     `request_id`. Diff-mindset: touch only the affected lines; preserve all
-     other content, including sections this skill doesn't recognize.
+     1), unconditionally pass the loaded page's exact `source_id` (even when
+     `"default"`), and pass a **fresh** UUID `request_id`. Diff-mindset: touch
+     only the affected lines; preserve all other content, including frontmatter
+     and sections this skill doesn't recognize.
    - On `revision_conflict` or `revision_required`: re-read complete
      `ops/tasks`, re-apply the single task change, re-derive the next free
      ordinal if adding, and retry **once** with a **NEW** `request_id` UUID
@@ -148,10 +161,14 @@ when `ops/tasks` lives in another source.)
    - On `write_pending`: return `saved: false` and the pending request ID —
      **skip Step 6** until the write actually commits.
 6. **Audit trail (ONLY when `saved: true`).** Call `add_timeline_entry` once
-   (only after `put_page` succeeds and only when `ops/tasks` lives in the
-   connection's default source) summarizing the action and `task_id`. Treat a
-   source-mismatch `permission_denied` from `add_timeline_entry` as a non-fatal
-   audit skip rather than failing an already-committed `put_page`.
+   only after `put_page` succeeds AND only when the saved `ops/tasks` page's
+   `source_id` is confirmed to equal the connection's bound write source
+   (`ctx.sourceId ?? 'default'`; pass `put_page`'s returned `expected_revision`
+   on full/local surfaces when available so another source's `ops/tasks` fails
+   closed instead of being mutated). Treat a source-mismatch `permission_denied`,
+   `page_not_found`, or `revision_conflict` from `add_timeline_entry` as a
+   non-fatal audit skip rather than failing an already-committed `put_page`
+   (and never follow `page_not_found` to create a second `ops/tasks`).
 
 ## Edge Cases
 

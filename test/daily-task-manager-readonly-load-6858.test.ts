@@ -116,6 +116,7 @@ function auditLoadedHardeningContract(loadedText: string, inlineMarker: string):
 
   const hardening = loadedText.slice(inlineIdx);
   const banner = sliceSection(hardening, '## Authoritative Override', '## Contract');
+  const toolInterface = sliceSection(hardening, '## Tool Interface', '## Action Routing');
   const phase1 = sliceSection(hardening, '1. **Load.**', '\n2. **Validate');
   const phase2 = sliceSection(hardening, '2. **Validate', '\n3. **Parse');
   const phase3 = sliceSection(hardening, '3. **Parse', '\n4. **Confirm');
@@ -145,6 +146,12 @@ function auditLoadedHardeningContract(loadedText: string, inlineMarker: string):
   }
   if (!/unconditionally pass[\s\S]*legacy page's exact `source_id`[\s\S]*even when `"default"`/i.test(banner) || /when non-default/i.test(banner)) {
     failures.push('banner: must unconditionally pass legacy page exact source_id (even when "default") without "when non-default" fallback');
+  }
+  if (!/full\s+`content`[\s\S]*visibility[\s\S]*readers/i.test(banner)) {
+    failures.push('banner: legacy carryover must preserve full content including visibility/readers frontmatter');
+  }
+  if (!/bound\s+write\s+source/i.test(toolInterface) || /target\s+the\s+default\s+source/i.test(toolInterface) || /lives\s+in\s+a\s+non-default\s+source/i.test(toolInterface)) {
+    failures.push('toolInterface: multi-source timeline note must target connection bound write source (ctx.sourceId ?? default), not literal default');
   }
 
   // Phase 1 (Load): strictly read-only, zero writes, no template creation or legacy copy.
@@ -201,20 +208,24 @@ function auditLoadedHardeningContract(loadedText: string, inlineMarker: string):
   if (!/Authorized valid `add` when canonical `ops\/tasks` is absent/i.test(phase5)) {
     failures.push('phase5: Save must scope first-run initialization to authorized valid add');
   }
-  if (!/preserving all tasks from legacy\s+\n?\s*`ops\/tasks\.md` \(leaving `ops\/tasks\.md` in place\)[\s\S]*Output Format template otherwise/i.test(phase5)) {
-    failures.push('phase5: Save must handle both legacy ops/tasks.md carryover (leaving old page in place) and template-only init');
+  const phase5Create = sliceSection(phase5, 'Authorized valid `add`', '**Updating an existing');
+  const phase5Update = sliceSection(phase5, '**Updating an existing', 'On `revision_conflict`');
+  if (!/full\s+`content`\s+of\s+legacy\s+`ops\/tasks\.md`[\s\S]*visibility[\s\S]*readers[\s\S]*tags[\s\S]*leaving\s+`ops\/tasks\.md`\s+in\s+place[\s\S]*Output Format template otherwise/i.test(phase5Create)) {
+    failures.push('phase5: Save creation must start from legacy ops/tasks.md full content preserving visibility/readers/tags frontmatter and non-task sections, or Output Format template otherwise');
   }
-  if (!/\*\*exactly one\*\*\s+`put_page\("ops\/tasks"/i.test(phase5) || !/Never issue a\s+separate\s+blank-template\s+write/i.test(phase5)) {
+  if (!/\*\*exactly one\*\*\s+`put_page\("ops\/tasks"/i.test(phase5Create) || !/Never issue a\s+separate\s+blank-template\s+write/i.test(phase5Create)) {
     failures.push('phase5: Save must persist initial ops/tasks + validated task in exactly one put_page write');
   }
-  const phase5Create = sliceSection(phase5, 'Authorized valid `add`', '**Updating an existing');
   if (!/unconditionally\s+pass\s+that\s+legacy\s+page's\s+exact\s+`source_id`\s+\(even\s+when\s+`"default"`\)\s+on\s+the\s+initial\s+`put_page\("ops\/tasks",\s+\.\.\.\)`\s+write[\s\S]*failing\s+closed\s+without\s+falling\s+back\s+to\s+`ctx\.sourceId`/i.test(phase5Create) || /when non-default/i.test(phase5Create)) {
     failures.push('phase5: Save creation must unconditionally pass legacy exact source_id (even when "default") and fail closed without falling back to ctx.sourceId');
   }
+  if (!/unconditionally\s+pass\s+the\s+loaded\s+page's\s+exact\s+`source_id`\s+\(even\s+when\s+`"default"`\)/i.test(phase5Update) || /if non-default/i.test(phase5Update)) {
+    failures.push('phase5: Save existing-page update must unconditionally pass loaded page exact source_id (even when "default")');
+  }
 
-  // Phase 6 (Audit): only when ops/tasks lives in connection's default source; source-mismatch permission_denied is a non-fatal audit skip.
-  if (!/connection's\s+default\s+source/i.test(phase6) || !/source-mismatch\s+`permission_denied`[\s\S]*non-fatal\s+audit\s+skip/i.test(phase6)) {
-    failures.push('phase6: Audit must target connection default source and treat source-mismatch permission_denied as a non-fatal audit skip');
+  // Phase 6 (Audit): only when saved source_id equals connection's bound write source; treat permission_denied, page_not_found, and revision_conflict as non-fatal skips without creating a second page.
+  if (!/confirmed\s+to\s+equal\s+the\s+connection's\s+bound\s+write\s+source/i.test(phase6) || !/`permission_denied`[\s\S]*`page_not_found`[\s\S]*`revision_conflict`[\s\S]*non-fatal\s+audit\s+skip/i.test(phase6)) {
+    failures.push('phase6: Audit must require confirmed write-source match and treat permission_denied/page_not_found/revision_conflict as non-fatal audit skips');
   }
 
   // Edge Cases (full multi-line First run bullet block): no "before acting", zero writes on review/not_found/invalid add, single-write init post Step 2 + Step 4.
@@ -269,6 +280,9 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
     expect(tail).toMatch(/Step 2 input validation[\s\S]*inspect legacy `ops\/tasks\.md` read-only/i);
     expect(tail).toMatch(/Only after owner authorization in `hardening\.md` Step 4[\s\S]*exactly one\*\* `put_page\("ops\/tasks"/i);
     expect(tail).toMatch(/unconditionally passing the legacy page's exact `source_id` \(even when `"default"`\)/i);
+    expect(tail).toMatch(/full `content`[\s\S]*`visibility`[\s\S]*`readers`/i);
+    expect(tail).toMatch(/inlining GBrain skill loaders/i);
+    expect(tail).toMatch(/`permission_denied`, `page_not_found`, or `revision_conflict`/i);
     expect(tail).not.toMatch(/when non-default/i);
 
     // Size budgets: SKILL.md <= 16 KiB default skill cap; hardening.md <= 32 KiB CLI inline cap.
