@@ -2,7 +2,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { runSessionEndExperienceWakeup, runStopExperienceWakeup } from '../src/commands/hook-experience.ts';
 import { captureExperience } from '../src/core/experience/capture.ts';
+import { experiencePurgeLedgerPath } from '../src/core/experience/purge.ts';
 import { experienceVaultRoot } from '../src/core/experience/vault.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
 import { ALL_SOURCES } from '../src/core/source-id.ts';
@@ -188,7 +190,23 @@ describe('experience localOnly MCP gating and gbrain experience CLI', () => {
         }), {}),
       ).rejects.toMatchObject({ code: 'experience_local_only' });
 
-      // 5. Remote HTTP search asking about recent transcripts emits count-only local_experience notice (zero host path leak)
+      // 4b. Non-owner stdioMember & guestChannels are REFUSED fail-closed with experience_local_only
+      await expect(
+        operationsByName.experience_find!.handler(makeOpCtx(engine, {
+          remote: true,
+          transport: 'stdio',
+          stdioMember: 'non-owner-member',
+        }), {}),
+      ).rejects.toMatchObject({ code: 'experience_local_only' });
+      await expect(
+        operationsByName.experience_find!.handler(makeOpCtx(engine, {
+          remote: true,
+          transport: 'stdio',
+          guestChannels: { header: 'guest-1' },
+        }), {}),
+      ).rejects.toMatchObject({ code: 'experience_local_only' });
+
+      // 5. Remote HTTP search NEVER leaks local_experience or global host shard counts (zero HTTP side-channel)
       const remoteSearch = await dispatchToolCall(
         engine,
         'search',
@@ -198,10 +216,23 @@ describe('experience localOnly MCP gating and gbrain experience CLI', () => {
       expect(remoteSearch.isError, remoteSearch.content[0]?.text).toBeUndefined();
       const allText = remoteSearch.content.map((c) => c.text).join('\n');
       const searchMeta = (remoteSearch as { _meta?: { notices?: Array<{ code: string; why: string }> } })._meta;
-      const expNotice = searchMeta?.notices?.find((n) => n.code === 'local_experience');
-      expect(expNotice || allText.includes('local_experience')).toBeTruthy();
+      expect(searchMeta?.notices?.find((n) => n.code === 'local_experience')).toBeUndefined();
+      expect(allText).not.toContain('local_experience');
       expect(allText).not.toContain(home);
-      if (expNotice) expect(expNotice.why).not.toContain(home);
+
+      // 5b. Narrow local stdio surface without experience_find emits count-only local_experience notice without host path
+      const stdioNarrowSearch = await dispatchToolCall(
+        engine,
+        'search',
+        { query: 'recent session transcripts' },
+        { remote: true, transport: 'stdio', surface: 'core', sourceId: 'default', includeMeta: true },
+      );
+      expect(stdioNarrowSearch.isError, stdioNarrowSearch.content[0]?.text).toBeUndefined();
+      const narrowText = stdioNarrowSearch.content.map((c) => c.text).join('\n');
+      const narrowMeta = (stdioNarrowSearch as { _meta?: { notices?: Array<{ code: string; why: string }> } })._meta;
+      const narrowNotice = narrowMeta?.notices?.find((n) => n.code === 'local_experience');
+      expect(narrowNotice || narrowText.includes('local_experience')).toBeTruthy();
+      expect(narrowText).not.toContain(home);
     } finally {
       await engine.disconnect();
     }
@@ -265,5 +296,99 @@ describe('experience localOnly MCP gating and gbrain experience CLI', () => {
     expect(offRes.exitCode).toBe(0);
     expect(JSON.parse(offRes.stdout).enabled).toBe(false);
     expect(experienceVaultRoot(home)).toContain('experience-vault');
+  }, 60_000);
+
+  test('CLI covers forget --all without year-9999 brick, corrupt status, allowlists, prune, verify-restore, export-capy-bundle, and Codex Stop/SessionEnd hooks', async () => {
+    const home = makePrivateHome();
+    const cfgHome = join(home, '.gbrain');
+    mkdirSync(cfgHome, { recursive: true, mode: 0o700 });
+    const inputPath = join(home, 'openclaw-1.jsonl');
+    writeFileSync(inputPath, makeOpenClawLog('all-1', 'first-run'), { mode: 0o600 });
+
+    // Turn on with --harnesses claude-code -> openclaw capture is refused by allowlist!
+    const onFiltered = await runCliSubprocess(['experience', 'on', '--harnesses', 'claude-code', '--retention-days', '30', '--json'], home);
+    expect(onFiltered.exitCode).toBe(0);
+    const capBlocked = await runCliSubprocess(['experience', 'capture', '--harness', 'openclaw', '--input', inputPath, '--json'], home);
+    expect(capBlocked.exitCode).not.toBe(0);
+    expect(JSON.parse(capBlocked.stdout).code).toBe('experience_disabled');
+
+    // Allow openclaw + capy and capture
+    const onBoth = await runCliSubprocess(['experience', 'on', '--harnesses', 'openclaw,capy,codex', '--json'], home);
+    expect(onBoth.exitCode).toBe(0);
+    const cap1 = await runCliSubprocess(['experience', 'capture', '--harness', 'openclaw', '--input', inputPath, '--json'], home);
+    expect(cap1.exitCode).toBe(0);
+
+    // Invalid --before is rejected
+    const badBefore = await runCliSubprocess(['experience', 'forget', '--before', 'yesterday', '--yes', '--json'], home);
+    expect(badBefore.exitCode).not.toBe(0);
+
+    // forget --all --yes wipes existing shards WITHOUT blocking future captures (no year-9999 tombstone!)
+    const forgetAll = await runCliSubprocess(['experience', 'forget', '--all', '--yes', '--json'], home);
+    expect(forgetAll.exitCode).toBe(0);
+    expect(JSON.parse(forgetAll.stdout).events_removed).toBe(2);
+
+    const futureIso = new Date(Date.now() + 60_000).toISOString();
+    const input2 = join(home, 'openclaw-2.jsonl');
+    writeFileSync(input2, [
+      JSON.stringify({ type: 'session', id: 'all-2-future', timestamp: futureIso }),
+      JSON.stringify({ type: 'message', id: 'f1', timestamp: futureIso, message: { role: 'toolResult', toolCallId: 'fc1', toolName: 'bash', content: 'PASS after-all' } }),
+    ].join('\n') + '\n', { mode: 0o600 });
+    const capAfterAll = await runCliSubprocess(['experience', 'capture', '--harness', 'openclaw', '--input', input2, '--json'], home);
+    expect(capAfterAll.exitCode).toBe(0);
+    expect(JSON.parse(capAfterAll.stdout).events_captured).toBe(1);
+
+    // export-capy-bundle + prune + verify-restore CLI subcommands
+    const threadJsonPath = join(home, 'capy-thread.json');
+    const bundleOut = join(home, 'capy.ndjson');
+    writeFileSync(threadJsonPath, JSON.stringify({ id: 'th-1', code: 'EX-1', messages: [{ id: 'm1', role: 'assistant', timestamp: '2026-12-10T00:00:00.000Z', content: 'done' }] }), { mode: 0o600 });
+    const expBundle = await runCliSubprocess(['experience', 'export-capy-bundle', '--input', threadJsonPath, '--output', bundleOut, '--json'], home);
+    expect(expBundle.exitCode).toBe(0);
+    expect(JSON.parse(expBundle.stdout).event_count).toBe(1);
+
+    const pruneRes = await runCliSubprocess(['experience', 'prune', '--older-than', '0d', '--yes', '--json'], home);
+    expect(pruneRes.exitCode).toBe(0);
+
+    const vrMissing = await runCliSubprocess(['experience', 'verify-restore', '--mode', 'verify', '--json'], home);
+    expect(vrMissing.exitCode).not.toBe(0);
+    expect(JSON.parse(vrMissing.stdout).code).toBe('experience_purge_mirror_unavailable');
+
+    // Corrupt purge ledger -> experience status --json succeeds cleanly and reports purge_ledger_status: 'corrupt'
+    const vaultRoot = experienceVaultRoot(cfgHome);
+    writeFileSync(experiencePurgeLedgerPath(vaultRoot), '{corrupt-json\n', { mode: 0o600 });
+    const stCorrupt = await runCliSubprocess(['experience', 'status', '--json'], home);
+    expect(stCorrupt.exitCode).toBe(0);
+    expect(JSON.parse(stCorrupt.stdout).purge_ledger_status).toBe('corrupt');
+    rmSync(experiencePurgeLedgerPath(vaultRoot), { force: true });
+
+    // Codex Stop hook wakeup confines Codex rollout paths via captureSpecFor('codex') & SessionEnd wakeup captures
+    const codexRoot = join(home, 'codex-sessions');
+    mkdirSync(codexRoot, { recursive: true, mode: 0o700 });
+    const rolloutPath = join(codexRoot, 'rollout-2026-12-12T10-00-00-codex-hook.jsonl');
+    writeFileSync(rolloutPath, [
+      JSON.stringify({ timestamp: '2026-12-12T10:00:00.000Z', type: 'session_meta', payload: { id: 'codex-hook-1', cwd: '/work/r' } }),
+      JSON.stringify({ timestamp: '2026-12-12T10:00:01.000Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'fc-1', output: 'CODEX_HOOK_CAPTURED' } }),
+    ].join('\n') + '\n', { mode: 0o600 });
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      await runStopExperienceWakeup(
+        { transcript_path: rolloutPath },
+        { harness: 'codex', transcriptRoot: codexRoot, env: { GBRAIN_SOURCE: 'codex-src' }, resolveSource: async () => 'codex-src' },
+      );
+      const rolloutEnd = join(codexRoot, 'rollout-2026-12-12T11-00-00-codex-end.jsonl');
+      writeFileSync(rolloutEnd, [
+        JSON.stringify({ timestamp: '2026-12-12T11:00:00.000Z', type: 'session_meta', payload: { id: 'codex-end-1', cwd: '/work/r' } }),
+        JSON.stringify({ timestamp: '2026-12-12T11:00:01.000Z', type: 'response_item', payload: { type: 'function_call_output', call_id: 'fc-2', output: 'CODEX_SESSION_END_OK' } }),
+      ].join('\n') + '\n', { mode: 0o600 });
+      await runSessionEndExperienceWakeup(
+        { engine: 'pglite', experience: { capture: { enabled: true } } },
+        'codex',
+        rolloutEnd,
+        'codex-src',
+        codexRoot,
+      );
+    });
+    const hookFound = await runCliSubprocess(['experience', 'inspect', '--source', 'codex-src', '--json'], home);
+    expect(hookFound.exitCode).toBe(0);
+    expect(hookFound.stdout).toContain('CODEX_HOOK_CAPTURED');
+    expect(hookFound.stdout).toContain('CODEX_SESSION_END_OK');
   }, 60_000);
 });

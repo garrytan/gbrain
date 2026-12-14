@@ -316,10 +316,31 @@ export class LocalStorage implements StorageBackend {
       if (!part || part === '.') continue;
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is verified under canonicalBase; walking relative segments inside root only
       cur = join(cur, part);
-      const created = createOrTightenPrivateDir(cur);
-      if (created) {
-        if (process.platform === 'win32') await protectNewBackupPath(cur, 'directory');
-        flushDirectory(dirname(cur));
+      if (process.platform === 'win32') {
+        const existing = tryLstat(cur);
+        if (existing !== null) {
+          assertPrivateDirStats(cur, existing);
+          continue;
+        }
+        // Stage empty directory, apply owner-only Windows ACL while empty, then atomically rename so concurrent writers never race protectNewBackupPath.
+        const staged = join(dirname(cur), '.gbrain-dir.' + randomBytes(8).toString('hex'));
+        mkdirSync(staged, { mode: 0o700 });
+        try {
+          await protectNewBackupPath(staged, 'directory');
+          renameSync(staged, cur);
+          flushDirectory(dirname(cur));
+        } catch (err) {
+          rmSync(staged, { recursive: true, force: true });
+          const raced = tryLstat(cur);
+          if (raced !== null) {
+            assertPrivateDirStats(cur, raced);
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        const created = createOrTightenPrivateDir(cur);
+        if (created) flushDirectory(dirname(cur));
       }
     }
   }

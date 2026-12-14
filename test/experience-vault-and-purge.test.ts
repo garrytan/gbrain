@@ -1,16 +1,19 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import { renderCliError } from '../src/core/agent-output.ts';
 import { writeRedactedDebugTrace } from '../src/core/debug-trace.ts';
 import { captureExperience } from '../src/core/experience/capture.ts';
-import { findExperienceMeta, inspectExperienceVault } from '../src/core/experience/meta-index.ts';
+import { findExperienceMeta, inspectExperienceVault, rebuildMonthlyMeta } from '../src/core/experience/meta-index.ts';
 import {
   applyExperiencePurge,
+  drainPendingExperiencePurges,
   experiencePendingPurgesPath,
   experiencePurgeLedgerPath,
+  hasPendingExperiencePurges,
+  purgeExperienceCitationsForDbMutation,
   readExperiencePurgeLedger,
   replayExperiencePurgeLedger,
 } from '../src/core/experience/purge.ts';
@@ -362,6 +365,19 @@ describe('private local vault, zstd bomb guard, concurrency, live DB purge, and 
     if (process.platform !== 'win32') {
       expect(statSync(written!).mode & 0o777).toBe(0o600);
     }
+    // Create an 8-day-old trace + 23 fresh traces -> pruner removes expired file and caps total <= 20
+    const logsDir = join(home, 'logs');
+    const oldTrace = join(logsDir, 'crash-20200101T000000Z-0000dead.log');
+    writeFileSync(oldTrace, 'old trace\n', { mode: 0o600 });
+    const eightDaysAgo = new Date(Date.now() - 8 * 86_400_000);
+    utimesSync(oldTrace, eightDaysAgo, eightDaysAgo);
+    for (let i = 0; i < 23; i++) {
+      writeRedactedDebugTrace({ command: 'experience', code: 'cap_' + i, error: new Error('err ' + i), home }, { GBRAIN_DEBUG_TRACE: '1' });
+    }
+    expect(existsSync(oldTrace)).toBe(false);
+    const remainingLogs = readdirSync(logsDir).filter((f) => f.startsWith('crash-') && f.endsWith('.log'));
+    expect(remainingLogs.length).toBeLessThanOrEqual(20);
+
     await withEnv({ GBRAIN_DEBUG_TRACE: '1', GBRAIN_HOME: home }, () => {
       mkdirSync(join(home, '.gbrain'), { recursive: true, mode: 0o700 });
       const rendered = renderCliError(new Error(`fail ${fakeSecret}`), { json: true, command: 'experience', tty: false });
@@ -491,4 +507,112 @@ describe('private local vault, zstd bomb guard, concurrency, live DB purge, and 
       }
     });
   }, 60_000);
+
+  test('concurrent HMAC key init, strict before_ts validation, multi-turn session-day meta aggregation + repo preservation, and DB citation before_ts scoping', async () => {
+    const home = makePrivateHome();
+    const vaultRoot = experienceVaultRoot(home);
+
+    // 16 concurrent HMAC key creations return identical 32-byte key with zero EEXIST/0-byte race
+    const keys = await Promise.all(Array.from({ length: 16 }, () => loadOrCreateVaultHmacKey(vaultRoot)));
+    for (const k of keys) expect(k.equals(keys[0]!)).toBe(true);
+
+    // Invalid before_ts timestamps are rejected fail-closed
+    await expect(applyExperiencePurge(vaultRoot, { source_id: 'default', before_ts: 'yesterday' })).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(applyExperiencePurge(vaultRoot, { source_id: 'default', before_ts: '2026-02-30' })).rejects.toMatchObject({ code: 'invalid_params' });
+
+    // Multi-turn Stop capture aggregates into ONE session-day .meta.json entry with cross-turn fail->pass AND repo preserved on rebuild
+    const t1 = [
+      JSON.stringify({ type: 'session', id: 'multi-turn-1', timestamp: '2026-12-12T10:00:00.000Z' }),
+      JSON.stringify({ type: 'message', id: 'mt-1', timestamp: '2026-12-12T10:00:01.000Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: 'FAIL tests/auth.test.ts', exitCode: 1 } }),
+    ].join('\n') + '\n';
+    const t2 = t1 + JSON.stringify({ type: 'message', id: 'mt-2', timestamp: '2026-12-12T10:00:05.000Z', message: { role: 'toolResult', toolCallId: 'c2', toolName: 'bash', content: 'PASS tests/auth.test.ts', exitCode: 0 } }) + '\n';
+    await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: t1, repo: '/work/acme-repo', requireOptIn: false, home });
+    await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: t2, repo: '/work/acme-repo', requireOptIn: false, home });
+    const metaBefore = findExperienceMeta(vaultRoot, { sourceId: 'default', verifiedOnly: true });
+    expect(metaBefore.data.total).toBe(1);
+    expect(metaBefore.data.items[0]!.fail_to_pass_transition).toBe(true);
+    expect(metaBefore.data.items[0]!.repo).toBe('acme-repo');
+    await rebuildMonthlyMeta(vaultRoot, 'default');
+    const metaAfter = findExperienceMeta(vaultRoot, { sourceId: 'default', verifiedOnly: true });
+    expect(metaAfter.data.total).toBe(1);
+    expect(metaAfter.data.items[0]!.repo).toBe('acme-repo');
+
+    // DB citation purge on a slug with ZERO vault citations writes ZERO tombstones (never suppresses future reads of live pages)
+    const noopPurge = await purgeExperienceCitationsForDbMutation({ sourceId: 'default', slug: 'people/uncited-live' }, home);
+    expect(noopPurge).toBeNull();
+    expect(readExperiencePurgeLedger(experiencePurgeLedgerPath(vaultRoot)).state).toBe('missing');
+
+    // Historical citation purged with before_ts does NOT suppress a later session reading the same still-live page
+    await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: makeSessionJsonl('cite-before', '2026-12-11', 'old-cite', 'people/live-page'), requireOptIn: false, home });
+    const citedPurge = await purgeExperienceCitationsForDbMutation({ sourceId: 'default', slug: 'people/live-page', beforeTs: '2026-12-12T00:00:00.000Z' }, home);
+    expect(citedPurge?.events_removed).toBe(1);
+    await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: makeSessionJsonl('cite-after', '2026-12-13', 'new-cite', 'people/live-page'), requireOptIn: false, home });
+    const afterLive = await inspectExperienceVault(vaultRoot, { sourceId: 'default' });
+    expect(afterLive.data.events.some((e) => e.citation_stub?.slug === 'people/live-page' && e.timestamp.startsWith('2026-12-13'))).toBe(true);
+  });
+
+  test('replayExperiencePurgeLedger persists ledger, enforces epoch monotonicity, scrubs uncommitted intents, and drains pending spool after repair', async () => {
+    const home = makePrivateHome();
+    const vaultRoot = experienceVaultRoot(home);
+    await captureExperience({ harness: 'openclaw', sourceId: 'acme', rawText: makeSessionJsonl('rep-s1', '2026-12-08', 'drop-me'), requireOptIn: false, home });
+    const insp = await inspectExperienceVault(vaultRoot, { sourceId: 'acme' });
+    const sessHash = insp.data.events[0]!.session_id_hash;
+
+    const snapParent = makePrivateHome();
+    const snapVault = join(snapParent, 'snap');
+    cpSync(vaultRoot, snapVault, { recursive: true });
+    chmodSync(snapVault, 0o700);
+
+    // Purge on live -> replay into snap -> verify ledger persisted in snap AND regressed mirror rejected
+    await applyExperiencePurge(vaultRoot, { source_id: 'acme', session_id_hash: sessHash });
+    const okReplay = await replayExperiencePurgeLedger({ restoredVaultRoot: snapVault, mirrorPath: experiencePurgeLedgerPath(vaultRoot), mode: 'verify' });
+    expect(okReplay.ok).toBe(true);
+    expect(existsSync(experiencePurgeLedgerPath(snapVault))).toBe(true);
+    expect(readExperiencePurgeLedger(experiencePurgeLedgerPath(snapVault)).state).toBe('ok');
+
+    // Stale/regressed mirror (epoch 0 < snap epoch 1) MUST fail closed
+    const staleLedger = join(snapParent, 'stale-ledger.jsonl');
+    writeFileSync(staleLedger, '', { mode: 0o600 });
+    const staleReplay = await replayExperiencePurgeLedger({ restoredVaultRoot: snapVault, mirrorPath: staleLedger, mode: 'verify' });
+    expect(staleReplay.ok).toBe(false);
+    expect(staleReplay.code).toBe('experience_purge_mirror_corrupt');
+
+    // Uncommitted crash-interrupted intent MUST scrub restored shards AND refuse verify mode fail-closed
+    const uncommParent = makePrivateHome();
+    const uncommVault = join(uncommParent, 'uncomm-vault');
+    await captureExperience({ harness: 'openclaw', sourceId: 'acme', rawText: makeSessionJsonl('uncomm-s1', '2026-12-09', 'uncomm-secret'), requireOptIn: false, home: uncommParent });
+    const uncommHash = (await inspectExperienceVault(experienceVaultRoot(uncommParent), { sourceId: 'acme' })).data.events[0]!.session_id_hash;
+    cpSync(experienceVaultRoot(uncommParent), uncommVault, { recursive: true });
+    chmodSync(uncommVault, 0o700);
+    const uncommLedger = join(uncommParent, 'uncomm-ledger.jsonl');
+    writeFileSync(uncommLedger, JSON.stringify({
+      kind: 'intent',
+      schema_version: 'experience-purge-ledger/v1',
+      request_id: 'req-uncomm-1',
+      source_id: 'acme',
+      recorded_at: '2026-12-10T00:00:00.000Z',
+      purge_epoch: 1,
+      match: { source_id: 'acme', session_id_hash: uncommHash },
+    }) + '\n', { mode: 0o600 });
+    const uncommRes = await replayExperiencePurgeLedger({ restoredVaultRoot: uncommVault, mirrorPath: uncommLedger, mode: 'verify' });
+    expect(uncommRes.ok).toBe(false);
+    expect(uncommRes.unverified_intents).toBe(1);
+    expect(uncommRes.events_removed).toBe(1);
+
+    // Pending spool directory drains cleanly once ledger is repaired (and removes applied spool file)
+    const spoolHome = makePrivateHome();
+    const spoolVault = experienceVaultRoot(spoolHome);
+    await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: makeSessionJsonl('sp-1', '2026-12-10', 'sp-cite', 'people/spool-target'), requireOptIn: false, home: spoolHome });
+    writeFileSync(experiencePurgeLedgerPath(spoolVault), '{corrupt\n', { mode: 0o600 });
+    await purgeExperienceCitationsForDbMutation({ sourceId: 'default', slug: 'people/spool-target' }, spoolHome);
+    expect(hasPendingExperiencePurges(spoolVault)).toBe(true);
+    // Repair ledger by removing corrupt file, then drain spool
+    rmSync(experiencePurgeLedgerPath(spoolVault), { force: true });
+    const drained = await drainPendingExperiencePurges(spoolVault);
+    expect(drained).toBe(1);
+    expect(hasPendingExperiencePurges(spoolVault)).toBe(false);
+    const afterDrain = await inspectExperienceVault(spoolVault, { sourceId: 'default' });
+    expect(afterDrain.data.events.some((e) => e.citation_stub?.slug === 'people/spool-target')).toBe(false);
+  });
 });
+

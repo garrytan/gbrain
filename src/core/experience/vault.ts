@@ -6,7 +6,7 @@
  * Zero writes to pages/chunks/facts/episode_* and zero SQL migrations.
  */
 import { createHash, createHmac, randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fchmodSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createZstdDecompress, zstdCompressSync } from 'node:zlib';
 import { configDir } from '../config.ts';
@@ -85,14 +85,42 @@ export async function withExperienceLock<T>(
   }
 }
 
+/** Ensure a private vault subdirectory exists with owner-only permissions (0700 on POSIX; staged empty ACL-protected rename on Windows). */
+export async function ensurePrivateExperienceDir(dir: string): Promise<void> {
+  if (existsSync(dir)) {
+    if (process.platform !== 'win32') chmodSync(dir, 0o700);
+    return;
+  }
+  const parent = dirname(dir);
+  if (parent !== dir && !existsSync(parent)) {
+    await ensurePrivateExperienceDir(parent);
+  }
+  if (process.platform === 'win32') {
+    const staged = join(parent, '.gbrain-dir.' + randomBytes(8).toString('hex'));
+    mkdirSync(staged, { mode: 0o700 });
+    try {
+      await protectNewBackupPath(staged, 'directory');
+      renameSync(staged, dir);
+      flushDirectory(parent, { bestEffort: true });
+    } catch (err) {
+      rmSync(staged, { recursive: true, force: true });
+      if (!existsSync(dir)) throw err;
+    }
+    return;
+  }
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
+  chmodSync(dir, 0o700);
+  flushDirectory(parent, { bestEffort: true });
+}
+
 /** Atomic durable 0600 write + fsync + directory flush inside an already-verified private dir. */
 export async function writePrivateDurableFile(targetPath: string, content: Buffer | Uint8Array): Promise<void> {
   const dir = dirname(targetPath);
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (process.platform !== 'win32') chmodSync(dir, 0o700);
-    flushDirectory(dirname(dir), { bestEffort: true });
-  }
+  await ensurePrivateExperienceDir(dir);
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sibling temp file in verified private directory
   const tmp = join(dir, '.gbrain-exp.' + randomBytes(12).toString('hex') + '.tmp');
   let renamed = false;
@@ -131,54 +159,66 @@ export async function writePrivateDurableFile(targetPath: string, content: Buffe
  * <vaultRoot>/.vault-hmac.key (mode 0600). Validated through
  * LocalStorage({ privateMode: true }) so it never lands in /tmp or shared dirs.
  */
+function readValidatedVaultHmacKey(keyPath: string): Buffer {
+  const st = lstatSync(keyPath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw opError('storage_not_private', 'Vault HMAC key path is a symlink or non-regular file.', 'Remove the invalid .vault-hmac.key entry and re-initialize.', { reason: 'symlink' });
+  }
+  const hex = readFileSync(keyPath, 'utf8').trim();
+  if (!/^[0-9a-f]{64}$/.test(hex)) {
+    throw opError('experience_shard_corrupt', 'Vault HMAC key file is malformed.', 'Restore .vault-hmac.key from a verified backup or re-initialize the experience vault.', { reason: 'checksum_mismatch' });
+  }
+  return Buffer.from(hex, 'hex');
+}
+
 export async function loadOrCreateVaultHmacKey(vaultRoot: string): Promise<Buffer> {
   // Validate private root permissions/ownership/symlinks first.
   openExperienceVaultStorage(vaultRoot);
   const keyPath = vaultHmacKeyPath(vaultRoot);
-  if (existsSync(keyPath)) {
-    const st = lstatSync(keyPath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      throw opError('storage_not_private', 'Vault HMAC key path is a symlink or non-regular file.', 'Remove the invalid .vault-hmac.key entry and re-initialize.', { reason: 'symlink' });
-    }
-    const hex = readFileSync(keyPath, 'utf8').trim();
-    if (!/^[0-9a-f]{64}$/.test(hex)) {
-      throw opError('experience_shard_corrupt', 'Vault HMAC key file is malformed.', 'Restore .vault-hmac.key from a verified backup or re-initialize the experience vault.', { reason: 'checksum_mismatch' });
-    }
-    return Buffer.from(hex, 'hex');
-  }
-  const generated = randomBytes(32);
-  const hexPayload = Buffer.from(generated.toString('hex') + '\n', 'utf8');
-  try {
-    if (process.platform === 'win32') {
-      const emptyFd = openSync(keyPath, 'wx', 0o600);
-      closeSync(emptyFd);
-      await protectNewBackupPath(keyPath, 'file');
-      const fd = openSync(keyPath, 'r+');
-      try {
-        writeAllSync(fd, hexPayload);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+  if (existsSync(keyPath)) return readValidatedVaultHmacKey(keyPath);
+
+  return withExperienceLock(keyPath + '.lock', async () => {
+    if (existsSync(keyPath)) return readValidatedVaultHmacKey(keyPath);
+    const generated = randomBytes(32);
+    const hexPayload = Buffer.from(generated.toString('hex') + '\n', 'utf8');
+    // Stage fully populated + fsynced + 0600 file before atomic linkSync so no concurrent reader ever sees 0 bytes.
+    const tmp = join(vaultRoot, '.vault-hmac.' + randomBytes(12).toString('hex') + '.tmp');
+    try {
+      if (process.platform === 'win32') {
+        const emptyFd = openSync(tmp, 'wx', 0o600);
+        closeSync(emptyFd);
+        await protectNewBackupPath(tmp, 'file');
+        const fd = openSync(tmp, 'r+');
+        try {
+          writeAllSync(fd, hexPayload);
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+      } else {
+        const fd = openSync(tmp, 'wx', 0o600);
+        try {
+          fchmodSync(fd, 0o600);
+          writeAllSync(fd, hexPayload);
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
       }
-    } else {
-      const fd = openSync(keyPath, 'wx', 0o600);
       try {
-        fchmodSync(fd, 0o600);
-        writeAllSync(fd, hexPayload);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+        linkSync(tmp, keyPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          return readValidatedVaultHmacKey(keyPath);
+        }
+        throw err;
       }
+      flushDirectory(vaultRoot);
+      return generated;
+    } finally {
+      rmSync(tmp, { force: true });
     }
-    flushDirectory(vaultRoot);
-    return generated;
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-      const hex = readFileSync(keyPath, 'utf8').trim();
-      if (/^[0-9a-f]{64}$/.test(hex)) return Buffer.from(hex, 'hex');
-    }
-    throw err;
-  }
+  }, 15_000);
 }
 
 export function hashExperienceSessionId(hmacKey: Buffer, harness: ExperienceHarness, rawSessionId: string): string {
@@ -518,7 +558,7 @@ export function localExperiencePresence(home = configDir()): LocalExperiencePres
     const sources = new Set<string>();
     const walk = (dir: string, topSource?: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        if (entry.name.startsWith('.') || entry.name === '_meta' || entry.name === 'cursors') continue;
+        if (entry.name.startsWith('.') || entry.name === '_meta' || entry.name === 'cursors' || entry.name === 'pending-purges') continue;
         // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walking local vault root only
         const full = join(dir, entry.name);
         if (entry.isDirectory()) {

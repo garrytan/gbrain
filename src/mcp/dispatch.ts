@@ -1463,7 +1463,7 @@ async function dispatchResolvedCall(
         if (hint) notices.push(hint);
       } catch { /* a pointer, never a failure */ }
     }
-    await maybeLocalExperienceNotice(notices, name, safeParams, result, opts.remote, dispatchRenderContext(opts).isCallable('experience_find'));
+    await maybeLocalExperienceNotice(notices, name, safeParams, result, opts.remote, dispatchRenderContext(opts).isCallable('experience_find'), opts.transport);
     maybeBackupNotice(notices, opts);
     // GST-1387: a remember batch with a failed item is an MCP error; its body keeps every item's receipt.
     const batchError = name === 'remember' && typeof result === 'object' && result !== null && (result as { status?: unknown }).status === 'error' && Array.isArray((result as { items?: unknown }).items);

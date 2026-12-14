@@ -599,8 +599,10 @@ export async function maybeLocalExperienceNotice(
   result: unknown,
   remote: boolean | undefined,
   canFindExperience: boolean,
+  transport?: 'stdio' | 'http',
 ): Promise<void> {
-  if (remote === false || canFindExperience || !wantsTranscriptHint(name, params, result)) return;
+  // Never probe local host vault shards or leak host counts over remote HTTP MCP; local stdio only.
+  if (transport !== 'stdio' || remote === false || canFindExperience || !wantsTranscriptHint(name, params, result)) return;
   try {
     const { localExperiencePresence } = await import('./experience/vault.ts');
     const expHint = localExperienceNotice(localExperiencePresence());

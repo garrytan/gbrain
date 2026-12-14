@@ -2250,7 +2250,7 @@ More: [docs/guides/experience-capture.md#experience_purge_mirror_corrupt](../../
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The current experience purge ledger is unavailable, so deletions made after the backup snapshot cannot be verified. | Without the current experience-vault/v1/purge-events.jsonl ledger, verify-restore fails closed and disaster-recovery restore requires explicit consent acknowledging post-snapshot deletions are unverified. | Provide --experience-purge-mirror <path> from another synced device, or for total device loss acknowledge unverified post-snapshot deletions explicitly. | agent | `repeat the read that failed` | 1 | no |
+| The current experience purge ledger is unavailable, so deletions made after the backup snapshot cannot be verified. | Without the current experience-vault/v1/purge-events.jsonl ledger, verify-restore fails closed and disaster-recovery restore requires explicit consent acknowledging post-snapshot deletions are unverified. | Provide --purge-ledger <path> from another synced device, or for total device loss acknowledge unverified post-snapshot deletions explicitly. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/experience-capture.md#experience_purge_mirror_unavailable](../../docs/guides/experience-capture.md#experience_purge_mirror_unavailable)
 

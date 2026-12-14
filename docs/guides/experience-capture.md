@@ -14,7 +14,7 @@ Capture is **off by default** (`experience.capture.enabled = false`). Nothing is
 
 The portable event format is `ObservableExperienceEventV1` (`schema_version: "observable-experience/v1"`):
 
-- **Recorded (redacted and bounded):** tool calls and arguments, bounded tool results, normalized error signatures, relative file paths (no raw home-directory absolute paths), fail-to-pass verification transitions, GBrain read-tool citation stubs (`slug`, `source_id`, `revision`, `content_hash` — never raw body text), and count-only quarantine markers.
+- **Recorded (redacted and bounded):** tool calls and arguments, bounded tool results, normalized error signatures, relative file paths (no raw home-directory absolute paths), fail-to-pass verification transitions, GBrain read-tool citation stubs (`slug`, `source_id`, `content_hash`, `chunk_id`, `redacted_reason: "brain_memory_reference_only"` — never raw body text), and count-only quarantine markers.
 - **Hard-dropped before redaction:** hidden model reasoning (`thinking` / `reasoning` blocks, encrypted reasoning blobs, signature fields), internal system prompts and developer instructions, binary/image attachments, and GBrain read-tool raw page payloads.
 - **User prompt text:** off by default (`capture_prompt_summary: false`). Even when enabled, prompt summaries are strictly bounded and redacted.
 - **Supported v1 adapters:** OpenClaw session JSONL, Claude Code session JSONL (including `isSidechain: true` subagents under `subagents/agent-<id>.jsonl` and fail-open `Stop` + `SessionEnd` hook wakeups when capture is enabled), Codex rollout JSONL, and the Capy Path B portable bundle exporter (`gbrain experience export-capy-bundle`). Additional harnesses (`hermes`, `opencode`, `muse-code`, `grok-bot`) share the same `ObservableExperienceEventV1` contract.
@@ -23,9 +23,9 @@ The portable event format is `ObservableExperienceEventV1` (`schema_version: "ob
 
 Every string leaf inside every event is scrubbed before persistence:
 
-1. **Key-aware secret scrubbing:** any object property whose key matches shared sensitive key patterns (`api_key`, `token`, `authorization`, `cookie`, `password`, `secret`, etc.) is replaced outright with `[REDACTED:<kind>]`.
-2. **Pattern and cross-event `EchoDictionary` scrubbing:** format-realistic tokens, credentials, bearer headers, private keys, and URL userinfo are detected and registered into a session-local `EchoDictionary` so echoed fragments in subsequent events (including JSON-escaped occurrences and strings crossing 256 KiB chunk boundaries) are scrubbed too.
-3. **Anti-poison-pill quarantine:** if redaction throws or fails its residual-secret post-check on an event, zero raw bytes of that event are written. A count-only `gap_marker` (`gap_reason: "redaction_quarantined"`) is written in its place and capture continues so one bad event can never poison or stall the cursor.
+1. **Key-aware secret scrubbing:** any object property (including nested arrays and objects inside sensitive containers) whose key matches shared sensitive key patterns (`api_key`, `token`, `authorization`, `cookie`, `password`, `secret`, etc.) is replaced outright with `<REDACTED:sensitive_key>`.
+2. **Pattern and cross-event `EchoDictionary` scrubbing:** format-realistic tokens, credentials, bearer headers, cookies, `.netrc` passwords, private keys, presigned query tokens, recovery keys, and URL userinfo are detected with full transcript-lane rules and registered into a bounded session-local `EchoDictionary` so echoed fragments in subsequent events (including JSON-escaped occurrences and strings crossing 256 KiB chunk boundaries) are scrubbed with `<REDACTED:<kind>>` too.
+3. **Anti-poison-pill quarantine:** if redaction faults on an event (for example exceeding iterative depth `128`, `25,000` nodes, or the cumulative `1 MiB` serialized event cap), zero raw bytes of that event are written. A count-only `gap_marker` (`gap_reason: "redaction_quarantined"`) is written in its place and capture continues so one bad event can never poison or stall the cursor.
 4. **Known residual caveat:** very short or low-entropy arbitrary strings (for example a 4-character password assigned to a non-sensitive generic key like `note`) cannot be distinguished deterministically from normal text; use `gbrain experience forget` if sensitive low-entropy text was printed under an unmarked key.
 
 ## Immutable local vault and local-only lookup
@@ -34,8 +34,8 @@ Every string leaf inside every event is scrubbed before persistence:
 - **Independent HMAC key:** session identifiers are hashed with an independent local key (`experience-vault/v1/.vault-hmac.key`, `0600`) rather than any database secret.
 - **Streaming decompression guard:** every zstd shard read streams through a bounded decompressor that aborts immediately if uncompressed bytes exceed 64 MiB or the compression ratio exceeds 100:1, rejecting zstd bombs before memory is allocated. Legitimate highly-repetitive shards automatically fall back to standard RFC 8878 raw zstd framing so local writes always stay readable.
 - **Monthly index:** `<source_id>/_meta/<YYYY-MM>.meta.json` stores compact per-session summaries so `experience_find` answers without decompressing shards.
-- **Local-only MCP gate:** `experience_find` and `experience_inspect` declare `localOnly: true`. They run on the local host via CLI or local stdio MCP (subject to caller source scope and member ACLs), are hidden fail-closed over remote HTTP MCP (`unknown_tool`, zero existence oracle), and refuse any non-local, OAuth/token-bound, or delegated subagent invocation inside the handler with `experience_local_only`. Remote MCP responses emit the count-only `local_experience` notice when local shards exist.
-- **Prompt-injection boundary:** every returned search summary and shard event is tagged `"untrusted": true` inside a non-executable `untrusted_observation` envelope and strips prompt-injection control sequences.
+- **Local-only MCP gate:** `experience_find` and `experience_inspect` declare `localOnly: true`. They run only for the install owner on the local host via CLI or unnarrowed owner local stdio MCP (subject to caller source scope), are hidden fail-closed over remote HTTP MCP (`unknown_tool`, zero existence oracle), and refuse any non-local, member-bound/narrowed, guest-attributed, OAuth/token-bound, or delegated subagent invocation inside the handler with `experience_local_only`. Narrow local stdio MCP surfaces without `experience_find` emit the count-only `local_experience` notice when local shards exist; remote HTTP MCP never probes local shards or emits host shard counts.
+- **Prompt-injection boundary:** every returned search summary and shard event is tagged `"untrusted": true` with `"data_handling": "inert_observation_only"` inside a non-executable envelope and neutralizes prompt-injection control sequences across keys and values.
 
 ## Purge ledger and Monday-backup / Tuesday-forget / Wednesday-restore
 
@@ -49,7 +49,7 @@ Consider a 3-day timeline:
 
 Two outcomes are strictly separated:
 
-- **Current purge ledger available (`--purge-ledger <current-path>`):** `verify-restore` replays Tuesday's tombstone against Monday's restored shards before exposure, removing the forgotten events so queries return **0 hits** (`ok: true`, `post_backup_deletions_verified: true`).
+- **Current purge ledger available (`--purge-ledger <current-path>`):** `verify-restore` locks the restored vault, validates epoch monotonicity against the snapshot watermark, replays Tuesday's tombstones against Monday's restored shards before exposure, and persists the replayed ledger into the restored vault so queries return **0 hits** (`ok: true`, `deletions_after: "verified"`, `post_snapshot_deletions_applied: true`).
 - **Total device loss — current purge ledger unavailable or corrupt:** an in-snapshot `purge-events.jsonl` only proves deletions up to Monday's `deletion_watermark`; deletions made on Tuesday after the Monday backup are **unverified**.
   - When the external/current ledger is missing, `verify-restore` (`--mode verify`) fails closed (`ok: false`, `experience_purge_mirror_unavailable`). Disaster recovery (`--mode restore`) requires explicit operator consent (`--acknowledge-unverified-post-backup-deletions`), and even after acknowledgement the output explicitly reports `deletions_after: "unverified"` and `post_snapshot_deletions_applied: false` so Tuesday's deletion is never falsely claimed to have been applied.
   - When any purge ledger file is corrupt or truncated JSONL, `verify-restore` always fails closed (`ok: false`, `experience_purge_mirror_corrupt`) even if the acknowledgement flag is passed.
@@ -82,12 +82,12 @@ No current/external `experience-vault/v1/purge-events.jsonl` was supplied during
 
 ### experience_redaction_failed
 
-One or more events failed redaction or residual-secret verification and were quarantined with zero raw bytes persisted. Healthy events in the same run were still captured and the cursor advanced. Inspect count-only quarantine markers with `gbrain experience inspect --refused --json`.
+One or more events hit a redaction fault (depth, node, or cumulative event-size cap) and were quarantined with zero raw bytes persisted. Healthy events in the same run were still captured and the cursor advanced. Inspect count-only quarantine markers with `gbrain experience inspect --refused --json`.
 
 ### experience_shard_corrupt
 
-A shard in `experience-vault/v1/shards/` failed streaming zstd decompression (including the 64 MiB / 100:1 decompression-bomb guard), JSON parsing, or schema validation. Check vault status with `gbrain experience status --json`.
+A shard under `experience-vault/v1/<source_id>/<harness>/<YYYY-MM-DD>/` failed streaming zstd decompression (including the 64 MiB / 100:1 decompression-bomb guard), JSON parsing, or schema validation. Check vault status with `gbrain experience status --json`.
 
 ### local_experience
 
-Informational notice emitted on non-local MCP connections when local observable experience shards exist on the brain host outside searchable pages. Run `gbrain experience find --json` on the host or connect over local stdio MCP to inspect them.
+Informational notice emitted on narrow local stdio MCP connections (when `experience_find` is not on the connection's tool surface) if local observable experience shards exist on the brain host outside searchable pages. Remote HTTP MCP connections never probe local shards or receive this notice. Run `gbrain experience find --json` on the host to inspect them.

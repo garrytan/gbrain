@@ -27,8 +27,8 @@ import {
   replayExperiencePurgeLedger,
   type ExperiencePurgeMatch,
 } from '../core/experience/purge.ts';
-import { EXPERIENCE_HARNESSES, type ExperienceHarness } from '../core/experience/schema.ts';
-import { experienceVaultRoot, loadOrCreateVaultHmacKey, localExperiencePresence } from '../core/experience/vault.ts';
+import { EXPERIENCE_HARNESSES, parseStrictIsoTimestamp, type ExperienceHarness } from '../core/experience/schema.ts';
+import { experienceVaultRoot, listExperienceShards, loadOrCreateVaultHmacKey, localExperiencePresence, readExperienceShard } from '../core/experience/vault.ts';
 
 const HARNESS_SET: ReadonlySet<string> = new Set(EXPERIENCE_HARNESSES);
 
@@ -43,7 +43,7 @@ Subcommands:
   on                         Enable local opt-in observable experience capture in config.json
   off                        Disable local observable experience capture (keeps existing shards)
   capture                    Capture one harness log or Capy bundle into the local vault
-                             --harness <openclaw|claude-code|codex|capy|...> --input <path> [--source <id>] [--dry-run]
+                             --harness <openclaw|claude-code|codex|capy|...> (--input <path> | --stdin) [--source <id>] [--dry-run]
   export-capy-bundle         Build a redacted Capy Path B experience bundle from a local export JSON file
                              --input <path> [--output <path>] [--source <id>] [--repo <name>]
   find                       Search monthly local experience metadata (.meta.json)
@@ -111,7 +111,15 @@ async function runStatus(json: boolean): Promise<void> {
   const vaultRoot = experienceVaultRoot(home);
   const presence = localExperiencePresence(home);
   const ledger = readExperiencePurgeLedger(experiencePurgeLedgerPath(vaultRoot));
-  const metaEnvelope = existsSync(vaultRoot) ? findExperienceMeta(vaultRoot, { limit: 200 }) : null;
+  let metaEnvelope: ReturnType<typeof findExperienceMeta> | null = null;
+  let ledgerError: string | undefined = ledger.state === 'corrupt' ? ledger.error : undefined;
+  if (existsSync(vaultRoot) && ledger.state !== 'corrupt') {
+    try {
+      metaEnvelope = findExperienceMeta(vaultRoot, { limit: 200 });
+    } catch (err) {
+      ledgerError = err instanceof Error ? err.message : String(err);
+    }
+  }
   const items = metaEnvelope?.data.items ?? [];
   const quarantinedEvents = items.reduce((acc, item) => acc + item.refused_count, 0);
   const doc = {
@@ -123,7 +131,8 @@ async function runStatus(json: boolean): Promise<void> {
     quarantined_events: quarantinedEvents,
     retention_days: cfg?.experience?.capture?.retention_days ?? 90,
     capture_prompt_summary: cfg?.experience?.capture?.capture_prompt_summary === true,
-    purge_ledger_status: ledger.state,
+    purge_ledger_status: ledgerError ? 'corrupt' : ledger.state,
+    ...(ledgerError ? { purge_ledger_error: ledgerError } : {}),
     purge_ledger_entries: ledger.state === 'ok' ? ledger.lines.length : 0,
     deletion_watermark: ledger.state === 'ok' ? ledger.watermark : null,
     debug_trace_enabled: process.env.GBRAIN_DEBUG_TRACE === '1',
@@ -189,6 +198,7 @@ async function runToggle(enabled: boolean, args: string[], json: boolean): Promi
 async function runCapture(args: string[], json: boolean): Promise<void> {
   const harnessRaw = flagValue(args, '--harness');
   const inputPath = flagValue(args, '--input');
+  const useStdin = hasFlag(args, '--stdin');
   const sourceId = flagValue(args, '--source') ?? 'default';
   const repo = flagValue(args, '--repo');
   const dryRun = hasFlag(args, '--dry-run');
@@ -197,15 +207,17 @@ async function runCapture(args: string[], json: boolean): Promise<void> {
     fail(usageError('Missing or invalid --harness.', `Pass --harness with one of: ${EXPERIENCE_HARNESSES.join(', ')}.`));
     return;
   }
-  if (!inputPath) {
-    fail(usageError('Missing --input <path>.', 'Pass --input <path-to-session-or-bundle-file>.'));
+  if (!inputPath && !useStdin) {
+    fail(usageError('Missing --input <path> or --stdin.', 'Pass --input <path-to-session-or-bundle-file> or pipe via --stdin.'));
     return;
   }
   try {
     assertValidSourceId(sourceId);
+    const rawText = useStdin && !inputPath ? readFileSync(0, 'utf8') : undefined;
     const result = await captureExperience({
       harness: normalizedHarness as ExperienceHarness,
-      inputPath: resolve(inputPath),
+      ...(inputPath ? { inputPath: resolve(inputPath) } : {}),
+      ...(rawText !== undefined ? { rawText } : {}),
       sourceId,
       ...(repo ? { repo } : {}),
       dryRun,
@@ -347,6 +359,15 @@ async function runForget(args: string[], json: boolean): Promise<void> {
     fail(usageError('Specify a target to forget (--session, --slug, --before, or --all).', 'Example: gbrain experience forget --session <hash> --yes'));
     return;
   }
+  let normalizedBeforeTs: string | undefined;
+  if (beforeTs !== undefined) {
+    const parsedTs = parseStrictIsoTimestamp(beforeTs);
+    if (!parsedTs) {
+      fail(usageError(`Invalid --before timestamp: ${beforeTs}`, 'Pass a strict ISO-8601 UTC date or timestamp such as --before 2026-12-12T00:00:00Z.'));
+      return;
+    }
+    normalizedBeforeTs = parsedTs;
+  }
   try { assertValidSourceId(sourceId); } catch (err) { fail(err); return; }
   const targetLabel = all
     ? `ALL local observable experience shards for source ${sourceId}`
@@ -372,14 +393,31 @@ async function runForget(args: string[], json: boolean): Promise<void> {
     return;
   }
   try {
+    const vaultRoot = experienceVaultRoot(configDir());
+    let allCutoffIso: string | undefined;
+    if (all) {
+      let maxExistingMs = Date.now();
+      const shards = await listExperienceShards(vaultRoot, { sourceId });
+      for (const s of shards) {
+        try {
+          const evs = await readExperienceShard(vaultRoot, s.key);
+          for (const ev of evs) {
+            const t = Date.parse(ev.timestamp);
+            if (Number.isFinite(t) && t >= maxExistingMs) maxExistingMs = t + 1;
+          }
+        } catch { // silent-read-ok: unreadable shard skipped while computing high-water timestamp for forget --all cutoff
+        }
+      }
+      allCutoffIso = new Date(maxExistingMs).toISOString();
+    }
     const match: ExperiencePurgeMatch = {
       source_id: sourceId,
       ...(sessionIdHash ? { session_id_hash: sessionIdHash } : {}),
       ...(slug ? { citation_slug: slug } : {}),
-      ...(beforeTs ? { before_ts: beforeTs } : {}),
-      ...(all ? { before_ts: '9999-12-31T23:59:59.999Z' } : {}),
+      ...(normalizedBeforeTs ? { before_ts: normalizedBeforeTs } : {}),
+      ...(allCutoffIso ? { before_ts: allCutoffIso } : {}),
     };
-    const result = await applyExperiencePurge(experienceVaultRoot(configDir()), match);
+    const result = await applyExperiencePurge(vaultRoot, match);
     const human = `Tombstone ${result.request_id} (epoch ${result.purge_epoch}): removed ${result.events_removed} event(s), rewrote ${result.shards_rewritten} shard(s), deleted ${result.shards_deleted} empty shard(s).\n`;
     await out(json, result, human);
   } catch (err) {

@@ -15,12 +15,13 @@
  *   7. Per-event redaction fault quarantines ONLY that event as a count-only
  *      gap_marker ('redaction_quarantined') with zero raw bytes written.
  */
-import { applyRedaction, planRedaction, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
+import { applyRedaction, planRedaction, TRANSCRIPT_LANE_SCAN_OPTS, type EchoDictionary, type RedactionPlan } from '../secret-scan.ts';
 import { isSensitiveTraceKey } from '../sensitive-keys.ts';
 import { holdsCredential } from '../storage-manifest/schema.ts';
 import {
   EXPERIENCE_SCHEMA_VERSION,
   extractCitationStubsFromToolResult,
+  extractGbrainCliReadSlug,
   isGbrainReadTool,
   type ExperienceHarness,
   type ObservableExperienceEventV1,
@@ -29,10 +30,12 @@ import {
 
 export const EXPERIENCE_REDACTOR_VERSION = 'v1';
 export const PRE_REDACTION_FIELD_CAP_BYTES = 1024 * 1024; // 1 MiB
-export const POST_REDACTION_OUTPUT_CAP_BYTES = 256 * 1024;
-export const PROMPT_SUMMARY_MAX_BYTES = 512; // 256 KiB
+export const POST_REDACTION_OUTPUT_CAP_BYTES = 256 * 1024; // 256 KiB
+export const EVENT_MAX_SERIALIZED_BYTES = 1024 * 1024; // 1 MiB cumulative per-event cap
+export const PROMPT_SUMMARY_MAX_BYTES = 512;
 export const REDACT_MAX_DEPTH = 128;
 export const REDACT_MAX_NODES = 25_000;
+const ECHO_DICTIONARY_MAX_ENTRIES = 1024;
 
 const HERMES_INTERNAL_REASONING_RE = /^\[System: Your previous response contained only internal reasoning\b/;
 const HIDDEN_REASONING_TYPES = new Set(['thinking', 'redacted_thinking', 'reasoning', 'reasoning_content', 'internal_thought']);
@@ -40,20 +43,7 @@ const INTERNAL_PROMPT_TYPES = new Set(['hook_additional_context', 'hook_success'
 
 const URL_USERINFO_RE = /(https?:\/\/|postgres(?:ql)?:\/\/|redis:\/\/|s3:\/\/|sftp:\/\/)([^\s/@:'"]+):([^\s/@'"]+)@/gi;
 const PRESIGNED_PARAM_RE = /([?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|Signature|sig|token|access_token|api_key|apikey|key)=)([^&#\s'"]+)/gi;
-const RECOVERY_KEY_RE = /\b(?:gbrain-rk-v\d+-[A-Za-z0-9_-]{16,}|GBRAIN_RECOVERY_KEY=[A-Za-z0-9_+\/-=]{16,})\b/g;
-
-export interface RedactorFaultSpec {
-  matchSeq?: number;
-  matchText?: string;
-  ruleId?: string;
-  jsonPath?: string;
-}
-
-let testRedactorFault: RedactorFaultSpec | null = null;
-/** Test seam: inject a deterministic redactor fault on a targeted event to prove quarantine. */
-export function __setRedactorFaultForTests(spec: RedactorFaultSpec | null): void {
-  testRedactorFault = spec;
-}
+const RECOVERY_KEY_RE = /(?:gbrain-rk-v\d+-[A-Za-z0-9_-]{16,}|GBRAIN_RECOVERY_KEY=[A-Za-z0-9_+\/=-]{16,})(?![A-Za-z0-9_+\/=-])/g;
 
 export class ExperienceRedactionFault extends Error {
   readonly ruleId: string;
@@ -111,9 +101,10 @@ function sliceUtf8Bytes(text: string, maxBytes: number): { value: string; trunca
 
 function seedEchoValue(echoValues: EchoDictionary, pattern: string, value: string): void {
   if (value.length < 8 || value.length > 512) return;
+  if (echoValues.size >= ECHO_DICTIONARY_MAX_ENTRIES) return;
   if (!echoValues.has(value)) echoValues.set(value, pattern);
   const jsonEscaped = JSON.stringify(value).slice(1, -1);
-  if (jsonEscaped !== value && jsonEscaped.length <= 512 && !echoValues.has(jsonEscaped)) {
+  if (jsonEscaped !== value && jsonEscaped.length <= 512 && echoValues.size < ECHO_DICTIONARY_MAX_ENTRIES && !echoValues.has(jsonEscaped)) {
     echoValues.set(jsonEscaped, pattern);
   }
 }
@@ -173,17 +164,6 @@ function planLeafString(
   postCapBytes?: number,
   onTruncated?: (originalBytes: number, reason: string) => void,
 ): void {
-  if (testRedactorFault) {
-    const seqHit = testRedactorFault.matchSeq !== undefined && testRedactorFault.matchSeq === state.seq;
-    const textHit = testRedactorFault.matchText !== undefined && raw.includes(testRedactorFault.matchText);
-    if (seqHit || textHit) {
-      throw new ExperienceRedactionFault(
-        testRedactorFault.ruleId ?? 'injected_fault',
-        testRedactorFault.jsonPath ?? jsonPath,
-        'Redactor fault triggered for quarantine verification',
-      );
-    }
-  }
   const pre = sliceUtf8Bytes(raw, PRE_REDACTION_FIELD_CAP_BYTES);
   if (pre.truncated) {
     state.preRedactionTruncated = true;
@@ -192,19 +172,19 @@ function planLeafString(
   }
   const custom = scrubCustomPatterns(pre.value, state.echoValues, state.rules);
   state.redactionCount += custom.count;
-  // Scan raw string leaves directly, plus unescaped JSON string forms when escaped quotes appear.
-  const plan = planRedaction(custom.text, {
+  // Scan raw string leaves directly with full transcript-lane rules (cookies, .netrc, labeled creds),
+  // plus unescaped JSON string forms when escaped quotes or slashes appear.
+  const scanOpts = {
+    ...TRANSCRIPT_LANE_SCAN_OPTS,
     highEntropy: true,
-    labeledCredentials: true,
     echoValues: state.echoValues,
-  });
+  };
+  const plan = planRedaction(custom.text, scanOpts);
   if (custom.text.includes('\\"') || custom.text.includes('\\/')) {
     const unescaped = custom.text.replaceAll('\\"', '"').replaceAll('\\/', '/');
-    const escapedPlan = planRedaction(unescaped, {
-      highEntropy: true,
-      labeledCredentials: true,
-      echoValues: state.echoValues,
-    });
+    const escapedCustom = scrubCustomPatterns(unescaped, state.echoValues, state.rules);
+    if (escapedCustom.count > 0) state.redactionCount += escapedCustom.count;
+    const escapedPlan = planRedaction(escapedCustom.text, scanOpts);
     for (const hit of escapedPlan.redactions) {
       state.rules.add(hit.pattern);
     }
@@ -222,10 +202,15 @@ function planLeafString(
   state.leaves.push({ jsonPath, apply, plan, postCapBytes, onTruncated });
 }
 
-function walkAndPlanValue(root: unknown, rootPath: string, state: WalkState): unknown {
+function walkAndPlanValue(
+  root: unknown,
+  rootPath: string,
+  state: WalkState,
+  onTruncated?: (originalBytes: number, reason: string) => void,
+): unknown {
   if (typeof root === 'string') {
     let out = '';
-    planLeafString(root, rootPath, state, (v) => { out = v; });
+    planLeafString(root, rootPath, state, (v) => { out = v; }, POST_REDACTION_OUTPUT_CAP_BYTES, onTruncated);
     return { __pendingRef: () => out };
   }
   if (root === null || typeof root !== 'object') return root;
@@ -234,10 +219,11 @@ function walkAndPlanValue(root: unknown, rootPath: string, state: WalkState): un
     src: unknown;
     depth: number;
     path: string;
+    inSensitiveKey: boolean;
     assign: (val: unknown) => void;
   };
   let result: unknown;
-  const stack: Frame[] = [{ src: root, depth: 0, path: rootPath, assign: (v) => { result = v; } }];
+  const stack: Frame[] = [{ src: root, depth: 0, path: rootPath, inSensitiveKey: false, assign: (v) => { result = v; } }];
 
   while (stack.length > 0) {
     const frame = stack.pop()!;
@@ -249,8 +235,20 @@ function walkAndPlanValue(root: unknown, rootPath: string, state: WalkState): un
       throw new ExperienceRedactionFault('depth_limit_exceeded', frame.path, 'Exceeded iterative redaction depth cap (' + REDACT_MAX_DEPTH + ')');
     }
     const val = frame.src;
+    if (frame.inSensitiveKey && (typeof val === 'string' || typeof val === 'number')) {
+      const rawStr = String(val);
+      if (rawStr.trim() !== '') {
+        state.rules.add('sensitive_key');
+        state.redactionCount++;
+        seedEchoValue(state.echoValues, 'sensitive_key', rawStr);
+        frame.assign('<REDACTED:sensitive_key>');
+        continue;
+      }
+      frame.assign(val);
+      continue;
+    }
     if (typeof val === 'string') {
-      planLeafString(val, frame.path, state, frame.assign);
+      planLeafString(val, frame.path, state, frame.assign, POST_REDACTION_OUTPUT_CAP_BYTES, onTruncated);
       continue;
     }
     if (val === null || typeof val !== 'object') {
@@ -266,6 +264,7 @@ function walkAndPlanValue(root: unknown, rootPath: string, state: WalkState): un
           src: val[idx],
           depth: frame.depth + 1,
           path: frame.path + '[' + idx + ']',
+          inSensitiveKey: frame.inSensitiveKey,
           assign: (v) => { arr[idx] = v; },
         });
       }
@@ -280,7 +279,8 @@ function walkAndPlanValue(root: unknown, rootPath: string, state: WalkState): un
       if (k === 'thinking' || k === 'redacted_thinking' || k === 'thinkingSignature' || k === 'encrypted_content') {
         continue;
       }
-      if ((isSensitiveTraceKey(k) || holdsCredential(k, v)) && (typeof v === 'string' || typeof v === 'number')) {
+      const childSensitive = frame.inSensitiveKey || isSensitiveTraceKey(k) || holdsCredential(k, v);
+      if (childSensitive && (typeof v === 'string' || typeof v === 'number')) {
         const rawStr = String(v);
         if (rawStr.trim() !== '') {
           state.rules.add('sensitive_key');
@@ -294,6 +294,7 @@ function walkAndPlanValue(root: unknown, rootPath: string, state: WalkState): un
         src: v,
         depth: frame.depth + 1,
         path: childPath,
+        inSensitiveKey: childSensitive,
         assign: (assigned) => { obj[k] = assigned; },
       });
     }
@@ -329,18 +330,84 @@ export interface RedactBatchResult {
 }
 
 function inferToolSlugFromInput(rawInput: unknown): string | undefined {
+  if (typeof rawInput === 'string') return extractGbrainCliReadSlug(rawInput);
   if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
     const rec = rawInput as Record<string, unknown>;
     if (typeof rec.slug === 'string' && rec.slug.trim()) return rec.slug.trim();
     if (typeof rec.page === 'string' && rec.page.trim()) return rec.page.trim();
+    for (const field of ['command', 'cmd', 'args']) {
+      const val = rec[field];
+      if (typeof val === 'string') {
+        const slug = extractGbrainCliReadSlug(val);
+        if (slug) return slug;
+      } else if (Array.isArray(val) && val.every((x) => typeof x === 'string')) {
+        const slug = extractGbrainCliReadSlug((val as string[]).join(' '));
+        if (slug) return slug;
+      }
+    }
   }
   return undefined;
+}
+
+function makeQuarantineOutput(
+  err: unknown,
+  defaultRule: string,
+  meta: {
+    harness: ExperienceHarness;
+    sourceId: string;
+    eventId: string;
+    sessionIdHash: string;
+    parentHash?: string;
+    captainHash?: string;
+    seq: number;
+    timestamp: string;
+    rotationGeneration: number;
+    dedupKey: string;
+  },
+): { quarantineEvent: ObservableExperienceEventV1; quarantine: QuarantineRecord } {
+  const ruleId = err instanceof ExperienceRedactionFault ? err.ruleId : defaultRule;
+  const jsonPath = err instanceof ExperienceRedactionFault ? err.jsonPath : '$';
+  const quarantine: QuarantineRecord = {
+    harness: meta.harness,
+    session_id_hash: meta.sessionIdHash,
+    seq: meta.seq,
+    rule_id: ruleId,
+    json_path: jsonPath,
+    redactor_version: EXPERIENCE_REDACTOR_VERSION,
+  };
+  const quarantineEvent: ObservableExperienceEventV1 = {
+    schema_version: EXPERIENCE_SCHEMA_VERSION,
+    event_id: meta.eventId,
+    source_id: meta.sourceId,
+    harness: meta.harness,
+    session_id_hash: meta.sessionIdHash,
+    ...(meta.parentHash ? { parent_session_id_hash: meta.parentHash } : {}),
+    ...(meta.captainHash ? { captain_id_hash: meta.captainHash } : {}),
+    seq: meta.seq,
+    timestamp: meta.timestamp,
+    rotation_generation: meta.rotationGeneration,
+    dedup_key: meta.dedupKey,
+    kind: 'gap_marker',
+    gap_reason: 'redaction_quarantined',
+    gap_meta: {
+      harness: quarantine.harness,
+      session_id_hash: quarantine.session_id_hash,
+      seq: quarantine.seq,
+      rule_id: quarantine.rule_id,
+      json_path: quarantine.json_path,
+      redactor_version: quarantine.redactor_version,
+    },
+    missing_markers: ['redaction_quarantined'],
+    redaction: { version: EXPERIENCE_REDACTOR_VERSION, rules_applied: [ruleId], count: 1 },
+  };
+  return { quarantineEvent, quarantine };
 }
 
 export function redactObservableBatch(input: RedactBatchInput): RedactBatchResult {
   const echoValues: EchoDictionary = input.echoValues ?? new Map<string, string>();
   const toolCallByCallId = new Map<string, { tool_name?: string; raw_input?: unknown }>();
   const startSeq = input.startSeq ?? 0;
+  const seqBySession = new Map<string, number>();
 
   type StagedEvent = {
     event: ObservableExperienceEventV1;
@@ -357,13 +424,15 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
   for (let i = 0; i < input.records.length; i++) {
     const rec = input.records[i]!;
     if (rec.kind === 'user_message' && !allowPromptSummary) continue;
-    const seq = startSeq + i;
     const sessionIdHash = input.hashSession(rec.raw_session_id || 'unknown');
+    const seq = seqBySession.get(sessionIdHash) ?? startSeq;
+    seqBySession.set(sessionIdHash, seq + 1);
     const parentHash = rec.raw_parent_session_id ? input.hashSession(rec.raw_parent_session_id) : undefined;
     const captainHash = rec.raw_captain_id ? input.hashSession(rec.raw_captain_id) : undefined;
     const stream = rec.stream ?? 'main';
     const anchor = rec.anchor ?? ('seq-' + seq);
-    const dedupKey = input.harness + ':' + sessionIdHash + ':' + (rec.rotation_generation ?? 0) + ':' + seq + ':' + rec.kind;
+    const stableSlot = rec.anchor ? ('anchor-' + rec.anchor) : String(seq);
+    const dedupKey = input.harness + ':' + sessionIdHash + ':' + (rec.rotation_generation ?? 0) + ':' + stableSlot + ':' + rec.kind;
     const eventId = input.deriveEventId({
       harness: input.harness,
       sessionIdHash,
@@ -444,7 +513,7 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
 
       let pendingInputRef: { __pendingRef: () => string } | undefined;
       if (rec.raw_input !== undefined) {
-        const walked = walkAndPlanValue(rec.raw_input, 'sanitized_input', state);
+        const walked = walkAndPlanValue(rec.raw_input, 'sanitized_input', state, markTruncated);
         if (walked && typeof walked === 'object' && '__pendingRef' in walked) {
           pendingInputRef = walked as { __pendingRef: () => string };
         } else {
@@ -458,12 +527,24 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
         if (effectiveToolName && !event.tool_name) event.tool_name = effectiveToolName;
         event.exit_status = rec.exit_status ?? null;
         event.ok = rec.ok ?? null;
-        if (isGbrainReadTool(effectiveToolName, linkedCall?.raw_input)) {
-          const stubs = extractCitationStubsFromToolResult(
-            rec.raw_stdout,
-            input.sourceId,
-            inferToolSlugFromInput(linkedCall?.raw_input),
-          );
+        const existingStubs = [
+          ...(rec.citation_stub ? [rec.citation_stub] : []),
+          ...(rec.citation_stubs ?? []),
+        ];
+        if (isGbrainReadTool(effectiveToolName, linkedCall?.raw_input) || existingStubs.length > 0) {
+          const stubs = existingStubs.length > 0 && !rec.raw_stdout
+            ? existingStubs.map((s) => ({
+                slug: String(s.slug || '_unparsed_brain_reference').slice(0, 180),
+                source_id: String(s.source_id || input.sourceId).slice(0, 128),
+                content_hash: s.content_hash ? String(s.content_hash).slice(0, 128) : null,
+                chunk_id: s.chunk_id ? String(s.chunk_id).slice(0, 128) : null,
+                redacted_reason: 'brain_memory_reference_only' as const,
+              }))
+            : extractCitationStubsFromToolResult(
+                rec.raw_stdout,
+                input.sourceId,
+                inferToolSlugFromInput(linkedCall?.raw_input),
+              );
           event.citation_stub = stubs[0];
           if (stubs.length > 1) event.citation_stubs = stubs;
           state.rules.add('brain_memory_reference_only');
@@ -516,42 +597,18 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
 
       staged.push({ event, state, rawRecord: rec, pendingInputRef });
     } catch (err) {
-      const ruleId = err instanceof ExperienceRedactionFault ? err.ruleId : 'redactor_exception';
-      const jsonPath = err instanceof ExperienceRedactionFault ? err.jsonPath : '$';
-      const quarantine: QuarantineRecord = {
+      staged.push(makeQuarantineOutput(err, 'redactor_exception', {
         harness: input.harness,
-        session_id_hash: sessionIdHash,
-        seq,
-        rule_id: ruleId,
-        json_path: jsonPath,
-        redactor_version: EXPERIENCE_REDACTOR_VERSION,
-      };
-      const quarantineEvent: ObservableExperienceEventV1 = {
-        schema_version: EXPERIENCE_SCHEMA_VERSION,
-        event_id: eventId,
-        source_id: input.sourceId,
-        harness: input.harness,
-        session_id_hash: sessionIdHash,
-        ...(parentHash ? { parent_session_id_hash: parentHash } : {}),
-        ...(captainHash ? { captain_id_hash: captainHash } : {}),
+        sourceId: input.sourceId,
+        eventId,
+        sessionIdHash,
+        parentHash,
+        captainHash,
         seq,
         timestamp: rec.timestamp || new Date(0).toISOString(),
-        rotation_generation: rec.rotation_generation ?? 0,
-        dedup_key: dedupKey,
-        kind: 'gap_marker',
-        gap_reason: 'redaction_quarantined',
-        gap_meta: {
-          harness: quarantine.harness,
-          session_id_hash: quarantine.session_id_hash,
-          seq: quarantine.seq,
-          rule_id: quarantine.rule_id,
-          json_path: quarantine.json_path,
-          redactor_version: quarantine.redactor_version,
-        },
-        missing_markers: ['redaction_quarantined'],
-        redaction: { version: EXPERIENCE_REDACTOR_VERSION, rules_applied: [ruleId], count: 1 },
-      };
-      staged.push({ quarantineEvent, quarantine });
+        rotationGeneration: rec.rotation_generation ?? 0,
+        dedupKey,
+      }));
     }
   }
 
@@ -594,43 +651,29 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
         rules_applied: [...state.rules].sort(),
         count: state.redactionCount,
       };
+      const serializedBytes = Buffer.byteLength(JSON.stringify(event), 'utf8');
+      if (serializedBytes > EVENT_MAX_SERIALIZED_BYTES) {
+        throw new ExperienceRedactionFault(
+          'event_size_exceeded',
+          '$',
+          'Redacted event exceeded cumulative per-event byte cap (' + EVENT_MAX_SERIALIZED_BYTES + ')',
+        );
+      }
       totalRedactions += state.redactionCount;
       events.push(event);
     } catch (err) {
-      const ruleId = err instanceof ExperienceRedactionFault ? err.ruleId : 'redactor_apply_exception';
-      const jsonPath = err instanceof ExperienceRedactionFault ? err.jsonPath : '$';
-      const quarantine: QuarantineRecord = {
+      const q = makeQuarantineOutput(err, 'redactor_apply_exception', {
         harness: input.harness,
-        session_id_hash: event.session_id_hash,
-        seq: event.seq,
-        rule_id: ruleId,
-        json_path: jsonPath,
-        redactor_version: EXPERIENCE_REDACTOR_VERSION,
-      };
-      quarantined.push(quarantine);
-      events.push({
-        schema_version: EXPERIENCE_SCHEMA_VERSION,
-        event_id: event.event_id,
-        source_id: event.source_id,
-        harness: event.harness,
-        session_id_hash: event.session_id_hash,
+        sourceId: event.source_id,
+        eventId: event.event_id,
+        sessionIdHash: event.session_id_hash,
         seq: event.seq,
         timestamp: event.timestamp,
-        rotation_generation: event.rotation_generation,
-        dedup_key: event.dedup_key,
-        kind: 'gap_marker',
-        gap_reason: 'redaction_quarantined',
-        gap_meta: {
-          harness: quarantine.harness,
-          session_id_hash: quarantine.session_id_hash,
-          seq: quarantine.seq,
-          rule_id: quarantine.rule_id,
-          json_path: quarantine.json_path,
-          redactor_version: quarantine.redactor_version,
-        },
-        missing_markers: ['redaction_quarantined'],
-        redaction: { version: EXPERIENCE_REDACTOR_VERSION, rules_applied: [ruleId], count: 1 },
+        rotationGeneration: event.rotation_generation,
+        dedupKey: event.dedup_key,
       });
+      quarantined.push(q.quarantine);
+      events.push(q.quarantineEvent);
     }
   }
 

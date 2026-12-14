@@ -730,7 +730,7 @@ const factsDrainProbe: Prober = {
 const localExperienceProbe: Prober = {
   capability: 'local_experience',
   async run() {
-    const base = { capability: 'local_experience' as const, tier: 'probed' as const, http_visible: true };
+    const base = { capability: 'local_experience' as const, tier: 'probed' as const, http_visible: false };
     const { localExperiencePresence } = await import('./experience/vault.ts');
     const p = localExperiencePresence();
     if (p.count === 0) {

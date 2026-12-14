@@ -22,12 +22,13 @@ import {
 import {
   drainPendingExperiencePurges,
   eventMatchesPurge,
-  experiencePendingPurgesPath,
+  hasPendingExperiencePurges,
   isCitationOnlyPurgeMatch,
   loadActiveExperienceTombstonesSync,
   type ExperiencePurgeMatch,
 } from './purge.ts';
 import {
+  ensurePrivateExperienceDir,
   listExperienceShards,
   openExperienceVaultStorage,
   parseShardKey,
@@ -75,6 +76,7 @@ export interface ExperienceMetaEntryV1 {
   first_ts: string;
   last_ts: string;
   vault_ref: string;
+  vault_refs?: string[];
 }
 
 export interface MonthlyMetaDocument {
@@ -143,12 +145,22 @@ function extractFilePathsFromInput(input: unknown, out: Set<string>): void {
 
 export function summarizeShardForMeta(
   shardKey: string,
-  events: readonly ObservableExperienceEventV1[],
+  rawEvents: readonly ObservableExperienceEventV1[],
   repo?: string,
+  vaultRefs?: readonly string[],
 ): ExperienceMetaEntryV1 {
   const parsed = parseShardKey(shardKey);
-  const first = events[0];
-  if (!first) throw new Error('Cannot summarize empty shard: ' + shardKey);
+  if (rawEvents.length === 0) throw new Error('Cannot summarize empty shard: ' + shardKey);
+  // Sort chronologically and deduplicate by event_id so multi-shard session-day aggregation computes fail->pass accurately.
+  const seenEv = new Set<string>();
+  const events: ObservableExperienceEventV1[] = [];
+  for (const ev of rawEvents) {
+    if (seenEv.has(ev.event_id)) continue;
+    seenEv.add(ev.event_id);
+    events.push(ev);
+  }
+  events.sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : a.seq - b.seq));
+  const first = events[0]!;
   const sourceId = parsed?.sourceId ?? first.source_id;
   const harness = parsed?.harness ?? first.harness;
   const day = parsed?.day ?? first.timestamp.slice(0, 10);
@@ -238,6 +250,7 @@ export function summarizeShardForMeta(
     first_ts: firstTs,
     last_ts: lastTs,
     vault_ref: shardKey,
+    ...(vaultRefs && vaultRefs.length > 0 ? { vault_refs: [...new Set(vaultRefs)].sort() } : { vault_refs: [shardKey] }),
   };
 }
 
@@ -253,7 +266,11 @@ function readMonthlyMetaRaw(metaPath: string, sourceId: string, month: string): 
   return { schema_version: EXPERIENCE_META_VERSION, source_id: sourceId, month, updated_at: new Date(0).toISOString(), entries: [] };
 }
 
-/** Kernel-locked O(1) monthly .meta.json append/upsert (safe under 8+ concurrent writers). */
+function sessionDayMetaKey(entry: Pick<ExperienceMetaEntryV1, 'harness' | 'session_id_hash' | 'day'>): string {
+  return entry.harness + '\0' + entry.session_id_hash + '\0' + entry.day;
+}
+
+/** Kernel-locked O(1) monthly .meta.json session-day upsert (safe under 8+ concurrent writers). */
 export async function appendMonthlyMetaEntries(
   vaultRoot: string,
   entries: readonly ExperienceMetaEntryV1[],
@@ -270,13 +287,17 @@ export async function appendMonthlyMetaEntries(
   for (const [bucket, bucketEntries] of byBucket) {
     const [sourceId, month] = bucket.split('\0') as [string, string];
     const metaPath = monthlyMetaPath(vaultRoot, sourceId, month);
-    mkdirSync(dirname(metaPath), { recursive: true, mode: 0o700 });
+    await ensurePrivateExperienceDir(dirname(metaPath));
     await withExperienceLock(metaPath + '.lock', async () => {
       const doc = readMonthlyMetaRaw(metaPath, sourceId, month);
-      const byRef = new Map<string, ExperienceMetaEntryV1>();
-      for (const existing of doc.entries) byRef.set(existing.vault_ref, existing);
-      for (const incoming of bucketEntries) byRef.set(incoming.vault_ref, incoming);
-      const merged = [...byRef.values()].sort((a, b) => (a.vault_ref < b.vault_ref ? -1 : a.vault_ref > b.vault_ref ? 1 : 0));
+      const bySessionDay = new Map<string, ExperienceMetaEntryV1>();
+      for (const existing of doc.entries) bySessionDay.set(sessionDayMetaKey(existing), existing);
+      for (const incoming of bucketEntries) {
+        const key = sessionDayMetaKey(incoming);
+        const prev = bySessionDay.get(key);
+        bySessionDay.set(key, !incoming.repo && prev?.repo ? { ...incoming, repo: prev.repo } : incoming);
+      }
+      const merged = [...bySessionDay.values()].sort((a, b) => (a.vault_ref < b.vault_ref ? -1 : a.vault_ref > b.vault_ref ? 1 : 0));
       const next: MonthlyMetaDocument = {
         schema_version: EXPERIENCE_META_VERSION,
         source_id: sourceId,
@@ -289,7 +310,7 @@ export async function appendMonthlyMetaEntries(
   }
 }
 
-/** Rebuild monthly .meta.json from immutable shards (used after purge or restore replay). */
+/** Rebuild monthly .meta.json from immutable shards (aggregated per session-day, preserving prior repo labels). */
 export async function rebuildMonthlyMeta(
   vaultRoot: string,
   sourceId: string,
@@ -298,19 +319,29 @@ export async function rebuildMonthlyMeta(
   validateSourceId(sourceId);
   openExperienceVaultStorage(vaultRoot);
   const shards = await listExperienceShards(vaultRoot, { sourceId });
-  const byMonth = new Map<string, ExperienceMetaEntryV1[]>();
+  const groupedByMonthSession = new Map<string, Map<string, { shardKeys: string[]; events: ObservableExperienceEventV1[] }>>();
   for (const shard of shards) {
     if (months && !months.has(shard.month)) continue;
-    const events = await readExperienceShard(vaultRoot, shard.key);
+    let events: ObservableExperienceEventV1[];
+    try {
+      events = await readExperienceShard(vaultRoot, shard.key);
+    } catch {
+      continue;
+    }
     if (events.length === 0) continue;
-    const entry = summarizeShardForMeta(shard.key, events);
-    const list = byMonth.get(shard.month) ?? [];
-    list.push(entry);
-    byMonth.set(shard.month, list);
+    const bySession = groupedByMonthSession.get(shard.month) ?? new Map();
+    for (const ev of events) {
+      const sk = shard.harness + '\0' + ev.session_id_hash + '\0' + shard.day;
+      const bucket = bySession.get(sk) ?? { shardKeys: [], events: [] };
+      if (!bucket.shardKeys.includes(shard.key)) bucket.shardKeys.push(shard.key);
+      bucket.events.push(ev);
+      bySession.set(sk, bucket);
+    }
+    groupedByMonthSession.set(shard.month, bySession);
   }
 
   const targetMonths = new Set<string>(months ?? []);
-  for (const m of byMonth.keys()) targetMonths.add(m);
+  for (const m of groupedByMonthSession.keys()) targetMonths.add(m);
   const metaDir = join(vaultRoot, sourceId, '_meta');
   if (!months && existsSync(metaDir)) {
     for (const f of readdirSync(metaDir)) {
@@ -323,9 +354,23 @@ export async function rebuildMonthlyMeta(
   for (const month of [...targetMonths].sort()) {
     if (!MONTH_RE.test(month)) continue;
     const metaPath = monthlyMetaPath(vaultRoot, sourceId, month);
-    mkdirSync(dirname(metaPath), { recursive: true, mode: 0o700 });
+    await ensurePrivateExperienceDir(dirname(metaPath));
     await withExperienceLock(metaPath + '.lock', async () => {
-      const list = (byMonth.get(month) ?? []).sort((a, b) => (a.vault_ref < b.vault_ref ? -1 : a.vault_ref > b.vault_ref ? 1 : 0));
+      const prevDoc = readMonthlyMetaRaw(metaPath, sourceId, month);
+      const prevRepoBySession = new Map<string, string>();
+      for (const prev of prevDoc.entries) {
+        if (prev.repo) prevRepoBySession.set(sessionDayMetaKey(prev), prev.repo);
+      }
+      const sessions = groupedByMonthSession.get(month);
+      const list: ExperienceMetaEntryV1[] = [];
+      if (sessions) {
+        for (const [sk, bucket] of sessions) {
+          const sortedRefs = [...bucket.shardKeys].sort();
+          const primaryRef = sortedRefs[sortedRefs.length - 1]!;
+          list.push(summarizeShardForMeta(primaryRef, bucket.events, prevRepoBySession.get(sk), sortedRefs));
+        }
+      }
+      list.sort((a, b) => (a.vault_ref < b.vault_ref ? -1 : a.vault_ref > b.vault_ref ? 1 : 0));
       if (list.length === 0) {
         if (existsSync(metaPath)) rmSync(metaPath, { force: true });
       } else {
@@ -349,7 +394,7 @@ function listVaultSources(vaultRoot: string): string[] {
   if (!existsSync(vaultRoot)) return [];
   const out: string[] = [];
   for (const entry of readdirSync(vaultRoot, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'cursors') continue;
+    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'cursors' || entry.name === 'pending-purges') continue;
     out.push(entry.name);
   }
   return out.sort();
@@ -371,31 +416,41 @@ export interface FindExperiencePayload {
   items: ExperienceMetaEntryV1[];
 }
 
-function metaEntryCoveredByTombstone(entry: ExperienceMetaEntryV1, match: ExperiencePurgeMatch): boolean {
-  if (!isCitationOnlyPurgeMatch(match) && entry.source_id !== match.source_id) return false;
-  if (match.session_id_hash && entry.session_id_hash !== match.session_id_hash && !entry.session_id_hash.startsWith(match.session_id_hash)) {
-    return false;
+function citationRefMatchesTombstone(ref: ExperienceMetaCitationRef, match: ExperiencePurgeMatch): boolean {
+  if (ref.source_id !== match.source_id) return false;
+  if (match.citation_slug && ref.slug === match.citation_slug) return true;
+  if (match.citation_content_hashes?.length && ref.content_hash && match.citation_content_hashes.includes(ref.content_hash)) return true;
+  return false;
+}
+
+function applyTombstonesToMetaEntry(entry: ExperienceMetaEntryV1, tombstones: readonly ExperiencePurgeMatch[]): ExperienceMetaEntryV1 | null {
+  if (tombstones.length === 0) return entry;
+  let remainingCitations = entry.citation_refs;
+  for (const match of tombstones) {
+    const isCitationMatch = Boolean(match.citation_slug || (match.citation_content_hashes && match.citation_content_hashes.length > 0));
+    if (isCitationMatch) {
+      if (!isCitationOnlyPurgeMatch(match) && entry.source_id !== match.source_id) continue;
+      if (match.session_id_hash && entry.session_id_hash !== match.session_id_hash && !entry.session_id_hash.startsWith(match.session_id_hash)) continue;
+      if (match.before_ts && !(entry.first_ts < match.before_ts)) continue;
+      const filtered = remainingCitations.filter((ref) => !citationRefMatchesTombstone(ref, match));
+      const removed = remainingCitations.length - filtered.length;
+      if (removed > 0) {
+        remainingCitations = filtered;
+        if (entry.event_count <= removed && (!match.before_ts || entry.last_ts < match.before_ts)) return null;
+      }
+      continue;
+    }
+    if (entry.source_id !== match.source_id) continue;
+    if (match.session_id_hash && entry.session_id_hash !== match.session_id_hash && !entry.session_id_hash.startsWith(match.session_id_hash)) continue;
+    if (match.before_ts && !(entry.last_ts < match.before_ts)) continue;
+    if (match.event_ids && match.event_ids.length > 0) {
+      if (entry.event_ids.length === 0 || !entry.event_ids.every((id) => match.event_ids!.includes(id))) continue;
+    }
+    if (match.session_id_hash || match.before_ts || (match.event_ids && match.event_ids.length > 0)) {
+      return null;
+    }
   }
-  if (match.before_ts && !(entry.last_ts < match.before_ts)) return false;
-  if (match.event_ids && match.event_ids.length > 0) {
-    if (entry.event_ids.length === 0 || !entry.event_ids.every((id) => match.event_ids!.includes(id))) return false;
-  }
-  if (match.citation_slug || (match.citation_content_hashes && match.citation_content_hashes.length > 0)) {
-    const hit = entry.citation_refs.some((ref) => {
-      if (ref.source_id !== match.source_id) return false;
-      if (match.citation_slug && ref.slug === match.citation_slug) return true;
-      if (match.citation_content_hashes?.length && ref.content_hash && match.citation_content_hashes.includes(ref.content_hash)) return true;
-      return false;
-    });
-    if (!hit) return false;
-  }
-  return Boolean(
-    match.session_id_hash ||
-    match.before_ts ||
-    (match.event_ids && match.event_ids.length > 0) ||
-    match.citation_slug ||
-    (match.citation_content_hashes && match.citation_content_hashes.length > 0),
-  );
+  return remainingCitations === entry.citation_refs ? entry : { ...entry, citation_refs: remainingCitations };
 }
 
 export function findExperienceMeta(
@@ -422,8 +477,9 @@ export function findExperienceMeta(
       const month = file.slice(0, -'.meta.json'.length);
       if (!MONTH_RE.test(month)) continue;
       const doc = readMonthlyMetaRaw(join(metaDir, file), sourceId, month);
-      for (const entry of doc.entries) {
-        if (tombstones.length > 0 && tombstones.some((m) => metaEntryCoveredByTombstone(entry, m))) continue;
+      for (const rawEntry of doc.entries) {
+        const entry = applyTombstonesToMetaEntry(rawEntry, tombstones);
+        if (!entry) continue;
         if (query.harness && entry.harness !== query.harness) continue;
         if (query.sessionIdHash && entry.session_id_hash !== query.sessionIdHash && !entry.session_id_hash.startsWith(query.sessionIdHash)) continue;
         if (query.verifiedOnly && (!entry.fail_to_pass_transition || entry.has_truncated_or_incomplete)) continue;
@@ -472,7 +528,7 @@ export async function inspectExperienceVault(
   vaultRoot: string,
   query: InspectExperienceQuery = {},
 ): Promise<UntrustedExperienceEnvelope<InspectExperiencePayload>> {
-  if (existsSync(experiencePendingPurgesPath(vaultRoot))) {
+  if (hasPendingExperiencePurges(vaultRoot)) {
     await drainPendingExperiencePurges(vaultRoot);
   }
   const { tombstones } = loadActiveExperienceTombstonesSync(vaultRoot);

@@ -28,7 +28,7 @@
  * ~/.claude/projects, `.jsonl` extension, lstat-rejected symlinks, byte cap.
  */
 
-import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { isHiddenReasoningBlock, isInternalPromptEntry } from '../experience/redact.ts';
 import type { RawObservableRecord } from '../experience/schema.ts';
@@ -854,12 +854,16 @@ export function parseClaudeObservableLines(
   const sub = isClaudeSubagentPath(opts.filePath);
   const records: RawObservableRecord[] = [];
   let entrySessionId = '';
+  let entryParentSessionId = '';
   let cwd: string | undefined;
   let droppedHiddenReasoning = 0;
   let droppedInternalPrompts = 0;
   let skippedLines = 0;
+  let lineIndex = 0;
+  const streamName = sub.isSubagent && sub.agentId ? 'sub-' + sub.agentId : 'main';
 
   for (const line of raw.split('\n')) {
+    lineIndex++;
     const trimmed = line.trim();
     if (!trimmed) continue;
     let parsed: unknown;
@@ -872,6 +876,7 @@ export function parseClaudeObservableLines(
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
     const e = parsed as Record<string, unknown>;
     if (!entrySessionId && typeof e.sessionId === 'string' && e.sessionId) entrySessionId = e.sessionId;
+    if (!entryParentSessionId && typeof e.parentSessionId === 'string' && e.parentSessionId) entryParentSessionId = e.parentSessionId;
     if (!cwd && typeof e.cwd === 'string' && e.cwd) cwd = e.cwd;
     const ts = typeof e.timestamp === 'string' && e.timestamp ? e.timestamp : new Date(0).toISOString();
     const isSidechain = e.isSidechain === true;
@@ -886,12 +891,15 @@ export function parseClaudeObservableLines(
       : undefined;
     const subagentPath = sub.isSubagent ? sub.agentId : (isSidechain ? ownSessionId : undefined);
     const repo = opts.repo ?? cwd;
+    const lineAnchor = typeof e.uuid === 'string' && e.uuid.trim() ? e.uuid.trim() : 'l' + lineIndex;
 
     if (isCompactBoundary(e)) {
       records.push({
         kind: 'gap_marker',
         timestamp: ts,
         raw_session_id: ownSessionId,
+        stream: streamName,
+        anchor: lineAnchor + '-gap',
         ...(parentSessionId ? { raw_parent_session_id: parentSessionId } : {}),
         ...(subagentPath ? { subagent_path: subagentPath } : {}),
         gap_reason: 'rotation',
@@ -941,10 +949,13 @@ export function parseClaudeObservableLines(
         if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
           textParts.push(b.text.trim());
         } else if (b.type === 'tool_use' && typeof b.name === 'string' && b.name) {
+          const callIdx = lineToolRecords.length;
           lineToolRecords.push({
             kind: 'tool_call',
             timestamp: ts,
             raw_session_id: ownSessionId,
+            stream: streamName,
+            anchor: typeof b.id === 'string' && b.id ? 'call-' + b.id : lineAnchor + '-t' + callIdx,
             ...(parentSessionId ? { raw_parent_session_id: parentSessionId } : {}),
             ...(subagentPath ? { subagent_path: subagentPath } : {}),
             tool_call_id: typeof b.id === 'string' ? b.id : undefined,
@@ -960,6 +971,8 @@ export function parseClaudeObservableLines(
             kind: 'tool_result',
             timestamp: ts,
             raw_session_id: ownSessionId,
+            stream: streamName,
+            anchor: b.tool_use_id ? 'res-' + b.tool_use_id : lineAnchor + '-r' + lineToolRecords.length,
             ...(parentSessionId ? { raw_parent_session_id: parentSessionId } : {}),
             ...(subagentPath ? { subagent_path: subagentPath } : {}),
             tool_call_id: b.tool_use_id,
@@ -982,6 +995,8 @@ export function parseClaudeObservableLines(
         kind: role === 'user' ? 'user_message' : 'assistant_message',
         timestamp: ts,
         raw_session_id: ownSessionId,
+        stream: streamName,
+        anchor: lineAnchor + '-msg',
         ...(parentSessionId ? { raw_parent_session_id: parentSessionId } : {}),
         ...(subagentPath ? { subagent_path: subagentPath } : {}),
         text,
@@ -1003,9 +1018,10 @@ export function parseClaudeObservableLines(
   const finalSessionId = sub.isSubagent
     ? sub.agentId!
     : entrySessionId || (opts.filePath ? basename(opts.filePath, '.jsonl') : 'unknown');
+  const resolvedParentSessionId = entryParentSessionId || entrySessionId;
   return {
     sessionId: finalSessionId,
-    ...(sub.isSubagent && entrySessionId ? { parentSessionId: entrySessionId } : {}),
+    ...(sub.isSubagent && resolvedParentSessionId ? { parentSessionId: resolvedParentSessionId } : {}),
     subagent: sub.isSubagent,
     cwd,
     records,
@@ -1016,10 +1032,12 @@ export function parseClaudeObservableLines(
 }
 
 function readConfinedFileNoFollow(filePath: string, cap: number): string | null {
-  const flags = fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+  const flags = fsConstants.O_RDONLY
+    | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+    | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
   const fd = openSync(filePath, flags);
   try {
-    const st = statSync(filePath);
+    const st = fstatSync(fd);
     if (!st.isFile() || st.size > cap) return null;
     const buf = Buffer.alloc(st.size);
     let offset = 0;
@@ -1050,9 +1068,12 @@ export function parseClaudeObservableSessionFile(
     const realRoot = opts.transcriptRoot && existsSync(opts.transcriptRoot) ? realpathSync(opts.transcriptRoot) : realParent;
     if (!isPathContained(realMain, realRoot)) return main;
     const stem = basename(realMain, '.jsonl');
-    const candidateDirs = [join(realParent, stem, 'subagents'), join(realParent, 'subagents')];
+    const candidateDirs: Array<{ dir: string; shared: boolean }> = [
+      { dir: join(realParent, stem, 'subagents'), shared: false },
+      { dir: join(realParent, 'subagents'), shared: true },
+    ];
     const seen = new Set<string>();
-    for (const subDir of candidateDirs) {
+    for (const { dir: subDir, shared } of candidateDirs) {
       if (!existsSync(subDir)) continue;
       // Reject symlinked stem or subagents directory and verify realpath containment inside realRoot.
       const stemDir = dirname(subDir);
@@ -1082,6 +1103,8 @@ export function parseClaudeObservableSessionFile(
           const childRaw = readConfinedFileNoFollow(conf.path, cap);
           if (childRaw === null) continue;
           const child = parseClaudeObservableLines(childRaw, { filePath: conf.path, repo: opts.repo ?? main.cwd });
+          // In the shared <project>/subagents/ directory, merge ONLY subagents whose parentSessionId matches this main session.
+          if (shared && child.parentSessionId !== main.sessionId) continue;
           main.records.push(...child.records);
           main.droppedHiddenReasoning += child.droppedHiddenReasoning;
           main.droppedInternalPrompts += child.droppedInternalPrompts;

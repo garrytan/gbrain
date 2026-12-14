@@ -10,18 +10,21 @@ import { configDir } from '../config.ts';
 import { findExperienceMeta, inspectExperienceVault } from '../experience/meta-index.ts';
 import { EXPERIENCE_HARNESSES, type ExperienceHarness } from '../experience/schema.ts';
 import { experienceVaultRoot } from '../experience/vault.ts';
-import { assertValidSourceId as validateSourceId } from '../source-id.ts';
+import { ALL_SOURCES, assertValidSourceId as validateSourceId } from '../source-id.ts';
+import { currentCallerAccess } from '../search/private-visibility.ts';
 import { assertSourceInCallerScope, sourceScopeOpts } from './context.ts';
 import { opError, type Operation, type OperationContext } from './contract.ts';
+import { callerIsInstallOwner } from './onboarding.ts';
 
 const HARNESS_SET: ReadonlySet<string> = new Set(EXPERIENCE_HARNESSES);
 
 /**
  * Local-access gate: allow trusted local CLI (`ctx.remote === false`) OR verified
- * local stdio MCP (`ctx.transport === 'stdio'` without remote auth/subagent binding).
+ * owner-only local stdio MCP (`ctx.transport === 'stdio'` without remote auth,
+ * subagent, guest attribution, audience/actor/labelled narrowing, or non-owner stdioMember).
  * Never gate on `ctx.remote === false` alone (shipped stdio MCP sets `remote: true`).
  */
-export function assertExperienceLocalAccess(ctx: OperationContext, opName: string): void {
+export async function assertExperienceLocalAccess(ctx: OperationContext, opName: string): Promise<void> {
   if (ctx.viaSubagent === true) {
     throw opError(
       'experience_local_only',
@@ -38,8 +41,26 @@ export function assertExperienceLocalAccess(ctx: OperationContext, opName: strin
       { reason: 'auth_bound' },
     );
   }
+  if (ctx.guestChannels && (ctx.guestChannels.header || ctx.guestChannels.requestMeta !== undefined)) {
+    throw opError(
+      'experience_local_only',
+      opName + ' is local owner-only and refuses guest-attributed callers.',
+      'Call gbrain experience ' + (opName === 'experience_find' ? 'find' : 'inspect') + ' --json on the brain host.',
+      { reason: 'remote_caller' },
+    );
+  }
   if (ctx.remote === false) return;
-  if (ctx.transport === 'stdio') return;
+  if (ctx.transport === 'stdio') {
+    const acc = currentCallerAccess();
+    const narrowed = Boolean(acc.audience?.length || acc.actor || acc.labelledOnly);
+    if (!narrowed && (await callerIsInstallOwner(ctx))) return;
+    throw opError(
+      'experience_local_only',
+      opName + ' is restricted to the install owner on local stdio MCP; member-bound or narrowed connections cannot read local experience shards.',
+      'Ask the brain owner to run gbrain experience ' + (opName === 'experience_find' ? 'find' : 'inspect') + ' --json on the brain host.',
+      { reason: 'remote_caller' },
+    );
+  }
   throw opError(
     'experience_local_only',
     opName + ' is local-only (CLI or local stdio MCP) and cannot run over remote HTTP MCP.',
@@ -52,6 +73,12 @@ function resolveExperienceScope(ctx: OperationContext, requestedSource?: string)
   if (requestedSource !== undefined) {
     validateSourceId(requestedSource);
     assertSourceInCallerScope(ctx, requestedSource);
+  }
+  if (ctx.auth?.allowedSources !== undefined) {
+    return {
+      ...(requestedSource ? { sourceId: requestedSource } : {}),
+      allowedSources: [...ctx.auth.allowedSources],
+    };
   }
   const scope = sourceScopeOpts(ctx);
   if (scope.sourceIds && scope.sourceIds.length > 0) {
@@ -67,11 +94,12 @@ function resolveExperienceScope(ctx: OperationContext, requestedSource?: string)
     };
   }
   if (requestedSource) return { sourceId: requestedSource, allowedSources: [requestedSource] };
-  // When a caller has an explicit allowedSources grant (e.g. stdioMember / bound scope), honor it fail-closed.
-  if (ctx.auth?.allowedSources && ctx.auth.allowedSources.length > 0) {
-    return { allowedSources: [...ctx.auth.allowedSources] };
+  if (ctx.remote === false || ctx.sourceId === ALL_SOURCES) return {};
+  if (typeof ctx.sourceId === 'string' && ctx.sourceId.trim()) {
+    return { sourceId: ctx.sourceId, allowedSources: [ctx.sourceId] };
   }
-  return {};
+  // Fail closed when a non-CLI caller has no bound source scope.
+  return { allowedSources: [] };
 }
 
 const experience_find: Operation = {
@@ -92,7 +120,7 @@ const experience_find: Operation = {
     limit: { type: 'number', description: 'Max matching summaries (default 20, max 200).' },
   },
   handler: async (ctx, p) => {
-    assertExperienceLocalAccess(ctx, 'experience_find');
+    await assertExperienceLocalAccess(ctx, 'experience_find');
     const requestedSource = typeof p.source_id === 'string' && p.source_id.trim() ? p.source_id.trim() : undefined;
     const scope = resolveExperienceScope(ctx, requestedSource);
     const harnessRaw = typeof p.harness === 'string' && p.harness.trim() ? p.harness.trim() : undefined;
@@ -130,7 +158,7 @@ const experience_inspect: Operation = {
     limit: { type: 'number', description: 'Max events returned (default 50, max 500).' },
   },
   handler: async (ctx, p) => {
-    assertExperienceLocalAccess(ctx, 'experience_inspect');
+    await assertExperienceLocalAccess(ctx, 'experience_inspect');
     const requestedSource = typeof p.source_id === 'string' && p.source_id.trim() ? p.source_id.trim() : undefined;
     const scope = resolveExperienceScope(ctx, requestedSource);
     const vaultRoot = experienceVaultRoot(configDir());

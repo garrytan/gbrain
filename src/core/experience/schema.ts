@@ -161,6 +161,8 @@ export interface RawObservableRecord {
   raw_input?: unknown;
   raw_stdout?: string;
   raw_stderr?: string;
+  citation_stub?: ExperienceCitationStub;
+  citation_stubs?: ExperienceCitationStub[];
   exit_status?: number | null;
   ok?: boolean | null;
   truncated?: boolean;
@@ -204,7 +206,8 @@ const PROMPT_INJECTION_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/<\s*\/?\s*system-reminder\b[^>]*>/gi, '[neutralized-system-reminder]'],
   [/<\s*\/?\s*instructions\b[^>]*>/gi, '[neutralized-instructions]'],
   [/\[\s*gbrain\s+notice\b[^\]]*\]/gi, '[neutralized-gbrain-notice]'],
-  [/\[\s*AGENT\s*\]/g, '[neutralized-agent-marker]'],
+  [/\[\s*\/?\s*AGENT\s*\]/gi, '[neutralized-agent-marker]'],
+  [/\[\s*\/?\s*SHOW\s+USER\s*\]/gi, '[neutralized-show-user-marker]'],
 ];
 
 export function neutralizePromptInjectionMarkers(text: string): string {
@@ -222,11 +225,43 @@ export function neutralizeUntrustedValue(value: unknown, depth = 0): unknown {
   if (value !== null && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = neutralizeUntrustedValue(v, depth + 1);
+      out[neutralizePromptInjectionMarkers(k)] = neutralizeUntrustedValue(v, depth + 1);
     }
     return out;
   }
   return value;
+}
+
+const STRICT_ISO_TS_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2}))?$/;
+
+/** Validate strict ISO-8601 date/timestamp (rejecting rollover dates like 2026-02-30 or free-form text) and return canonical UTC ISO-8601. */
+export function parseStrictIsoTimestamp(raw: string): string | null {
+  const trimmed = raw.trim();
+  const m = STRICT_ISO_TS_RE.exec(trimmed);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const checkDate = new Date(Date.UTC(year, month - 1, day));
+  if (checkDate.getUTCFullYear() !== year || checkDate.getUTCMonth() !== month - 1 || checkDate.getUTCDate() !== day) {
+    return null;
+  }
+  if (m[4] !== undefined) {
+    const hour = Number(m[4]);
+    const minute = Number(m[5]);
+    const second = Number(m[6]);
+    if (hour > 23 || minute > 59 || second > 59) return null;
+    if (m[8] && m[8] !== 'Z') {
+      const tzHour = Number(m[8].slice(1, 3));
+      const tzMin = Number(m[8].slice(4, 6));
+      if (tzHour > 23 || tzMin > 59) return null;
+    }
+  }
+  const isoInput = m[4] === undefined ? trimmed + 'T00:00:00.000Z' : trimmed;
+  const ms = Date.parse(isoInput);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString();
 }
 
 export interface UntrustedExperienceEnvelope<T> {
@@ -248,10 +283,10 @@ export function wrapUntrustedExperienceResult<T extends Record<string, unknown>>
 
 const BRAIN_READ_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_page',
-  'fetch',
   'query',
   'search',
   'search_exact',
+  'search_by_image',
   'assemble_evidence',
   'recall',
   'entity',
@@ -262,6 +297,12 @@ const BRAIN_READ_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_timeline',
   'entity_timeline',
   'find_conflicts',
+  'find_contradictions',
+  'find_trajectory',
+  'find_experts',
+  'find_anomalies',
+  'find_orphans',
+  'get_recent_salience',
   'context_pack',
   'delta',
   'list_pages',
@@ -277,16 +318,37 @@ const BRAIN_READ_TOOL_NAMES: ReadonlySet<string> = new Set([
   'storage_get',
   'storage_list',
   'get_skill',
+  'get_skill_asset',
   'list_skills',
+  'chronicle_list',
+  'chronicle_get',
+  'chronicle_search',
+  'chronicle_day',
+  'chronicle_on_this_day',
+  'chronicle_since',
+  'volunteer_context',
+  'open_loops',
+  'open_loops_list',
+  'think',
+  'advisor',
+  'experience_find',
+  'experience_inspect',
 ]);
 
 const BRAIN_CLI_READ_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'get', 'get-page', 'get_page', 'fetch',
-  'query', 'search', 'search-exact', 'search_exact', 'assemble-evidence', 'assemble_evidence',
+  'query', 'search', 'search-exact', 'search_exact', 'search-by-image', 'search_by_image',
+  'assemble-evidence', 'assemble_evidence',
   'recall', 'entity', 'find', 'find-pages', 'find_pages',
   'links', 'get-links', 'get_links', 'backlinks', 'get-backlinks', 'get_backlinks',
   'traverse-graph', 'traverse_graph', 'timeline', 'get-timeline', 'get_timeline',
   'entity-timeline', 'entity_timeline', 'conflicts', 'find-conflicts', 'find_conflicts',
+  'contradictions', 'find-contradictions', 'find_contradictions',
+  'trajectory', 'find-trajectory', 'find_trajectory',
+  'experts', 'find-experts', 'find_experts',
+  'anomalies', 'find-anomalies', 'find_anomalies',
+  'orphans', 'find-orphans', 'find_orphans',
+  'salience', 'get-recent-salience', 'get_recent_salience',
   'list', 'list-pages', 'list_pages', 'context-pack', 'context_pack', 'delta',
   'chunks', 'get-chunks', 'get_chunks', 'versions', 'get-versions', 'get_versions',
   'raw-data', 'get-raw-data', 'get_raw_data',
@@ -294,13 +356,20 @@ const BRAIN_CLI_READ_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'takes', 'takes-list', 'takes_list', 'takes-search', 'takes_search', 'beliefs',
   'transcripts', 'get-recent-transcripts', 'get_recent_transcripts',
   'storage-find', 'storage_find', 'storage-get', 'storage_get', 'storage-list', 'storage_list',
-  'skills', 'get-skill', 'get_skill', 'list-skills', 'list_skills',
+  'skills', 'get-skill', 'get_skill', 'get-skill-asset', 'get_skill_asset', 'list-skills', 'list_skills',
+  'chronicle', 'chronicle-list', 'chronicle-get', 'chronicle-search',
+  'volunteer-context', 'volunteer_context',
+  'open-loops', 'open_loops', 'think', 'advisor', 'experience',
 ]);
 
-const GBRAIN_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
-  '--source', '--source-id', '--profile', '--home', '--config', '--db', '--url', '--token',
-  '--timeout', '--format', '--as', '--seat', '--output', '-o', '-s', '-c',
+const CLI_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--source', '--source-id', '--brain', '--room', '--wait', '--progress-interval',
+  '--profile', '--home', '--config', '--db', '--url', '--token', '--member',
+  '--timeout', '--format', '--as', '--seat', '--output', '-o', '-s', '-c', '-b',
 ]);
+
+const SHELL_NAMES: ReadonlySet<string> = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash']);
+const SHELL_WRAPPER_WITH_VALUE: ReadonlySet<string> = new Set(['timeout', 'nice', 'sudo', 'xargs', 'env']);
 
 function tokenizeShellSegment(seg: string): string[] {
   const tokens: string[] = [];
@@ -336,41 +405,123 @@ function isGbrainExecutableToken(tok: string): boolean {
   return base === 'gbrain' || base === 'gbrain.exe' || norm.endsWith('/src/cli.ts') || norm === 'src/cli.ts';
 }
 
-function segmentInvokesGbrainRead(tokens: string[]): boolean {
+function stripShellWrappers(tokens: string[]): { idx: number; nestedShellScript?: string } {
   let i = 0;
-  // Skip leading env assignments (KEY=VAL) and wrapper commands (env, bun, bun run, npx, timeout <d>).
   while (i < tokens.length) {
     const t = tokens[i]!;
+    const base = t.replace(/\\/g, '/').split('/').pop()?.toLowerCase() ?? t.toLowerCase();
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) { i++; continue; }
-    if (t === 'env' || t === 'npx' || t === 'command') { i++; continue; }
-    if (t === 'bun' || t === 'node') {
+    if (base === 'npx' || base === 'command' || base === 'nohup' || base === 'time' || base === 'exec') { i++; continue; }
+    if (base === 'bun' || base === 'node') {
       i++;
       if (tokens[i] === 'run') i++;
       continue;
     }
-    if (t === 'timeout' && i + 1 < tokens.length) { i += 2; continue; }
+    if (SHELL_WRAPPER_WITH_VALUE.has(base)) {
+      i++;
+      if (base === 'timeout' && i < tokens.length && !tokens[i]!.startsWith('-')) { i++; continue; }
+      while (i < tokens.length && tokens[i]!.startsWith('-')) {
+        const fl = tokens[i]!;
+        i++;
+        if ((fl === '-u' || fl === '-n' || fl === '-I' || fl === '-L' || fl === '-P' || fl === '-d' || fl === '-s' || fl === '-k') && i < tokens.length) i++;
+      }
+      if (base === 'timeout' && i < tokens.length && !tokens[i]!.startsWith('-')) i++;
+      continue;
+    }
+    if (SHELL_NAMES.has(base)) {
+      let j = i + 1;
+      while (j < tokens.length && tokens[j]!.startsWith('-')) {
+        const fl = tokens[j]!;
+        j++;
+        if ((fl === '-c' || fl === '-lc' || fl === '-ec' || fl === '-ce') && j < tokens.length) {
+          return { idx: tokens.length, nestedShellScript: tokens[j] };
+        }
+      }
+      break;
+    }
     break;
   }
-  if (i >= tokens.length || !isGbrainExecutableToken(tokens[i]!)) return false;
+  return { idx: i };
+}
+
+function parseGbrainCliTokens(tokens: string[]): { sub: string; rest: string[] } | null {
+  const { idx } = stripShellWrappers(tokens);
+  let i = idx;
+  if (i >= tokens.length || !isGbrainExecutableToken(tokens[i]!)) return null;
   i++;
-  // Skip any leading global flags before the subcommand.
   while (i < tokens.length) {
     const tok = tokens[i]!;
     if (tok === '--') { i++; break; }
     if (tok.startsWith('-')) {
       if (tok.includes('=')) { i++; continue; }
-      if (GBRAIN_GLOBAL_VALUE_FLAGS.has(tok.toLowerCase())) { i += 2; continue; }
+      if (CLI_GLOBAL_VALUE_FLAGS.has(tok.toLowerCase())) { i += 2; continue; }
       i++;
       continue;
     }
     break;
   }
   const sub = tokens[i]?.toLowerCase();
-  return sub !== undefined && BRAIN_CLI_READ_SUBCOMMANDS.has(sub);
+  if (!sub) return null;
+  return { sub, rest: tokens.slice(i + 1) };
 }
 
-export function commandInvokesGbrainRead(cmd: string): boolean {
-  // Split compound shell pipelines/chains while preserving quoted substrings loosely by splitting outside quotes.
+function isGbrainReadSubcommand(sub: string, rest: string[]): boolean {
+  if (sub === 'call') {
+    const op = rest.find((t) => !t.startsWith('-'))?.toLowerCase();
+    if (!op) return false;
+    return op === 'fetch' || BRAIN_READ_TOOL_NAMES.has(op) || op.startsWith('chronicle_') || op.startsWith('volunteer_');
+  }
+  return BRAIN_CLI_READ_SUBCOMMANDS.has(sub);
+}
+
+function segmentInvokesGbrainRead(tokens: string[], depth = 0): boolean {
+  if (depth > 4) return false;
+  const { nestedShellScript } = stripShellWrappers(tokens);
+  if (nestedShellScript) return commandInvokesGbrainRead(nestedShellScript, depth + 1);
+  const parsed = parseGbrainCliTokens(tokens);
+  return parsed !== null && isGbrainReadSubcommand(parsed.sub, parsed.rest);
+}
+
+function extractCommandSubstitutions(cmd: string): string[] {
+  const subs: string[] = [];
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i]!;
+    if (ch === "'") {
+      while (++i < cmd.length && cmd[i] !== "'") { /* single-quoted literal */ }
+      continue;
+    }
+    if ((ch === '$' || ch === '<' || ch === '>') && cmd[i + 1] === '(') {
+      let depth = 1;
+      const start = i + 2;
+      let j = start;
+      for (; j < cmd.length && depth > 0; j++) {
+        if (cmd[j] === '\\') { j++; continue; }
+        if (cmd[j] === '(') depth++;
+        else if (cmd[j] === ')') depth--;
+      }
+      if (depth === 0) {
+        subs.push(cmd.slice(start, j - 1));
+        i = j - 1;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      const start = i + 1;
+      let j = start;
+      while (j < cmd.length && cmd[j] !== '`') {
+        if (cmd[j] === '\\') j++;
+        j++;
+      }
+      if (j < cmd.length) {
+        subs.push(cmd.slice(start, j));
+        i = j;
+      }
+    }
+  }
+  return subs;
+}
+
+function splitShellSegments(cmd: string): string[] {
   const segments: string[] = [];
   let cur = '';
   let quote: '"' | "'" | null = null;
@@ -398,7 +549,72 @@ export function commandInvokesGbrainRead(cmd: string): boolean {
     cur += ch;
   }
   if (cur.trim()) segments.push(cur);
-  return segments.some((seg) => segmentInvokesGbrainRead(tokenizeShellSegment(seg)));
+  return segments;
+}
+
+export function commandInvokesGbrainRead(cmd: string, depth = 0): boolean {
+  if (depth > 4) return false;
+  if (splitShellSegments(cmd).some((seg) => segmentInvokesGbrainRead(tokenizeShellSegment(seg), depth))) {
+    return true;
+  }
+  for (const sub of extractCommandSubstitutions(cmd)) {
+    if (commandInvokesGbrainRead(sub, depth + 1)) return true;
+  }
+  return false;
+}
+
+const SLUG_POSITIONAL_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'get', 'get-page', 'get_page', 'fetch', 'entity', 'links', 'get-links', 'get_links',
+  'backlinks', 'get-backlinks', 'get_backlinks', 'timeline', 'get-timeline', 'get_timeline',
+  'entity-timeline', 'entity_timeline', 'conflicts', 'find-conflicts', 'find_conflicts',
+  'chunks', 'get-chunks', 'get_chunks', 'versions', 'get-versions', 'get_versions',
+]);
+
+/** Extract the target page slug from a gbrain CLI read command (including bash -c / subshells) so plain-text reads remain purgeable by slug. */
+export function extractGbrainCliReadSlug(cmd: string, depth = 0): string | undefined {
+  if (depth > 4) return undefined;
+  for (const seg of splitShellSegments(cmd)) {
+    const tokens = tokenizeShellSegment(seg);
+    const { nestedShellScript } = stripShellWrappers(tokens);
+    if (nestedShellScript) {
+      const nested = extractGbrainCliReadSlug(nestedShellScript, depth + 1);
+      if (nested) return nested;
+      continue;
+    }
+    const parsed = parseGbrainCliTokens(tokens);
+    if (!parsed || !isGbrainReadSubcommand(parsed.sub, parsed.rest)) continue;
+    if (parsed.sub === 'call') {
+      for (const arg of parsed.rest) {
+        if (arg.startsWith('{')) {
+          try {
+            const obj = JSON.parse(arg) as Record<string, unknown>;
+            if (typeof obj.slug === 'string' && obj.slug.trim()) return obj.slug.trim().split('#')[0];
+          } catch { /* ignore non-JSON arg */ }
+        }
+      }
+      continue;
+    }
+    if (SLUG_POSITIONAL_SUBCOMMANDS.has(parsed.sub)) {
+      for (let i = 0; i < parsed.rest.length; i++) {
+        const tok = parsed.rest[i]!;
+        if (tok === '--') {
+          const next = parsed.rest[i + 1];
+          if (next) return next.split('#')[0];
+          break;
+        }
+        if (tok.startsWith('-')) {
+          if (!tok.includes('=') && CLI_GLOBAL_VALUE_FLAGS.has(tok.toLowerCase())) i++;
+          continue;
+        }
+        return tok.split('#')[0];
+      }
+    }
+  }
+  for (const sub of extractCommandSubstitutions(cmd)) {
+    const nested = extractGbrainCliReadSlug(sub, depth + 1);
+    if (nested) return nested;
+  }
+  return undefined;
 }
 
 export function normalizeToolLeafName(toolName: string): string {
@@ -410,10 +626,18 @@ export function normalizeToolLeafName(toolName: string): string {
   return (byDot[byDot.length - 1] ?? tail).toLowerCase();
 }
 
+function hasGbrainServerPrefix(toolName: string): boolean {
+  const lower = toolName.trim().toLowerCase();
+  return lower.startsWith('mcp__gbrain__') || lower.startsWith('mcp__gbrain-') || lower.startsWith('gbrain:') || lower.startsWith('gbrain.');
+}
+
 export function isGbrainReadTool(toolName: string | undefined, rawInput?: unknown): boolean {
   if (toolName) {
     const leaf = normalizeToolLeafName(toolName);
     if (BRAIN_READ_TOOL_NAMES.has(leaf)) return true;
+    if (hasGbrainServerPrefix(toolName) && (leaf === 'fetch' || leaf.startsWith('chronicle_') || leaf.startsWith('volunteer_'))) {
+      return true;
+    }
   }
   if (rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)) {
     const rec = rawInput as Record<string, unknown>;
@@ -524,10 +748,10 @@ export function isValidObservableExperienceEvent(value: unknown): value is Obser
     if (BANNED_TOP_LEVEL_EXECUTABLE_KEYS.has(key.toLowerCase())) return false;
   }
   if (r.schema_version !== EXPERIENCE_SCHEMA_VERSION) return false;
-  if (typeof r.event_id !== 'string' || !r.event_id) return false;
-  if (typeof r.source_id !== 'string' || !r.source_id) return false;
+  if (typeof r.event_id !== 'string' || !r.event_id || r.event_id.length > 256) return false;
+  if (typeof r.source_id !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(r.source_id) || r.source_id === '.' || r.source_id === '..') return false;
   if (typeof r.harness !== 'string' || !HARNESS_SET.has(r.harness)) return false;
-  if (typeof r.session_id_hash !== 'string' || !r.session_id_hash) return false;
+  if (typeof r.session_id_hash !== 'string' || !/^[0-9a-f]{16,64}$/.test(r.session_id_hash)) return false;
   if (typeof r.seq !== 'number' || !Number.isInteger(r.seq) || r.seq < 0) return false;
   if (typeof r.timestamp !== 'string' || !r.timestamp) return false;
   if (typeof r.rotation_generation !== 'number' || !Number.isInteger(r.rotation_generation) || r.rotation_generation < 0) return false;

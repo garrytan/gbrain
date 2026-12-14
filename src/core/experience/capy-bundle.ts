@@ -13,12 +13,15 @@ import { isHiddenReasoningBlock, isInternalPromptEntry, redactObservableBatch } 
 import {
   CONTRACT_CONFORMANCE_HARNESSES,
   EXPERIENCE_BUNDLE_VERSION,
+  EXPERIENCE_HARNESSES,
   EXPERIENCE_SCHEMA_VERSION,
   isValidObservableExperienceEvent,
   type ExperienceHarness,
   type ObservableExperienceEventV1,
   type RawObservableRecord,
 } from './schema.ts';
+
+const HARNESS_SET: ReadonlySet<string> = new Set(EXPERIENCE_HARNESSES);
 import { deriveExperienceEventId, hashExperienceSessionId } from './vault.ts';
 
 export interface CapyBundleHeader {
@@ -334,6 +337,15 @@ export function parseExperienceBundleNdjson(rawText: string): ParsedExperienceBu
   const hdr = asRecord(first);
   if (!hdr || hdr.schema_version !== EXPERIENCE_BUNDLE_VERSION || typeof hdr.harness !== 'string') {
     throw opError('invalid_params', 'Experience bundle header missing schema_version observable-experience-bundle/v1.', 'Generate the bundle with gbrain experience export-capy-bundle.');
+  }
+  if (!HARNESS_SET.has(hdr.harness)) {
+    throw opError('invalid_params', 'Experience bundle header has unsupported harness: ' + hdr.harness, 'Use one of: ' + EXPERIENCE_HARNESSES.join(', ') + '.');
+  }
+  if (hdr.source_id !== undefined) {
+    if (typeof hdr.source_id !== 'string') {
+      throw opError('invalid_params', 'Experience bundle header has invalid source_id.', 'Supply a valid source_id string.');
+    }
+    validateSourceId(hdr.source_id);
   }
   const header = hdr as unknown as CapyBundleHeader;
   const isContract = CONTRACT_CONFORMANCE_HARNESSES.has(header.harness) || header.contract_conformance === true;
