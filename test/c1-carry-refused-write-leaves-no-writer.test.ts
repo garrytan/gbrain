@@ -186,20 +186,30 @@ describe('LW-1: a refused CLI write leaves no local writer behind', () => {
   });
 
   // The registration path is shared: the same refused put on PGLite, and on Postgres when DATABASE_URL names one.
-  const SQL_ARMS: Array<[string, () => Promise<{ engine: BrainEngine; close: () => Promise<void> }>]> = [
-    ['PGLite', async () => { const engine = new PGLiteEngine(); await engine.connect({}); await engine.initSchema(); return { engine, close: () => engine.disconnect() }; }],
-    ...(process.env.DATABASE_URL ? [['Postgres', () => isolatedPersistencePostgres(process.env.DATABASE_URL!)] as [string, () => Promise<{ engine: BrainEngine; close: () => Promise<void> }>]] : []),
-  ];
-  for (const [arm, open] of SQL_ARMS) describe(`${arm} brain, test-only refusing store (shared registration path)`, () => {
+  const SQL_ARMS = ['PGLite', ...(process.env.DATABASE_URL ? ['Postgres'] : [])];
+  for (const arm of SQL_ARMS) describe(`${arm} brain, test-only refusing store (shared registration path)`, () => {
     let engine: BrainEngine;
     let close: () => Promise<void>;
     let dir: string;
+    // Opens a brain on this arm: the block's shared brain, and each test's fresh one. afterAll closes any brain a test
+    // left open (a throw before its own close), so no engine outlives the file.
+    let open: () => Promise<{ engine: BrainEngine; close: () => Promise<void> }>;
+    const left = new Set<{ engine: BrainEngine; close: () => Promise<void> }>();
     beforeAll(async () => {
+      open = async () => {
+        const made = arm === 'PGLite'
+          ? await (async () => { const e = new PGLiteEngine(); await e.connect({}); await e.initSchema(); return { engine: e as BrainEngine, close: () => e.disconnect() }; })()
+          : await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+        const brain = { engine: made.engine as BrainEngine, close: async () => { left.delete(brain); await made.close(); } };
+        left.add(brain);
+        return brain;
+      };
       ({ engine, close } = await open());
       dir = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-sql-'));
     }, 120_000);
     afterAll(async () => {
       await disposePersistenceConsumer(engine); await close();
+      for (const brain of [...left]) { await disposePersistenceConsumer(brain.engine); await brain.close(); }
       rmSync(dir, { recursive: true, force: true });
     });
 
@@ -520,31 +530,42 @@ describe('LW-1: a refused CLI write leaves no local writer behind', () => {
 
   // EMBER-c1-085 1a: a credential file with no row and nothing pending in this process is master's refusal, word for word:
   // the restore case (a row deleted after it was stored), and a refused first write read by a new process.
-  const REOPEN_ARMS: Array<[string, () => Promise<{ engine: BrainEngine; reopen: () => Promise<BrainEngine>; close: () => Promise<void> }>]> = [
-    ['PGLite', async () => {
-      const path = join(mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-file-')), 'brain.pglite');
-      const opened: BrainEngine[] = [];
-      const make = async () => { const e = new PGLiteEngine(); await e.connect({ database_path: path }); await e.initSchema(); opened.push(e); return e as BrainEngine; };
-      const engine = await make();
-      return { engine, reopen: async () => { await disposePersistenceConsumer(engine); await engine.disconnect(); return make(); },
-        close: async () => { for (const e of opened) { await disposePersistenceConsumer(e); await e.disconnect(); } rmSync(join(path, '..'), { recursive: true, force: true }); } };
-    }],
-    ...(process.env.DATABASE_URL ? [['Postgres', async () => {
-      const iso = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
-      const opened: BrainEngine[] = [];
-      return { engine: iso.engine as BrainEngine, reopen: async () => {
-        const { PostgresEngine } = await import('../src/core/postgres-engine.ts');
-        const e = new PostgresEngine(); await e.connect({ database_url: iso.databaseUrl, poolSize: 2 }); opened.push(e); return e as BrainEngine;
-      }, close: async () => { for (const e of opened) { await disposePersistenceConsumer(e); await e.disconnect(); } await disposePersistenceConsumer(iso.engine); await iso.close(); } };
-    }] as [string, () => Promise<{ engine: BrainEngine; reopen: () => Promise<BrainEngine>; close: () => Promise<void> }>]] : []),
-  ];
+  const REOPEN_ARMS = ['PGLite', ...(process.env.DATABASE_URL ? ['Postgres'] : [])];
   const MASTER_DENIAL = (id: string) => ({ code: 'permission_denied', message: 'Local writer registration is unavailable or revoked.',
     suggestion: `Local cli writer registration ${id} is missing from this brain's database, revoked, or holds a different credential, so this caller is not authorized and nothing ran. Review it with the command in fix; replacing a revoked registration (gbrain auth local-writer register cli --replace with the complete intended grant) is the user's decision.` });
   const denial = async (run: () => Promise<unknown>) => {
     const error = await run().then(() => undefined, (e: { code?: string; message?: string; suggestion?: string; fix?: unknown }) => e);
     return error && { code: error.code, message: error.message, suggestion: error.suggestion, fix: error.fix };
   };
-  for (const [arm, open] of REOPEN_ARMS) describe(`${arm} brain, a credential file with no writer row (EMBER-c1-085 1a)`, () => {
+  for (const arm of REOPEN_ARMS) describe(`${arm} brain, a credential file with no writer row (EMBER-c1-085 1a)`, () => {
+    type Reopenable = { engine: BrainEngine; reopen: () => Promise<BrainEngine>; close: () => Promise<void> };
+    // Per test: a brain, and a reopen that reads the same database through a new engine (a new process's view).
+    // afterAll closes every engine a test left open (a throw before its own close).
+    let open: () => Promise<Reopenable>;
+    const left = new Set<Reopenable>();
+    beforeAll(() => {
+      open = async () => {
+        const opened: BrainEngine[] = [];
+        let made: Reopenable;
+        if (arm === 'PGLite') {
+          const path = join(mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-file-')), 'brain.pglite');
+          const make = async () => { const e = new PGLiteEngine(); await e.connect({ database_path: path }); await e.initSchema(); opened.push(e); return e as BrainEngine; };
+          const engine = await make();
+          made = { engine, reopen: async () => { await disposePersistenceConsumer(engine); await engine.disconnect(); return make(); },
+            close: async () => { for (const e of opened) { await disposePersistenceConsumer(e); await e.disconnect(); } rmSync(join(path, '..'), { recursive: true, force: true }); } };
+        } else {
+          const iso = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+          made = { engine: iso.engine as BrainEngine, reopen: async () => {
+            const { PostgresEngine } = await import('../src/core/postgres-engine.ts');
+            const e = new PostgresEngine(); await e.connect({ database_url: iso.databaseUrl, poolSize: 2 }); opened.push(e); return e as BrainEngine;
+          }, close: async () => { for (const e of opened) { await disposePersistenceConsumer(e); await e.disconnect(); } await disposePersistenceConsumer(iso.engine); await iso.close(); } };
+        }
+        const brain: Reopenable = { ...made, close: async () => { left.delete(brain); await made.close(); } };
+        left.add(brain);
+        return brain;
+      };
+    });
+    afterAll(async () => { for (const brain of [...left]) await brain.close(); });
     for (const [name, firstWrite] of [
       ['a stored row deleted afterwards (the restore case)', async (engine: BrainEngine) => {
         await operationsByName['put_page']!.handler(sqlCtx(engine), { slug: 'notes/stored', content: PAGE });
