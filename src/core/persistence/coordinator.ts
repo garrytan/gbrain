@@ -437,7 +437,7 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
   }
   const terminal = await engine.transaction(tx => completeWrite(tx, row, failureState(failure.code), {}, failure));
   // C1 A1: the caller in this process gets the capability refusal back with its label (capability-refusals.ts).
-  keepCapabilityRefusal(terminal, adoption?.error ?? effectiveError);
+  keepCapabilityRefusal(engine, terminal, adoption?.error ?? effectiveError);
   return terminal;
 }
 

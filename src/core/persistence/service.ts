@@ -430,14 +430,14 @@ function sharedOwnerRead(engine: BrainEngine, worktreeId: string): SharedOwnerRe
   reads.set(worktreeId, read);
   return read;
 }
-export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number | null; waiterOnlyOwner?: ElectedOwner | null } = {}): Record<string, unknown> {
+export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number | null; waiterOnlyOwner?: ElectedOwner | null; engine?: object } = {}): Record<string, unknown> {
   const owner = isTerminal(row) ? undefined : observedOwners.get(row);
   const receipt = receiptFor(row, owner ? { owner } : undefined);
   // #6007: an in-process estimate beats the fixed fallback, never an owner-inspection hold.
   if (!isTerminal(row) && hints.retryAfterMs != null && receipt.diagnostic?.next_action !== 'inspect_owner') receipt.retry_after_ms = hints.retryAfterMs;
   if (row.state === 'committed') return { ...receipt, write_request: receipt };
-  // C1 A1: a write this process failed with a capability refusal answers with that refusal, label included.
-  const refusal = keptCapabilityRefusal(row);
+  // C1 A1: a write this process failed with a capability refusal on `hints.engine` answers with that refusal, label included.
+  const refusal = hints.engine ? keptCapabilityRefusal(hints.engine, row) : undefined;
   if (refusal) throw refusal;
   const reason = !isTerminal(row) ? 'write_pending' : row.error_code ?? (row.state === 'cancelled' ? 'cancelled' : 'storage_error');
   const delivered = isTerminal(row) ? receiptDeliveredHint(row) : null;

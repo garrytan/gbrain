@@ -5,7 +5,8 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a write whose preparation is refused with `engine_capability_missing` ends `failed` with that code and
  *    message, as before (no stored byte changes: no error_detail, no receipt change). `writeResponse` on that terminal row
- *    rethrows the original refusal object when this process recorded the failure, so the caller keeps its reason
+ *    (through pendingAwareResponse, the page-mutation caller) rethrows the original refusal object when this process
+ *    recorded the failure on the same engine, so the caller keeps its reason
  *    (capability) and detail (`member=... capability=...`). A row another process failed has no original in this process:
  *    it still answers with the rebuilt, unlabelled error (named limit).
  *  - Regression: completeWrite stores only `{ code, message }`; writeResponse rebuilt the error from the row, so the
@@ -23,8 +24,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { waitFor } from '../helpers/wait-for.ts';
 import { admitWrite, claimNextWrite, completeWrite } from '../../src/core/persistence/journal.ts';
 import { PersistenceConsumer } from '../../src/core/persistence/consumer.ts';
-import { writeResponse } from '../../src/core/persistence/service.ts';
-import { preparePageAdmission } from '../../src/core/persistence/page-mutations.ts';
+import { pendingAwareResponse, preparePageAdmission } from '../../src/core/persistence/page-mutations.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import type { WriteRequest } from '../../src/core/persistence/model.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
@@ -68,7 +68,7 @@ test('a write refused in preparation answers with the original refusal and its l
       await consumer.stop();
     }
     ran.push(arm.backend);
-    const thrown = row ? thrownBy(() => writeResponse(row!)) : undefined;
+    const thrown = row ? thrownBy(() => pendingAwareResponse(ctx, row!)) : undefined;
     outcomes.push({ backend: arm.backend, outcome: {
       state: row?.state ?? null, errorCode: row?.error_code ?? null, storedMessage: row?.error_message ?? null, storedDetail: row?.error_detail ?? null,
       sameObject: thrown === refusal, answer: label(thrown), others: errors.map(String),
@@ -98,7 +98,7 @@ test('a capability refusal another process recorded still answers unlabelled (na
     expect(claimed.id).toBe(admitted.id);
     const done = await engine.transaction(tx => completeWrite(tx as never, claimed, 'failed', {}, { code: 'engine_capability_missing', message }));
     ran.push(arm.backend);
-    outcomes.push({ backend: arm.backend, outcome: { state: done.state, answer: label(thrownBy(() => writeResponse(done))) } });
+    outcomes.push({ backend: arm.backend, outcome: { state: done.state, answer: label(thrownBy(() => pendingAwareResponse(contextFor(engine), done))) } });
   }
   expect(ran).toEqual(arms().map(arm => arm.backend));
   expect(outcomes).toEqual(ran.map(backend => ({ backend, outcome: {
