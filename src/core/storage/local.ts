@@ -323,6 +323,7 @@ export class LocalStorage implements StorageBackend {
           continue;
         }
         // Stage empty directory, apply owner-only Windows ACL while empty, then atomically rename so concurrent writers never race protectNewBackupPath.
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- cur is verified under canonicalBase; sibling temp dir uses randomBytes hex only
         const staged = join(dirname(cur), '.gbrain-dir.' + randomBytes(8).toString('hex'));
         mkdirSync(staged, { mode: 0o700 });
         try {
