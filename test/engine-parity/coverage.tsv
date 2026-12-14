@@ -1592,10 +1592,10 @@ relationalFanout	links	yes	3	yes	yes	yes	serves
 relationalChainHop	links	yes	2	no	yes	yes	serves
 getBacklinkCounts	links	yes	8	no	yes	yes	serves
 getAdjacencyBoosts	links	yes	6	no	yes	yes	serves
-getContentFlagsByPageIds	links	yes	7	no	yes	yes	serves
-getUnverifiedExtractionPageIds	links	yes	7	no	yes	yes	serves
+getContentFlagsByPageIds	links	yes	11	no	yes	yes	serves
+getUnverifiedExtractionPageIds	links	yes	11	no	yes	yes	serves
 getPageTimestamps	links	yes	1	no	yes	yes	serves
-getEffectiveDates	links	yes	6	no	yes	yes	serves
+getEffectiveDates	links	yes	9	no	yes	yes	serves
 getSalienceScores	links	yes	9	yes	yes	yes	serves
 findOrphanPages	links	yes	1	yes	yes	yes	serves
 writeLinkRelationshipState	links	yes	3	no	yes	yes	serves
