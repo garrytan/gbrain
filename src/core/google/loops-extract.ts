@@ -187,7 +187,7 @@ A pending decision is an explicit question/choice in the thread that nobody has 
 
 Rules:
 - Output STRICT JSON, nothing else:
-  {"commitments":[{"direction":"owed_by_me"|"owed_to_me","text":"...","counterparty_name":"...","counterparty_email":"...","due_iso":"YYYY-MM-DD"|null,"quote":"..."}],"decisions_pending":[{"text":"...","quote":"..."}]}
+  {"commitments":[{"direction":"owed_by_me"|"owed_to_me","text":"...","counterparty_name":"...","counterparty_email":"...","due_iso":"YYYY-MM-DD"|null,"quote":"..."}],"decisions_pending":[{"text":"...","counterparty_name":"...","counterparty_email":"...","quote":"..."}]}
 - "quote" is a VERBATIM sentence from the thread (max 200 chars) proving the item. Never paraphrase the quote.
 - "due_iso" only when a date is explicit or clearly derivable ("by Friday" relative to the message date); otherwise null.
 - Only real, unresolved items. A promise already fulfilled in a later message is NOT an open loop.
@@ -205,6 +205,8 @@ export interface ExtractedCommitment {
 
 export interface ExtractedDecision {
   text: string;
+  counterparty_name: string;
+  counterparty_email: string;
   quote: string;
 }
 
@@ -273,6 +275,9 @@ export function parseLoopsJson(text: string): LoopsExtraction | null {
       quote: c.quote.slice(0, 200),
     })),
     decisions_pending: (o.decisions_pending as ExtractedDecision[]).map((d) => ({
+      counterparty_name: typeof d.counterparty_name === 'string' ? d.counterparty_name : '',
+      counterparty_email:
+        typeof d.counterparty_email === 'string' ? d.counterparty_email.toLowerCase() : '',
       text: d.text.trim().slice(0, 500),
       quote: d.quote.slice(0, 200),
     })),
@@ -763,6 +768,14 @@ export async function runLoopsExtract(
   }
 
   for (const d of extraction.decisions_pending) {
+    let counterparty: ResolvedCounterparty | null = null;
+    if (d.counterparty_name || d.counterparty_email) {
+      try {
+        counterparty = await resolveCounterparty(engine, payload.sourceId, { name: d.counterparty_name, email: d.counterparty_email });
+      } catch {
+        /* resolution is best-effort */
+      }
+    }
     pendingUpserts.push({
       loopType: 'decision_pending',
       direction: 'decision',
@@ -771,6 +784,9 @@ export async function runLoopsExtract(
       upsert: {
         sourceId: payload.sourceId,
         loopType: 'decision_pending',
+        counterpartySlug: counterparty?.slug ?? null,
+        counterpartySourceId: counterparty?.sourceId ?? null,
+        counterpartyEmail: d.counterparty_email || null,
         summary: d.text,
         evidence: [{ page_slug: payload.slug, ...(d.quote ? { quote: d.quote } : {}) }],
         threadId,
@@ -780,6 +796,13 @@ export async function runLoopsExtract(
         lastActivityAt: messageDate,
       },
     });
+    if (counterparty) {
+      pendingLinks.push({
+        counterparty,
+        context: (d.quote || d.text).slice(0, 200),
+        rel: 'awaiting_reply_from',
+      });
+    }
   }
 
   // Projection 2 — commit all loop upserts and superseded-loop retirements in
