@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
 
 type Step = { id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
-type Workflow = { jobs: { keyless: { 'runs-on': string; steps: Step[] } } };
+type Workflow = { env?: Record<string, string>; jobs: { keyless: { 'runs-on': string; steps: Step[] } } };
 
 const REPO = join(import.meta.dir, '../..');
 const text = readFileSync(join(REPO, '.github/workflows/harness-check.yml'), 'utf8');
@@ -70,6 +70,25 @@ describe('harness-check workflow public base-image cache safety invariants', () 
     expect(prepStep!.run).not.toContain('harness-eval/gbrain');
     expect(prepStep!.run).not.toContain('harness-eval/fake');
     expect(prepStep!.run).not.toContain('/brains');
+  });
+
+  test('pins HARNESS_EVALS_PIN to 331dbc3f and builds/checks the trimmed keyword-keyless target with matching -keyless tag', () => {
+    const pin = wf.env?.HARNESS_EVALS_PIN ?? '';
+    expect(pin).toBe('331dbc3f037e74d1963b74496ce54cd119493dd7');
+    expect(pin).toMatch(/^[0-9a-f]{40}$/);
+
+    const buildStep = steps.find(s => /build-gbrain-image\.sh/.test(s.run ?? ''));
+    const checkStep = steps.find(s => /scripts\/gbrain-check\.ts/.test(s.run ?? ''));
+    expect(buildStep).toBeDefined();
+    expect(checkStep).toBeDefined();
+
+    const buildRun = buildStep!.run!;
+    const checkRun = checkStep!.run!;
+    expect(buildRun).toContain('--target keyword-keyless');
+    expect(buildRun).toContain('--tag "harness-eval/gbrain:check-${GBRAIN_SHA::12}-keyless"');
+    expect(buildRun).not.toContain('harness-eval/gbrain:dev"');
+    expect(checkRun).toContain('--image "harness-eval/gbrain:check-${GBRAIN_SHA::12}-keyless"');
+    expect(checkRun).toContain('--no-build');
   });
 
   describe('base-images step executes cleanly on fixture Dockerfiles and rejects non-allowlisted refs', () => {
