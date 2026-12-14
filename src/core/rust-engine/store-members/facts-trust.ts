@@ -1,5 +1,5 @@
 import {RETRACTION} from '../../search/retraction-cues.ts';
-import {privateFactFilterForReader} from '../../search/private-visibility.ts';
+import {privateFactFilterForReader,privateFactSources} from '../../search/private-visibility.ts';
 /** Entity relevance reads reuse the current privacy adapter; unsupported query arms refuse before storage reads. */
 import type { BrainEngine } from '../../engine.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
@@ -50,7 +50,14 @@ export const listFactQuotedPageMatches: Member<'listFactQuotedPageMatches'> = as
 };
 
 const SAVED_MATCH_CUE=String.raw`\m(correction|${RETRACTION})\M`;
-export const matchSavedFacts:Member<'matchSavedFacts'>=async(brain,q)=>{const member='matchSavedFacts';if(getFtsLanguage()!=='english')refuseMember(member,'a non-English FTS configuration');if(q.cue!==SAVED_MATCH_CUE)refuseMember(member,'an unsupported correction cue');if(q.worldOnly)refuseMember(member,'world-only policy not yet ported in this slice');const excludePrivate=await storePrivacyPolicy(brain, member,q.excludePrivate,()=>privateFactFilterForReader('facts'),{callerReaders:true});await refuseUnmodelledLineage(brain,member,excludePrivate);const rows=await storeCall({member},()=>brain.matchSavedFacts({sources:q.sources,terms:q.terms,pats:q.pats,supersede:q.supersede,excludePrivate,worldOnly:false,minTrust:q.minTrust||null,ftsConfig:'english'})) as Array<Record<string,unknown>>;return rows.map(row=>withDates(row,['at','created_at']) as unknown as Awaited<ReturnType<BrainEngine['matchSavedFacts']>>[number]);};
+/**
+ * Whether the caller's private-facts grant admits any fact of `sources`. grantedPrivateFactSql
+ * (access/member-facts.ts) admits only a private fact whose source_id is one of privateFactSources(), so with no such
+ * source among the scanned ones it admits nothing there, and the SQL world-only rule
+ * (`f.visibility = 'world' OR grantedPrivateFactSql('f')`) is the store's `visibility = 'world'` exactly.
+ */
+const grantWidensSources=(sources:readonly string[]):boolean=>{const granted=new Set(privateFactSources());return sources.some(s=>granted.has(s));};
+export const matchSavedFacts:Member<'matchSavedFacts'>=async(brain,q)=>{const member='matchSavedFacts';if(getFtsLanguage()!=='english')refuseMember(member,'a non-English FTS configuration');if(q.cue!==SAVED_MATCH_CUE)refuseMember(member,'an unsupported correction cue');if(q.worldOnly&&grantWidensSources(q.sources))refuseMember(member,'a world-only match that the caller\'s private-facts grant widens (grantedPrivateFactSql) is not ported: the store has no grant rule for this scan');const excludePrivate=await storePrivacyPolicy(brain, member,q.excludePrivate,()=>privateFactFilterForReader('facts'),{callerReaders:true});await refuseUnmodelledLineage(brain,member,excludePrivate);const rows=await storeCall({member},()=>brain.matchSavedFacts({sources:q.sources,terms:q.terms,pats:q.pats,supersede:q.supersede,excludePrivate,worldOnly:q.worldOnly,minTrust:q.minTrust||null,ftsConfig:'english'})) as Array<Record<string,unknown>>;return rows.map(row=>withDates(row,['at','created_at']) as unknown as Awaited<ReturnType<BrainEngine['matchSavedFacts']>>[number]);};
 export const listLexicalContestCandidates: Member<'listLexicalContestCandidates'> = (brain, q) =>
   storeCall({ member: 'listLexicalContestCandidates', sourceId: q.sourceId }, () => brain.listLexicalContestCandidates({
     sourceId: q.sourceId, entitySlug: q.entitySlug, kind: q.kind, visibility: q.visibility, pageSlug: q.pageSlug ?? null, writer: q.writer }));
