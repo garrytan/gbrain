@@ -15,7 +15,7 @@
 import { opError, OperationError, type Operation, type OperationContext } from './contract.ts';
 import type { Action, Notice } from '../agent-output.ts';
 import { invalidParam, readFix } from './op-fix.ts';
-import { parseSourceIdParam } from './context.ts';
+import { parseSourceIdParam, validatePageSlug } from './context.ts';
 import { requestSourceScope } from './search-source-scope.ts';
 import { callerIdentities, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { assertRemoteReadersValid, pageNotVisibleError, remoteTargetHidden } from '../persistence/page-visibility.ts';
@@ -134,6 +134,7 @@ function parseAboutSubjects(
         { example: ['people/alice-example'] },
       );
     }
+    validatePageSlug(slug);
     normalized.push(slug);
   }
   return [...new Set(normalized)];
@@ -207,7 +208,7 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
   const scope = await requestSourceScope(ctx, requested, undefined);
   assertRemoteScope(ctx, requested, scope);
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  const about = p.about === undefined || p.about === null ? undefined : typeof p.about === 'string' ? p.about.trim().toLowerCase() : '';
+  const about = p.about === undefined || p.about === null ? undefined : typeof p.about === 'string' ? p.about.trim().toLowerCase().replace(/\.md$/, '').trim() : '';
   if (p.about !== undefined && p.about !== null && !about) {
     throw invalidParam(ctx, tool, 'about', `${tool}: about must not be blank.`, { example: 'people/alice-example' });
   }

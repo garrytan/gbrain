@@ -1,8 +1,4 @@
 ---
 important: data-loss
 ---
-**`gbrain household replace` now rejects blank or empty `--about` subject selectors instead of rewriting every household record in the source.**
-
-### Fixed
-- Fails closed with `invalid_params` and zero database or git mutations when `household_replace` receives an explicit empty, whitespace-only, or `.md`-only `about` selector via CLI or tool calls, while preserving whole-source replacement when `--about` is omitted. Reported by @Masashi-Ono0611 (#11780).
-- Rejects blank `--about` and `--handled-by` selectors in `household due` and blank `about` entries in `household add` instead of silently dropping them to unscoped reads or writes.
+- Fixed `gbrain household replace` and `household_replace` silently rewriting every household record in the source or pinning records when given a blank or empty subject selector, role, or source (`--about '   '`, `--about ""`, `--role ""`, `--source ""`, `about: []`, or `about: [".md"]`). Explicit blank, empty, or malformed selectors now fail closed with `invalid_params` before mutating any database row or Git file, while omitted `--about` still replaces the whole source as documented. CLI `gbrain household due`, `add`, and `mark` also reject blank scoping flags and multi-slug `due --about` lists, and `household_due` normalizes `.md` suffixes while rejecting whitespace or `.md`-only filters. Reported by @Masashi-Ono0611 (#11780).
