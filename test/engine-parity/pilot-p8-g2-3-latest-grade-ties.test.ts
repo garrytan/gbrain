@@ -15,8 +15,8 @@
  * (4) Real PGLite, real Postgres with DATABASE_URL, and the Rust arm with GBRAIN_TEST_RUST_ARM=1.
  */
 import { describe, expect } from 'bun:test';
-import { parityArms } from './engine-parity/harness.ts';
-import { testBackends } from './helpers/test-backends.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
 

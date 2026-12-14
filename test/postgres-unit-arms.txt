@@ -389,10 +389,16 @@ test/engine-parity/part7b-review-a-pages.test.ts
 test/engine-parity/part7b-review-a-reads.test.ts
 test/engine-parity/part8-83-served.test.ts
 test/engine-parity/part8-84-served.test.ts
+test/engine-parity/part8-deep-origin-rewrites.test.ts
+test/engine-parity/part8-master-merge-parity.test.ts
+test/engine-parity/part8-pg-integer-id-lists.test.ts
+test/engine-parity/part8-seeded-copy-privacy.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
 test/engine-parity/persistence-watermark-dates-direct.test.ts
 test/engine-parity/persistence.test.ts
+test/engine-parity/pilot-p8-g2-3-latest-grade-ties.test.ts
+test/engine-parity/pilot-part8-193-exact-identity-nul.test.ts
 test/engine-parity/pooled-fact-rows-direct.test.ts
 test/engine-parity/private-only-slugs-direct.test.ts
 test/engine-parity/private-page-reads.test.ts
@@ -1061,8 +1067,6 @@ test/physical-root-birth-tolerance-6501.test.ts
 test/physical-root-container-copy.test.ts
 test/physical-root-copied-brain-fix-7671.test.ts
 test/physical-root-moved-8625.test.ts
-test/pilot-p8-g2-3-latest-grade-ties.test.ts
-test/pilot-part8-193-exact-identity-nul.test.ts
 test/policy-carried-notes-3c-b.test.ts
 test/policy-carried-notes.test.ts
 test/policy-enforcement.test.ts

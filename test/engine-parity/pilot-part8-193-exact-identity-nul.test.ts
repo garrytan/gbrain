@@ -11,9 +11,9 @@
  * arm with GBRAIN_TEST_RUST_ARM=1; the complete code and message are compared across arms and pinned to the reference.
  */
 import { describe, expect } from 'bun:test';
-import { parityArms } from './engine-parity/harness.ts';
-import { testBackends } from './helpers/test-backends.ts';
-import type { BrainEngine } from '../src/core/engine.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import type { BrainEngine } from '../../src/core/engine.ts';
 
 const { parityTest } = parityArms(testBackends());
 
