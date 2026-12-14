@@ -21,7 +21,14 @@ import { withEnv } from './helpers/with-env.ts';
 
 const SKIP = process.env.GBRAIN_TEST_SKIP_SUBPROCESS === '1';
 const PENDING = String(LATEST_VERSION - 1);
-const NONINTERACTIVE = { GBRAIN_NON_INTERACTIVE: '1', GBRAIN_BRAIN_ID: 'host', DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined };
+const NONINTERACTIVE = {
+  GBRAIN_NON_INTERACTIVE: '1',
+  GBRAIN_BRAIN_ID: 'host',
+  DATABASE_URL: undefined,
+  GBRAIN_DATABASE_URL: undefined,
+  GBRAIN_SKILLS_DIR: undefined,
+  OPENCLAW_WORKSPACE: undefined,
+};
 
 async function withHome(fn: (h: DoctorHome, dataDir: string) => Promise<void>) {
   const h = makeDoctorHome('remediate-preview');
@@ -81,7 +88,7 @@ describe('doctor startup boundary (#11523)', () => {
     { name: 'preview local fixes', args: ['--dry-run', '--fix'], probeOnly: true, startup: false },
     { name: 'apply local fixes', args: ['--fix'], probeOnly: false, startup: false },
   ])('$name', async ({ args, probeOnly, startup }) => {
-    await withHome(async () => {
+    await withHome(async h => {
       await seedEngine(sharedEngine);
       const keepAlive = new Proxy(sharedEngine, {
         get(target, key) {
@@ -98,6 +105,7 @@ describe('doctor startup boundary (#11523)', () => {
       const stderr = spyOn(process.stderr, 'write').mockImplementation(() => true);
       try {
         const argv: string[] = [...args];
+        if (!args.includes('--remediate') && !args.includes('--remediation-plan')) argv.push('--skills-dir', h.skillsDir);
         if (startup) argv.push('--expect', await remediationPlanHash(keepAlive, args));
         await run(argv, ctx);
         expect(connectEngine).toHaveBeenCalledTimes(1);
