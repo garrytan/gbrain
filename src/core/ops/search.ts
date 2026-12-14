@@ -81,6 +81,7 @@ import {
   stampEvidenceSafe,
   maybeCaptureSearch,
 } from './context.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
 
 /**
  * The caller's effective row contract for the `query` op's non-hybrid legs
@@ -221,7 +222,7 @@ async function evidencePlanFor(ctx: OperationContext, p: Record<string, unknown>
  */
 async function withEvidence(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], plan: EvidencePlan | null,
   scope: DeliveryScope, meta: HybridSearchMeta | null, operators?: ParsedQueryOperators, citationParams = p): Promise<{ rows: SearchResult[]; evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean } }> {
-  const citationFiltered = ctx.remote !== false || ctx.applyRemoteReadPolicy === true;
+  const citationFiltered = readsAsRemote(ctx);
   const deliveryScope = { ...scope, requireSafeChunks: citationFiltered };
   if (citationFiltered) results = await visibleOpHits(ctx, citationParams, results, deliveryScope, meta, operators);
   const { plan: applied, longPages } = await selectLongPages(ctx.engine, plan, results, deliveryScope);
@@ -359,7 +360,7 @@ export class DeclarationMemo {
  * remote caller's rows are first cut to the text it can read: no name comes from a hidden citation.
  */
 function declarationRows(ctx: OperationContext, rows: SearchResult[]): Promise<SearchResult[]> {
-  return ctx.remote === false ? Promise.resolve(rows) : withoutHiddenCitationHits(ctx, undefined, rows);
+  return readsAsRemote(ctx) ? withoutHiddenCitationHits(ctx, undefined, rows) : Promise.resolve(rows);
 }
 
 /**
@@ -812,7 +813,7 @@ const search: Operation = {
       const compiledAlias = names && !paging.cursor ? compileAliasOrWebsearchQuery(names, ops) : null;
       if (paging.match === 'keyword' && compiledAlias?.exclusionsOmitted) refuseCjkKeywordExclusions(ctx, p, ops, true);
       const pageParams = compiledAlias ? { ...p, query: compiledAlias.query } : (!paging.cursor ? { ...p, query: ops.compiledWebsearchQuery } : p);
-      const page = paging.match === 'keyword' ? await timings.stage('lexical', () => readKeywordPage(ctx.engine, pageParams, keywordOpts, paging, Math.min(limit, searchLimitCap()), names, ctx.remote === false ? undefined : rows => withoutHiddenCitationHits(ctx, { ...pageParams, match: 'keyword', __keywordOpts: keywordOpts }, rows))) : null;
+      const page = paging.match === 'keyword' ? await timings.stage('lexical', () => readKeywordPage(ctx.engine, pageParams, keywordOpts, paging, Math.min(limit, searchLimitCap()), names, !readsAsRemote(ctx) ? undefined : rows => withoutHiddenCitationHits(ctx, { ...pageParams, match: 'keyword', __keywordOpts: keywordOpts }, rows))) : null;
       if (page && names) {
         if (!paging.cursor) page.meta.match_names = names;
         for (const row of page.rows) {
@@ -831,7 +832,7 @@ const search: Operation = {
       // The hidden-citation filter runs before enumeration and before the keyword count: a row that matched
       // only citation text this caller cannot read leaves neither a row nor a count that says it exists.
       const citationParams = { ...pageParams, match: 'keyword', __keywordOpts: keywordOpts };
-      const results = ctx.remote === false ? enumerated : await withoutHiddenCitationHits(ctx, citationParams, enumerated);
+      const results = readsAsRemote(ctx) ? await withoutHiddenCitationHits(ctx, citationParams, enumerated) : enumerated;
       await stampKeywordRows(ctx, results, { ...scope, excludePrivate }, queryText, startedAt, timings, paging.match === 'keyword' && !names);
       return evidenceOutput(ctx, p, results, plan, { ...scope, excludePrivate }, null, snippetCap, timings,
         async (rows, operatorMeetings) => withCountMeta(withCountMeta(await buildRetrievalResponseMeta(ctx, scope, ops.cleanQuery, rows, null, { conceptHint: true, types, typeFilterNotice: typeFilter.notice, filterHintFor: { op: 'search', p }, timings, operatorMeetings, operators: ops }),
@@ -1055,7 +1056,7 @@ const query: Operation = {
       }))).map(r => ({ ...r }));
       stampDeepResearchIds(results);
       return timings.stage('response', async () => {
-        const stamped = await stampPageTrust(ctx.engine, results, querySourceScope.minTrust, undefined, worldOnlyFacts(ctx.remote)), labeled = ctx.remote === false ? stamped : await withoutHiddenCitationHits(ctx, undefined, stamped); // C3-6: the image branch bypasses the evidence stage's hidden-citation filter
+        const stamped = await stampPageTrust(ctx.engine, results, querySourceScope.minTrust, undefined, worldOnlyFacts(ctx.remote)), labeled = readsAsRemote(ctx) ? await withoutHiddenCitationHits(ctx, undefined, stamped) : stamped; // C3-6: the image branch bypasses the evidence stage's hidden-citation filter
         imageMeta.retrieved_count = labeled.length; const operatorMeetings = await loadOperatorMeetings(ctx.engine, labeled); // GST-4961
         return searchOutput(ctx, p, labeled, { ...await buildRetrievalResponseMeta(ctx, querySourceScope, queryText ?? '', labeled, imageMeta, { types, operatorMeetings }), ...(plan && (plan.unit !== 'auto' || plan.explicitUnit) ? { delivery: unsupportedDelivery(plan, 'image_query_unsupported') } : {}) }, snippetCap, timings, undefined, operatorMeetings);
       });
@@ -1185,7 +1186,7 @@ const query: Operation = {
           let escalatedMeta: HybridSearchMeta | null = null;
           const escalated = await hybridSearchCached(ctx.engine, queryText, {
             excludePrivate,
-            requireSafeChunks: ctx.remote !== false,
+            requireSafeChunks: ctx.remote !== false, ...visibleKeywordFor(ctx),
             takesHoldersAllowList: readHolders(ctx),
             limit: Math.max(effectiveLimit, 50),
             offset: (p.offset as number) || 0,
@@ -1354,7 +1355,7 @@ const assemble_evidence: Operation = {
       confirmedCites,
     });
     // Every delivered window answers through the same hidden-citation filter as the search rows.
-    if (ctx.remote !== false) out.results = await withoutHiddenCitationHits(ctx, undefined, out.results, confirmedCites);
+    if (readsAsRemote(ctx)) out.results = await withoutHiddenCitationHits(ctx, undefined, out.results, confirmedCites);
     return ctx.remote !== false ? out : { ...out, results: await stampPageTrust(ctx.engine, out.results, scope.minTrust) };
   },
 };

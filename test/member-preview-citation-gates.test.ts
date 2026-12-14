@@ -14,7 +14,7 @@
  * DATABASE_URL is set, and the Rust engine (which answers only this trusted
  * local caller) when GBRAIN_TEST_RUST_ARM is set.
  */
-import { beforeAll, afterAll, expect, test } from 'bun:test';
+import { beforeAll, afterAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -217,4 +217,20 @@ for (const kind of testBackends()) {
       expect(seen).toEqual(targets().map(([on]) => ({ on, code: 'body_hidden_citation', leak: false, owner: true })));
     }, 180_000);
   }
+
+  // The Rust arm's proof for the rust-addon-required lane: this block runs only where the Rust copy was asked for and
+  // seeded (the PGLite primary), and it fails when the copy is missing rather than passing on the SQL engine alone.
+  describe.skipIf(!rustArmRequested() || kind !== 'pglite')('member preview citation gates (rust)', () => {
+    test('the Rust copy is seeded and every served surface filters the hidden citation on it', async () => {
+      expect(rust, 'the Rust copy was not seeded').toBeDefined();
+      for (const [name, params] of [
+        ['search', { query: 'canary preview control' }],
+        ['query', { query: 'canary preview control' }],
+        ['recall', { query: 'canary preview control' }],
+        ['get_versions', { slug: PARENT, known_as_of: recordedAt, diff: true }],
+      ] as const) {
+        expect(await surfaceOutcome('rust', rust!, name, params, null), name).toEqual({ on: 'rust', code: null, leak: false, owner: true });
+      }
+    }, 180_000);
+  });
 }

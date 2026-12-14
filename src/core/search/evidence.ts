@@ -45,6 +45,7 @@ import type { PageSnapshot } from '../page-state/types.ts';
 import type { SearchResult } from '../types.ts';
 import { applySnippetCap } from './snippet-cap.ts';
 import type { DeliveredEvidence, DeliveryMeta } from './evidence-delivery.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
 
 export type Evidence =
   | 'alias_hit'
@@ -316,7 +317,7 @@ export function stampEvidence(results: SearchResult[], opts: EvidenceOpts = {}):
 }
 
 export async function withoutHiddenCitationHits(ctx: OperationContext, p: Record<string, unknown> | undefined, rows: SearchResult[], confirmedCites?: ConfirmedSegmentCites): Promise<SearchResult[]> {
-  if ((ctx.remote === false && ctx.applyRemoteReadPolicy !== true) || rows.length === 0) return rows;
+  if (!readsAsRemote(ctx) || rows.length === 0) return rows;
   // Saved-fact rows use the synthetic page id 0. They passed the fact arm's
   // own source-read policy already; do not treat them as an unresolved page
   // when they share a response with ordinary page hits.

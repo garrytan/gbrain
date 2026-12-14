@@ -70,6 +70,7 @@ import { fenceTranscriptText, neutralizeToolCalls } from '../search/transcript-q
 import { pageTrustForRead, quotedPageMeta, type QuarantinedView } from './get-page-projection.ts';
 import { GET_PAGE_SLICE_PARAMS, parseSliceRequest, readGrep, readSectionWithSpan, sliceCharBudget, type SliceRequest } from './get-page-slice.ts';
 import { inspectSlugLineAnchor, LINE_ANCHOR_CONTEXT, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor, type SlugLineAnchorResult } from '../line-anchors.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
 export { inspectSlugLineAnchor, MAX_LINE_ANCHOR_SPAN, parseSlugLineAnchor, type ParsedLineAnchor };
 
 export const BODY_MODES = ['auto', 'full', 'none', 'outline', 'window'] as const;
@@ -802,7 +803,7 @@ export async function readPartialBody(ctx: OperationContext, input: PartialReadI
       total_bytes: whole.bytes.length, total_lines: totalLines(whole.bytes),
       ...(whole.timelineByte >= 0 ? { timeline_byte_start: whole.timelineByte } : {}),
       ...(markdown ? { sha256: sha256Hex(whole.bytes) } : {}),
-      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, page.source_id, ctx.remote !== false) : {}),
+      ...(mode === 'none' ? await inlineTailDigest(ctx.engine, page.id, page.source_id, readsAsRemote(ctx)) : {}),
     };
     doc = inlineDocument(whole);
   }

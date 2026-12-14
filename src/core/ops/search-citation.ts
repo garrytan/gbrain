@@ -10,6 +10,7 @@ import { getFtsLanguage } from '../fts-language.ts';
 import { identifierProbeQuery } from '../search/keyword-identifier-probe.ts';
 import { hasCJK, cjkMatchGroups, escapeLikePattern } from '../cjk.ts';
 import { retrievalProvenance, retrievalRowKey, type LexicalWitness } from '../search/retrieval-provenance.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
 export { mergePageRetrieval as carryDeliveredRetrieval } from '../search/retrieval-provenance.ts';
 export { visibleKeywordFor } from '../search/visible-keyword.ts';
 export type { ConfirmedSegmentCites } from '../search/segmented-evidence.ts';
@@ -30,7 +31,7 @@ async function titleWitness(ctx: OperationContext, row: SearchResult, query: str
 
 export async function visibleOpHits(ctx: OperationContext, p: Record<string, unknown>, rows: SearchResult[], scope: DeliveryScope,
   meta: HybridSearchMeta | null, operators?: ParsedQueryOperators): Promise<SearchResult[]> {
-  if ((ctx.remote === false && ctx.applyRemoteReadPolicy !== true) || p.match === 'keyword') return withoutHiddenCitationHits(ctx, p, rows);
+  if (!readsAsRemote(ctx) || p.match === 'keyword') return withoutHiddenCitationHits(ctx, p, rows);
   const opts: SearchOpts = { ...scope, requireSafeChunks: true,
     ...(Array.isArray(p.types) ? { types: p.types as string[] } : {}),
     ...queryKeywordCountFilters(p, p.where as SearchOpts['where']),

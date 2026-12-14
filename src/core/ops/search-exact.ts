@@ -18,6 +18,7 @@ import type { BrainEngine } from '../engine.ts';
 import { heldFenceLines } from '../eligibility/stamp.ts';
 import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
 
 const TYPE_NAME = /^[A-Za-z0-9_.:/-]+$/;
 
@@ -224,7 +225,7 @@ const search_exact: Operation = {
       const held = worldOnlyFacts(ctx.remote)
         ? pattern ? await withoutHeldSnippets(ctx.engine, candidates, find, excludePrivate) : []
         : candidates;
-      return ctx.remote === false ? held : withoutHiddenExactSnippets(ctx, held, find);
+      return readsAsRemote(ctx) ? withoutHiddenExactSnippets(ctx, held, find) : held;
     });
     const matches = await stampPageTrust(ctx.engine, result.matches.map(m => ({ ...m, chunk_text: m.snippets.map(s => s.text).join('\n') })), floor);    // GST-687: an untrusted reader gets a chat page's snippets, or snippets below the owner's tier, quoted (tool calls summarized on a chat page).
     const { quotePageText, quotesStored } = await import('../search/transcript-quote.ts');

@@ -66,6 +66,8 @@ import { callerSessionKey } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { lacksRawSql } from '../engine-capabilities.ts';
 import { groupFactsByEntity, parseQuestionParam, QUESTION_MAX_CHARS, questionRecallNotices, rankFactsByQuestion, namesakesOrMerge, unlinkedNamesakes, type EntityCandidate, type QuestionRecall } from '../facts/question-recall.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
+import { visibleKeywordFor } from '../search/visible-keyword.ts';
 
 // ============================================================
 // v0.31 — Hot memory ops: extract_facts / recall / forget_fact
@@ -565,9 +567,8 @@ const recall: Operation = {
     const view = redactRetrievalOutput([{ facts: rows.map(r => ({ fact: r.fact, context: r.context, source: r.source })), results: searchResults }], {}).results[0];
     searchResults = view.results;
     const quoted = await quoteRecall(ctx, rows, view.facts, searchResults, delivery); rows = quoted.facts; searchResults = quoted.results;
-    // The delivered (expanded, quoted) rows answer through the same filter again: a window read around a
-    // hit on the stored body never widens back into a citation this caller cannot read.
-    if (ctx.remote !== false) {
+    // The delivered (expanded, quoted) rows answer through the same filter again: a window read around a hit never widens into a hidden citation.
+    if (readsAsRemote(ctx)) {
       const deliveredRows = searchResults;
       searchResults = await (await import('../search/evidence.ts')).withoutHiddenCitationHits(ctx, { query: queryText }, searchResults);
       delivery = recountDeliveryAfterSafetyFilter(delivery, deliveredRows, searchResults);
@@ -1478,14 +1479,13 @@ async function recallPageRows(
   const keywordOnly = await recallKeywordOnlyReason(ctx);
   const stages: DegradedStageEntry[] = [];
   const searched = !keywordOnly || await keylessChainQuestion(ctx, operators?.cleanQuery ?? queryText);
-  // The keyless arm's candidate reads filter visibility before their rank cut, so a raw top candidate
-  // matching only through a hidden citation never consumes a visible slot (recall-collapse refill).
-  const visibleFilter = ctx.remote === false ? undefined
+  // Keyless candidate reads filter visibility before the rank cut: a hidden-citation-only match never takes a visible slot (recall-collapse refill).
+  const visibleFilter = !readsAsRemote(ctx) ? undefined
     : (await import('./recall-citation.ts')).recallVisibleKeywordFilter(ctx, queryText, { excludePrivate, requireSafeChunks: true, ...searchScope }, operators);
   const rows = searched
     ? await hybridSearchCached(ctx.engine, queryText, {
       ...(operators ? {} : LITERAL_QUERY_OPERATORS),
-      limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false,
+      limit, expansion: false, excludePrivate, requireSafeChunks: ctx.remote !== false, ...visibleKeywordFor(ctx),
       takesHoldersAllowList: readHolders(ctx), ...searchScope, ...rankCutOpts,
       onMeta: m => { stages.push(...(m.degraded ?? [])); },
     })

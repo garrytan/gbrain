@@ -14,6 +14,7 @@ import { opError, type Operation } from './contract.ts';
 import { paramUse } from './op-fix.ts';
 import { resolveRequestedScope } from './context.ts';
 import { withoutHiddenCitationHits } from '../search/evidence.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
 
 // --- v0.36 Phase 2: search_by_image (image-as-query) ---
 
@@ -173,7 +174,7 @@ const search_by_image: Operation = {
     // directly and used to return its rows raw — an image page's OCR
     // chunk_text can carry a citation this caller cannot read. Same filter,
     // same call shape as search.ts's image branch.
-    if (ctx.remote !== false) results = await withoutHiddenCitationHits(ctx, undefined, results);
+    if (readsAsRemote(ctx)) results = await withoutHiddenCitationHits(ctx, undefined, results);
 
     return results;
   },

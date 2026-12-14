@@ -208,6 +208,8 @@ jobs:
             test/hidden-citation-alias-written.test.ts "$r"
           lane hidden-citation-chronicle-lineage-rust "suite:the Rust copy refuses each read by name (rust)" \
             test/hidden-citation-chronicle-lineage.test.ts "$r"
+          lane member-preview-citation-gates-rust "suite:member preview citation gates (rust)" \
+            test/member-preview-citation-gates.test.ts "$r"
           # Every parity file with the Rust arm. The lifecycle file checks that initSchema on an existing brain keeps
           # its data, so it runs without the PGLite snapshot. coverage.test.ts checks the suite's wiring and opens no
           # engine, so it is the one file with no Rust proof. A discovery that finds no parity file fails the step.

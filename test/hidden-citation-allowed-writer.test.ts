@@ -80,8 +80,10 @@ async function save(engine: BrainEngine, auth: Auth, slug: string, path: SavePat
     return outcome(await call(engine, auth, 'append_page', { slug, text: 'appended line', region: 'truth', expected_revision: revision, request_id, wait_ms: 30_000 }));
   }
   if (path === 'exact') {
-    return outcome(await call(engine, auth, 'edit_page', { slug, expected_revision: revision, request_id,
-      edits: [{ old_text: `section one\n\n${CITE}`, new_text: `section one\n\n${CITE.replace(SECRET, `${SECRET} reworded`)}` }] }));
+    // The edit rewords the citation line itself, whichever citation the page carries: never a self-replacing no-op.
+    const edit = { old_text: `section one\n\n${CITE}`, new_text: `section one\n\n${CITE} reworded` };
+    expect(edit.new_text).not.toBe(edit.old_text);
+    return outcome(await call(engine, auth, 'edit_page', { slug, expected_revision: revision, request_id, edits: [edit] }));
   }
   if (path === 'spanning') {
     return outcome(await call(engine, auth, 'edit_page', { slug, expected_revision: revision, request_id,
@@ -166,6 +168,7 @@ for (const kind of testBackends()) {
         expect({ path, refused: await save(engine, owner, slug, path) }).toEqual({ path, refused: null });
         const stored = await call(engine, null, 'get_page', { slug, include_content: true });
         expect(String(stored.body.content)).toContain(DERIVED);
+        if (path === 'exact') expect(String(stored.body.content)).toContain(' reworded');
       }, 180_000);
     }
 
@@ -175,6 +178,7 @@ for (const kind of testBackends()) {
         expect({ path, refused: await save(engine, granted, slug, path, PRIVATE_CITE) }).toEqual({ path, refused: null });
         const stored = await call(engine, null, 'get_page', { slug, include_content: true });
         expect(String(stored.body.content)).toContain(PRIVATE);
+        if (path === 'exact') expect(String(stored.body.content)).toContain(' reworded');
       }, 180_000);
     }
 

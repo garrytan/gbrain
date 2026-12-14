@@ -28,6 +28,8 @@ const BODIES = [
   `\`\`\` \n\n-->\n\`\`\` \nprose ${SECRET} [Source: ${PRIVATE}, 2024-01-01]\n`,
   `\`\`\`js\n\n \`\`\`\nprose ${SECRET} [Source: ${PRIVATE}, 2024-01-01]\n- **2024-01-01** | ${PRIVATE} — ${SECRET}\n`,
 ];
+/** How many of BODIES the segmenter must judge on a CRLF page (each one today; an unjudgeable body falls back to the stream scan). */
+const MIN_JUDGED_CRLF_BODIES = BODIES.length;
 const ENDINGS: Array<[name: string, apply: (lf: string) => string]> = [
   ['LF', lf => lf],
   ['CRLF', lf => lf.replaceAll('\n', '\r\n')],
@@ -47,12 +49,16 @@ test('the citation scan finds the same private citations whatever the line endin
 });
 
 test('the segment citation record names what the scan names on a CRLF page', () => {
+  let judged = 0;
   for (const lf of BODIES) {
     const crlf = lf.replaceAll('\n', '\r\n');
     const cites = segmentCites(crlf);
     if (cites.some(cite => cite === null)) continue; // unjudgeable: the read falls back to the stream scan
+    judged++;
     expect([...new Set(cites.flatMap(cite => cite!))].sort()).toEqual([...new Set(sources(crlf))]);
   }
+  // The loop must judge bodies, not skip every one: a run where each body is unjudgeable asserts nothing.
+  expect(judged).toBeGreaterThanOrEqual(MIN_JUDGED_CRLF_BODIES);
 });
 
 type Auth = { token: string; principal: { kind: 'legacy_token'; id: string }; member: { id: string; groups: string[] }; scopes: string[]; sourceId: string; allowedSources: string[] };

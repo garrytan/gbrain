@@ -13,6 +13,7 @@ import { withoutHiddenCitationHits } from './evidence.ts';
 import { visibleKeywordRows } from './keyword-paging.ts';
 import { rescoreReadable } from './keyword-rescore.ts';
 import { parseQueryOperators } from './query-operators.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
 
 /** Options a nested read must not inherit: the hook itself, and the retries and probes the caller's own statement decides. */
 function plainKeywordOpts(opts: SearchOpts): SearchOpts {
@@ -32,7 +33,7 @@ export interface VisibleKeyword {
 }
 
 export function visibleKeywordFor(ctx: OperationContext): { visibleKeyword?: VisibleKeyword } {
-  if ((ctx.remote === false && ctx.applyRemoteReadPolicy !== true)) return {};
+  if (!readsAsRemote(ctx)) return {};
   const witness = (query: string, opts: SearchOpts, rows: SearchResult[], superset = false) =>
     // A recovered row is marked: the original statement dropped it, so every later check judges it against the original query over its readable text.
     withoutHiddenCitationHits(ctx, { query, match: 'keyword', __keywordOpts: opts, ...(superset ? { __keywordCandidateSuperset: true } : {}) },

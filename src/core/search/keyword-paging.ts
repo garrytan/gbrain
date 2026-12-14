@@ -42,6 +42,7 @@ import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from './date-bounds.ts';
 import { requestSignal, withRequestSignal } from '../request-signal.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
 
 export type SearchMatch = 'hybrid' | 'keyword';
 
@@ -629,7 +630,7 @@ function compilePositiveKeywordQuery(parsed: ReturnType<typeof parseQueryOperato
 /** Bounded statements, exhaustive population: neither a top-K nor a post-filter subtraction can give an exact visible count. */
 export async function visibleKeywordCount(ctx: OperationContext, query: string, types: string[] | undefined, opts: SearchOpts,
   searchDone?: Promise<unknown>): Promise<KeywordCount> {
-  if (ctx.remote === false) return startKeywordCount(ctx.engine, query, types, opts, searchDone);
+  if (!readsAsRemote(ctx)) return startKeywordCount(ctx.engine, query, types, opts, searchDone);
   try {
     const expanded = types ? (await expandEngineTypeFilters(ctx.engine, { types, ...opts })).types : undefined;
     if (expanded?.length === 0) return { total: 0, capped: false };

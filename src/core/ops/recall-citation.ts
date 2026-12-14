@@ -9,6 +9,7 @@ import { withoutHiddenCitationHits } from '../search/evidence.ts';
 import { countEvidenceTokens } from '../search/evidence-delivery.ts';
 import { resultTokens } from '../search/token-budget.ts';
 import type { DeliveryMeta } from '../search/evidence-delivery.ts';
+import { readsAsRemote } from '../access/read-audience.ts';
 
 export async function visibleRecallKeywordRows(ctx: OperationContext, queryText: string, rows: SearchResult[],
   opts: SearchOpts, operators?: ParsedQueryOperators): Promise<SearchResult[]> {
@@ -38,7 +39,7 @@ export function recallVisibleKeywordFilter(ctx: OperationContext, queryText: str
 
 export async function visibleRecallPageRows(ctx: OperationContext, query: string, rows: SearchResult[], searched: boolean,
   opts: SearchOpts, operators?: ParsedQueryOperators): Promise<SearchResult[]> {
-  if ((ctx.remote === false && ctx.applyRemoteReadPolicy !== true)) return rows;
+  if (!readsAsRemote(ctx)) return rows;
   return searched ? visibleOpHits(ctx, { query }, rows, opts, null, operators) : visibleRecallKeywordRows(ctx, query, rows, opts, operators);
 }
 

@@ -15,6 +15,7 @@ test('hidden-citation privacy files run their Rust arm in the addon workflow', (
     ['test/chronicle-last-seen-source-mention.test.ts', 'all:2'],
     ['test/hidden-citation-alias-written.test.ts', '"suite:a citation is judged as written, before its alias resolves (rust)"'],
     ['test/hidden-citation-chronicle-lineage.test.ts', '"suite:the Rust copy refuses each read by name (rust)"'],
+    ['test/member-preview-citation-gates.test.ts', '"suite:member preview citation gates (rust)"'],
   ];
   for (const [file, proof] of want) {
     const at = workflow.indexOf(` ${file} "`);
