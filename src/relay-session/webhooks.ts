@@ -55,6 +55,10 @@ const VALID_EVENT_KINDS: ReadonlySet<string> = new Set([
   'notice',
   'error',
 ]);
+export const VALID_MAILBOX_WEBHOOK_EVENT_KINDS: ReadonlySet<string> = new Set([
+  'mailbox.message.received',
+  'mailbox.message.acked',
+]);
 
 export interface RelayV2WebhookRecord {
   webhook_id: string;
@@ -71,7 +75,8 @@ export interface RelayV2WebhookRecord {
 export interface RelayV2WebhookDeliveryRecord {
   delivery_id: string;
   webhook_id: string;
-  session_id: string;
+  session_id: string | null;
+  mailbox_message_id: string | null;
   event_seq: number;
   payload_json: string;
   status: RelayV2WebhookDeliveryStatus;
@@ -227,7 +232,8 @@ function mapDeliveryRow(row: Record<string, unknown>): RelayV2WebhookDeliveryRec
   return {
     delivery_id: String(row.delivery_id),
     webhook_id: String(row.webhook_id),
-    session_id: String(row.session_id),
+    session_id: row.session_id ? String(row.session_id) : null,
+    mailbox_message_id: row.mailbox_message_id ? String(row.mailbox_message_id) : null,
     event_seq: Number(row.event_seq),
     payload_json: String(row.payload_json),
     status: String(row.status) as RelayV2WebhookDeliveryStatus,
@@ -266,7 +272,9 @@ export function createRelayV2Webhook(
   const cleanedKinds = [...new Set(input.event_kinds.map((k) => k.trim()).filter(Boolean))];
   if (cleanedKinds.length === 0) throw new Error('At least one event kind is required for a webhook');
   for (const k of cleanedKinds) {
-    if (!VALID_EVENT_KINDS.has(k)) throw new Error('Invalid webhook event kind: ' + k);
+    if (!VALID_EVENT_KINDS.has(k) && !VALID_MAILBOX_WEBHOOK_EVENT_KINDS.has(k)) {
+      throw new Error('Invalid webhook event kind: ' + k);
+    }
   }
   const sessionFilter = input.session_filter && input.session_filter.trim().length > 0 ? input.session_filter.trim() : null;
   const secret = input.secret ?? mintStandardWebhookSecret();
@@ -280,6 +288,22 @@ export function createRelayV2Webhook(
     }
     if (grant.role === 'worker') {
       throw new Error('worker_grant_cannot_own_webhook');
+    }
+    if (grant.role === 'peer') {
+      if (sessionFilter !== null) {
+        throw new Error('peer_grant_cannot_use_session_filter');
+      }
+      for (const k of cleanedKinds) {
+        if (!VALID_MAILBOX_WEBHOOK_EVENT_KINDS.has(k)) {
+          throw new Error('Peer grant webhook may only subscribe to mailbox event kinds (got: ' + k + ')');
+        }
+      }
+    } else {
+      for (const k of cleanedKinds) {
+        if (VALID_MAILBOX_WEBHOOK_EVENT_KINDS.has(k)) {
+          throw new Error('Mailbox webhook event kind requires a peer grant (got role: ' + grant.role + ')');
+        }
+      }
     }
     const webhookId = 'wh_' + randomUUID().replace(/-/g, '');
     store
@@ -371,25 +395,25 @@ export function replayRelayV2WebhookDlq(
     if (opts.webhookId) { clauses.push('webhook_id = ?'); params.push(opts.webhookId); }
     if (opts.deliveryId) { clauses.push('delivery_id = ?'); params.push(opts.deliveryId); }
     const rows = store
-      .prepareStatement('SELECT delivery_id, webhook_id, session_id FROM relay_v2_webhook_deliveries WHERE ' + clauses.join(' AND '))
-      .all(...params) as Array<{ delivery_id: string; webhook_id: string; session_id: string }>;
+      .prepareStatement('SELECT delivery_id, webhook_id, session_id, mailbox_message_id, payload_json FROM relay_v2_webhook_deliveries WHERE ' + clauses.join(' AND '))
+      .all(...params) as Array<{ delivery_id: string; webhook_id: string; session_id: string | null; mailbox_message_id: string | null; payload_json: string }>;
     let replayed = 0;
     let refused = 0;
     for (const r of rows) {
       const whRow = store.prepareStatement('SELECT grant_id, status, expires_at FROM relay_v2_webhooks WHERE webhook_id = ?').get(r.webhook_id) as { grant_id: string; status: string; expires_at: string } | null;
-      const sess = store.getSession(r.session_id);
       const grant = whRow ? store.getGrantById(whRow.grant_id) : null;
-      const grantValid = Boolean(
-        whRow &&
-          whRow.status !== 'disabled' &&
-          Date.parse(whRow.expires_at) > nowMs &&
-          grant &&
-          grant.revoked_at === null &&
-          Date.parse(grant.expires_at) > nowMs &&
-          grant.role !== 'worker' &&
-          sess &&
-          authorizeRelayV2Grant(grant, { surface: 'read', session_id: sess.session_id, owner_principal_id: sess.owner_principal_id, target_id: sess.lease_owner_target_id, harness_id: sess.harness_id }, nowMs).allowed,
-      );
+      let grantValid = false;
+      if (whRow && whRow.status !== 'disabled' && Date.parse(whRow.expires_at) > nowMs && grant && grant.revoked_at === null && Date.parse(grant.expires_at) > nowMs && grant.role !== 'worker') {
+        if (r.mailbox_message_id) {
+          grantValid = checkMailboxWebhookAuthz(store, grant, r.mailbox_message_id, r.payload_json, nowMs).ok;
+        } else if (r.session_id) {
+          const sess = store.getSession(r.session_id);
+          grantValid = Boolean(
+            sess &&
+              authorizeRelayV2Grant(grant, { surface: 'read', session_id: sess.session_id, owner_principal_id: sess.owner_principal_id, target_id: sess.lease_owner_target_id, harness_id: sess.harness_id }, nowMs).allowed,
+          );
+        }
+      }
       if (!grantValid) {
         refused++;
         continue;
@@ -558,9 +582,136 @@ export function enqueueWebhookDeliveriesForEventInTx(
     const deliveryId = 'msg_' + randomUUID().replace(/-/g, '');
     store
       .prepareStatement(
-        "INSERT INTO relay_v2_webhook_deliveries (delivery_id, webhook_id, session_id, event_seq, payload_json, status, attempts, next_attempt_at, last_status_code, last_error, created_at) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, NULL, NULL, ?)",
+        "INSERT INTO relay_v2_webhook_deliveries (delivery_id, webhook_id, session_id, mailbox_message_id, event_seq, payload_json, status, attempts, next_attempt_at, last_status_code, last_error, created_at) VALUES (?, ?, ?, NULL, ?, ?, 'pending', 0, ?, NULL, NULL, ?)",
       )
       .run(deliveryId, wh.webhook_id, input.sessionId, input.eventSeq, safeEnvelopeJson, nowIso, nowIso);
+    enqueued++;
+  }
+  return enqueued;
+}
+
+export interface EnqueueMailboxWebhookInput {
+  eventKind: 'mailbox.message.received' | 'mailbox.message.acked';
+  messageId: string;
+  seq: number;
+  threadId: string;
+  inReplyTo: string | null;
+  fromPrincipalId: string;
+  toPrincipalId: string;
+  contentMode: 'plaintext' | 'e2ee_v1';
+  createdAt: string;
+  expiresAt: string;
+  ackedAt?: string | null;
+  nowMs?: number;
+}
+
+function extractWebhookEventType(payloadJson: string): string {
+  try {
+    const parsed = JSON.parse(payloadJson) as { type?: unknown };
+    if (typeof parsed?.type === 'string' && parsed.type.length > 0 && parsed.type.length <= 64) {
+      return parsed.type;
+    }
+  } catch { /* silent-read-ok */ }
+  return 'mailbox.message.received';
+}
+
+function checkMailboxWebhookAuthz(
+  store: RelayV2Store,
+  grant: NonNullable<ReturnType<RelayV2Store['getGrantById']>>,
+  mailboxMessageId: string,
+  payloadJson: string,
+  nowMs: number,
+): { ok: true } | { ok: false; reason: string } {
+  if (grant.role !== 'peer') return { ok: false, reason: 'grant_unauthorized' };
+  const msg = store
+    .prepareStatement(
+      'SELECT from_principal_id, to_principal_id, status, expires_at FROM relay_v2_mailbox_messages WHERE message_id = ?',
+    )
+    .get(mailboxMessageId) as {
+    from_principal_id: string;
+    to_principal_id: string;
+    status: string;
+    expires_at: string;
+  } | null;
+  if (!msg || msg.status === 'purged' || msg.status === 'expired' || !(Date.parse(msg.expires_at) > nowMs)) {
+    return { ok: false, reason: 'message_expired' };
+  }
+  const eventType = extractWebhookEventType(payloadJson);
+  const isAcked = eventType === 'mailbox.message.acked';
+  const expectedPrincipal = isAcked ? msg.from_principal_id : msg.to_principal_id;
+  const requiredScope = isAcked ? 'mailbox:status' : 'mailbox:poll';
+  if (grant.principal_id !== expectedPrincipal || !grant.scopes.includes(requiredScope)) {
+    return { ok: false, reason: 'grant_unauthorized' };
+  }
+  const activeRoute = store
+    .prepareStatement(
+      'SELECT 1 FROM relay_v2_mailbox_routes WHERE from_principal_id = ? AND to_principal_id = ? AND revoked_at IS NULL LIMIT 1',
+    )
+    .get(msg.from_principal_id, msg.to_principal_id);
+  if (!activeRoute) return { ok: false, reason: 'route_revoked' };
+  return { ok: true };
+}
+
+export function enqueueMailboxWebhookDeliveriesInTx(
+  store: RelayV2Store,
+  input: EnqueueMailboxWebhookInput,
+): number {
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const activeHooks = store
+    .prepareStatement("SELECT webhook_id, grant_id, event_kinds_json FROM relay_v2_webhooks WHERE status = 'active' AND expires_at > ?")
+    .all(nowIso) as Array<{ webhook_id: string; grant_id: string; event_kinds_json: string }>;
+  if (activeHooks.length === 0) return 0;
+
+  const targetPrincipal = input.eventKind === 'mailbox.message.acked' ? input.fromPrincipalId : input.toPrincipalId;
+  const requiredScope = input.eventKind === 'mailbox.message.acked' ? 'mailbox:status' : 'mailbox:poll';
+
+  const envelopeJson = JSON.stringify({
+    type: input.eventKind,
+    timestamp: input.ackedAt ?? input.createdAt,
+    data: {
+      message_id: input.messageId,
+      seq: input.seq,
+      thread_id: input.threadId,
+      in_reply_to: input.inReplyTo,
+      from_principal_id: input.fromPrincipalId,
+      to_principal_id: input.toPrincipalId,
+      content_mode: input.contentMode,
+      created_at: input.createdAt,
+      expires_at: input.expiresAt,
+      ...(input.ackedAt ? { acked_at: input.ackedAt } : {}),
+    },
+  });
+
+  let enqueued = 0;
+  for (const wh of activeHooks) {
+    let kinds: string[] = [];
+    try { kinds = JSON.parse(wh.event_kinds_json) as string[]; } catch { continue; }
+    if (!kinds.includes(input.eventKind)) continue;
+
+    const grant = store.getGrantById(wh.grant_id);
+    if (
+      !grant ||
+      grant.role !== 'peer' ||
+      grant.revoked_at !== null ||
+      !(Date.parse(grant.expires_at) > nowMs) ||
+      grant.principal_id !== targetPrincipal ||
+      !grant.scopes.includes(requiredScope)
+    ) {
+      continue;
+    }
+
+    const dup = store
+      .prepareStatement("SELECT 1 FROM relay_v2_webhook_deliveries WHERE webhook_id = ? AND mailbox_message_id = ? AND json_extract(payload_json, '$.type') = ? LIMIT 1")
+      .get(wh.webhook_id, input.messageId, input.eventKind);
+    if (dup) continue;
+
+    const deliveryId = 'msg_' + randomUUID().replace(/-/g, '');
+    store
+      .prepareStatement(
+        "INSERT INTO relay_v2_webhook_deliveries (delivery_id, webhook_id, session_id, mailbox_message_id, event_seq, payload_json, status, attempts, next_attempt_at, last_status_code, last_error, created_at) VALUES (?, ?, NULL, ?, ?, ?, 'pending', 0, ?, NULL, NULL, ?)",
+      )
+      .run(deliveryId, wh.webhook_id, input.messageId, input.seq, envelopeJson, nowIso, nowIso);
     enqueued++;
   }
   return enqueued;
@@ -601,7 +752,8 @@ export interface DeliverWebhooksSummary {
 interface ClaimedDelivery {
   delivery_id: string;
   webhook_id: string;
-  session_id: string;
+  session_id: string | null;
+  mailbox_message_id: string | null;
   event_seq: number;
   payload_json: string;
   attempts: number;
@@ -645,7 +797,7 @@ export async function deliverDueWebhooksOnce(
   const claimed: ClaimedDelivery[] = store.runInImmediateTx(() => {
     const rows = store
       .prepareStatement(
-        `SELECT d.delivery_id, d.webhook_id, d.session_id, d.event_seq, d.payload_json, d.attempts,
+        `SELECT d.delivery_id, d.webhook_id, d.session_id, d.mailbox_message_id, d.event_seq, d.payload_json, d.attempts,
                 w.url, w.secret_plain, w.grant_id, w.status AS wh_status, w.expires_at AS wh_expires_at
          FROM relay_v2_webhook_deliveries d
          JOIN relay_v2_webhooks w ON w.webhook_id = d.webhook_id
@@ -658,7 +810,6 @@ export async function deliverDueWebhooksOnce(
     const out: ClaimedDelivery[] = [];
     for (const r of rows) {
       const grant = store.getGrantById(r.grant_id);
-      const sess = store.getSession(r.session_id);
       const grantRevoked = !grant || grant.revoked_at !== null || !(Date.parse(grant.expires_at) > claimNowMs) || grant.role === 'worker';
       if (grantRevoked) {
         store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'grant_revoked' WHERE delivery_id = ? AND status = 'pending'").run(r.delivery_id);
@@ -674,11 +825,22 @@ export async function deliverDueWebhooksOnce(
         summary.dlq++;
         continue;
       }
-      if (!sess || !authorizeRelayV2Grant(grant, { surface: 'read', session_id: sess.session_id, owner_principal_id: sess.owner_principal_id, target_id: sess.lease_owner_target_id, harness_id: sess.harness_id }, claimNowMs).allowed) {
-        store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'grant_unauthorized' WHERE delivery_id = ? AND status = 'pending'").run(r.delivery_id);
-        summary.dropped_revoked++;
-        summary.dlq++;
-        continue;
+      if (r.mailbox_message_id !== null) {
+        const mbAuth = checkMailboxWebhookAuthz(store, grant, r.mailbox_message_id, r.payload_json, claimNowMs);
+        if (!mbAuth.ok) {
+          store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = ? WHERE delivery_id = ? AND status = 'pending'").run(mbAuth.reason, r.delivery_id);
+          summary.dropped_revoked++;
+          summary.dlq++;
+          continue;
+        }
+      } else {
+        const sess = r.session_id ? store.getSession(r.session_id) : null;
+        if (!sess || !authorizeRelayV2Grant(grant, { surface: 'read', session_id: sess.session_id, owner_principal_id: sess.owner_principal_id, target_id: sess.lease_owner_target_id, harness_id: sess.harness_id }, claimNowMs).allowed) {
+          store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'grant_unauthorized' WHERE delivery_id = ? AND status = 'pending'").run(r.delivery_id);
+          summary.dropped_revoked++;
+          summary.dlq++;
+          continue;
+        }
       }
       const upd = store
         .prepareStatement("UPDATE relay_v2_webhook_deliveries SET next_attempt_at = ? WHERE delivery_id = ? AND status = 'pending'")
@@ -740,7 +902,6 @@ export async function deliverDueWebhooksOnce(
         throw new PreSendDroppedError('webhook_disabled');
       }
       const grant = store.getGrantById(whRow.grant_id);
-      const sess = store.getSession(item.session_id);
       if (!grant || grant.revoked_at !== null || !(Date.parse(grant.expires_at) > gateNowMs) || grant.role === 'worker') {
         store.runInImmediateTx(() => {
           store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'grant_revoked' WHERE delivery_id = ? AND status = 'pending'").run(item.delivery_id);
@@ -748,14 +909,23 @@ export async function deliverDueWebhooksOnce(
         });
         throw new PreSendDroppedError('grant_revoked');
       }
-      if (!sess || !authorizeRelayV2Grant(grant, { surface: 'read', session_id: sess.session_id, owner_principal_id: sess.owner_principal_id, target_id: sess.lease_owner_target_id, harness_id: sess.harness_id }, gateNowMs).allowed) {
-        store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'grant_unauthorized' WHERE delivery_id = ? AND status = 'pending'").run(item.delivery_id);
-        throw new PreSendDroppedError('grant_unauthorized');
+      if (item.mailbox_message_id !== null) {
+        const mbAuth = checkMailboxWebhookAuthz(store, grant, item.mailbox_message_id, item.payload_json, gateNowMs);
+        if (!mbAuth.ok) {
+          store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = ? WHERE delivery_id = ? AND status = 'pending'").run(mbAuth.reason, item.delivery_id);
+          throw new PreSendDroppedError(mbAuth.reason);
+        }
+      } else {
+        const sess = item.session_id ? store.getSession(item.session_id) : null;
+        if (!sess || !authorizeRelayV2Grant(grant, { surface: 'read', session_id: sess.session_id, owner_principal_id: sess.owner_principal_id, target_id: sess.lease_owner_target_id, harness_id: sess.harness_id }, gateNowMs).allowed) {
+          store.prepareStatement("UPDATE relay_v2_webhook_deliveries SET status = 'dlq', last_error = 'grant_unauthorized' WHERE delivery_id = ? AND status = 'pending'").run(item.delivery_id);
+          throw new PreSendDroppedError('grant_unauthorized');
+        }
       }
     };
 
     // Re-sanitize final payload bytes before signing so no newly added secret needle can leak while preserving original event type.
-    const sanOpts = store.getSanitizeOptsForSession(item.session_id);
+    const sanOpts = store.getSanitizeOptsForSession(item.session_id ?? undefined);
     const finalSan = relayV2Sanitize(item.payload_json, sanOpts);
     let preservedType = 'notice';
     if (!finalSan.ok) {
@@ -768,7 +938,13 @@ export async function deliverDueWebhooksOnce(
     }
     const finalBodyStr = finalSan.ok
       ? String(finalSan.value)
-      : JSON.stringify({ type: preservedType, timestamp: new Date(nowFn()).toISOString(), data: { session_id: item.session_id, seq: item.event_seq, redacted: true } });
+      : JSON.stringify({
+          type: preservedType,
+          timestamp: new Date(nowFn()).toISOString(),
+          data: item.mailbox_message_id
+            ? { message_id: item.mailbox_message_id, seq: item.event_seq, redacted: true }
+            : { session_id: item.session_id, seq: item.event_seq, redacted: true },
+        });
     const finalBodyBuf = Buffer.from(finalBodyStr, 'utf8');
     const sigHeaders = signStandardWebhook({
       secret: item.secret_plain,

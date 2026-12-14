@@ -50,6 +50,10 @@ import {
   type RelayV2TailnetIdentity,
 } from './types.ts';
 import {
+  RELAY_V2_MAILBOX_PREFIX,
+  RelayV2MailboxServer,
+} from './mailbox-server.ts';
+import {
   RELAY_V2_WORKER_MAX_BODY_BYTES,
   RELAY_V2_WORKER_PREFIX,
   RelayV2WorkerServer,
@@ -107,6 +111,8 @@ export interface RelayV2HttpHandlerOptions {
   rateLimiter?: RateLimiter;
   failedAuthLimiter?: RateLimiter;
   enableWorkerRoutes?: boolean;
+  requireE2ee?: boolean;
+  mailboxRetentionSeconds?: number;
   now?: () => number;
 }
 
@@ -135,6 +141,7 @@ export interface RelayV2ServerHandle {
   mcpUrl: string;
   eventsUrlTemplate: string;
   workerBaseUrl: string;
+  mailboxBaseUrl: string;
   releaseSha: string;
   configHash: string;
   pubsub: RelayV2PubSub;
@@ -272,6 +279,7 @@ export class RelayV2HttpHandler {
   readonly quarantine: RelayV2ArtifactQuarantine;
   readonly ephemeralInjectedTokens: Map<string, string>;
   readonly workerServer: RelayV2WorkerServer;
+  readonly mailboxServer: RelayV2MailboxServer;
   private readonly opts: RelayV2HttpHandlerOptions;
   private readonly rateLimiter: RateLimiter;
   private readonly failedAuthLimiter: RateLimiter;
@@ -316,6 +324,23 @@ export class RelayV2HttpHandler {
       failedAuthLimiter: this.failedAuthLimiter,
       now: this.now,
     });
+    this.mailboxServer = new RelayV2MailboxServer({
+      store: opts.store,
+      listenerRouteClass: this.listenerRouteClass,
+      expectedAudience: () => this.resolveExpectedAudience(),
+      pubsub: this.pubsub,
+      sseTracker: this.sseTracker,
+      sseLimits: opts.sseLimits,
+      maxBodyBytes: this.maxBodyBytes,
+      dataVersionPollMs: opts.dataVersionPollMs,
+      requireE2ee: opts.requireE2ee,
+      defaultRetentionSeconds: opts.mailboxRetentionSeconds,
+      localInterfaceIps: opts.localInterfaceIps,
+      resolveTailnetIdentity: this.resolveTailnetIdentity,
+      rateLimiter: this.rateLimiter,
+      failedAuthLimiter: this.failedAuthLimiter,
+      now: this.now,
+    });
   }
 
   setPort(port: number): void {
@@ -325,6 +350,7 @@ export class RelayV2HttpHandler {
   shutdown(): void {
     this.stopping.abort();
     this.workerServer.shutdown();
+    this.mailboxServer.shutdown();
     this.sseTracker.shutdownAll();
   }
 
@@ -403,6 +429,10 @@ export class RelayV2HttpHandler {
 
       if (this.opts.enableWorkerRoutes !== false && pathname.startsWith(RELAY_V2_WORKER_PREFIX)) {
         return await this.workerServer.handle(req, pathname, peerIp, peerPort, serverRef);
+      }
+
+      if (pathname.startsWith(RELAY_V2_MAILBOX_PREFIX)) {
+        return await this.mailboxServer.handle(req, pathname, peerIp, peerPort, serverRef);
       }
 
       return jsonResp(404, { error: 'not_found', code: 'not_found' });
@@ -493,7 +523,7 @@ export class RelayV2HttpHandler {
       if (auth.retryAfter !== undefined) extra['retry-after'] = String(auth.retryAfter);
       return jsonResp(auth.status, auth.body, extra);
     }
-    if (auth.grant.role === 'worker') {
+    if (auth.grant.role === 'worker' || auth.grant.role === 'peer') {
       return jsonResp(403, { error: 'forbidden', code: 'forbidden' });
     }
 
@@ -861,6 +891,7 @@ export function startRelayV2Server(opts: RelayV2ServerOptions): RelayV2ServerHan
     mcpUrl: base + RELAY_V2_MCP_PATH,
     eventsUrlTemplate: base + '/relay/v2/sessions/:session_id/events',
     workerBaseUrl: base + '/relay/v2/worker',
+    mailboxBaseUrl: base + '/relay/v2/mailbox',
     releaseSha,
     configHash,
     pubsub: handler.pubsub,

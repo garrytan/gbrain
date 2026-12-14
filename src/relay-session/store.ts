@@ -69,6 +69,7 @@ export interface CreateGrantInput {
   role: RelayV2Role;
   token_sha256?: string | null;
   ed25519_pubkey_b64url?: string | null;
+  x25519_pubkey_b64url?: string | null;
   require_route?: RelayV2RequireRoute;
   allowed_tailnet_node_id?: string | null;
   allowed_tailnet_tag?: string | null;
@@ -327,14 +328,14 @@ export class RelayV2Store {
       }
       this.prepareCached(
           `INSERT INTO relay_v2_grants (
-            grant_id, principal_id, label, role, token_sha256, ed25519_pubkey_b64url,
+            grant_id, principal_id, label, role, token_sha256, ed25519_pubkey_b64url, x25519_pubkey_b64url,
             require_route, allowed_tailnet_node_id, allowed_tailnet_tag,
             bound_target_id, bound_session_id, max_isolation_level, worker_trust_tier,
             worker_allowed_drivers_json, worker_allowed_roots_json,
             scopes_json, allowed_targets_json, allowed_harnesses_json,
             max_concurrent_sessions, max_lanes, taint_flags_json,
             created_at, expires_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           grantId,
@@ -343,6 +344,7 @@ export class RelayV2Store {
           input.role,
           input.token_sha256 ?? null,
           input.ed25519_pubkey_b64url ?? null,
+          input.x25519_pubkey_b64url ?? null,
           requireRoute,
           input.allowed_tailnet_node_id ?? null,
           input.allowed_tailnet_tag ?? null,

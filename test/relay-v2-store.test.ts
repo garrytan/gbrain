@@ -43,6 +43,7 @@ import {
   resolveDefaultRelayV2WorktreeRoot,
 } from '../src/relay-session/paths.ts';
 import { openRelayV2Store, type RelayV2Store } from '../src/relay-session/store.ts';
+import { RELAY_V2_SQLITE_SCHEMA_VERSION } from '../src/relay-session/types.ts';
 import { withRelayDbInitLock } from '../src/relay-session/store-open.ts';
 import { spawnSync } from '../src/core/spawn.ts';
 
@@ -103,7 +104,7 @@ describe('Relay v2 path layout, hardening & v1 alias refusal', () => {
     const dbPath = resolveDefaultRelayV2DbPath(env);
     const store = openRelayV2Store({ dbPath, env });
     try {
-      expect(store.getSchemaVersion()).toBe(1);
+      expect(store.getSchemaVersion()).toBe(RELAY_V2_SQLITE_SCHEMA_VERSION);
       if (process.platform !== 'win32') {
         expect(statSync(join(workDir, 'relay')).mode & 0o777).toBe(0o700);
         expect(statSync(dbPath).mode & 0o777).toBe(0o600);
