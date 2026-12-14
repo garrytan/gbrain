@@ -266,7 +266,12 @@ export async function forgetFactInFence(
     if (row.source_markdown_slug !== null) {
       const slug = row.source_markdown_slug;
       await (locked ? strikeDbBody() : withPageLock(slug, async () => { await reassertExpiry(); await strikeDbBody(); }, { timeoutMs: 5_000 }))
-        .catch(err => { if (classifyItemFailure(err).scope === 'run') throw err; });
+        .catch(err => {
+          if (classifyItemFailure(err).scope === 'run') throw err;
+          // The expiry already committed; only the locked body strike was lost, so say so instead of reporting a clean run.
+          mirrorWarning ??= `${slug} (page_body_not_struck: the expiry is committed, but the page lock step failed: ${err instanceof Error ? err.message : String(err)}. Re-save the page to refresh its stored body)`;
+          console.warn(`[facts.forget] ${mirrorWarning}`);
+        });
     }
     return { ok: true, path: 'legacy_db', reason, ...(mirrorWarning ? { warning: mirrorWarning } : {}) };
   };
