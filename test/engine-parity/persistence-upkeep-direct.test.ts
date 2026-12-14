@@ -17,14 +17,13 @@ async function refusal(run: () => Promise<unknown>): Promise<never> {
 async function fixtureStore(engine: BrainEngine, backend: string) {
   if (backend === 'rust') {
     const rust = engine as RustEngine;
-    const held = await rust.persistenceUpkeepStore();
-    await expect(held.nextScanSlug('default', null)).rejects.toMatchObject({ code: 'engine_capability_missing' });
     Object.defineProperty(rust, 'capabilities', { value: new Set([...rust.capabilities, 'managed_persistence']), configurable: true });
   }
   return engine.persistenceUpkeepStore();
 }
 parityTest('journal upkeep missing targets have no effects or invented receipts', {
   methods: ['persistenceUpkeepStore'],
+  declines: [{ member: 'nextScanSlug', option: '(none)' }],
 }, async (engine, backend) => {
   if (backend === 'rust') return refusal(async () => (await engine.persistenceUpkeepStore()).nextScanSlug('default', null));
   const store = await fixtureStore(engine, backend);

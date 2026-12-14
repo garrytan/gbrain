@@ -62,7 +62,7 @@ describe('engine parity: value ledger reads', () => {
 
   parityTest(
     'get_action reads an action back by request_id through the typed write-request read on every engine',
-    { methods: ['readWriteRequest'] },
+    { methods: ['executeRaw'] },
     async (engine: BrainEngine) => {
       const ctx = { engine, config: { engine: 'pglite' }, remote: false, dryRun: false, sourceId: 'default', logger: { info: () => {}, warn: () => {}, error: () => {} } } as unknown as OperationContext;
       await initializeLocalPersistence(ctx);

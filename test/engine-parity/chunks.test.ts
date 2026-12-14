@@ -567,7 +567,7 @@ describe('engine parity: chunks', () => {
 
   parityTest(
     'the same slug in two sources keeps separate chunk sets under sourceId scoping',
-    { methods: ['getChunks', 'getChunkPage', 'deleteChunks', 'countStaleChunks', 'listStaleChunks', 'countChunklessPagesWithContent'] },
+    { methods: ['getChunks', 'getChunkPage', 'deleteChunks', 'countStaleChunks', 'listStaleChunks', 'countChunklessPagesWithContent'], declines: [{ member: 'getChunks', option: 'a read over several sources' }] },
     async (engine, backend) => {
       await createSource(engine, backend, 'work');
       await seedPage(engine, { slug: 'notes/shared', input: PAGE('Shared default', 'default body'), chunks: [chunk(0, 'default zero'), chunk(1, 'default one', { embedding: basisEmbedding(1) })] });

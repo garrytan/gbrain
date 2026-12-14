@@ -298,7 +298,7 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
 
   parityTest(
     'for a labelled-only member, a hidden page at an aliased slug answers nothing, a visible one itself',
-    { methods: ['putPage', 'updateSlug', 'readPageSnapshot'] },
+    { methods: ['putPage', 'updateSlug', 'readPageSnapshot'], declines: [{ member: 'readPageSnapshot', option: 'excludePrivate for a caller whose member pages, grants or lineage widen the policy' }] },
     async (engine) => {
       await seedCaller(engine, CALLERS[1]!);
       const got = await callerReads(callerEngineRead(engine, CALLERS[1]!));
@@ -320,7 +320,7 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
 
   parityTest(
     'for an owner read, a hidden page at an aliased slug answers nothing, a visible one itself',
-    { methods: ['putPage', 'updateSlug', 'readPageSnapshot'] },
+    { methods: ['putPage', 'updateSlug', 'readPageSnapshot'], declines: [{ member: 'readPageSnapshot', option: 'excludePrivate for a caller whose member pages, grants or lineage widen the policy' }] },
     async (engine) => {
       await seedCaller(engine, CALLERS[3]!);
       const got = await callerReads(callerEngineRead(engine, CALLERS[3]!));

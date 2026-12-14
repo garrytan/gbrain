@@ -10,13 +10,14 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 const { parityTest } = parityArms(testBackends());
 const id = '00000000-0000-4000-8000-000000000001';
 const host = '00000000-0000-4000-8000-000000000002';
+// The production hold: until the capability is lifted, the Rust store refuses. The case ends on that refusal.
+parityTest('topology store stays held until managed persistence is lifted', {
+  methods: ['topologyStore'],
+  declines: [{ member: 'worktreeExists', option: '(none)' }],
+}, async engine => (await engine.topologyStore()).worktreeExists(id));
 parityTest('topology store creates worktrees and bindings while preserving the managed hold', {
   methods: ['topologyStore', 'transaction', 'readSourceIncarnation'],
 }, async (engine, backend) => {
-  if (backend === 'rust') {
-    const held = await engine.topologyStore();
-    await expect(held.worktreeExists(id)).rejects.toMatchObject({ code: 'engine_capability_missing' });
-  }
   const source = await engine.readSourceIncarnation('default');
   return engine.transaction(async tx => {
     if (backend === 'rust') {

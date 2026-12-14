@@ -32,6 +32,24 @@ const { parityTest, arms } = parityArms(testBackends());
 const PAGE = (title: string, body: string) => ({ type: 'note' as const, title, compiled_truth: body, timeline: '' });
 
 describe('engine parity: raw_sql', () => {
+  // The cases below that declare `transaction` and `getPage` all need raw SQL, so none reaches those members on the Rust
+  // arm. This one uses only typed members: a committed transaction keeps its writes, a thrown one leaves nothing behind.
+  parityTest(
+    'a transaction keeps its typed writes when it returns and leaves nothing when it throws',
+    { methods: ['transaction', 'putPage', 'getPage'] },
+    async (engine) => {
+      await engine.transaction(async (tx) => { await tx.putPage('notes/tx-kept', PAGE('Kept', 'body')); });
+      const thrown = await engine.transaction(async (tx) => {
+        await tx.putPage('notes/tx-undone', PAGE('Undone', 'body'));
+        throw new Error('stop');
+      }).then(() => 'no error', (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      const kept = (await engine.getPage('notes/tx-kept'))?.title ?? null;
+      const undone = (await engine.getPage('notes/tx-undone'))?.title ?? null;
+      expect({ thrown, kept, undone }).toEqual({ thrown: 'stop', kept: 'Kept', undone: null });
+      return { thrown, kept, undone };
+    },
+  );
+
   parityTest(
     'executeRaw binds parameters, returns typed rows and sees the typed writes',
     { methods: ['putPage', 'executeRaw'], requires: 'raw_sql' },

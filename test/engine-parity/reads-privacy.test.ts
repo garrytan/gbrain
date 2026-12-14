@@ -364,10 +364,10 @@ describe('private pages, owner-only pages and other sources across the reads and
   parityTest('getBacklinks: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['getBacklinks'] }, openedCase(reader('getBacklinks')));
   parityTest('getBacklinks: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getBacklinks', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getBacklinks')));
   parityTest('getTimeline: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['getTimeline'] }, plainCase(reader('getTimeline')));
-  parityTest('getTimeline: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getTimeline'] }, servedCase(reader('getTimeline')));
+  parityTest('getTimeline: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getTimeline'], declines: [{ member: 'getTimeline', option: 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage' }] }, servedCase(reader('getTimeline')));
   parityTest('getTimeline: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['getTimeline'] }, closedCase(reader('getTimeline')));
-  parityTest('getTimeline: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['getTimeline'] }, openedCase(reader('getTimeline')));
-  parityTest('getTimeline: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getTimeline', 'deletePage', 'updateSourceConfig'] }, markedCase(reader('getTimeline')));
+  parityTest('getTimeline: excludePrivate in a brain whose owner-only source was opened hides the private pages and nothing else', { methods: ['getTimeline'], declines: [{ member: 'getTimeline', option: 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage' }] }, openedCase(reader('getTimeline')));
+  parityTest('getTimeline: a concept stays hidden after its owner-only input page is hard-deleted and its source is opened', { methods: ['getTimeline', 'deletePage', 'updateSourceConfig'], declines: [{ member: 'getTimeline', option: 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage' }] }, markedCase(reader('getTimeline')));
   parityTest('getPage: without excludePrivate it reads the private, owner-only and other-source pages alike', { methods: ['getPage'] }, plainCase(reader('getPage')));
   parityTest('getPage: excludePrivate in a served brain hides the private, owner-only and derived pages and keeps the other source', { methods: ['getPage'] }, servedCase(reader('getPage')));
   parityTest('getPage: excludePrivate outside an engine scope hides every page of a brain that holds an owner-only source', { methods: ['getPage'] }, closedCase(reader('getPage')));
@@ -429,7 +429,7 @@ async function unsafeAndHeld(engine: BrainEngine, backend: ParityBackend): Promi
 describe('the read-policy options that the page, link and timeline reads never read', () => {
   parityTest(
     'requireSafeChunks and an empty takesHoldersAllowList change nothing on getLinks, getBacklinks, getTimeline, getPage and listPages',
-    { methods: ['getLinks', 'getBacklinks', 'getTimeline', 'getPage', 'listPages', 'upsertChunks', 'addTakesBatch'] },
+    { methods: ['getLinks', 'getBacklinks', 'getTimeline', 'getPage', 'listPages'], declines: [{ member: 'getTimeline', option: 'excludePrivate on a brain that holds owner-only data: the store keeps no timeline-row lineage' }] },
     async (engine, backend) => {
       const seeded = await unsafeAndHeld(engine, backend);
       const out: Record<string, unknown> = {};
@@ -450,7 +450,7 @@ describe('the read-policy options that the page, link and timeline reads never r
   // its typed refusal after the takes read; PGLite's answer is asserted.
   parityTest(
     'the same values change the reads that do read them: an empty holder list drops the take and a safe-chunk search drops the rewritten page',
-    { methods: ['listTakes', 'searchKeyword', 'upsertChunks', 'addTakesBatch'] },
+    { methods: ['searchKeyword'], declines: [{ member: 'searchKeyword', option: 'requireSafeChunks' }] },
     async (engine, backend) => {
       const seeded = await unsafeAndHeld(engine, backend);
       const page_id = seeded.ids.get('default:notes/open')!;
@@ -476,7 +476,7 @@ describe('who-can-read and the open-page count on a brain that has, or once had,
   // the case ends on the raw_sql refusal. When the store serves those reads it must give these same readers and counts.
   parityTest(
     'who-can-read names the members get_page serves, and the open count counts every open page, with an iMessage source and after its removal',
-    { methods: ['executeRaw', 'putPage', 'setConfig'], requires: 'raw_sql' },
+    { methods: ['executeRaw', 'putPage'], requires: 'raw_sql' },
     async (engine, backend) => {
       // A real brain records its schema version in config; the arm reset empties config.
       await engine.setConfig('version', String(LATEST_SCHEMA_VERSION));

@@ -25,7 +25,7 @@ const { parityTest } = parityArms(testBackends());
 describe('engine parity: typed trust tier reads', () => {
   // GST-687 quoting: get_timeline, the chronicle reads and get_chunks look up each row's page type by page id. Ids differ between arms, so answers are keyed by slug.
   parityTest('listPageRefsByIds, pageTypesById and quoteTimelineRows read each page by id: deleted pages and other sources included, unknown ids absent', {
-    methods: ['putPage', 'getPage', 'softDeletePage', 'listPageRefsByIds'],
+    methods: ['listPageRefsByIds'],
   }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
     await engine.putPage('quote/chat', { type: 'chat' as never, title: 'Chat', compiled_truth: 'chat body', timeline: '' });

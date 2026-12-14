@@ -5,9 +5,12 @@
  * and timeline lines) is written into two brains through the real CLI entry (`src/cli.ts`, one child process per
  * command): `import --no-embed`, then `extract all --source db`. One brain's config says `engine: 'pglite'`, the
  * other's says `engine: 'rust'` (the opt-in engine value). Then every read command below runs with `--json` on both
- * brains, and the parsed JSON is compared after what no two runs can share is normalised: time stamps, UUIDs, row ids
- * timings, clock-derived values and each brain's temp path (the rules of test/rust-engine-differential.test.ts),
- * and fractions agree to one part in a million (clock-decayed scores move between runs milliseconds apart).
+ * brains, and the two answers are compared byte for byte: the exit code and the stdout text, key order, number
+ * spelling, whitespace and final newline included. Only what no two runs can share is replaced in place: time stamps,
+ * UUIDs, row ids, timings, clock-derived values and each brain's temp path (the rules of
+ * test/rust-engine-differential.test.ts). The scores that decay with the clock (salience `score`; whoknows `score`,
+ * `expertise`, `recency_decay`, `recency_factor`) may differ by one part in a million; no other number may differ.
+ * The comparison is in test/rust-cli-parity-compare.ts. On a successful command stderr is not compared.
  *
  * When a setup write is refused on the Rust brain (the typed refusal), the Rust brain does not hold the fixture, and
  * comparing its reads with the full PGLite brain would only report the missing pages. A third brain, the mirror,
@@ -16,14 +19,18 @@
  * The full PGLite brain still runs every command, so the fixture and the command list stay checked.
  *
  * Each command ends in one of three states:
- *  - `equal`: the Rust brain printed the same JSON as the reference brain, value for value.
- *  - `refused`: the command failed with the typed `engine_capability_missing` refusal; the table names the member.
- *  - `diverged`: anything else (other JSON, an untyped error, output that is not JSON). The test fails on it: a
+ *  - `equal`: the Rust brain printed the same bytes as the reference brain (after the replacements above).
+ *  - `refused`: the command failed with the typed `engine_capability_missing` refusal naming a member of the documented
+ *    unsupported list (test/engine-parity/rust-arm.ts); the table names the member.
+ *  - `diverged`: anything else (other output, an untyped error, output that is not JSON). The test fails on it: a
  *    wrong answer is never acceptable.
  *
- * A build whose CLI cannot select the Rust engine at all (it reports `Unknown engine type: "rust"`) has no Rust arm:
- * every command is listed as `no-engine` and only the PGLite half runs, so the fixture and the command list stay
- * checked. The table goes to stdout at the end of the file.
+ * A refusal that names no member, or a member that neither the unsupported list nor the option-refusal list
+ * (test/rust-cli-parity-option-refusals.ts: command, member, option, reason) holds for that command, fails the test:
+ * that is a claimed command newly refused. A listed entry that no command raises any more fails it too. A build whose
+ * CLI cannot select the Rust engine (it reports `Unknown engine type: "rust"`) fails the "selects the Rust engine" test, and a command that reports a missing engine
+ * after setup selected Rust fails too: neither is a pass. Only a run with no addon at all skips this block. The table
+ * goes to stdout at the end of the file.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  * 1. Protects: the agent-facing contract of the read commands, end to end (flag parsing, operation dispatch, engine
@@ -45,6 +52,10 @@ import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
+import { rustRefusal } from './engine-parity/rust-arm.ts';
+import { classifyRustRun, parseJson, sameAnswer, staleListEntries, type PathMarks, type Run } from './rust-cli-parity-compare.ts';
+import { OPTION_REFUSALS } from './rust-cli-parity-option-refusals.ts';
+import { UNSUPPORTED_REFUSALS } from './rust-cli-parity-unsupported-refusals.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
@@ -59,7 +70,6 @@ if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
 type Backend = 'pglite' | 'rust';
 interface Brain { backend: Backend; home: string; db: string }
 type BrainName = Backend | 'mirror';
-interface Run { exitCode: number; stdout: string; stderr: string }
 
 let root = '';
 const brains = {} as Record<BrainName, Brain>;
@@ -99,78 +109,9 @@ function makeBrain(backend: Backend, name: BrainName = backend): Brain {
   return { backend, home, db };
 }
 
-// ---- normalisation (what two runs cannot share) ----------------------------------------------------------------
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** A full wall-clock instant. The fixture holds calendar days only, so every such string is a run's clock. */
-const INSTANT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
-/** Wall-clock stamps by key (the keys of test/rust-engine-differential.test.ts, plus first_seen). */
-const TIMESTAMP_KEY = /(^|_)(created_at|updated_at|updated_at_iso|deleted_at|snapshot_at|ingested_at|embedded_at|last_written_at|last_sync_at|last_checked|first_seen)$/;
-/** Timings and values read off the clock (how long ago "now" a page changed). */
-const CLOCK_KEY = /(^|_)(latency_ms|duration_ms|duration_s|elapsed_ms|took_ms|days_since_effective)$/;
-/** Row ids: serial numbers that follow insert order, never the brain's content. */
-const ID_KEY = /^(id|page_id|event_page_id|chunk_id)$/;
-
-/** The JSON with run-specific values replaced; `paths` maps this brain's temp paths to a shared placeholder. */
-function normalize(value: unknown, paths: Array<[string, string]>, key = ''): unknown {
-  if (value === null || value === undefined) return value === null ? null : '<undefined>';
-  if (typeof value === 'string') {
-    if (UUID.test(value)) return '<uuid>';
-    if (TIMESTAMP_KEY.test(key) || INSTANT.test(value)) return '<timestamp>';
-    return paths.reduce((text, [path, mark]) => text.split(path).join(mark), value);
-  }
-  if (typeof value === 'number') {
-    if (ID_KEY.test(key)) return '<id>';
-    if (CLOCK_KEY.test(key)) return '<clock>';
-    return value;
-  }
-  if (Array.isArray(value)) return value.map((item) => normalize(item, paths, key));
-  if (typeof value === 'object') {
-    const obj = value as Record<string, unknown>;
-    return Object.fromEntries(Object.keys(obj).sort().map((k) => [k, normalize(obj[k], paths, k)]));
-  }
-  return value;
-}
-
-const pathsOf = (brain: Brain): Array<[string, string]> => [[brain.db, '<db>'], [brain.home, '<home>'], [root, '<root>']];
-
-/**
- * Same normalised JSON. Fractions may differ by one part in a million: scores that decay with the clock (salience,
- * whoknows recency) move between two runs a few milliseconds apart. Integers, strings and order compare exactly.
- */
-function same(a: unknown, b: unknown): boolean {
-  if (typeof a === 'number' && typeof b === 'number') {
-    if (Number.isInteger(a) && Number.isInteger(b)) return a === b;
-    return Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b));
-  }
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => same(x, b[i]));
-  if (a && b && typeof a === 'object' && typeof b === 'object' && !Array.isArray(a) && !Array.isArray(b)) {
-    const ka = Object.keys(a), kb = Object.keys(b);
-    return ka.length === kb.length && ka.every((k, i) => k === kb[i] && same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
-  }
-  return a === b;
-}
-
-/** stdout parsed as JSON, or undefined when it is not JSON. */
-function parseJson(text: string): unknown {
-  try { return JSON.parse(text); } catch { return undefined; }
-}
-
-/** The member a typed `engine_capability_missing` refusal names, or null when the output is not that refusal. */
-function refusedMember(run: Run): string | null {
-  if (run.exitCode === 0) return null;
-  const body = parseJson(run.stdout) as { code?: string; error?: string; detail?: string; message?: string } | undefined;
-  const code = body?.code ?? body?.error;
-  if (code !== 'engine_capability_missing') return null;
-  const fromDetail = /member=(\S+)/.exec(body?.detail ?? '')?.[1];
-  const fromMessage = /does not support (\S+) yet/.exec(body?.message ?? '')?.[1];
-  return fromDetail ?? fromMessage ?? 'unknown member';
-}
-
-/** The CLI of this build cannot select the Rust engine (no `rust` engine value yet). */
-function engineMissing(run: Run): boolean {
-  return run.exitCode !== 0 && /Unknown engine type: \\?"rust\\?"/.test(run.stdout + run.stderr);
-}
+/** A member the Rust engine documents as unsupported (its row in the member table, and not served by the store). */
+const isUnsupportedMember = (member: string): boolean => rustRefusal(member) !== null;
+const pathsOf = (brain: Brain): PathMarks => [[brain.db, '<db>'], [brain.home, '<home>'], [root, '<root>']];
 
 // ---- the commands ----------------------------------------------------------------------------------------------
 
@@ -222,9 +163,10 @@ const COMMANDS: string[][] = [
 ];
 
 type State = 'equal' | 'refused' | 'diverged' | 'no-engine';
-interface Row { command: string; state: State; note: string }
+interface Row { command: string; state: State; note: string; member?: string | null; option?: string | null }
 const table: Row[] = [];
 const setupRows: Row[] = [];
+const setupFailures: string[] = [];
 let rustArm: 'on' | 'no-engine' = 'on';
 
 const label = (args: string[]) => args.map((a) => (a === FIXTURE ? '<fixture>' : /\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
@@ -247,25 +189,35 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
     for (const args of SETUP) {
       const [pg, rust] = await Promise.all([cli(brains.pglite, args), cli(brains.rust, args)]);
       if (pg.exitCode !== 0) throw new Error(`PGLite setup ${label(args)} failed (${pg.exitCode}): ${pg.stdout}\n${pg.stderr}`);
-      if (engineMissing(rust)) { rustArm = 'no-engine'; setupRows.push({ command: label(args), state: 'no-engine', note: 'the CLI has no rust engine value' }); continue; }
+      // A setup write ends in one of three ways: it ran, it stopped on a typed refusal of a member Rust does not serve, or it fails.
+      const verdict = classifyRustRun(rust, { setupSelectedRust: false, isUnsupportedMember, command: label(args), optionRefusals: OPTION_REFUSALS, unsupportedRefusals: UNSUPPORTED_REFUSALS });
+      if (verdict.state === 'no-engine') { rustArm = 'no-engine'; setupRows.push({ command: label(args), state: 'no-engine', note: 'the CLI has no rust engine value' }); continue; }
       if (rust.exitCode === 0) {
         const mirror = await cli(brains.mirror, args);
         if (mirror.exitCode !== 0) throw new Error(`mirror setup ${label(args)} failed (${mirror.exitCode}): ${mirror.stdout}\n${mirror.stderr}`);
       } else {
         useMirror = true;
       }
-      const member = refusedMember(rust);
-      setupRows.push({ command: label(args), state: rust.exitCode === 0 ? 'equal' : member ? 'refused' : 'diverged', note: rust.exitCode === 0 ? 'ran' : member ?? rust.stdout.slice(0, 300) + rust.stderr.slice(0, 300) });
+      setupRows.push({ command: label(args), state: rust.exitCode === 0 ? 'equal' : verdict.member ? 'refused' : 'diverged', note: rust.exitCode === 0 ? 'ran' : verdict.member ?? rust.stdout.slice(0, 300) + rust.stderr.slice(0, 300), member: verdict.member, option: verdict.option });
+      if (verdict.failure) setupFailures.push(`${label(args)}: ${verdict.failure}`);
     }
   }, 600_000);
 
   afterAll(() => {
     printTable();
     if (root) rmSync(root, { recursive: true, force: true });
+    // The list checks read the table every command case fills, so they run here, once the last case has finished, and not
+    // as tests of their own (their order against the command cases is random under --randomize). A filtered run leaves
+    // cases out, and then the lists cannot be judged. Without a Rust engine no command refused anything, so the engine
+    // test above already failed.
+    if (rustArm !== 'on') return;
+    const stale = staleListEntries({ commands: COMMANDS.length, table, setupRows, optionRefusals: OPTION_REFUSALS, unsupportedRefusals: UNSUPPORTED_REFUSALS });
+    if (stale !== null && stale.length > 0) throw new Error(`the refusal lists name entries no command raises any more:\n${stale.join('\n')}`);
   });
 
   test('setup never ends in an untyped Rust failure', () => {
     expect(setupRows.filter((r) => r.state === 'diverged')).toEqual([]);
+    expect(setupFailures).toEqual([]);
   });
 
   test('the CLI selects the Rust engine (a build without it must fail here, not pass as no-engine)', () => {
@@ -280,28 +232,30 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       const pgJson = parseJson(pg.stdout);
       // The PGLite answer is the reference: it must succeed with JSON on stdout.
       expect({ exitCode: pg.exitCode, json: pgJson !== undefined, stderr: pg.exitCode === 0 ? '' : pg.stderr }).toEqual({ exitCode: 0, json: true, stderr: '' });
-      if (!rust || engineMissing(rust)) {
+      if (!rust) {
         table.push({ command: label(args), state: 'no-engine', note: '' });
         return;
       }
-      const member = refusedMember(rust);
-      if (member) {
-        table.push({ command: label(args), state: 'refused', note: member });
+      const verdict = classifyRustRun(rust, { setupSelectedRust: rustArm === 'on', isUnsupportedMember, command: label(args), optionRefusals: OPTION_REFUSALS, unsupportedRefusals: UNSUPPORTED_REFUSALS });
+      if (verdict.state === 'no-engine') {
+        table.push({ command: label(args), state: 'no-engine', note: verdict.failure ?? '' });
+        if (verdict.failure) throw new Error(`${label(args)}: ${verdict.failure}`);
+        return;
+      }
+      if (verdict.state === 'refused') {
+        table.push({ command: label(args), state: 'refused', note: verdict.member ?? '', member: verdict.member, option: verdict.option });
+        if (verdict.failure) throw new Error(`${label(args)}: ${verdict.failure}`);
         return;
       }
       const ref = useMirror ? await cli(brains.mirror, args) : pg;
       const refBrain = useMirror ? brains.mirror : brains.pglite;
-      const asJson = (run: Run, brain: Brain) => {
-        const json = parseJson(run.stdout);
-        return normalize(json === undefined ? `${run.stdout}\n${run.stderr}` : json, pathsOf(brain));
-      };
-      const want = { exitCode: ref.exitCode, json: asJson(ref, refBrain) };
-      const got = { exitCode: rust.exitCode, json: asJson(rust, brains.rust) };
-      const equal = got.exitCode === want.exitCode && same(got.json, want.json);
+      const equal = sameAnswer(ref, rust, pathsOf(refBrain), pathsOf(brains.rust), args);
       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or answers exactly.
-      if (!equal) expect(got).toEqual(want);
+      if (!equal) {
+        throw new Error(`${label(args)}: the Rust brain answered differently\n--- reference (exit ${ref.exitCode})\n${ref.stdout.slice(0, 3000)}${ref.exitCode !== 0 ? `\n--- reference stderr\n${ref.stderr.slice(0, 1500)}` : ''}\n--- rust (exit ${rust.exitCode})\n${rust.stdout.slice(0, 3000)}${rust.exitCode !== 0 ? `\n--- rust stderr\n${rust.stderr.slice(0, 1500)}` : ''}`);
+      }
     }, 240_000);
   }
 });

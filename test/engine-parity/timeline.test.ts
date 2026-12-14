@@ -356,7 +356,7 @@ describe('engine parity: timeline entries', () => {
 
   parityTest(
     'removeTimelineRows deletes only the rows that still match field for field, never an event projection or another page, and reports each deleted date',
-    { methods: ['removeTimelineRows', 'getTimeline', 'addTimelineEntry', 'upsertEventProjection', 'putPage', 'getPage'] },
+    { methods: ['removeTimelineRows', 'getTimeline', 'addTimelineEntry', 'upsertEventProjection', 'putPage'] },
     async (engine) => {
       await putPlain(engine, 'people/prune');
       await putPlain(engine, 'people/prune-other');
@@ -408,7 +408,7 @@ describe('engine parity: timeline entries', () => {
 
   parityTest(
     'removeTimelineRows reads dates as dates and keeps the page order of the deleted rows',
-    { methods: ['removeTimelineRows', 'getTimeline', 'addTimelineEntry', 'putPage', 'getPage'] },
+    { methods: ['removeTimelineRows', 'getTimeline', 'addTimelineEntry', 'putPage'] },
     async (engine) => {
       await putPlain(engine, 'people/prune-dates');
       const pageId = Number((await engine.getPage('people/prune-dates'))!.id);
@@ -428,7 +428,7 @@ describe('engine parity: timeline entries', () => {
 
   parityTest(
     'updateTimelineDetails rewrites a detail only while the stored one is still the preimage, on the page own rows',
-    { methods: ['updateTimelineDetails', 'getTimeline', 'addTimelineEntry', 'upsertEventProjection', 'putPage', 'getPage'] },
+    { methods: ['updateTimelineDetails', 'getTimeline', 'addTimelineEntry', 'upsertEventProjection', 'putPage'] },
     async (engine) => {
       await putPlain(engine, 'people/refresh');
       await putPlain(engine, 'people/refresh-other');

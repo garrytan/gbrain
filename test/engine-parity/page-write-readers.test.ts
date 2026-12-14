@@ -59,4 +59,16 @@ describe('engine parity: put_page readers key guard', () => {
       await disposePersistenceConsumer(engine);
     }
   });
+
+  // The case above reads its pages back only on the SQL arms: the put_page write stops the Rust arm first. This one stores
+  // a page with a typed member, so `getPage` is compared on every arm: the stored page is found and a missing one is not.
+  parityTest('getPage returns a page stored with its readers key, and nothing for a slug nobody stored', {
+    methods: ['putPage', 'getPage'],
+  }, async (engine) => {
+    await engine.putPage('notes/readers-kept', { type: 'note', title: 'Readers kept', compiled_truth: 'A page about acme-example.', timeline: '', frontmatter: { readable_by: ['alice-example'] } });
+    const stored = await engine.getPage('notes/readers-kept');
+    const missing = await engine.getPage('notes/readers-missing');
+    expect({ title: stored?.title ?? null, readers: stored?.frontmatter?.readable_by ?? null, missing }).toEqual({ title: 'Readers kept', readers: ['alice-example'], missing: null });
+    return { title: stored?.title ?? null, readers: stored?.frontmatter?.readable_by ?? null, missing };
+  });
 });

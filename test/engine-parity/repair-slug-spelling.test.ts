@@ -82,4 +82,17 @@ describe('engine parity: repair slug-spelling', () => {
       });
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
+
+  // The cases above need raw SQL, so the Rust arm stops on its typed refusal before it reads a snapshot. This one stores
+  // pages with typed members only, so `readPageSnapshot` is compared on every arm: a stored page is found, an absent slug is not.
+  parityTest('readPageSnapshot finds a stored page and returns nothing for a slug nobody stored', {
+    methods: ['putPage', 'readPageSnapshot'],
+  }, async (engine) => {
+    await engine.putPage('notes/snapshot-kept', { type: 'note', title: 'Snapshot kept', compiled_truth: 'A kept page.', timeline: '' });
+    const found = await engine.readPageSnapshot('notes/snapshot-kept', { sourceId: 'default' });
+    const absent = await engine.readPageSnapshot('notes/snapshot-absent', { sourceId: 'default' });
+    const answer = { title: found?.page.title ?? null, deleted: found ? found.page.deleted_at !== null : null, absent };
+    expect(answer).toEqual({ title: 'Snapshot kept', deleted: false, absent: null });
+    return answer;
+  });
 });

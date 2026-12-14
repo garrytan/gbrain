@@ -29,7 +29,7 @@ const NOTE = { type: 'note' as const, title: 'Import note', compiled_truth: 'alp
 describe('engine parity: import-path writes', () => {
   parityTest(
     'deleteChunksExcept keeps the named rows and the text seal, in one source only',
-    { methods: ['putPage', 'sealChunks', 'getChunks', 'deleteChunksExcept'] },
+    { methods: ['putPage', 'sealChunks', 'deleteChunksExcept'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'work');
       for (const sourceId of ['default', 'work']) {
@@ -76,7 +76,7 @@ describe('engine parity: import-path writes', () => {
 
   parityTest(
     'writeTextProjectionSeal seals only at the page revision and serves the chunks afterwards',
-    { methods: ['putPage', 'upsertChunks', 'getChunks', 'readPageSnapshot', 'writeTextProjectionSeal', 'searchTitles'] },
+    { methods: ['putPage', 'writeTextProjectionSeal', 'searchTitles'] },
     async (engine) => {
       await engine.putPage('notes/seal', { ...NOTE, title: 'Zebrafish seal' });
       await engine.upsertChunks('notes/seal', [chunk(0, 'sealed body text')]);
@@ -99,7 +99,7 @@ describe('engine parity: import-path writes', () => {
 
   parityTest(
     'moveChunkIndexes swaps two kept chunks through a parking index and rewrites their spans',
-    { methods: ['putPage', 'sealChunks', 'getChunks', 'moveChunkIndexes'] },
+    { methods: ['putPage', 'sealChunks', 'moveChunkIndexes'] },
     async (engine) => {
       await engine.putPage('notes/moves', NOTE);
       await installChunks(engine, 'notes/moves', [
@@ -126,7 +126,7 @@ describe('engine parity: import-path writes', () => {
 
   parityTest(
     'getChunkReuseRows reports each stored chunk\'s recorded input and embedding flags, per source',
-    { methods: ['putPage', 'upsertChunks', 'getChunkReuseRows'] },
+    { methods: ['putPage', 'getChunkReuseRows'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'work');
       await engine.putPage('notes/reuse', NOTE);
@@ -197,6 +197,33 @@ describe('engine parity: import-path writes', () => {
       const work = flat(await engine.resolveAliases(query, { sourceId: 'work' }));
       expect(work).toEqual([['acme corp', ['work:companies/acme']]]);
       return { first, second, cleared, work };
+    },
+  );
+
+  // The seal case above stops the Rust arm before it searches titles, and the derived-alias case stops it at
+  // `replaceDerivedAliases`. These two reach `searchTitles` and `resolveAliases` with members every arm serves.
+  parityTest(
+    'searchTitles finds a stored page by a word of its title',
+    { methods: ['putPage', 'sealChunks', 'searchTitles'] },
+    async (engine) => {
+      await engine.putPage('notes/title-search', { ...NOTE, title: 'Zebrafish title' });
+      await installChunks(engine, 'notes/title-search', [chunk(0, 'sealed body text')]);
+      const hits = await engine.searchTitles('zebrafish', { limit: 5 });
+      expect(hits.map((h) => h.slug)).toEqual(['notes/title-search']);
+      return hits.map((h) => h.slug);
+    },
+  );
+
+  parityTest(
+    'resolveAliases finds a page by the aliases its frontmatter names, in the source that holds it',
+    { methods: ['putPage', 'setPageAliases', 'resolveAliases'] },
+    async (engine) => {
+      await engine.putPage('companies/acme-alias', { type: 'company', title: 'Acme', compiled_truth: 'Acme makes things.', timeline: '' });
+      await engine.setPageAliases('companies/acme-alias', 'default', ['fm alias']);
+      const found = await engine.resolveAliases(['fm alias', 'no such alias'], { sourceId: 'default' });
+      const answer = [...found].map(([alias, rows]) => [alias, rows.map((r) => `${r.source_id}:${r.slug}`)]);
+      expect(answer).toEqual([['fm alias', ['default:companies/acme-alias']]]);
+      return answer;
     },
   );
 

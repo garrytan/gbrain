@@ -1164,6 +1164,48 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
   plain `ArrayBuffer`, so a `SharedArrayBuffer` view is refused with `InvalidArg` however JavaScript globals or
   prototypes have been changed (`rust/README.md`).
 
+### Rust parity gates
+
+What the Rust arm of the test suite requires. How to run it: `docs/TESTING.md`, "Rust parity arm (opt-in)".
+
+- **Method credit** (`test/engine-parity/harness.ts`, `test/engine-parity/method-proof.ts`). A served member earns credit
+  only when a case calls it and the Rust answer is compared and equals the reference answer, or, in a case with a row in
+  `test/rust-expected-divergence/`, equals it after that row's normaliser. A served member counts as `refused` only in a
+  case that ends on a typed capability refusal that this member raised, for an option or input the case lists in its
+  `declines` (`{ member, option }`, the option being the text in the refusal's parentheses): a refusal that another member
+  raised, even one with the same capability, proves nothing for it, and neither does the served member's own capability
+  alone. The harness records every typed refusal that a call on the engine, or on a store handle the engine returned,
+  raises, whether it is thrown at once or later and whether or not the case catches it; a refusal that no recorded call
+  raised, which the case threw itself, is listed under `the case itself` and earns no member anything. A served member that a case declares in `methods` and that is neither credited nor refused is `unproven`. A
+  `declines` entry that its case no longer raises fails the case. When every registered case of a file reaches the Rust
+  arm, the file logs a `[rust arm proof]` line and fails if any served member is `unproven`. A run filtered to some
+  cases with `-t` skips this, and says so with `GBRAIN_TEST_RUST_FILTERED=1` (Bun hides `-t` from the test process, so the
+  command line cannot say it); a run with `GBRAIN_TEST_RUST_ADDON_REQUIRED=1` and without that variable fails when the proof was skipped. A member the store does not serve needs
+  no proof. `test/rust-expected-divergence/search.tsv` holds no rows today.
+- **CLI parity** (`test/rust-cli-parity.serial.test.ts`, `test/rust-cli-parity-compare.ts`). Both brains are filled from
+  `test/fixtures/rust-cli-parity-brain/`. When the Rust brain refuses a setup write, its reads are compared with a third
+  PGLite brain that holds only the setup writes the Rust brain completed.
+- **`equal`** means the same exit code and the same stdout text. The text is compared after decoding and normalisation,
+  not as exact bytes. A failed command must also print the same stderr (the
+  first-open schema notice is ignored). Volatile values, such as temporary paths and clock values, are normalised in
+  place. Only the keys in `DECAYED_KEYS` (salience `score`; whoknows `score`, `expertise`, `recency_decay`,
+  `recency_factor`) may differ, by one part per million, relative.
+- **`refused`** passes only for a typed `engine_capability_missing` refusal whose command and member are listed: a member
+  the engine does not serve, such as `executeRaw`, in `test/rust-cli-parity-unsupported-refusals.ts` (a command that is
+  not listed for it fails, though the member is unsupported everywhere), and a member it serves, with the option, in
+  `test/rust-cli-parity-option-refusals.ts`. A refusal that names no member, or that is not listed, fails, and so does an
+  entry of either list that no command raised any more (judged once every command case has run, in the describe's `afterAll`, so
+  the test order does not matter). A
+  `no-engine` answer after setup chose the Rust engine fails. A command whose answer is neither `equal`, a
+  typed refusal nor `no-engine` is `diverged` and fails: a different exit code or stdout, a different stderr when the
+  command failed, or an untyped error the reference does not give. A command that fails the same way on both brains
+  (same exit code, stdout and stderr) compares `equal`.
+- **Limits.** The refusal recorder does not cover `transactionDirect` callbacks, or a refusal raised at transaction commit
+  that the case catches, so the recorded-origin rule does not see either. The CLI comparison uses
+  decoded, normalised text, not exact bytes. In the current run all 19 `equal` CLI commands were compared with the
+  PGLite mirror, including two `get` commands that match because both brains fail with page not found, so they are not
+  proof against a populated Rust brain.
+
 ### What a Rust brain serves now
 
 `connect()` opens the brain directory through the addon's store (`rust/README.md`, "The brain store") and

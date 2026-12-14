@@ -22,6 +22,7 @@ parityTest('unembedded summaries count populated embedding holds only in the sel
 });
 parityTest('host-specific checkout reads refuse rather than ignore a requested host', {
   methods: ['readSourceCheckoutRoot'],
+  declines: [{ member: 'readSourceCheckoutRoot', option: 'host-specific checkout bindings are not served' }],
 }, async (engine, backend) => {
   await createSource(engine, backend, 'host-source', {}, '/fixture/source');
   if (backend === 'rust') {
@@ -36,6 +37,7 @@ parityTest('host-specific checkout reads refuse rather than ignore a requested h
 });
 parityTest('embedding summaries refuse unsupported columns rather than scan the default', {
   methods: ['readUnembeddedPageSummary'],
+  declines: [{ member: 'readUnembeddedPageSummary', option: 'column embedding_image' }],
 }, async (engine, backend) => {
   await engine.putPage('notes/column', { type: 'note', title: 'Column', compiled_truth: 'populated' });
   if (backend === 'rust') {

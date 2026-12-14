@@ -73,7 +73,7 @@ async function segmented(engine: BrainEngine, slug: string, segments: Array<{ te
 
 describe('engine parity: withdrawal discovery reads', () => {
   parityTest('claim_keys keys each claim with its subject and normalized text, from the claim or from a source fact by fingerprint',
-    { methods: ['transaction', 'applyTransactionSettings', 'insertFacts', 'readWithdrawalDiscovery'] },
+    { methods: ['readWithdrawalDiscovery'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
       await insert(engine, [
@@ -132,8 +132,7 @@ describe('engine parity: withdrawal discovery reads', () => {
     });
 
   parityTest('split_fence_slots scans the open facts slots of live segmented rows, grouped by page, region and open start',
-    { methods: ['transaction', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts',
-      'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'readWithdrawalDiscovery'] },
+    { methods: ['readWithdrawalDiscovery'] },
     async (engine) => {
       const lead = 'Intro line\n';
       const bees = fence('Alice keeps bees');
@@ -169,7 +168,7 @@ describe('engine parity: withdrawal discovery reads', () => {
     });
 
   parityTest('target_pages and sample_slugs answer the slug, id and revision of the matched pages',
-    { methods: ['putPage', 'getPage', 'readWithdrawalDiscovery'] },
+    { methods: ['readWithdrawalDiscovery'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
       for (const slug of ['notes/b', 'notes/a', 'notes/c']) await engine.putPage(slug, note(slug));

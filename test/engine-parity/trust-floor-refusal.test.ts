@@ -37,7 +37,7 @@ async function outcome(fn: () => Promise<unknown>): Promise<unknown> {
 describe('engine parity: a trust floor that names no tier', () => {
   parityTest(
     'searchVector and the page marker reads refuse a floor that names no trust tier with invalid_argument',
-    { methods: ['putPage', 'sealChunks', 'getPage', 'searchVector', 'getContentFlagsByPageIds', 'getUnverifiedExtractionPageIds'] },
+    { methods: ['putPage', 'sealChunks', 'getPage', 'searchVector', 'getContentFlagsByPageIds', 'getUnverifiedExtractionPageIds'], declines: [{ member: 'searchVector', option: 'minTrust' }] },
     async (engine) => {
       await seedPage(engine, {
         slug: 'notes/floor',
@@ -68,6 +68,28 @@ describe('engine parity: a trust floor that names no tier', () => {
       expect(out.unknown).toEqual({ searchVector: { ok: ['notes/floor'] }, contentFlags: { ok: 0 }, unverified: { ok: 0 } });
       expect(out.agent_written).toEqual({ searchVector: { ok: [] }, contentFlags: { ok: 0 }, unverified: { ok: 0 } });
       return out;
+    },
+  );
+
+  // The case above ends the Rust arm at the first read that takes a floor, so it never reaches the two page marker
+  // reads. This one calls both with no floor, which every arm serves.
+  parityTest(
+    'the page marker reads answer without a trust floor',
+    { methods: ['putPage', 'sealChunks', 'getPage', 'getContentFlagsByPageIds', 'getUnverifiedExtractionPageIds'] },
+    async (engine) => {
+      await seedPage(engine, {
+        slug: 'notes/no-floor',
+        input: { type: 'note', title: 'No floor', compiled_truth: 'a page read with no trust floor.', timeline: '' },
+        chunks: [chunk(0, 'a page read with no trust floor.')],
+      });
+      const id = Number((await engine.getPage('notes/no-floor'))!.id);
+      const answer = {
+        contentFlags: (await engine.getContentFlagsByPageIds([id])).size,
+        unverified: (await engine.getUnverifiedExtractionPageIds([id])).size,
+        none: (await engine.getContentFlagsByPageIds([])).size,
+      };
+      expect(answer).toEqual({ contentFlags: 0, unverified: 0, none: 0 });
+      return answer;
     },
   );
 });

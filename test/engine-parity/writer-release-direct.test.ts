@@ -12,13 +12,16 @@ const { parityTest } = parityArms(testBackends());
 const id = '90000000-0000-4000-8000-000000000001';
 async function fixtureStore(engine: BrainEngine, backend: string) {
   if (backend === 'rust') {
-    const held = await engine.writerReleaseStore();
-    await expect(held.adminLockValue()).rejects.toMatchObject({ code: 'engine_capability_missing' });
     const rust = engine as RustEngine;
     Object.defineProperty(rust, 'capabilities', { value: new Set([...rust.capabilities, 'managed_persistence']), configurable: true });
   }
   return engine.writerReleaseStore();
 }
+// The production hold: until the capability is lifted, the Rust store refuses. The case ends on that refusal.
+parityTest('writer release stays held until managed persistence is lifted', {
+  methods: ['writerReleaseStore'],
+  declines: [{ member: 'adminLockValue', option: '(none)' }],
+}, async engine => (await engine.writerReleaseStore()).adminLockValue());
 parityTest('writer release empty blockers and bindings match the SQL facade', {
   methods: ['writerReleaseStore'],
 }, async (engine, backend) => {

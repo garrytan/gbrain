@@ -21,8 +21,19 @@ async function seedEffect(engine: BrainEngine, backend: string) {
   const [row] = await engine.insertWriteRequestGroup(group);
   await engine.insertRemirrorEffects(row.id, 'default', {});
 }
+parityTest('idle work probe counts a queued effect', {
+  methods:['probeIdleWork','insertWriteRequestGroup','insertRemirrorEffects','readWriteRequest'],
+}, async (engine, backend) => {
+  await seedEffect(engine, backend);
+  const cursor = { after: { source_incarnation: (await engine.readSourceMembership('default'))!.incarnation, slug: '' }, highWater: null };
+  const live = await engine.probeIdleWork({ ...spec, cursor });
+  const request = await engine.readWriteRequest('local_cli', 'idle-fixture', requestId);
+  expect(live?.work).toBe(true);
+  expect(request?.request_id).toBe(requestId);
+  return { live: live?.work, request: request === null ? null : { request_id: request.request_id, state: request.state, operation: request.operation, slug: request.slug, digest: request.digest } };
+});
 parityTest('idle work probe counts a queued effect but excludes it when effects are paused', {
-  methods:['probeIdleWork','insertWriteRequestGroup','insertRemirrorEffects'],
+  methods:['stampWriteClaim'],
 }, async (engine, backend) => {
   await seedEffect(engine, backend);
   const cursor = { after: { source_incarnation: (await engine.readSourceMembership('default'))!.incarnation, slug: '' }, highWater: null };

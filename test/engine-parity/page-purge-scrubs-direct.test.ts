@@ -46,18 +46,23 @@ parityTest('feedback scrubs count every populated retrieval store, rewrite match
     { query: 'other', slugs: ['notes/doomed', 'notes/keeper', 'notes/doomed'] }]);
   return { stripped, rows };
 });
-parityTest('name store scrubs report their real empty state and query-cache clears refuse when no native store exists', {
-  methods: ['deletePurgedNameStoreRows', 'clearQueryCache'],
-}, async (engine, backend) => {
+parityTest('name store scrubs report their real empty state', {
+  methods: ['deletePurgedNameStoreRows'],
+}, async (engine) => {
   const names = await engine.deletePurgedNameStoreRows('default', ['notes/doomed']);
   expect(names).toEqual({ context_volunteer_events: 0, mention_gazetteer_entries: 0 });
   expect(await engine.deletePurgedNameStoreRows('missing', ['notes/doomed'])).toEqual(names);
   expect(await engine.deletePurgedNameStoreRows('default', [])).toEqual(names);
+  return names;
+});
+parityTest('query-cache clears refuse when no native store exists', {
+  methods: ['clearQueryCache'],
+}, async (engine, backend) => {
   if (backend === 'rust') {
     return refusal(() => engine.clearQueryCache('default'));
   } else {
     expect(await engine.clearQueryCache('default')).toBe(0);
     expect(await engine.clearQueryCache()).toBe(0);
   }
-  return names;
+  return 0;
 });

@@ -160,6 +160,7 @@ async function assertSpanishRefusals(runs: ReadonlyArray<() => Promise<unknown>>
 
 parityTest('a Spanish trigger replacement changes SQL pg_proc bodies while the native English-only store refuses it', {
   methods: ['replaceSearchVectorTriggerFunction'],
+  declines: [{ member: 'replaceSearchVectorTriggerFunction', option: 'keyword language spanish (the store indexes english only)' }],
 }, async (engine, backend) => {
   if (backend === 'rust') return assertSpanishRefusals([
     () => engine.replaceSearchVectorTriggerFunction('pages', 'spanish'),
@@ -182,6 +183,7 @@ parityTest('a Spanish trigger replacement changes SQL pg_proc bodies while the n
 
 parityTest('a Spanish facts keyword index is real on SQL engines while the native English-only store refuses it', {
   methods: ['ensureFactsKeywordIndex'],
+  declines: [{ member: 'ensureFactsKeywordIndex', option: 'keyword language spanish (the store indexes english only)' }],
 }, async (engine, backend) => {
   if (backend === 'rust') return assertSpanishRefusals([
     () => engine.ensureFactsKeywordIndex('spanish')],

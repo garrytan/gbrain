@@ -40,7 +40,8 @@ import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts'
 import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
-import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability } from './arm-capabilities.ts';
+import { armHas, isAnyCapabilityRefusal, isCapabilityRefusal, missingCapability, refusalSource, type EngineCapability, type RefusalSource } from './arm-capabilities.ts';
+import { assertEveryServedMethodProven, proofSummary, skippedProofError, type CaseRecord } from './method-proof.ts';
 import {
   archiveRustSource, createRustSource, newRustBrain, openRustBrain, refreshRustPageOrigin, DIVERGENCE_NORMALIZERS, readDivergences, removeBrainDir, rustArmRequested, rustMemberCapability, rustRefusal, type DivergenceRow,
 } from './rust-arm.ts';
@@ -82,8 +83,18 @@ export interface ParityCaseOpts {
    * `engine_capability_missing` refusal, and an `n/a` capability skips the arm.
    */
   requires?: EngineCapability;
+  /**
+   * The options or inputs of a SERVED member (or of a member of a store it hands out) that the Rust store declines, which
+   * this case reaches: on Rust the case must end on the typed refusal of exactly this option of this member (`option` is
+   * the text in the refusal's parentheses, `(option listColumnsOnly)` giving `listColumnsOnly`, or `(none)` for a refusal
+   * of the member itself). A served member's own capability excuses nothing else, and an entry the case no longer raises fails.
+   */
+  declines?: readonly Decline[];
   timeout?: number;
 }
+
+/** One option or input a served member declines on the Rust arm. */
+export interface Decline { member: string; option: string }
 
 export type ParityScenario<T> = (engine: BrainEngine, backend: ParityBackend, ctx: ParityContext) => Promise<T>;
 
@@ -320,8 +331,67 @@ export async function restrictFolder(engine: BrainEngine, backend: ParityBackend
   }
 }
 
+/** The `declines` member of a typed refusal that the case threw itself, because no engine call raised it. */
+export const CASE_RAISED = 'the case itself';
+
+/** The member call that raised each typed refusal, for refusals whose own text names no member. */
+const raisedBy = new WeakMap<object, string>();
+
+/**
+ * The member and option a refusal is about. A refusal no recorded call raised is the case's own (it threw it, or built it
+ * from an error it did not get from the engine): it is never credited to the member its text names, and must be listed
+ * under `CASE_RAISED`. A refusal a recorded call raised names what it names, else the call that raised it.
+ */
+function sourceOf(error: unknown, calls?: ReadonlySet<string>): RefusalSource | null {
+  const named = refusalSource(error);
+  const call = typeof error === 'object' && error !== null ? raisedBy.get(error) : undefined;
+  if (call === undefined) return isAnyCapabilityRefusal(error) ? { member: CASE_RAISED, option: named?.option ?? '(none)' } : null;
+  // A refusal that names a member the case called itself, raised by another call, belongs to the call that raised it:
+  // the member it names did not refuse, so it must not be credited as refused. (A member of a store the engine handed
+  // out is not in `calls`, so a delegated store keeps the name its refusal carries.)
+  if (named !== null && named.member !== '' && !(call !== named.member && calls?.has(named.member))) return named;
+  return { member: call, option: named?.option ?? '(none)' };
+}
+
+/** Keep a typed refusal a recorded call raised: any form of it, thrown at once or later, whether or not the case catches it. */
+function noteRefusal(error: unknown, origin: string, refusals: unknown[]): void {
+  if (typeof error !== 'object' || error === null || !isAnyCapabilityRefusal(error)) return;
+  if (!refusals.includes(error)) refusals.push(error);
+  if (!raisedBy.has(error)) raisedBy.set(error, origin);
+}
+
+/** The members that hand out a store: what they return is recorded too, but its calls are not members of the engine. */
+const HANDLE_MEMBER = /Store$|^openStore$/;
+
+/**
+ * Wrap what an engine member handed out (a store handle, or `openStore`'s `{ brain }`) so a refusal raised by one of its
+ * methods is kept, thrown at once or later, with that method as its origin. Its calls are not added to the case's `calls`.
+ */
+function recordHandle<V>(value: V, refusals: unknown[], depth = 0): V {
+  if (typeof value !== 'object' || value === null) return value;
+  return new Proxy(value as object, {
+    get(target, prop, receiver) {
+      const member = Reflect.get(target, prop, receiver);
+      if (typeof prop !== 'string') return member;
+      if (typeof member === 'object' && member !== null && prop === 'brain' && depth < 1) return recordHandle(member, refusals, depth + 1);
+      if (typeof member !== 'function') return member;
+      return (...args: unknown[]) => {
+        let result: unknown;
+        try {
+          result = (member as (...a: unknown[]) => unknown).apply(target, args);
+        } catch (error) {
+          noteRefusal(error, prop, refusals);
+          throw error;
+        }
+        if (result instanceof Promise) return result.catch((error: unknown) => { noteRefusal(error, prop, refusals); throw error; });
+        return result;
+      };
+    },
+  }) as V;
+}
+
 /** Wrap an engine so every direct method call on the handle is recorded. */
-function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unknown[] = []): BrainEngine {
+export function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unknown[] = []): BrainEngine {
   return new Proxy(engine, {
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
@@ -329,17 +399,25 @@ function recordingEngine(engine: BrainEngine, calls: Set<string>, refusals: unkn
       return (...args: unknown[]) => {
         calls.add(prop);
         // The transaction handle is an engine too: record the calls made on it.
+        let entered = false;
         if (prop === 'transaction' && typeof args[0] === 'function') {
           const fn = args[0] as (tx: BrainEngine) => unknown;
-          args = [(tx: BrainEngine) => fn(recordingEngine(tx, calls, refusals)), ...args.slice(1)];
+          args = [(tx: BrainEngine) => { entered = true; return fn(recordingEngine(tx, calls, refusals)); }, ...args.slice(1)];
         }
-        const result = (value as (...a: unknown[]) => unknown).apply(target, args);
-        if (!(result instanceof Promise)) return result;
-        // Keep every typed refusal a member raised: a case may catch one and carry on (the Rust arm reads them).
-        return result.catch((error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refusals.push(error);
+        // A refusal that comes out of a transaction callback was raised inside it (by a recorded call, or by the case); only
+        // a refusal of the transaction itself, before the callback ran, belongs to this call.
+        const keep = (error: unknown) => { if (!entered) noteRefusal(error, prop, refusals); };
+        let result: unknown;
+        try {
+          result = (value as (...a: unknown[]) => unknown).apply(target, args);
+        } catch (error) {
+          keep(error);
           throw error;
-        });
+        }
+        const handed = (out: unknown) => (HANDLE_MEMBER.test(prop) ? recordHandle(out, refusals) : out);
+        if (!(result instanceof Promise)) return handed(result);
+        // Keep every typed refusal a member raised: a case may catch one and carry on (the Rust arm reads them).
+        return result.then(handed, (error: unknown) => { keep(error); throw error; });
       };
     },
   });
@@ -369,7 +447,10 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
   let arms: ParityArm[] = [];
   const selected: ParityBackend[] = [...backends, ...(rustArmRequested() ? ['rust' as const] : [])];
   const testFile = callerTestFile(new Error().stack);
-  const tally: RustTally = { compared: 0, refused: 0, diverged: 0 };
+  const tally: RustTally = { compared: 0, refused: 0, diverged: 0, cases: [] };
+  // Cases that reached the Rust arm against cases registered: a filtered run (`-t`) skips some, and then the per-member proof is not asked.
+  let registered = 0;
+  let rustReached = 0;
   if (rustArmRequested()) PARITY_TALLIES.set(callerTestFile(new Error().stack), tally);
   const sqlTally = {
     pglite: { served: 0, refused: 0, skipped: 0 },
@@ -396,10 +477,19 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
     }
     if (closing.some((arm) => arm.backend === 'rust')) {
       console.log(`[rust arm] ${testFile}: ${tally.compared} equal to PGLite, ${tally.refused} stopped on a typed refusal, ${tally.diverged} expected divergences`);
+      // Totals cannot say which member was compared: every served member some case declares needs one successful comparison.
+      if (rustReached === registered) {
+        console.log(proofSummary(testFile, tally.cases ?? []));
+        assertEveryServedMethodProven(testFile, tally.cases ?? []);
+      } else {
+        const skipped = skippedProofError(testFile, rustReached, registered, process.env);
+        if (skipped !== null) throw new Error(skipped);
+      }
     }
   }, 60_000);
 
   function parityTest<T>(name: string, opts: ParityCaseOpts, scenario: ParityScenario<T>): void {
+    registered++;
     test(name, async () => {
       expect(arms.length).toBeGreaterThan(0);
       const results: Array<{ backend: ParityBackend; value: T }> = [];
@@ -416,6 +506,7 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
           },
         };
         const runs = armHas(arm.backend, opts.requires);
+        if (arm.backend === 'rust') rustReached++;
         if (!runs && missingCapability(opts.requires!).kind === 'n/a') {
           if (arm.backend !== 'rust') sqlTally[arm.backend].skipped++;
           continue;
@@ -486,7 +577,7 @@ function callerTestFile(stack: string | undefined): string {
 }
 
 /** What the Rust arm did with each case of one file, printed when the file finishes. */
-export interface RustTally { compared: number; refused: number; diverged: number }
+export interface RustTally { compared: number; refused: number; diverged: number; cases?: CaseRecord[] }
 
 export interface RustCase<T> {
   name: string;
@@ -518,30 +609,60 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   } catch (error) {
     outcome = { error };
   }
-  const reached = [...new Set([...c.calls, ...c.opts.methods])];
+  // Only a member the case actually called can excuse a refusal: a declared member it never reached did not raise it.
+  const reached = [...c.calls];
   const refusing = reached.filter((m) => rustRefusal(m) !== null);
-  // A refusal is expected from a member Rust does not serve, or from a served member declining one option or input it
-  // does not store (its capability is still the member's own); `requires` adds the capability a case needs.
+  // The capabilities a refusal may name. A refusal the case caught on its way to a value must not go unnoticed whichever
+  // member raised it, so `caught` counts all of them, including the capability of a member Rust serves (it declined an option).
   const capabilities = new Set(reached.map((m) => rustMemberCapability(m)).filter((x): x is string => x !== null));
   if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) capabilities.add(c.opts.requires);
-  const refusedBy = (e: unknown) => [...capabilities].some((capability) => isCapabilityRefusal(e, capability as EngineCapability));
-  const caught = c.refusals.filter(refusedBy).length;
+  const named = (e: unknown, among: Iterable<string>) => [...among].filter((capability) => isCapabilityRefusal(e, capability as EngineCapability));
+  const refusedBy = (e: unknown) => named(e, capabilities).length > 0;
+  const caught = c.refusals.length;
+  // A listed decline must still be raised: an entry the case no longer reaches is stale.
+  const declines = c.opts.declines ?? [];
+  const ended = 'error' in outcome ? [outcome.error] : [];
+  const raised = (d: Decline) => [...c.refusals, ...ended].some((r) => { const from = sourceOf(r, c.calls); return from?.member === d.member && from.option === d.option; });
+  const stale = declines.filter((d) => !raised(d));
+  const staleError = () => new Error(`[rust] "${c.name}" lists ${stale.map((d) => `${d.member} (${d.option})`).join(', ')} in \`declines\`, but the case no longer raises that refusal; remove the entry`);
 
   if ('error' in outcome) {
+    // What excuses a refusal. A member the store serves excuses it only through `declines`, for that exact option or
+    // input: its own capability alone says nothing, since any other refusal of the member would pass too. A refusal of
+    // any other member is excused by the capability of a member the case called that Rust does not serve, or by the
+    // `requires` it declared. The terminal refusal and every refusal the case caught on the way must each be excused:
+    // one that is not listed or named does not vanish behind an accepted terminal refusal.
+    const from = sourceOf(outcome.error, c.calls);
+    const unserved = new Set(reached.filter((m) => rustRefusal(m) !== null).map((m) => rustMemberCapability(m)).filter((x): x is string => x !== null));
+    if (c.opts.requires !== undefined && !armHas('rust', c.opts.requires)) unserved.add(c.opts.requires);
+    // A member the Rust store does not serve may refuse; whatever else refused (a served member, or a member of a store it handed out) must be listed.
+    const servedBy = (source: RefusalSource | null) => source !== null && rustRefusal(source.member) === null;
+    const listedBy = (source: RefusalSource | null) => source !== null && declines.some((d) => d.member === source.member && d.option === source.option);
+    const excusedRefusal = (e: unknown) => { const source = sourceOf(e, c.calls); return servedBy(source) ? listedBy(source) && refusedBy(e) : named(e, unserved).length > 0; };
+    const servedMember = servedBy(from);
+    const listed = listedBy(from);
+    const excused = excusedRefusal(outcome.error) && c.refusals.every(excusedRefusal);
     // Only the terminal outcome counts: a refusal caught earlier does not excuse a different failure.
-    if (!refusedBy(outcome.error)) {
+    if (!excused) {
       if (outcome.error instanceof Error) {
-        outcome.error.message = `[rust] ${outcome.error.message}${caught > 0 ? ` (the case had caught ${caught} typed refusal(s) before this)` : ''}`;
+        const unlisted = from !== null && servedMember && !listed
+          ? ` (${from.member} is a member the store serves and refused ${from.option === '(none)' ? 'itself' : `its option ${from.option}`}; the case must list it in \`declines\`: { member: '${from.member}', option: '${from.option}' })`
+          : '';
+        outcome.error.message = `[rust] ${outcome.error.message}${unlisted}${caught > 0 ? ` (the case had caught ${caught} typed refusal(s) before this)` : ''}`;
       }
       throw outcome.error;
     }
+    if (stale.length > 0) throw staleError();
     if (c.divergence) {
       throw new Error(`[rust] "${c.name}" has a row in test/rust-expected-divergence/ (${c.divergence.reason}) but now stops on a typed refusal; remove the row`);
     }
     tally.refused++;
+    // Declared members the case never reached were not compared; the file-level proof needs another case for each.
+    tally.cases?.push({ ...record(c), outcome: 'refused', refusedBy: named(outcome.error, capabilities), refusedMembers: from === null ? [] : [from.member] });
     return;
   }
 
+  if (stale.length > 0) throw staleError();
   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
@@ -557,6 +678,7 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   }
   if (!c.divergence) {
     tally.compared++;
+    tally.cases?.push({ ...record(c), outcome: 'equal' });
     return;
   }
   if (same) {
@@ -568,6 +690,12 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
   expect({ backend: 'rust', case: c.name, normalizedBy: c.divergence.normalizer, value: normalize(outcome.value) })
     .toEqual({ backend: 'rust', case: c.name, normalizedBy: c.divergence.normalizer, value: normalize(reference.value) });
   tally.diverged++;
+  tally.cases?.push({ ...record(c), outcome: 'diverged' });
+}
+
+/** The parts of a case's record that do not depend on how it ended. */
+function record(c: RustCase<unknown>): Omit<CaseRecord, 'outcome'> {
+  return { name: c.name, declared: [...c.opts.methods], called: [...c.calls], notCompared: c.opts.methods.filter((m) => !c.calls.has(m)) };
 }
 
 /** Sorted copy, for order-free comparisons. */

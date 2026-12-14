@@ -118,7 +118,7 @@ describe('engine parity: pages', () => {
     return { byType, byTag, byPrefix, limitedCount: limited.length };
   });
 
-  parityTest('resolveSlugs matches exact and partial slugs', { methods: ['resolveSlugs'] }, async (engine) => {
+  parityTest('resolveSlugs matches exact and partial slugs', { methods: ['resolveSlugs'], declines: [{ member: 'resolveSlugs', option: 'a name with no exact page needs trigram matching' }] }, async (engine) => {
     await seed(engine, [['people/alice-example', ALICE], ['companies/acme-example', ACME], ['notes/weekly', NOTE]]);
     const exact = await engine.resolveSlugs('people/alice-example');
     expect(exact).toEqual(['people/alice-example']);

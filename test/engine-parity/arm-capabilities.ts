@@ -73,6 +73,39 @@ export function isCapabilityRefusal(error: unknown, capability: EngineCapability
   return code && reason;
 }
 
+/**
+ * True when `error` is a typed capability refusal of any capability: code `engine_capability_missing` on the error, its
+ * `detail`, or a structured `envelope` (an envelope-only error counts too).
+ */
+export function isAnyCapabilityRefusal(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const holders = [error, (error as { detail?: unknown }).detail, (error as { envelope?: unknown }).envelope,
+    ((error as { envelope?: { detail?: unknown } }).envelope)?.detail];
+  return holders.some((h) => typeof h === 'object' && h !== null && (h as { code?: unknown }).code === 'engine_capability_missing');
+}
+
+/**
+ * Which member refused, and which option or input of it (`(option listColumnsOnly)` gives `listColumnsOnly`; no text gives
+ * `(none)`). A refusal whose `member=` text is a description, not a member name, has an empty `member` and the whole
+ * description as its `option`: the harness fills `member` in with the call that raised it.
+ */
+export interface RefusalSource { member: string; option: string }
+
+/**
+ * The member and option a typed refusal names, read from its `detail` (`member=listPages (option listColumnsOnly)
+ * capability=pages outcome=none written=nothing`, src/core/rust-engine/errors.ts), or null when it names no member.
+ */
+export function refusalSource(error: unknown): RefusalSource | null {
+  if (typeof error !== 'object' || error === null) return null;
+  const envelope = (error as { envelope?: { detail?: unknown } }).envelope;
+  const detail = [(error as { detail?: unknown }).detail, envelope?.detail].find((d): d is string => typeof d === 'string');
+  if (detail === undefined) return null;
+  const named = /^member=([A-Za-z_]\w*)(?: \((.*)\))? capability=\S+/.exec(detail);
+  if (named) return { member: named[1]!, option: named[2] === undefined ? '(none)' : named[2].replace(/^option /, '') };
+  const described = /^member=(.*) capability=\S+/.exec(detail);
+  return described ? { member: '', option: described[1]! } : null;
+}
+
 function assertNever(value: never): never {
   throw new Error(`engine-parity: unhandled value ${String(value)}`);
 }

@@ -52,7 +52,7 @@ describe('engine parity: export reads', () => {
   // The batch keys: live pages after the cursor, in id order, within the source, type and slug prefix, each with its
   // raw_data count and payload size. Postgres answers bigint columns as strings, so the counts are compared as numbers.
   parityTest('listExportPageKeys pages live keys after the cursor with their payload sizes', {
-    methods: ['listExportPageKeys', 'putPage', 'putRawData', 'addTag', 'softDeletePage'],
+    methods: ['listExportPageKeys'],
   }, async (engine) => {
     await engine.putPage('export/a', { type: 'note', title: 'A', compiled_truth: 'alpha body', frontmatter: { k: 'v' } });
     await engine.putPage('export/b', { type: 'person', title: 'Bee', compiled_truth: 'beta', timeline: '- 2026: met' });
@@ -84,7 +84,7 @@ describe('engine parity: export reads', () => {
 
   // The pages the export writes, looked up by id: live ones only, with their tags in tag order.
   parityTest('readExportPageRows reads live pages by id with their tags', {
-    methods: ['readExportPageRows', 'putPage', 'addTag', 'softDeletePage', 'getPage'],
+    methods: ['readExportPageRows'],
   }, async (engine) => {
     await engine.putPage('export/a', { type: 'note', title: 'A', compiled_truth: 'alpha', timeline: '- 2026: one', frontmatter: { status: 'v', nested: { bb: 1, a: 2 }, n: 2 } });
     await engine.putPage('export/b', { type: 'person', title: 'B', compiled_truth: 'beta' });
@@ -118,8 +118,7 @@ describe('engine parity: export reads', () => {
   // A segmented body read opens with the page row: its body columns and revision. An inline page reads the column
   // defaults, a deleted page still reads, and an id no page has reads nothing.
   parityTest('readSegmentedPageHead reads the body columns and revision of a page', {
-    methods: ['readSegmentedPageHead', 'putPage', 'getPage', 'softDeletePage', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds',
-      'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'transaction'],
+    methods: ['readSegmentedPageHead', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts', 'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'transaction'],
   }, async (engine) => {
     const { pageId } = await publishSegmented(engine, 'notes/big');
     await engine.putPage('notes/small', { type: 'note', title: 'Small', compiled_truth: 'inline body' });
@@ -222,5 +221,18 @@ describe('engine parity: export reads', () => {
       forced, unversioned, versioned, otherGeneration,
       missing: [await engine.listForcedCutSeqs(999999, 1), await engine.readSegmentedVersionBodyBytes(999999, 1)],
     };
+  });
+
+  // The case above stops the Rust arm at `listForcedCutSeqs`, before it reaches `createVersion`. This one snapshots the
+  // published page with the members every arm serves and reads the version back.
+  parityTest('createVersion snapshots a published segmented page and getVersions lists it', {
+    methods: ['createVersion', 'getVersions', 'createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'openBodyStaging', 'stageSegmentTexts',
+      'stageManifestRows', 'flipBodyGeneration', 'setBodyStagingState', 'transaction'],
+  }, async (engine) => {
+    await publishSegmented(engine, 'notes/versioned', { row: () => ({ cutKind: 'heading' }) });
+    await engine.createVersion('notes/versioned');
+    const versions = (await engine.getVersions('notes/versioned')).map((v) => ({ storage: v.body_storage, generation: v.body_generation }));
+    expect(versions).toEqual([{ storage: 'segmented', generation: 1 }]);
+    return versions;
   });
 });

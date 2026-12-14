@@ -69,7 +69,7 @@ const READS: Array<Record<string, unknown>> = [
 ];
 
 describe('engine parity: get_backlinks hidden target equals missing target', () => {
-  parityTest('a hidden target answers like a missing one, on every read shape', { methods: ['putPage'], requires: 'raw_sql' }, async (engine, backend) => {
+  parityTest('a hidden target answers like a missing one, on every read shape', { methods: ['executeRaw'], requires: 'raw_sql' }, async (engine, backend) => {
     await seed(engine);
     const ctx = remoteCtx(engine, backend);
     const out: Record<string, unknown> = {};
@@ -85,7 +85,7 @@ describe('engine parity: get_backlinks hidden target equals missing target', () 
     return out;
   });
 
-  parityTest('a hidden page does not shadow a readable page with the same slug in another source', { methods: ['putPage', 'addLink'], requires: 'raw_sql' }, async (engine, backend) => {
+  parityTest('a hidden page does not shadow a readable page with the same slug in another source', { methods: ['executeRaw'], requires: 'raw_sql' }, async (engine, backend) => {
     await createSource(engine, backend, 'source-b');
     __resetPrivateVisibilityCacheForTests();
     const b = { sourceId: 'source-b' };
@@ -112,7 +112,7 @@ describe('engine parity: get_backlinks hidden target equals missing target', () 
     return JSON.parse(JSON.stringify(absent, (k, v) => (k === 'date' ? undefined : v)));
   });
 
-  parityTest('a trusted local caller still has an unknown type refused on a private page', { methods: ['putPage'], requires: 'raw_sql' }, async (engine, backend) => {
+  parityTest('a trusted local caller still has an unknown type refused on a private page', { methods: ['executeRaw'], requires: 'raw_sql' }, async (engine, backend) => {
     await seed(engine);
     const got = await answer({ ...remoteCtx(engine, backend), remote: false, takesHoldersAllowList: undefined } as OperationContext,
       { slug: 'notes/hidden-private', group: 'page', type: UNKNOWN_TYPE });

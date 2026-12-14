@@ -35,6 +35,7 @@ parityTest('source creation reports duplicate id and name constraints without dr
 });
 parityTest('source creation preserves SQL acceptance of source IDs outside the native record grammar', {
   methods: ['insertSource'],
+  declines: [{ member: 'insertSource', option: 'a source ID outside the native source-record grammar' }],
 }, async (engine, backend) => {
   const row = { id: 'Bad Id', name: 'SQL-only source ID', local_path: null, config: {} };
   if (backend === 'rust') {
