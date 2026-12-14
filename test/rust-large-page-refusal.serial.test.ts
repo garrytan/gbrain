@@ -15,10 +15,11 @@
  *    page that grows over 1 MiB keeps its old body; an import a second process sends to the brain's owner fails only
  *    that file too (the owner socket keeps the named refusal); the boundary sits at 1048576 bytes (inline at, refused
  *    above); a refused page prints no content-sanity size line while a stored page over the warn threshold does; a
- *    large page with a Facts fence refuses by name too; PGLite and Postgres still import the same folder whole and
- *    still print the size line for the large page.
+ *    page with a Takes fence is judged after fence repair (stored when repair brings it to 1 MiB, refused by name with
+ *    no size line when it stays over); PGLite and Postgres still import the same folder whole and still print the
+ *    size line for the large page.
  * 2. Fails when: the large-page refusal stops the import engine-wide again, the guard moves after a write or after a
- *    raw read, the size warning prints for a page the guard refuses, the owner socket drops the named refusal, another capability refusal is turned into a per-file
+ *    raw read, the size warning prints for a page the guard refuses, the early refusal judges a body before fence repair, the owner socket drops the named refusal, another capability refusal is turned into a per-file
  *    failure, or a SQL engine stops storing large pages.
  * 3. Existing coverage: test/import-capability-refusal.test.ts pins the engine-wide stop for other refusals on a
  *    stand-in; nothing ran the real Rust engine over a large page.
@@ -211,19 +212,38 @@ describe('Rust brain: a page over 1 MiB fails only its own file', () => {
     expect(await heldSlugs(brain)).toEqual(['notes/mid']);
   }, 300_000);
 
-  withAddon('a page over 1 MiB with a Facts fence fails only its own file, by name', async () => {
-    const fence = ['', '## Facts', '', '<!--- gbrain:facts:begin -->',
-      '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |',
-      '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|',
-      '| 1 | Acme Example ARR was 100 units | fact | 1.0 | private | medium | 2026-01-01 |  | test |  |',
-      '<!--- gbrain:facts:end -->'].join('\n');
-    const content = `---\ntype: note\ntitle: Facts\n---\n${textOfBytes(LARGE, 'Facts')}\n${fence}\n`;
-    const parsed = parseMarkdown(content, 'notes/facts.md');
+  withAddon('a page with a Takes fence that fence repair brings to 1 MiB or less is stored, and only then prints its size line', async () => {
+    // Tier 1 rewrites the kind `recommendation` to `take` (10 bytes fewer) after the size gate: the early refusal must not
+    // judge the body before that repair, and the "stored" line must still print once the page is stored.
+    const fence = (kind: string) => ['## Takes', '', '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
+      '|---|-------|------|-----|--------|-------|--------|', `| 1 | Widget Co will grow | ${kind} | world | 0.7 | 2026-01 | test |`, '<!--- gbrain:takes:end -->'].join('\n');
+    const pre = MiB + 4;
+    const filler = textOfBytes(pre - Buffer.byteLength(`\n${fence('recommendation')}`), 'Takes');
+    const content = `---\ntype: note\ntitle: Takes\n---\n${filler}\n${fence('recommendation')}\n`;
+    const parsed = parseMarkdown(content, 'notes/takes.md');
+    expect(Buffer.byteLength(parsed.compiled_truth) + Buffer.byteLength(parsed.timeline ?? '')).toBe(pre);
+    const brain = makeRustBrain('takes-shrink');
+    const run = await importJson(brain, folder('takes-shrink-src', { a: small('a'), takes: content }));
+    expect(run.exitCode, run.stdout + run.stderr).toBe(0);
+    expect(run.json, run.stdout).toMatchObject({ imported: 2, errors: 0 });
+    expect(run.stderr.split(`[gbrain] content-sanity warn: notes/takes (${pre} bytes) — exceeds warn threshold; stored and searchable, no action needed\n`).length).toBe(2);
+    expect(await heldSlugs(brain)).toEqual(['notes/a', 'notes/takes']);
+    const got = await cli(brain, ['get', 'notes/takes']);
+    expect(got.exitCode, got.stderr).toBe(0);
+    expect(got.stdout).toContain(`${filler}\n${fence('take')}`);
+  }, 300_000);
+
+  withAddon('a page with a Takes fence still over 1 MiB after fence repair fails only its own file, with no size line', async () => {
+    const fence = ['## Takes', '', '<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
+      '|---|-------|------|-----|--------|-------|--------|', '| 1 | Widget Co will grow | take | world | 0.7 | 2026-01 | test |', '<!--- gbrain:takes:end -->'].join('\n');
+    const content = `---\ntype: note\ntitle: Takes\n---\n${textOfBytes(LARGE, 'Takes')}\n${fence}\n`;
+    const parsed = parseMarkdown(content, 'notes/takes.md');
     const bytes = Buffer.byteLength(parsed.compiled_truth) + Buffer.byteLength(parsed.timeline ?? '');
-    const brain = makeRustBrain('facts');
-    const run = await importJson(brain, folder('facts-src', { a: small('a'), facts: content }));
+    const brain = makeRustBrain('takes-over');
+    const run = await importJson(brain, folder('takes-over-src', { a: small('a'), takes: content }));
     expect(run.exitCode, run.stdout + run.stderr).toBe(1);
-    expect(run.json, run.stdout).toMatchObject({ status: 'partial', imported: 1, errors: 1, failures: [{ path: 'notes/facts.md', error: refusalText('notes/facts', bytes) }] });
+    expect(run.json, run.stdout).toMatchObject({ status: 'partial', imported: 1, errors: 1, failures: [{ path: 'notes/takes.md', error: refusalText('notes/takes', bytes) }] });
+    expect(run.stderr).not.toMatch(/content-sanity[^\n]*notes\/takes/);
     expect(await heldSlugs(brain)).toEqual(['notes/a']);
   }, 300_000);
 
