@@ -1,0 +1,3 @@
+3dd317a98743a4a9dca2b77ecd14402f7873b85d9c81734df58e7662bd1ef61c  src/core/persistence/consumer.ts
+2c66afcf885ae1df0c9e5a1792fcefa855c9c578f574c73d699d079f83bf8d5a  src/shadow/follow.ts
+5cc64e18d51bc56bb7e96b49a29ff84bc8abbf9b88e4e168f12a258be285c760  src/shadow/write-capture.ts

@@ -1,0 +1,5 @@
+init rc=0
+put rc=10 secs=39
+get rc=1
+renew refusals: 3
+home /var/tmp/gbrain-long-GEX4

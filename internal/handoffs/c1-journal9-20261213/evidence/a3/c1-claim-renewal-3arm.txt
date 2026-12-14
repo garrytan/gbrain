@@ -1,0 +1,21 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-claim-renewal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) the frozen statement is the member's statement and the 02e7acf5c5 consumer's [0.31ms]
+(pass) the member sends the 02e7acf5c5 call's text, parameters and signal, for the heartbeat and the stamp, held or not [0.50ms]
+(pass) claim renewal SQL pglite: the engine's member sends the 02e7acf5c5 statement and parameters on the consumer's lane [99.20ms]
+(pass) claim renewal SQL postgres: the engine's member sends the 02e7acf5c5 statement and parameters on the consumer's lane [66.32ms]
+(pass) a preparation that outlives several renewal intervals commits on every arm, with every renewal held [933.86ms]
+(pass) PGLite follower: each renewal through the member has the raw renewal's effect on both plans, at both call sites [70.69ms]
+(pass) write family and bookkeeping: the member is named and skipped as the 02e7acf5c5 raw renewal was [1.42ms]
+[pglite arm] test/engine-parity/c1-claim-renewal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-claim-renewal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-claim-renewal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 7 pass
+ 0 fail
+ 60 expect() calls
+Ran 7 tests across 1 file. [5.35s]

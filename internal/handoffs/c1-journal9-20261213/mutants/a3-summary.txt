@@ -1,0 +1,16 @@
+M1-consumer-reverted rc=1  6 pass  1 fail 
+  M1-consumer-reverted: (fail) a preparation that outlives several renewal intervals commits on every arm, with every renewal held [8506.73ms]
+M2-stamp-reverted rc=1  6 pass  1 fail 
+  M2-stamp-reverted: (fail) a preparation that outlives several renewal intervals commits on every arm, with every renewal held [938.39ms]
+M3a-follow-census-removed rc=1  15 pass  5 fail 
+  M3a-follow-census-removed: (fail) PGLite follower: each renewal through the member has the raw renewal's effect on both plans, at both call sites [70.11ms]
+  M3a-follow-census-removed: (fail) write family and bookkeeping: the member is named and skipped as the 02e7acf5c5 raw renewal was [0.26ms]
+  M3a-follow-census-removed: (fail) Postgres delegates of the journal bookkeeping members > the cases cover exactly the listed members [0.26ms]
+  M3a-follow-census-removed: (fail) Postgres delegates of the journal bookkeeping members > renewWriteClaim sends only the statements its census names, and writes only the tables the follower publishes for it [0.11ms]
+  M3a-follow-census-removed: (fail) Postgres delegates of the journal bookkeeping members > renewWriteClaim: each renewal through the member has the raw renewal's follower effect on both plans, at both call sites [10.51ms]
+M3b-statements-census-removed rc=1  15 pass  5 fail 
+  M3b-statements-census-removed: (fail) the frozen statement is the member's statement and the 02e7acf5c5 consumer's [0.41ms]
+  M3b-statements-census-removed: (fail) PGLite follower: each renewal through the member has the raw renewal's effect on both plans, at both call sites [68.04ms]
+  M3b-statements-census-removed: (fail) write family and bookkeeping: the member is named and skipped as the 02e7acf5c5 raw renewal was [0.27ms]
+  M3b-statements-census-removed: (fail) Postgres delegates of the journal bookkeeping members > renewWriteClaim sends only the statements its census names, and writes only the tables the follower publishes for it [0.10ms]
+  M3b-statements-census-removed: (fail) Postgres delegates of the journal bookkeeping members > renewWriteClaim: each renewal through the member has the raw renewal's follower effect on both plans, at both call sites [10.19ms]

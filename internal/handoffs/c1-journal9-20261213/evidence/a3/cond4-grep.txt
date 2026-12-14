@@ -1,0 +1,53 @@
+== 1. Where relation-item reasons are produced (src) ==
+src/shadow/follow.ts:50:      items.push({ kind: 'relation', relation: w.relation, reason: 'journal_bookkeeping' });
+src/shadow/follow.ts:348:  const items = mergeItems(sqlWrites(sql).map((w): Invalidation => (w.kind === 'relation' ? { kind: 'relation', relation: w.relation, reason: 'raw_sql' } : { kind: 'invalid', reason: w.reason })));
+src/core/published-works/errors.ts:194:    { reason: 'raw_sql', docs: 'docs/ENGINES.md#the-rust-engine-shell' },
+== 2. Modules that import the Invalidation type or the follower sink ==
+src/shadow/follow-child.ts
+src/shadow/follower.ts
+src/shadow/checks.ts
+src/shadow/follow.ts
+src/shadow/reconcile.ts
+src/shadow/invalidations.ts
+src/shadow/attach.ts
+src/shadow/mirror.ts
+src/core/facts/withdrawal.ts
+== 3. Every read of .reason in those shadow modules ==
+src/shadow/follower.ts:36:  item.kind === 'invalid' ? !(item.reason.startsWith(UNMAPPED) && bookkeepingMember(item.reason.slice(UNMAPPED.length))) : COMPARED_RELATIONS.has(item.relation);
+src/shadow/follower.ts:414:      if (item.kind === 'invalid') { this.reads.clear(); this.invalidate(`invalid:${item.reason}`); }
+src/shadow/follow.ts:348:  const items = mergeItems(sqlWrites(sql).map((w): Invalidation => (w.kind === 'relation' ? { kind: 'relation', relation: w.relation, reason: 'raw_sql' } : { kind: 'invalid', reason: w.reason })));
+src/shadow/follow.ts:372:  if (!items.some((i) => i.kind === 'relation' && i.reason === 'pre_read_busy')) return items;
+src/shadow/invalidations.ts:50:    if (item.kind === 'invalid') { out.set(`i\u0000${item.reason}`, item); continue; }
+== 4. Serialization of items/batches in follower/follow/invalidations ==
+src/shadow/follower.ts:332:    if ((queued !== this.sentQueued || held !== this.sentHeld) && this.send({ t: 'depth', queued, held_from: held })) { this.sentQueued = queued; this.sentHeld = held; }
+src/shadow/follower.ts:369:    const sent = this.send({ t: 'watermark', valid: false, reason, ...(relation ? { relation } : {}), ...(relation && committedAt !== undefined ? { committed_at: committedAt } : {}) });
+src/shadow/follower.ts:375:  private send(message: Record<string, unknown>): boolean {
+src/shadow/follower.ts:376:    try { return this.o.send(JSON.stringify(message) + '\n'); } catch { return false; }
+src/shadow/follower.ts:399:    if (this.pendingInvalid && this.send({ t: 'watermark', valid: false, reason: this.pendingInvalid })) this.pendingInvalid = null;
+src/shadow/follower.ts:478:        for (const key of item.before_keys ?? []) wanted.set(JSON.stringify(key), key);
+src/shadow/follower.ts:479:        if (item.deletes) { const key = rp.key.map((k) => item.selector[k]!); wanted.set(JSON.stringify(key), key); } // gone from the primary: deleted from the store
+src/shadow/follower.ts:513:    for (const row of found.values()) tuples.set(JSON.stringify(row.key), row.key);
+src/shadow/follower.ts:514:    const entries = [...tuples.values()].map((tuple) => ({ tuple, sort: sortKey(read.key, tuple).toString('hex'), row: found.get(JSON.stringify(tuple)) }))
+src/shadow/follower.ts:533:      if (this.send(message)) { this.sentQueued = message.queued; this.sentHeld = message.held_from; return true; }
+src/shadow/follower.ts:541:      bytes += entry.row ? JSON.stringify(entry.row.values).length : 64;
+src/shadow/follower.ts:578:    this.sendRows(batch, rp, read, nextGeneration(), new Map([[JSON.stringify(row.key), row]]), new Map(), held, false, false);
+src/shadow/follower.ts:590:    for (const key of keys) rows.set(JSON.stringify(key), hiddenMark(read, key));
+src/shadow/follower.ts:616:        into.set(JSON.stringify(key), { key, values, ...(r.fp0 != null ? { fp: [r.fp0, r.fp1 as string] as FingerprintPair } : {}) });
+src/shadow/invalidations.ts:42:  `${relation}\u0000${JSON.stringify(Object.entries(selector).sort(([a], [b]) => (a < b ? -1 : 1)))}`;
+src/shadow/invalidations.ts:58:      const have = new Set((seen.before_keys ?? []).map((k) => JSON.stringify(k)));
+src/shadow/invalidations.ts:59:      const added = item.before_keys.filter((k) => !have.has(JSON.stringify(k)));
+== 5. Persisted writers (ledger, fault, evidence, watermark/follow-status, tally) referencing journal_bookkeeping/raw_sql item reasons ==
+src/shadow/follow.ts:50:      items.push({ kind: 'relation', relation: w.relation, reason: 'journal_bookkeeping' });
+== 6. CLI engine shadow / MCP surfaces ==
+(no matches above = none)
+== 7. follower.ts send sites (what goes to the child) ==
+376:    try { return this.o.send(JSON.stringify(message) + '\n'); } catch { return false; }
+
+== Analysis (condition 4) ==
+- Relation-item reasons are made only in follow.ts:50 (journal_bookkeeping, typed census members) and follow.ts:348 (raw_sql, executeRaw/executeRawDirect).
+- Readers of an item's reason: invalidations.ts:50 and follower.ts:36/414 read it only for kind 'invalid'; follow.ts:372 wholeIfBusy tests only for 'pre_read_busy' (neither value). mergeItems keys relation items by relation alone.
+- The follower's only output is follower.ts:376 send(): watermark lines carry reason 'relation_dirty' / 'invalid:<reason>' / queue reasons, never a relation item's reason; depth lines and row lines carry none.
+- No ledger (child.ts), fault (appendFault), evidence, watermark/follow-status file, write tally, `gbrain engine shadow` CLI/JSON, or MCP code names 'journal_bookkeeping'; raw_sql appears in none of those shadow files (its only other src use is published-works/errors.ts, a capability name unrelated to the follower).
+- Test proof: c1-claim-renewal (PGLite) and e2e shadow-journal-bookkeeping-delegates (Postgres) assert the follower effect (sent lines, dirty marks, losses, pageLinkWrites, lost-after-close) is equal and contains neither string.
+- Related, not an item reason: the sampler's write line `op` changes from executeRawDirect to renewWriteClaim, but write-compare-child.ts:175 books a capability_missing line by family only (persistence_requests both ways). In a transaction scope the sampler log tags the member 'bookkeeping' (write-capture.ts:412 skips it in judge), while raw executeRawDirect had no tag; the consumer never renews inside a sampled transaction (heartbeat timer and stamp run at the root engine), so no persisted outcome changes.
+Conclusion: the reason reaches no persisted row and no output. No evidence-epoch reset needed.

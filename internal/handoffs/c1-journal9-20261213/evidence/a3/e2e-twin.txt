@@ -1,0 +1,25 @@
+bun test v1.4.5 (a7733435c)
+
+test/e2e/shadow-journal-bookkeeping-delegates.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Postgres delegates of the journal bookkeeping members > the cases cover exactly the listed members [0.32ms]
+(pass) Postgres delegates of the journal bookkeeping members > declarePersistence sends only the statements its census names, and writes only the tables the follower publishes for it [0.61ms]
+(pass) Postgres delegates of the journal bookkeeping members > lockPersistenceCounters sends only the statements its census names, and writes only the tables the follower publishes for it [0.34ms]
+(pass) Postgres delegates of the journal bookkeeping members > completeWriteRow sends only the statements its census names, and writes only the tables the follower publishes for it [3.38ms]
+(pass) Postgres delegates of the journal bookkeeping members > insertPublicationEffects sends only the statements its census names, and writes only the tables the follower publishes for it [0.36ms]
+(pass) Postgres delegates of the journal bookkeeping members > completeEffectRow sends only the statements its census names, and writes only the tables the follower publishes for it [0.41ms]
+(pass) Postgres delegates of the journal bookkeeping members > setEffectTransactionLimits sends only the statements its census names, and writes only the tables the follower publishes for it [0.10ms]
+(pass) Postgres delegates of the journal bookkeeping members > lockEffectGuard sends only the statements its census names, and writes only the tables the follower publishes for it [0.15ms]
+(pass) Postgres delegates of the journal bookkeeping members > lockEffectClaimRow sends only the statements its census names, and writes only the tables the follower publishes for it [0.10ms]
+(pass) Postgres delegates of the journal bookkeeping members > renewWriteClaim sends only the statements its census names, and writes only the tables the follower publishes for it [0.36ms]
+(pass) Postgres delegates of the journal bookkeeping members > renewWriteClaim: each renewal through the member has the raw renewal's follower effect on both plans, at both call sites [45.17ms]
+(pass) Postgres delegates of the journal bookkeeping members > the recorder sees a statement a delegate adds, in and out of a transaction, and the census check rejects it [2.23ms]
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) PostgresEngine.onCheckout on a connected engine > registers a listener, sends no statement, and the unsubscribe removes the listener [2687.02ms]
+
+ 13 pass
+ 0 fail
+ 223 expect() calls
+Ran 13 tests across 1 file. [9.71s]

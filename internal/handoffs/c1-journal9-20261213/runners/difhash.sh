@@ -1,0 +1,2 @@
+# Tree hash of tracked+untracked work (excluding ignored), via a temporary index; stable across commit.
+cd /code/wt-c1-journal && T=$(mktemp /var/tmp/idx.XXXX) && cp .git 2>/dev/null; GI=$(git rev-parse --git-dir)/index; cp "$GI" $T; GIT_INDEX_FILE=$T git add -A . >/dev/null 2>&1; echo "tree $(GIT_INDEX_FILE=$T git write-tree) diff $(GIT_INDEX_FILE=$T git diff --cached HEAD | sha256sum | cut -c1-16)"; rm -f $T

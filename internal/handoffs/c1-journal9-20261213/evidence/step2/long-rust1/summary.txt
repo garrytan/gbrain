@@ -1,0 +1,5 @@
+init rc=0
+put rc=0 secs=14
+get rc=1
+renew refusals: 2
+home /var/tmp/gbrain-long-0HjA
