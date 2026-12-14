@@ -1,9 +1,9 @@
 /**
- * Carbon round-3 read surfaces: `search_exact` snippets, the entity-card and
- * reflex-pointer synopses, the proactive brief's edit narrative, the `query`
- * image-similarity branch and the keyword match count must not disclose (or
- * confirm) text from a cited page a remote caller cannot read. Every caller
- * who can read both pages keeps the exact current bytes.
+ * Read surfaces that quote page text: `search_exact` snippets (including past
+ * its snippet cap), the `query` image-similarity branch and the keyword match
+ * count must not disclose (or confirm) text from a cited page a remote caller
+ * cannot read. Every caller who can read both pages keeps the exact current
+ * bytes.
  */
 import { beforeAll, afterAll, expect, mock, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -23,12 +23,9 @@ const UNLISTED = 'unlisted-example';
 const HIDDEN = 'notes/citation-private';
 const PARENT = 'people/citation-parent';
 const OVERFLOW_PARENT = 'people/citation-exact-overflow-parent';
-const BRIEF_PARENT = 'people/citation-brief-parent';
-const REFLEX_PARENT = 'people/citation-reflex-parent';
 const IMAGE_PARENT = 'photos/citation-image';
 const SECRET = 'canary-hidden-citation-text';
 const DETAIL = 'canary-hidden-citation-detail';
-const SECRET_BRIEF = 'canary-hidden-brief-text';
 const CONTROL = 'canary-public-control';
 const PHRASE = 'phraseword';
 
@@ -111,22 +108,6 @@ for (const kind of testBackends()) {
       ...hiddenSnippets.map((text, chunk_index) => ({ chunk_index, chunk_text: text, chunk_source: 'compiled_truth' as const, token_count: 40 })),
       { chunk_index: 3, chunk_text: `public overflow ${PHRASE} witness`, chunk_source: 'compiled_truth', token_count: 40 },
     ]);
-
-    // The brief's edit arm reports the narrative lines a newest revision added: a revision that adds the
-    // citation bullet is the leak, so this page gains it in its second version.
-    await engine.putPage(BRIEF_PARENT, {
-      type: 'person', title: 'Brief citation parent', compiled_truth: '# Brief page\n\npublic brief lead.', timeline: '', frontmatter: {},
-    }, { sourceId: 'default' });
-    await engine.createVersion(BRIEF_PARENT, { sourceId: 'default' });
-    await engine.putPage(BRIEF_PARENT, {
-      type: 'person', title: 'Brief citation parent', compiled_truth: `# Brief page\n\npublic brief lead.\n\nA fresh public line for round three.\n\n## Citation section\n\n- **2025-06-18** | ${HIDDEN} — ${SECRET_BRIEF}\n  ${DETAIL} brief`, timeline: '', frontmatter: {},
-    }, { sourceId: 'default' });
-
-    // The reflex resolver's arms and activation reads answer from plain page rows (retrieval-reflex-row-order
-    // seeds the same way), so the pointer fixture is a direct row.
-    await engine.executeRaw(
-      `INSERT INTO pages (source_id, slug, type, title, compiled_truth) VALUES
-        ('default', '${REFLEX_PARENT}', 'person', 'Citation Parent', $1)`, [`${CITATION}\n\npublic reflex lead line.`]);
 
     // The image-similarity branch reads the page's chunks directly, citation text included.
     const vec = new Float32Array(1024).map((_, i) => (i + 500) / 1024);
@@ -217,7 +198,4 @@ for (const kind of testBackends()) {
     expect(denied.text).not.toContain(SECRET);
     expect(denied.text).not.toContain(DETAIL);
   }, 180_000);
-
-
-
 }

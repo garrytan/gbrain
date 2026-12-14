@@ -50,9 +50,7 @@ async function readLimited(engine: BrainEngine, hideSourceMentions?: 'read' | 'a
     timeline: await engine.getTimeline(ENTITY, opts),
     day: await engine.getTimelineForDate('2026-06-10', opts),
     since: await engine.getSince('2026-06-10', opts),
-    // getOnThisDay's public input type predates hideSourceMentions, but the
-    // shared timeline member accepts the Chronicle option at runtime.
-    onThisDay: await engine.getOnThisDay({ ...opts, date: '2027-06-10' } as never),
+    onThisDay: await engine.getOnThisDay({ ...opts, date: '2027-06-10' }),
   };
 }
 

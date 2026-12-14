@@ -2365,7 +2365,7 @@ export class PGLiteEngine implements BrainEngine {
     return timelineImpl.getSince(unscopedExecutor(this.engineSql, 'timeline: unscoped on master (EO4 inventory)'), date, opts);
   }
 
-  async getOnThisDay(opts?: PageReadScope & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]> {
+  async getOnThisDay(opts?: ChronicleTimelineOpts & { date?: string; limit?: number }): Promise<ChronicleTimelineRow[]> {
     return timelineImpl.getOnThisDay(unscopedExecutor(this.engineSql, 'timeline: unscoped on master (EO4 inventory)'), opts);
   }
 
