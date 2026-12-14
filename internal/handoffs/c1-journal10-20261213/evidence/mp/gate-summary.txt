@@ -1,0 +1,9 @@
+gate rc=0
+typecheck rc=0
+silent rc=0
+regen rc=0
+guards rc=0
+verify rc=0
+FILES 181 TOTALS {'pass': 2823, 'fail': 0, 'skip': 6, 'todo': 1} NONZERO []
+tree b346d8c692866597b9b8c781a3b56b9b54487330 diff cbb4bf935031dec6
+tree b346d8c692866597b9b8c781a3b56b9b54487330 diff cbb4bf935031dec6

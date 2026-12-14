@@ -1,0 +1,75 @@
+== control
+RC test/engine-parity/c1-memory-proposal-upkeep.test.ts 0  12 pass  0 fail 
+RC test/rust-engine-member-access.test.ts 0  5 pass  0 fail 
+RC digests-check 0
+== Mall memory-proposals.ts at d1c32ccd73
+RC test/engine-parity/c1-memory-proposal-upkeep.test.ts 1  7 pass  5 fail 
+(fail) the frozen statements are the d1c32ccd73 literals, and the SQL members send them verbatim [0.50ms]
+(fail) every statement that writes memory_proposals is a SQL member or raw SQL, and no Rust crate names the table [139.44ms]
+(fail) memory proposal upkeep SQL pglite: expires, purges and lists as the old pass did, with no executeRaw [101.01ms]
+(fail) memory proposal upkeep SQL postgres: expires, purges and lists as the old pass did, with no executeRaw [56.28ms]
+(fail) engine parity: memory proposal upkeep on a Rust brain > upkeep runs on every arm; a store-made Rust brain answers none expired, waiting or purged [128.09ms]
+RC test/rust-engine-member-access.test.ts 0  5 pass  0 fail 
+RC digests-check 0
+== Mexpire expiry raw
+RC test/engine-parity/c1-memory-proposal-upkeep.test.ts 1  7 pass  5 fail 
+(fail) the frozen statements are the d1c32ccd73 literals, and the SQL members send them verbatim [0.42ms]
+(fail) every statement that writes memory_proposals is a SQL member or raw SQL, and no Rust crate names the table [138.43ms]
+(fail) memory proposal upkeep SQL pglite: expires, purges and lists as the old pass did, with no executeRaw [105.38ms]
+(fail) memory proposal upkeep SQL postgres: expires, purges and lists as the old pass did, with no executeRaw [58.66ms]
+(fail) engine parity: memory proposal upkeep on a Rust brain > upkeep runs on every arm; a store-made Rust brain answers none expired, waiting or purged [121.52ms]
+RC test/rust-engine-member-access.test.ts 0  5 pass  0 fail 
+RC digests-check 0
+== Mlist waiting list raw
+RC test/engine-parity/c1-memory-proposal-upkeep.test.ts 1  8 pass  4 fail 
+(fail) the frozen statements are the d1c32ccd73 literals, and the SQL members send them verbatim [0.48ms]
+(fail) memory proposal upkeep SQL pglite: expires, purges and lists as the old pass did, with no executeRaw [96.76ms]
+(fail) memory proposal upkeep SQL postgres: expires, purges and lists as the old pass did, with no executeRaw [62.38ms]
+(fail) engine parity: memory proposal upkeep on a Rust brain > upkeep runs on every arm; a store-made Rust brain answers none expired, waiting or purged [130.68ms]
+RC test/rust-engine-member-access.test.ts 0  5 pass  0 fail 
+RC digests-check 0
+== Mpurge purge raw
+RC test/engine-parity/c1-memory-proposal-upkeep.test.ts 1  7 pass  5 fail 
+(fail) the frozen statements are the d1c32ccd73 literals, and the SQL members send them verbatim [0.50ms]
+(fail) every statement that writes memory_proposals is a SQL member or raw SQL, and no Rust crate names the table [139.74ms]
+(fail) memory proposal upkeep SQL pglite: expires, purges and lists as the old pass did, with no executeRaw [91.67ms]
+(fail) memory proposal upkeep SQL postgres: expires, purges and lists as the old pass did, with no executeRaw [63.14ms]
+(fail) engine parity: memory proposal upkeep on a Rust brain > upkeep runs on every arm; a store-made Rust brain answers none expired, waiting or purged [122.77ms]
+RC test/rust-engine-member-access.test.ts 0  5 pass  0 fail 
+RC digests-check 0
+== Mmap members.ts at d1c32ccd73
+RC test/engine-parity/c1-memory-proposal-upkeep.test.ts 0  12 pass  0 fail 
+RC test/rust-engine-member-access.test.ts 0  5 pass  0 fail 
+RC digests-check 1
+== Madapters write-misc.ts at d1c32ccd73
+RC test/engine-parity/c1-memory-proposal-upkeep.test.ts 1  4 pass  8 fail 
+(fail) engine parity: memory proposal upkeep on a Rust brain > upkeep runs on every arm; a store-made Rust brain answers none expired, waiting or purged [95.20ms]
+(fail) engine parity: memory proposal upkeep on a Rust brain > every proposal write refuses on a Rust brain before anything runs, so a Rust brain never holds a proposal [27.95ms]
+(fail) the Rust adapters on a seeded copy > expireMemoryProposals: a seeded copy refuses engine_capability_missing after the store round trip [0.25ms]
+(fail) the Rust adapters on a seeded copy > expireMemoryProposals: a store-made brain answers 0 [0.10ms]
+(fail) the Rust adapters on a seeded copy > listAwaitingMemoryProposals: a seeded copy refuses engine_capability_missing after the store round trip [0.05ms]
+(fail) the Rust adapters on a seeded copy > listAwaitingMemoryProposals: a store-made brain answers [] [0.03ms]
+RC test/rust-engine-member-access.test.ts 1  4 pass  1 fail 
+(fail) Rust engine member access > every listed member is a served member of the engine [2.35ms]
+RC digests-check 1
+== Mseeded seeded-copy refusal removed
+RC test/engine-parity/c1-memory-proposal-upkeep.test.ts 1  6 pass  6 fail 
+(fail) the Rust adapters on a seeded copy > expireMemoryProposals: a seeded copy refuses engine_capability_missing after the store round trip [0.39ms]
+(fail) the Rust adapters on a seeded copy > expireMemoryProposals: a store-made brain answers 0 [0.12ms]
+(fail) the Rust adapters on a seeded copy > listAwaitingMemoryProposals: a seeded copy refuses engine_capability_missing after the store round trip [0.05ms]
+(fail) the Rust adapters on a seeded copy > listAwaitingMemoryProposals: a store-made brain answers [] [0.04ms]
+(fail) the Rust adapters on a seeded copy > purgeMemoryProposals: a seeded copy refuses engine_capability_missing after the store round trip [0.05ms]
+(fail) the Rust adapters on a seeded copy > purgeMemoryProposals: a store-made brain answers 0 [0.04ms]
+RC test/rust-engine-member-access.test.ts 0  5 pass  0 fail 
+RC digests-check 1
+== Maccess member-access.ts at d1c32ccd73
+RC test/engine-parity/c1-memory-proposal-upkeep.test.ts 0  12 pass  0 fail 
+RC test/rust-engine-member-access.test.ts 1  4 pass  1 fail 
+(fail) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.90ms]
+RC digests-check 0
+== Mdigest adapter-digests at d1c32ccd73
+RC test/engine-parity/c1-memory-proposal-upkeep.test.ts 0  12 pass  0 fail 
+RC test/rust-engine-member-access.test.ts 0  5 pass  0 fail 
+RC digests-check 1
+ 9 files changed, 61 insertions(+), 16 deletions(-)
+== end
