@@ -15,6 +15,11 @@
  *    access_control) updates the standing issue and its body names the capability; a seed refused on any other
  *    capability, or with no capability named, opens a new issue.
  *    Regression: the real CI seed refusals (raw_sql on CLI, access_control on MCP) opening a new issue every night.
+ * 5. Protects: a run whose one failure is the Rust import refused on a missing capability comments on the
+ *    lowest-numbered OPEN pre-gate issue filed for that same refusal, or opens one issue that the next identical run
+ *    comments on; the same refusal beside any other failure still opens a new issue, and a closed issue is never
+ *    updated or commented on.
+ *    Regression: the replaceDerivedAliases (pages) import refusal opening a duplicate issue every night (Dec 11-13).
  * Existing coverage: none; the script is new.
  */
 import { describe, expect, test } from 'bun:test';
@@ -289,5 +294,97 @@ describe('engine pre-gate issue routing', () => {
     const watch = loadYaml(readFileSync(join(ROOT, '.github/workflows/nightly-watch.yml'), 'utf8')) as { on: { workflow_run: { workflows: string[] } } };
     expect(watch.on.workflow_run.workflows).not.toContain('Engine pre-gate nightly');
     expect(readFileSync(join(ROOT, '.github/nightly-known-red.tsv'), 'utf8')).not.toContain('Engine pre-gate');
+  });
+});
+
+/** The import refusal master's scheduled runs report since the Rust engine moved past persistence_journal. */
+const ALIAS_REFUSAL = "the brain did not work: import refuse: engine_capability_missing: This brain's engine does not support replaceDerivedAliases yet (it needs the pages capability), so nothing ran.";
+/** A run whose one failure is a Rust import refused on a capability (PGLite, Postgres and the Rust verb suites clean). */
+const importRefusedRun = (detail = ALIAS_REFUSAL): RunFacts => {
+  const r = knownReport();
+  return knownRun({ ...r, rust: { status: 'fail', detail } });
+};
+/** The body the router wrote for such a run on Dec 11, 12 and 13 (issues 11432, 11503, 11688). */
+const trackerBody = (detail = ALIAS_REFUSAL) => [
+  'Scheduled run: https://github.com/garrytan/gbrain/actions/runs/48747975758', '', `Rust: fail. ${detail}`, '',
+  'The report does not show a run that failed only on the known Rust gap:', '', `- Rust: fail: ${detail}`, '',
+  "The report is in the run's `engine-pregate` artifact. Re-check: `gh workflow run engine-pregate-nightly.yml --ref master`.",
+].join('\n');
+const redIssue = (number: number, state: 'open' | 'closed', body = trackerBody()): Issue =>
+  ({ number, title: `Nightly red: Engine pre-gate nightly (run ${number})`, state, body, labels: [{ name: 'nightly-red' }, { name: 'agent-filed' }, { name: 'engine-pregate' }] }) as Issue;
+
+/** A GitHub stand-in that keeps the issues it holds and serves label listings, closed issues included when the API
+ * would leave them out, so the router's own state check is what keeps a closed issue untouched. */
+function issueStore(issues: Issue[]) {
+  const all = [...issues];
+  const calls: Array<{ method: string; path: string; body?: Record<string, unknown> }> = [];
+  const client: GitHubClient = {
+    async request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<T> {
+      calls.push({ method, path, body: body as Record<string, unknown> });
+      const label = /[?&]labels=([^&]+)/.exec(path)?.[1];
+      if (method === 'GET' && label) return all.filter(i => (i.labels ?? []).some(l => (typeof l === 'string' ? l : l.name) === decodeURIComponent(label))) as T;
+      if (method === 'POST' && path === 'repos/{repo}/issues') {
+        const b = body as { title: string; body: string; labels: string[] };
+        const made = { number: 12000 + all.length, title: b.title, body: b.body, state: 'open', labels: b.labels.map(name => ({ name })) } as Issue;
+        all.push(made);
+        return made as T;
+      }
+      if (method === 'GET') throw new Error(`unexpected GET ${path}`);
+      return {} as T;
+    },
+  };
+  const created = () => calls.filter(c => c.method === 'POST' && c.path === 'repos/{repo}/issues').map(c => String(c.body!.title));
+  const commented = () => calls.filter(c => c.method === 'POST' && c.path.endsWith('/comments')).map(c => Number(/issues\/(\d+)\/comments$/.exec(c.path)![1]));
+  const patched = () => calls.filter(c => c.method === 'PATCH').map(c => c.path);
+  const touched = (n: number) => calls.some(c => c.method !== 'GET' && new RegExp(`issues/${n}(/|$)`).test(c.path));
+  return { client, calls, created, commented, patched, touched };
+}
+
+describe('engine pre-gate issue routing: one open issue per repeated Rust import refusal', () => {
+  test('a closed issue is never updated or commented on, on either path', async () => {
+    // Same body as the open tracker, closed as not planned (11317) and as a duplicate (11381).
+    const s = issueStore([redIssue(11317, 'closed'), redIssue(11381, 'closed')]);
+    const filed = await fileIssue(s.client, importRefusedRun(), 7, REPO);
+    expect(filed.action).toBe('create');
+    expect([s.touched(11317), s.touched(11381)]).toEqual([false, false]);
+    // A closed known-red issue is not the standing issue either, even if a listing returns it.
+    const k = issueStore([{ ...standing, number: 11317, state: 'closed' }]);
+    expect((await fileIssue(k.client, knownRun(), 7, REPO)).action).toBe('create');
+    expect(k.touched(11317)).toBe(false);
+    expect(k.created()).toEqual([KNOWN_TITLE]);
+  });
+
+  test('a run refused at import on replaceDerivedAliases (pages) comments on the open tracker 11432 and opens no new issue', async () => {
+    const s = issueStore([redIssue(11317, 'closed'), redIssue(11381, 'closed'), redIssue(11432, 'open'), redIssue(11503, 'open'), redIssue(11688, 'open')]);
+    const filed = await fileIssue(s.client, importRefusedRun(), 49100000000, REPO);
+    expect(filed).toMatchObject({ action: 'comment', issue: 11432 });
+    expect({ created: s.created(), patched: s.patched(), commented: s.commented() }).toEqual({ created: [], patched: [], commented: [11432] });
+    const comment = String(s.calls.find(c => c.path.endsWith('/comments'))!.body!.body);
+    expect(comment).toContain('https://github.com/garrytan/gbrain/actions/runs/49100000000');
+    expect(comment).toContain('replaceDerivedAliases');
+    // A dry run says the same and writes nothing.
+    const d = issueStore([redIssue(11432, 'open')]);
+    expect(await fileIssue(d.client, importRefusedRun(), 8, REPO, true)).toMatchObject({ action: 'comment', issue: 11432 });
+    expect(d.calls.filter(c => c.method !== 'GET')).toEqual([]);
+  });
+
+  test('a refusal no open issue tracks opens exactly one issue, and the next identical run comments on it', async () => {
+    const other = "the brain did not work: import refuse: engine_capability_missing: This brain's engine does not support upsertChunks yet (it needs the chunks capability), so nothing ran.";
+    const s = issueStore([redIssue(11432, 'open')]);
+    const first = await fileIssue(s.client, importRefusedRun(other), 7, REPO);
+    expect(first.action).toBe('create');
+    expect(s.created()).toEqual(['Nightly red: Engine pre-gate nightly (run 7)']);
+    const second = await fileIssue(s.client, importRefusedRun(other), 8, REPO);
+    expect(second).toMatchObject({ action: 'comment', issue: first.issue });
+    expect({ created: s.created().length, commented: s.commented(), touched11432: s.touched(11432) }).toEqual({ created: 1, commented: [first.issue!], touched11432: false });
+  });
+
+  test('the same refusal next to any other failure still opens a new issue every time', async () => {
+    const r = (importRefusedRun().report as ReturnType<typeof knownReport>);
+    const facts = knownRun({ ...r, engines: r.engines.map(e => (e.engine === 'postgres' ? { ...e, error: 'cli_timeout: x' } : e)) });
+    const s = issueStore([redIssue(11432, 'open')]);
+    await fileIssue(s.client, facts, 7, REPO);
+    await fileIssue(s.client, facts, 8, REPO);
+    expect({ created: s.created().length, commented: s.commented(), touched11432: s.touched(11432) }).toEqual({ created: 2, commented: [], touched11432: false });
   });
 });
