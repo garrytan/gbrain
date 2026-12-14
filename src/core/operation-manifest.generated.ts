@@ -6885,6 +6885,94 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "destructive": false
   },
   {
+    "name": "experience_find",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "retrieval",
+    "description": "Local-only problem-context search over monthly observable experience metadata (.meta.json). Callable via local CLI or local stdio MCP only; refused over remote HTTP MCP. Every returned record is marked untrusted: true (inert observation data).",
+    "scope": "read",
+    "localOnly": true,
+    "params": {
+      "source_id": {
+        "type": "string",
+        "description": "Optional source id filter (must lie within caller source scope)."
+      },
+      "harness": {
+        "type": "string",
+        "description": "Optional harness filter (openclaw, claude-code, codex, capy, hermes, opencode, muse-code, grok-bot)."
+      },
+      "text": {
+        "type": "string",
+        "description": "Problem-context terms matched against normalized tool names, error signatures, relative file paths, and repo."
+      },
+      "tool": {
+        "type": "string",
+        "description": "Filter by tool name substring (for example bash, edit, pytest)."
+      },
+      "verified_only": {
+        "type": "boolean",
+        "description": "When true, return only sessions with a clean fail->pass verification transition (never truncated/incomplete)."
+      },
+      "session_id_hash": {
+        "type": "string",
+        "description": "Optional session hash or prefix filter."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Max matching summaries (default 20, max 200)."
+      }
+    },
+    "cliHints": {
+      "name": "experience-find",
+      "hidden": true
+    },
+    "area": "insights",
+    "effect": "read",
+    "destructive": false
+  },
+  {
+    "name": "experience_inspect",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "retrieval",
+    "description": "Local-only bounded reader over sealed observable experience shards (.ndjson.zst) or quarantined redaction markers (refused: true). Callable via local CLI or local stdio MCP only; refused over remote HTTP MCP. Every returned record is marked untrusted: true.",
+    "scope": "read",
+    "localOnly": true,
+    "params": {
+      "source_id": {
+        "type": "string",
+        "description": "Optional source id filter (must lie within caller source scope)."
+      },
+      "session_id_hash": {
+        "type": "string",
+        "description": "Optional session hash or prefix to inspect."
+      },
+      "vault_ref": {
+        "type": "string",
+        "description": "Optional exact vault_ref returned by experience_find."
+      },
+      "day": {
+        "type": "string",
+        "description": "Optional UTC day filter (YYYY-MM-DD)."
+      },
+      "refused": {
+        "type": "boolean",
+        "description": "When true, return only count-only redaction quarantine gap_marker events."
+      },
+      "limit": {
+        "type": "number",
+        "description": "Max events returned (default 50, max 500)."
+      }
+    },
+    "cliHints": {
+      "name": "experience-inspect",
+      "hidden": true
+    },
+    "area": "insights",
+    "effect": "read",
+    "destructive": false
+  },
+  {
     "name": "connectors_status",
     "mutating": false,
     "idempotent": true,

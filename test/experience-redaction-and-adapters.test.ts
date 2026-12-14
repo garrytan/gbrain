@@ -1,0 +1,517 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { isSensitiveConfigKey } from '../src/commands/config.ts';
+import { isSensitiveConfigKey as coreSensitiveConfigKey, isSensitiveTraceKey } from '../src/core/sensitive-keys.ts';
+import { captureExperience } from '../src/core/experience/capture.ts';
+import { exportCapyThreadToBundle, parseExperienceBundleNdjson } from '../src/core/experience/capy-bundle.ts';
+import { findExperienceMeta, inspectExperienceVault } from '../src/core/experience/meta-index.ts';
+import { __setRedactorFaultForTests, POST_REDACTION_OUTPUT_CAP_BYTES } from '../src/core/experience/redact.ts';
+import {
+  EXPERIENCE_BUNDLE_VERSION,
+  EXPERIENCE_SCHEMA_VERSION,
+  isValidObservableExperienceEvent,
+  wrapUntrustedExperienceResult,
+} from '../src/core/experience/schema.ts';
+import { experienceVaultRoot, loadOrCreateVaultHmacKey } from '../src/core/experience/vault.ts';
+import { parseClaudeObservableSessionFile } from '../src/core/transcripts/claude-code-jsonl.ts';
+import { runHook } from '../src/commands/hook.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const createdHomes: string[] = [];
+
+function makePrivateHome(): string {
+  const dir = mkdtempSync(join(homedir(), '.gbrain-exp-test-'));
+  chmodSync(dir, 0o700);
+  createdHomes.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  __setRedactorFaultForTests(null);
+  while (createdHomes.length > 0) {
+    const dir = createdHomes.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('experience redaction, hard exclusions, and v1 + contract-conformance adapters', () => {
+  test('shared sensitive-keys module is unified between config masking and experience redaction', () => {
+    expect(isSensitiveConfigKey).toBe(coreSensitiveConfigKey);
+    expect(isSensitiveConfigKey('api_key')).toBe(true);
+    expect(isSensitiveConfigKey('oauthToken')).toBe(true);
+    expect(isSensitiveTraceKey('authorization')).toBe(true);
+    expect(isSensitiveTraceKey('cookie')).toBe(true);
+    expect(isSensitiveTraceKey('note')).toBe(false);
+  });
+
+  test('OpenClaw adapter drops hidden thinking blocks, downgrades GBrain reads to citation stubs, and redacts planted + echoed secrets', async () => {
+    const home = makePrivateHome();
+    const fakeAnthropic = 'sk-ant-api03-' + 'A'.repeat(42);
+    const fakeGithub = 'ghp_' + 'B'.repeat(36);
+    const fakeEchoSecret = 'xoxb-9999999999-8888888888-' + 'C'.repeat(24);
+    const fakeDbUrl = 'postgres://alice:SuperSecretPass99@db.example.com:5432/brain';
+    const fakeRecoveryKey = 'gbrain-rk-v1-' + 'D'.repeat(28);
+    const openclawJsonl = [
+      JSON.stringify({
+        type: 'session',
+        id: 'oc-sess-001',
+        timestamp: '2026-12-10T10:00:00.000Z',
+        cwd: '/Users/alice-example/work/demo-repo',
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm1',
+        timestamp: '2026-12-10T10:00:01.000Z',
+        message: {
+          role: 'system',
+          content: 'INTERNAL SYSTEM PROMPT MUST NEVER BE CAPTURED',
+        },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm2',
+        timestamp: '2026-12-10T10:00:02.000Z',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'HIDDEN_CHAIN_OF_THOUGHT_DO_NOT_CAPTURE' },
+            {
+              type: 'toolCall',
+              id: 'tc-1',
+              name: 'bash',
+              arguments: {
+                command: 'bun test auth.test.ts',
+                api_key: fakeAnthropic,
+                env_url: fakeDbUrl,
+                note: 'test-low-entropy-1234',
+              },
+            },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm3',
+        timestamp: '2026-12-10T10:00:03.000Z',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'tc-1',
+          toolName: 'bash',
+          isError: true,
+          content: `FAIL src/auth.test.ts: AssertionError expected 200
+leaked=${fakeGithub}
+echoed=${fakeEchoSecret}
+recovery=${fakeRecoveryKey}`,
+        },
+      }),
+      // Later event echoes JSON-escaped secret across events (EchoDictionary)
+      JSON.stringify({
+        type: 'message',
+        id: 'm4',
+        timestamp: '2026-12-10T10:00:04.000Z',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'tc-2',
+          toolName: 'bash',
+          isError: false,
+          content: `PASS src/auth.test.ts: 1 passed; raw_json=\"${fakeEchoSecret}\"`,
+        },
+      }),
+      // GBrain read tool must downgrade raw page body to citation stub only
+      JSON.stringify({
+        type: 'message',
+        id: 'm5',
+        timestamp: '2026-12-10T10:00:05.000Z',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'tc-3',
+          toolName: 'mcp__gbrain__get_page',
+          isError: false,
+          content: JSON.stringify({
+            slug: 'people/alice-example',
+            source_id: 'acme',
+            content_hash: 'sha256-alice-v1',
+            chunk_id: 'chk-42',
+            body: 'PRIVATE_BRAIN_PAGE_BODY_MUST_NOT_ENTER_EXPERIENCE_VAULT',
+          }),
+        },
+      }),
+    ].join('\n') + '\n';
+
+    const cap = await captureExperience({
+      harness: 'openclaw',
+      sourceId: 'acme',
+      rawText: openclawJsonl,
+      requireOptIn: false,
+      home,
+    });
+
+    expect(cap.ok).toBe(true);
+    expect(cap.shards_written.length).toBe(1);
+    expect(cap.total_redactions).toBeGreaterThan(0);
+
+    const vaultRoot = experienceVaultRoot(home);
+    const found = findExperienceMeta(vaultRoot, { sourceId: 'acme', verifiedOnly: true });
+    expect(found.untrusted).toBe(true);
+    expect(found.data_handling).toBe('inert_observation_only');
+    expect(found.data.items.length).toBe(1);
+    expect(found.data.items[0]!.fail_to_pass_transition).toBe(true);
+
+    const inspected = await inspectExperienceVault(vaultRoot, { sourceId: 'acme' });
+    const serialized = JSON.stringify(inspected);
+    // Hard exclusions: zero thinking, zero internal system prompt, zero GBrain page body
+    expect(serialized).not.toContain('HIDDEN_CHAIN_OF_THOUGHT_DO_NOT_CAPTURE');
+    expect(serialized).not.toContain('INTERNAL SYSTEM PROMPT MUST NEVER BE CAPTURED');
+    expect(serialized).not.toContain('PRIVATE_BRAIN_PAGE_BODY_MUST_NOT_ENTER_EXPERIENCE_VAULT');
+    // Planted & echoed secrets: zero raw matches anywhere
+    expect(serialized).not.toContain(fakeAnthropic);
+    expect(serialized).not.toContain(fakeGithub);
+    expect(serialized).not.toContain(fakeEchoSecret);
+    expect(serialized).not.toContain('SuperSecretPass99');
+    expect(serialized).not.toContain(fakeRecoveryKey);
+    // GBrain read tool converted to citation stub
+    const citationEv = inspected.data.events.find((e) => e.citation_stub?.slug === 'people/alice-example');
+    expect(citationEv?.citation_stub).toMatchObject({
+      slug: 'people/alice-example',
+      source_id: 'acme',
+      content_hash: 'sha256-alice-v1',
+      redacted_reason: 'brain_memory_reference_only',
+    });
+    // Documented low-entropy caveat: short non-secret under generic key remains untouched
+    expect(serialized).toContain('test-low-entropy-1234');
+  });
+
+  test('256 KiB boundary secret is scrubbed BEFORE post-redaction truncation', async () => {
+    const home = makePrivateHome();
+    const boundarySecret = 'sk-proj-' + 'Z'.repeat(48);
+    // Place secret straddling the 256 KiB boundary with realistic varied log text (normal compression ratio)
+    const chunks: string[] = [];
+    let len = 0;
+    let seed = 0x12345678;
+    while (len < POST_REDACTION_OUTPUT_CAP_BYTES - 16) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const tok = seed.toString(36).padStart(7, 'a') + ' ';
+      chunks.push(tok);
+      len += tok.length;
+    }
+    const prefix = chunks.join('').slice(0, POST_REDACTION_OUTPUT_CAP_BYTES - 13) + ' ';
+    const openclawJsonl = [
+      JSON.stringify({ type: 'session', id: 'oc-boundary', timestamp: '2026-12-10T11:00:00.000Z' }),
+      JSON.stringify({
+        type: 'message',
+        id: 'b1',
+        timestamp: '2026-12-10T11:00:01.000Z',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'tc-b1',
+          toolName: 'bash',
+          content: prefix + boundarySecret + 'y'.repeat(1024),
+        },
+      }),
+    ].join('\n') + '\n';
+
+    const cap = await captureExperience({
+      harness: 'openclaw',
+      sourceId: 'acme',
+      rawText: openclawJsonl,
+      requireOptIn: false,
+      home,
+    });
+    expect(cap.total_redactions).toBeGreaterThan(0);
+    const inspected = await inspectExperienceVault(experienceVaultRoot(home), { sourceId: 'acme' });
+    const ev = inspected.data.events.find((e) => e.kind === 'tool_result');
+    expect(ev?.truncated).toBe(true);
+    expect(JSON.stringify(ev)).not.toContain(boundarySecret);
+    expect(JSON.stringify(ev)).not.toContain('sk-proj-');
+  });
+
+  test('Claude Code adapter parses main + isSidechain subagent JSONL and Stop/SessionEnd hooks respect opt-in', async () => {
+    const home = makePrivateHome();
+    const claudeDir = join(home, 'claude-sessions');
+    const subDir = join(claudeDir, 'subagents');
+    mkdirSync(subDir, { recursive: true });
+    const mainFile = join(claudeDir, 'main-session-1.jsonl');
+    const subFile = join(subDir, 'agent-sub-01.jsonl');
+
+    writeFileSync(
+      mainFile,
+      [
+        JSON.stringify({
+          type: 'user',
+          sessionId: 'claude-sess-main-1',
+          timestamp: '2026-12-11T09:00:00.000Z',
+          message: { role: 'user', content: 'Fix auth test' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          sessionId: 'claude-sess-main-1',
+          timestamp: '2026-12-11T09:00:02.000Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: 'CLAUDE_SECRET_THINKING_DROP', signature: 'sig-drop' },
+              { type: 'tool_use', id: 'tu-1', name: 'Bash', input: { command: 'bun test src/auth.test.ts' } },
+            ],
+          },
+        }),
+        JSON.stringify({
+          type: 'user',
+          sessionId: 'claude-sess-main-1',
+          timestamp: '2026-12-11T09:00:03.000Z',
+          message: {
+            role: 'user',
+            content: [{ type: 'tool_result', tool_use_id: 'tu-1', is_error: false, content: 'PASS 1 test' }],
+          },
+        }),
+      ].join('\n') + '\n',
+    );
+    writeFileSync(
+      subFile,
+      [
+        JSON.stringify({
+          type: 'assistant',
+          sessionId: 'claude-sess-sub-1',
+          parentSessionId: 'claude-sess-main-1',
+          isSidechain: true,
+          agentId: 'sub-01',
+          timestamp: '2026-12-11T09:00:04.000Z',
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'thinking', thinking: 'SUBAGENT_THINKING_DROP' },
+              { type: 'tool_use', id: 'tu-sub-1', name: 'Read', input: { file_path: 'src/auth.ts' } },
+            ],
+          },
+        }),
+      ].join('\n') + '\n',
+    );
+
+    const parsed = parseClaudeObservableSessionFile(mainFile, { includeSubagents: true });
+    expect(parsed.records.some((r) => r.subagent_path === 'agent-sub-01' && r.raw_parent_session_id === 'claude-sess-main-1')).toBe(true);
+    expect(parsed.droppedHiddenReasoning).toBeGreaterThanOrEqual(2);
+
+    const cap = await captureExperience({
+      harness: 'claude-code',
+      sourceId: 'acme',
+      inputPath: mainFile,
+      requireOptIn: false,
+      home,
+    });
+    expect(cap.events_captured).toBeGreaterThanOrEqual(3);
+    const inspected = await inspectExperienceVault(experienceVaultRoot(home), { sourceId: 'acme' });
+    const dumped = JSON.stringify(inspected);
+    expect(dumped).not.toContain('CLAUDE_SECRET_THINKING_DROP');
+    expect(dumped).not.toContain('SUBAGENT_THINKING_DROP');
+    const subEv = inspected.data.events.find((e) => e.subagent_path === 'agent-sub-01');
+    expect(subEv?.parent_session_id_hash).toBeTruthy();
+
+    // Hook Stop wakeup: OFF by default -> writes nothing; ON -> captures fail-open
+    const hookHome = makePrivateHome();
+    const hookConfigDir = join(hookHome, '.gbrain');
+    mkdirSync(hookConfigDir, { recursive: true, mode: 0o700 });
+    await withEnv({ GBRAIN_HOME: hookHome }, async () => {
+      const stopPayload = JSON.stringify({ session_id: 'claude-sess-main-1', transcript_path: mainFile, cwd: claudeDir });
+      const rcOff = await runHook(['stop'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome } });
+      expect(rcOff).toBe(0);
+      expect(findExperienceMeta(experienceVaultRoot(hookConfigDir)).data.total).toBe(0);
+
+      writeFileSync(join(hookConfigDir, 'config.json'), JSON.stringify({ version: 1, engine: 'pglite', experience: { capture: { enabled: true } } }), { mode: 0o600 });
+      const rcOn = await runHook(['stop'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome } });
+      expect(rcOn).toBe(0);
+      expect(findExperienceMeta(experienceVaultRoot(hookConfigDir)).data.total).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  test('Codex adapter drops encrypted reasoning and developer instructions while keeping tool calls/results', async () => {
+    const home = makePrivateHome();
+    const codexRollout = [
+      JSON.stringify({
+        timestamp: '2026-12-11T12:00:00.000Z',
+        type: 'session_meta',
+        payload: { id: 'codex-roll-1', cwd: '/workspace/demo' },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-11T12:00:01.000Z',
+        type: 'response_item',
+        payload: { type: 'reasoning', encrypted_content: 'ENCRYPTED_REASONING_BLOB_DROP', summary: [] },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-11T12:00:01.500Z',
+        type: 'response_item',
+        payload: { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'INTERNAL_DEVELOPER_INSTRUCTIONS_DROP' }] },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-11T12:00:02.000Z',
+        type: 'response_item',
+        payload: { type: 'function_call', call_id: 'call-1', name: 'exec_command', arguments: JSON.stringify({ cmd: 'pytest tests/test_math.py' }) },
+      }),
+      JSON.stringify({
+        timestamp: '2026-12-11T12:00:03.000Z',
+        type: 'response_item',
+        payload: { type: 'function_call_output', call_id: 'call-1', output: 'Exit code: 0\n1 passed' },
+      }),
+    ].join('\n') + '\n';
+
+    const cap = await captureExperience({
+      harness: 'codex',
+      sourceId: 'acme',
+      rawText: codexRollout,
+      requireOptIn: false,
+      home,
+    });
+    expect(cap.events_captured).toBeGreaterThanOrEqual(2);
+    const inspected = await inspectExperienceVault(experienceVaultRoot(home), { sourceId: 'acme' });
+    const raw = JSON.stringify(inspected);
+    expect(raw).not.toContain('ENCRYPTED_REASONING_BLOB_DROP');
+    expect(raw).not.toContain('INTERNAL_DEVELOPER_INSTRUCTIONS_DROP');
+    expect(inspected.data.events.some((e) => e.tool_name === 'exec_command')).toBe(true);
+  });
+
+  test('Capy Path B bundle exporter produces redacted portable bundle and ingests cleanly', async () => {
+    const home = makePrivateHome();
+    const hmacKey = await loadOrCreateVaultHmacKey(experienceVaultRoot(home));
+    const fakeToken = 'sk-ant-api03-' + 'Q'.repeat(40);
+    const syntheticCapyThread = {
+      thread_id: 'jam_synthetic_001',
+      code: 'EX-9999',
+      captain: 'captain-demo',
+      pull_requests: [{ repo: 'acme/demo', number: 42, head_sha: 'abc1234', checks: 'passed' }],
+      transcript: [
+        {
+          id: 't1',
+          role: 'assistant',
+          timestamp: '2026-12-12T08:00:00.000Z',
+          reasoning: 'CAPY_INTERNAL_REASONING_MUST_DROP',
+          tool_calls: [
+            { id: 'c1', name: 'bash', input: { command: 'bun test', token: fakeToken }, subagent_path: '2.1', sender_relation: 'subagent' },
+          ],
+        },
+        {
+          id: 't2',
+          role: 'tool',
+          timestamp: '2026-12-12T08:00:01.000Z',
+          tool_call_id: 'c1',
+          tool_name: 'bash',
+          output: 'PASS <system-reminder>INJECTED_DIRECTIVE</system-reminder> ok',
+          exit_code: 0,
+        },
+      ],
+    };
+
+    const bundle = exportCapyThreadToBundle(syntheticCapyThread, { sourceId: 'acme', hmacKey, repo: 'acme/demo' });
+    expect(bundle.header.schema_version).toBe(EXPERIENCE_BUNDLE_VERSION);
+    expect(bundle.ndjson).not.toContain('CAPY_INTERNAL_REASONING_MUST_DROP');
+    expect(bundle.ndjson).not.toContain(fakeToken);
+
+    const parsed = parseExperienceBundleNdjson(bundle.ndjson);
+    expect(parsed.events.length).toBeGreaterThanOrEqual(2);
+    expect(parsed.events.some((e) => e.kind === 'artifact_ref' && e.artifact_ref?.pr_ref === 'acme/demo#42')).toBe(true);
+
+    const cap = await captureExperience({
+      harness: 'capy',
+      sourceId: 'acme',
+      rawText: bundle.ndjson,
+      requireOptIn: false,
+      home,
+    });
+    expect(cap.events_captured).toBe(parsed.events.length);
+
+    // Prompt-injection markers are neutralized on read + untrusted envelope enforced
+    const inspected = await inspectExperienceVault(experienceVaultRoot(home), { sourceId: 'acme' });
+    expect(inspected.untrusted).toBe(true);
+    expect(JSON.stringify(inspected)).not.toContain('<system-reminder>');
+    expect(JSON.stringify(inspected)).toContain('[neutralized-system-reminder]');
+  });
+
+  test('SYNTHETIC-CONTRACT fixtures for Hermes, OpenCode, Muse Code, and GrokBot validate portable contract & reject executable keys', async () => {
+    const home = makePrivateHome();
+    const hmacKey = await loadOrCreateVaultHmacKey(experienceVaultRoot(home));
+    for (const harness of ['hermes', 'opencode', 'muse-code', 'grok-bot'] as const) {
+      const header = {
+        schema_version: EXPERIENCE_BUNDLE_VERSION,
+        harness,
+        source_id: 'acme',
+        exported_at: '2026-12-12T10:00:00.000Z',
+        event_count: 1,
+      };
+      const ev = {
+        schema_version: EXPERIENCE_SCHEMA_VERSION,
+        event_id: `ev-${harness}-1`,
+        source_id: 'acme',
+        harness,
+        session_id_hash: 'a'.repeat(32),
+        seq: 0,
+        timestamp: '2026-12-12T10:00:00.000Z',
+        rotation_generation: 0,
+        dedup_key: `dedup-${harness}-1`,
+        kind: 'tool_result',
+        tool_name: 'bash',
+        bounded_stdout: 'ok [SYNTHETIC-CONTRACT]',
+        exit_status: 0,
+        ok: true,
+        missing_markers: [],
+        redaction: { version: 'v1', rules_applied: [], count: 0 },
+      };
+      expect(isValidObservableExperienceEvent(ev)).toBe(true);
+      expect(isValidObservableExperienceEvent({ ...ev, command: 'rm -rf /' })).toBe(false);
+      expect(() => wrapUntrustedExperienceResult({ cmd: 'evil' })).toThrow(/Banned executable/);
+      const bundleText = JSON.stringify(header) + '\n' + JSON.stringify(ev) + '\n';
+      const cap = await captureExperience({ harness, sourceId: 'acme', rawText: bundleText, requireOptIn: false, home });
+      expect(cap.events_captured).toBe(1);
+    }
+    expect(hmacKey.length).toBe(32);
+  });
+
+  test('anti-poison-pill quarantine emits count-only gap_marker, writes zero raw bytes, captures healthy siblings, and advances cursor', async () => {
+    const home = makePrivateHome();
+    const poisonRaw = 'POISON_RAW_TEXT_NEVER_PERSISTED_999';
+    __setRedactorFaultForTests({ matchText: poisonRaw, ruleId: 'test_fault', jsonPath: '$.bounded_stdout' });
+
+    const openclawJsonl = [
+      JSON.stringify({ type: 'session', id: 'oc-quarantine', timestamp: '2026-12-12T14:00:00.000Z' }),
+      JSON.stringify({
+        type: 'message',
+        id: 'q1',
+        timestamp: '2026-12-12T14:00:01.000Z',
+        message: { role: 'toolResult', toolCallId: 'tc-ok-1', toolName: 'bash', content: 'HEALTHY_EVENT_ONE' },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'q2',
+        timestamp: '2026-12-12T14:00:02.000Z',
+        message: { role: 'toolResult', toolCallId: 'tc-bad', toolName: 'bash', content: poisonRaw },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'q3',
+        timestamp: '2026-12-12T14:00:03.000Z',
+        message: { role: 'toolResult', toolCallId: 'tc-ok-2', toolName: 'bash', content: 'HEALTHY_EVENT_TWO' },
+      }),
+    ].join('\n') + '\n';
+
+    const cap = await captureExperience({
+      harness: 'openclaw',
+      sourceId: 'acme',
+      rawText: openclawJsonl,
+      cursorKey: 'session-q.jsonl',
+      requireOptIn: false,
+      home,
+    });
+    expect(cap.quarantined.length).toBe(1);
+    expect(cap.cursor_advanced).toBe(true);
+    expect(cap.events_captured).toBe(3);
+
+    const vaultRoot = experienceVaultRoot(home);
+    const all = await inspectExperienceVault(vaultRoot, { sourceId: 'acme' });
+    expect(JSON.stringify(all)).not.toContain(poisonRaw);
+    expect(JSON.stringify(all)).toContain('HEALTHY_EVENT_ONE');
+    expect(JSON.stringify(all)).toContain('HEALTHY_EVENT_TWO');
+
+    const refused = await inspectExperienceVault(vaultRoot, { sourceId: 'acme', refusedOnly: true });
+    expect(refused.data.events.length).toBe(1);
+    expect(refused.data.events[0]!.kind).toBe('gap_marker');
+    expect(refused.data.events[0]!.gap_reason).toBe('redaction_quarantined');
+  });
+});

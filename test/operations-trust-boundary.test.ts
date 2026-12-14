@@ -241,6 +241,9 @@ describe('mcpOperations filter — localOnly ops are excluded from the HTTP-expo
       // v0.46.x identity wave: link/unlink rewrite identity rows brain-wide.
       'entity_identity_link',
       'entity_identity_unlink',
+      // GST-5807: local observable experience vault stays strictly off remote HTTP MCP.
+      'experience_find',
+      'experience_inspect',
       'extraction_review',
       'file_list',
       'file_register',

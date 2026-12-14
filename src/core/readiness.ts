@@ -56,7 +56,7 @@ import { initialStatusState, statusFix, statusHeadline, type StatusReason } from
 export type ReadinessState = 'ok' | 'disabled_by_choice' | 'not_applicable' | 'missing' | 'degraded' | 'unknown';
 export type CapabilityId =
   | 'embeddings' | 'chat_llm' | 'worker' | 'writeback' | 'backup' | 'tool_surface'
-  | 'sync' | 'migrations' | 'harness_wiring' | 'local_transcripts' | 'facts_drain';
+  | 'sync' | 'migrations' | 'harness_wiring' | 'local_transcripts' | 'local_experience' | 'facts_drain';
 
 export interface ReadinessEntry {
   capability: CapabilityId;
@@ -104,6 +104,7 @@ export const SYNC_REASONS = [
 export const MIGRATIONS_REASONS = ['current', 'pending', 'engine_unreachable', 'probe_failed', 'probe_timeout'] as const;
 /** Raw session transcripts on the brain host: present (read through the CLI) or none. */
 export const LOCAL_TRANSCRIPTS_REASONS = ['transcripts_cli_only', 'no_transcripts', 'engine_unreachable', 'probe_failed', 'probe_timeout'] as const;
+export const LOCAL_EXPERIENCE_REASONS = ['experience_local_only', 'no_experience', 'engine_unreachable', 'probe_failed', 'probe_timeout'] as const;
 /** Automatic facts drain on PGLite (src/core/facts/drain.ts). */
 export const FACTS_DRAIN_REASONS = ['not_applicable', 'disabled', 'idle', 'ok', 'deferred', 'no_owner', 'engine_unreachable', 'probe_failed', 'probe_timeout'] as const;
 export const HARNESS_WIRING_REASONS = [
@@ -726,7 +727,26 @@ const factsDrainProbe: Prober = {
   },
 };
 
-const PROBERS: readonly Prober[] = [workerProbe, backupProbe, migrationsProbe, syncProbe, transcriptsProbe, factsDrainProbe];
+const localExperienceProbe: Prober = {
+  capability: 'local_experience',
+  async run() {
+    const base = { capability: 'local_experience' as const, tier: 'probed' as const, http_visible: true };
+    const { localExperiencePresence } = await import('./experience/vault.ts');
+    const p = localExperiencePresence();
+    if (p.count === 0) {
+      return { ...base, state: 'not_applicable', reason: 'no_experience', why: 'No local observable experience shards exist on this host.' };
+    }
+    return {
+      ...base,
+      state: 'ok',
+      reason: 'experience_local_only',
+      why: `${p.count} local observable experience shard(s) exist on this host outside searchable pages; inspect via local stdio MCP or \`gbrain experience find --json\` on the host.`,
+      fix: { argv: ['gbrain', 'experience', 'find', '--json'], consent: [], actor: 'user', requires_exclusive: false, why: 'Queries local monthly experience metadata on the brain host, read-only.' },
+    };
+  },
+};
+
+const PROBERS: readonly Prober[] = [workerProbe, backupProbe, migrationsProbe, syncProbe, transcriptsProbe, localExperienceProbe, factsDrainProbe];
 
 async function runProbes(engine: BrainEngine): Promise<ReadinessEntry[]> {
   if (isEngineDegraded(engine)) return PROBERS.map(p => failedEntry(p.capability, 'engine_unreachable'));

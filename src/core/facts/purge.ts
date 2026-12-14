@@ -657,6 +657,11 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   for (const slug of unsealed) await buildSegmentedProjection(ctx.engine, { sourceId: p.sourceId, slug }).catch(() => undefined);
   if (row.state !== 'committed') return { ...(row.outcome ?? {}), request_id: row.request_id, state: row.state, error: row.error_code };
   appendPurgeCommitted(row.id);
+  try {
+    const { purgeExperienceCitationsForDbMutation } = await import('../experience/purge.ts');
+    for (const s of slugs) await purgeExperienceCitationsForDbMutation({ sourceId: p.sourceId, slug: s });
+    if (plan.subject && plan.subject !== '*') await purgeExperienceCitationsForDbMutation({ sourceId: p.sourceId, slug: plan.subject });
+  } catch { /* local experience vault purge is best-effort when absent */ }
   counts.page_segment_derivations = (counts.page_segment_derivations ?? 0) + await continueDerivationPurges(ctx.engine, p.sourceId, { first: row.id, inline: true });
   if (beliefReport.appended || ledger?.derived_hidden) await markBeliefCommits(ctx.engine, [row.id]).catch(() => undefined);
   const sweepVerified = !await derivationPurgeState(ctx.engine, row.id);

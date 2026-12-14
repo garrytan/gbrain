@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 352361,
-    "stdoutSha256": "ff63fbfbb0c43894236b966485dd21af991b9db163bd9dfa789ce4d8c637dd6e",
+    "stdoutBytes": 355851,
+    "stdoutSha256": "9453a4fea2be859792a8b99a323d94f1d0a0e3e07a8fcea17764bf1f4797ae76",
     "toolNames": [
       "remember",
       "entity",
@@ -159,6 +159,8 @@
       "get_recent_salience",
       "find_anomalies",
       "get_recent_transcripts",
+      "experience_find",
+      "experience_inspect",
       "connectors_status",
       "connector_sync",
       "chronicle_day",
@@ -7546,6 +7548,105 @@
             "summary": {
               "description": "When true (default), return first ~300 chars per transcript. When false, full content (capped at 100 KB per file).",
               "type": "boolean"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Local-only problem-context search over monthly observable experience metadata (.meta.json). Callable via local CLI or local stdio MCP only; refused over remote HTTP MCP. Every returned record is marked untrusted: true (inert observation data).",
+        "idempotent": true,
+        "local_only": true,
+        "mutating": false,
+        "name": "experience_find",
+        "parameters": {
+          "harness": "string?",
+          "limit": "number?",
+          "session_id_hash": "string?",
+          "source_id": "string?",
+          "text": "string?",
+          "tool": "string?",
+          "verified_only": "boolean?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "harness": {
+              "description": "Optional harness filter (openclaw, claude-code, codex, capy, hermes, opencode, muse-code, grok-bot).",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Max matching summaries (default 20, max 200).",
+              "type": "number"
+            },
+            "session_id_hash": {
+              "description": "Optional session hash or prefix filter.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Optional source id filter (must lie within caller source scope).",
+              "type": "string"
+            },
+            "text": {
+              "description": "Problem-context terms matched against normalized tool names, error signatures, relative file paths, and repo.",
+              "type": "string"
+            },
+            "tool": {
+              "description": "Filter by tool name substring (for example bash, edit, pytest).",
+              "type": "string"
+            },
+            "verified_only": {
+              "description": "When true, return only sessions with a clean fail->pass verification transition (never truncated/incomplete).",
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Local-only bounded reader over sealed observable experience shards (.ndjson.zst) or quarantined redaction markers (--refused). Callable via local CLI or local stdio MCP only; refused over remote HTTP MCP. Every returned record is marked untrusted: true.",
+        "idempotent": true,
+        "local_only": true,
+        "mutating": false,
+        "name": "experience_inspect",
+        "parameters": {
+          "day": "string?",
+          "limit": "number?",
+          "refused": "boolean?",
+          "session_id_hash": "string?",
+          "source_id": "string?",
+          "vault_ref": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "day": {
+              "description": "Optional UTC day filter (YYYY-MM-DD).",
+              "type": "string"
+            },
+            "limit": {
+              "description": "Max events returned (default 50, max 500).",
+              "type": "number"
+            },
+            "refused": {
+              "description": "When true, return only count-only redaction quarantine gap_marker events.",
+              "type": "boolean"
+            },
+            "session_id_hash": {
+              "description": "Optional session hash or prefix to inspect.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Optional source id filter (must lie within caller source scope).",
+              "type": "string"
+            },
+            "vault_ref": {
+              "description": "Optional exact vault_ref returned by experience_find.",
+              "type": "string"
             }
           },
           "required": [],

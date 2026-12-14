@@ -580,6 +580,14 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
     worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true });
   const written = await waitForWrite(ctx.engine, row, ctx.config, waitMs ?? ctx.writeWaitMs);
   const affectedSlugs = plan ? [...new Set([...plan.slugs, ...(heldOn ? [heldOn] : [])])] : (slug ? [slug] : []);
+  if (written.state === 'committed' && affectedSlugs.length > 0) {
+    try {
+      const { purgeExperienceCitationsForDbMutation } = await import('../experience/purge.ts');
+      for (const s of affectedSlugs) {
+        await purgeExperienceCitationsForDbMutation({ sourceId, slug: s });
+      }
+    } catch { /* local experience vault purge is best-effort when absent */ }
+  }
   return withStaleCompiledViews(ctx, written, await withSimilarActive(ctx, operation, sourceId, p, writeResponse(written)), affectedSlugs);
 }
 

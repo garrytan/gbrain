@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, constants as fsConstants, createReadStream, createWriteStream, fstatSync, linkSync, lstatSync, openSync, readFileSync, readSync, statSync, writeFileSync, unlinkSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, type Stats } from 'fs';
+import { chmodSync, closeSync, constants as fsConstants, createReadStream, createWriteStream, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, readSync, statSync, writeFileSync, writeSync, unlinkSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, type Stats } from 'fs';
 import { pipeline } from 'stream/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { createHash, randomBytes } from 'crypto';
@@ -11,6 +11,8 @@ import {
   type StorageBackend,
   type StorageObjectMeta,
 } from '../storage.ts';
+import { flushDirectory, flushFile } from '../fs-durable.ts';
+import { protectNewBackupPath } from '../backup/private-path.ts';
 
 export interface LocalStorageOptions {
   /**
@@ -53,24 +55,24 @@ function tryStat(target: string): Stats | null {
 
 function assertPrivateDirStats(target: string, st: Stats): void {
   if (st.isSymbolicLink()) {
-    throw new StorageNotPrivateError(target, 'refusing symlink directory inside private storage');
+    throw new StorageNotPrivateError(target, 'refusing symlink directory inside private storage', 'symlink');
   }
   if (!st.isDirectory()) {
-    throw new StorageNotPrivateError(target, 'path segment is not a directory');
+    throw new StorageNotPrivateError(target, 'path segment is not a directory', 'chmod_unsupported');
   }
   if (isWorldWritable(st.mode)) {
-    throw new StorageNotPrivateError(target, `directory is world-writable (mode 0${(st.mode & 0o7777).toString(8)})`);
+    throw new StorageNotPrivateError(target, `directory is world-writable (mode 0${(st.mode & 0o7777).toString(8)})`, 'world_writable');
   }
 }
 
-function createOrTightenPrivateDir(target: string): void {
+function createOrTightenPrivateDir(target: string): boolean {
   const existing = tryLstat(target);
   if (existing !== null) {
     assertPrivateDirStats(target, existing);
     if (process.platform !== 'win32' && (existing.mode & 0o777) !== 0o700) {
       chmodSync(target, 0o700);
     }
-    return;
+    return false;
   }
   let raced = false;
   try {
@@ -83,6 +85,38 @@ function createOrTightenPrivateDir(target: string): void {
     assertPrivateDirStats(target, lstatSync(target));
   }
   if (process.platform !== 'win32') chmodSync(target, 0o700);
+  return !raced;
+}
+
+function writeAllSync(fd: number, data: Buffer | Uint8Array): void {
+  let offset = 0;
+  while (offset < data.byteLength) {
+    offset += writeSync(fd, data, offset, data.byteLength - offset);
+  }
+}
+
+async function writeDurableStagingFile(partial: string, data: Buffer | Uint8Array, privateMode: boolean): Promise<void> {
+  if (privateMode && process.platform === 'win32') {
+    const emptyFd = openSync(partial, 'wx', 0o600);
+    closeSync(emptyFd);
+    await protectNewBackupPath(partial, 'file');
+    const fd = openSync(partial, 'r+');
+    try {
+      writeAllSync(fd, data);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    return;
+  }
+  const fd = openSync(partial, 'wx', privateMode ? 0o600 : 0o666);
+  try {
+    if (privateMode && process.platform !== 'win32') fchmodSync(fd, 0o600);
+    writeAllSync(fd, data);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function isUntrustedOwner(ownerUid: number, currentUid: number | undefined): boolean {
@@ -99,21 +133,21 @@ function assertPrivateAncestors(basePath: string, canonicalDir: string, leafSt: 
     if (parent === childPath) break;
     const parentSt = statSync(parent);
     if (isUntrustedOwner(parentSt.uid, uid)) {
-      throw new StorageNotPrivateError(basePath, `ancestor ${parent} is owned by another user (uid ${parentSt.uid})`);
+      throw new StorageNotPrivateError(basePath, `ancestor ${parent} is owned by another user (uid ${parentSt.uid})`, 'not_owner');
     }
     const sticky = (parentSt.mode & 0o1000) !== 0;
     if (isWorldWritable(parentSt.mode)) {
       if (!sticky) {
-        throw new StorageNotPrivateError(basePath, `ancestor ${parent} is world-writable without sticky bit`);
+        throw new StorageNotPrivateError(basePath, `ancestor ${parent} is world-writable without sticky bit`, 'world_writable');
       }
       if ((childSt.mode & 0o077) !== 0) {
-        throw new StorageNotPrivateError(basePath, `directory inside world-writable ancestor ${parent} has non-private mode 0${(childSt.mode & 0o7777).toString(8)}`);
+        throw new StorageNotPrivateError(basePath, `directory inside world-writable ancestor ${parent} has non-private mode 0${(childSt.mode & 0o7777).toString(8)}`, 'world_writable');
       }
       if (uid !== undefined && childSt.uid !== uid) {
-        throw new StorageNotPrivateError(basePath, `directory inside world-writable ancestor ${parent} is not owned by the current user`);
+        throw new StorageNotPrivateError(basePath, `directory inside world-writable ancestor ${parent} is not owned by the current user`, 'not_owner');
       }
     } else if ((parentSt.mode & 0o020) !== 0 && !sticky) {
-      throw new StorageNotPrivateError(basePath, `ancestor ${parent} is group-writable without sticky bit`);
+      throw new StorageNotPrivateError(basePath, `ancestor ${parent} is group-writable without sticky bit`, 'world_writable');
     }
     childPath = parent;
     childSt = parentSt;
@@ -129,7 +163,7 @@ function initPrivateBasePath(basePath: string): string {
       throw new StorageNotPrivateError(basePath, 'refusing filesystem root as private storage base');
     }
     if (SHARED_WORLD_WRITABLE_ROOTS.has(resolved)) {
-      throw new StorageNotPrivateError(basePath, 'refusing world-writable temporary root');
+      throw new StorageNotPrivateError(basePath, 'refusing world-writable temporary root', 'tmp_root');
     }
   }
 
@@ -138,26 +172,26 @@ function initPrivateBasePath(basePath: string): string {
     if (existing.isSymbolicLink() && process.platform !== 'win32') {
       const parentSt = statSync(dirname(resolved));
       if (isWorldWritable(parentSt.mode) || isWritableNonSticky(parentSt.mode) || isUntrustedOwner(parentSt.uid, uid)) {
-        throw new StorageNotPrivateError(basePath, 'refusing symlink inside untrusted, group-, or world-writable directory');
+        throw new StorageNotPrivateError(basePath, 'refusing symlink inside untrusted, group-, or world-writable directory', 'symlink');
       }
     }
     const canonical = realpathSync(resolved);
     const st = statSync(canonical);
     if (!st.isDirectory()) {
-      throw new StorageNotPrivateError(basePath, 'base path is not a directory');
+      throw new StorageNotPrivateError(basePath, 'base path is not a directory', 'chmod_unsupported');
     }
     if (process.platform !== 'win32') {
       if (dirname(canonical) === canonical) {
-        throw new StorageNotPrivateError(basePath, 'refusing filesystem root as private storage base');
+        throw new StorageNotPrivateError(basePath, 'refusing filesystem root as private storage base', 'world_writable');
       }
       if (SHARED_WORLD_WRITABLE_ROOTS.has(canonical)) {
-        throw new StorageNotPrivateError(basePath, 'refusing world-writable temporary root');
+        throw new StorageNotPrivateError(basePath, 'refusing world-writable temporary root', 'tmp_root');
       }
       if (isWorldWritable(st.mode)) {
-        throw new StorageNotPrivateError(basePath, `base path is world-writable (mode 0${(st.mode & 0o7777).toString(8)})`);
+        throw new StorageNotPrivateError(basePath, `base path is world-writable (mode 0${(st.mode & 0o7777).toString(8)})`, 'world_writable');
       }
       if (uid !== undefined && st.uid !== uid) {
-        throw new StorageNotPrivateError(basePath, 'base path is not owned by the current user');
+        throw new StorageNotPrivateError(basePath, 'base path is not owned by the current user', 'not_owner');
       }
       assertPrivateAncestors(basePath, canonical, st);
       chmodSync(canonical, 0o700);
@@ -188,13 +222,16 @@ function initPrivateBasePath(basePath: string): string {
   }
   if (process.platform !== 'win32') {
     if (isUntrustedOwner(ancestorSt.uid, uid)) {
-      throw new StorageNotPrivateError(basePath, `ancestor ${ancestorCanonical} is owned by another user (uid ${ancestorSt.uid})`);
+      throw new StorageNotPrivateError(basePath, `ancestor ${ancestorCanonical} is owned by another user (uid ${ancestorSt.uid})`, 'not_owner');
     }
-    if (SHARED_WORLD_WRITABLE_ROOTS.has(ancestorCanonical) || isWorldWritable(ancestorSt.mode)) {
-      throw new StorageNotPrivateError(basePath, `refusing to create private storage inside world-writable directory ${ancestorCanonical}`);
+    if (SHARED_WORLD_WRITABLE_ROOTS.has(ancestorCanonical)) {
+      throw new StorageNotPrivateError(basePath, `refusing to create private storage inside world-writable temporary directory ${ancestorCanonical}`, 'tmp_root');
+    }
+    if (isWorldWritable(ancestorSt.mode)) {
+      throw new StorageNotPrivateError(basePath, `refusing to create private storage inside world-writable directory ${ancestorCanonical}`, 'world_writable');
     }
     if ((ancestorSt.mode & 0o020) !== 0 && (ancestorSt.mode & 0o1000) === 0) {
-      throw new StorageNotPrivateError(basePath, `refusing to create private storage inside group-writable directory ${ancestorCanonical}`);
+      throw new StorageNotPrivateError(basePath, `refusing to create private storage inside group-writable directory ${ancestorCanonical}`, 'world_writable');
     }
     assertPrivateAncestors(basePath, ancestorCanonical, ancestorSt);
   }
@@ -264,7 +301,7 @@ export class LocalStorage implements StorageBackend {
     }
   }
 
-  private ensureDir(dir: string): void {
+  private async ensureDir(dir: string): Promise<void> {
     if (!this.privateMode) {
       mkdirSync(dir, { recursive: true });
       return;
@@ -279,7 +316,11 @@ export class LocalStorage implements StorageBackend {
       if (!part || part === '.') continue;
       // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- dir is verified under canonicalBase; walking relative segments inside root only
       cur = join(cur, part);
-      createOrTightenPrivateDir(cur);
+      const created = createOrTightenPrivateDir(cur);
+      if (created) {
+        if (process.platform === 'win32') await protectNewBackupPath(cur, 'directory');
+        flushDirectory(dirname(cur));
+      }
     }
   }
 
@@ -291,14 +332,14 @@ export class LocalStorage implements StorageBackend {
       return;
     }
     const full = this.containedKey(path);
-    this.ensureDir(dirname(full));
+    await this.ensureDir(dirname(full));
     const partial = this.partialPath(full);
     let renamed = false;
     try {
-      writeFileSync(partial, data, { flag: 'wx', mode: 0o600 });
-      if (process.platform !== 'win32') chmodSync(partial, 0o600);
+      await writeDurableStagingFile(partial, data, true);
       renameSync(partial, full);
       renamed = true;
+      flushDirectory(dirname(full));
     } finally {
       if (!renamed) rmSync(partial, { force: true });
     }
@@ -307,21 +348,30 @@ export class LocalStorage implements StorageBackend {
   /** Streams into a sibling temporary file and renames it over the key, so a source that is the stored object itself is never truncated and a refused upload leaves the stored object as it was; in privateMode enforces 0700 dirs and 0600 mode, otherwise an existing object keeps its mode as a plain write would. */
   async uploadFile(path: string, filePath: string, _mime?: string, sha256?: string): Promise<void> {
     const full = this.privateMode ? this.containedKey(path) : this.contained(path);
-    this.ensureDir(dirname(full));
+    await this.ensureDir(dirname(full));
     const partial = this.partialPath(full);
     const hash = createHash('sha256');
     let renamed = false;
     try {
-      const writeOpts = this.privateMode ? { flags: 'wx', mode: 0o600 } : { flags: 'wx' };
-      await pipeline(createReadStream(filePath).on('data', chunk => hash.update(chunk)), createWriteStream(partial, writeOpts));
+      if (this.privateMode && process.platform === 'win32') {
+        const emptyFd = openSync(partial, 'wx', 0o600);
+        closeSync(emptyFd);
+        await protectNewBackupPath(partial, 'file');
+        await pipeline(createReadStream(filePath).on('data', chunk => hash.update(chunk)), createWriteStream(partial, { flags: 'r+' }));
+      } else {
+        const writeOpts = this.privateMode ? { flags: 'wx', mode: 0o600 } : { flags: 'wx' };
+        await pipeline(createReadStream(filePath).on('data', chunk => hash.update(chunk)), createWriteStream(partial, writeOpts));
+      }
       if (sha256 !== undefined && hash.digest('hex') !== sha256) throw fileChangedDuringUpload(filePath);
       if (this.privateMode) {
         if (process.platform !== 'win32') chmodSync(partial, 0o600);
+        flushFile(partial);
       } else if (existsSync(full)) {
         chmodSync(partial, statSync(full).mode & 0o7777);
       }
       renameSync(partial, full);
       renamed = true;
+      if (this.privateMode) flushDirectory(dirname(full));
     } finally {
       if (!renamed) rmSync(partial, { force: true });
     }
@@ -330,11 +380,10 @@ export class LocalStorage implements StorageBackend {
   async uploadExclusive(path: string, data: Buffer | Uint8Array, _contentType?: string): Promise<void> {
     const full = this.containedKey(path);
     this.assertNoSymlinkSegments(full, path);
-    this.ensureDir(dirname(full));
+    await this.ensureDir(dirname(full));
     const partial = this.partialPath(full);
     try {
-      writeFileSync(partial, data, this.privateMode ? { flag: 'wx', mode: 0o600 } : { flag: 'wx' });
-      if (this.privateMode && process.platform !== 'win32') chmodSync(partial, 0o600);
+      await writeDurableStagingFile(partial, data, this.privateMode);
       try {
         linkSync(partial, full);
       } catch (err) {
@@ -345,6 +394,7 @@ export class LocalStorage implements StorageBackend {
         }
         throw err;
       }
+      flushDirectory(dirname(full));
     } finally {
       rmSync(partial, { force: true });
     }

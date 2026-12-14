@@ -1,0 +1,149 @@
+/**
+ * Local-only observable experience lookup operations (GST-5807).
+ *
+ * Both `experience_find` and `experience_inspect` declare `localOnly: true` so they
+ * are hidden on remote HTTP MCP and callable ONLY from trusted local CLI (remote === false)
+ * or local stdio MCP (transport === 'stdio' with no OAuth/token/subagent binding).
+ * Source scope and stdioMember ACLs are enforced fail-closed before reading local shards.
+ */
+import { configDir } from '../config.ts';
+import { findExperienceMeta, inspectExperienceVault } from '../experience/meta-index.ts';
+import { EXPERIENCE_HARNESSES, type ExperienceHarness } from '../experience/schema.ts';
+import { experienceVaultRoot } from '../experience/vault.ts';
+import { assertValidSourceId as validateSourceId } from '../source-id.ts';
+import { assertSourceInCallerScope, sourceScopeOpts } from './context.ts';
+import { opError, type Operation, type OperationContext } from './contract.ts';
+
+const HARNESS_SET: ReadonlySet<string> = new Set(EXPERIENCE_HARNESSES);
+
+/**
+ * Local-access gate: allow trusted local CLI (`ctx.remote === false`) OR verified
+ * local stdio MCP (`ctx.transport === 'stdio'` without remote auth/subagent binding).
+ * Never gate on `ctx.remote === false` alone (shipped stdio MCP sets `remote: true`).
+ */
+export function assertExperienceLocalAccess(ctx: OperationContext, opName: string): void {
+  if (ctx.viaSubagent === true) {
+    throw opError(
+      'experience_local_only',
+      opName + ' is not callable from delegated subagents; run on the local host via CLI or local stdio MCP.',
+      'Call gbrain experience ' + (opName === 'experience_find' ? 'find' : 'inspect') + ' --json on the brain host.',
+      { reason: 'remote_caller' },
+    );
+  }
+  if (ctx.auth?.clientId || ctx.auth?.token || ctx.auth?.principal) {
+    throw opError(
+      'experience_local_only',
+      opName + ' is local-only and refuses OAuth/token-authenticated network callers.',
+      'Call gbrain experience ' + (opName === 'experience_find' ? 'find' : 'inspect') + ' --json on the brain host.',
+      { reason: 'auth_bound' },
+    );
+  }
+  if (ctx.remote === false) return;
+  if (ctx.transport === 'stdio') return;
+  throw opError(
+    'experience_local_only',
+    opName + ' is local-only (CLI or local stdio MCP) and cannot run over remote HTTP MCP.',
+    'Inspect local experience on the brain host with gbrain experience ' + (opName === 'experience_find' ? 'find' : 'inspect') + ' --json.',
+    { reason: ctx.transport === 'http' ? 'remote_http' : 'remote_caller' },
+  );
+}
+
+function resolveExperienceScope(ctx: OperationContext, requestedSource?: string): { sourceId?: string; allowedSources?: string[] } {
+  if (requestedSource !== undefined) {
+    validateSourceId(requestedSource);
+    assertSourceInCallerScope(ctx, requestedSource);
+  }
+  const scope = sourceScopeOpts(ctx);
+  if (scope.sourceIds && scope.sourceIds.length > 0) {
+    return {
+      ...(requestedSource ? { sourceId: requestedSource } : {}),
+      allowedSources: [...scope.sourceIds],
+    };
+  }
+  if (scope.sourceId) {
+    return {
+      sourceId: requestedSource ?? scope.sourceId,
+      allowedSources: [scope.sourceId],
+    };
+  }
+  if (requestedSource) return { sourceId: requestedSource, allowedSources: [requestedSource] };
+  // When a caller has an explicit allowedSources grant (e.g. stdioMember / bound scope), honor it fail-closed.
+  if (ctx.auth?.allowedSources && ctx.auth.allowedSources.length > 0) {
+    return { allowedSources: [...ctx.auth.allowedSources] };
+  }
+  return {};
+}
+
+const experience_find: Operation = {
+  name: 'experience_find',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: 'retrieval',
+  description: 'Local-only problem-context search over monthly observable experience metadata (.meta.json). Callable via local CLI or local stdio MCP only; refused over remote HTTP MCP. Every returned record is marked untrusted: true (inert observation data).',
+  scope: 'read',
+  localOnly: true,
+  params: {
+    source_id: { type: 'string', description: 'Optional source id filter (must lie within caller source scope).' },
+    harness: { type: 'string', description: 'Optional harness filter (openclaw, claude-code, codex, capy, hermes, opencode, muse-code, grok-bot).' },
+    text: { type: 'string', description: 'Problem-context terms matched against normalized tool names, error signatures, relative file paths, and repo.' },
+    tool: { type: 'string', description: 'Filter by tool name substring (for example bash, edit, pytest).' },
+    verified_only: { type: 'boolean', description: 'When true, return only sessions with a clean fail->pass verification transition (never truncated/incomplete).' },
+    session_id_hash: { type: 'string', description: 'Optional session hash or prefix filter.' },
+    limit: { type: 'number', description: 'Max matching summaries (default 20, max 200).' },
+  },
+  handler: async (ctx, p) => {
+    assertExperienceLocalAccess(ctx, 'experience_find');
+    const requestedSource = typeof p.source_id === 'string' && p.source_id.trim() ? p.source_id.trim() : undefined;
+    const scope = resolveExperienceScope(ctx, requestedSource);
+    const harnessRaw = typeof p.harness === 'string' && p.harness.trim() ? p.harness.trim() : undefined;
+    if (harnessRaw && !HARNESS_SET.has(harnessRaw)) {
+      throw opError('invalid_params', 'Unknown experience harness: ' + harnessRaw, 'Use one of: ' + EXPERIENCE_HARNESSES.join(', ') + '.');
+    }
+    const vaultRoot = experienceVaultRoot(configDir());
+    return findExperienceMeta(vaultRoot, {
+      ...scope,
+      ...(harnessRaw ? { harness: harnessRaw as ExperienceHarness } : {}),
+      ...(typeof p.text === 'string' && p.text.trim() ? { text: p.text.trim() } : {}),
+      ...(typeof p.tool === 'string' && p.tool.trim() ? { tool: p.tool.trim() } : {}),
+      ...(p.verified_only === true ? { verifiedOnly: true } : {}),
+      ...(typeof p.session_id_hash === 'string' && p.session_id_hash.trim() ? { sessionIdHash: p.session_id_hash.trim() } : {}),
+      ...(typeof p.limit === 'number' && Number.isFinite(p.limit) ? { limit: Math.floor(p.limit) } : {}),
+    });
+  },
+  cliHints: { name: 'experience-find', hidden: true },
+};
+
+const experience_inspect: Operation = {
+  name: 'experience_inspect',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: 'retrieval',
+  description: 'Local-only bounded reader over sealed observable experience shards (.ndjson.zst) or quarantined redaction markers (refused: true). Callable via local CLI or local stdio MCP only; refused over remote HTTP MCP. Every returned record is marked untrusted: true.',
+  scope: 'read',
+  localOnly: true,
+  params: {
+    source_id: { type: 'string', description: 'Optional source id filter (must lie within caller source scope).' },
+    session_id_hash: { type: 'string', description: 'Optional session hash or prefix to inspect.' },
+    vault_ref: { type: 'string', description: 'Optional exact vault_ref returned by experience_find.' },
+    day: { type: 'string', description: 'Optional UTC day filter (YYYY-MM-DD).' },
+    refused: { type: 'boolean', description: 'When true, return only count-only redaction quarantine gap_marker events.' },
+    limit: { type: 'number', description: 'Max events returned (default 50, max 500).' },
+  },
+  handler: async (ctx, p) => {
+    assertExperienceLocalAccess(ctx, 'experience_inspect');
+    const requestedSource = typeof p.source_id === 'string' && p.source_id.trim() ? p.source_id.trim() : undefined;
+    const scope = resolveExperienceScope(ctx, requestedSource);
+    const vaultRoot = experienceVaultRoot(configDir());
+    return inspectExperienceVault(vaultRoot, {
+      ...scope,
+      ...(typeof p.session_id_hash === 'string' && p.session_id_hash.trim() ? { sessionIdHash: p.session_id_hash.trim() } : {}),
+      ...(typeof p.vault_ref === 'string' && p.vault_ref.trim() ? { vaultRef: p.vault_ref.trim() } : {}),
+      ...(typeof p.day === 'string' && p.day.trim() ? { day: p.day.trim() } : {}),
+      ...(p.refused === true ? { refusedOnly: true } : {}),
+      ...(typeof p.limit === 'number' && Number.isFinite(p.limit) ? { limit: Math.floor(p.limit) } : {}),
+    });
+  },
+  cliHints: { name: 'experience-inspect', hidden: true },
+};
+
+export const experienceOperations: Operation[] = [experience_find, experience_inspect];
