@@ -239,3 +239,83 @@ describe('(b) readers confine on (slug, counterparty source)', () => {
     }
   });
 });
+
+describe('#11819 decision_pending counterparty parity (PGLite + Postgres)', () => {
+  test('new decision_pending loop resolves across sources via email alias, leaves unresolved counterparty NULL, and never touches unrelated rows', async () => {
+    for (const { engine } of engines) {
+      await emailPage(engine, 'emails/alice-decision', 'thread-alice-decision', 'alice@example.invalid', 'Should we proceed with Option A?');
+      __setChatTransportForTests(async (): Promise<ChatResult> => ({
+        text: JSON.stringify({
+          commitments: [],
+          decisions_pending: [{
+            text: 'Proceed with Option A',
+            counterparty_name: 'Alice Example',
+            counterparty_email: 'Alice@Example.invalid',
+            quote: 'Should we proceed with Option A?',
+          }],
+        }),
+        blocks: [],
+        stopReason: 'end',
+        usage,
+        model: 'anthropic:claude-sonnet-4-6',
+        providerId: 'anthropic',
+      }));
+      const resolved = await runLoopsExtract(engine, { slug: 'emails/alice-decision', sourceId: G1 });
+      expect(resolved).toMatchObject({ status: 'extracted', decisions: 1 });
+      const [aliceDecision] = await engine.executeRaw<{
+        loop_type: string;
+        counterparty_slug: string | null;
+        counterparty_source_id: string | null;
+        counterparty_email: string | null;
+      }>(
+        `SELECT loop_type, counterparty_slug, counterparty_source_id, counterparty_email
+           FROM open_loops WHERE source_id = $1 AND thread_id = $2`,
+        [G1, 'thread-alice-decision'],
+      );
+      expect(aliceDecision).toEqual({
+        loop_type: 'decision_pending',
+        counterparty_slug: 'people/alice-example',
+        counterparty_source_id: 'default',
+        counterparty_email: 'alice@example.invalid',
+      });
+      expect(await edgesFrom(engine, 'emails/alice-decision')).toEqual([]);
+
+      await emailPage(engine, 'emails/nobody-decision', 'thread-nobody-decision', 'nobody@nowhere.invalid', 'Which date works?');
+      __setChatTransportForTests(async (): Promise<ChatResult> => ({
+        text: JSON.stringify({
+          commitments: [],
+          decisions_pending: [{
+            text: 'Pick a date',
+            counterparty_name: 'Nobody Known',
+            counterparty_email: 'nobody@nowhere.invalid',
+            quote: 'Which date works?',
+          }],
+        }),
+        blocks: [],
+        stopReason: 'end',
+        usage,
+        model: 'anthropic:claude-sonnet-4-6',
+        providerId: 'anthropic',
+      }));
+      const unresolved = await runLoopsExtract(engine, { slug: 'emails/nobody-decision', sourceId: G1 });
+      expect(unresolved).toMatchObject({ status: 'extracted', decisions: 1 });
+      const [nobodyDecision] = await engine.executeRaw<{
+        loop_type: string;
+        counterparty_slug: string | null;
+        counterparty_source_id: string | null;
+        counterparty_email: string | null;
+      }>(
+        `SELECT loop_type, counterparty_slug, counterparty_source_id, counterparty_email
+           FROM open_loops WHERE source_id = $1 AND thread_id = $2`,
+        [G1, 'thread-nobody-decision'],
+      );
+      expect(nobodyDecision).toEqual({
+        loop_type: 'decision_pending',
+        counterparty_slug: null,
+        counterparty_source_id: null,
+        counterparty_email: 'nobody@nowhere.invalid',
+      });
+      expect(await edgesFrom(engine, 'emails/nobody-decision')).toEqual([]);
+    }
+  }, 60_000);
+});

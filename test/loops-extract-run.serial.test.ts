@@ -57,6 +57,8 @@ const { normalizeAlias } = await import('../src/core/search/alias-normalize.ts')
 const { MinionQueue } = await import('../src/core/minions/queue.ts');
 const { sha8 } = await import('../src/core/google/google-render.ts');
 const { upsertOpenLoop } = await import('../src/core/loops/loops-store.ts');
+const { loopsOperations } = await import('../src/core/ops/loops.ts');
+const { buildEntityCard } = await import('../src/core/verbs/entity-card.ts');
 
 const SRC = 'g1';
 const EMAIL_SLUG = 'emails/2026/08/2026-08-20-test-thread-abcd1234';
@@ -1169,6 +1171,468 @@ describe('#10514 thread re-extraction retires prior open commitment and decision
     expect(rows[0]!.summary).toBe('Send the draft');
     expect(rows[0]!.status).toBe('dropped');
     expect(rows[0]!.closed_by).toBe('superseded');
+  });
+});
+
+describe('#11819 decision_pending counterparty resolution (NEW loops only)', () => {
+  test('system prompt schema asks for counterparty_name and counterparty_email on decisions_pending', async () => {
+    const slug = 'emails/2026/08/2026-08-26-decision-prompt-11819a';
+    await engine.putPage(
+      slug,
+      {
+        type: 'email',
+        title: 'Re: kickoff decision',
+        compiled_truth: 'Alice: Let me know if you want to proceed with Option A.\n',
+        frontmatter: { thread_id: 'thread-11819a', date: '2026-08-26T10:00:00Z' },
+        effective_date: new Date('2026-08-26T10:00:00Z'),
+      },
+      { sourceId: SRC },
+    );
+    chatImpl = async () => ({ text: '{"commitments":[],"decisions_pending":[]}', stopReason: 'end' });
+    lastChatReq = null;
+    await runLoopsExtract(engine, { slug, sourceId: SRC });
+    expect(lastChatReq).not.toBeNull();
+    expect((lastChatReq as ChatReq | null)?.system).toContain(
+      '"decisions_pending":[{"text":"...","counterparty_name":"...","counterparty_email":"...","quote":"..."}]',
+    );
+  });
+
+  test('new decision_pending loop resolves counterparty, displays in open_loops + entity card, and emits no directional link', async () => {
+    const slug = 'emails/2026/08/2026-08-26-decision-resolved-11819b';
+    const threadId = 'thread-11819b';
+    await engine.putPage(
+      slug,
+      {
+        type: 'email',
+        title: 'Re: vendor rollout',
+        compiled_truth: 'From: alice@example.com\n\nAlice: Let me know if you want to proceed with Vendor A.\n',
+        frontmatter: { thread_id: threadId, date: '2026-08-26T11:00:00Z', from: 'Alice Example <alice@example.com>' },
+        effective_date: new Date('2026-08-26T11:00:00Z'),
+      },
+      { sourceId: SRC },
+    );
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [
+          {
+            text: 'Decide whether to proceed with Vendor A',
+            counterparty_name: 'Alice Example',
+            counterparty_email: 'Alice@Example.com',
+            quote: 'Let me know if you want to proceed with Vendor A.',
+          },
+        ],
+      }),
+      stopReason: 'end',
+    });
+
+    const r = await runLoopsExtract(engine, { slug, sourceId: SRC });
+    expect(r.status).toBe('extracted');
+    expect(r.decisions).toBe(1);
+    expect(r.loop_ids).toHaveLength(1);
+
+    const [row] = await engine.executeRaw<{
+      id: number;
+      loop_type: string;
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+      fact_id: number | null;
+    }>(
+      `SELECT id, loop_type, counterparty_slug, counterparty_source_id, counterparty_email, fact_id
+         FROM open_loops WHERE source_id = $1 AND thread_id = $2`,
+      [SRC, threadId],
+    );
+    expect(row).toBeDefined();
+    expect(row!.loop_type).toBe('decision_pending');
+    expect(row!.counterparty_slug).toBe(PERSON_SLUG);
+    expect(row!.counterparty_source_id).toBe(SRC);
+    expect(row!.counterparty_email).toBe('alice@example.com');
+    expect(row!.fact_id).toBeNull();
+
+    // Pending decisions carry no direction, so no directional owes_to / awaiting_reply_from link is written.
+    const edges = await engine.executeRaw<{ n: number }>(
+      `SELECT count(*)::int AS n FROM links l
+         JOIN pages fp ON fp.id = l.from_page_id
+        WHERE l.link_source = 'google-loops' AND fp.slug = $1`,
+      [slug],
+    );
+    expect(Number(edges[0]!.n)).toBe(0);
+
+    // Downstream open_loops grouped view groups under Alice (not no_counterparty) and renders cleanly.
+    const openLoopsOp = loopsOperations.find((o) => o.name === 'open_loops')!;
+    const ctx = {
+      engine,
+      config: { engine: engine.kind, embedding_disabled: true },
+      sourceId: SRC,
+      remote: false,
+      dryRun: false,
+      logger: { info() {}, warn() {}, error() {} },
+    } as never;
+    const grouped = (await openLoopsOp.handler(ctx, {
+      group_by: 'counterparty',
+      source_id: SRC,
+      loop_type: 'decision_pending',
+      counterparty: PERSON_SLUG,
+      limit: 20,
+    })) as {
+      groups: Array<{
+        counterparty: string;
+        counterparty_slug: string | null;
+        counterparty_email: string | null;
+        loops: Array<{ id: number; loop_type: string; summary: string; counterparty_slug: string | null; counterparty_email: string | null }>;
+      }>;
+      no_counterparty: unknown;
+      text?: string;
+    };
+    expect(grouped.no_counterparty).toBeNull();
+    expect(grouped.groups).toHaveLength(1);
+    expect(grouped.groups[0]!.counterparty).toBe(PERSON_SLUG);
+    expect(grouped.groups[0]!.counterparty_slug).toBe(PERSON_SLUG);
+    expect(grouped.groups[0]!.counterparty_email).toBe('alice@example.com');
+    expect(grouped.groups[0]!.loops.some((l) => l.id === Number(row!.id))).toBe(true);
+    expect(grouped.text).toContain(`## ${PERSON_SLUG}`);
+    expect(grouped.text).toContain('[decision_pending] Decide whether to proceed with Vendor A');
+
+    // Downstream entity card surfaces the decision loop on Alice's page.
+    const card = await buildEntityCard(engine, SRC, PERSON_SLUG, { remote: false });
+    expect(card.found).toBe(true);
+    expect(card.card!.open_threads.some((t) => t.loop_id === Number(row!.id))).toBe(true);
+  });
+
+  test('new decision_pending loop falls back cleanly on resolution miss, omitted fields, and resolution error', async () => {
+    // 1. Resolution miss: email preserved, slug null, no phantom person page created.
+    const missSlug = 'emails/2026/08/2026-08-26-decision-miss-11819c';
+    const missThread = 'thread-11819c';
+    await engine.putPage(
+      missSlug,
+      {
+        type: 'email',
+        title: 'Re: unknown sender decision',
+        compiled_truth: 'Unknown: Should we book Tuesday or Wednesday?\n',
+        frontmatter: { thread_id: missThread, date: '2026-08-26T12:00:00Z' },
+        effective_date: new Date('2026-08-26T12:00:00Z'),
+      },
+      { sourceId: SRC },
+    );
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [
+          {
+            text: 'Choose Tuesday or Wednesday',
+            counterparty_name: 'Unresolved Person',
+            counterparty_email: 'Unresolved@Nowhere-Example.invalid',
+            quote: 'Should we book Tuesday or Wednesday?',
+          },
+        ],
+      }),
+      stopReason: 'end',
+    });
+    const missRes = await runLoopsExtract(engine, { slug: missSlug, sourceId: SRC });
+    expect(missRes.status).toBe('extracted');
+    const [missRow] = await engine.executeRaw<{
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+    }>(
+      `SELECT counterparty_slug, counterparty_source_id, counterparty_email
+         FROM open_loops WHERE source_id = $1 AND thread_id = $2`,
+      [SRC, missThread],
+    );
+    expect(missRow).toEqual({
+      counterparty_slug: null,
+      counterparty_source_id: null,
+      counterparty_email: 'unresolved@nowhere-example.invalid',
+    });
+
+    // 2. Omitted counterparty fields: backward-compatible, lands with NULL counterparty.
+    const omitSlug = 'emails/2026/08/2026-08-26-decision-omit-11819d';
+    const omitThread = 'thread-11819d';
+    await engine.putPage(
+      omitSlug,
+      {
+        type: 'email',
+        title: 'Re: unattributed decision',
+        compiled_truth: 'Notes: Should we publish v2 this week?\n',
+        frontmatter: { thread_id: omitThread, date: '2026-08-26T12:30:00Z' },
+        effective_date: new Date('2026-08-26T12:30:00Z'),
+      },
+      { sourceId: SRC },
+    );
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [{ text: 'Decide whether to publish v2', quote: 'Should we publish v2 this week?' }],
+      }),
+      stopReason: 'end',
+    });
+    const omitRes = await runLoopsExtract(engine, { slug: omitSlug, sourceId: SRC });
+    expect(omitRes.status).toBe('extracted');
+    const [omitRow] = await engine.executeRaw<{
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+    }>(
+      `SELECT counterparty_slug, counterparty_source_id, counterparty_email
+         FROM open_loops WHERE source_id = $1 AND thread_id = $2`,
+      [SRC, omitThread],
+    );
+    expect(omitRow).toEqual({
+      counterparty_slug: null,
+      counterparty_source_id: null,
+      counterparty_email: null,
+    });
+
+    // 3. Resolution error: caught best-effort, logged without counterparty PII, loop still lands with email.
+    const errSlug = 'emails/2026/08/2026-08-26-decision-err-11819e';
+    const errThread = 'thread-11819e';
+    await engine.putPage(
+      errSlug,
+      {
+        type: 'email',
+        title: 'Re: resolver fault',
+        compiled_truth: 'Alice: Can we lock the launch date?\n',
+        frontmatter: { thread_id: errThread, date: '2026-08-26T13:00:00Z' },
+        effective_date: new Date('2026-08-26T13:00:00Z'),
+      },
+      { sourceId: SRC },
+    );
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [
+          {
+            text: 'Lock the launch date',
+            counterparty_name: 'Alice Example',
+            counterparty_email: 'Alice@Example.com',
+            quote: 'Can we lock the launch date?',
+          },
+        ],
+      }),
+      stopReason: 'end',
+    });
+    const origExec = engine.executeRaw;
+    const execSpy = spyOn(engine, 'executeRaw').mockImplementation(async function (
+      this: typeof engine,
+      sql: string,
+      params?: unknown[],
+      opts?: { signal?: AbortSignal },
+    ) {
+      if (sql.includes('entity_identities') || sql.includes('page_aliases')) {
+        throw new Error('synthetic counterparty lookup failure');
+      }
+      return origExec.call(this, sql, params, opts);
+    } as typeof engine.executeRaw);
+    const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const errRes = await runLoopsExtract(engine, { slug: errSlug, sourceId: SRC });
+      expect(errRes.status).toBe('extracted');
+      expect(errRes.decisions).toBe(1);
+      const warnLines = warnSpy.mock.calls
+        .map((c) => String(c[0]))
+        .filter((line) => line.startsWith('[loops_extract] counterparty resolution failed'));
+      expect(warnLines).toHaveLength(1);
+      expect(warnLines[0]).toContain(`slug=${errSlug} source=${SRC}`);
+      expect(warnLines[0]).toContain('synthetic counterparty lookup failure');
+      expect(warnLines[0]).not.toContain('alice@example.com');
+      expect(warnLines[0]).not.toContain('Alice Example');
+    } finally {
+      execSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+    const [errRow] = await engine.executeRaw<{
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+    }>(
+      `SELECT counterparty_slug, counterparty_source_id, counterparty_email
+         FROM open_loops WHERE source_id = $1 AND thread_id = $2`,
+      [SRC, errThread],
+    );
+    expect(errRow).toEqual({
+      counterparty_slug: null,
+      counterparty_source_id: null,
+      counterparty_email: 'alice@example.com',
+    });
+
+    // 4. Engine capability refusal during counterparty lookup must propagate (never silently downgrade to null).
+    const capSpy = spyOn(engine, 'executeRaw').mockImplementation(async function (
+      this: typeof engine,
+      sql: string,
+      params?: unknown[],
+      opts?: { signal?: AbortSignal },
+    ) {
+      if (sql.includes('entity_identities') || sql.includes('page_aliases')) {
+        const refusal = new Error('raw sql capability missing') as Error & { code: string };
+        refusal.code = 'engine_capability_missing';
+        throw refusal;
+      }
+      return origExec.call(this, sql, params, opts);
+    } as typeof engine.executeRaw);
+    try {
+      await expect(runLoopsExtract(engine, { slug: errSlug, sourceId: SRC })).rejects.toMatchObject({
+        code: 'engine_capability_missing',
+      });
+    } finally {
+      capSpy.mockRestore();
+    }
+  });
+
+  test('zero retroactive mutation: unrelated existing loops, closed loops, and prior counterparties stay intact', async () => {
+    // (a) Unrelated existing open decision_pending loop with NULL counterparty in another thread.
+    const unrelated = await upsertOpenLoop(engine, {
+      sourceId: SRC,
+      dedupKey: 'commit:legacy-unrelated-11819',
+      loopType: 'decision_pending',
+      summary: 'Legacy decision from before counterparty support',
+      evidence: [{ page_slug: 'emails/legacy-unrelated', quote: 'Old question?' }],
+      threadId: 'thread-legacy-unrelated-11819',
+      pageSlug: 'emails/legacy-unrelated',
+      detector: 'llm_extract',
+      lastActivityAt: '2026-08-10T10:00:00Z',
+    });
+
+    // (b) Existing manually-closed decision_pending loop on a thread re-extracted at the SAME timestamp.
+    const closedSlug = 'emails/2026/08/2026-08-26-closed-decision-11819f';
+    const closedThread = 'thread-11819f';
+    const closedQuote = 'Should we keep the legacy pricing?';
+    await engine.putPage(
+      closedSlug,
+      {
+        type: 'email',
+        title: 'Re: legacy pricing',
+        compiled_truth: `Alice: ${closedQuote}\n`,
+        frontmatter: { thread_id: closedThread, date: '2026-08-26T14:00:00Z' },
+        effective_date: new Date('2026-08-26T14:00:00Z'),
+      },
+      { sourceId: SRC },
+    );
+    const closedLoop = await upsertOpenLoop(engine, {
+      sourceId: SRC,
+      dedupKey: `commit:${sha8(JSON.stringify({ t: closedThread, d: 'decision', q: closedQuote.toLowerCase() }))}`,
+      loopType: 'decision_pending',
+      summary: 'Decide on legacy pricing',
+      evidence: [{ page_slug: closedSlug, quote: closedQuote }],
+      threadId: closedThread,
+      pageSlug: closedSlug,
+      detector: 'llm_extract',
+      lastActivityAt: '2026-08-26T14:00:00Z',
+    });
+    await engine.executeRaw(
+      `UPDATE open_loops SET status = 'done', closed_at = now(), closed_by = 'manual' WHERE id = $1`,
+      [closedLoop.id],
+    );
+
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [
+          {
+            text: 'Decide on legacy pricing',
+            counterparty_name: 'Alice Example',
+            counterparty_email: 'alice@example.com',
+            quote: closedQuote,
+          },
+        ],
+      }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug: closedSlug, sourceId: SRC });
+
+    // (a) Unrelated existing loop was never touched or backfilled.
+    const [unrelatedAfter] = await engine.executeRaw<{
+      status: string;
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+    }>(
+      `SELECT status, counterparty_slug, counterparty_source_id, counterparty_email
+         FROM open_loops WHERE id = $1`,
+      [unrelated.id],
+    );
+    expect(unrelatedAfter).toEqual({
+      status: 'open',
+      counterparty_slug: null,
+      counterparty_source_id: null,
+      counterparty_email: null,
+    });
+
+    // (b) Closed loop was NOT reopened or mutated with a new counterparty at the same revision.
+    const [closedAfter] = await engine.executeRaw<{
+      status: string;
+      closed_by: string | null;
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+    }>(
+      `SELECT status, closed_by, counterparty_slug, counterparty_source_id, counterparty_email
+         FROM open_loops WHERE id = $1`,
+      [closedLoop.id],
+    );
+    expect(closedAfter).toEqual({
+      status: 'done',
+      closed_by: 'manual',
+      counterparty_slug: null,
+      counterparty_source_id: null,
+      counterparty_email: null,
+    });
+
+    // (c) Existing open decision_pending loop with a counterparty keeps it if a re-extraction omits counterparty fields.
+    const keepSlug = 'emails/2026/08/2026-08-26-keep-cp-11819g';
+    const keepThread = 'thread-11819g';
+    const keepQuote = 'Should we sign the renewal this week?';
+    await engine.putPage(
+      keepSlug,
+      {
+        type: 'email',
+        title: 'Re: renewal decision',
+        compiled_truth: `Alice: ${keepQuote}\n`,
+        frontmatter: { thread_id: keepThread, date: '2026-08-26T15:00:00Z' },
+        effective_date: new Date('2026-08-26T15:00:00Z'),
+      },
+      { sourceId: SRC },
+    );
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [
+          {
+            text: 'Decide whether to sign renewal',
+            counterparty_name: 'Alice Example',
+            counterparty_email: 'alice@example.com',
+            quote: keepQuote,
+          },
+        ],
+      }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug: keepSlug, sourceId: SRC });
+
+    // Second pass omits counterparty fields — COALESCE preserves existing counterparty instead of wiping it.
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [{ text: 'Decide whether to sign renewal', quote: keepQuote }],
+      }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug: keepSlug, sourceId: SRC });
+
+    const [keepAfter] = await engine.executeRaw<{
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+    }>(
+      `SELECT counterparty_slug, counterparty_source_id, counterparty_email
+         FROM open_loops WHERE source_id = $1 AND thread_id = $2`,
+      [SRC, keepThread],
+    );
+    expect(keepAfter).toEqual({
+      counterparty_slug: PERSON_SLUG,
+      counterparty_source_id: SRC,
+      counterparty_email: 'alice@example.com',
+    });
   });
 });
 

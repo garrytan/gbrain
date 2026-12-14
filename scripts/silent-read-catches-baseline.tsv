@@ -1138,7 +1138,6 @@ src/core/google/loop-catchup.ts#pendingLoopsExtractDepth	capability_refusal_swal
 src/core/google/loop-catchup.ts#pendingLoopsExtractDepth	catch_empty	1
 src/core/google/loop-detect.ts#upsertThreadLoop	catch_empty	1
 src/core/google/loops-exclusion.ts#excludedLabelTokens	catch_empty	1
-src/core/google/loops-extract.ts#runLoopsExtract	catch_empty	1
 src/core/google/loops-reciprocity.ts#ownerWroteToFor	catch_empty	1
 src/core/google/loops-spend.ts#loopsSpendGate	catch_empty	1
 src/core/google/loops-spend.ts#readLoopsExtractDailyCap	catch_empty	1

@@ -64,6 +64,91 @@ describe('parseLoopsJson — clean payloads', () => {
     expect(toMe.counterparty_email).toBe('charlie@acme-example.com');
 
     expect(r!.decisions_pending[0].text).toBe('Pick a date for the acme-example kickoff');
+    expect(r!.decisions_pending[0].counterparty_name).toBe('');
+    expect(r!.decisions_pending[0].counterparty_email).toBe('');
+  });
+
+  test('decisions_pending normalizes counterparty_name and counterparty_email when present and defaults safely when absent or malformed', () => {
+    const longName = `  ${'N'.repeat(260)}  `;
+    const longEmail = `  ${'e'.repeat(250)}@Example.com  `;
+    const r = parseLoopsJson(
+      JSON.stringify({
+        commitments: [],
+        decisions_pending: [
+          {
+            text: 'Approve Q3 vendor choice',
+            counterparty_name: '  Alice Example  ',
+            counterparty_email: '  Alice@Example.com  ',
+            quote: 'Let me know if you want to proceed with Vendor A.',
+          },
+          {
+            text: 'Confirm kickoff week',
+            counterparty_name: 'Bob Example',
+            counterparty_email: 'Bob Example <BOB@Acme-Example.com>',
+            quote: 'Which week works?',
+          },
+          {
+            text: 'Legacy decision without counterparty fields',
+            quote: 'Should we ship Friday?',
+          },
+          {
+            text: 'Decision with non-string or blank counterparty fields',
+            counterparty_name: null,
+            counterparty_email: 42,
+            quote: 'Any preference?',
+          },
+          {
+            text: 'Decision with whitespace-only counterparty fields',
+            counterparty_name: '   ',
+            counterparty_email: '   ',
+            quote: 'Thoughts?',
+          },
+          {
+            text: 'Decision with oversized counterparty fields',
+            counterparty_name: longName,
+            counterparty_email: longEmail,
+            quote: 'Please pick one.',
+          },
+          {
+            text: 'Decision with non-email angle brackets',
+            counterparty_name: '<script>alert(1)</script>',
+            counterparty_email: '<script>alert(1)</script>',
+            quote: 'Is this fine?',
+          },
+        ],
+      }),
+    );
+    expect(r).not.toBeNull();
+    expect(r!.decisions_pending.length).toBe(7);
+
+    expect(r!.decisions_pending[0]).toMatchObject({
+      counterparty_name: 'Alice Example',
+      counterparty_email: 'alice@example.com',
+    });
+    expect(r!.decisions_pending[1]).toMatchObject({
+      counterparty_name: 'Bob Example',
+      counterparty_email: 'bob@acme-example.com',
+    });
+    expect(r!.decisions_pending[2]).toMatchObject({
+      counterparty_name: '',
+      counterparty_email: '',
+    });
+    expect(r!.decisions_pending[3]).toMatchObject({
+      counterparty_name: '',
+      counterparty_email: '',
+    });
+    expect(r!.decisions_pending[4]).toMatchObject({
+      counterparty_name: '',
+      counterparty_email: '',
+    });
+    expect(r!.decisions_pending[5].counterparty_name.length).toBe(200);
+    expect(r!.decisions_pending[5].counterparty_name).toBe('N'.repeat(200));
+    expect(r!.decisions_pending[5].counterparty_email.length).toBe(254);
+    expect(r!.decisions_pending[5].counterparty_email).toBe('e'.repeat(250) + '@exa');
+    expect(r!.decisions_pending[6]).toMatchObject({
+      counterparty_name: '<script>alert(1)</script>',
+      counterparty_email: '<script>alert(1)</script>',
+    });
   });
 
   test('text is trimmed and capped at 500 chars; quote capped at 200', () => {
