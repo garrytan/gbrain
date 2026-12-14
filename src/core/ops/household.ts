@@ -102,6 +102,43 @@ function listParam(value: unknown): string[] | undefined {
   return list.filter((v): v is string => typeof v === 'string').map(v => v.trim().toLowerCase()).filter(Boolean);
 }
 
+function parseAboutSubjects(
+  ctx: OperationContext,
+  tool: 'household_replace' | 'household_add',
+  raw: unknown,
+  opts: { allowEmptyArray: boolean },
+): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const items = typeof raw === 'string' ? raw.split(',') : Array.isArray(raw) ? raw : null;
+  if (!items) {
+    throw invalidParam(ctx, tool, 'about', `${tool}: about must be a list of subject page slugs.`, { example: ['people/alice-example'] });
+  }
+  if (!items.length) {
+    if (opts.allowEmptyArray) return [];
+    throw invalidParam(ctx, tool, 'about', `${tool}: about must name at least one subject page slug (omit about to re-place every record).`, { example: ['people/alice-example'] });
+  }
+  const normalized: string[] = [];
+  for (const item of items) {
+    if (typeof item !== 'string') {
+      throw invalidParam(ctx, tool, 'about', `${tool}: about entries must be non-blank subject page slugs.`, { example: ['people/alice-example'] });
+    }
+    const slug = item.trim().toLowerCase().replace(/\.md$/, '').trim();
+    if (!slug) {
+      throw invalidParam(
+        ctx,
+        tool,
+        'about',
+        tool === 'household_replace'
+          ? 'household_replace: about must not contain blank subject selectors (omit about to re-place every record).'
+          : 'household_add: about must not contain blank subject selectors.',
+        { example: ['people/alice-example'] },
+      );
+    }
+    normalized.push(slug);
+  }
+  return [...new Set(normalized)];
+}
+
 interface HouseholdPage { slug: string; source_id: string; title: string; frontmatter: Record<string, unknown>; tags?: string[] }
 
 function renderDigest(items: HouseholdAssessment[], counts: Record<string, number>, asOf: string, partial: boolean): string {
@@ -170,8 +207,14 @@ async function scanAndAssess(ctx: OperationContext, tool: string, p: Record<stri
   const scope = await requestSourceScope(ctx, requested, undefined);
   assertRemoteScope(ctx, requested, scope);
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  const about = typeof p.about === 'string' ? p.about.trim().toLowerCase() : undefined;
-  const handledBy = typeof p.handled_by === 'string' ? p.handled_by.trim().toLowerCase() : undefined;
+  const about = p.about === undefined || p.about === null ? undefined : typeof p.about === 'string' ? p.about.trim().toLowerCase() : '';
+  if (p.about !== undefined && p.about !== null && !about) {
+    throw invalidParam(ctx, tool, 'about', `${tool}: about must not be blank.`, { example: 'people/alice-example' });
+  }
+  const handledBy = p.handled_by === undefined || p.handled_by === null ? undefined : typeof p.handled_by === 'string' ? p.handled_by.trim().toLowerCase() : '';
+  if (p.handled_by !== undefined && p.handled_by !== null && !handledBy) {
+    throw invalidParam(ctx, tool, 'handled_by', `${tool}: handled_by must not be blank.`, { example: 'alice-example' });
+  }
   const rows = scope.sourceIds?.length === 0 ? [] : await scanRecords(ctx, { excludePrivate, kinds, about, handledBy, scope });
   if (rows.length > HOUSEHOLD_SCAN_CAP) return { partial: true, day, timezone };
   const invalid: HouseholdIssue[] = [];
@@ -341,7 +384,8 @@ async function classifySubjectPages(ctx: OperationContext, sourceId: string, abo
  * nothing) so no source is too large; `pin` first narrows each to adults.
  */
 export async function replaceHouseholdRecords(ctx: OperationContext, sourceId: string, about?: readonly string[], opts: { pin?: boolean } = {}): Promise<{ checked: number; replaced: string[] }> {
-  const wanted = about?.length ? new Set(aboutOf(about)) : null;
+  const wanted = about === undefined ? null : new Set(aboutOf(about));
+  if (wanted && wanted.size === 0) return { checked: 0, replaced: [] };
   const replaced: string[] = [];
   let checked = 0;
   for (let after: string | undefined; ;) {
@@ -413,7 +457,7 @@ const household_add: Operation = {
     refuseAccountNumbers(accountNumberFields(Object.fromEntries(Object.entries(p).filter(([k]) => k !== 'request_id'))));
     const role = p.child === true ? 'child' : p.about_role as string | undefined;
     if (role !== undefined && !(HOUSEHOLD_ROLES as readonly string[]).includes(role)) throw invalidParam(ctx, 'household_add', 'about_role', 'household_add: unknown role.', { choices: ROLE_ENUM });
-    const about = aboutOf((listParam(p.about) ?? []).map(s => s.trim().replace(/\.md$/i, '')));
+    const about = parseAboutSubjects(ctx, 'household_add', p.about, { allowEmptyArray: true }) ?? [];
     if (role && !about.length) throw invalidParam(ctx, 'household_add', 'about', 'household_add: about_role and child need about to name the subject page.', { example: ['people/alice-example'] });
     const fm: Record<string, unknown> = { kind, household_schema: HOUSEHOLD_SCHEMA, status: 'active' };
     if (about.length) fm.about = about;
@@ -620,11 +664,11 @@ const household_replace: Operation = {
   handler: async (ctx, p) => {
     if (ctx.remote !== false) throw opError('permission_denied', 'household_replace runs only on the brain host.', 'Ask the brain\'s owner to run gbrain household replace.');
     const sourceId = pageMutationSource(ctx, p, 'household_replace');
-    const about = (listParam(p.about) ?? []).map(s => s.trim().toLowerCase().replace(/\.md$/, ''));
+    const about = parseAboutSubjects(ctx, 'household_replace', p.about, { allowEmptyArray: false });
     const role = p.role as string | undefined;
     if (role !== undefined && !(HOUSEHOLD_ROLES as readonly string[]).includes(role)) throw invalidParam(ctx, 'household_replace', 'role', 'household_replace: unknown role.', { choices: ROLE_ENUM });
-    if (role !== undefined && !about.length) throw invalidParam(ctx, 'household_replace', 'about', 'household_replace: role needs about to name the subject page.', { example: ['people/alice-example'] });
-    if (!about.length) {
+    if (role !== undefined && !about) throw invalidParam(ctx, 'household_replace', 'about', 'household_replace: role needs about to name the subject page.', { example: ['people/alice-example'] });
+    if (!about) {
       const all = await replaceHouseholdRecords(ctx, sourceId);
       await refreshAtRiskCandidates(ctx.engine);
       return { source_id: sourceId, ...all };
