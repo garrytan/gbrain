@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { runCompileContext } from '../src/commands/compile-context.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { withLocalScope } from '../src/core/engine-scope.ts';
+import { noteSchemaVersion, schemaVersionSeen } from '../src/core/migrate-pending.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { turnContextWithBrief } from '../src/mcp/resolve-ipc-binding.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
@@ -35,7 +36,7 @@ for (const backend of testBackends()) {
 
     afterAll(async () => { await close?.(); });
 
-    test('compile-context includes only the eligible page', async () => {
+    async function compileDefault() {
       let output = '';
       const stdout = spyOn(process.stdout, 'write').mockImplementation((chunk) => { output += chunk; return true; });
       try {
@@ -44,7 +45,16 @@ for (const backend of testBackends()) {
       } finally {
         stdout.mockRestore();
       }
-      const compiled = JSON.parse(output);
+      return JSON.parse(output) as { entries_used: number; text: string };
+    }
+
+    const turnFor = (title: string) => withLocalScope(() => turnContextWithBrief(engine, 'default', {
+      protocol: 2, kind: 'turn_context', secret: 'fixture',
+      window: [{ role: 'user', text: `meeting with ${title} tomorrow` }],
+    }));
+
+    test('compile-context includes only the eligible page', async () => {
+      const compiled = await compileDefault();
       expect(compiled.entries_used).toBe(1);
       expect(compiled.text).toContain('companies/harbor-example');
       expect(compiled.text).not.toContain('companies/summit-example');
@@ -52,13 +62,37 @@ for (const backend of testBackends()) {
     });
 
     test('the turn_context assembly returns the ordinary pointer', async () => {
-      const turn = (title: string) => withLocalScope(() => turnContextWithBrief(engine, 'default', {
-        protocol: 2, kind: 'turn_context', secret: 'fixture',
-        window: [{ role: 'user', text: `meeting with ${title} tomorrow` }],
-      }));
-      expect((await turn('Harbor Example')).text).toContain('companies/harbor-example');
-      expect((await turn('Summit Example')).text).not.toContain('companies/summit-example');
-      expect((await turn('Orchard Example')).text).not.toContain('companies/orchard-example');
+      expect((await turnFor('Harbor Example')).text).toContain('companies/harbor-example');
+      expect((await turnFor('Summit Example')).text).not.toContain('companies/summit-example');
+      expect((await turnFor('Orchard Example')).text).not.toContain('companies/orchard-example');
+    });
+
+    test('after source removal, marks stay enforced and unknown schema fails closed', async () => {
+      const recordedVersion = schemaVersionSeen(engine);
+      expect(recordedVersion).toBeGreaterThanOrEqual(328);
+      await engine.executeRaw(`DELETE FROM sources WHERE id = 'vault'`);
+      const [heldRow] = await engine.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_held() AS held');
+      expect(heldRow?.held).toBe(true);
+
+      const compiled = await compileDefault();
+      expect(compiled.entries_used).toBe(1);
+      expect(compiled.text).toContain('companies/harbor-example');
+      expect(compiled.text).not.toContain('companies/summit-example');
+      expect(compiled.text).not.toContain('companies/orchard-example');
+      expect((await turnFor('Harbor Example')).text).toContain('companies/harbor-example');
+      expect((await turnFor('Summit Example')).text).not.toContain('companies/summit-example');
+      expect((await turnFor('Orchard Example')).text).not.toContain('companies/orchard-example');
+
+      noteSchemaVersion(engine, Number.NaN);
+      try {
+        expect(schemaVersionSeen(engine)).toBeUndefined();
+        const closedCompile = await compileDefault();
+        expect(closedCompile.entries_used).toBe(0);
+        expect(closedCompile.text).not.toContain('companies/harbor-example');
+        expect((await turnFor('Harbor Example')).text).toBe('');
+      } finally {
+        if (recordedVersion !== undefined) noteSchemaVersion(engine, recordedVersion);
+      }
     });
   });
 }
