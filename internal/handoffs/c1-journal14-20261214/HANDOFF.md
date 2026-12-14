@@ -1,6 +1,11 @@
 # HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a, 10a' and 10d record)
 
-Step 10b A update: `vorflux/c1-journal` is now at `eb0547be88cdbb1552521da9d66f40b6e3b5a932` (tree 2c0f87f3b6). Step A
+Step 10b A' update: `vorflux/c1-journal` is now at `feeeade66c` (tree b84bffcdeb). Step A' makes the two search stamps
+(content flag, unverified mark) let a capability refusal through, so on Rust a search for a caller widened by folder
+rules or lineage refuses by name instead of dropping the marks; see "Step 10b A'" below. The end-to-end proof comes in
+the merged-tree run after carry lands those reads.
+
+Step 10b A update: `vorflux/c1-journal` was at `eb0547be88cdbb1552521da9d66f40b6e3b5a932` (tree 2c0f87f3b6). Step A
 lets Rust serve the world-only fact pools (unbacked keys, unslotted transition rows, entity pairs, pooled rows, call-off
 cues) to an anonymous remote caller; see "Step 10b A" below. The end-to-end proof comes in the merged-tree run after
 carry lands those reads.
@@ -63,7 +68,8 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 0b5be4633c | Step 10a': two-hold collation case, swap report line, engine-swap.md bullet | accepted -58 |
 | b819a1cf5c | Step 10d: rust/README.md "Named limits" bullet for the held-read pair, OWED text | accepted -60 |
 | 594afce625 | Step 10b C: page read scope passes callerReaders, so remote search keeps the page marks on Rust | accepted -61 |
-| eb0547be88 | Step 10b A: world-only fact pools served on Rust for a plain-world caller; widened callers refuse by name | reported -62 |
+| eb0547be88 | Step 10b A: world-only fact pools served on Rust for a plain-world caller; widened callers refuse by name | accepted -62 |
+| feeeade66c | Step 10b A': search stamps let a capability refusal through, so a widened Rust caller's search refuses by name | reported -63 |
 
 ## Gate
 
@@ -81,7 +87,10 @@ NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tr
 (`evidence/s10b-c/gate/`); targeted 89 files, the same 5 known failures, no new ones. 10b A: 211 files (extras.txt 42
 lines, adds test/engine-parity/c1-world-pool-reads.test.ts), 3064 pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards
 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = commit tree 2c0f87f3b6
-(`evidence/s10b-a/gate/`); targeted 90 files, 1636 pass / 5 fail, the same 5 known failures, no new ones. Runners: `evidence/runners/`. Targeted tests carry 5 known
+(`evidence/s10b-a/gate/`); targeted 90 files, 1636 pass / 5 fail, the same 5 known failures, no new ones. 10b A': the same 211 files, 3069 pass / 0 fail / 10 skip / 1 todo, NONZERO [],
+guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = commit tree b84bffcdeb
+(`evidence/s10b-a2/gate/`); jsonb-pattern and jsonb-params rc 0; targeted 90 files, 1641 pass / 5 fail, the same 5 known
+failures, no new ones. Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -108,13 +117,17 @@ All moves sit inside the single evidence-epoch reset of -24.
   and could rank like a verified page. After the fix, the three marker reads serve an anonymous remote caller and a
   reader-identity caller with the same pages as SQL, never more. A caller widened by folder rules or lineage still
   refuses by name, and every caller read on a seeded copy (nativeStore !== true) still refuses (folder_rules_unseeded).
-  The search stamps still fail open, so such a refusal drops the marks silently; MCP search on journal still stops later
-  at readPageTrustRows (carry)."
+  Since step 10b A' (feeeade66c) the two search stamps let a capability refusal through, so on Rust such a search
+  refuses by name (engine_capability_missing) instead of serving results without the content_flag warning and the
+  unverified mark; a mark read that fails for any other reason still leaves search working. MCP search on journal still
+  stops earlier at readPageTrustRows (carry)."
 - Step 10b A: the pool reads (listPoolUnbackedKeys, readUnslottedTransitionRows, listPoolEntityPairs, listPooledFactRows,
   listCallOffCueFacts) READ, f3cf3ca7 -> 4e4733d9 (store-members/pool-pairs.ts digest). No new PRIVACY FLAG: Rust
   refused these reads before (loud), and now serves only the plain world rule; a widened caller still refuses by name.
-- Current: generated = runtime = 4e4733d9367836743f9e868a13cb98ab3441761ed6078bac1225ed971a1c2edb, version
-  -4e4733d936783674.rules-7cf5ff9c.
+- Step 10b A': no store member change; 4e4733d9 -> 0d9f9d5c (store-members/page-ops.ts digest: one comment line, a shadow
+  adapter file). The C line above carries the new behavior.
+- Current: generated = runtime = 0d9f9d5ce266ef972dc07e557c79fb8ccaab63c9f55d0630219348a8f4f78c00, version
+  -0d9f9d5ce266ef97.rules-7cf5ff9c.
 
 ## PR body items (from changelog.d/vorflux-c1-journal.md)
 
@@ -127,7 +140,10 @@ All moves sit inside the single evidence-epoch reset of -24.
 - Doctor owner_host_stale: on Rust the check says it is skipped and why, instead of warning check_errored.
 - Step 10b A: on Rust, remote recall and search read the world-only fact pool instead of refusing at the first pool read;
   a caller widened by a member page or a private-facts grant still refuses by name.
-- NAMED LIMIT, SILENT DROP (all engines' code, seen on Rust): search stamps fail open. See Named limits item 14.
+- Step 10b A': on Rust, search for a caller whose folder rules or lineage widen what it may read stops with a named
+  refusal (engine_capability_missing) instead of returning results without the content flag warning and the unverified
+  mark. A failed mark read for any other reason still leaves search working. See Named limits item 14.
+- The PRIVACY FLAG (C) line above, verbatim, with the step 10b A' sentence.
 
 ## Named limits and output differences (-42 to -55; lanes 12 and 13 carry forward)
 
@@ -157,19 +173,19 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
     unknown); PGLite and Postgres print "No managed write is waiting on an owner host."; before, Rust warned check_errored.
 13. Step 7: ownerActivity on Rust ends on the managed_persistence hold (typed) instead of raw_sql; writer status
     `requires` is managed_persistence.
-14. SILENT DROP (lead hand check 1, -62). The search stamps fail open on trunk 31dafce26a and on journal: hybrid.ts
-    stampContentFlags and stampUnverifiedExtractions end in a bare `catch {}` (trunk :145/:179 bodies, journal :148/:188).
-    A refused marker read leaves content_flag, status and the unverified mark off the result with no error. The recency
-    read is not silent: getEffectiveDates' catch calls rethrowCapabilityRefusal, so the whole search refuses. Scratch
-    probe (`evidence/s10b-a/silent-probe/`, not committed): a folder-rules caller on Rust gets keyword hits (searchKeyword
-    serves it since carry) but getContentFlagsByPageIds refuses, so recency=off returns notes/open with flag null and
-    unverified false while PGLite and Postgres show unsafe_instructions and unverified; recency=on throws
-    engine_capability_missing on getEffectiveDates. ops/search.ts sites: journal :236-237 `pageTrust.catch(() => {})` only
-    stops an unhandled rejection (stampPageTrust awaits pageTrust later, so that refusal fails search: the
-    readPageTrustRows stop), :254/:255 the two stamps (swallowed inside hybrid.ts), :433 `stampHeldHits(...).catch(() =>
-    ({ coverage: [], couldAffect: 0 }))` swallows. Trunk has the same layout one line up (:235-236, :253/:254, :432).
-    Options: (a) rethrow capability refusals in both stamp catches, so the whole search refuses; (b) keep the results and
-    add a degraded entry naming the dropped marks; (c) keep fail-open as a named limit (trunk today). Not fixed; lead rules.
+14. Step 10b A' (-62 ruling (a) NARROW, fixed at feeeade66c): on Rust, search for a caller widened by folder rules or
+    lineage (and every caller on a seeded copy, per S0) refuses by name until the store serves the marker reads.
+    hybrid.ts stampContentFlags (:149) and stampUnverifiedExtractions (:190) now call rethrowCapabilityRefusal in their
+    catch; any other fetch failure still fails open. Remaining limits, not fixed: (a) ops/search.ts:433
+    `stampHeldHits(...).catch(() => ({ coverage: [], couldAffect: 0 }))` still turns a refused held read into a silent 0.
+    On a Rust owner-IPC client (second process) readHeldCoverageRows refuses for every remote caller
+    (managed_persistence, "cannot run from a second process on this brain"), so a rethrow there failed every such
+    brain_search (gate run 1, test/rust-owner-ipc-remote-mark-tools.test.ts). Offered follow-up: on a capability refusal
+    return couldAffect null ("unknown, never zero"). (b) NEW GAP, out of scope: getAdjacencyBoosts (link-queries.ts:311,
+    rankingScope :91 through storePagePolicy without callerReaders) refuses for every remote caller record on Rust, and
+    graph-signals.ts:349 swallows it (meta.errored, failureWriter.log), so remote Rust search loses the graph boost with
+    no error. getBacklinkCounts may share it. Fix order: callerReaders in rankingScope first, then the rethrow. The new
+    search cases pass `graph_signals: false` for this reason (named in the test header).
 
 ## OWED
 
@@ -196,6 +212,10 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 
 ## Mutant record
 
+- Step 10b A' (`evidence/s10b-a2/mutants/`): M1 reverts the stampContentFlags catch to `catch {}`: killed by "stampContentFlags
+  lets a folder-rules refusal through on Rust" (12 pass / 1 fail). M2 reverts the stampUnverifiedExtractions catch:
+  killed by "stampUnverifiedExtractions lets a folder-rules refusal through on Rust" (12 / 1). M3 (the :433 held catch)
+  was killed by the held-file case, then dropped with the rethrow it tested (see Losses). Files restored, diff checked.
 - Step 10b A (`evidence/s10b-a/`): MA1 restores the pool-pairs.ts refusal line (`MA1-main.diff`): the new world-slot case
   fails on Rust with "listPoolEntityPairs (world-only policy not yet ported in this slice)" (5 pass / 1 fail) and
   c1-world-pool-reads fails 0/3. Killed. MA2 removes the widened-visibility check (`MA2.diff`): both widened cases fail on
@@ -338,7 +358,7 @@ Journal ef8e1f9fa3 (addon d938fc48): init 0, import 0, search 1, query 1, get 1,
 | withdrawal.ts:222 executeRaw | import-file.ts:471; remember fails in preparation | carry (listFactWithdrawalDates) |
 | page-body/projection.ts:235 executeRaw | persistence/consumer.ts:122 (background, swallowed) | carry D-3 |
 | mcp-usage.ts:138 executeRaw | writeback-audience.ts:79 <- init-first-run.ts:324 (swallowed) | carry (readClientOpUsageRows) |
-| getUnverifiedExtractionPageIds, getContentFlagsByPageIds refuse (private-provenance.ts:562) | MCP search; swallowed at hybrid.ts:148/187, so content_flag and unverified marks silently drop | master-origin (#9730), UNASSIGNED |
+| getUnverifiedExtractionPageIds, getContentFlagsByPageIds refuse (private-provenance.ts:562) | MCP search; 10b A': for a widened caller the refusal now reaches the caller (hybrid.ts:149/190 rethrow); anonymous and reader-identity callers are served since 10b C | master-origin (#9730); journal 10b C, A' |
 | listFactsForRelevance refuses (facts-trust.ts:18) | MCP recall --question fails | master-origin (#11311), UNASSIGNED |
 | listPoolUnbackedKeys refuses (pool-pairs.ts:19) | MCP put_page (swallowed; put_page succeeds) | master-origin (#11311), UNASSIGNED |
 | 10a CLEARED at engine level: held-reads.ts:82 readHeldPages and :201 stampHeldHits executeRaw | ops/pages.ts:218 get/get_page (`.catch(() => null)`) and search stamps (caught, couldAffect null); reachable once carry's readPageTrustRows lands | JOURNAL family (trunk 'persistence_journal'); step 9 DECISION |
@@ -501,6 +521,43 @@ works at Open Example.'] })` under an anonymous stdio caller with strict reads. 
 Callers on journal: fact-relevance.ts:638 poolUnbackedKeys and :435 readUnslottedTransitionRows. listPoolEntityPairs,
 listPooledFactRows and listCallOffCueFacts have no production caller on journal.
 
+## Step 10b A'
+
+Code: src/core/search/hybrid.ts stampContentFlags and stampUnverifiedExtractions: `catch {}` becomes `catch (err) {
+rethrowCapabilityRefusal(err); ...}` (only capability refusals; not rethrowEngineRefusal). page-ops.ts:45 comment and the
+changelog fragment updated. Generated: src/shadow/adapter-digests.generated.ts (`bun scripts/build-adapter-digests.ts`)
+and test/engine-parity/coverage.tsv (`bun test/engine-parity/coverage.ts --write`). Test:
+test/engine-parity/c1-caller-marker-reads.test.ts gains 5 cases (12 total; Rust arm 5 equal to PGLite, 5 typed
+refusals). Red before the fix: 3 intended Rust cases failed (`evidence/s10b-a2/red/marker-reads-red.txt`).
+
+| Case | SQL arms | Rust |
+|---|---|---|
+| Search, anonymous remote caller | default:notes/open flag=unsafe_instructions unverified=true | same |
+| Search, reader identity member:alice-example | the same | same |
+| Search, folder-rules caller | the same | refuses engine_capability_missing: "excludePrivate for a caller whose member pages, grants or lineage widen the policy" |
+| stampContentFlags, folder-rules caller | served | the same refusal (getContentFlagsByPageIds) |
+| stampUnverifiedExtractions, folder-rules caller | served | the same refusal (getUnverifiedExtractionPageIds) |
+
+S0 (before code, `evidence/s10b-a2/s0-probe3.txt`): on a native Rust store, hybridSearch for an anonymous and a member
+caller served both stamps with the same marks as PGLite and Postgres, so the rethrow cannot turn a served search into a
+refusal. On a seeded copy every caller already refused at searchKeyword (folder_rules_unseeded) before the stamps. MCP
+search and query on Rust stop at readPageTrustRows on both stores (carry).
+
+Existing search parity: 109 search-related files ran on the fixed tree with no expectation change (1344 pass / 0 fail /
+3 skip; `evidence/s10b-a2/searchrun.txt`).
+
+Catches left unchanged, one reason each:
+
+| Site | Reason |
+|---|---|
+| ops/search.ts:433 held `.catch(() => ({ coverage: [], couldAffect: 0 }))` | A Rust owner-IPC client refuses readHeldCoverageRows for every remote caller; a rethrow fails every such brain_search (gate run 1). Named limit 14 (a). |
+| held-reads.ts inner readHeldHitRows catch | Returns couldAffect null (unknown, not 0); its only refusal (coveragePatternWord) cannot fire, because coverageRelevance builds only whole-word escaped patterns. |
+| readHeldCoverage in stampHeldHits | Not wrapped; a refusal reaches :433. |
+| rank.ts:198/:857/:1083, keyword-only.ts:83/:285/:359/:427, recall-collapse.ts:100, ops/search.ts:254/:255 | Await the stamps with no outer catch; rank.ts:857 is in Promise.all with no try. |
+| facts.ts | Imports stampContentFlags but does not call it. |
+| ops/search.ts:236-237 `pageTrust.catch(() => {})` | Only marks the rejection handled; stampPageTrust awaits it later. |
+| graph-signals.ts:349 | Out of scope: new gap, Named limit 14 (b). |
+
 ## Losses
 
 - No test ran on a merged tree (part 8+journal or carry+journal). Conflict resolutions are from merge-tree reading only.
@@ -526,8 +583,14 @@ listPooledFactRows and listCallOffCueFacts have no production caller on journal.
 - 10b A: the first full gate (tree f95ac0bbc9) had verify rc 1, overall rc=1: check:postgres-lanes
   (postgres_arm_list_invalid) because c1-world-pool-reads was placed after c1-writer-status; "world" sorts first. Tests
   were 3064 / 0 and guards 624 / 0. The line was moved and the whole run repeated green (`evidence/s10b-a/run1-unsorted/`).
-- SILENT DROP (Named limits 14): content_flag, status and the unverified mark drop silently when a marker read refuses;
-  shown on Rust for a folder-rules caller by a scratch probe only. Not fixed.
+- 10b A': the first full gate (tree d3f48ecb2f) was RED: gate 3067 pass / 3 fail in
+  test/rust-owner-ipc-remote-mark-tools.test.ts and verify rc 1, overall rc=1. The fails: the "rollout" and
+  "write-capture" brain_search cases (the :433 held rethrow turned the owner-IPC managed_persistence refusal of
+  readHeldCoverageRows into a failed search) and the CLI owner-write case (a cascade: green after the revert). verify
+  failed check:test-isolation R3/R4 on the added PGLite held-file test. The :433 rethrow and its test were reverted, so
+  the held silent 0 stays (Named limits 14 (a)); the whole run repeated green (`evidence/s10b-a2/run1-held/`).
+- 10b A': the folder-rules refusal is proven at engine level (hybridSearch) only; MCP search on Rust stops earlier at
+  readPageTrustRows (carry).
 
 ## Machine notes
 

@@ -1,0 +1,16 @@
+test/e2e/extraction-review-postgres.test.ts
+test/e2e/read-enrichment-privacy.test.ts
+test/engine-parity/c1-caller-marker-reads.test.ts
+test/engine-parity/c1-carry-held-coverage.test.ts
+test/engine-parity/c1-held-pages.test.ts
+test/engine-parity/c1-journal-held.test.ts
+test/engine-parity/links.test.ts
+test/engine-parity/reads-privacy.test.ts
+test/engine-parity/trust-floor-refusal.test.ts
+test/extraction-review.test.ts
+test/held-read-signals.test.ts
+test/hybrid-arm-rethrow.test.ts
+test/quarantine-cli.test.ts
+test/search-date-bound-non-iso.test.ts
+test/swap-report-known-order-lines.test.ts
+test/vector-embedding-parity.test.ts

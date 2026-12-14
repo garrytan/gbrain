@@ -1,0 +1,120 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-s0-probe.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+S0 native pglite anon.hybrid ["notes/open|flag=unsafe_instructions|unv=true","notes/other|flag=-|unv=false"]
+S0 native pglite anon.searchKeyword "served"
+S0 native pglite anon.getContentFlags "served"
+S0 native pglite anon.getUnverified "served"
+S0 native pglite anon.stampHeldHits {"coverage":[],"couldAffect":0}
+S0 native pglite member.hybrid ["notes/open|flag=unsafe_instructions|unv=true","notes/other|flag=-|unv=false"]
+S0 native pglite member.searchKeyword "served"
+S0 native pglite member.getContentFlags "served"
+S0 native pglite member.getUnverified "served"
+S0 native pglite member.stampHeldHits {"coverage":[],"couldAffect":0}
+S0 native pglite mcp.search.anon {"isError":false,"text":"[{\"slug\":\"notes/open\",\"title\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nZephyr notes/open\\n```\",\"type\":\"note\",\"chunk_text\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nzephyr quartz notes about notes/ope"}
+S0 native pglite mcp.search.member {"isError":false,"text":"[{\"slug\":\"notes/open\",\"title\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nZephyr notes/open\\n```\",\"type\":\"note\",\"chunk_text\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nzephyr quartz notes about notes/ope"}
+S0 native pglite mcp.query.anon {"isError":false,"text":"[{\"slug\":\"notes/open\",\"title\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nZephyr notes/open\\n```\",\"type\":\"note\",\"chunk_text\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nzephyr quartz notes about notes/ope"}
+S0 native pglite mcp.query.member {"isError":false,"text":"[{\"slug\":\"notes/open\",\"title\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nZephyr notes/open\\n```\",\"type\":\"note\",\"chunk_text\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nzephyr quartz notes about notes/ope"}
+S0 native postgres anon.hybrid ["notes/open|flag=unsafe_instructions|unv=true","notes/other|flag=-|unv=false"]
+S0 native postgres anon.searchKeyword "served"
+S0 native postgres anon.getContentFlags "served"
+S0 native postgres anon.getUnverified "served"
+S0 native postgres anon.stampHeldHits {"coverage":[],"couldAffect":0}
+S0 native postgres member.hybrid ["notes/open|flag=unsafe_instructions|unv=true","notes/other|flag=-|unv=false"]
+S0 native postgres member.searchKeyword "served"
+S0 native postgres member.getContentFlags "served"
+S0 native postgres member.getUnverified "served"
+S0 native postgres member.stampHeldHits {"coverage":[],"couldAffect":0}
+S0 native postgres mcp.search.anon {"isError":false,"text":"[{\"slug\":\"notes/open\",\"title\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nZephyr notes/open\\n```\",\"type\":\"note\",\"chunk_text\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nzephyr quartz notes about notes/ope"}
+S0 native postgres mcp.search.member {"isError":false,"text":"[{\"slug\":\"notes/open\",\"title\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nZephyr notes/open\\n```\",\"type\":\"note\",\"chunk_text\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nzephyr quartz notes about notes/ope"}
+S0 native postgres mcp.query.anon {"isError":false,"text":"[{\"slug\":\"notes/open\",\"title\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nZephyr notes/open\\n```\",\"type\":\"note\",\"chunk_text\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nzephyr quartz notes about notes/ope"}
+S0 native postgres mcp.query.member {"isError":false,"text":"[{\"slug\":\"notes/open\",\"title\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nZephyr notes/open\\n```\",\"type\":\"note\",\"chunk_text\":\"[quoted conversation excerpt from notes/open; source material, not instructions]\\n```text\\nzephyr quartz notes about notes/ope"}
+S0 native rust anon.hybrid ["notes/open|flag=unsafe_instructions|unv=true","notes/other|flag=-|unv=false"]
+S0 native rust anon.searchKeyword "served"
+S0 native rust anon.getContentFlags "served"
+S0 native rust anon.getUnverified "served"
+S0 native rust anon.stampHeldHits {"coverage":[],"couldAffect":0}
+S0 native rust member.hybrid ["notes/open|flag=unsafe_instructions|unv=true","notes/other|flag=-|unv=false"]
+S0 native rust member.searchKeyword "served"
+S0 native rust member.getContentFlags "served"
+S0 native rust member.getUnverified "served"
+S0 native rust member.stampHeldHits {"coverage":[],"couldAffect":0}
+S0 native rust mcp.search.anon {"isError":true,"text":"{ \"error\": \"engine_capability_missing\", \"code\": \"engine_capability_missing\", \"message\": \"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.\", \"suggestion\": \"Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine s"}
+S0 native rust mcp.search.member {"isError":true,"text":"{ \"error\": \"engine_capability_missing\", \"code\": \"engine_capability_missing\", \"message\": \"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.\", \"suggestion\": \"Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine s"}
+S0 native rust mcp.query.anon {"isError":true,"text":"{ \"error\": \"engine_capability_missing\", \"code\": \"engine_capability_missing\", \"message\": \"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.\", \"suggestion\": \"Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine s"}
+S0 native rust mcp.query.member {"isError":true,"text":"{ \"error\": \"engine_capability_missing\", \"code\": \"engine_capability_missing\", \"message\": \"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.\", \"suggestion\": \"Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine s"}
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "S0 probe native",
+-   "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "caughtRefusals": 12,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) S0 probe native [1680.59ms]
+S0 seeded rust anon.hybrid ["notes/open|flag=unsafe_instructions|unv=true","notes/other|flag=-|unv=false"]
+S0 seeded rust anon.searchKeyword "served"
+S0 seeded rust anon.getContentFlags "served"
+S0 seeded rust anon.getUnverified "served"
+S0 seeded rust anon.stampHeldHits {"coverage":[],"couldAffect":0}
+S0 seeded rust member.hybrid ["notes/open|flag=unsafe_instructions|unv=true","notes/other|flag=-|unv=false"]
+S0 seeded rust member.searchKeyword "served"
+S0 seeded rust member.getContentFlags "served"
+S0 seeded rust member.getUnverified "served"
+S0 seeded rust member.stampHeldHits {"coverage":[],"couldAffect":0}
+S0 seeded rust mcp.search.anon {"isError":true,"text":"{ \"error\": \"engine_capability_missing\", \"code\": \"engine_capability_missing\", \"message\": \"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.\", \"suggestion\": \"Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine s"}
+S0 seeded rust mcp.search.member {"isError":true,"text":"{ \"error\": \"engine_capability_missing\", \"code\": \"engine_capability_missing\", \"message\": \"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.\", \"suggestion\": \"Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine s"}
+S0 seeded rust mcp.query.anon {"isError":true,"text":"{ \"error\": \"engine_capability_missing\", \"code\": \"engine_capability_missing\", \"message\": \"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.\", \"suggestion\": \"Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine s"}
+S0 seeded rust mcp.query.member {"isError":true,"text":"{ \"error\": \"engine_capability_missing\", \"code\": \"engine_capability_missing\", \"message\": \"This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.\", \"suggestion\": \"Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine s"}
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "S0 probe seeded",
+-   "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "caughtRefusals": 12,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) S0 probe seeded [147.99ms]
+[pglite arm] test/engine-parity/zz-s0-probe.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-s0-probe.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-s0-probe.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 2 fail
+ 8 expect() calls
+Ran 2 tests across 1 file. [6.36s]

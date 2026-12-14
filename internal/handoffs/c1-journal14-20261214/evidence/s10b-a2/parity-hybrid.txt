@@ -1,0 +1,6 @@
+test/engine-parity/c1-caller-marker-reads.test.ts
+test/engine-parity/c1-carry-import-embeddings.test.ts
+test/engine-parity/page-twin.test.ts
+test/engine-parity/search-cjk.test.ts
+test/engine-parity/search-reads.test.ts
+test/engine-parity/search.test.ts

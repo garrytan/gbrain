@@ -1,0 +1,19 @@
+gate rc=1
+guards rc=0
+typecheck rc=0
+check:silent-read-catches rc=0
+check:regen-all rc=0
+check:engine-raw-sql-ratchet rc=0
+check:module-size rc=0
+check:function-size rc=0
+check:engine-sql-ratchet rc=0
+verify rc=1
+overall rc=1
+start_tree d3f48ecb2fc038b37f1084bdaf20db2424853fd8
+end_tree d3f48ecb2fc038b37f1084bdaf20db2424853fd8
+receipt: a step rc is non-zero: gate rc=1 verify rc=1 
+receipt: gate NONZERO list is not empty: [('test/rust-owner-ipc-remote-mark-tools.test.ts', 1, 3)]
+receipt: gate fail total is not 0
+FILES 211 TOTALS {'pass': 3067, 'fail': 3, 'skip': 10, 'todo': 1} NONZERO [('test/rust-owner-ipc-remote-mark-tools.test.ts', 1, 3)]
+ 624 pass
+ 0 fail

@@ -1,0 +1,54 @@
+// Scratch S0 probe (not committed): is remote search on Rust served today for an anonymous and a member-identity
+// caller, on a native store and on a seeded copy (store native flag flipped by markStoreSeeded, the flip every seed
+// transition makes)? Where does it stop, and do the stamps or held reads refuse under it?
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { SearchResult } from '../../src/core/types.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { remoteCallerAccess } from '../../src/core/access/caller.ts';
+import { hybridSearch, stampContentFlags, stampUnverifiedExtractions } from '../../src/core/search/hybrid.ts';
+import { stampHeldHits } from '../../src/core/persistence/held-reads.ts';
+import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { chunk, installChunks } from './chunk-fixtures.ts';
+const { parityTest, arms } = parityArms(testBackends());
+const MARKERS = { content_flag: { reason: 'unsafe_instructions', detail: 'test' }, provenance: 'auto-extracted', status: 'unverified' };
+async function fixture(engine: BrainEngine) {
+  for (const slug of ['notes/open', 'notes/other']) {
+    const text = `zephyr quartz notes about ${slug}.`;
+    await engine.putPage(slug, { type: 'note', title: `Zephyr ${slug}`, compiled_truth: text, timeline: '', frontmatter: slug === 'notes/open' ? MARKERS : {} });
+    await installChunks(engine, slug, [chunk(0, text)]);
+  }
+}
+const err = (e: unknown) => ({ threw: (e as { code?: string }).code ?? 'none', reason: (e as { reason?: string }).reason ?? null, msg: String((e as Error).message).slice(0, 170) });
+const show = (rows: SearchResult[]) => rows.map(r => `${r.slug}|flag=${r.content_flag?.reason ?? '-'}|unv=${(r as { unverified?: boolean }).unverified ?? false}`).sort();
+function mcpText(r: unknown): string { const c = (r as { content?: { text?: string }[] }).content ?? []; return c.map(x => x.text ?? '').join('\n'); }
+function mcpSummary(r: unknown) {
+  const t = mcpText(r); const isError = (r as { isError?: boolean }).isError === true;
+  let parsed: unknown = null; try { parsed = JSON.parse(t); } catch { /* text */ }
+  const rows = Array.isArray(parsed) ? parsed : (parsed as { results?: unknown[] } | null)?.results;
+  if (!isError && Array.isArray(rows)) return { isError, rows: rows.map((x: any) => `${x.slug}|flag=${x.content_flag?.reason ?? '-'}|unv=${x.unverified ?? false}`).sort() };
+  return { isError, text: t.replace(/\s+/g, ' ').slice(0, 300) };
+}
+for (const state of ['native', 'seeded'] as const) parityTest(`S0 probe ${state}`, { methods: [] }, async (engine, backend) => {
+  if (state === 'seeded' && backend !== 'rust') return [];
+  const raw = arms().find(a => a.backend === backend)!.engine as unknown as { _store?: { configureSeedFingerprintContext(id: string, c: string): Promise<void>; storedSeedId(): Promise<string | null> } };
+  if (state === 'seeded') { await raw._store!.configureSeedFingerprintContext('seed-s0', 'native-v1'); console.error('S0', state, backend, 'storedSeedId', JSON.stringify(await raw._store!.storedSeedId())); }
+  await fixture(engine);
+  const anon = await remoteCallerAccess(engine, undefined, [], 'stdio');
+  const member = { identity: ['member:alice-example'], hidePrivate: true };
+  const out: Record<string, unknown> = { anonRecord: { restricted: (anon as { restricted?: unknown }).restricted ?? null, identity: (anon as { identity?: unknown }).identity ?? null } };
+  for (const [who, rec] of [['anon', anon], ['member', member]] as const) {
+    try { out[`${who}.hybrid`] = show(await withCallerAccess(rec as never, () => hybridSearch(engine, 'zephyr', { limit: 10, excludePrivate: true, useCache: false } as never))); } catch (e) { out[`${who}.hybrid`] = err(e); }
+    try { await withCallerAccess(rec as never, () => engine.searchKeyword('zephyr', { limit: 10, excludePrivate: true })); out[`${who}.searchKeyword`] = 'served'; } catch (e) { out[`${who}.searchKeyword`] = err(e); }
+    try { await withCallerAccess(rec as never, () => engine.getContentFlagsByPageIds([1, 2], { excludePrivate: true } as never)); out[`${who}.getContentFlags`] = 'served'; } catch (e) { out[`${who}.getContentFlags`] = err(e); }
+    try { await withCallerAccess(rec as never, () => engine.getUnverifiedExtractionPageIds([1, 2], { excludePrivate: true } as never)); out[`${who}.getUnverified`] = 'served'; } catch (e) { out[`${who}.getUnverified`] = err(e); }
+    try { const r = await withCallerAccess(rec as never, () => stampHeldHits(engine as never, [{ page_id: 1 }], { sourceId: 'default' }, { all: false, types: null, patterns: [] } as never)); out[`${who}.stampHeldHits`] = r; } catch (e) { out[`${who}.stampHeldHits`] = err(e); }
+  }
+  for (const tool of ['search', 'query'] as const) {
+    try { out[`mcp.${tool}.anon`] = mcpSummary(await dispatchToolCall(engine, tool, { query: 'zephyr' }, { remote: true, transport: 'stdio', sourceId: 'default', config: { engine: backend } } as never)); } catch (e) { out[`mcp.${tool}.anon`] = err(e); }
+    try { out[`mcp.${tool}.member`] = mcpSummary(await dispatchToolCall(engine, tool, { query: 'zephyr' }, { remote: true, transport: 'stdio', stdioMember: 'alice-example', sourceId: 'default', config: { engine: backend } } as never)); } catch (e) { out[`mcp.${tool}.member`] = err(e); }
+  }
+  for (const [k, v] of Object.entries(out)) console.error('S0', state, backend, k, JSON.stringify(v));
+  return [];
+});

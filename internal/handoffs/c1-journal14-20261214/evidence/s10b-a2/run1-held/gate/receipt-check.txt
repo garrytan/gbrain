@@ -1,0 +1,3 @@
+receipt: a step rc is non-zero: gate rc=1 verify rc=1 
+receipt: gate NONZERO list is not empty: [('test/rust-owner-ipc-remote-mark-tools.test.ts', 1, 3)]
+receipt: gate fail total is not 0

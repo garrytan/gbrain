@@ -1,0 +1,12 @@
+bun test v1.4.4 (38afee6c8)
+
+test/zz-held-probe.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+STACK     at <anonymous> (/code/garrytan/gbrain/test/zz-held-probe.test.ts:10:92) |     at <anonymous> (/code/garrytan/gbrain/src/core/persistence/held-reads.ts:98:31) |     at cached (/code/garrytan/gbrain/src/core/persistence/held-reads.ts:73:43) |     at stampHeldHits (/code/garrytan/gbrain/src/core/persistence/held-reads.ts:187:26) |     at buildRetrievalResponseMeta (/code/garrytan/gbrain/src/core/ops/search.ts:433:19) |     at async <anonymous> (/code/garrytan/gbrain/src/core/ops/search.ts:871:85)
+CALLS 1 ISERR true [{"type":"text","text":"{\n  \"error\": \"internal_error\",\n  \"code\": \"internal_error\",\n  \"message\": \"injected\",\n  \"suggestion\": \"Server-side failure in search, not a caller mistake. Run `gbrain doctor --json` on the brain host; if it repeats, report it to the user.\",\n  \"docs\": \"https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#internal_error\",\n  \"fix\": {\n    \"argv\": [\n      \"gbrain\",\n      \"doctor\",\n      \"--json\"\n    ],\n    \"command\": \"gbrain doctor --json\",\n    \"consent\": [],\n    \"actor\": \"host_admin\",\n    \"next\": \"tell_user_to_run\",\n    \"why\": \"Doctor checks the brain host for the failing dependency.\",\n    \"requires_exclusive\": false\n  },\n  \"docs_cmd\": [\n    \"gbrain\",\n    \"errors\",\n    \"internal_error\"\n  ],\n  \"class\": \"server\",\n  \"retryable\": false,\n  \"contract_version\": 1\n}"}]
+(pass) probe [1980.92ms]
+
+ 1 pass
+ 0 fail
+Ran 1 test across 1 file. [2.51s]

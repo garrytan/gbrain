@@ -1,0 +1,46 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=120s, logs=/tmp/gbrain-verify-7yCgkb)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): typecheck 46s, check:search-path 45s, check:newlines 26s, check:module-size 25s, check:test-placeholders 17s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 1/112 checks did not pass
+Failed: check:test-isolation
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- check:test-isolation (rc=1) ---
+$ bash scripts/check-test-isolation.sh
+ERROR: test/engine-parity/c1-caller-marker-reads.test.ts
+       rule R3: new PGLiteEngine(...) outside beforeAll() context (>50 lines); move into beforeAll
+         261:    const engine = new PGLiteEngine();
+ERROR: test/engine-parity/c1-caller-marker-reads.test.ts
+       rule R4: creates PGLiteEngine but missing afterAll(() => engine.disconnect()); engine leaks across files in the shard process
+
+check-test-isolation: FAIL (2 violation(s))
+
+Fix:
+  - For env mutations, use withEnv() from test/helpers/with-env.ts
+  - For mock.module(), rename to *.serial.test.ts (quarantine)
+  - For PGLiteEngine, follow the canonical pattern in
+    test/helpers/reset-pglite.ts JSDoc and CLAUDE.md.
+  - For configureGateway(), call resetGateway() in afterAll; it
+    puts back the preload's baseline gateway for the next file.
+  - For currentExitCode(), reset the verdict in beforeEach (or right
+    before the run it checks) with _resetCliExitVerdictForTests().
+  - For __unconfigureGatewayForTests(), call resetGateway() in
+    afterEach or afterAll; it puts back the preload's baseline gateway.
+  - For a scratch directory, use mkdtempSync(join(tmpdir(), '...')).
+  - For a process-global hook (R9), call its named undo from afterEach
+    or afterAll.
+
+Or, if this is a baseline file from before the lint shipped,
+add it to scripts/check-test-isolation.allowlist (with a TODO
+comment naming the sweep PR that will remove it).
+error: script "check:test-isolation" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=60s | pass=110 fail=1 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-7yCgkb (outcomes.tsv lists every check)
+error: script "verify" exited with code 1
