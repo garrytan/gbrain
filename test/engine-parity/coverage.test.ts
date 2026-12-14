@@ -110,6 +110,33 @@ describe('served-proof baseline: a served member cannot lose its last parity cas
     expect(() => committedBaselineGate(buildCoverage(), stillCovered)).toThrow();
   });
 
+  test('exit 1: a documented removal of a cut member passes', () => {
+    const report = buildCoverage(undefined, withoutMember('getScorecard'));
+    committedBaselineGate(report, parseProofBaseline(withoutScorecardLine('-getScorecard\tmoved to e2e\n')));
+  });
+
+  test('exit 2: a cut member that leaves BrainEngine passes after regeneration deletes its line', () => {
+    // The census refuses a FAMILIES row for a missing member, so drop the member from a real report's method list.
+    const dropped = buildCoverage(undefined, withoutMember('getScorecard'));
+    const report = { ...dropped, methods: dropped.methods.filter((m) => m !== 'getScorecard') };
+    expect(report.methods).not.toContain('getScorecard');
+    const regenerated = parseProofBaseline(renderProofBaseline(report, readProofBaseline()));
+    expect(regenerated.members).not.toContain('getScorecard');
+    expect(regenerated.removed.has('getScorecard')).toBe(false);
+    committedBaselineGate(report, regenerated);
+  });
+
+  test('NEGATIVE: a removal line must name a cut member, by its own name', () => {
+    const report = buildCoverage(undefined, withoutMember('getScorecard'));
+    const notCut = report.methods.find((m) => !report.covered.includes(m) && !readProofBaseline().members.includes(m));
+    expect(notCut).toBeDefined();
+    for (const name of ['zzzNotAMethod', 'getScorecrd', notCut!]) {
+      const baseline = parseProofBaseline(withoutScorecardLine(`-${name}\tmoved to e2e\n`));
+      expect(() => assertProofBaselineHeld(report, baseline)).not.toThrow();
+      expect(() => committedBaselineGate(report, baseline)).toThrow();
+    }
+  });
+
   test('the only exits: a removal line with a reason, or the member leaving BrainEngine', () => {
     const report = buildCoverage(undefined, withoutMember('getCalibrationCurve'));
     expect(() => parseProofBaseline('putPage\n-getCalibrationCurve\t \n')).toThrow('needs a reason');
