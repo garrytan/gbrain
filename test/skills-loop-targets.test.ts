@@ -107,6 +107,7 @@ test('PGLite: personal revoke refuses an active team catalog without modifying i
   try {
     const enabledPersonal = await enablePersonalSource({ engine, env, yes: true });
     expect(enabledPersonal.enabled).toBe(true);
+    if (enabledPersonal.mode !== 'local_host') throw new Error('Expected local_host mode');
     const localCtx: OperationContext = {
       engine, config: { engine: 'pglite' }, remote: false, sourceId: 'team-skills',
       dryRun: false, logger: { info() {}, warn() {}, error() {} },
