@@ -237,9 +237,10 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       for (let start = 0; start < pages.length; start += 100) {
         await rebuildPendingPageProjections(committed, 100, { pages: { sourceId, slugs: pages.slice(start, start + 100) } }).catch(() => undefined);
       }
-      if (pages.length > 0) {
+      const purgeSlugs = Array.from(new Set([...pages, ...plan.slugs, ...(row.slug ? [row.slug] : [])]));
+      if (purgeSlugs.length > 0) {
         const { purgeExperienceCitationsForDbMutation } = await import('../experience/purge.ts');
-        for (const slug of pages) {
+        for (const slug of purgeSlugs) {
           await purgeExperienceCitationsForDbMutation({ sourceId, slug }).catch(() => undefined);
         }
       }

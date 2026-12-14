@@ -7,7 +7,7 @@
  * so older PGLite replayOne/replayDraft and Rust restoreCensus are never affected.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { protectNewBackupPath } from '../backup/private-path.ts';
 import { configDir } from '../config.ts';
@@ -426,7 +426,7 @@ function readPendingExperiencePurges(vaultRoot: string): PendingExperiencePurgeR
   if (!existsSync(spoolDir)) return rows;
   let files: string[];
   try {
-    files = readdirSync(spoolDir).filter((f) => f.endsWith('.json')).sort();
+    files = readdirSync(spoolDir).filter((f) => !f.startsWith('.') && f.endsWith('.json')).sort();
   } catch (err) {
     throw opError(
       'experience_purge_mirror_corrupt',
@@ -469,31 +469,39 @@ async function enqueuePendingExperiencePurge(vaultRoot: string, match: Experienc
     reason,
     match,
   };
-  const filePath = join(spoolDir, String(Date.now()).padStart(14, '0') + '-' + requestId + '.json');
+  const stamp = String(Date.now()).padStart(14, '0') + '-' + requestId;
+  const tmpPath = join(spoolDir, '.tmp-' + stamp + '.tmp');
+  const filePath = join(spoolDir, stamp + '.json');
   const payload = Buffer.from(JSON.stringify(row) + '\n', 'utf8');
-  if (process.platform === 'win32') {
-    const emptyFd = openSync(filePath, 'wx', 0o600);
-    closeSync(emptyFd);
-    await protectNewBackupPath(filePath, 'file');
-    const fd = openSync(filePath, 'r+');
-    try {
-      writeSync(fd, payload);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
+  try {
+    if (process.platform === 'win32') {
+      const emptyFd = openSync(tmpPath, 'wx', 0o600);
+      closeSync(emptyFd);
+      await protectNewBackupPath(tmpPath, 'file');
+      const fd = openSync(tmpPath, 'r+');
+      try {
+        writeSync(fd, payload);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    } else {
+      const fd = openSync(tmpPath, 'wx', 0o600);
+      try {
+        writeSync(fd, payload);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      chmodSync(tmpPath, 0o600);
     }
-  } else {
-    const fd = openSync(filePath, 'wx', 0o600);
-    try {
-      writeSync(fd, payload);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    chmodSync(filePath, 0o600);
+    renameSync(tmpPath, filePath);
+    flushDirectory(spoolDir);
+    return filePath;
+  } catch (err) {
+    try { rmSync(tmpPath, { force: true }); } catch { /* ignore cleanup errors */ }
+    throw err;
   }
-  flushDirectory(spoolDir);
-  return filePath;
 }
 
 async function applyExperiencePurgeUnlocked(

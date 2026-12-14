@@ -606,6 +606,8 @@ describe('private local vault, zstd bomb guard, concurrency, live DB purge, and 
     writeFileSync(experiencePurgeLedgerPath(spoolVault), '{corrupt\n', { mode: 0o600 });
     await purgeExperienceCitationsForDbMutation({ sourceId: 'default', slug: 'people/spool-target' }, spoolHome);
     expect(hasPendingExperiencePurges(spoolVault)).toBe(true);
+    // Partial dot-prefixed temp file from a concurrent/crashed enqueue MUST NOT wedge spool reads
+    writeFileSync(join(spoolVault, 'pending-purges', '.tmp-00000000000000-partial.tmp'), '{half', { mode: 0o600 });
     // Repair ledger by removing corrupt file, then drain spool
     rmSync(experiencePurgeLedgerPath(spoolVault), { force: true });
     const drained = await drainPendingExperiencePurges(spoolVault);
