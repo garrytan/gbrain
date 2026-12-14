@@ -89,7 +89,7 @@ export const PAGES_MEMBERS = {
   listSlugAliases: 'pages',
   readStoredSlugSpellings: 'pages',
   readPageTrustRows: 'pages',
-  readOwnerOnlySourcesPresent: 'pages', // held: no Rust store member yet; served later as 'sources'
+  readOwnerOnlySourcesPresent: 'sources',
   readOwnerOnlySourceConfig: 'pages', // held: no Rust store member yet; served later as 'sources'
   lockSourceRow: 'pages', // held: no Rust store member yet; served later as 'sources'
   listGuestSourceIds: 'sources',

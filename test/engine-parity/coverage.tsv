@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1570/1741
+# covered: 1572/1741
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -272,7 +272,7 @@
 # access_members: 1/1
 # cli_reads_import: 11/11
 # lifecycle: 9/9
-# pages: 43/49
+# pages: 45/49
 # search: 7/7
 # search_reads: 11/11
 # chunks: 28/33
@@ -899,7 +899,7 @@ listTimelineVersionWitnesses	timeline_versions_direct	yes	2	no	yes	yes	serves
 deletePurgedSlugHolds	slug_purge_direct	yes	4	no	yes	yes	serves
 listPageSecretOccurrences	slug_purge_direct	yes	3	no	yes	yes	refuses:pages
 deletePurgedSlugStoreRows	slug_purge_direct	yes	3	no	yes	yes	serves
-deleteSourceRecord	source_delete_direct	yes	4	no	yes	yes	serves
+deleteSourceRecord	source_delete_direct	yes	5	no	yes	yes	serves
 readLatestCatalogProvenanceAudit	grant_persist_direct	yes	2	no	yes	yes	serves
 persistOauthClientGrant	grant_persist_direct	yes	2	no	yes	yes	serves
 listAccessTokenRows	token_rows_direct	yes	2	no	yes	yes	serves
@@ -1489,7 +1489,7 @@ updateSourceConfig	pages	yes	18	no	yes	yes	serves
 getSource	pages	yes	17	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
-listSourceRoutingRows	pages	no	0	no	-	-	-
+listSourceRoutingRows	pages	yes	2	no	yes	yes	serves
 countDefaultSourceSplit	pages	no	0	no	-	-	-
 listImportOriginDirs	pages	yes	4	no	yes	yes	serves
 sampleImportedDirSlugs	pages	yes	3	no	yes	yes	serves
@@ -1497,7 +1497,7 @@ sampleDefaultHashTwinSlugs	pages	yes	2	no	yes	yes	serves
 readSourceRow	pages	yes	4	no	yes	yes	serves
 markSourceSynced	pages	yes	12	no	yes	yes	serves
 listActiveSourceConfigs	pages	no	0	no	-	-	-
-readOwnerOnlySourcesPresent	pages	no	0	no	-	-	-
+readOwnerOnlySourcesPresent	pages	yes	3	no	yes	yes	serves
 readOwnerOnlySourceConfig	pages	no	0	no	-	-	-
 lockSourceRow	pages	yes	1	no	yes	yes	serves
 listPrefixSampledPages	pages	yes	2	no	yes	yes	serves

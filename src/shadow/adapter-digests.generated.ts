@@ -23,7 +23,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/ledgers.ts", "ae60f70c0ea81fafcbea6e784e4734b32dd4b77e70c7cd1c247b1df5e4f22e63"],
 
-  ["members/pages.ts", "338a666bc957caae97454b7b77bfd5b0930dba0bf0ff1b0c3d80b7f879a46e25"],
+  ["members/pages.ts", "567cef2fcb9a9fba0ffee0d9d287e61146ffa1dca3feb24021282a3ed75bbfe4"],
 
   ["members/part7b.ts", "65760664021fb446f570de091126c56fe52629a25439af88a518e6a9d67230da"],
 
@@ -105,7 +105,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/cli-sources-producers6a.ts", "357189b4c66a41f41550bd24d335c7085087ad98913b8e26adce75a32fda168a"],
 
-  ["store-members/cli-sources.ts", "d0533be513a307655e0a313fd94ce26c41c2963fb96ec1659b80fdd3505e79e6"],
+  ["store-members/cli-sources.ts", "e9a6c8f2ae747f5a1dd1c9beac5275597140dfdfa6d5d390963e080969729e56"],
 
   ["store-members/code-edges.ts", "bf2fa96042aebdc1fea98f6b4a0c1356436f960773a8a2e172ab7b211d586655"],
 
