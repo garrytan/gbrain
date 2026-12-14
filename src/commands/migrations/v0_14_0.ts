@@ -28,6 +28,7 @@ import { join } from 'path';
 import type { Migration, OrchestratorOpts, OrchestratorResult, OrchestratorPhaseResult } from './types.ts';
 import { loadConfig, gbrainPath } from '../../core/config.ts';
 import { connectMigrationEngine, type MigrationEngine } from './run-engine.ts';
+import { RUST_FRESH_STEP_REASONS, rustFreshStepHeldHere } from './rust-fresh-skip.ts';
 
 // gbrainPath() honors GBRAIN_HOME at call time (not module-load) and routes
 // through the centralized config dir, so the prior resolveHome()/HOME-env
@@ -50,6 +51,10 @@ async function phaseASchema(opts: OrchestratorOpts): Promise<{ result: Orchestra
         result: { name: 'schema', status: 'skipped', detail: 'no brain configured (run gbrain init first)' },
         engine: null,
       };
+    }
+    if (rustFreshStepHeldHere('0.14.0:schema')) {
+      return { result: { name: 'schema', status: 'skipped', reason: RUST_FRESH_STEP_REASONS['0.14.0:schema'],
+        detail: 'The Rust store keeps no SQL column default; a job without max_stalled gets 5, already at least 3.' }, engine: null };
     }
     const opened = await connectMigrationEngine(config);
     const { engine } = opened;

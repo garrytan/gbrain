@@ -34,6 +34,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 import { loadConfig, gbrainPath } from '../../core/config.ts';
 import { connectMigrationEngine } from './run-engine.ts';
+import { RUST_FRESH_STEP_REASONS, rustFreshStepHeldHere } from './rust-fresh-skip.ts';
 
 let testEngineOverride: BrainEngine | null = null;
 export function __setTestEngineOverride(engine: BrainEngine | null): void {
@@ -71,6 +72,10 @@ async function phaseASchema(
         detail: `expected schema version >= 38 (takes + access_tokens.permissions); got ${v}. Run \`gbrain apply-migrations --yes\` to apply.`,
       };
     }
+    if (rustFreshStepHeldHere('0.28.0:schema')) {
+      return { name: 'schema', status: 'skipped', reason: RUST_FRESH_STEP_REASONS['0.28.0:schema'],
+        detail: `schema version ${v}; the Rust store keeps takes and synthesis evidence in its own keyspace, not in pg_tables` };
+    }
     // Quick post-condition: takes + synthesis_evidence tables exist
     const rows = await engine.executeRaw<{ tablename: string }>(
       `SELECT tablename FROM pg_tables WHERE tablename IN ('takes', 'synthesis_evidence')`,
@@ -98,6 +103,11 @@ async function phaseBBackfill(
   if (!engine) return { name: 'backfill', status: 'skipped', detail: 'no_brain_configured' };
 
   try {
+    // A new Rust brain: the extractor's journal read does not run there, so read the page count through the store instead.
+    if (rustFreshStepHeldHere('0.28.0:backfill') && (await engine.getStats()).page_count === 0) {
+      return { name: 'backfill', status: 'skipped', reason: RUST_FRESH_STEP_REASONS['0.28.0:backfill'],
+        detail: 'this new Rust brain has no pages, so there are no fenced takes to backfill' };
+    }
     // Inline run on both engines for v0.28.0 simplicity. Re-running this
     // backfill is `gbrain apply-migrations --migration 0.28.0`; one page's
     // index rebuilds with `gbrain takes rebuild <slug>`. The migration's job
