@@ -57,16 +57,18 @@ async function freeze(db: BrainEngine, authority: MaintenanceAuthority, value: s
 
 const CLAIM = 'Alice Example plans to leave acme-example next quarter';
 
-/** One entry for PAGE at its current generation: CLAIM (marked private when `privateClaim`), plus the outcome row when `scope` is full. */
-async function freezeClaim(db: BrainEngine, authority: MaintenanceAuthority, opts: { scope: 'full' | 'partial'; attempt: number; privateClaim: boolean; claims?: string[] }) {
-  const page = (await db.getPage(PAGE, { sourceId: 'default' }))!;
+/** One entry for `slug` (PAGE) at its current generation: CLAIM (marked private when `privateClaim`), plus the outcome row when `scope` is full. */
+async function freezeClaim(db: BrainEngine, authority: MaintenanceAuthority,
+  opts: { scope: 'full' | 'partial' | 'window'; attempt: number; privateClaim: boolean; claims?: string[]; slug?: string }) {
+  const slug = opts.slug ?? PAGE;
+  const page = (await db.getPage(slug, { sourceId: 'default' }))!;
   const versionToken = await currentConversationVersionToken(db, page);
-  const input = { slug: PAGE, versionToken, since: null, segmentLimit: 10 };
+  const input = { slug, versionToken, since: opts.scope === 'window' ? '2026-01-01T00:00:00.000Z' : null, segmentLimit: 10 };
   const generation = await conversationGeneration(db, authority, { ...input, page });
-  const rows = (opts.claims ?? [CLAIM]).map((fact, row_num) => ({ row_num, source_markdown_slug: PAGE, source: CONVERSATION_FACTS_SOURCE_PREFIX, fact,
+  const rows = (opts.claims ?? [CLAIM]).map((fact, row_num) => ({ row_num, source_markdown_slug: slug, source: CONVERSATION_FACTS_SOURCE_PREFIX, fact,
     ...(opts.privateClaim && fact === CLAIM ? { visibility: 'private' as const } : {}) }));
-  const source_session = [TERMINAL_AUDIT_SOURCE, PAGE, versionToken].join(':');
-  if (opts.scope === 'full') rows.push({ row_num: rows.length, source_markdown_slug: PAGE, source: TERMINAL_AUDIT_SOURCE, fact: 'EXTRACTION_COMPLETE',
+  const source_session = [TERMINAL_AUDIT_SOURCE, slug, versionToken].join(':');
+  if (opts.scope === 'full') rows.push({ row_num: rows.length, source_markdown_slug: slug, source: TERMINAL_AUDIT_SOURCE, fact: 'EXTRACTION_COMPLETE',
     source_session } as never);
   return buildConversationPage(db, { engine: db.kind }, { ...input, generation, attempt: opts.attempt, scope: opts.scope },
     rows as never, { newestEnd: null, visibility: 'world' });
@@ -335,6 +337,93 @@ for (const backend of testBackends()) {
     }, { databaseUrl });
   }, 120_000);
 
+  // Round-2 privacy paths: each narrowing below commits without changing any row of PAGE, so only the page's publication
+  // counter tells the older world entry, frozen at the same point, that it is stale.
+  test(`${backend}: an older world entry cannot publish a claim whose only copy on the page is already expired and private`, async () => {
+    await managedBrain(async brain => {
+      const db = brain.engine;
+      const auth = await putMeetings(brain, PAGE);
+      const prior = 'Bob Example reviews the project plan';
+      await submitConversationPages(db, auth, [await freezeClaim(db, auth, { scope: 'full', attempt: 0, privateClaim: false, claims: [prior, CLAIM] })]);
+      await submitConversationPages(db, auth, [await freezeClaim(db, auth, { scope: 'full', attempt: 1, privateClaim: false, claims: [prior] })]);
+      expect(await submitConversationPages(db, auth, [await freezeClaim(db, auth, { scope: 'partial', attempt: 2, privateClaim: true })]))
+        .toMatchObject({ committed: 1 });
+      const copies = () => db.executeRaw(`SELECT visibility, expired_at IS NOT NULL AS expired FROM facts WHERE source_markdown_slug=$1 AND fact=$2 ORDER BY id`, [PAGE, CLAIM]);
+      expect(await copies()).toEqual([{ visibility: 'private', expired: true }]);
+      const narrowing = await freezeClaim(db, auth, { scope: 'partial', attempt: 3, privateClaim: true });
+      const stale = await freezeClaim(db, auth, { scope: 'full', attempt: 4, privateClaim: false, claims: [prior, CLAIM] });
+      expect(stale.generation).toBe(narrowing.generation);
+      expect(await submitConversationPages(db, auth, [narrowing])).toMatchObject({ committed: 1 });
+      expect(await copies()).toEqual([{ visibility: 'private', expired: true }]);
+      expect(await submitConversationPages(db, auth, [stale])).toMatchObject({
+        pages: [{ status: 'skipped', reason: 'revision_conflict', deleted: 0, facts_inserted: 0 }],
+      });
+      expect(await activeClaimVisibility(db)).toEqual([]);
+    }, { databaseUrl });
+  }, 120_000);
+
+  for (const scope of ['window', 'partial'] as const) {
+    test(`${backend}: an older world entry cannot publish a claim a ${scope} publication skipped as a duplicate of a private copy on another page`, async () => {
+      await managedBrain(async brain => {
+        const db = brain.engine;
+        const auth = await putMeetings(brain, PAGE, OTHER);
+        expect(await submitConversationPages(db, auth, [await freezeClaim(db, auth, { scope: 'full', attempt: 0, privateClaim: true, slug: OTHER })]))
+          .toMatchObject({ committed: 1 });
+        // PAGE has no fact yet, so the partial publication offers its claim for storage, as the window one does.
+        const narrowing = await freezeClaim(db, auth, { scope, attempt: 1, privateClaim: true });
+        const stale = await freezeClaim(db, auth, { scope: 'full', attempt: 2, privateClaim: false });
+        expect(await submitConversationPages(db, auth, [narrowing])).toMatchObject({ committed: 1, pages: [{ facts_inserted: 0 }] });
+        expect(await db.executeRaw(`SELECT id FROM facts WHERE source_markdown_slug=$1`, [PAGE])).toEqual([]);
+        expect(await submitConversationPages(db, auth, [stale])).toMatchObject({
+          pages: [{ status: 'skipped', reason: 'revision_conflict', deleted: 0, facts_inserted: 0 }],
+        });
+        expect(await activeClaimVisibility(db)).toEqual([]);
+      }, { databaseUrl });
+    }, 120_000);
+  }
+
+  test(`${backend}: an older world entry cannot publish a claim a partial publication marked private under a private-only purge tombstone`, async () => {
+    await managedBrain(async brain => {
+      const db = brain.engine;
+      const auth = await putMeetings(brain, PAGE);
+      const prior = 'Bob Example reviews the project plan';
+      await submitConversationPages(db, auth, [await freezeClaim(db, auth, { scope: 'full', attempt: 0, privateClaim: false, claims: [prior] })]);
+      await db.executeRaw(`INSERT INTO fact_purges (source_id, visibility, subject, fact_hash) VALUES ('default', 'private', '*', gbrain_fact_fingerprint($1))`, [CLAIM]);
+      const narrowing = await freezeClaim(db, auth, { scope: 'partial', attempt: 1, privateClaim: true });
+      const stale = await freezeClaim(db, auth, { scope: 'full', attempt: 2, privateClaim: false, claims: [prior, CLAIM] });
+      expect(stale.generation).toBe(narrowing.generation);
+      expect(await submitConversationPages(db, auth, [narrowing])).toMatchObject({ committed: 1 });
+      expect(await db.executeRaw(`SELECT id FROM facts WHERE source_markdown_slug=$1 AND fact=$2`, [PAGE, CLAIM])).toEqual([]);
+      expect(await submitConversationPages(db, auth, [stale])).toMatchObject({
+        pages: [{ status: 'skipped', reason: 'revision_conflict', deleted: 0, facts_inserted: 0 }],
+      });
+      expect(await activeClaimVisibility(db)).toEqual([]);
+    }, { databaseUrl });
+  }, 120_000);
+
+  test(`${backend}: a window row keeps its slot after a partial publication marked the same claim private`, async () => {
+    await managedBrain(async brain => {
+      const db = brain.engine;
+      const auth = await putMeetings(brain, PAGE);
+      await submitConversationPages(db, auth, [await freezeClaim(db, auth, { scope: 'full', attempt: 0, privateClaim: false, claims: ['Bob Example reviews the project plan'] })]);
+      const slotEntry = async (scope: 'partial' | 'window', attempt: number, visibility: 'private' | 'world') => {
+        const page = (await db.getPage(PAGE, { sourceId: 'default' }))!;
+        const versionToken = await currentConversationVersionToken(db, page);
+        const input = { slug: PAGE, versionToken, since: scope === 'window' ? '2026-01-01T00:00:00.000Z' : null, segmentLimit: 10 };
+        const generation = await conversationGeneration(db, auth, { ...input, page });
+        return buildConversationPage(db, { engine: db.kind }, { ...input, generation, attempt, scope }, [
+          { row_num: 0, source_markdown_slug: PAGE, source: CONVERSATION_FACTS_SOURCE_PREFIX, fact: 'Alice Example lives in Oslo',
+            entity_slug: PERSON, dimension: 'location', value: 'Oslo', valid_from: new Date('2026-06-01'), visibility },
+        ] as never, { newestEnd: null, visibility: 'world' });
+      };
+      expect(await submitConversationPages(db, auth, [await slotEntry('partial', 1, 'private')])).toMatchObject({ committed: 1 });
+      expect(await submitConversationPages(db, auth, [await slotEntry('window', 2, 'world')])).toMatchObject({ committed: 1 });
+      expect(await db.executeRaw(`SELECT expired_at IS NOT NULL AS expired, visibility, dimension, value FROM facts
+        WHERE source_markdown_slug=$1 AND fact='Alice Example lives in Oslo' ORDER BY id`, [PAGE]))
+        .toEqual([{ expired: false, visibility: 'world', dimension: 'location', value: 'Oslo' }]);
+    }, { databaseUrl });
+  }, 120_000);
+
   test(`${backend}: a stale entry with malformed selectors is skipped like a stale valid one, and plants no outcome`, async () => {
     await managedBrain(async brain => {
       const db = brain.engine;
@@ -526,6 +615,26 @@ for (const backend of testBackends()) {
         expect(await db.executeRaw('SELECT 1 FROM fact_withdrawals')).toHaveLength(0);
         expect(await db.executeRaw(`SELECT id FROM facts WHERE visibility='private' AND expired_at IS NULL`)).toHaveLength(change === 'delete' ? 0 : 3);
       });
+    }, 120_000);
+  }
+
+  for (const writeThrough of [true, false]) {
+    test(`${backend}: a world-only supersession whose row a reconcile reactivated and narrowed to private in its gap strikes nothing (write-through=${writeThrough})`, async () => {
+      await withFence(async (db, peer, file, [id, second]) => {
+        const body = (await db.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth;
+        const gap = inGap(db, writeThrough, async () => {
+          await runExtractFacts(peer, { slugs: [PERSON] });
+          await peer.executeRaw(`UPDATE facts SET visibility='private' WHERE id=$1`, [id]);
+        });
+        const result = await forgetFactInFence(gap.actor, id, { sourceId: 'default', worldOnly: true,
+          supersededBy: { rowNum: 2, validUntil: new Date('2030-01-01'), factId: second } });
+        expect(gap.fired()).toBe(true);
+        expect(result).toMatchObject({ ok: false, path: 'not_found' });
+        expect(await db.executeRaw(`SELECT expired_at IS NOT NULL AS expired, visibility, superseded_by::int AS superseded_by FROM facts WHERE id=$1`, [id]))
+          .toEqual([{ expired: false, visibility: 'private', superseded_by: null }]);
+        expect(readFileSync(file, 'utf8')).toBe(fence);
+        expect((await db.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth).toBe(body);
+      }, writeThrough);
     }, 120_000);
   }
 
@@ -759,6 +868,65 @@ for (const backend of testBackends()) {
         // A supersession by a fact on another page names no row, so forget writes the bare `superseded` marker.
         expect(await forgetFactInFence(db, id, { supersededBy: { rowNum: null, factId: second } })).toMatchObject({ ok: true });
         expect(founded(writeThrough ? readFileSync(file, 'utf8') : (await db.getPage(PERSON, { sourceId: 'default' }))!.compiled_truth)).toMatch(/~~Founded acme-example~~.*\| superseded \|$/);
+        await runExtractFacts(db, { slugs: [PERSON] });
+        expect(await factRow(db, id)).toMatchObject({ expired: true, superseded_by: second });
+      }, writeThrough);
+    }, 120_000);
+  }
+
+  for (const writeThrough of [true, false]) {
+    test(`${backend}: a later reconcile keeps both links of a two-hop chain that ends at a fact on another page (write-through=${writeThrough})`, async () => {
+      await withFence(async (db, _, __, [id, second, third]) => {
+        expect(await forgetFactInFence(db, id, { supersededBy: { rowNum: 2, validUntil: new Date('2030-01-01'), factId: second } })).toMatchObject({ ok: true });
+        expect(await forgetFactInFence(db, second, { supersededBy: { rowNum: null, factId: third } })).toMatchObject({ ok: true });
+        await runExtractFacts(db, { slugs: [PERSON] });
+        expect(await factRow(db, id)).toMatchObject({ expired: true, superseded_by: second });
+        expect(await factRow(db, second)).toMatchObject({ expired: true, superseded_by: third });
+      }, writeThrough);
+    }, 120_000);
+  }
+
+  for (const writeThrough of [true, false]) {
+    test(`${backend}: a reconcile planned before a supersession by a fact on another page cannot clear its link after the expiry is reasserted (write-through=${writeThrough})`, async () => {
+      await withFence(async (db, peer, file, [id, second]) => {
+        // A reconcile planned before the expiry, with only inserts to write, applies without the page lock. Its plan
+        // still reads row 1 as active and unlinked, so it lands here, between the reassert and the strike.
+        const added = fence.replace('| 3 | Left', '| 4 | Moved to Oslo | fact | 1.0 | world | high | 2032-01-01 |  | test |  |\n| 3 | Left');
+        writeFileSync(file, added);
+        expect((await importFromContent(db, PERSON, added, { noEmbed: true, sourceId: 'default' })).status).toBe('imported');
+        let reasserted = false;
+        let pending: Promise<ExtractFactsResult> | null = null;
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const planned = new Promise<void>(resolve => {
+          const reconciler = new Proxy(peer, { get(target, prop) {
+            const value = Reflect.get(target, prop, target);
+            if (typeof value !== 'function') return value;
+            if (prop !== 'transaction') return value.bind(target);
+            return async (...args: unknown[]) => { resolve(); await gate; return value.apply(target, args); };
+          } });
+          pending = runExtractFacts(reconciler, { slugs: [PERSON] });
+        });
+        await planned;
+        const actor = new Proxy(db, { get(target, prop) {
+          const value = Reflect.get(target, prop, target);
+          if (typeof value !== 'function') return value;
+          if (prop !== 'transaction') return value.bind(target);
+          return async (fn: (tx: BrainEngine) => Promise<unknown>) => {
+            let reassert = false;
+            const out = await value.call(target, (tx: BrainEngine) => fn(new Proxy(tx, { get(t, p) {
+              const v = Reflect.get(t, p, t);
+              if (p === 'executeRaw') return (sql: string, params?: unknown[]) => { if (sql.includes('FOR UPDATE OF f')) reassert = true; return v.call(t, sql, params); };
+              return typeof v === 'function' ? v.bind(t) : v;
+            } })));
+            if (reassert && !reasserted) { reasserted = true; release(); await pending; }
+            return out;
+          };
+        } });
+        expect(await forgetFactInFence(actor, id, { supersededBy: { rowNum: null, factId: second } })).toMatchObject({ ok: true });
+        expect(reasserted).toBe(true);
+        expect((await pending!)).toMatchObject({ factsInserted: 1 });
+        expect(await factRow(db, id)).toMatchObject({ expired: true, superseded_by: second });
         await runExtractFacts(db, { slugs: [PERSON] });
         expect(await factRow(db, id)).toMatchObject({ expired: true, superseded_by: second });
       }, writeThrough);
