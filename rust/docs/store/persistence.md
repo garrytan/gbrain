@@ -476,7 +476,9 @@ The requeue itself (`UPDATE persistence_effects ... RETURNING state` in `src/cor
 still runs raw SQL, which this engine refuses with `engine_capability_missing`. So on this engine a retry
 completes only when it queues nothing: the preview (`--dry-run`), or a request whose tracked effects are
 all settled or not failed. A retry that would queue an effect stops at the
-requeue with `engine_capability_missing`, and its transaction changes nothing.
+requeue with `engine_capability_missing`, and its transaction changes nothing. `resumeGatedMirrors` does not
+swallow that refusal: `test/engine-parity/c1-gated-mirror-requeue.test.ts` pins it through resume for a
+credentialed local writer, with the mirror still parked after the refusal.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
@@ -976,10 +978,22 @@ families beside this one are in `managed-mode.md`. The owner pending-wait read i
   for no effect), and `recordSkippedTarget` appends to the effect's `skipped` list under its claim token while the list
   is shorter than the limit. `recordFailure`'s source read is the existing `readSourceMembership`.
 - The queue vacuum (`vacuumPersistenceQueues`) runs on PGLite only, so a Rust brain answers 0 with no store call, as
-  Postgres does (`test/persistence-upkeep-rust-noop.test.ts`).
+  Postgres does (`test/persistence-queue-vacuum.test.ts`, "a Rust brain runs no statement in the queue upkeep", which
+  uses a stand-in Rust engine).
 
-Pinned by `test/engine-parity/receipt-compaction-step.test.ts`, `test/engine-parity/effect-claim-upkeep.test.ts` and
-`test/engine-parity/journal-upkeep-steps.test.ts`.
+Tests:
+
+- `test/engine-parity/persistence-upkeep-direct.test.ts` pins on the Rust arm that the managed_persistence hold refuses
+  every upkeep statement except the floor and the re-arm pair. It compares the missing-target answers on PGLite and
+  Postgres (the Rust arm stops on the hold there), and it compares `nextScanSlug` order on all three arms.
+- `test/engine-parity/c1-journal-effects.test.ts` compares the re-arm pair through `rearmWithheldTargets` on all three
+  arms, and `test/engine-parity/c1-journal-remember.test.ts` compares the preparation-attempt floor on all three arms.
+- The store's unit test `upkeep_statements_refuse_bad_arguments_and_answer_unknown_rows_as_their_sql_does`
+  (`persistence/upkeep.rs`) checks bad arguments and unknown-row answers in Rust only.
+- Not pinned by a test on the Rust arm: the receipt-compaction statements on a real receipt (`lockCompactionReceipt`,
+  `hasUnfinishedEffect`, `requestEffectBytes`, `newestSyncReceiptId`, `markReceiptCompacted`, `releaseTerminalBytes`),
+  `limitCompactionWaits`, `renewHeldEffectClaim`, `chargePreparationAttempt`, `readHealthFacts`, `listOwnedBoundSources`,
+  `effectRecovering` and `recordSkippedTarget`.
 
 ## Members with no stored state
 

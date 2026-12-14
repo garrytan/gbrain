@@ -239,8 +239,9 @@ test('the Rust arm compares every C1 effect scan case, refusing none', () => {
  * owner_unavailable, and the mirror stays parked, as any non-capability refusal does on master (SWALLOW-SCOPE).
  * A capability refusal inside the retry still surfaces exactly, and the TTL does not hide it on the next call. The
  * retry's first store read is made to throw the Rust engine's own executeRaw refusal, because this fixture's request
- * (no credentialed local writer) stops at its stored authority before the requeue UPDATE. The real requeue stop is
- * pinned without resume in c1-effect-retry.test.ts (the owner-host retry).
+ * (no credentialed local writer) stops at its stored authority before the requeue UPDATE. The real requeue stop through
+ * resume, with a credentialed local writer, is pinned in c1-gated-mirror-requeue.test.ts; the owner-host retry without
+ * resume is pinned in c1-effect-retry.test.ts.
  */
 describe('resumeGatedMirrors on Rust', () => {
   let opened: Awaited<ReturnType<typeof openRustBrain>> | null = null;
