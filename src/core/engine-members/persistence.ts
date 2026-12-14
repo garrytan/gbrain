@@ -29,7 +29,9 @@ import type { ManagedRootBindingRow, PersistenceTable } from '../engine-sql/conn
 import type { WriteContextInput, WriteContextResult } from '../engine-sql/transaction-settings.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { CounterColumn } from '../engine-sql/writer-release.ts';
-import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts';
+import type { SegmentedGateEvidenceRow, WriterVersionRow } from '../engine-sql/writer-versions.ts';
+import type { ActiveWorktreeRefreshRow, BlockingEffectRow, OnboardingSourceRow, WriterDiagnosticRows, WriterStatusRows } from '../engine-sql/writer-status.ts';
+import type { ParkedGroupRow, StalledCatchupRow } from '../engine-sql/doctor-persistence.ts';
 import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal.ts';
 
 import type { WriteRequestGroupInsert, WriteCancellation, WriteCancelResult, WriteRequestListFilter } from '../engine-sql/persistence-journal.ts';
@@ -291,6 +293,29 @@ export interface PersistenceMembers {
   setWriteContext(input: WriteContextInput): Promise<WriteContextResult>;
   /** Every writer the segmented-storage gate saw in the last `days` (requests, ingest log, consumers), grouped with its mark, newest first. */
   readSegmentedGateEvidence(days: number): Promise<SegmentedGateEvidenceRow[]>;
+
+  // The reads of `gbrain sources writer status` (engine-sql/writer-status.ts, engine-sql/doctor-persistence.ts,
+  // engine-sql/writer-versions.ts). Each statement is the text its caller always sent, byte for byte.
+  /**
+   * The writer diagnostics row sets: worktrees, counters, blockers (a running claim not updated since `abandonedCutoff`
+   * reads abandoned), the outstanding queue, the unsettled effects (with their Git effects that hold a head pin), the
+   * recorded failures other than `excludedOrigins`, and the outstanding or recovering `fast_import_head` requests.
+   */
+  readWriterDiagnosticRows(abandonedCutoff: string | null, excludedOrigins: readonly string[]): Promise<WriterDiagnosticRows>;
+  /** The source bindings (one source, or all) with `hostId`'s root and Git durability, and the stopped retire requests. */
+  readWriterStatusRows(hostId: string | null, sourceId: string | null): Promise<WriterStatusRows>;
+  /** The active sources (one, or all) the onboarding preflight reads, by id. */
+  listOnboardingSources(sourceId: string | null): Promise<OnboardingSourceRow[]>;
+  /** Effects that keep the brain from quiescing (queued or running unless `recoveringOnly`, or recovering), by id; at most `limit`. */
+  listBlockingEffectRows(sourceId: string | null, limit: number, recoveringOnly: boolean): Promise<BlockingEffectRow[]>;
+  /** The active worktree refreshes (of the source's worktree, or all), oldest first, with each worktree's owner and deferred writes. */
+  listActiveWorktreeRefreshRows(sourceId: string | null): Promise<ActiveWorktreeRefreshRow[]>;
+  /** Queued writer_busy effects per source (of `sourceIds`, or all): how many waited longer than `stallMs`, since when, and the most retries. */
+  listStalledCatchupRows(sourceIds: string[] | null, stallMs: number): Promise<StalledCatchupRow[]>;
+  /** Parked Git targets per source (of `sourceIds`, or all), error code and former binding. */
+  listParkedGroupRows(sourceIds: string[] | null): Promise<ParkedGroupRow[]>;
+  /** The latest admitter and consumer version per host and principal across all retained requests, newest first; at most `limit`. */
+  listWriterVersions(limit: number): Promise<WriterVersionRow[]>;
 
   // The connect gate's persistence reads (engine-sql/connect-gate.ts): table probes, managed roots, graduation, retired epochs.
   /** Whether persistence table `table` exists (a brain before the persistence migrations has none). */

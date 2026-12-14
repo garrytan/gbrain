@@ -13,6 +13,7 @@ import { writerDiagnostics } from '../src/core/persistence/control.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { readWriterDiagnostics, WRITER_NEXT_ACTIONS } from '../src/core/persistence/diagnostics.ts';
+import { readWriterDiagnosticRows as readWriterDiagnosticRowSets } from '../src/core/engine-sql/writer-status.ts';
 
 const engines: BrainEngine[] = [];
 let closePostgres: (() => Promise<void>) | undefined;
@@ -62,10 +63,13 @@ test('failed optional enrichment returns no facts without making database writes
 for (const reason of ['writer_busy', 'database_contention']) test.each([0, 180000])(`trusted ${reason} advice agrees with health at age %d`, async age => {
   const row = { request_id: randomUUID(), state: 'queued', blocked_reason: reason, error_code: null,
     worktree_id: null, created_at: new Date(Date.now() - age) };
-  const engine = { kind: 'pglite', executeRaw: async (sql: string) =>
-    sql.startsWith('SELECT request_id,worktree_id,source_id,state,blocked_reason') ? [row] : [],
+  const executeRaw = async (sql: string) =>
+    sql.startsWith('SELECT request_id,worktree_id,source_id,state,blocked_reason') ? [row] : [];
+  const engine = { kind: 'pglite', executeRaw,
     // The journal limits read through the typed member; the raw fake answered no config rows for it.
-    readJournalLimitRows: async () => [] } as unknown as BrainEngine;
+    readJournalLimitRows: async () => [],
+    // The writer diagnostics row sets run their statements through the same raw fake.
+    readWriterDiagnosticRows: (cutoff: string | null, origins: readonly string[]) => readWriterDiagnosticRowSets({ executeRaw } as never, cutoff, origins) } as unknown as BrainEngine;
   const [blocker] = (await readWriterDiagnostics(engine)).blockers;
   expect(blocker.diagnostic?.next_action).toBe(age >= 120000 ? 'inspect_owner' : 'poll');
   expect(blocker.next_action).toContain(WRITER_NEXT_ACTIONS[reason]);

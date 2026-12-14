@@ -266,6 +266,7 @@ test/engine-parity/c1-timeline-refresh.test.ts
 test/engine-parity/c1-true-up.test.ts
 test/engine-parity/c1-valid-time-advisory.test.ts
 test/engine-parity/c1-visibility-refusals.test.ts
+test/engine-parity/c1-writer-status.test.ts
 test/engine-parity/calibration-profiles.test.ts
 test/engine-parity/call-off-cues-direct.test.ts
 test/engine-parity/catalog-hold-triple-direct.test.ts

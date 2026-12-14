@@ -224,7 +224,7 @@ const STALLED_CATCHUPS_SQL = `SELECT e.source_id,
             count(*)::int AS busy, min((e.data->>'busy_since')::timestamptz) AS since, COALESCE(max((e.data->>'busy_retries')::int), 0)::int AS retries
        FROM persistence_effects e
       WHERE e.state='queued' AND e.error_code='writer_busy' AND e.data ? 'busy_since' AND ($1::text[] IS NULL OR e.source_id=ANY($1::text[]))
-      GROUP BY e.source_id ORDER BY e.source_id COLLATE "C"`;
+      GROUP BY e.source_id ORDER BY e.source_id`;
 /** Queued writer_busy effects per source: how many waited longer than `stallMs`, how many are busy, since when, and the most retries. */
 export async function listStalledCatchupRows(raw: EngineRawRead, sourceIds: string[] | null, stallMs: number): Promise<StalledCatchupRow[]> {
   return raw<StalledCatchupRow>(STALLED_CATCHUPS_SQL, [sourceIds, stallMs]);
@@ -246,7 +246,7 @@ const PARKED_GROUPS_SQL = `WITH parked AS (
      SELECT source_id, code, former, count(DISTINCT id)::int AS effects, count(*)::int AS targets, min(rule) AS rule,
             array_agg(DISTINCT worktree_id::text) AS worktree_ids, (array_agg(DISTINCT request_id::text))[1:5] AS requests,
             (SELECT sb.worktree_id::text FROM persistence_source_bindings sb WHERE sb.source_id=parked.source_id) AS current_worktree_id
-       FROM parked GROUP BY source_id, code, former ORDER BY source_id COLLATE "C", code COLLATE "C", former COLLATE "C" NULLS FIRST`;
+       FROM parked GROUP BY source_id, code, former ORDER BY source_id, code, former NULLS FIRST`;
 /** Parked Git targets per source, error code and former binding. */
 export async function listParkedGroupRows(raw: EngineRawRead, sourceIds: string[] | null): Promise<ParkedGroupRow[]> {
   return raw<ParkedGroupRow>(PARKED_GROUPS_SQL, [sourceIds]);

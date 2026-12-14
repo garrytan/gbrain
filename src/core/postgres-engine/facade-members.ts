@@ -154,6 +154,7 @@ import * as factsRecallImpl from '../engine-sql/facts-recall.ts';
 import * as factsTrustImpl from '../engine-sql/facts-trust.ts';
 import * as versionPrune from '../engine-sql/version-prune.ts';
 import * as writerVersionsImpl from '../engine-sql/writer-versions.ts';
+import * as writerStatusImpl from '../engine-sql/writer-status.ts';
 import * as connectGateImpl from '../engine-sql/connect-gate.ts';
 import type { AccessMemberLookup, AccessMemberRow, AudiencePrincipalRows, MayActForVia, MemberBindingVia } from '../engine-sql/access-control.ts';
 import * as oauthClients from '../engine-sql/oauth-clients.ts';
@@ -412,6 +413,14 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     hasRearmableTargets(requestIds: readonly string[], code: string) { return effectWorkerImpl.hasRearmableTargets(this, requestIds, code); }
     listGatedMirrorRequests(hostId: string, gateCode: string, allowedCodes: readonly string[]) { return effectScansImpl.listGatedMirrorRequests(unscopedExecutor(this.engineSql, 'persistence: gated mirror scan ran unscoped through the transaction executeRaw'), hostId, gateCode, allowedCodes); }
     listEffectRecoveries<R = Record<string, unknown>>(hostId: string, after: string | null, limit: number) { return effectScansImpl.listEffectRecoveries<R>(unscopedExecutor(this.engineSql, 'persistence: effect recovery scan ran unscoped through the transaction executeRaw'), hostId, after, limit); }
+    readWriterDiagnosticRows(abandonedCutoff: string | null, excludedOrigins: readonly string[]) { return writerStatusImpl.readWriterDiagnosticRows(unscopedExecutor(this.engineSql, 'writer status: diagnostics read ran unscoped through executeRaw'), abandonedCutoff, excludedOrigins); }
+    readWriterStatusRows(hostId: string | null, sourceId: string | null) { return writerStatusImpl.readWriterStatusRows(unscopedExecutor(this.engineSql, 'writer status: bindings read ran unscoped through executeRaw'), hostId, sourceId); }
+    listOnboardingSources(sourceId: string | null) { return writerStatusImpl.listOnboardingSources(unscopedExecutor(this.engineSql, 'writer status: onboarding sources read ran unscoped through executeRaw'), sourceId); }
+    listBlockingEffectRows(sourceId: string | null, limit: number, recoveringOnly: boolean) { return writerStatusImpl.listBlockingEffectRows(unscopedExecutor(this.engineSql, 'writer status: blocking effects read ran unscoped through executeRaw'), sourceId, limit, recoveringOnly); }
+    listActiveWorktreeRefreshRows(sourceId: string | null) { return writerStatusImpl.listActiveWorktreeRefreshRows(unscopedExecutor(this.engineSql, 'writer status: active refreshes read ran unscoped through executeRaw'), sourceId); }
+    listStalledCatchupRows(sourceIds: string[] | null, stallMs: number) { return doctorPersistenceImpl.listStalledCatchupRows(this.executeRaw.bind(this), sourceIds, stallMs); }
+    listParkedGroupRows(sourceIds: string[] | null) { return doctorPersistenceImpl.listParkedGroupRows(this.executeRaw.bind(this), sourceIds); }
+    listWriterVersions(limit: number) { return writerVersionsImpl.listWriterVersions(unscopedExecutor(this.engineSql, 'writer versions: version list ran unscoped through executeRaw'), limit); }
     probeNoopEmbeddingSettle(from: string) { return noopSettleImpl.probeNoopEmbeddingSettle(this, from); }
     lockNoopEmbeddingWindow(spec: { from: string; limit: number }) { return noopSettleImpl.lockNoopEmbeddingWindow(this, spec); }
     readNoopEmbeddingCandidates(spec: noopSettleImpl.NoopSettleCandidateSpec) { return noopSettleImpl.readNoopEmbeddingCandidates(this, spec); }

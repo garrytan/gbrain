@@ -240,6 +240,7 @@ const OOS = {
   part8_87: 'out-of-scope:part8-87 (typed engine member family of the 8.7 shared-skill membership cut; the SQL lives in engine-sql/shared-skill-members.ts, access-grants.ts and access-credentials.ts and is pinned by test/engine-parity/shared-skill-members.test.ts and shared-skill-member-grants-direct.test.ts)',
   part8_84: 'out-of-scope:part8-84 (typed engine member family of the 8.4 managed sync, sources and topology cut; the SQL lives in the engine-sql modules the members name and is pinned by test/engine-parity/part8-84-served.test.ts and test/engine-parity/fact-withdrawal-subject.test.ts)',
   c1_link_endpoints: 'out-of-scope:c1-link-endpoints (born in engine-sql/link-endpoints.ts; pinned by test/engine-parity/c1-link-endpoints.test.ts and c1-live-slug-aliases.test.ts)',
+  c1_writer_status: 'out-of-scope:c1-writer-status (typed engine members of `gbrain sources writer status`; the SQL lives in engine-sql/writer-status.ts, doctor-persistence.ts and writer-versions.ts, each statement the text its caller sent, pinned by test/engine-parity/c1-writer-status.test.ts)',
   c1_journal: 'out-of-scope:c1-journal (typed engine member family of the C1 journal cut; the SQL lives in engine-sql/notifier.ts, persistence-effect-worker.ts, doctor-persistence.ts, applied-watermark-reads.ts, sync-hold-reads.ts, persistence-housekeeping.ts and doctor-checkpoints.ts and is pinned by test/engine-parity/c1-journal-*.test.ts)',
 } as const;
 
@@ -262,6 +263,14 @@ export const DOMAIN_OF: Record<string, string> = {
   'readLiveSyncJobId': OOS.c1_journal,
   'readSourceMovementRows': OOS.c1_journal,
   'releaseNotifierLease': OOS.c1_journal,
+  'readWriterDiagnosticRows': OOS.c1_writer_status,
+  'readWriterStatusRows': OOS.c1_writer_status,
+  'listOnboardingSources': OOS.c1_writer_status,
+  'listBlockingEffectRows': OOS.c1_writer_status,
+  'listActiveWorktreeRefreshRows': OOS.c1_writer_status,
+  'listStalledCatchupRows': OOS.c1_writer_status,
+  'listParkedGroupRows': OOS.c1_writer_status,
+  'listWriterVersions': OOS.c1_writer_status,
   'readMentionIndexStatus': OOS.retrievalState,
   'recountMentionIndexStatus': OOS.retrievalState,
   'countMentionDueSince': OOS.retrievalState,

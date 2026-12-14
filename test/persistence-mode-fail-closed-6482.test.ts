@@ -12,6 +12,7 @@
  */
 import { JOURNAL_LIMITS_SQL } from '../src/core/persistence/limits.ts';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { readWriterDiagnosticRows as readWriterDiagnosticRowSets } from '../src/core/engine-sql/writer-status.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -33,7 +34,9 @@ function fake(rows: readonly unknown[] | Error, seen: string[] = []): FakeEngine
   const read = async (sql: string) => { seen.push(sql); if (rows instanceof Error) throw rows; return rows as unknown[]; };
   // The typed reads the import guard uses answer the same rows (and the same error) the raw statement does.
   return { executeRaw: read, readManagedModeRows: () => read('SELECT enabled FROM persistence_brain WHERE singleton=1'),
-    readJournalLimitRows: () => read(JOURNAL_LIMITS_SQL), getSourceStrictness: async () => false } as unknown as FakeEngine;
+    readJournalLimitRows: () => read(JOURNAL_LIMITS_SQL), getSourceStrictness: async () => false,
+    // The writer diagnostics row sets run their statements through the same raw read.
+    readWriterDiagnosticRows: (cutoff: string | null, origins: readonly string[]) => readWriterDiagnosticRowSets({ executeRaw: read } as never, cutoff, origins) } as unknown as FakeEngine;
 }
 
 describe('readManagedMode', () => {

@@ -81,10 +81,19 @@ const PART7B_CARRIED_ALLOWED = [
 // The C1 journal lane carries the persistence journal members the effect pass of a remember or put_pages write calls
 // (they ran through executeRaw), each served on all three engines and checked by
 // test/engine-parity/c1-journal-effects.test.ts (hasRearmableTargets) and c1-journal-notifier.test.ts (claimNotifierLease, listNotifierHostSourceRows, releaseNotifierLease).
+// The reads of `gbrain sources writer status` (diagnostics, bindings and topology, onboarding, blocking effects, active
+// refreshes and writer versions) ran through executeRaw too; each is served on all three engines and checked by
+// test/engine-parity/c1-writer-status.test.ts.
 const C1_JOURNAL_ALLOWED = [
   'claimNotifierLease',
   'hasRearmableTargets',
+  'listActiveWorktreeRefreshRows',
+  'listBlockingEffectRows',
   'listNotifierHostSourceRows',
+  'listOnboardingSources',
+  'listWriterVersions',
+  'readWriterDiagnosticRows',
+  'readWriterStatusRows',
   'releaseNotifierLease',
 ];
 // The identity and ranking reads the whois, rank_entities and owner-identity ops call (they ran through executeRaw), each

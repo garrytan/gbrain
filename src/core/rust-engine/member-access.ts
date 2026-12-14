@@ -473,6 +473,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPurgeProbeItems', 'readSourcePurgeFlags', 'listLiveChunksByIds', 'readWriteRequestById', 'findTopologyChanges',
   'hasNotifierCoverage', 'readCapacityForecastInputs', 'readSegmentedGateEvidence', 'hasBeliefEvents',
   'listPageTrustTiersByKey', 'pageAwaitsRederive',
+  // The reads of `gbrain sources writer status`: each native call only reads the store.
+  'readWriterDiagnosticRows', 'readWriterStatusRows', 'listOnboardingSources', 'listBlockingEffectRows', 'listActiveWorktreeRefreshRows', 'listStalledCatchupRows', 'listParkedGroupRows', 'listWriterVersions',
   // C1 journal reads: the admission source, the journal limits, a grouped admission's replays, the counter rows and the
   // shared skillpack table probe a remember or put_pages admission reads. Each native call only reads the store.
   'readAdmissionSource', 'readJournalLimitRows', 'readWriteRequestsByRequestIds', 'readCounterRows', 'readAdmissionRate', 'sharedSkillPackTablePresent',

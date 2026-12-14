@@ -7,7 +7,10 @@ mod common;
 use common::{TempDir, open};
 use gbrain_store::Store;
 use gbrain_store::error::*;
-use gbrain_store::persistence::{HostBindingInsert, SourceBindingInsert, WorktreeInsert};
+use gbrain_store::persistence::{
+    HostBindingInsert, PublicationEffectsSpec, SourceBindingInsert, WorktreeInsert,
+    WriteRequestInsert,
+};
 use gbrain_store::sources::SourceInput;
 use serde_json::{Value, json};
 
@@ -144,6 +147,7 @@ fn the_diagnostics_list_each_worktree_with_zero_counts_when_nothing_is_queued() 
         assert_eq!(rows[set], json!([]), "{set}");
     }
     assert!(rows["counters"].is_array());
+    assert_eq!(rows["fast_import_active_count"], json!(0));
     assert_eq!(
         store
             .writer_diagnostic_rows(Some("yesterday"), &[])
@@ -152,6 +156,97 @@ fn the_diagnostics_list_each_worktree_with_zero_counts_when_nothing_is_queued() 
         INVALID_ARGUMENT
     );
     assert!(store.writer_diagnostic_rows(None, &[]).is_ok());
+}
+
+fn admit(store: &Store, request: &str, operation: &str, incarnation: &str) -> String {
+    let keys = ["principal:local_cli:status-writer", "brain"];
+    let insert: WriteRequestInsert = serde_json::from_value(json!({
+        "principalKind": "local_cli", "principalId": "status-writer", "requestId": request,
+        "operation": operation, "sourceId": "work", "sourceIncarnation": incarnation,
+        "pageId": null, "slug": "notes/a", "worktreeId": null, "topologyGeneration": null,
+        "digest": "digest", "intent": {}, "authority": {}, "intentBytes": 10,
+        "terminalReservation": 4096, "targetKind": "page", "protocolVersion": 1,
+        "admitterVersion": "v-test", "admitterHostId": null, "counterKeys": keys,
+        "clientRequestId": null, "state": "queued", "deferredRefreshId": null,
+    }))
+    .unwrap();
+    store
+        .lock_persistence_counters(&keys.map(String::from))
+        .unwrap();
+    store.insert_write_request(&insert).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn the_diagnostics_count_pinned_git_effects_and_active_fast_imports() {
+    let dir = TempDir::new("writer-status-pins");
+    let store = open(&dir);
+    let incarnation = source(&store, "work", None, json!({}));
+    admit(
+        &store,
+        "b0000000-0000-4000-8000-0000000000b2",
+        "fast_import_head",
+        &incarnation,
+    );
+    // One git effect per request (a publication queues at most one of each kind).
+    let effects = [
+        json!([
+            { "kind": "git", "data": { "relative_path": "notes/a.md", "head_pin": "abc" } },
+            { "kind": "facts-backstop", "data": { "slug": "notes/a", "page_id": 1, "head_pin": "abc" } },
+        ]),
+        json!([{ "kind": "git", "data": { "relative_path": "notes/b.md", "head_pins": ["abc"] } }]),
+        json!([{ "kind": "git", "data": { "relative_path": "notes/c.md" } }]),
+    ];
+    for (i, effects) in effects.into_iter().enumerate() {
+        let put = admit(
+            &store,
+            &format!("b0000000-0000-4000-8000-0000000001b{i}"),
+            "put_page",
+            &incarnation,
+        );
+        let spec: PublicationEffectsSpec = serde_json::from_value(json!({
+            "requestId": put, "revision": format!("e0000000-0000-4000-8000-0000000000e{i}"),
+            "sourceId": "work", "sourceIncarnation": incarnation, "worktreeId": null,
+            "effects": effects,
+        }))
+        .unwrap();
+        store.insert_publication_effects(&spec).unwrap();
+    }
+    let rows = store.writer_diagnostic_rows(None, &[]).unwrap();
+    let groups: Vec<(String, String, u64, u64)> = rows["effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| {
+            (
+                g["kind"].as_str().unwrap().to_string(),
+                g["state"].as_str().unwrap().to_string(),
+                g["count"].as_u64().unwrap(),
+                g["pinned_count"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    // Only git effects count as pinned; the facts-backstop effect's head_pin does not.
+    assert_eq!(
+        groups,
+        vec![
+            ("facts-backstop".into(), "queued".into(), 1, 0),
+            ("git".into(), "queued".into(), 3, 2),
+        ]
+    );
+    let keys: Vec<&str> = rows["effects"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        ["kind", "state", "count", "oldest_at", "pinned_count"]
+    );
+    assert_eq!(rows["fast_import_active_count"], json!(1));
 }
 
 #[test]

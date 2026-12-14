@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1549/1724
+# covered: 1557/1732
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -257,7 +257,7 @@
 # trust: 6/10
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 41/50
+# persistence_journal: 49/58
 # facts_recall: 2/2
 # facts_trust: 3/7
 # purge_plan: 1/3
@@ -999,13 +999,13 @@ continueDerivationSweep	derivation_sweep_direct	yes	2	no	yes	yes	serves
 listWantedPages	wanted_pages_direct	yes	9	no	yes	yes	serves
 relationExists	relation_probe_direct	yes	6	no	yes	yes	serves
 probeIdleWork	idle_probe_direct	yes	2	no	yes	yes	serves
-stampEffectClaim	effect_claim_stamp_direct	yes	11	no	yes	yes	serves
-selectClaimableEffect	effect_settle_direct	yes	10	no	yes	yes	serves
+stampEffectClaim	effect_claim_stamp_direct	yes	12	no	yes	yes	serves
+selectClaimableEffect	effect_settle_direct	yes	11	no	yes	yes	serves
 advanceEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
 retryEffectRow	effect_settle_direct	yes	2	no	yes	yes	serves
-retryBusyEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
+retryBusyEffectRow	effect_settle_direct	yes	2	no	yes	yes	serves
 requeueEffectRow	effect_settle_direct	yes	1	no	yes	yes	serves
-parkEffectRow	effect_settle_direct	yes	6	no	yes	yes	serves
+parkEffectRow	effect_settle_direct	yes	7	no	yes	yes	serves
 readMirrorGateRows	effect_settle_direct	yes	2	no	yes	yes	serves
 hasRearmableTargets	effect_settle_direct	yes	2	no	yes	yes	serves
 listGatedMirrorRequests	effect_settle_direct	yes	2	no	yes	yes	serves
@@ -1326,8 +1326,8 @@ readAccessTokenWriteGrant	persistence_journal	no	0	no	-	-	-
 shareLockWriteCredential	persistence_journal	no	0	no	-	-	-
 readCounterRows	persistence_journal	yes	4	no	yes	yes	serves
 readAdmissionRate	persistence_journal	yes	2	no	yes	yes	serves
-lockPersistenceCounters	persistence_journal	yes	38	no	yes	yes	serves
-insertWriteRequest	persistence_journal	yes	42	no	yes	yes	serves
+lockPersistenceCounters	persistence_journal	yes	42	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	46	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	no	0	no	-	-	-
 stampWriteClaim	persistence_journal	yes	25	no	yes	yes	serves
 lockWriteRequest	persistence_journal	yes	5	no	yes	yes	serves
@@ -1338,8 +1338,8 @@ startWriteRequestPublication	persistence_journal	yes	3	no	yes	yes	serves
 completeWriteRow	persistence_journal	yes	13	no	yes	yes	serves
 lockWriteRequestsById	persistence_journal	no	0	no	-	-	-
 compactTerminalIntent	persistence_journal	no	0	no	-	-	-
-insertPublicationEffects	persistence_journal	yes	2	no	yes	yes	serves
-readSourceMembership	persistence_journal	yes	53	no	yes	yes	serves
+insertPublicationEffects	persistence_journal	yes	5	no	yes	yes	serves
+readSourceMembership	persistence_journal	yes	57	no	yes	yes	serves
 findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	4	no	yes	yes	serves
@@ -1352,6 +1352,14 @@ completeEffectRow	persistence_journal	yes	7	no	yes	yes	serves
 failEffectRow	persistence_journal	yes	2	no	yes	yes	serves
 lockEffectGuard	persistence_journal	yes	2	no	yes	yes	serves
 readSegmentedGateEvidence	persistence_journal	yes	1	no	yes	yes	serves
+readWriterDiagnosticRows	persistence_journal	yes	2	no	yes	yes	serves
+readWriterStatusRows	persistence_journal	yes	2	no	yes	yes	serves
+listOnboardingSources	persistence_journal	yes	2	no	yes	yes	serves
+listBlockingEffectRows	persistence_journal	yes	2	no	yes	yes	serves
+listActiveWorktreeRefreshRows	persistence_journal	yes	2	no	yes	yes	serves
+listStalledCatchupRows	persistence_journal	yes	2	no	yes	yes	serves
+listParkedGroupRows	persistence_journal	yes	2	no	yes	yes	serves
+listWriterVersions	persistence_journal	yes	2	no	yes	yes	serves
 listSlotRows	facts_recall	yes	15	no	yes	yes	serves
 readUnslottedTransitionRows	facts_recall	yes	7	no	yes	yes	serves
 listDerivedRows	facts_trust	no	0	no	-	-	-
@@ -1904,7 +1912,7 @@ countOpenLoopsByCounterpartyEmail	open_loops	yes	1	no	yes	yes	serves
 purgeStaleAppliedCaptures	open_loops	no	0	no	-	-	-
 listPendingCoreEditNotices	open_loops	no	0	no	-	-	-
 readEntityOpenLoops	open_loops	yes	4	no	yes	yes	serves
-readSourceState	write_misc	yes	7	no	yes	yes	serves
+readSourceState	write_misc	yes	11	no	yes	yes	serves
 readAdmissionSource	write_misc	yes	3	no	yes	yes	serves
 sharedSkillPackTablePresent	write_misc	yes	1	no	yes	yes	serves
 listSharedSkillPackRoots	write_misc	yes	2	no	yes	yes	serves

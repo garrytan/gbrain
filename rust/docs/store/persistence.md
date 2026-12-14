@@ -846,23 +846,29 @@ claim-store transaction (`persistence/coordination-lock.ts` `repairWedgedReserva
 
 ## Writer status
 
-`gbrain sources writer status`: `src/core/engine-sql/writer-status.ts` holds only the row types
-(`WriterStatusRows`, `OnboardingSourceRow`, `BlockingEffectRow`) on this tree, and no TypeScript file names the reads
-below. The store answers four of them natively in `persistence/writer_status.rs`
-(`brain.writerDiagnosticRows`, `writerStatusRows`, `onboardingSources`, `blockingEffectRows`,
-`writer_status.rs:338-373`); no TypeScript member calls them.
+`gbrain sources writer status`: `src/core/engine-sql/writer-status.ts` holds the row types and the
+SQL of the PGLite and Postgres engines; `src/core/rust-engine/store-members/writer-status.ts` serves
+the same BrainEngine members from the store. The store answers them natively in
+`persistence/writer_status.rs` (`brain.writerDiagnosticRows`, `writerStatusRows`,
+`onboardingSources`, `blockingEffectRows`), `persistence/writer_versions.rs`
+(`brain.listWriterVersions`) and `persistence/refresh_store.rs` (`brain.refreshRows`).
 
 - `readWriterDiagnosticRows(abandonedCutoff, excludedOrigins)`: the request, counter and claim row
   sets of the diagnostics block. A running claim untouched since the cutoff is abandoned. A cutoff
   that is not an ISO time refuses, as the SQL cast does. The blocker list also holds a request
-  that carries a recovery record, whatever its state.
+  that carries a recovery record, whatever its state. Each effect group carries `pinned_count`,
+  its Git effects whose data holds `head_pin` or `head_pins`; `fast_import_active_count` counts the
+  `fast_import_head` requests that are outstanding or carry a recovery record.
 - `readWriterStatusRows(hostId, sourceId)`: the source bindings with the host's root, and the
   stopped retire requests.
 - `listOnboardingSources(sourceId)`: the active sources of the onboarding preflight.
 - `listBlockingEffectRows(sourceId, limit, recoveringOnly)`: the effects that keep the brain from
   quiescing, by id.
-
-`listActiveWorktreeRefreshRows(sourceId)` has no store method; no file under `src/` or `crates/` names it.
+- `listActiveWorktreeRefreshRows(sourceId)`: `brain.refreshRows({ kind: 'active_rows' })`, each
+  unreleased refresh with its owner host and its deferred requests. The bigint columns
+  (`owner_epoch`, `topology_generation`) arrive as text; callers compare them as text.
+- `listWriterVersions(limit)`: per role, the latest request of each host and principal, newest
+  first, at most `limit`.
 
 The status's queue and movement reads, three of them shared with the persistence doctor checks
 (`src/core/engine-sql/doctor-persistence.ts`), are answered by `persistence/writer_status_queue.rs`:
