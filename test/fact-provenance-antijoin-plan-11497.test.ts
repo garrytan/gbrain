@@ -767,6 +767,8 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
             await spy.listPoolEntityPairs(ownerScope, {});
             activeLabel = 'matchSavedFacts:cjk';
             await spy.matchSavedFacts({ sources: [SRC_MAIN], terms: ['日本語', 'roadmap'], pats: ['%日本語%', null], cue: 'correction', supersede: true, excludePrivate: false, worldOnly: false });
+            activeLabel = 'matchSavedFacts:ascii';
+            await spy.matchSavedFacts({ sources: [SRC_MAIN], terms: ['roadmap'], pats: [null], cue: 'correction', supersede: true, excludePrivate: false, worldOnly: false });
             activeLabel = 'listFactsForRelevance:keyword';
             await spy.listFactsForRelevance({ arm: 'keyword', scope: ownerScope, vector: null, terms: 'roadmap', limit: 20 });
             activeLabel = 'listFactsForRelevance:entity';
@@ -779,24 +781,35 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
           'listNearestFacts:iterative',
           'listPoolEntityPairs',
           'matchSavedFacts:cjk',
+          'matchSavedFacts:ascii',
           'listFactsForRelevance:keyword',
           'listFactsForRelevance:entity',
         ]);
 
+        const jitOffLabels = new Set(['listNearestFacts', 'listNearestFacts:iterative', 'listPoolEntityPairs', 'matchSavedFacts:cjk']);
         for (const stmt of captured) {
-          expect(stmt.opts?.jitOff, `${stmt.label}: must pass { jitOff: true }`).toBe(true);
-          const [offRow] = await jitReader.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.sql}`, stmt.params, { jitOff: true });
-          expect(JSON.stringify(offRow!['QUERY PLAN']).includes('"JIT"'), `${stmt.label}: jitOff must suppress JIT`).toBe(false);
-          const [onRow] = await jitReader.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.sql}`, stmt.params);
-          expect(JSON.stringify(onRow!['QUERY PLAN']).includes('"JIT"'), `${stmt.label}: negative control must trigger JIT when jitOff omitted`).toBe(true);
+          if (jitOffLabels.has(stmt.label)) {
+            expect(stmt.opts?.jitOff, `${stmt.label}: must pass { jitOff: true }`).toBe(true);
+            const [offRow] = await jitReader.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.sql}`, stmt.params, { jitOff: true });
+            expect(JSON.stringify(offRow!['QUERY PLAN']).includes('"JIT"'), `${stmt.label}: jitOff must suppress JIT`).toBe(false);
+            const [onRow] = await jitReader.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.sql}`, stmt.params);
+            expect(JSON.stringify(onRow!['QUERY PLAN']).includes('"JIT"'), `${stmt.label}: negative control must trigger JIT when jitOff omitted`).toBe(true);
+          } else {
+            expect(stmt.opts?.jitOff, `${stmt.label}: indexed read must not add per-query jitOff round trips`).toBeUndefined();
+          }
         }
 
-        // Verify jitOffRead-backed methods (ontology + listFacts*) execute cleanly under jit=on, jit_above_cost=0 and leave session jit='on'.
-        await jitReader.listFactsByEntity(SRC_MAIN, 'people/alice-live', { limit: 10 });
+        // Verify both plain indexed/local reads and jitOffRead-backed wide/remote reads execute cleanly under jit=on, jit_above_cost=0 and leave session jit='on'.
+        await jitReader.listFactsByEntity(SRC_MAIN, 'people/alice-live', { limit: 10, excludePrivate: true });
         await jitReader.listFactsSince(SRC_MAIN, since7d, { limit: 10 });
+        await jitReader.listFactsSince(SRC_MAIN, since7d, { limit: 10, excludePrivate: true });
         await jitReader.listFactsKeyset(SRC_MAIN, null, { limit: 10 });
-        await jitReader.getOntology('people/alice-live', { sourceId: SRC_MAIN });
-        await jitReader.findOntologyConflicts({ sourceId: SRC_MAIN });
+        await jitReader.listFactsKeyset(SRC_MAIN, null, { limit: 10, excludePrivate: true });
+        await jitReader.listFactsBySession(SRC_MAIN, 'sess-1', { limit: 10, excludePrivate: true });
+        await jitReader.listSupersessions(SRC_MAIN, { limit: 10, excludePrivate: true });
+        await jitReader.getOntology('people/alice-live', { sourceId: SRC_MAIN, excludePrivate: true });
+        await jitReader.discoverOntologyDimensions({ sourceId: SRC_MAIN });
+        await jitReader.findOntologyConflicts({ sourceId: SRC_MAIN, excludePrivate: true });
         expect(await jitReader.executeRaw<{ jit: string }>(`SELECT current_setting('jit') AS jit`)).toEqual([{ jit: 'on' }]);
       } finally {
         await jitReader.disconnect();

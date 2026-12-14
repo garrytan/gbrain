@@ -93,15 +93,9 @@
     "findOrphanPages#sourceIds+excludePrivate": {},
     "findPages#glob+types+sourceIds+remote": {},
     "findPages#name": {},
-    "findTrajectory#default": {
-      "tx": 1
-    },
-    "findTrajectory#event": {
-      "tx": 1
-    },
-    "findTrajectory#sourceIds+metric+since+until": {
-      "tx": 1
-    },
+    "findTrajectory#default": {},
+    "findTrajectory#event": {},
+    "findTrajectory#sourceIds+metric+since+until": {},
     "getAllSlugs#default": {},
     "getAllSlugs#sourceId": {},
     "getBacklinks#default": {},
@@ -169,12 +163,8 @@
     "getLinks#sourceIds": {},
     "getOnThisDay#date+sourceIds": {},
     "getOnThisDay#default": {},
-    "getOntology#default": {
-      "tx": 1
-    },
-    "getOntology#sourceIds+excludePrivate": {
-      "tx": 1
-    },
+    "getOntology#default": {},
+    "getOntology#sourceIds+excludePrivate": {},
     "getPage#default": {},
     "getPage#includeDeleted": {},
     "getPage#sourceId": {},
@@ -256,33 +246,15 @@
     "listEnrichCandidates#sourceIds+reenrich": {},
     "listEntityKeyRows#after": {},
     "listEntityKeyRows#default": {},
-    "listFactsByEntity#allFilters": {
-      "tx": 1
-    },
-    "listFactsByEntity#default": {
-      "tx": 1
-    },
-    "listFactsBySession#allFilters": {
-      "tx": 1
-    },
-    "listFactsBySession#default": {
-      "tx": 1
-    },
-    "listFactsKeyset#default": {
-      "tx": 1
-    },
-    "listFactsKeyset#keyset": {
-      "tx": 1
-    },
-    "listFactsKeyset#strictTime": {
-      "tx": 1
-    },
-    "listFactsSince#allFilters": {
-      "tx": 1
-    },
-    "listFactsSince#default": {
-      "tx": 1
-    },
+    "listFactsByEntity#allFilters": {},
+    "listFactsByEntity#default": {},
+    "listFactsBySession#allFilters": {},
+    "listFactsBySession#default": {},
+    "listFactsKeyset#default": {},
+    "listFactsKeyset#keyset": {},
+    "listFactsKeyset#strictTime": {},
+    "listFactsSince#allFilters": {},
+    "listFactsSince#default": {},
     "listFiles#default": {},
     "listFiles#page_slug": {},
     "listFilesForPage#default": {},

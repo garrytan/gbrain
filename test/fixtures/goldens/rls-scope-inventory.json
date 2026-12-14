@@ -690,34 +690,34 @@
       },
       "findTrajectory#default": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "findTrajectory#event": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "findTrajectory#sourceIds+metric+since+until": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
@@ -1314,23 +1314,23 @@
       },
       "getOntology#default": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "getOntology#sourceIds+excludePrivate": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
@@ -2080,100 +2080,100 @@
       },
       "listFactsByEntity#allFilters": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "listFactsByEntity#default": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "listFactsBySession#allFilters": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "listFactsBySession#default": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "listFactsKeyset#default": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "listFactsKeyset#keyset": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "listFactsKeyset#strictTime": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "listFactsSince#allFilters": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },
       "listFactsSince#default": {
         "flagOffLanes": [
-          "tx"
+          "pool"
         ],
-        "flagOffOpensTransaction": true,
+        "flagOffOpensTransaction": false,
         "flagOn": "unscoped",
         "flagOnLanes": [
-          "tx"
+          "pool"
         ],
         "flagOnScopes": []
       },

@@ -5,7 +5,7 @@
  * by test/e2e/typed-search-jit-postgres.test.ts.
  */
 import { describe, expect, test } from 'bun:test';
-import { needsJitOff, runJitOffStatement } from '../src/core/postgres-engine/jit-off-statement.ts';
+import { needsJitOff, primeServerJit, runJitOffStatement } from '../src/core/postgres-engine/jit-off-statement.ts';
 
 function fakeConn(jit: string | Error) {
   const sent: string[] = [];
@@ -28,6 +28,29 @@ describe('jitOff envelope selection', () => {
     expect(await needsJitOff(on.conn, false)).toBe(true);
     expect(off.sent).toEqual(["SELECT current_setting('jit') AS jit"]);
     expect(on.sent).toEqual(["SELECT current_setting('jit') AS jit"]);
+  });
+
+  test('primeServerJit seeds the pool setting without issuing a probe query', async () => {
+    const off = fakeConn('on');
+    primeServerJit(off.conn, 'off');
+    expect(await needsJitOff(off.conn, false)).toBe(false);
+    expect(off.sent).toEqual([]);
+
+    const on = fakeConn('off');
+    primeServerJit(on.conn, 'on');
+    expect(await needsJitOff(on.conn, false)).toBe(true);
+    expect(on.sent).toEqual([]);
+
+    // Null/empty leaves the pool unprimed so needsJitOff falls back to probing.
+    const empty = fakeConn('off');
+    primeServerJit(empty.conn, null);
+    primeServerJit(empty.conn, '');
+    expect(await needsJitOff(empty.conn, false)).toBe(false);
+    expect(empty.sent).toEqual(["SELECT current_setting('jit') AS jit"]);
+
+    // Subsequent prime calls do not overwrite an already-recorded value.
+    primeServerJit(off.conn, 'on');
+    expect(await needsJitOff(off.conn, false)).toBe(false);
   });
 
   test('a failed read counts as on and is retried next time', async () => {

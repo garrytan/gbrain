@@ -161,7 +161,7 @@ function customPlan<T>(transaction: EngineRawTransaction, fragment: SqlFragment)
   const { text, params } = renderFragment(fragment);
   return transaction(async raw => {
     await raw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return raw<T>(text, params, { jitOff: true });
+    return raw<T>(text, params);
   });
 }
 
@@ -191,7 +191,7 @@ export async function listFactsForRelevance(raw: EngineRawRead, transaction: Eng
        ORDER BY ${ranked} LIMIT ${q.limit}`
     : sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${sim} FROM facts f WHERE ${poolWhere(q.scope, { ...q.filters, includeExpired: true })} AND ${endedFactSql()} AND f.source_id = ${named.sourceId} AND f.entity_slug = ${named.slug}
        ORDER BY ${ranked} LIMIT ${q.limit}`);
-  return raw<FactRelevanceRow>(text, params, { jitOff: true });
+  return raw<FactRelevanceRow>(text, params);
 }
 
 export interface UncomparableFactsQuery {
@@ -283,7 +283,7 @@ export async function matchSavedFacts(raw: EngineRawRead, q: SavedFactsMatchQuer
        WHERE cardinality(m.matched) >= CASE WHEN m.cue THEN LEAST(2, m.need) ELSE m.need END) p
        WHERE p.pool_rank <= 200
        ORDER BY cardinality(p.matched) DESC, p.at DESC, p.id DESC`);
-  return raw<SavedFactMatchRow>(text, params, { jitOff: true });
+  return raw<SavedFactMatchRow>(text, params, q.pats.some(Boolean) ? { jitOff: true } : undefined);
 }
 
 /** Rows `readEntityNewestFacts` reads, so copies of one claim collapse before the caller's cap (#7043). */
