@@ -1,0 +1,488 @@
+/**
+ * Engine parity: a write origin nested 128 deep comes back out of every Rust store read that carries it, as PGLite and
+ * Postgres return it.
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate):
+ *  1. Contract: a write origin the store accepted (JSON up to 128 containers deep, set with
+ *     `applyTransactionSettings(['gbrain.write_trust_tier', 'gbrain.write_origin'], ...)`) is stored, and every read that
+ *     returns it hands the caller the same object (never text) PGLite and Postgres hand back: createVersion,
+ *     readPageTrustRows, readRowTrustRows (fact, take and timeline rows), the fact rows listFactsByEntity returns, and the
+ *     three store reads with no BrainEngine member yet (readReferrerPageDetails, readBriefEditPage, readBriefWorldFacts).
+ *     A write runs once and leaves exactly one record, also after a close and reopen. A conversion error that has
+ *     nothing to do with depth still rejects.
+ *  2. Regression: every Rust read result is a serde_json Value that napi 3.16.2 converts with a private depth budget of
+ *     128 containers (`MAX_JSON_DEPTH`, napi-3.16.2/src/bindgen_runtime/js_values/serde.rs). A returned row adds one
+ *     level and an array of rows adds two, so a 128-deep origin inside a result fails with `Exceeded maximum JSON
+ *     nesting depth` while the write (which accepts 128) has already committed. A fix that converts through JSON text
+ *     on that error must neither re-run the write nor turn the unrelated node-count limit into a success.
+ *  3. Why existing coverage misses it: part8-review-r1-r3-red.test.ts reads the origin back through createVersion at
+ *     128 but compares only its depth, and no case reads a 128-deep origin through the trust reads, the fact rows or
+ *     the three store-only reads.
+ *  4. Seam: on this commit the Rust engine refuses BrainEngine.readPageTrustRows and readRowTrustRows (member table
+ *     'pages'; the store serves them through the napi members of the same name, held from TypeScript), and
+ *     readReferrerPageDetails, readBriefEditPage and readBriefWorldFacts have no BrainEngine member at all
+ *     (their TypeScript callers, mentions/referrers.ts `hydrate` and context/proactive-brief.ts `editItem` and
+ *     `worldProjections`, still run `executeRaw`, which the Rust arm refuses). On the SQL arms the case runs the
+ *     caller's own SELECT through executeRaw (harness-only SQL, as createSource does, with the same eligibility helpers
+ *     and no caller-specific privacy filter); on the Rust arm it calls the store member through the open store, as
+ *     mention-reads.test.ts does; the two trust reads run through BrainEngine on the SQL arms and through the store on Rust. Everything else goes through typed BrainEngine members.
+ *
+ * Red tests first. The cases that read a 128-deep (and, for array results, 127-deep) page or version origin are red on
+ * the Rust arm and green on PGLite and Postgres; the write-count and unrelated-error cases are guards that pass today.
+ * Two named known differences are pinned per arm instead of being skipped or stripped: DEEP-STORE-127 (the Rust store
+ * refuses a 127- or 128-deep origin on a fact, timeline row or take) and PREC-NULL-1 (Rust answers `precedence: null`
+ * on a timeline or take trust row where the SQL engines leave the field out).
+ */
+import { createHash } from 'node:crypto';
+import { describe, expect } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
+import { activationSuppressedSql, projectionEligibleSql, rederiveHiddenSql } from '../../src/core/eligibility/sql.ts';
+import { boundedBodyPrefixSql } from '../../src/core/page-window/bounded-lead.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { parityArms, type EngineMethod, type ParityBackend, type ParityContext } from './harness.ts';
+
+const { parityTest } = parityArms(testBackends());
+
+const TIER = 'gbrain.write_trust_tier';
+const ORIGIN = 'gbrain.write_origin';
+const RESERVED = '$serde_json::private::RawValue';
+const SLUG = 'people/alice-example';
+const KEYS = { plain: 'origin', reserved: RESERVED } as const;
+type KeyName = keyof typeof KEYS;
+
+/** The bytes and sha256 of the stored 128-deep origin on PGLite and Postgres (measured on the Rust store's stored record too). */
+const STORED_128 = {
+  plain: { bytes: 266, sha256: 'a1a590b0e5f3dca302fb9a7aae5ea874a0bbb7a795f5b20dd8e9c2db5de1d7da' },
+  reserved: { bytes: 290, sha256: 'aa194a5f67bd2bf534032fd1cfcbe7c4fe14eecf6ebc6682f0957ed148599f2a' },
+} as const;
+
+/** The origin text whose JSON nests `depth` containers deep: `key` holds `depth - 1` arrays around a 0. */
+function originText(depth: number, key: string): string {
+  let inner: unknown = 0;
+  for (let i = 1; i < depth; i++) inner = [inner];
+  return JSON.stringify({ [key]: inner });
+}
+
+/** File-backed PGLite is essential: reconnect on the harness's in-memory arm is a no-op. */
+async function withReopenStore<T>(backend: ParityBackend, ctx: ParityContext, run: (engine: BrainEngine) => Promise<T>): Promise<T> {
+  const opened = ctx.unconnectedEngine();
+  const dir = backend === 'pglite' ? mkdtempSync(join('/var/tmp/', 'p8-binding-depth-')) : null;
+  const config = dir ? { ...opened.config, database_path: dir } : opened.config;
+  try {
+    await opened.engine.connect(config);
+    // Postgres shares the already initialized arm schema; its per-case reset removes config rows.
+    if (backend !== 'postgres') await opened.engine.initSchema();
+    return await run(opened.engine);
+  } finally {
+    await opened.engine.disconnect();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** One write inside a transaction whose trust context carries `origin`. */
+const withOrigin = <T>(engine: BrainEngine, origin: string, write: (tx: BrainEngine) => Promise<T>): Promise<T> =>
+  engine.transaction(async (tx) => {
+    await tx.applyTransactionSettings([TIER, ORIGIN], ['operator_curated', origin]);
+    return write(tx);
+  });
+
+const NOTE = { type: 'note' as const, title: 'Binding depth', compiled_truth: 'origin body', timeline: '' };
+const PERSON = { type: 'person' as const, title: 'Alice Example', compiled_truth: 'alice-example', timeline: '' };
+
+/** What a case seeded: the page id, the record ids a read looks up, and the slug the record sits on. */
+interface Seeded { pageId: number; ids: number[] }
+
+/** The Rust store the arm opened, for the reads that have no BrainEngine member on this commit. */
+const rustStore = (engine: BrainEngine, member: string) => (engine as unknown as RustEngine).openStore(member).brain;
+
+/** One read path: how a 128-deep origin is stored, the one call that returns it, and how many records exist. */
+interface OutputPath {
+  label: string;
+  /** Rows come back in an array (two levels around the origin) or as one object (one level). */
+  shape: 'array' | 'object';
+  /** BrainEngine methods the read case calls on every arm. */
+  methods: readonly EngineMethod[];
+  /** The member `count` calls (the survivor case declares it too). */
+  countMethod: EngineMethod;
+  /**
+   * The deepest origin the Rust store accepts on this record. A page and a page version keep an origin 128 deep; every
+   * other record is refused past a record-wide limit of 127 levels (lib.rs `put_json`), so a fact holds 126, a
+   * timeline row 125 and a take 125 (measured on 08d3c97413; PGLite and Postgres accept 128 on all of them).
+   */
+  maxStored: number;
+  seed(engine: BrainEngine, origin: string): Promise<Seeded>;
+  /** The single call whose result carries the origin; resolves the one record it returned. */
+  read(engine: BrainEngine, backend: ParityBackend, seeded: Seeded): Promise<Record<string, unknown>>;
+  /** How many records of this kind exist, read without returning any origin. */
+  count(engine: BrainEngine): Promise<number>;
+}
+
+const only = <T>(rows: readonly T[] | null | undefined): T => {
+  expect(rows?.length).toBe(1);
+  return rows![0]!;
+};
+
+const seedPage = async (engine: BrainEngine, origin: string): Promise<Seeded> => {
+  const page = await withOrigin(engine, origin, (tx) => tx.putPage(SLUG, NOTE));
+  return { pageId: page.id, ids: [page.id] };
+};
+const countPages = async (engine: BrainEngine) => (await engine.listPages({ limit: 100 })).length;
+
+const seedFact = async (engine: BrainEngine, origin: string): Promise<Seeded> => {
+  const page = await engine.putPage(SLUG, PERSON);
+  const fact = await withOrigin(engine, origin, (tx) =>
+    tx.insertFact({ fact: 'alice-example works at acme-example', entity_slug: SLUG, visibility: 'world', source: 'test', embedding: null }, { source_id: 'default' }));
+  return { pageId: page.id, ids: [fact.id] };
+};
+const countFacts = (engine: BrainEngine) => engine.countUnconsolidatedFacts('default');
+
+const PATHS: readonly OutputPath[] = [
+  {
+    label: 'createVersion',
+    countMethod: 'getVersions',
+    maxStored: 128,
+    shape: 'object',
+    methods: ['transaction', 'applyTransactionSettings', 'putPage', 'createVersion'],
+    seed: seedPage,
+    read: async (engine) => (await engine.createVersion(SLUG)) as unknown as Record<string, unknown>,
+    count: async (engine) => (await engine.getVersions(SLUG, { includeBody: false })).length,
+  },
+  {
+    label: 'readReferrerPageDetails',
+    countMethod: 'listPages',
+    maxStored: 128,
+    shape: 'array',
+    methods: ['transaction', 'applyTransactionSettings', 'putPage'],
+    seed: seedPage,
+    read: async (engine, backend, seeded) => {
+      if (backend === 'rust') return only(await rustStore(engine, 'readReferrerPageDetails').readReferrerPageDetails({ ids: seeded.ids }) as Record<string, unknown>[]);
+      // The statement mentions/referrers.ts `hydrate` runs for the card details.
+      const rows = await engine.executeRaw<Record<string, unknown>>(
+        `SELECT id, title, left(${boundedBodyPrefixSql('pages')}, 4000) AS body,
+                CASE WHEN effective_date IS NULL THEN 'updated_at' ELSE COALESCE(effective_date_source, 'effective_date') END AS date_source,
+                trust_tier, write_origin, ${activationSuppressedSql('pages', 'pages')} AS flagged, frontmatter
+           FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`, [seeded.ids]);
+      return only(rows);
+    },
+    count: countPages,
+  },
+  {
+    label: 'readPageTrustRows',
+    countMethod: 'listPages',
+    maxStored: 128,
+    shape: 'array',
+    methods: ['transaction', 'applyTransactionSettings', 'putPage'],
+    seed: seedPage,
+    read: async (engine, backend, seeded) => only(backend === 'rust'
+      ? await rustStore(engine, 'readPageTrustRows').readPageTrustRows({ ids: seeded.ids }) as Record<string, unknown>[]
+      : await engine.readPageTrustRows({ ids: seeded.ids }) as unknown as Record<string, unknown>[]),
+    count: countPages,
+  },
+  {
+    label: 'readBriefEditPage',
+    countMethod: 'listPages',
+    maxStored: 128,
+    shape: 'object',
+    methods: ['transaction', 'applyTransactionSettings', 'putPage'],
+    seed: seedPage,
+    read: async (engine, backend) => {
+      if (backend === 'rust') {
+        const row = await rustStore(engine, 'readBriefEditPage').readBriefEditPage('default', SLUG, 100_000, null, {});
+        expect(row).not.toBeNull();
+        return row as Record<string, unknown>;
+      }
+      // The statement context/proactive-brief.ts `editItem` runs for the page, without the caller's privacy filter.
+      const rows = await engine.executeRaw<Record<string, unknown>>(
+        `SELECT p.id, CASE WHEN octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) <= $3 THEN p.compiled_truth END AS compiled_truth,
+                p.timeline, p.trust_tier, p.write_origin
+           FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}`,
+        ['default', SLUG, 100_000]);
+      return only(rows);
+    },
+    count: countPages,
+  },
+  {
+    label: 'listFactsByEntity (fact rows)',
+    countMethod: 'countUnconsolidatedFacts',
+    maxStored: 126,
+    shape: 'array',
+    methods: ['transaction', 'applyTransactionSettings', 'putPage', 'insertFact', 'listFactsByEntity'],
+    seed: seedFact,
+    read: async (engine) => only(await engine.listFactsByEntity('default', SLUG)) as unknown as Record<string, unknown>,
+    count: countFacts,
+  },
+  {
+    label: 'readBriefWorldFacts',
+    countMethod: 'countUnconsolidatedFacts',
+    maxStored: 126,
+    shape: 'array',
+    methods: ['transaction', 'applyTransactionSettings', 'putPage', 'insertFact'],
+    seed: seedFact,
+    read: async (engine, backend, seeded) => {
+      if (backend === 'rust') return only(await rustStore(engine, 'readBriefWorldFacts').readBriefWorldFacts(seeded.ids, null, {}) as Record<string, unknown>[]);
+      // The statement context/proactive-brief.ts `worldProjections` runs, without the caller's privacy filter.
+      const rows = await engine.executeRaw<Record<string, unknown>>(
+        `SELECT facts.id, facts.fact, facts.trust_tier, facts.write_origin FROM facts
+          WHERE facts.id = ANY($1::bigint[]) AND facts.expired_at IS NULL AND facts.visibility = 'world'
+            AND ${projectionEligibleSql('facts', 'facts', undefined)}`, [seeded.ids]);
+      return only(rows);
+    },
+    count: countFacts,
+  },
+  {
+    label: 'readRowTrustRows (fact row)',
+    countMethod: 'countUnconsolidatedFacts',
+    maxStored: 126,
+    shape: 'array',
+    methods: ['transaction', 'applyTransactionSettings', 'putPage', 'insertFact'],
+    seed: seedFact,
+    read: async (engine, backend, seeded) => only(backend === 'rust'
+      ? await rustStore(engine, 'readRowTrustRows').readRowTrustRows({ table: 'facts', ids: seeded.ids }) as Record<string, unknown>[]
+      : await engine.readRowTrustRows({ table: 'facts', ids: seeded.ids }) as unknown as Record<string, unknown>[]),
+    count: countFacts,
+  },
+  {
+    label: 'readRowTrustRows (timeline row)',
+    countMethod: 'getTimeline',
+    maxStored: 125,
+    shape: 'array',
+    methods: ['transaction', 'applyTransactionSettings', 'putPage', 'addTimelineEntry', 'getTimeline'],
+    seed: async (engine, origin) => {
+      const page = await engine.putPage(SLUG, PERSON);
+      await withOrigin(engine, origin, (tx) => tx.addTimelineEntry(SLUG, { date: '2026-07-01', summary: 'alice-example joined acme-example' }));
+      return { pageId: page.id, ids: (await engine.getTimeline(SLUG)).map((row) => Number(row.id)) };
+    },
+    read: async (engine, backend, seeded) => only(backend === 'rust'
+      ? await rustStore(engine, 'readRowTrustRows').readRowTrustRows({ table: 'timeline_entries', ids: seeded.ids }) as Record<string, unknown>[]
+      : await engine.readRowTrustRows({ table: 'timeline_entries', ids: seeded.ids }) as unknown as Record<string, unknown>[]),
+    count: async (engine) => (await engine.getTimeline(SLUG)).length,
+  },
+  {
+    label: 'readRowTrustRows (take row)',
+    countMethod: 'listTakes',
+    maxStored: 125,
+    shape: 'array',
+    methods: ['transaction', 'applyTransactionSettings', 'putPage', 'addTakesBatch', 'listTakes'],
+    seed: async (engine, origin) => {
+      const page = await engine.putPage(SLUG, PERSON);
+      await withOrigin(engine, origin, (tx) => tx.addTakesBatch([{ page_id: page.id, row_num: 1, claim: 'alice-example leads acme-example', kind: 'fact', holder: 'alice-example' }]));
+      return { pageId: page.id, ids: (await engine.listTakes({ page_id: page.id })).map((row) => row.id) };
+    },
+    read: async (engine, backend, seeded) => only(backend === 'rust'
+      ? await rustStore(engine, 'readRowTrustRows').readRowTrustRows({ table: 'takes', ids: seeded.ids }) as Record<string, unknown>[]
+      : await engine.readRowTrustRows({ table: 'takes', ids: seeded.ids }) as unknown as Record<string, unknown>[]),
+    count: async (engine) => (await engine.listTakes({})).length,
+  },
+];
+
+/** Fields whose value is generated per run (ids, timestamps, revisions): the case compares that they exist, not what they hold. */
+const VOLATILE = /^(id|page_id|.*_revision|valid_from|created_at_iso|.*_at)$/;
+
+/** The row with generated fields masked and keys sorted, as text: the write origin is held apart, in its own bytes. */
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value instanceof Date) return '<date>';
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([key, child]) => [key, VOLATILE.test(key) && child != null ? '<generated>' : canonical(child)]));
+  }
+  return value;
+}
+
+/**
+ * PREC-NULL-1, a named known difference unrelated to depth: on a timeline or take trust row the Rust store answers
+ * `precedence: null` (cli_reads/import.rs `RowTrustRow.precedence`, an `Option` serialized as null) where PGLite and
+ * Postgres leave the field out. The difference is pinned exactly, per arm, so the case fails if either side changes;
+ * only after that pin is the field set aside for the row comparison.
+ */
+const PREC_NULL_1 = new Set(['readRowTrustRows (timeline row)', 'readRowTrustRows (take row)']);
+
+function pinPrecNull1(rest: Record<string, unknown>, backend: ParityBackend, label: string): void {
+  if (!PREC_NULL_1.has(label)) return;
+  const shape = { present: 'precedence' in rest, value: rest.precedence };
+  if (backend === 'rust') expect(shape).toEqual({ present: true, value: null });
+  else expect(shape).toEqual({ present: false, value: undefined });
+  delete rest.precedence;
+}
+
+/** What a caller sees of one returned record: the origin's type and exact bytes, and the rest of the row as text. */
+function observed(row: Record<string, unknown>, backend: ParityBackend, label: string) {
+  const { write_origin: origin, ...rest } = row;
+  pinPrecNull1(rest, backend, label);
+  const bytes = JSON.stringify(origin);
+  return {
+    originType: origin === null ? 'null' : Array.isArray(origin) ? 'array' : typeof origin,
+    origin: bytes,
+    originBytes: Buffer.byteLength(bytes),
+    originSha256: createHash('sha256').update(bytes).digest('hex'),
+    row: JSON.stringify(canonical(rest)),
+  };
+}
+
+/** A call's failure as a value, so the case that only counts survivors does not depend on the call's own result. */
+const settled = async (run: () => Promise<unknown>): Promise<'ok' | 'failed'> => run().then(() => 'ok' as const, () => 'failed' as const);
+
+describe('engine parity: a 128-deep write origin read back out of every Rust store path that can hold one (red)', () => {
+  // (a) The returned record equals PGLite's and Postgres's, byte for byte, from one call.
+  for (const path of PATHS.filter((p) => p.maxStored >= 128)) {
+    // 126 fits every result shape; 127 fits only a single-object result; 128 fits none.
+    const depths: Array<[number, KeyName]> = [[126, 'plain'], [127, 'plain'], [128, 'plain'], [128, 'reserved']];
+    for (const [depth, keyName] of depths) {
+      const origin = originText(depth, KEYS[keyName]);
+      const fits = depth <= (path.shape === 'object' ? 127 : 126);
+      parityTest(`${path.label}: a write origin nested ${depth} deep under ${keyName === 'plain' ? 'a plain key' : 'the reserved key'} comes back as the same object${fits ? ' (control: fits the Rust limit)' : ''}`,
+        { methods: path.methods }, async (engine, backend) => {
+          const seeded = await path.seed(engine, origin);
+          const view = observed(await path.read(engine, backend, seeded), backend, path.label);
+          expect(view.originType).toBe('object');
+          expect(view.origin).toBe(origin);
+          if (depth === 128) expect({ bytes: view.originBytes, sha256: view.originSha256 }).toEqual(STORED_128[keyName]);
+          return view;
+        });
+    }
+  }
+
+  // The records the Rust store holds a shallower origin on: the deepest origin it accepts still comes back out whole.
+  for (const path of PATHS.filter((p) => p.maxStored < 128)) {
+    const origin = originText(path.maxStored, KEYS.plain);
+    parityTest(`${path.label}: the deepest write origin the Rust store keeps on this record (${path.maxStored}) comes back as the same object (control)`,
+      { methods: path.methods }, async (engine, backend) => {
+        const seeded = await path.seed(engine, origin);
+        const view = observed(await path.read(engine, backend, seeded), backend, path.label);
+        expect(view.originType).toBe('object');
+        expect(view.origin).toBe(origin);
+        return view;
+      });
+  }
+
+  // (b) The write ran once: exactly one record survives a full close and reopen, whatever the read returned.
+  for (const path of PATHS) {
+    const depth = path.maxStored;
+    parityTest(`${path.label}: a ${depth}-deep write origin leaves exactly one record, also after the store is closed and reopened`,
+      { methods: [...path.methods, path.countMethod, 'reconnect'] }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+        const seeded = await path.seed(engine, originText(depth, KEYS.plain));
+        // One call, no retry; its own result is the (a) case's concern. For createVersion the call is the write itself.
+        await settled(() => path.read(engine, backend, seeded));
+        const afterCall = await path.count(engine);
+        await engine.reconnect();
+        const afterReopen = await path.count(engine);
+        const view = { afterCall, afterReopen };
+        expect(view).toEqual({ afterCall: 1, afterReopen: 1 });
+        return view;
+      }));
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// DEEP-STORE-127, a named known difference: PGLite and Postgres keep a 127- or 128-deep origin on a fact, a timeline
+// row and a take; the Rust store refuses the write (`invalid_argument`, lib.rs `put_json`, a record-wide limit of 127
+// levels) before any read could return it. Pinned per arm, so the case fails if either side changes. Whether it is a
+// must-fix for part 8 waits for a ruling.
+// ---------------------------------------------------------------------------------------------------------------
+
+const DEEP_STORE_127_REFUSAL = 'a value nested more than 127 levels deep (with the record around it) cannot be stored';
+
+describe('engine parity: DEEP-STORE-127, a 127- or 128-deep write origin on a fact, timeline row or take (pinned difference)', () => {
+  for (const path of PATHS.filter((p) => p.maxStored < 128)) {
+    for (const depth of [127, 128]) {
+      parityTest(`DEEP-STORE-127 ${path.label}: a write origin nested ${depth} deep is refused by the Rust write and kept, same bytes, by PGLite and Postgres`,
+        // The read member is called only where the write was kept; the record count is read on every arm.
+        { methods: [...path.methods.filter((m) => m !== 'listFactsByEntity'), path.countMethod] }, async (engine, backend) => {
+          const origin = originText(depth, KEYS.plain);
+          const seededOrError = await path.seed(engine, origin).then((seeded) => ({ seeded }), (error: unknown) => ({ error }));
+          if (backend === 'rust') {
+            expect('error' in seededOrError).toBe(true);
+            const error = (seededOrError as { error: { message?: unknown; code?: unknown } }).error;
+            expect({ code: error?.code, message: String(error?.message) }).toEqual({ code: 'invalid_argument', message: DEEP_STORE_127_REFUSAL });
+            expect(await path.count(engine)).toBe(0);
+          } else {
+            expect('seeded' in seededOrError).toBe(true);
+            const view = observed(await path.read(engine, backend, (seededOrError as { seeded: Seeded }).seeded), backend, path.label);
+            expect({ type: view.originType, origin: view.origin }).toEqual({ type: 'object', origin });
+            expect(await path.count(engine)).toBe(1);
+          }
+          // The arms differ on purpose and each is pinned above: one verdict is compared.
+          return `DEEP-STORE-127 at ${depth}: refused on Rust, kept on PGLite and Postgres`;
+        });
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// (c) A conversion error that is not about depth still rejects on Rust.
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Three pages whose frontmatter holds 400,000 numbers each: one list of them is past napi's 1,000,000 JSON value budget at normal depth. */
+const BIG_PAGES = 3;
+const BIG_NUMBERS = 400_000;
+
+async function seedBigPages(engine: BrainEngine): Promise<number[]> {
+  const big = Array.from({ length: BIG_NUMBERS }, (_, i) => i % 10);
+  const ids: number[] = [];
+  for (let i = 0; i < BIG_PAGES; i++) {
+    const page = await engine.putPage(`notes/big-${i}`, { ...NOTE, title: `Big ${i}`, frontmatter: { numbers: big } });
+    ids.push(page.id);
+  }
+  return ids;
+}
+
+/** A write origin one level deep that holds more than napi's 1,000,000 JSON values: wide, not deep. */
+const WIDE_ORIGIN = JSON.stringify({ origin: Array.from({ length: 1_000_001 }, () => 0) });
+
+describe('engine parity: a result too large to convert still rejects on Rust (guard)', () => {
+  // Per read path that returns the origin: a too-wide origin is stored on every arm, and the one call that returns it
+  // rejects on Rust as too many values (not too deep) while PGLite and Postgres return it whole.
+  for (const path of PATHS.filter((p) => p.maxStored >= 128)) {
+    parityTest(`${path.label}: a write origin holding over 1,000,000 JSON values is returned by PGLite and Postgres and rejected by Rust as too many values, not too deep`,
+      { methods: path.methods }, async (engine, backend) => {
+        const seeded = await path.seed(engine, WIDE_ORIGIN);
+        const out = await path.read(engine, backend, seeded).then((row) => ({ row }), (error: unknown) => ({ error }));
+        if (backend === 'rust') {
+          expect('error' in out).toBe(true);
+          const message = String((out as { error: Error }).error?.message ?? (out as { error: unknown }).error);
+          expect(message).toContain('Exceeded maximum JSON value count');
+          expect(message).not.toContain('nesting depth');
+        } else {
+          expect('row' in out).toBe(true);
+          expect(JSON.stringify((out as { row: Record<string, unknown> }).row.write_origin)).toBe(WIDE_ORIGIN);
+        }
+        // The arms differ on purpose (Rust refuses the size, the SQL engines have no such limit): one verdict is compared.
+        return 'too many values: a rejection on Rust only';
+      });
+  }
+
+  parityTest('listPages: a list of pages holding over 1,000,000 JSON values is served by PGLite and Postgres and rejected by Rust as too many values, not too deep',
+    { methods: ['putPage', 'listPages'] }, async (engine, backend) => {
+      await seedBigPages(engine);
+      const out = await engine.listPages({ limit: 100 }).then((pages) => ({ pages }), (error: unknown) => ({ error }));
+      if (backend === 'rust') {
+        expect('error' in out).toBe(true);
+        expect(String((out as { error: Error }).error?.message ?? (out as { error: unknown }).error)).toContain('Exceeded maximum JSON value count');
+      } else {
+        expect('pages' in out).toBe(true);
+        expect((out as { pages: unknown[] }).pages.length).toBe(BIG_PAGES);
+      }
+      // The arms differ on purpose (Rust refuses the size, the SQL engines have no such limit): one verdict is compared.
+      return 'too many values: a rejection on Rust only';
+    });
+
+  parityTest('readReferrerPageDetails: card details of pages holding over 1,000,000 JSON values reject on Rust as too many values, not too deep',
+    { methods: ['putPage', 'listPages'] }, async (engine, backend) => {
+      const ids = await seedBigPages(engine);
+      const call = backend === 'rust'
+        ? () => rustStore(engine, 'readReferrerPageDetails').readReferrerPageDetails({ ids })
+        : () => engine.executeRaw('SELECT id, title, frontmatter FROM pages WHERE id = ANY($1::int[])', [ids]);
+      const out = await call().then((rows: unknown[]) => ({ rows }), (error: unknown) => ({ error }));
+      if (backend === 'rust') {
+        expect('error' in out).toBe(true);
+        expect(String((out as { error: Error }).error?.message ?? (out as { error: unknown }).error)).toContain('Exceeded maximum JSON value count');
+      } else {
+        expect((out as { rows: unknown[] }).rows.length).toBe(BIG_PAGES);
+      }
+      expect((await engine.listPages({ limit: 1 })).length).toBe(1);
+      return 'too many values: a rejection on Rust only';
+    });
+});
