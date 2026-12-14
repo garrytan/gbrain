@@ -1272,7 +1272,8 @@ describe('a seeded copy reads no folder rules: the folder members and reader-onl
 test('the Rust link scope lists exactly the fields of EdgeTemporalOpts (link-validity.ts)', () => {
   const read = (path: string) => readFileSync(join(import.meta.dir, '..', path), 'utf8');
   const fields = [...read('src/core/link-validity.ts').match(/export interface EdgeTemporalOpts \{([\s\S]*?)\n\}/)![1].matchAll(/^ {2}(\w+)\?:/gm)].map(m => m[1]).sort();
-  const listed = [...read('src/core/rust-engine/store-members/links.ts').match(/const TEMPORAL_FIELDS: readonly string\[\] = \[([^\]]*)\]/)![1].matchAll(/'(\w+)'/g)].map(m => m[1]).sort();
+  // The list lives in common.ts, shared by the link and graph store members.
+  const listed = [...read('src/core/rust-engine/store-members/common.ts').match(/const TEMPORAL_FIELDS: readonly string\[\] = \[([^\]]*)\]/)![1].matchAll(/'(\w+)'/g)].map(m => m[1]).sort();
   expect(fields.length).toBeGreaterThan(0);
   expect(listed).toEqual(fields);
 });
