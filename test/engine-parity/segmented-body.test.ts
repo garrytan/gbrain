@@ -528,19 +528,92 @@ describe('engine parity: segmented page bodies, one call at a time', () => {
   );
 
   parityTest(
-    'createVersion of a segmented page versions it on PGLite and is a typed refusal on the Rust store',
-    { methods: ['createVersion', 'getVersions'] },
+    'createVersion and getVersions preserve content_hash on segmented pages (both includeBody modes, setSegmentedVersionHash, shell) and inline control',
+    { methods: ['createVersion', 'getVersions', 'getPage', 'setSegmentedVersionHash', 'putPage'] },
     async (engine) => {
-      await publishApart(engine, 'notes/versioned-big');
-      const version = await engine.createVersion('notes/versioned-big');
-      const versions = await engine.getVersions('notes/versioned-big');
-      return { title: version.title, count: versions.length };
+      const versionView = (v: Record<string, unknown>, coerceCreatedBigInt = false) => ({
+        title: v.title,
+        has_content_hash: Object.hasOwn(v, 'content_hash'),
+        content_hash: v.content_hash ?? null,
+        has_body_storage: Object.hasOwn(v, 'body_storage'),
+        body_storage: v.body_storage ?? null,
+        body_generation: v.body_generation == null ? null : (coerceCreatedBigInt ? Number(v.body_generation) : v.body_generation),
+        body_bytes: v.body_bytes == null ? null : (coerceCreatedBigInt ? Number(v.body_bytes) : v.body_bytes),
+        has_compiled_truth: Object.hasOwn(v, 'compiled_truth'),
+        compiled_truth: Object.hasOwn(v, 'compiled_truth') ? v.compiled_truth : '<absent>',
+        has_timeline: Object.hasOwn(v, 'timeline'),
+        timeline: Object.hasOwn(v, 'timeline') ? v.timeline : '<absent>',
+      });
+
+      const { pageId } = await publishApart(engine, 'notes/versioned-big');
+      const live = await engine.getPage('notes/versioned-big');
+      expect(typeof live?.content_hash).toBe('string');
+      expect(live!.content_hash!.length).toBe(64);
+
+      const created = await engine.createVersion('notes/versioned-big');
+      const [meta] = await engine.getVersions('notes/versioned-big', { includeBody: false });
+      const [full] = await engine.getVersions('notes/versioned-big', { includeBody: true });
+      expect(Object.hasOwn(created, 'content_hash')).toBe(true);
+      expect(created.content_hash).toBe(live!.content_hash);
+      expect(Object.hasOwn(meta!, 'content_hash')).toBe(true);
+      expect(meta!.content_hash).toBe(live!.content_hash);
+      expect(Object.hasOwn(full!, 'content_hash')).toBe(true);
+      expect(full!.content_hash).toBe(live!.content_hash);
+      expect(typeof meta!.body_generation).toBe('number');
+      expect(typeof meta!.body_bytes).toBe('number');
+      expect(typeof full!.body_generation).toBe('number');
+      expect(typeof full!.body_bytes).toBe('number');
+
+      const updatedHash = 'deadbeef'.repeat(8);
+      await engine.transaction(async (tx) => {
+        await tx.setSegmentedVersionHash(pageId, 1, updatedHash, 4096);
+      });
+      const [afterSetMeta] = await engine.getVersions('notes/versioned-big', { includeBody: false });
+      const [afterSetFull] = await engine.getVersions('notes/versioned-big', { includeBody: true });
+      expect(afterSetMeta!.content_hash).toBe(updatedHash);
+      expect(afterSetMeta!.body_bytes).toBe(4096);
+      expect(afterSetFull!.content_hash).toBe(updatedHash);
+      expect(afterSetFull!.body_bytes).toBe(4096);
+
+      await engine.createSegmentedPageShell('notes/versioned-shell', pageMeta('Shell page'), { sourceId: 'default' });
+      const shellCreated = await engine.createVersion('notes/versioned-shell');
+      const [shellMeta] = await engine.getVersions('notes/versioned-shell', { includeBody: false });
+      const [shellFull] = await engine.getVersions('notes/versioned-shell', { includeBody: true });
+      expect(Object.hasOwn(shellCreated, 'content_hash')).toBe(true);
+      expect(shellCreated.content_hash).toBeNull();
+      expect(Object.hasOwn(shellMeta!, 'content_hash')).toBe(true);
+      expect(shellMeta!.content_hash).toBeNull();
+      expect(Object.hasOwn(shellFull!, 'content_hash')).toBe(true);
+      expect(shellFull!.content_hash).toBeNull();
+
+      await engine.putPage('notes/versioned-inline', {
+        type: 'note', title: 'Inline control', compiled_truth: 'inline body', timeline: '2026-01-01: inline',
+      });
+      const inlineCreated = await engine.createVersion('notes/versioned-inline');
+      const [inlineMeta] = await engine.getVersions('notes/versioned-inline', { includeBody: false });
+      const [inlineFull] = await engine.getVersions('notes/versioned-inline', { includeBody: true });
+      expect(Object.hasOwn(inlineCreated, 'content_hash')).toBe(true);
+      expect(inlineCreated.content_hash).toBeNull();
+      expect(Object.hasOwn(inlineMeta!, 'content_hash')).toBe(false);
+      expect(Object.hasOwn(inlineFull!, 'content_hash')).toBe(false);
+
+      return {
+        liveHash: live!.content_hash,
+        created: versionView(created as unknown as Record<string, unknown>, true),
+        meta: versionView(meta as unknown as Record<string, unknown>),
+        full: versionView(full as unknown as Record<string, unknown>),
+        afterSetMeta: versionView(afterSetMeta as unknown as Record<string, unknown>),
+        afterSetFull: versionView(afterSetFull as unknown as Record<string, unknown>),
+        shellCreated: versionView(shellCreated as unknown as Record<string, unknown>, true),
+        shellMeta: versionView(shellMeta as unknown as Record<string, unknown>),
+        shellFull: versionView(shellFull as unknown as Record<string, unknown>),
+        inlineCreated: versionView(inlineCreated as unknown as Record<string, unknown>, true),
+        inlineMeta: versionView(inlineMeta as unknown as Record<string, unknown>),
+        inlineFull: versionView(inlineFull as unknown as Record<string, unknown>),
+      };
     },
   );
 
-  // Review finding specialist-batched#2: updateSlug versions the page before it moves it. SQL versions a segmented page as
-  // a reference to its live body generation; the Rust store keeps no such reference, so it must refuse the rename (as
-  // createVersion does) instead of writing a version with no body and moving the page.
   parityTest(
     'pageCollapseFacts reads a segmented page through its stored truth lead',
     { methods: ['createSegmentedPageShell', 'allocateBodyOccurrenceIds', 'flipBodyGeneration', 'pageCollapseFacts', 'putPage'] },
@@ -565,21 +638,47 @@ describe('engine parity: segmented page bodies, one call at a time', () => {
   );
 
   parityTest(
-    'updateSlug of a segmented page versions it by reference and then moves it, on PGLite and on the Rust store',
+    'updateSlug of a segmented page versions it by reference with content_hash and then moves it, on PGLite and on the Rust store',
     { methods: ['updateSlug', 'getVersions', 'getPage'] },
     async (engine) => {
       await publishApart(engine, 'notes/renamed-big');
-      // The Rust store versions a segmented page by reference (NULL body columns, no content hash) and then moves it. This
-      // build's PGLite engine still stamps a content hash on that version, so the hash is
-      // left out of the comparison until the TypeScript engine change that brings the two together lands.
-      // owner: trunk, fixed by the TypeScript change in RP.
+      const liveBefore = await engine.getPage('notes/renamed-big');
+      expect(typeof liveBefore?.content_hash).toBe('string');
+      expect(liveBefore!.content_hash!.length).toBe(64);
       const moved = await engine.updateSlug('notes/renamed-big', 'notes/renamed-big-2');
-      const versions = await engine.getVersions('notes/renamed-big-2');
+      const versionsNoBody = await engine.getVersions('notes/renamed-big-2', { includeBody: false });
+      const versionsWithBody = await engine.getVersions('notes/renamed-big-2', { includeBody: true });
       const page = await engine.getPage('notes/renamed-big-2');
+      expect(versionsNoBody).toHaveLength(1);
+      expect(versionsWithBody).toHaveLength(1);
+      expect(Object.hasOwn(versionsNoBody[0]!, 'content_hash')).toBe(true);
+      expect(versionsNoBody[0]!.content_hash).toBe(liveBefore!.content_hash);
+      expect(Object.hasOwn(versionsWithBody[0]!, 'content_hash')).toBe(true);
+      expect(versionsWithBody[0]!.content_hash).toBe(liveBefore!.content_hash);
       return {
         moved,
-        page: page ? { slug: page.slug, title: page.title } : null,
-        versions: versions.map((v) => ({ title: v.title, compiled_truth: v.compiled_truth, timeline: v.timeline })),
+        liveHash: liveBefore!.content_hash,
+        page: page ? { slug: page.slug, title: page.title, content_hash: page.content_hash } : null,
+        versionsNoBody: versionsNoBody.map((v) => ({
+          title: v.title,
+          has_content_hash: Object.hasOwn(v, 'content_hash'),
+          content_hash: v.content_hash ?? null,
+          body_storage: v.body_storage,
+          body_generation: v.body_generation,
+          body_bytes: v.body_bytes,
+          has_compiled_truth: Object.hasOwn(v, 'compiled_truth'),
+          has_timeline: Object.hasOwn(v, 'timeline'),
+        })),
+        versionsWithBody: versionsWithBody.map((v) => ({
+          title: v.title,
+          has_content_hash: Object.hasOwn(v, 'content_hash'),
+          content_hash: v.content_hash ?? null,
+          body_storage: v.body_storage,
+          body_generation: v.body_generation,
+          body_bytes: v.body_bytes,
+          compiled_truth: v.compiled_truth,
+          timeline: v.timeline,
+        })),
       };
     },
   );

@@ -75,7 +75,7 @@ Run these in `rust/`:
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets --all-features -- -D warnings
 cargo test
 cargo deny check      # licenses, sources, advisories; needs `cargo install cargo-deny --locked`
 ```

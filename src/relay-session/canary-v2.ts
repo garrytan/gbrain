@@ -92,6 +92,7 @@ const FORBIDDEN_ENGINE_IDENT_RE = new RegExp(`\\b${'Brain' + 'Engine'}\\b`);
  */
 const ALLOWED_EXTERNAL_EXACT = new Set<string>([
   'src/core/fs-durable.ts',
+  'src/core/net-guard.ts',
   'src/core/spawn.ts',
   'src/core/timing-safe.ts',
   'src/core/secret-scan.ts',

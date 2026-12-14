@@ -11,6 +11,7 @@
  * pages join every search arm already has (pageTrustFloorSql on `p`).
  */
 import { QUARANTINE_KEY } from '../quarantine.ts';
+import { rederiveRowIdSql } from '../facts/purge-schema.ts';
 import { TrustFloorError } from '../engine-errors.ts';
 import { TRUST_TIER_RANK, isTrustTier, tiersAtOrAbove, trustRankSql, type TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from './policy.ts';
@@ -56,8 +57,11 @@ export function quarantinedProjectionHiddenSql(table: Exclude<EligibilityTable, 
  */
 export function deletedPageProjectionHiddenSql(table: Exclude<EligibilityTable, 'pages'>, alias: string): string {
   if (table === 'facts') {
-    return `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id
-      AND elig_dp.slug = ANY(ARRAY[${alias}.source_markdown_slug, ${alias}.entity_slug]) AND elig_dp.deleted_at IS NOT NULL)`;
+    return `(NOT EXISTS (SELECT 1 FROM pages elig_dp_any WHERE elig_dp_any.deleted_at IS NOT NULL)`
+      + ` OR ((${alias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id `
+      + `AND elig_dp.slug = ${alias}.source_markdown_slug AND elig_dp.deleted_at IS NOT NULL))`
+      + ` AND (${alias}.entity_slug IS NULL OR ${alias}.entity_slug IS NOT DISTINCT FROM ${alias}.source_markdown_slug `
+      + `OR NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id AND elig_dp.slug = ${alias}.entity_slug AND elig_dp.deleted_at IS NOT NULL))))`;
   }
   return `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.id = ${alias}.page_id AND elig_dp.deleted_at IS NOT NULL)`;
 }
@@ -98,9 +102,11 @@ export function rederiveHiddenSql(table: EligibilityTable, alias: string): strin
     `NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = '${relation}' AND elig_nr.derived_id = ${id}::text)`;
   const direct = unmarked(table, `${alias}.id`);
   if (table === 'pages') return `(${REDERIVE_READABLE_SQL} AND ${direct})`;
-  if (table === 'facts') return `(${REDERIVE_READABLE_SQL} AND ${direct} AND NOT EXISTS (SELECT 1 FROM pages elig_nrp
-    WHERE elig_nrp.source_id = ${alias}.source_id AND elig_nrp.slug = ANY(ARRAY[${alias}.source_markdown_slug, ${alias}.entity_slug])
-      AND EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text)))`;
+  if (table === 'facts') {
+    const pageUnmarked = (slugCol: string) =>
+      `NOT EXISTS (SELECT 1 FROM pages elig_nrp JOIN needs_rederive elig_nr ON elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text AND elig_nrp.id = ${rederiveRowIdSql('elig_nr')} WHERE elig_nrp.source_id = ${alias}.source_id AND elig_nrp.slug = ${slugCol})`;
+    return `(${REDERIVE_READABLE_SQL} AND ${direct} AND (NOT EXISTS (SELECT 1 FROM needs_rederive elig_nrp_any WHERE elig_nrp_any.derived_table = 'pages') OR ((${alias}.source_markdown_slug IS NULL OR ${pageUnmarked(`${alias}.source_markdown_slug`)}) AND (${alias}.entity_slug IS NULL OR ${alias}.entity_slug IS NOT DISTINCT FROM ${alias}.source_markdown_slug OR ${pageUnmarked(`${alias}.entity_slug`)}))))`;
+  }
   const ownPage = unmarked('pages', `${alias}.page_id`);
   return table === 'takes' ? `(${REDERIVE_READABLE_SQL} AND ${direct} AND ${ownPage})`
     : `(${REDERIVE_READABLE_SQL} AND ${direct} AND ${ownPage} AND (${alias}.event_page_id IS NULL OR ${unmarked('pages', `${alias}.event_page_id`)}))`;

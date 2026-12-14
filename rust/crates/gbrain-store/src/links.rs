@@ -522,7 +522,10 @@ fn link_row(heads: &mut Heads, link: &LinkRecord, from: &PageHead, to: &PageHead
 }
 
 /// One BFS walk (`bfsWalkCtes`): `(page id, depth)` in visit order, uncapped by the row cap.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the parameters mirror the TypeScript function or SQL statement this ports"
+)]
 fn bfs_walk(
     read: &dyn KvRead,
     heads: &mut Heads,
