@@ -12,6 +12,7 @@ import { forgetFactInFence, type ForgetFactResult } from '../src/core/facts/forg
 import { expireSuperseded } from '../src/core/facts/write-single.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { acquirePageLock } from '../src/core/page-lock.ts';
+import { operations } from '../src/core/operations.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { compactReceipt } from '../src/core/persistence/journal.ts';
 import { submitForgetMutation, submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
@@ -398,6 +399,44 @@ for (const backend of testBackends()) {
         pages: [{ status: 'skipped', reason: 'revision_conflict', deleted: 0, facts_inserted: 0 }],
       });
       expect(await activeClaimVisibility(db)).toEqual([]);
+    }, { databaseUrl });
+  }, 120_000);
+
+  test(`${backend}: a page purged and rebuilt at its slug restarts its publication counter, and an entry frozen for the old page never applies`, async () => {
+    await managedBrain(async brain => {
+      const db = brain.engine;
+      const auth = await putMeetings(brain, PAGE);
+      const clock = async (pageId: number) => (await db.executeRaw<{ seq: string | number }>(
+        'SELECT seq FROM conversation_publication_clock WHERE page_id=$1', [pageId])).map(r => Number(r.seq));
+      const purgePage = async () => {
+        const snapshot = await db.readPageSnapshot(PAGE, { sourceId: 'default', includeDeleted: true });
+        await submitPageMutation(brain.ctx, { operation: 'delete_page', params: { slug: PAGE, purge: true, expected_revision: snapshot!.revision, request_id: randomUUID() } });
+        await disposePersistenceConsumer(db);
+      };
+      // Frozen before any publication: the old page's counter is 0, which a rebuilt page's counter also starts at.
+      const stale = await freezeClaim(db, auth, { scope: 'full', attempt: 0, privateClaim: false });
+      const oldId = (await db.getPage(PAGE, { sourceId: 'default' }))!.id;
+      expect(stale.publication_seq).toBe(0);
+      await purgePage();
+      // The owner clears the content tombstone, so the same transcript is written again as a new page at the slug.
+      await operations.find(o => o.name === 'unpurge_page')!.handler(brain.ctx, { slug: PAGE, source_id: 'default' });
+      const rebuilt = await putMeetings(brain, PAGE);
+      const fresh = (await db.getPage(PAGE, { sourceId: 'default' }))!;
+      expect(fresh.id).not.toBe(oldId);
+      expect(await clock(fresh.id)).toEqual([]);
+      // Same transcript, version token and counter: the page id, and the fresh page's own revision, tell the old entry apart.
+      expect(await currentConversationVersionToken(db, fresh)).toBe(stale.version_token);
+      expect(fresh.knowledge_revision).not.toBe(stale.expected_revision);
+      expect(await submitConversationPages(db, rebuilt, [stale])).toMatchObject({
+        pages: [{ status: 'skipped', reason: 'page_identity_changed', deleted: 0, facts_inserted: 0 }],
+      });
+      expect(await activeClaimVisibility(db)).toEqual([]);
+      expect(await submitConversationPages(db, rebuilt, [await freezeClaim(db, rebuilt, { scope: 'full', attempt: 1, privateClaim: true })]))
+        .toMatchObject({ committed: 1 });
+      expect(await clock(fresh.id)).toEqual([1]);
+      // The purge's page delete cascades to the counter row, so no counter outlives its page.
+      await purgePage();
+      expect(await clock(fresh.id)).toEqual([]);
     }, { databaseUrl });
   }, 120_000);
 
