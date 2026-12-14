@@ -18,11 +18,14 @@
  *    Also holds test/engine-parity/served-proof-baseline.txt: the census counts
  *    only surviving `methods:` lists, so a member whose last case lost it
  *    would read `no 0` and pass; a listed member must keep a parity case
- *    unless it is removed with a reason line or leaves BrainEngine. The
- *    listed members plus the reasoned removals never fall below the cut.
+ *    unless it is removed with a reason line or leaves BrainEngine. Each of
+ *    the 971 members frozen in served-proof-cut.txt stays listed, removed by
+ *    its own name with a reason, or out of BrainEngine; a removal line must
+ *    name a cut member that no case covers.
  *  - Seam: none (pure file generation).
  */
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
@@ -39,23 +42,38 @@ function withoutMember(member: string): ParityDeclaration[] {
     .filter((decl) => decl.methods.length > 0);
 }
 
-/** Members in the baseline when it was cut. A member line may go only with a removal line, so the floor never drops. */
+/** The members with parity proof when the baseline was cut, frozen apart from the baseline that regeneration writes. */
+const PROOF_BASELINE_CUT_FILE = join(import.meta.dir, 'served-proof-cut.txt');
 const PROOF_BASELINE_CUT = 971;
+const PROOF_BASELINE_CUT_SHA256 = '8805a3d26c7ad47c501d400f0240778359450b51e71303162c397704f98653bd';
+
+function readProofBaselineCut(): string[] {
+  return readFileSync(PROOF_BASELINE_CUT_FILE, 'utf8').split('\n').filter((line) => line !== '' && !line.startsWith('#'));
+}
 
 /**
- * Listed members plus removal lines for members that no parity case covers. A documented removal keeps this total; a
- * line deleted with no removal line lowers it. A removal line for a member that a case still covers does not count.
+ * Each cut member must be listed, removed by its own name with a reason, or out of BrainEngine. Each removal line must
+ * name a cut member that no parity case covers. Returns one problem per breach, empty when the baseline holds.
  */
-function proofBaselineAccounted(report: Pick<ReturnType<typeof buildCoverage>, 'covered'>, baseline: ReturnType<typeof readProofBaseline>): number {
-  const covered = new Set(report.covered);
-  return baseline.members.length + [...baseline.removed.keys()].filter((m) => !covered.has(m)).length;
+function proofBaselineCutProblems(report: Pick<ReturnType<typeof buildCoverage>, 'methods' | 'covered'>,
+  baseline: ReturnType<typeof readProofBaseline>, cut = readProofBaselineCut()): string[] {
+  const listed = new Set(baseline.members), methods = new Set(report.methods), covered = new Set(report.covered);
+  const cutSet = new Set(cut), problems: string[] = [];
+  for (const m of cut) {
+    if (!listed.has(m) && !baseline.removed.has(m) && methods.has(m)) problems.push(`${m}: line deleted with no removal line`);
+  }
+  for (const m of baseline.removed.keys()) {
+    if (!cutSet.has(m)) problems.push(`-${m}: not one of the ${PROOF_BASELINE_CUT} cut members`);
+    else if (covered.has(m)) problems.push(`-${m}: a parity case still covers it`);
+  }
+  return problems;
 }
 
 /** The checks the committed baseline must pass at every head. */
 function committedBaselineGate(report: ReturnType<typeof buildCoverage>, baseline: ReturnType<typeof readProofBaseline>): void {
   expect(() => assertProofBaselineHeld(report, baseline)).not.toThrow();
   expect(baseline.members).toContain('getCalibrationCurve');
-  expect(proofBaselineAccounted(report, baseline)).toBeGreaterThanOrEqual(PROOF_BASELINE_CUT);
+  expect(proofBaselineCutProblems(report, baseline)).toEqual([]);
 }
 
 /** The committed baseline text with the `getScorecard` line deleted, plus `extra`. */
@@ -102,11 +120,11 @@ describe('served-proof baseline: a served member cannot lose its last parity cas
     expect(bare.removed.size).toBe(0);
     for (const report of [buildCoverage(), buildCoverage(undefined, withoutMember('getScorecard'))]) {
       expect(() => assertProofBaselineHeld(report, bare)).not.toThrow();
-      expect(proofBaselineAccounted(report, bare)).toBe(PROOF_BASELINE_CUT - 1);
+      expect(proofBaselineCutProblems(report, bare)).toEqual(['getScorecard: line deleted with no removal line']);
       expect(() => committedBaselineGate(report, bare)).toThrow();
     }
     const stillCovered = parseProofBaseline(withoutScorecardLine('-getScorecard\tmoved to e2e\n'));
-    expect(proofBaselineAccounted(buildCoverage(), stillCovered)).toBe(PROOF_BASELINE_CUT - 1);
+    expect(proofBaselineCutProblems(buildCoverage(), stillCovered)).toEqual(['-getScorecard: a parity case still covers it']);
     expect(() => committedBaselineGate(buildCoverage(), stillCovered)).toThrow();
   });
 
@@ -134,7 +152,20 @@ describe('served-proof baseline: a served member cannot lose its last parity cas
       const baseline = parseProofBaseline(withoutScorecardLine(`-${name}\tmoved to e2e\n`));
       expect(() => assertProofBaselineHeld(report, baseline)).not.toThrow();
       expect(() => committedBaselineGate(report, baseline)).toThrow();
+      expect(proofBaselineCutProblems(report, baseline)).toEqual([
+        'getScorecard: line deleted with no removal line', `-${name}: not one of the ${PROOF_BASELINE_CUT} cut members`]);
     }
+    expect(readProofBaselineCut()).not.toContain(notCut);
+  });
+
+  test('the cut list is frozen: 971 sorted unique members, pinned by hash', () => {
+    const cut = readProofBaselineCut();
+    expect(cut.length).toBe(PROOF_BASELINE_CUT);
+    expect(new Set(cut).size).toBe(cut.length);
+    expect([...cut].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(cut);
+    expect(createHash('sha256').update(`${cut.join('\n')}\n`).digest('hex')).toBe(PROOF_BASELINE_CUT_SHA256);
+    expect(cut).toContain('getCalibrationCurve');
+    expect(cut).toContain('getScorecard');
   });
 
   test('the only exits: a removal line with a reason, or the member leaving BrainEngine', () => {
