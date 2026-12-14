@@ -14,7 +14,7 @@
  */
 import { opError, OperationError, type Operation, type OperationContext } from './contract.ts';
 import type { Action, Notice } from '../agent-output.ts';
-import { invalidParam, readFix } from './op-fix.ts';
+import { invalidParam, readFix, rejectDryRun } from './op-fix.ts';
 import { parseSourceIdParam } from './context.ts';
 import { requestSourceScope } from './search-source-scope.ts';
 import { callerIdentities, callerIsOwner, currentCallerAccess, resolveExcludePrivatePages } from '../search/private-visibility.ts';
@@ -406,6 +406,7 @@ const household_add: Operation = {
   },
   scope: 'write',
   handler: async (ctx, p) => {
+    rejectDryRun(ctx, p, 'household_add', 'Check existing records with household_due before adding one.');
     const kind = p.kind as HouseholdKind;
     if (!HOUSEHOLD_KINDS.includes(kind)) throw invalidParam(ctx, 'household_add', 'kind', 'household_add: unknown kind.', { choices: HOUSEHOLD_KINDS });
     const title = capText(p.title);
@@ -565,6 +566,7 @@ const household_mark: Operation = {
   },
   scope: 'write',
   handler: async (ctx, p) => {
+    rejectDryRun(ctx, p, 'household_mark', 'Check the current record with household_due before marking an event.');
     const event = p.event as HouseholdEvent;
     if (!HOUSEHOLD_EVENTS.includes(event)) throw invalidParam(ctx, 'household_mark', 'event', 'household_mark: unknown event.', { choices: HOUSEHOLD_EVENTS });
     const slug = typeof p.slug === 'string' ? p.slug.trim().toLowerCase().replace(/\.md$/, '') : '';
@@ -619,6 +621,7 @@ const household_replace: Operation = {
   cliOnly: { argv: ['gbrain', 'household', 'replace'] },
   handler: async (ctx, p) => {
     if (ctx.remote !== false) throw opError('permission_denied', 'household_replace runs only on the brain host.', 'Ask the brain\'s owner to run gbrain household replace.');
+    rejectDryRun(ctx, p, 'household_replace', 'Run gbrain household list to inspect the current records.');
     const sourceId = pageMutationSource(ctx, p, 'household_replace');
     const about = (listParam(p.about) ?? []).map(s => s.trim().toLowerCase().replace(/\.md$/, ''));
     const role = p.role as string | undefined;

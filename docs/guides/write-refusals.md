@@ -24,6 +24,11 @@ Expect `dry_run: true` in the response. Thin clients cannot run `gbrain call`.
 Use an authorized MCP tool that documents a preview instead. Do not assume that every operation
 supports JSON previews. For skills, use [the dedicated checks](shared-brain-skills.md#update-a-shared-skill).
 
+`household_add`, `household_mark`, `household_replace`, `questions_pin`, `questions_unpin`,
+`mute_notice`, `ontology_propose`, `sources_add`, `onboarding_off` and `propose_decide` have
+no preview. They refuse `dry_run: true` with `invalid_params`. Older versions could apply
+the change, so check the stored state before retrying.
+
 ## Where the reason appears
 
 A refused operation prints, or returns in JSON, an error with these fields:
