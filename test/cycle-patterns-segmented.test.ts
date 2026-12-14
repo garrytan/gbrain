@@ -25,6 +25,7 @@ import { groundTimelineAppends, type TimelineAppend } from '../src/core/cycle/pa
 import { buildBrainTools } from '../src/core/minions/tools/brain-allowlist.ts';
 import { budgetedPageRead } from '../src/core/minions/tools/read-budget.ts';
 import { PAGE_MAX_BYTES } from '../src/core/page-size-policy.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { createSegmentedPage } from './helpers/segmented-page.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -112,10 +113,19 @@ for (const kind of testBackends()) {
       const [row] = await engine.executeRaw<{ body_bytes: number | string }>('SELECT body_bytes FROM pages WHERE id = $1', [id]);
       const tools = buildBrainTools({ subagentId: 999, engine, config: { engine: engine.kind } as GBrainConfig,
         allowedSlugPrefixes: ['wiki/personal/patterns/*'], sourceId: 'default', readBudgetBytes: 64 });
-      const out = await tools.find(t => t.name === 'brain_get_page')!.execute({ slug, body: 'none' }, { engine, jobId: 999, remote: true }) as Record<string, any>;
+      const out = await withCallerAccess({ owner: true }, () => tools.find(t => t.name === 'brain_get_page')!.execute({ slug, body: 'none' }, { engine, jobId: 999, remote: true })) as Record<string, any>;
       expect(out).toMatchObject({ truncated: true, code: 'read_budget_exhausted', slug });
       expect(out.read_budget.body_bytes).toBe(Number(row!.body_bytes));
       expect(out.excerpt).toBeUndefined();
+    });
+
+    test('a job that is not the brain owner is refused a segmented page whole: no budget excerpt, no size', async () => {
+      const slug = `wiki/personal/patterns/t${++n}-owner-only`;
+      await createSegmentedPage(engine, { slug, truth: 'A theme stored in segments.\n'.repeat(50) });
+      const tools = buildBrainTools({ subagentId: 999, engine, config: { engine: engine.kind } as GBrainConfig,
+        allowedSlugPrefixes: ['wiki/personal/patterns/*'], sourceId: 'default', readBudgetBytes: 64 });
+      const read = tools.find(t => t.name === 'brain_get_page')!.execute({ slug, body: 'none' }, { engine, jobId: 999, remote: true });
+      await expect(read).rejects.toMatchObject({ code: 'segmented_page_owner_only' });
     });
 
     test('the read-budget excerpt is a bounded prefix of the rendered content, cut on a code point', async () => {
