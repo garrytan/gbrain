@@ -12,8 +12,10 @@ import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { exitCodeForCode } from '../core/error-catalogue.ts';
 import { localCallErrorEnvelope } from '../mcp/dispatch.ts';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
-import { OperationError } from '../core/ops/contract.ts';
+import { OperationError, opError } from '../core/ops/contract.ts';
+import { hasDryRunFlag } from '../core/op-flag-tokens.ts';
 import { isWriteErrorCode } from '../core/persistence/types.ts';
+import { isSkillBundleWriter, skillBundlePreviewError } from '../core/shared-skills/bundle-preview.ts';
 
 /**
  * Write-path failures (a receipt, a write_error, a write refusal code, the
@@ -39,6 +41,11 @@ export async function runCall(
   // Test seam — production always uses the awaited-delivery writer (#3423).
   out: (payload: string) => Promise<void> = writeStdoutFinal,
 ) {
+  if (getCliOptions().rawDryRun || hasDryRunFlag(args)) {
+    return failCall('call', opError('invalid_params',
+      '--dry-run is not supported by gbrain call. JSON dry_run support depends on the operation. No operation ran.',
+      'Use dry_run: true inside the JSON object only if the operation documents a preview. Otherwise use a dedicated preview command.'), out);
+  }
   // Parse --source <id> from anywhere in args (must come before tool/json
   // tokens to keep the existing `gbrain call <tool> <json>` shape readable,
   // but the parser is positional-tolerant for ergonomics).
@@ -73,6 +80,7 @@ export async function runCall(
 
   const params = jsonStr ? JSON.parse(jsonStr) : {};
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Tool parameters must be a JSON object.');
+  if (isSkillBundleWriter(tool) && params.dry_run) return failCall(tool, skillBundlePreviewError(tool), out);
   // Parse and submit before acquiring PGLite. Keep the generated request ID
   // on the direct path as well, and never reconnect after ambiguous delivery.
   const wireParams = { ...params };

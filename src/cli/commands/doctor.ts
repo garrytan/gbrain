@@ -86,8 +86,8 @@ async function runLocalDoctor(args: string[], ctx: CliDispatchContext): Promise<
   }
   if (args.includes('--remediate')) {
     const { runRemediate } = await import('../../commands/doctor.ts');
-    // A4/C1: observational startup; migrations run only after consent (ctx.completeStartup).
-    const eng = await connectEngine({ probeOnly: !args.includes('--dry-run') });
+    // A4/C1: ctx.completeStartup runs migrations and maintenance only after consent, never during --dry-run.
+    const eng = await connectEngine({ probeOnly: true });
     try { await runRemediate(eng, args, ctx.completeStartup); } finally { await finishCliTeardown({ engine: eng }); }
     return;
   }
@@ -120,10 +120,8 @@ async function runLocalDoctor(args: string[], ctx: CliDispatchContext): Promise<
     // teardown are a pre-existing class, tracked as a TODOS.md follow-up.
     let eng: BrainEngine | null = null;
     try {
-      // #4364: --no-migrate keeps doctor observational — probeOnly skips
-      // connectEngine's auto-migrate block so a clean/behind DB is reported
-      // on as-is instead of being migrated before the health checks run.
-      eng = await connectEngine({ probeOnly: args.includes('--no-migrate') });
+      const previewFix = args.includes('--fix') && args.includes('--dry-run');
+      eng = await connectEngine({ probeOnly: previewFix || args.includes('--no-migrate') });
       await runDoctor(eng, args, undefined, undefined, deadline);
     } catch (e) {
       if (isMissingBrainRefusal(e)) throw e;

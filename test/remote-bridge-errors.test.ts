@@ -15,9 +15,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema, McpError, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { RemoteMcpError, type ForwardRemoteToolOptions, type RemoteToolDefs } from '../src/core/mcp-client.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { startRemoteStdioBridge, type RemoteBridgeOptions } from '../src/mcp/remote-bridge.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const USERINFO = ['user', 's3cret'].join(':');
@@ -150,6 +153,121 @@ describe('write identity', () => {
       expect(JSON.stringify(env)).not.toContain('get_write_request');
     } finally { await b.close(); }
   });
+});
+
+for (const kind of testBackends()) describe(`lost ledger replies (${kind})`, () => {
+  let engine: BrainEngine;
+  let close: (() => Promise<void>) | undefined;
+
+  beforeAll(async () => {
+    if (kind === 'postgres') {
+      ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+      return;
+    }
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  }, 60_000);
+
+  afterAll(async () => { if (close) await close(); else await engine?.disconnect(); });
+
+  for (const name of ['policy_reserve', 'log_action']) {
+    const args = { verb: 'spend', summary: 'Printer paper', currency: 'USD',
+      ...(name === 'policy_reserve' ? { amount: 17 } : { spent: 17, estimated: true }) };
+    const actionId = (out: CallToolResult) => name === 'policy_reserve' ? body(out).reservation.action_id : body(out).action_id;
+
+    for (const request_id of [undefined, crypto.randomUUID()]) {
+      test(`${name} after commit, ${request_id ? 'caller key' : 'no key'}: following recovery cannot record twice`, async () => {
+        const committed: string[] = [];
+        const b = await startBridge({
+          surface: 'full',
+          list: async () => ({ server: HOST, tools: [name, 'get_action', 'ledger_entries'].map(name => ({ name, inputSchema: { type: 'object' as const } })) }),
+          forward: async (_c, tool, input) => {
+            const out = await dispatchToolCall(engine, tool, input, { remote: true, transport: 'http', sourceId: 'default', surfaceCeiling: 'full' }) as CallToolResult;
+            if (tool !== name || out.isError) return out;
+            committed.push(actionId(out));
+            if (committed.length === 1) throw new RemoteMcpError('network', 'reply lost', { kind: 'timeout', submission_status: 'unknown' });
+            return out;
+          },
+        });
+        try {
+          await b.client.listTools();
+          const call = { name, arguments: request_id ? { ...args, request_id } : args };
+          const failure = body(await b.client.callTool(call));
+          expect(committed).toHaveLength(1);
+          expect(committed[0]).toMatch(/^actions\//);
+          if (failure.retryable) await b.client.callTool(call);
+          expect(new Set(committed).size).toBe(1);
+          expect(failure).toMatchObject({ code: 'write_outcome_unknown', retryable: false, submission_status: 'unknown' });
+          expect(failure.request_id).toBe(request_id);
+          expect(JSON.stringify(failure)).not.toMatch(/get_write_request|is idempotent|write-request/);
+          const lookup = failure.fix.mcp;
+          expect(lookup.tool).toBe(request_id ? 'get_action' : 'ledger_entries');
+          const readback = body(await b.client.callTool({ name: lookup.tool, arguments: lookup.arguments }));
+          if (request_id) {
+            expect(lookup.arguments).toEqual({ request_id });
+            expect(readback.action_id).toBe(committed[0]);
+            expect(failure.recovery).toContain('same request_id');
+            const replay = await b.client.callTool(call) as CallToolResult;
+            expect(body(replay).replayed).toBe(true);
+            expect(actionId(replay)).toBe(committed[0]);
+          } else {
+            expect(failure.recovery).toContain('Do not resend');
+            expect(readback.entries.map((e: { action_id: string }) => e.action_id)).toContain(committed[0]);
+          }
+        } finally { await b.close(); }
+      });
+    }
+  }
+});
+
+test('only unsent ledger calls allow a bare retry; read failures retain their normal advice', async () => {
+  const b = await startBridge({ forward: async (_c, name) => {
+    throw new RemoteMcpError('network', 'interrupted', {
+      kind: name === 'log_action' ? 'aborted' : 'unreachable', submission_status: name === 'policy_reserve' ? 'not_sent' : 'unknown',
+    });
+  } });
+  try {
+    const lost = body(await b.client.callTool({ name: 'log_action', arguments: { request_id: '  ' } }));
+    expect(lost).toMatchObject({ code: 'write_outcome_unknown', retryable: false });
+    expect(lost.request_id).toBeUndefined();
+    expect(lost.suggestion).not.toContain('send the call again');
+    const unsent = body(await b.client.callTool({ name: 'policy_reserve', arguments: {} }));
+    expect(unsent).toMatchObject({ retryable: true, side_effects: 'none' });
+    const read = body(await b.client.callTool({ name: 'get_action', arguments: { request_id: crypto.randomUUID() } }));
+    expect(read).toMatchObject({ code: 'unavailable', retryable: true });
+    expect(read.submission_status).toBeUndefined();
+  } finally { await b.close(); }
+});
+
+test('an in-flight ledger write on EOF is checked by action, not the internal write receipt', async () => {
+  const request_id = crypto.randomUUID();
+  let started = false;
+  const b = await startBridge({ eofDrainMs: 50, forward: async () => { started = true; return new Promise<CallToolResult>(() => {}); } });
+  try {
+    void b.client.callTool({ name: 'log_action', arguments: { request_id } }).catch(() => {});
+    for (let i = 0; i < 200 && !started; i++) await Bun.sleep(5);
+    b.stdin.emit('end');
+    for (let i = 0; i < 400 && !b.exits.length; i++) await Bun.sleep(5);
+    const line = b.logs.find(l => l.includes('code=write_outcome_unknown'));
+    expect(line).toContain(request_id);
+    expect(line).toContain('get_action');
+    expect(line).not.toContain('write-request');
+    expect(b.exits).toEqual([1]);
+  } finally { await b.close(); }
+  let startedBlank = false;
+  const blank = await startBridge({ eofDrainMs: 50, forward: async () => { startedBlank = true; return new Promise<CallToolResult>(() => {}); } });
+  try {
+    void blank.client.callTool({ name: 'policy_reserve', arguments: { request_id: '   ' } }).catch(() => {});
+    for (let i = 0; i < 200 && !startedBlank; i++) await Bun.sleep(5);
+    blank.stdin.emit('end');
+    for (let i = 0; i < 400 && !blank.exits.length; i++) await Bun.sleep(5);
+    const line = blank.logs.find(l => l.includes('code=write_outcome_unknown'));
+    expect(line).toContain('ledger_entries');
+    expect(line).not.toContain('request_id=');
+    expect(line).not.toContain('write-request');
+    expect(blank.exits).toEqual([1]);
+  } finally { await blank.close(); }
 });
 
 describe('unexpected faults', () => {
