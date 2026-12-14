@@ -38,6 +38,7 @@ import { formatGetPage, wantsWholePage } from '../src/cli/page-render.ts';
 import type { SearchResult } from '../src/core/types.ts';
 import { asOwner } from './helpers/owner-tier.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { factRow, importSegmented, inlineProjection, pageContent, PRIVATE, privacyText, privateTokensIn, seedLedger } from './helpers/segmented-privacy-fixture.ts';
 import { mulberry32 } from './helpers/seeded-random.ts';
 import { buildSegmentedProjection } from '../src/core/page-body/projection.ts';
@@ -326,7 +327,8 @@ describe('get_page slug#line=N[-M]', () => {
     expect(cont.window_selector?.ignored).toContain('lines');
   });
 
-  test('segmented page #line=N and #line=N-M match inline twin byte-for-byte', async () => {
+  // A page stored in segments is read only by the brain owner: the remote reader of one is the owner's own credential.
+  test('segmented page #line=N and #line=N-M match inline twin byte-for-byte', () => withCallerAccess({ owner: true }, async () => {
     const [segRow] = await engine.executeRaw<{ body_storage: string }>(`SELECT body_storage FROM pages WHERE slug='logs/days-segmented'`);
     expect(segRow?.body_storage).toBe('segmented');
 
@@ -343,7 +345,7 @@ describe('get_page slug#line=N[-M]', () => {
         expect(typeof seg.revision).toBe('string');
       }
     }
-  });
+  }));
 
   test('works across starter, core, and full MCP surfaces without any new parameter', async () => {
     const baseOpts: DispatchOpts = {
@@ -413,7 +415,15 @@ describe('get_page slug#line=N[-M]', () => {
     }
   });
 
-  test('past-EOF anchor emits clear notice with revision and source_id on inline and segmented pages', async () => {
+  test('a #line= anchor on a segmented page is refused to a remote reader who is not the brain owner, in range or past the end', async () => {
+    for (const anchor of ['#line=42', '#line=42-80', '#line=999999']) {
+      const err = await refusal(get({ slug: `logs/days-segmented${anchor}` }, true));
+      expect({ anchor, code: err.code }).toEqual({ anchor, code: 'segmented_page_owner_only' });
+    }
+  });
+
+  // A page stored in segments is read only by the brain owner: the remote reader of one is the owner's own credential.
+  test('past-EOF anchor emits clear notice with revision and source_id on inline and segmented pages', () => withCallerAccess({ owner: true }, async () => {
     const notices: Array<{ code: string; why: string }> = [];
     const r = await get({ slug: 'docs/short-note#line=500' }, true, notices);
     expect(r.slug).toBe('docs/short-note');
@@ -438,7 +448,7 @@ describe('get_page slug#line=N[-M]', () => {
     expect(typeof segEof.revision).toBe('string');
     expect(segEof.notice).toContain('999999');
     expect(segEof.notice).toContain('past end of page');
-  });
+  }));
 
   test('remote privacy projection: stripped Takes and private Facts never shift line numbers and never leak', async () => {
     // 1. Clean vs 25-line Takes fence
@@ -579,7 +589,8 @@ describe('delivery-time line_start / line_end', () => {
     expect(jumped.window.text).not.toContain('zzinlinesecondhit');
   });
 
-  test('segmented single-hit and disjoint multi-run blocks compute exact absolute line_start/line_end without bridging runs', async () => {
+  // A page stored in segments is read only by the brain owner: the remote reader of one is the owner's own credential.
+  test('segmented single-hit and disjoint multi-run blocks compute exact absolute line_start/line_end without bridging runs', () => withCallerAccess({ owner: true }, async () => {
     const segFirst = await chunkHit('logs/days-segmented', 'zzsegfirsthit', 0.95);
     const segSecond = await chunkHit('logs/days-segmented', 'zzsegsecondhit', 0.85);
     const inlFirst = await chunkHit('logs/days-inline', 'zzsegfirsthit', 0.95);
@@ -620,7 +631,7 @@ describe('delivery-time line_start / line_end', () => {
     const jumpedMulti = await get({ slug: `logs/days-segmented#line=${segMulti.line_start}-${segMulti.line_end}` }, true);
     expect(jumpedMulti.window.text).toContain('zzsegfirsthit');
     expect(jumpedMulti.window.text).not.toContain('zzsegsecondhit');
-  });
+  }));
 
   test('omits line_start/line_end on fallback, unverified, and redacted blocks', async () => {
     // Fallback block (missing page_id)
@@ -752,7 +763,8 @@ describe('delivery-time line_start / line_end', () => {
     expect(earlyClipped[0]!.line_end).toBeUndefined();
   });
 
-  test('segmented page with active withdrawal/purge/hold ledger computes exact post-overlay line_start/line_end', async () => {
+  // A page stored in segments is read only by the brain owner: the remote reader of one is the owner's own credential.
+  test('segmented page with active withdrawal/purge/hold ledger computes exact post-overlay line_start/line_end', () => withCallerAccess({ owner: true }, async () => {
     await engine.setConfig('pages.segmented_storage', 'on');
     const rng = mulberry32(909);
     const slug = 'chat/seg-ledger-lines';
@@ -788,7 +800,7 @@ describe('delivery-time line_start / line_end', () => {
     const jumped = await get({ slug: `${slug}#line=${block.line_start}-${block.line_end}` }, true);
     expect(privateTokensIn(jumped.window.text, { ledger: true })).toEqual([]);
     expect(jumped.window.text).toContain('zzsegledgerneedle');
-  });
+  }));
 
   test('deliveredBlockLineRange omits line_start/line_end when a segmented run lacks a verified lineStart', () => {
     const singleRun = deliveredBlockLineRange(
@@ -1079,7 +1091,8 @@ describe('delivery-time line_start / line_end', () => {
     expect(clippedBudget[0]!.line_end).toBeUndefined();
   });
 
-  test('failed confirmed(out) suppresses line_anchor_past_eof notice; NOTICE_CODES registers it and formatGetPage avoids duplicate stderr', async () => {
+  // A page stored in segments is read only by the brain owner: the remote reader of one is the owner's own credential.
+  test('failed confirmed(out) suppresses line_anchor_past_eof notice; NOTICE_CODES registers it and formatGetPage avoids duplicate stderr', () => withCallerAccess({ owner: true }, async () => {
     expect((NOTICE_CODES as Record<string, { kind: string }> ).line_anchor_past_eof?.kind).toBe('info');
 
     // Local CLI formatGetPage should not duplicate [gbrain] notice on stderr (applyCliOpNotices emits it)
@@ -1125,7 +1138,7 @@ describe('delivery-time line_start / line_end', () => {
     expect(pinQueries).toBeGreaterThanOrEqual(1);
     expect(err.canonical ?? err.code).toBe('revision_changed');
     expect(notices.some(n => n.code === 'line_anchor_past_eof')).toBe(false);
-  });
+  }));
 
   test('preserves authorized exact rename alias containing #line= before stripping anchor', async () => {
     const baseSlug = 'notes/alias-base';
