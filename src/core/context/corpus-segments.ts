@@ -34,6 +34,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { basename, join } from 'node:path';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
+import { parseCorpusTurns } from './corpus-turns.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
@@ -247,6 +248,69 @@ export async function renderSegmentText(
   } catch {
     return null;
   }
+}
+
+/**
+ * Drop the leading turns of a compaction window that an earlier segment of the
+ * same session already banked (retried compaction or overlapping window), so
+ * Dream synthesizes each turn once. Compares redacted per-turn SHA-256 hashes
+ * via `parseCorpusTurns`. Fail-open on unreadable files or unavailable scanner.
+ */
+export async function dropBankedTurns(dir: string, sessionId: string, turns: WindowTurn[]): Promise<WindowTurn[]> {
+  if (!turns.length) return turns;
+  const id = safeIdComponent(sessionId);
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch { // silent-read-ok: absent or unreadable spool dir fails open and keeps every turn
+    return turns;
+  }
+  const banked = new Set<string>();
+  for (const name of names) {
+    if (parseSegmentFileName(name)?.sessionId !== id) continue;
+    try {
+      const raw = readFileSync(join(dir, name), 'utf8');
+      for (const t of parseCorpusTurns(raw)) banked.add(t.sha256);
+    } catch { // silent-read-ok: a vanished or unreadable prior segment skips that file rather than blocking banking
+      continue;
+    }
+  }
+  if (!banked.size) return turns;
+  let redactFindings: (text: string) => { text: string };
+  try {
+    ({ redactFindings } = await import('../secret-scan.ts'));
+  } catch { // silent-read-ok: unavailable secret scanner fails open and keeps every turn
+    return turns;
+  }
+  let drop = 0;
+  while (drop < turns.length) {
+    const parsed = parseCorpusTurns(redactFindings(toCorpusText([turns[drop]])).text);
+    if (!parsed.length || !parsed.every((t) => banked.has(t.sha256))) break;
+    drop++;
+  }
+  return drop > 0 ? turns.slice(drop) : turns;
+}
+
+/**
+ * Filter a compaction window against earlier banked segments of the same
+ * session and re-render only if leading turns were dropped.
+ */
+export async function prepareUnbankedCompactWindow(
+  dir: string,
+  sessionId: string,
+  windowTurns: WindowTurn[],
+  rendered: { text: string; redactions: number },
+): Promise<
+  | { status: 'ok'; windowTurns: WindowTurn[]; rendered: { text: string; redactions: number } }
+  | { status: 'skipped'; reason: 'already_banked' | 'scan_unavailable' | 'empty_window' }
+> {
+  const fresh = await dropBankedTurns(dir, sessionId, windowTurns);
+  if (!fresh.length) return { status: 'skipped', reason: 'already_banked' };
+  if (fresh.length === windowTurns.length) return { status: 'ok', windowTurns, rendered };
+  const next = await renderSegmentText(fresh);
+  if (!next) return { status: 'skipped', reason: 'scan_unavailable' };
+  if (!next.text.trim()) return { status: 'skipped', reason: 'empty_window' };
+  return { status: 'ok', windowTurns: fresh, rendered: next };
 }
 
 /** Read the ledger. Fail-open: absent/unreadable/malformed ⇒ []. */
