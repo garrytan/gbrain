@@ -205,31 +205,39 @@ describe('c1 carry: the size-state read of a sync on a brain without managed sto
     return result;
   });
 
-  parityTest('size states come in slug byte order on every engine', { methods: ['putPage', 'readPageSizeRows'] }, async (raw) => {
+  parityTest('size states come in the database order on Postgres and in byte order on PGLite and Rust', { methods: ['putPage', 'readPageSizeRows'] }, async (raw, backend) => {
     const refused: string[] = [];
     const engine = strict(raw, refused);
-    // A database collation such as en_US.utf8 puts notes/aa first (it weighs the dash last); byte order puts the dash
-    // (0x2d) before the letter, as the Rust store scans. The slugs go in out of order.
-    for (const slug of ['notes/aa', 'notes/a-b', 'notes/a']) {
+    // Named limit: Postgres keeps its own collation (the old statement's `ORDER BY p.slug`); the Rust store scans in
+    // byte order. Under en_US.utf8 notes/aa comes before notes/a-b (the dash weighs last); in bytes the dash (0x2d)
+    // comes before the letter. PGLite's database sorts as C here, like Rust; on a C Postgres database all agree.
+    const slugs = ['notes/aa', 'notes/a-b', 'notes/a'];
+    for (const slug of slugs) {
       await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'Body.', timeline: '', source_path: null, frontmatter: { embed_skip: true } }, { sourceId: 'default' });
     }
-    const result = {
-      all: (await readPageSizeStates(engine, 'default', null)).map(s => s.slug),
-      listed: (await readPageSizeStates(engine, 'default', ['notes/aa', 'notes/a-b'])).map(s => s.slug),
-    };
+    const all = (await readPageSizeStates(engine, 'default', null)).map(s => s.slug);
+    const listed = (await readPageSizeStates(engine, 'default', ['notes/aa', 'notes/a-b'])).map(s => s.slug);
+    const bytes = (list: string[]) => [...list].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+    // The arm's own order: the Postgres database sorts the slugs itself; PGLite and Rust sort in bytes.
+    const own = async (list: string[]) => backend === 'postgres'
+      ? (await raw.executeRaw<{ s: string }>('SELECT s FROM unnest($1::text[]) AS s ORDER BY s', [list])).map(r => r.s)
+      : bytes(list);
     expect(refused).toEqual([]);
+    expect({ all, listed }).toEqual({ all: await own(slugs), listed: await own(['notes/aa', 'notes/a-b']) });
+    // The arms compare the same slugs in one order; each arm's own order is checked above.
+    const result = { all: bytes(all), listed: bytes(listed) };
     expect(result).toEqual({ all: ['notes/a', 'notes/a-b', 'notes/aa'], listed: ['notes/a-b', 'notes/aa'] });
     return result;
   });
 });
 
-// Carry alone: the direct and byte-order cases are compared. A first sync reports its size states on Rust (checked in each case) and
+// Carry alone: the direct and order cases are compared. A first sync reports its size states on Rust (checked in each case) and
 // then swallows refusals: the upstream observation's executeRaw (sync-upstream.ts:75, from commands/sync/perform.ts:151),
 // then dedupe's listIdentityDecisions. The first-sync case ends on the first of them. The incremental run swallows its
 // checkpoint refusals (op-checkpoint.ts:141 executeRaw load, :202 executeRawDirect pin write) and aborts before its
 // import; that case ends there. A size-state read that starts refusing on Rust, or a sync that runs clean, changes
 // this pin.
-test('the Rust arm compares the direct and byte-order cases and stops each sync where its comment names', () => {
+test('the Rust arm compares the direct and order cases and stops each sync where its comment names', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-size-states.test.ts');
   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 2, diverged: 0 });

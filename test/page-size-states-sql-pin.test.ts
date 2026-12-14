@@ -2,14 +2,13 @@
  * The size-state read a sync takes (src/core/page-embedding-budget.ts readPageSizeStates, from commands/sync/full.ts
  * and sync/finalize.ts, and sizeStateField on a write receipt) reaches pages and page_embedding_budget through the
  * typed member readPageSizeRows (engine-sql/sources.ts). On PGLite and Postgres that member sends the statements and
- * binds the helper sent through `executeRaw` before it was a member, with one named change: rows come in slug byte
- * order (`ORDER BY p.slug COLLATE "C"`, the order the Rust store scans in) where the old statement used the database
- * collation. A drift here changes a query plan, a row order or a result on one engine alone, which parity cannot see.
+ * binds the helper sent through `executeRaw` before it was a member, including the row order clause (`ORDER BY p.slug`
+ * under the database collation, no `COLLATE "C"`). A drift here changes a query plan, a row order or a result on one
+ * engine alone, which parity cannot see.
  *
  * Protects: both statement variants (every page of the source, and only the listed slugs) equal the old raw statements
- * byte for byte apart from that collation, with the same binds, and an empty slug list sends nothing. Fails when the
- * member reorders a clause, drops or changes the collation, renumbers a placeholder, changes whitespace or binds a
- * value differently. On Postgres a request already cancelled sends nothing, as `executeRaw` refused it. Postgres runs
+ * byte for byte, with the same binds, and an empty slug list sends nothing. Fails when the member reorders a clause,
+ * adds a collation, renumbers a placeholder, changes whitespace or binds a value differently. On Postgres a request already cancelled sends nothing, as `executeRaw` refused it. Postgres runs
  * on the recording fake (no database); PGLite runs a real engine with its handle's `query` recorded.
  */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
@@ -26,16 +25,14 @@ const old = (slugs: boolean) => `SELECT p.slug, ${BYTES}::bigint AS bytes, p.bod
        FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id
       WHERE p.source_id = $1 AND p.deleted_at IS NULL${slugs ? ' AND p.slug = ANY($3::text[])' : ''}
         AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR ${BYTES} > $2 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug`;
-/** The old statement with its one named change: the slug order in bytes, not the database collation. */
-const sent = (slugs: boolean) => `${old(slugs)} COLLATE "C"`;
-const NEW_ALL = sent(false);
-const NEW_SLUGS = sent(true);
-const NEW = new Set([NEW_ALL, NEW_SLUGS]);
+const OLD_ALL = old(false);
+const OLD_SLUGS = old(true);
+const OLD = new Set([OLD_ALL, OLD_SLUGS]);
 
 const SEQUENCE = [
-  { text: NEW_ALL, params: ['default', PAGE_INLINE_MAX_BYTES] },
-  { text: NEW_SLUGS, params: ['default', PAGE_INLINE_MAX_BYTES, ['notes/a', 'notes/b']] },
-  { text: NEW_SLUGS, params: ['default', PAGE_INLINE_MAX_BYTES, ['notes/skip']] },
+  { text: OLD_ALL, params: ['default', PAGE_INLINE_MAX_BYTES] },
+  { text: OLD_SLUGS, params: ['default', PAGE_INLINE_MAX_BYTES, ['notes/a', 'notes/b']] },
+  { text: OLD_SLUGS, params: ['default', PAGE_INLINE_MAX_BYTES, ['notes/skip']] },
 ];
 
 /** A full sync's read, an incremental sync's read, an empty incremental list, and one write receipt's read. */
@@ -54,19 +51,18 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await pglite.disconnect(); });
 
-test('the two size-state statements differ from the old text only in the slug collation', () => {
-  expect(old(false)).not.toContain('COLLATE');
-  expect(NEW_ALL.replace(' COLLATE "C"', '')).toBe(old(false));
-  expect(NEW_SLUGS.replace(' COLLATE "C"', '')).toBe(old(true));
+test('the two size-state statements keep their old text', () => {
+  expect(OLD_ALL).not.toContain('COLLATE');
+  expect(OLD_SLUGS).toContain('AND p.slug = ANY($3::text[])');
 });
 
-test('Postgres: the size-state reads send the old statements with the old binds and byte slug order', async () => {
+test('Postgres: the size-state reads send the old statements with the old binds', async () => {
   const fake = makeFakeSql(() => []);
   const engine = new PostgresEngine();
   (engine as unknown as { _sql: unknown })._sql = fake.sql;
   await round(engine);
-  expect(fake.statements().filter(s => NEW.has(s.text)).map(s => ({ text: s.text, params: s.params }))).toEqual(SEQUENCE);
-  expect(fake.statements().filter(s => s.text.includes('page_embedding_budget b') && !NEW.has(s.text))).toEqual([]);
+  expect(fake.statements().filter(s => OLD.has(s.text)).map(s => ({ text: s.text, params: s.params }))).toEqual(SEQUENCE);
+  expect(fake.statements().filter(s => s.text.includes('page_embedding_budget b') && !OLD.has(s.text))).toEqual([]);
 });
 
 test('Postgres: a request already cancelled sends no size-state read', async () => {
@@ -79,7 +75,7 @@ test('Postgres: a request already cancelled sends no size-state read', async () 
   expect(fake.statements().filter(s => s.text.includes('page_embedding_budget b'))).toEqual([]);
 });
 
-test('PGLite: the size-state reads send the old statements with the old binds and byte slug order', async () => {
+test('PGLite: the size-state reads send the old statements with the old binds', async () => {
   // Recorded at the PGLite handle, under both the engine's executeRaw and its engine-sql executor.
   const recorded: Array<{ text: string; params: unknown[] }> = [];
   const db = (pglite as unknown as { db: Record<string, unknown> & { query: (text: string, params?: unknown[]) => Promise<unknown> } }).db;

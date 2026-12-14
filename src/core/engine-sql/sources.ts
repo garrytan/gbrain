@@ -375,17 +375,18 @@ export interface PageSizeRow { slug: string; bytes: number | string | null; segm
 const PAGE_SIZE_ROWS_SQL = `SELECT p.slug, (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END)::bigint AS bytes, p.body_storage = 'segmented' AS segmented, p.frontmatter, b.state, b.reason
        FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id
       WHERE p.source_id = $1 AND p.deleted_at IS NULL
-        AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > $2 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug COLLATE "C"`;
+        AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > $2 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug`;
 
 const PAGE_SIZE_ROWS_FOR_SLUGS_SQL = `SELECT p.slug, (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END)::bigint AS bytes, p.body_storage = 'segmented' AS segmented, p.frontmatter, b.state, b.reason
        FROM pages p LEFT JOIN page_embedding_budget b ON b.page_id = p.id
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($3::text[])
-        AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > $2 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug COLLATE "C"`;
+        AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip' OR (CASE WHEN p.body_storage = 'segmented' THEN p.body_bytes ELSE octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) END) > $2 OR p.body_storage = 'segmented' OR b.page_id IS NOT NULL) ORDER BY p.slug`;
 
 /**
  * The sync size-state read (page-embedding-budget.ts readPageSizeStates): the statement and binds for every page of the
- * source, or only the listed slugs. Row order is the database collation's (`ORDER BY p.slug COLLATE "C"`), as that helper sent it
- * through `executeRaw`; test/page-size-states-sql-pin.test.ts pins both texts.
+ * source, or only the listed slugs. Rows come in the database collation's slug order (`ORDER BY p.slug`, no
+ * `COLLATE "C"`), as that helper sent it through `executeRaw`; test/page-size-states-sql-pin.test.ts pins both texts.
+ * The Rust store returns byte order, which differs on a non-C database (a named limit).
  */
 export function pageSizeRowsStatement(sourceId: string, maxBytes: number, slugs: readonly string[] | null): { text: string; params: unknown[] } {
   return slugs ? { text: PAGE_SIZE_ROWS_FOR_SLUGS_SQL, params: [sourceId, maxBytes, [...slugs]] } : { text: PAGE_SIZE_ROWS_SQL, params: [sourceId, maxBytes] };
