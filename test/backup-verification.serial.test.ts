@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { listSourceRecords } from '../src/core/engine-sql/cli-reads-import.ts';
 import type { RawQuery } from '../src/core/engine-sql/executor.ts';
+import { readBrainMaturity as readBrainMaturitySql } from '../src/core/engine-sql/health.ts';
 import { computeBackupCoverage, getBackupStatus } from '../src/core/backup/coverage.ts';
 import { __setBackupStatusPathForTests, loadBackupStatus, saveBackupStatus } from '../src/core/backup/status-file.ts';
 import { checkBackupCoverage } from '../src/commands/doctor/checks/backup-coverage.ts';
@@ -58,6 +59,7 @@ function engine(roots: string[]): BrainEngine {
       : roots.map((root, i) => ({ id: `fixture-${i}`, name: 'fixture', local_path: root, archived: false, config: {} })),
     // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
     listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+    readBrainMaturity() { return readBrainMaturitySql(this as never); },
   } as unknown as BrainEngine;
 }
 
@@ -143,7 +145,7 @@ test('failed refresh cannot silently reuse verified cache as a fresh success', a
   const { root } = await repository();
   await getBackupStatus(engine([root]), { ...verified, forceRefresh: true });
   const before = readFileSync(join(tmp, 'status.json'), 'utf8');
-  const down = { kind: 'pglite', executeRaw: async () => { throw new Error('offline'); }, listSourceRecords(this: RawQuery) { return listSourceRecords(this); } } as unknown as BrainEngine;
+  const down = { kind: 'pglite', executeRaw: async () => { throw new Error('offline'); }, listSourceRecords(this: RawQuery) { return listSourceRecords(this); }, readBrainMaturity() { return readBrainMaturitySql(this as never); } } as unknown as BrainEngine;
   const result = await getBackupStatus(down, { ...verified, forceRefresh: true });
   expect(result.degraded).toBe(true);
   expect(result.overall).toBe('warn');

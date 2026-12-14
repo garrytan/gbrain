@@ -96,9 +96,7 @@ export async function listStoredTimelineRowsOrdered(exec: LegacyUnscopedRead, pa
  */
 export function deleteTimelineRows(exec: SqlExecutor, pageId: number, deletions: readonly TimelineRowDeletion[]): Promise<Array<{ date: string; removed: boolean }>> {
   const json = JSON.stringify(deletions);
-  return exec.executeRaw<{ date: string; removed: boolean }>(`DELETE FROM timeline_entries t USING jsonb_to_recordset($2::text::jsonb) AS d(id integer,date date,source text,summary text,detail text,removed boolean)
-        WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=d.id AND t.date=d.date AND t.source=d.source
-          AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`, [pageId, json]);
+  return deleteCanonicalTimelineRows(exec, pageId, json);
 }
 
 /** The non-event timeline rows of `pageIds`, in the database's own order (`gbrain repair timeline`, one read per batch). */
@@ -144,4 +142,12 @@ export async function listTimelineOrphanPages(exec: LegacyUnscopedRead, opts: { 
       WHERE p.id > ${opts.afterId} AND p.deleted_at IS NULL${source}
         AND EXISTS (SELECT 1 FROM timeline_entries t WHERE t.page_id = p.id AND t.event_page_id IS NULL)
       ORDER BY p.id LIMIT ${opts.limit}`);
+}
+
+/** Canonical projection DELETE; shared byte-exact with deleteTimelineRows. */
+export const DELETE_CANONICAL_TIMELINE_SQL = `DELETE FROM timeline_entries t USING jsonb_to_recordset($2::text::jsonb) AS d(id integer,date date,source text,summary text,detail text,removed boolean)
+        WHERE t.page_id=$1 AND t.event_page_id IS NULL AND t.id=d.id AND t.date=d.date AND t.source=d.source
+          AND t.summary=d.summary AND t.detail=d.detail RETURNING t.date::text AS date, d.removed`;
+export function deleteCanonicalTimelineRows(exec: SqlExecutor, pageId: number, json: string): Promise<Array<{ date: string; removed: boolean }>> {
+  return exec.executeRaw<{ date: string; removed: boolean }>(DELETE_CANONICAL_TIMELINE_SQL, [pageId, json]);
 }

@@ -29,6 +29,7 @@ import {
 import type { BrainEngine } from '../src/core/engine.ts';
 import { listSourceRecords } from '../src/core/engine-sql/cli-reads-import.ts';
 import type { RawQuery } from '../src/core/engine-sql/executor.ts';
+import { readBrainMaturity as readBrainMaturitySql } from '../src/core/engine-sql/health.ts';
 
 const ENV_KEYS = ['GBRAIN_HOME', 'GBRAIN_BACKUP_CHECK', 'GBRAIN_BACKUP_CHECK_DAYS'] as const;
 
@@ -115,6 +116,7 @@ function makeEngine(sourcePaths: Array<{ id: string; local_path: string }>, page
     },
     // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
     listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+    readBrainMaturity() { return readBrainMaturitySql(this as never); },
   } as unknown as BrainEngine;
 }
 
@@ -225,6 +227,7 @@ describe('checkBackupCoverage — localOnly (trusted, probes run)', () => {
       },
       // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
       listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
     } as unknown as BrainEngine;
 
     const check = await checkBackupCoverage(engine, { localOnly: true });
@@ -366,6 +369,7 @@ describe('checkBackupCoverage — localOnly catch branch', () => {
       },
       // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
       listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
     } as unknown as BrainEngine;
 
     expect(existsSync(statusFile)).toBe(false);
@@ -399,6 +403,7 @@ describe('checkBackupCoverage — localOnly catch branch', () => {
       },
       // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
       listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
     } as unknown as BrainEngine;
 
     const check = await checkBackupCoverage(throwing, {
@@ -426,6 +431,7 @@ function makeCountingEngine(kind: 'pglite' | 'postgres', sources: Array<{ id: st
     },
     // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
     listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+    readBrainMaturity() { return readBrainMaturitySql(this as never); },
   } as unknown as BrainEngine;
 }
 
@@ -507,6 +513,7 @@ describe('checkBackupCoverage — unreadable receipt and maturity', () => {
       },
       // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
       listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
     } as unknown as BrainEngine;
 
     const check = await checkBackupCoverage(engine, { localOnly: true });

@@ -18,6 +18,7 @@ import { hasScope } from '../scope.ts';
 import { viewedEngine } from './switches.ts';
 import { ownerOnlyPresentSql, ownerOnlySourceSql, ownerOnlySourcesPresent, sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { renderWriterReadPolicy, type WriterReadPolicy } from '../engine-sql/remote-links.ts';
+import { rethrowEngineRefusal } from '../engine-capability-refusal.ts';
 
 /** An engine that also reads a stored writer's slug fence (storedOwnerSpeaksForItself and the checks that call it). */
 /** An engine that resolves a writer's live member identity (access/caller.ts memberIdentityFor). */
@@ -64,7 +65,9 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
   if (excludePrivate) {
     try {
       probe = await engine.readWriteVisibilityProbe(authority.sourceId, slug);
-    } catch {
+    } catch (error) {
+      // A refused capability or a failed Rust store is not an unreadable probe: the write fails instead of reading live.
+      rethrowEngineRefusal(error);
       probe = undefined;
     }
   }
@@ -183,11 +186,12 @@ export async function remoteLabelsChecked<T extends { parsedPage: { frontmatter:
  * The identities a stored write is checked under, re-resolved live: the principal's member, or (GBRA-231) every entry
  * of the audience it was accepted for, bounded by the principal's live may_act_for. An audience no longer permitted,
  * naming a disabled member or an actor no longer covered (a coded refusal) resolves to the guest identity, which reads
- * no restricted page (fail closed; writerLabelledOnly still reads the stored members). A database failure is rethrown,
- * so the write is retried or fails instead of being checked as the guest.
+ * no restricted page (fail closed; writerLabelledOnly still reads the stored members). A database failure, a refused
+ * engine capability and a Rust store failure (both coded too) are rethrown, so the write is retried or fails instead of
+ * being checked as the guest.
  */
 async function writerIdentities(engine: MemberEngine, authority: WriteAuthority): Promise<string[][]> {
-  const refusedAsGuest = (error: unknown): string[] => { if (error instanceof OperationError) return []; throw error; };
+  const refusedAsGuest = (error: unknown): string[] => { rethrowEngineRefusal(error); if (error instanceof OperationError) return []; throw error; };
   if (authority.actingFor && !Array.isArray(authority.actingFor)) {
     // GST-359 C1: an attested write reads as its member only while actorCoverage still covers the same member.
     const actor = parseStoredActor(authority.actingFor);

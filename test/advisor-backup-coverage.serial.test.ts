@@ -23,6 +23,7 @@ import { COLLECTORS } from '../src/core/advisor/run.ts';
 import type { AdvisorContext } from '../src/core/advisor/types.ts';
 import { listSourceRecords } from '../src/core/engine-sql/cli-reads-import.ts';
 import type { RawQuery } from '../src/core/engine-sql/executor.ts';
+import { readBrainMaturity as readBrainMaturitySql } from '../src/core/engine-sql/health.ts';
 import {
   BACKUP_STATUS_SCHEMA_VERSION,
   __setBackupIntervalForTests,
@@ -132,6 +133,7 @@ function makeEngine(opts: { sources?: SourceFixture[]; pageCount?: number } = {}
     },
     // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
     listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+    readBrainMaturity() { return readBrainMaturitySql(this as never); },
   };
   return { engine: engine as unknown as AdvisorContext['engine'], calls };
 }
@@ -262,6 +264,7 @@ describe('collectBackupCoverage remote (remote:true)', () => {
       },
       // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
       listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
     } as unknown as AdvisorContext['engine'];
 
     const findings = await collectBackupCoverage.collect(ctx(engine, { remote: true }));
@@ -512,6 +515,7 @@ describe('collectBackupCoverage — GBRAIN_BACKUP_CHECK=0', () => {
       },
       // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
       listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
     } as unknown as AdvisorContext['engine'];
 
     const local = await collectBackupCoverage.collect(ctx(throwing));

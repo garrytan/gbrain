@@ -9,7 +9,6 @@ import type { Action } from '../agent-output.ts';
 import { digest, jsonBytes, requireUuid } from './digest.ts';
 import { authorizeWrite } from './authority.ts';
 import { journalLimitKey, oneYearCapacity, readJournalLimits, readReceiptRetentionDays } from './limits.ts';
-import { UNRESOLVED_CALLER_REFUSAL_SQL } from './terminal-classify.ts';
 import { outstandingCapacityDetail, retryWriteAdmission, waitOutRefreshFence } from './admission-retry.ts';
 import { PreadmitBrainChanged } from './preadmit-cache.ts';
 import { pipelined } from '../page-state/transactions.ts';
@@ -39,6 +38,7 @@ import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
 import { BACKOFF_ELAPSED, transientDatabaseFailure } from './transient-retry.ts';
 import { publicationDeadlinePassed } from './publication-deadline.ts';
 import { segmentWriteScope } from '../page-body/ingest.ts';
+import { syncRows } from '../engine-sql/managed-sync-store.ts';
 import { sameAttestedActor } from '../access/member-facts.ts';
 import {
   isTerminal, principalKey, requestPrincipal, recoveryFiles,
@@ -126,18 +126,17 @@ export function capacityError(resource: string, outstanding?: { used: number; li
  * holding the most slots. GST-1623: a managed sync job passes `held`, the counter's writes waiting in `deferred` (heldBehindImport). Deferred
  * writes hold slots like queued ones, so they count toward their source's share.
  */
-async function outstandingRefusal(tx: SqlEngine, row: Counter, principal: Principal, sourceId: string, need: number, limit: number,
+async function outstandingRefusal(tx: Pick<BrainEngine, 'countOutstandingBySource'>, row: Counter, principal: Principal, sourceId: string, need: number, limit: number,
   held = 0): Promise<OperationError | null> {
   const used = Number(row.outstanding_count);
   if (used - held + need <= limit) return null;
   if (row.key === 'brain' || principal.kind !== 'local_cli') return capacityError(`${row.key === 'brain' ? 'brain' : 'principal'} outstanding requests`, { used, limit });
-  const holders = await tx.executeRaw<{ source_id: string; n: number | string }>(`SELECT source_id,count(*) AS n FROM persistence_requests
-    WHERE principal_kind=$1 AND principal_id=$2 AND state IN ('queued','deferred','running','recovering') GROUP BY source_id ORDER BY count(*) DESC,source_id`, [principal.kind, principal.id]);
-  const own = Number(holders.find(holder => holder.source_id === sourceId)?.n ?? 0);
+  const holders = await tx.countOutstandingBySource(principal.kind, principal.id);
+  const own = holders.find(holder => holder.source_id === sourceId)?.n ?? 0;
   const sources = holders.length + (own > 0 ? 0 : 1);
   if (sources > 1 && own < Math.floor(limit / sources)) return null;
   const top = holders[0];
-  return capacityError(`principal outstanding requests${top ? ` (source ${top.source_id} holds ${Number(top.n)})` : ''}`, { used, limit });
+  return capacityError(`principal outstanding requests${top ? ` (source ${top.source_id} holds ${top.n})` : ''}`, { used, limit });
 }
 /**
  * GST-1623: the writes counted on `principal`'s counter (the brain's when null) that still wait in `deferred` on source
@@ -146,12 +145,8 @@ async function outstandingRefusal(tx: SqlEngine, row: Counter, principal: Princi
  * no slot; the importer can pass a cap by at most what they hold. Writes waiting on another source's sync, and released ones
  * about to settle, keep their slots (#8759). Read only when the plain check would refuse.
  */
-async function heldBehindImport(tx: SqlEngine, principal: Principal | null, sourceId: string): Promise<{ count: number; bytes: number }> {
-  const [row] = await tx.executeRaw<{ count: number | string; bytes: number | string }>(`SELECT count(*) AS count,COALESCE(sum(r.intent_bytes),0) AS bytes
-    FROM persistence_requests r WHERE r.state='deferred' AND NOT ${RELEASED_DEFERRED('r')} AND ((r.deferred_import_from IS NOT NULL AND r.source_id=$1)
-      OR EXISTS (SELECT 1 FROM persistence_worktree_refreshes f WHERE f.id=r.deferred_refresh_id AND f.released_at IS NULL AND $1=ANY(f.source_ids)))${principal ? ' AND r.principal_kind=$2 AND r.principal_id=$3' : ''}`,
-  principal ? [sourceId, principal.kind, principal.id] : [sourceId]);
-  return { count: Number(row?.count ?? 0), bytes: Number(row?.bytes ?? 0) };
+function heldBehindImport(tx: Pick<BrainEngine, 'countHeldBehindImport'>, principal: Principal | null, sourceId: string): Promise<{ count: number; bytes: number }> {
+  return tx.countHeldBehindImport(sourceId, principal ? { kind: principal.kind, id: principal.id } : null);
 }
 /** A managed sync job: the import itself, never deferred or refused behind a refresh that waits on it. */
 const managedSyncJob = (input: Pick<WriteAdmission, 'operation' | 'intent'>) => input.operation === 'submit_job' && String(input.intent.kind ?? '').startsWith('managed_sync_');
@@ -245,28 +240,22 @@ export const LOCK_COUNTERS_SQL = 'SELECT * FROM persistence_counters WHERE key=A
 export async function lockCounters(tx: Pick<BrainEngine, 'lockPersistenceCounters'>, keys: string[]): Promise<Counter[]> {
   return tx.lockPersistenceCounters(keys);
 }
-export async function getWriteRequest(engine: SqlEngine, principal: Principal, requestId: string): Promise<WriteRequest | null> {
-  const [row] = await engine.executeRaw<WriteRequest>(
-    'SELECT * FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=$3::uuid',
-    [principal.kind, principal.id, requireUuid(requestId)]);
-  return row ?? null;
+export async function getWriteRequest(engine: Pick<BrainEngine, 'readWriteRequest'>, principal: Principal, requestId: string): Promise<WriteRequest | null> {
+  return engine.readWriteRequest(principal.kind, principal.id, requireUuid(requestId));
 }
 /** Resolve other operation domains before repeating target/provider preparation. */
-export async function assertPageRequestIdentity(engine: SqlEngine, principal: Principal, requestId: string): Promise<void> {
+export async function assertPageRequestIdentity(engine: Pick<BrainEngine, 'readTopologyChange'>, principal: Principal, requestId: string): Promise<void> {
   if (principal.kind !== 'local_cli') return;
-  const [topology] = await engine.executeRaw('SELECT id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=$2::uuid',
-    [principal.id, requireUuid(requestId)]);
-  if (topology) throw lifecycleIdConflict(requestId);
+  if (await engine.readTopologyChange(principal.id, requireUuid(requestId))) throw lifecycleIdConflict(requestId);
 }
 export async function getWriteRequestById(engine: Pick<BrainEngine, 'readWriteRequestById'>, id: string, signal?: AbortSignal): Promise<WriteRequest | null> {
   return engine.readWriteRequestById(id, { signal });
 }
-/** #5984: the columns a waiter needs while a request is unfinished; the full row is read once it is terminal. */
-export type WriteRequestProgress = Pick<WriteRequest, 'state' | 'error_code' | 'error_message' | 'completed_at' | 'updated_at' | 'blocked_reason' | 'outcome' | 'deferred_refresh_id' | 'deferred_import_from'>;
-export const WRITE_PROGRESS_SQL = 'SELECT state,error_code,error_message,completed_at,updated_at,blocked_reason,outcome,deferred_refresh_id,deferred_import_from FROM persistence_requests WHERE id=$1::uuid';
-export async function getWriteRequestProgress(engine: SqlEngine, id: string, signal?: AbortSignal): Promise<WriteRequestProgress | null> {
-  const [row] = await engine.executeRaw<WriteRequestProgress>(WRITE_PROGRESS_SQL, [id], { signal });
-  return row ?? null;
+/** #5984: the progress columns a waiter polls (engine-sql/persistence-journal.ts `readWriteRequestProgress`). */
+export { WRITE_PROGRESS_SQL, type WriteRequestProgress } from '../engine-sql/persistence-journal.ts';
+import type { WriteRequestProgress } from '../engine-sql/persistence-journal.ts';
+export async function getWriteRequestProgress(engine: Pick<BrainEngine, 'readWriteRequestProgress'>, id: string, signal?: AbortSignal): Promise<WriteRequestProgress | null> {
+  return engine.readWriteRequestProgress(id, { signal });
 }
 export function intentDigest(a: Pick<WriteAdmission, 'operation' | 'sourceId' | 'slug' | 'callerIntent'>): string {
   return digest({ operation: a.operation, source_id: a.sourceId, slug: a.slug, intent: a.callerIntent });
@@ -322,16 +311,14 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
       // Source membership is locked before principal/counter/request guards. A
       // deleted/recreated source never receives work accepted for its old identity.
       async () => {
-        const [source] = await tx.executeRaw<{ incarnation: string; archived: boolean }>(
-          'SELECT incarnation,archived FROM sources WHERE id=$1 FOR SHARE', [input.sourceId]);
+        const source = await tx.readSourceMembership(input.sourceId, { lock: true });
         if (!source || source.archived || source.incarnation !== input.sourceIncarnation) {
           throw new OperationError('source_changed', 'The write source is missing, archived, or was replaced.', 'Resolve the source again and submit a new request.');
         }
       },
       () => authorizeWrite(tx, input.authority, input.operation, input.slug, true),
       () => lockCounters(tx, ['brain', principalKey(input.principal)]),
-      () => input.principal.kind === 'local_cli' ? tx.executeRaw('SELECT id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=$2::uuid', [input.principal.id, requestId])
-        : Promise.resolve([]),
+      () => input.principal.kind === 'local_cli' ? tx.findTopologyChanges(input.principal.id, [requestId]) : Promise.resolve([]),
       () => getWriteRequest(tx, input.principal, requestId),
     ]) as [unknown, unknown, unknown, unknown, unknown, Counter[], unknown[], WriteRequest | null];
     if (topology.length) throw lifecycleIdConflict(requestId);
@@ -365,18 +352,12 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
     }
     if (origin === 'background') await assertBackgroundRoom(tx, counters, limits, 1, terminalBytes);
     // The request row and its counter reservation in one statement; the counters are already locked.
-    const [row] = await tx.executeRaw<WriteRequest>(`WITH reserved AS (UPDATE persistence_counters SET outstanding_count=outstanding_count+1,
-      intent_bytes=intent_bytes+$14,lifetime_ids=lifetime_ids+1,terminal_bytes=terminal_bytes+$15 WHERE key=ANY($20::text[]))
-      INSERT INTO persistence_requests
-      (principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,
-       worktree_id,topology_generation,digest,intent,authority,intent_bytes,terminal_reservation,target_kind,protocol_version,
-       admitter_version,admitter_host_id,client_request_id,admitter_segment_reader,state,deferred_refresh_id)
-      VALUES($1,$2,$3::uuid,$4,$5,$6::uuid,$7,$8,$9::uuid,$10,$11,$12::text::jsonb,$13::text::jsonb,$14,$15,$16,$17,$18,$19::uuid,$21,true,$22,$23::uuid)
-      RETURNING *`, [input.principal.kind, input.principal.id, requestId, input.operation, input.sourceId,
-      input.sourceIncarnation, input.pageId ?? null, input.slug, input.worktreeId ?? null, input.topologyGeneration ?? null,
-      fingerprint, JSON.stringify(input.intent), JSON.stringify(input.authority), bytes, terminalBytes, input.targetKind ?? 'page', input.protocolVersion ?? 1,
-      stamp.version, stamp.hostId, counters.map(c => c.key), input.clientRequestId ?? null, deferTo ? 'deferred' : 'queued', deferTo]);
-    return row;
+    return tx.insertWriteRequest({ principalKind: input.principal.kind, principalId: input.principal.id, requestId, operation: input.operation,
+      sourceId: input.sourceId, sourceIncarnation: input.sourceIncarnation, pageId: input.pageId ?? null, slug: input.slug, worktreeId: input.worktreeId ?? null,
+      topologyGeneration: input.topologyGeneration ?? null, digest: fingerprint, intent: input.intent, authority: input.authority, intentBytes: bytes,
+      terminalReservation: terminalBytes, targetKind: input.targetKind ?? 'page', protocolVersion: input.protocolVersion ?? 1, admitterVersion: stamp.version,
+      admitterHostId: stamp.hostId, counterKeys: counters.map(c => c.key), clientRequestId: input.clientRequestId ?? null, state: deferTo ? 'deferred' : 'queued',
+      deferredRefreshId: deferTo });
   } };
 }
 
@@ -403,21 +384,17 @@ export async function admitWriteGroupInTransaction(tx: BrainEngine, inputs: Writ
   const ids = items.map(item => item.requestId);
   // #5984: the checks are independent reads and share locks, so they go out back to back in the order they always
   // had (protocol, graduation, worktree, source, writer, counters); a failure is raised in that order.
-  const [limits, , , , sources, , counters, topology, priorRows] = await pipelined(tx, [
+  const [limits, , , , source, , counters, topology, priorRows] = await pipelined(tx, [
     () => readJournalLimits(tx, overrides),
     () => declarePersistenceProtocol(tx),
     () => assertGraduationAdmission(tx),
     () => first.worktreeId ? assertWorktreeAdmission(tx, first) : Promise.resolve(),
-    () => tx.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1 FOR SHARE', [first.sourceId]),
+    () => tx.readSourceMembership(first.sourceId, { lock: true }),
     () => Promise.all(items.map(({ input }) => authorizeWrite(tx, input.authority, input.operation, input.slug, true))),
     () => lockCounters(tx, ['brain', principalKey(first.principal)]),
-    () => first.principal.kind === 'local_cli'
-      ? tx.executeRaw<{ request_id: string }>('SELECT request_id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=ANY($2::uuid[]) LIMIT 1', [first.principal.id, ids])
-      : Promise.resolve([]),
-    () => tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])',
-      [first.principal.kind, first.principal.id, ids]),
-  ]) as [JournalLimits, unknown, unknown, unknown, Array<{ incarnation: string; archived: boolean }>, unknown, Counter[], Array<{ request_id: string }>, WriteRequest[]];
-  const [source] = sources;
+    () => first.principal.kind === 'local_cli' ? tx.findTopologyChanges(first.principal.id, ids) : Promise.resolve([]),
+    () => tx.readWriteRequestsByRequestIds(first.principal.kind, first.principal.id, ids),
+  ]) as [JournalLimits, unknown, unknown, unknown, { incarnation: string; archived: boolean } | null, unknown, Counter[], Array<{ request_id: string }>, WriteRequest[]];
   if (!source || source.archived || source.incarnation !== first.sourceIncarnation) {
     throw new OperationError('source_changed', 'The write source is missing, archived, or was replaced.', 'Resolve the source again and submit a new request.');
   }
@@ -451,20 +428,12 @@ export async function admitWriteGroupInTransaction(tx: BrainEngine, inputs: Writ
         row.key, `${scope}TerminalBytes`, Number(row.terminal_bytes), limits[`${scope}TerminalBytes`]);
     }
     if (resolveAdmissionOrigin(first.origin) === 'background') await assertBackgroundRoom(tx, counters, limits, fresh.length, terminalBytes);
-    const [rows] = await pipelined(tx, [() => tx.executeRaw<WriteRequest>(`INSERT INTO persistence_requests
-      (principal_kind,principal_id,request_id,operation,source_id,source_incarnation,page_id,slug,
-       worktree_id,topology_generation,digest,intent,authority,intent_bytes,terminal_reservation,target_kind,protocol_version,
-       admitter_version,admitter_host_id,client_request_id,admitter_segment_reader)
-      SELECT $1,$2,(e->>'request_id')::uuid,$3,$4,$5::uuid,(e->>'page_id')::integer,e->>'slug',$6::uuid,$7,e->>'digest',e->'intent',$8::text::jsonb,
-        (e->>'intent_bytes')::bigint,(e->>'terminal_reservation')::bigint,'page',1,$9,$10::uuid,e->>'client_request_id',true
-      FROM jsonb_array_elements($11::text::jsonb) WITH ORDINALITY AS t(e,n) ORDER BY n
-      RETURNING *`, [first.principal.kind, first.principal.id, first.operation, first.sourceId, first.sourceIncarnation, first.worktreeId ?? null,
-      first.topologyGeneration ?? null, JSON.stringify(first.authority), stamp.version, stamp.hostId,
-      JSON.stringify(fresh.map(item => ({ request_id: item.requestId, page_id: item.input.pageId ?? null, slug: item.input.slug, digest: item.fingerprint,
-        intent: item.input.intent, intent_bytes: item.bytes, terminal_reservation: item.terminalBytes, client_request_id: item.input.clientRequestId ?? null })))]),
-      () => tx.executeRaw(`UPDATE persistence_counters SET outstanding_count=outstanding_count+$4,
-      intent_bytes=intent_bytes+$2,lifetime_ids=lifetime_ids+$4,terminal_bytes=terminal_bytes+$3 WHERE key=ANY($1::text[])`,
-      [counters.map(c => c.key), bytes, terminalBytes, fresh.length])]) as [WriteRequest[]];
+    // The rows and their counter reservation in one statement; the counters are already locked.
+    const rows = await tx.insertWriteRequestGroup({ principalKind: first.principal.kind, principalId: first.principal.id, operation: first.operation,
+      sourceId: first.sourceId, sourceIncarnation: first.sourceIncarnation, worktreeId: first.worktreeId ?? null, topologyGeneration: first.topologyGeneration ?? null,
+      authority: first.authority, admitterVersion: stamp.version, admitterHostId: stamp.hostId, counterKeys: counters.map(c => c.key),
+      items: fresh.map(item => ({ requestId: item.requestId, pageId: item.input.pageId ?? null, slug: item.input.slug, digest: item.fingerprint,
+        intent: item.input.intent, intentBytes: item.bytes, terminalReservation: item.terminalBytes, clientRequestId: item.input.clientRequestId ?? null })) });
     for (const row of rows) priors.set(row.request_id, row);
   }
   return items.map(item => priors.get(item.requestId)!);
@@ -587,16 +556,6 @@ export async function markDispatched(engine: SqlEngine, members: Array<{ row: Wr
     FROM unnest($1::uuid[],$2::uuid[],$3::text[]) AS t(id,token,stamp) WHERE r.id=t.id AND r.execution_token=t.token AND r.state='running' AND ${PERSISTENCE_PROTOCOL_PREDICATE} RETURNING r.id`,
   [members.map(m => m.row.id), members.map(m => m.row.execution_token), members.map(m => m.stamp)], { signal });
   return new Set(marked.map(row => row.id));
-}
-/**
- * #6278: an abandoned preparation overran the hard ceiling, which proves it
- * ignored cancellation: its request's counter is set to the limit so the next
- * claim finishes it `preparation_stalled`. Token-free (the claim was released
- * at the budget), terminal rows are left alone.
- */
-export async function floorPreparationAttempts(engine: SqlEngine, id: string, limit: number): Promise<void> {
-  await engine.executeRaw(`UPDATE persistence_requests SET preparation_attempts=GREATEST(preparation_attempts,$2::integer),updated_at=now()
-    WHERE id=$1::uuid AND state IN ('queued','running') AND ${PERSISTENCE_PROTOCOL_PREDICATE}`, [id, limit]);
 }
 /** #6278: charges one preparation attempt to a claim this owner still holds (before finishing it `preparation_stalled`). */
 export async function chargePreparationAttempt(engine: SqlEngine, row: WriteRequest): Promise<number> {
@@ -805,10 +764,8 @@ export function foregroundPriority(engine: SqlEngine): Promise<boolean> {
 }
 
 /** #5401: whether `claimNextWrite` would find a row now. Read-only: no lock and no claim. */
-export async function hasClaimableWrite(engine: SqlEngine, hostId: string, excludeRoots: string[] = [], signal?: AbortSignal): Promise<boolean> {
-  const [row] = await engine.executeRaw<{ claimable: boolean }>(`SELECT EXISTS (SELECT 1 FROM persistence_requests r
-      LEFT JOIN persistence_worktrees w ON w.id=r.worktree_id WHERE ${claimableWriteSql(foregroundPrioritySql())} LIMIT 1) AS claimable`, [hostId, excludeRoots], { signal });
-  return row?.claimable === true;
+export async function hasClaimableWrite(engine: Pick<BrainEngine, 'hasClaimableWrite'>, hostId: string, excludeRoots: string[] = [], signal?: AbortSignal): Promise<boolean> {
+  return engine.hasClaimableWrite(hostId, excludeRoots, { priority: foregroundPriorityOverride(), signal });
 }
 
 /** Claims commit before OS-lock waits. An unresolved head blocks its entire root. */
@@ -816,16 +773,6 @@ export async function hasClaimableWrite(engine: SqlEngine, hostId: string, exclu
  * `fifoRoots` (#5984 Phase 4.5) are roots where this consumer owes the sync side a turn: a foreground write it
  * claimed ahead of a queued sync row (`passed_sync`) committed since it last claimed a sync row, so there the claim is plain FIFO.
  */
-/**
- * #6712 PR 2 (Garry, 2026-10-16, via GBRA-40): while a source's drain lease is live, only the lease holder publishes that
- * source's managed-sync requests. A non-resident consumer (a short-lived command such as `put` or `remember`, waiting on its
- * own write) ranks a sync row whose source's lease another process holds after every other row and claims it only when that
- * holder is provably dead (a killed same-host sync whose TTL has not lapsed yet), so it never publishes a live drainer's pages
- * or breaks up its lane groups. With no live lease nothing changes: a crashed drainer's rows still drain through any consumer.
- * The holder is read only when the head row is a sync row, so a foreground write's claim costs no extra statement.
- */
-const LEASE_HELD = `EXISTS (SELECT 1 FROM gbrain_cycle_locks l WHERE ${SYNC_KIND('r')} AND l.id=$7::text||r.source_id
-  AND l.ttl_expires_at>now() AND NOT (l.holder_pid=$8::integer AND l.holder_host IS NOT DISTINCT FROM $9::text))`;
 /**
  * #5984 Phase 4.5: the worktrees (`f.worktree_id`) where a foreground write that may go first waits, so no new sync head
  * is claimed there: one queued or recovering, or claimed by another process (claim owner nonce other than `nonce`) that
@@ -860,39 +807,23 @@ const FOREGROUND_WAITING_ON = (nonce: string, seen: string, worktree = 'TRUE') =
  */
 export async function claimNextWrite(engine: BrainEngine, hostId: string, leaseMs = 30_000, excludeRoots: string[] = [], fifoRoots: string[] = [],
   laneRoots: string[] = [], syncSeen: Record<string, string> = {}): Promise<(WriteRequest & { passed_sync?: boolean; seen_sequence?: string | null }) | null> {
-  const first = `(${foregroundPrioritySql()}) AND NOT (COALESCE(r.worktree_id::text,'db:'||r.source_incarnation::text)=ANY($3::text[]))`;
   const holderOnly = !RESIDENT_CONSUMER_KINDS.includes(claimOwnerKind());
   return engine.transactionDirect(async tx => {
     // The protocol declaration and the FIFO head read are sent together.
-    const [, [row]] = await pipelined(tx, [
+    const [, row] = await pipelined(tx, [
       () => declarePersistenceProtocol(tx),
-      () => tx.executeRaw<WriteRequest>(`WITH waiting AS MATERIALIZED (SELECT f.worktree_id, max(f.sequence) AS last
-        FROM (${FOREGROUND_WAITING_ON('$5::text', "($6::text::jsonb->>f.worktree_id::text)::bigint")}) f GROUP BY f.worktree_id)
-      SELECT r.* FROM persistence_requests r
-      LEFT JOIN persistence_worktrees w ON w.id=r.worktree_id
-      WHERE ${claimableWriteSql(`(${first})`, '$4::text[]')}
-        -- On a root whose lane groups run in this process only a foreground write is claimed (beside them).
-        AND NOT (r.worktree_id::text=ANY($4::text[]) AND (${SYNC_KIND('r')} OR NOT (${first})))
-        AND NOT (${SYNC_KIND('r')} AND ${first} AND EXISTS (SELECT 1 FROM waiting g WHERE g.worktree_id=r.worktree_id AND g.last>r.sequence))
-      ORDER BY ${holderOnly ? `${LEASE_HELD}, ` : ''}${CLAIM_ORDER(`(${first})`)} LIMIT 1 FOR UPDATE OF r SKIP LOCKED`,
-      [hostId, excludeRoots, fifoRoots, laneRoots, consumerIdentity().nonce, JSON.stringify(syncSeen), ...(holderOnly ? [syncLockId(''), process.pid, hostname()] : [])]),
-    ]) as [unknown, WriteRequest[]];
+      () => tx.selectClaimableWrite<WriteRequest>({ hostId, excludeRoots, fifoRoots, laneRoots, nonce: consumerIdentity().nonce, syncSeen,
+        priority: foregroundPriorityOverride(), leaseHolder: holderOnly ? { lockPrefix: syncLockId(''), pid: process.pid, host: hostname() } : null }),
+    ]) as [unknown, WriteRequest | null];
     if (!row) return null;
     if (holderOnly && String(row.intent?.kind ?? '').startsWith('managed_sync_')) {
-      const [lease] = await tx.executeRaw<{ holder_pid: number; holder_host: string | null }>(`SELECT holder_pid, holder_host FROM gbrain_cycle_locks
-        WHERE id=$1::text AND ttl_expires_at>now() AND NOT (holder_pid=$2::integer AND holder_host IS NOT DISTINCT FROM $3::text)`, [syncLockId(row.source_id), process.pid, hostname()]);
+      const [lease] = await syncRows<{ holder_pid: number; holder_host: string | null }>(tx, 'lease_other_holder', [syncLockId(row.source_id), process.pid, hostname()]);
       if (lease && classifyHolderLiveness(lease.holder_pid, lease.holder_host ?? '', 0, { graceMs: 0 }) !== 'dead_eligible') return null;
     }
     // `passed_sync`: the claimed row went ahead of a queued sync row of its root.
     // #6278: the claim stamps its own `preparing` phase, so a kill before the first renewal is charged like any other.
     const token = randomUUID();
-    const [claimed] = await tx.executeRaw<WriteRequest & { passed_sync: boolean; seen_sequence: string | null }>(`UPDATE persistence_requests SET state='running',
-      execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),
-      updated_at=now(),blocked_reason=NULL,claim_phase=$4::text::jsonb WHERE id=$1::uuid AND ${REFRESH_BARRIER_CLAIM_PREDICATE} RETURNING *,EXISTS (SELECT 1 FROM persistence_requests earlier
-        WHERE earlier.worktree_id=persistence_requests.worktree_id AND earlier.sequence<persistence_requests.sequence
-        AND earlier.state='queued' AND ${SYNC_KIND('earlier')}) AS passed_sync,
-        CASE WHEN ${SYNC_KIND('persistence_requests')} THEN (SELECT max(sequence) FROM persistence_requests)::text END AS seen_sequence`,
-    [row.id, token, leaseMs, claimPhaseStamp(startClaimPhase(), token)]);
+    const claimed = await tx.stampWriteClaim(row.id, token, leaseMs, claimPhaseStamp(startClaimPhase(), token));
     return claimed ? { ...claimed, previous_claim_phase: row.claim_phase } : null;
   }, { pipelineFirst: isPersistenceDeclaration });
 }
@@ -1290,16 +1221,13 @@ const SEGMENT_SWEEP_SOURCES_PER_WRITE = 100;
  * segment pays one existence probe.
  */
 export async function sweepSegmentStorage(engine: BrainEngine): Promise<void> {
-  const [row] = await engine.executeRaw<{ present: boolean }>(
-    'SELECT EXISTS (SELECT 1 FROM page_body_stagings) OR EXISTS (SELECT 1 FROM page_segment_texts) AS present');
-  if (!row?.present) return;
+  if (!await engine.hasSegmentStorage()) return;
   if (!await readManagedMode(engine)) { await engine.sweepSegments({ expireStagings: true }); return; }
-  const owned = await engine.executeRaw<{ source_id: string }>(`SELECT s.source_id FROM persistence_source_bindings s
-    JOIN persistence_worktrees w ON w.id=s.worktree_id WHERE w.owner_host_id=$1::uuid AND w.state='active'`, [hostIdFor(engine)]);
+  const owned = (await (await engine.persistenceUpkeepStore()).listOwnedBoundSources(hostIdFor(engine)));
   // Each write declares only its own sources; the native page_body sweep scopes one source, so a Rust brain goes per source.
   const per = engine.kind === 'rust' ? 1 : SEGMENT_SWEEP_SOURCES_PER_WRITE;
   for (let at = 0; at < owned.length; at += per) {
-    const sourceIds = owned.slice(at, at + per).map(row => row.source_id);
+    const sourceIds = owned.slice(at, at + per);
     const writes = await segmentWriteScope(engine, sourceIds);
     await writes(exec => exec.sweepSegments(per === 1 ? { sourceId: sourceIds[0], expireStagings: true } : { sourceIds, expireStagings: true }));
   }
@@ -1344,14 +1272,7 @@ export async function compactWriteReceiptsDetailed(engine: BrainEngine, retentio
   if (!Number.isFinite(retentionDays) || retentionDays < 0) throw new TypeError('Invalid receipt retention.');
   // Receipts with unfinished effects stay retained; filtering them before the
   // LIMIT keeps a backlog of parked effects from starving later receipts.
-  const rows = await engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests r
-    WHERE state IN ('committed','conflict','failed','cancelled') AND recovery IS NULL AND NOT compacted
-    AND completed_at < now()-($1::double precision*interval '1 day')
-    AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state<>'committed')
-    AND NOT COALESCE(${UNRESOLVED_CALLER_REFUSAL_SQL('r')}, false)
-    ${OPEN_SYNC_CURSOR_EXCLUSION('r')}
-    ${NEWEST_SYNC_RECEIPT_EXCLUSION('r')}
-    ORDER BY completed_at, sequence LIMIT 100`, [retentionDays]);
+  const rows = await engine.listCompactableReceipts<WriteRequest>(retentionDays);
   const result: ReceiptCompactionResult = { compacted: 0, freed_bytes: 0, skipped_by_reason: {} };
   for (const row of rows) {
     const done = await compactReceipt(engine, row).catch(error => {

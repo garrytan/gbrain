@@ -22,6 +22,7 @@ import type * as BeliefPurgeSql from '../engine-sql/belief-purge.ts';
 import type { AccessMemberLookup, AccessMemberRow, AudiencePrincipalRows, FolderAccessRows, LiveMemberRow, MayActForVia, MemberBindingVia } from '../engine-sql/access-control.ts';
 import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
 import type * as BeliefLedgerSql from '../engine-sql/belief-ledger.ts';
+import type { DeltaSessionRow, SessionCursorRow, SessionStateWrite } from '../engine-sql/session-state.ts';
 import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
@@ -157,6 +158,23 @@ export interface LedgerMembers {
    * this engine's executeRaw; a failure throws (access/caller.ts folderAccessForAll counts it as fail closed).
    */
   readFolderAccess(readers: readonly string[]): Promise<FolderAccessRows>;
+
+  // Session state (engine-sql/session-state.ts): the session_context_state statements context/session-state.ts ran
+  // through executeRaw. Keys arrive resolved (client id and session id capped); a failure throws unchanged.
+  /** Inserts or updates one session cursor row in one statement; resolves the row's incomplete-wake counter. */
+  upsertSessionState(sourceId: string, clientId: string, sessionId: string, write: SessionStateWrite): Promise<number>;
+  /** The session cursor row context_pack reads (wake time as microsecond ISO UTC text), or null when there is none. */
+  readSessionCursor(sourceId: string, clientId: string, sessionId: string): Promise<SessionCursorRow | null>;
+  /** delta's session row (both cursors as microsecond ISO UTC text, the counter as a number), or null when there is none. */
+  readDeltaSessionRow(sourceId: string, clientId: string, sessionId: string): Promise<DeltaSessionRow | null>;
+  /** The session's stored checkpoint manifest, or null when the session has no row. */
+  readCheckpointManifestRow(sourceId: string, clientId: string, sessionId: string): Promise<{ checkpoint_manifest: unknown } | null>;
+  /** Replaces the session's checkpoint manifest, creating the row when there is none. */
+  writeCheckpointManifest(sourceId: string, clientId: string, sessionId: string, manifest: readonly unknown[]): Promise<void>;
+  /** Deletes every session row last written more than `olderThanDays` (a whole number >= 1) days ago. */
+  ageOutSessionState(olderThanDays: number): Promise<void>;
+  /** Keeps the newest `maxRowsPerClient` (a whole number >= 1) session rows of each (source_id, client_id). */
+  capSessionStatePerClient(maxRowsPerClient: number): Promise<void>;
 
   /**
    * The stored may_act_for of one caller (`via` names where it is stored; `key` is the token id, the client id or the

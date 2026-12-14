@@ -18,6 +18,7 @@ import { pageQuarantinedNotice } from '../quarantine.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { fenceNormalizedNotice, mergeFencesNormalized, type FencesNormalized } from '../fence-repair/report.ts';
 import { OperationError, opError } from '../ops/contract.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { admitChangeReason } from './change-reason.ts';
 import { admitWriteGroupInTransaction, type WriteAdmission } from './journal.ts';
 import { retryWriteAdmission, waitOutRefreshFence, withRefreshFenceBudget } from './admission-retry.ts';
@@ -32,8 +33,6 @@ import { precheckUncommittedLocalEdit } from './uncommitted-precheck.ts';
 export { pageBatchChildRequestId };
 import { isTerminal, type Principal, type WriteRequest } from './model.ts';
 import type { BrainEngine } from '../engine.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
-import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { extractIncrementalF6ForBatch } from '../facts/f6-incremental.ts';
 import { estimatedRetryAfterMs, waitForWrite, waitForWrites, writeResponse } from './service.ts';
 import { emitFenceNotice, initializeLocalPersistence, pageMutationSource, pendingAwareResponse, preparePageAdmission, requestPrincipalForContext, withBatchAdmission,
@@ -135,8 +134,7 @@ export async function typedBatchRequestRows(engine: Pick<BrainEngine, 'listWrite
 /** `principal`'s rows of batch `batchId`, in index order. An engine without raw SQL (Rust) reads them through the typed member. */
 export async function readBatchRows(engine: BrainEngine, principal: Principal, batchId: string): Promise<WriteRequest[]> {
   const ids = pageBatchChildRequestIds(batchId, PAGE_BATCH_MAX_PAGES);
-  const rows = lacksRawSql(engine) ? await typedBatchRequestRows(engine, principal, ids) : await engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests
-    WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])`, [principal.kind, principal.id, ids]);
+  const rows = await engine.readWriteRequestsByRequestIds(principal.kind, principal.id, ids);
   return rows.filter(row => markerOf(row)?.id === batchId).sort((a, b) => markerOf(a)!.index - markerOf(b)!.index);
 }
 
@@ -182,8 +180,7 @@ async function batchLinks(ctx: OperationContext, sourceId: string, results: Page
   const rows = [...new Map(results.flatMap(result => result.row ? [[result.row.id, result.row] as const] : [])).values()];
   const committed = rows.filter(row => row.state === 'committed').map(row => row.id);
   if (committed.length > 1 && rows.every(isTerminal)) await queueLinksReconcile(ctx.engine, { sourceId, requestIds: committed });
-  const effects = committed.length ? await ctx.engine.executeRaw<{ state: string; outcome: Record<string, unknown> | null }>(
-    "SELECT state,outcome FROM persistence_effects WHERE kind='links' AND request_id=ANY($1::uuid[])", [committed]) : [];
+  const effects = committed.length ? await ctx.engine.readLinkEffectStates(committed) : [];
   if (!effects.length && ctx.remote === false) return { state: 'inline', why: 'Trusted local writes build their links during publication.' };
   if (!effects.length) return { state: 'off', why: 'No mention-link pass was queued: links are built only for remote writes while auto_link and mcp.remote_auto_links are on. Add links with add_link if you need them.' };
   const done = effects.filter(effect => effect.state === 'committed');
@@ -284,8 +281,9 @@ async function preparePages(own: OperationContext, shared: OperationContext, bat
       prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
         batch: { id: batchId, index, size: pages.length, requestId: pageBatchChildRequestId(batchId, index), ...(copies.length ? { repeats: copies } : {}) } });
     } catch (error) {
-      // A capability the engine lacks refuses every page alike: the call answers with that one error, not a batch receipt.
-      if (!(error instanceof OperationError) || isEngineCapabilityRefusal(error)) throw error;
+      if (!(error instanceof OperationError)) throw error;
+      // An engine that does not serve a member stops the batch: the refusal is not this page's fault.
+      rethrowCapabilityRefusal(error);
       prepared[index] = error;
     }
   };
@@ -419,7 +417,11 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
           batch: { id: batchId, index, size: inputs.length, requestId: pageBatchChildRequestId(batchId, index) } });
         await runBatchMemberPrecheck(ctx, prep, typeof input.params.expected_revision === 'string', remainingWaitMs());
         out.push(prep);
-      } catch (error) { out.push({ error }); }
+      } catch (error) {
+        // An engine that does not serve a member stops the batch: the refusal is not this entry's fault.
+        rethrowCapabilityRefusal(error);
+        out.push({ error });
+      }
     }
     return out;
   });

@@ -296,6 +296,10 @@ Places where a Rust brain prints other bytes than a SQL brain with the same rows
   not C the order, and with the read's LIMIT which keys come back, can differ (the same class as `listPagesTitledIn`).
 - `readHeldCoverageRows` (the held-file counts per source behind search's `held_files` and `gbrain doctor`) lists
   sources in byte order on a Rust brain; a SQL brain lists them by the database collation. The rows are the same.
+- `readHeldPageRows` and `readHeldHitRows` (the held file behind `get_page`'s `file_held` and search's stale mark) list
+  holds by source, incarnation, then path. When two held files name one page, a Rust brain picks the first by byte order;
+  a Postgres brain whose collation is not C picks the first in its own order, so `notes/B.md` and `notes/a.md` show
+  `notes/a.md`'s hold time there and `notes/B.md`'s on Rust. This holds until the SQL reads sort the path with COLLATE "C".
 - After `gbrain access owner set` binds a caller, MCP search, query and recall for that caller refuse on a Rust brain
   (`engine_capability_missing`) where a SQL brain answers: that caller reads with lineage, and the Rust page reads
   (`resolveAliases`, `searchKeyword`, `searchTitles`) do not model lineage yet. A fresh brain has no owner, so its

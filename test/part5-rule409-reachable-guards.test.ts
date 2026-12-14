@@ -1,10 +1,15 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { claimCoalescedGitEffects } from '../src/core/persistence/effect-journal.ts';
 import { runPersistenceEffects } from '../src/core/persistence/effects.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
+import { setEngineHostId } from '../src/core/persistence/identity.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { readHeldConcepts } from '../src/core/persistence/concept-rebuild.ts';
 import { writerVersionCheck } from '../src/commands/doctor/checks/writer-version.ts';
 import { extractorFactsRepair } from '../src/core/repair/extractor-facts.ts';
@@ -84,11 +89,20 @@ describe.skipIf(!requested)('Rule409 reachable historical boundaries', () => {
 
   test('real Rust caller paths name each first historical boundary before SQL or a swallowing catch', async () => {
     await expectRefusal(() => claimCoalescedGitEffects(rust.engine, HOST, WORKTREE, 1), 'claimCoalescedGitEffects');
-    await expectRefusal(() => runPersistenceEffects(rust.engine, { engine: 'pglite' } as never, { hostId: HOST, limit: 0 }), 'hasRearmableTargets');
-    await expectRefusal(() => runPersistenceAdministration(rust.engine, 'writer_status', {}), 'listWriterVersions');
+    // The effect pass is served on Rust now (EMBER-journal-4-12, gate move): an empty pass resolves 0 like the SQL arms.
+    expect(await runPersistenceEffects(rust.engine, { engine: 'pglite' } as never, { hostId: HOST, limit: 0 })).toBe(0);
     await expectRefusal(() => writerVersionCheck(rust.engine), 'recentWriterVersions');
     await expectRefusal(() => extractorFactsRepair.plan(rust.engine, scope, null, { apply: false }), 'recentWriterVersions');
     await expectRefusal(() => readHeldConcepts(rust.engine, true), 'readHeldConceptRows');
     expect((await probedReadiness(rust.engine, { cache: createReadinessCache() })).filter(e => e.capability !== 'facts_drain')).toEqual((await probedReadiness(pglite, { cache: createReadinessCache() })).filter(e => e.capability !== 'facts_drain'));
+    // Writer status reads its versions through the typed listWriterVersions now (EMBER-journal-11). With no host identity
+    // (an empty home, so no earlier test's host.json answers) an empty brain lists none; with one, the host consumer list
+    // answers [] (listHostConsumerRows: the Rust store keeps no consumer rows) and the whole report resolves: an empty brain
+    // has no worktree, so the owner-activity read (owner-activity.ts, still raw SQL) never runs. Last: the host id stays.
+    await withEnv({ GBRAIN_HOME: mkdtempSync(join(tmpdir(), 'rule409-writer-status-')) }, async () =>
+      expect(((await runPersistenceAdministration(rust.engine, 'writer_status', {})) as { writer_versions: unknown }).writer_versions).toEqual([]));
+    setEngineHostId(rust.engine, HOST);
+    const status = await runPersistenceAdministration(rust.engine, 'writer_status', {}) as { host: { consumers: unknown }; worktrees: unknown; writer_versions: unknown };
+    expect({ consumers: status.host.consumers, worktrees: status.worktrees, versions: status.writer_versions }).toEqual({ consumers: [], worktrees: [], versions: [] });
   }, 60_000);
 });

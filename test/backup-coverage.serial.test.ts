@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { listSourceRecords } from '../src/core/engine-sql/cli-reads-import.ts';
 import type { RawQuery } from '../src/core/engine-sql/executor.ts';
+import { readBrainMaturity as readBrainMaturitySql } from '../src/core/engine-sql/health.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runExport } from '../src/commands/export.ts';
 import {
@@ -149,6 +150,7 @@ function stubEngine(opts: {
     },
     // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
     listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+    readBrainMaturity() { return readBrainMaturitySql(this as never); },
   } as unknown as BrainEngine;
 }
 
@@ -479,6 +481,7 @@ describe('getBackupStatus — cache choke point', () => {
       },
       // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
       listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
     } as unknown as BrainEngine;
     const second = await getBackupStatus(throwing, {
       localGitProbes: true,
@@ -544,6 +547,7 @@ describe('computeBackupCoverage — pages count unestablished', () => {
       },
       // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
       listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
     } as unknown as BrainEngine;
     const status = await computeBackupCoverage(engine, { localGitProbes: true });
     expect(typedCalls).toBe(1);
@@ -561,6 +565,7 @@ describe('computeBackupCoverage — pages count unestablished', () => {
       },
       // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
       listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
     } as unknown as BrainEngine;
   }
 
@@ -835,6 +840,7 @@ describe('computeBackupCoverage: API connector sources', () => {
       },
       // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
       listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+      readBrainMaturity() { return readBrainMaturitySql(this as never); },
     } as unknown as BrainEngine;
 
     const s = await computeBackupCoverage(engine, { localGitProbes: true });
@@ -982,6 +988,7 @@ describe('degraded verdict never clobbers a probed cache', () => {
         },
         // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
         listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+        readBrainMaturity() { return readBrainMaturitySql(this as never); },
       } as unknown as BrainEngine;
       const out = await getBackupStatus(broken, { localGitProbes: true, forceRefresh: true });
       // The degraded empty verdict is discarded in favor of the cached warn…
@@ -1016,6 +1023,7 @@ function maturityFailsEngine(sources: unknown[] = []): BrainEngine {
     },
     // loadAllSources reads through listSourceRecords now; it sends the same sources read through this stub's executeRaw.
     listSourceRecords(this: RawQuery) { return listSourceRecords(this); },
+    readBrainMaturity() { return readBrainMaturitySql(this as never); },
   } as unknown as BrainEngine;
 }
 

@@ -1,15 +1,15 @@
-# Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
-# other Postgres lane runs. The unit, serial and slow lanes unset
-# DATABASE_URL, so these arms run only where this list is read:
-#   - persistence-validation.yml `unit-postgres-arms` (shards by
-#     scripts/postgres-unit-arms.ts, one Bun process per file);
-#   - the scheduled race hunt (test.yml `race-hunt`, 10 iterations per file,
 #     a fresh database per iteration);
-#   - scripts/check-postgres-lane-coverage.ts, which counts each row as a lane
 #     and fails on a row for a missing file or a file with no gated arm.
+#     scripts/postgres-unit-arms.ts, one Bun process per file);
+#   - persistence-validation.yml `unit-postgres-arms` (shards by
+#   - scripts/check-postgres-lane-coverage.ts, which counts each row as a lane
+#   - the scheduled race hunt (test.yml `race-hunt`, 10 iterations per file,
+# DATABASE_URL, so these arms run only where this list is read:
 # Docs: docs/TESTING.md#postgres-arm-lanes
 # One repo-relative path per line, sorted; '#' starts a comment. Adding a
+# Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
 # file is a one-line edit: insert its path in sorted order. Shards balance
+# other Postgres lane runs. The unit, serial and slow lanes unset
 # themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/accept-fences-generalized-11314-10792.test.ts
 test/access-as.test.ts
@@ -157,6 +157,7 @@ test/doctor-write-gate-holds-stranded.test.ts
 test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
+test/effect-order-model.test.ts
 test/embed-once-per-content-version.serial.test.ts
 test/embed-stale-images-managed-6529.test.ts
 test/embedding-bare-model-label-8533.test.ts
@@ -188,6 +189,12 @@ test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
+test/engine-parity/c1-basename-index.test.ts
+test/engine-parity/c1-brain-maturity.test.ts
+test/engine-parity/c1-brain-serves.test.ts
+test/engine-parity/c1-canonical-take-delete.test.ts
+test/engine-parity/c1-canonical-timeline-insert.test.ts
+test/engine-parity/c1-canonical-timeline.test.ts
 test/engine-parity/c1-carry-access-store.test.ts
 test/engine-parity/c1-carry-caller-alias-canonicals.test.ts
 test/engine-parity/c1-carry-caller-backlink-counts.test.ts
@@ -246,9 +253,61 @@ test/engine-parity/c1-carry-trust-reads.test.ts
 test/engine-parity/c1-carry-upstream-observation.test.ts
 test/engine-parity/c1-carry-version-options.test.ts
 test/engine-parity/c1-carry-world-slot-rows.test.ts
+test/engine-parity/c1-claim-renewal.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-doctor-served-routes.test.ts
+test/engine-parity/c1-effect-pass-capacity.test.ts
+test/engine-parity/c1-effect-pass-served.test.ts
+test/engine-parity/c1-effect-path.test.ts
+test/engine-parity/c1-effect-retry.test.ts
+test/engine-parity/c1-effect-scans.test.ts
+test/engine-parity/c1-fact-projection.test.ts
+test/engine-parity/c1-facts-backstop-dispatch.test.ts
+test/engine-parity/c1-facts-backstop-job-page.test.ts
+test/engine-parity/c1-fence-guard.test.ts
+test/engine-parity/c1-forget-target.test.ts
+test/engine-parity/c1-gated-mirror-requeue.test.ts
+test/engine-parity/c1-held-pages.test.ts
+test/engine-parity/c1-host-consumers.test.ts
+test/engine-parity/c1-journal-claim.test.ts
+test/engine-parity/c1-journal-consumer.test.ts
+test/engine-parity/c1-journal-effects.test.ts
+test/engine-parity/c1-journal-held.test.ts
+test/engine-parity/c1-journal-housekeeping.test.ts
+test/engine-parity/c1-journal-movement.test.ts
+test/engine-parity/c1-journal-notifier.test.ts
+test/engine-parity/c1-journal-publication-locks.test.ts
+test/engine-parity/c1-journal-put-pages.test.ts
+test/engine-parity/c1-journal-receipts.test.ts
+test/engine-parity/c1-journal-release.test.ts
+test/engine-parity/c1-journal-remember.test.ts
+test/engine-parity/c1-journal-tick.test.ts
+test/engine-parity/c1-large-page-admission.test.ts
+test/engine-parity/c1-link-effect-states.test.ts
+test/engine-parity/c1-link-endpoints.test.ts
+test/engine-parity/c1-links-rearm.test.ts
+test/engine-parity/c1-live-slug-aliases.test.ts
+test/engine-parity/c1-memory-proposal-upkeep.test.ts
+test/engine-parity/c1-owner-activity.test.ts
+test/engine-parity/c1-owner-host-stale.test.ts
+test/engine-parity/c1-owner-only-links.test.ts
+test/engine-parity/c1-page-embedding-lease.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
+test/engine-parity/c1-public-effect-receipts.test.ts
+test/engine-parity/c1-receipt-access.test.ts
+test/engine-parity/c1-refusal-label.test.ts
+test/engine-parity/c1-remote-links.test.ts
+test/engine-parity/c1-resumable-refreshes.test.ts
+test/engine-parity/c1-segment-sweep.test.ts
+test/engine-parity/c1-session-state.test.ts
+test/engine-parity/c1-stored-timeline-read.test.ts
+test/engine-parity/c1-take-match.test.ts
+test/engine-parity/c1-timeline-refresh.test.ts
+test/engine-parity/c1-topology-recoveries.test.ts
+test/engine-parity/c1-true-up.test.ts
+test/engine-parity/c1-valid-time-advisory.test.ts
+test/engine-parity/c1-visibility-refusals.test.ts
+test/engine-parity/c1-writer-status.test.ts
 test/engine-parity/calibration-profiles.test.ts
 test/engine-parity/call-off-cues-direct.test.ts
 test/engine-parity/catalog-hold-triple-direct.test.ts
@@ -502,6 +561,8 @@ test/engine-parity/segment-regions.test.ts
 test/engine-parity/segmented-body.test.ts
 test/engine-parity/segmented-page-mutations-direct.test.ts
 test/engine-parity/segmented-page-reads-direct.test.ts
+test/engine-parity/session-state-cap.test.ts
+test/engine-parity/session-state.test.ts
 test/engine-parity/setup-identity.test.ts
 test/engine-parity/shared-serving-epoch-direct.test.ts
 test/engine-parity/shared-skill-member-grants-direct.test.ts
@@ -1234,6 +1295,7 @@ test/retrieval-coverage-notices.test.ts
 test/run-child-engine-scope.test.ts
 test/rust-init-db-only.serial.test.ts
 test/rust-init-embedding-width.serial.test.ts
+test/rust-remember-settles-e2e.slow.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts

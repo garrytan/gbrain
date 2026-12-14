@@ -7,6 +7,15 @@ PGLite and Postgres keep them in the `wanted_links` table. The writes run the SQ
 `src/core/wanted-links-store.ts` ran through `executeRaw`, now in `src/core/engine-sql/wanted-links.ts`.
 The store keeps one record per row (`crates/gbrain-store/src/wanted_links.rs`).
 
+On a Rust brain `replaceWantedLinks` (`src/core/wanted-links-store.ts`) now calls the `replaceWantedLinkRows` member,
+which `src/core/rust-engine/store-members/wanted-links.ts` serves, so the links effect writes its skipped targets
+instead of failing with `engine_capability_missing`. `lockRegisteredSourceIds` still has no adapter and refuses.
+PGLite and Postgres run the same statements as before (`test/wanted-links-rows-sql-identity.test.ts`). The shadow
+follower now plans the write with the member's row plan, so its batch item is `rows` with `deletes` on
+`origin_page_id`, or relation-level `pre_read_busy` inside a transaction, where it used to be relation-level `raw_sql`.
+Either way the relation goes dirty and the reconciler leaves the shadow store with the primary's rows
+(`test/shadow-wanted-links-follow.test.ts`).
+
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.lockRegisteredSourceIds(sourceIds)` | the registered ids among `sourceIds`, sorted, once each. The store write is already exclusive, so nothing is locked. | `lockRegisteredSourceIds` |

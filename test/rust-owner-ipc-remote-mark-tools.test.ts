@@ -136,7 +136,14 @@ describe('a locally queued job: the model-chosen write is remote, the job\'s own
       try {
         await putPage!.execute({ slug: `wiki/agents/${running.id}/note`, content: '---\ntitle: Note\n---\nA note the model chose to write.\n' }, { engine: client, jobId: running.id, remote: true });
         seen.tool = 'written';
-      } catch (error) { seen.tool = error instanceof OperationError ? error.code : (error as Error).message; }
+      } catch (error) { seen.tool = error instanceof OperationError ? error.code : (error as Error).message; seen.toolDetail = (error as OperationError).detail; }
+      seen.earlyAsked = await Promise.all(asked.map(async call => ({ member: call.member, remote: call.remote, outcome: await call.outcome })));
+      seen.earlyReached = [...reached];
+      // Before the typed size read, the tool asked executeRaw for this SELECT. Keep its remote denial covered.
+      const { withRemoteCaller } = await import('../src/core/remote-caller.ts');
+      seen.explicitWrite = await withRemoteCaller(true, () => client.executeRaw(`SELECT CASE WHEN body_storage = 'segmented' THEN body_bytes ELSE octet_length(compiled_truth) + COALESCE(octet_length(timeline), 0) END AS bytes
+      FROM pages WHERE slug = $1 AND source_id = $2 AND deleted_at IS NULL`, ['wiki/agents/example/note', 'default']))
+        .then(() => 'sent', outcomeOf);
       seen.toolWrites = await writesAsked();
       seen.toolWritesAtOwner = writesReachedOwner();
       asked.length = 0; reached.length = 0;
@@ -153,7 +160,11 @@ describe('a locally queued job: the model-chosen write is remote, the job\'s own
     expect(seen.jobIsRemote).toBe(false);
     expect(seen.tool).toBe('engine_capability_missing');
     const toolWrites = seen.toolWrites as Array<{ member: string; remote: boolean; outcome: string }>;
-    expect(toolWrites.length).toBeGreaterThan(0);
+    expect(seen.earlyAsked).toEqual([{ member: 'readStoredBodyBytes', remote: true, outcome: 'engine_capability_missing' }]);
+    expect(seen.toolDetail).toBe('member=readStoredBodyBytes capability=pages outcome=none written=nothing via=owner_ipc');
+    expect(seen.earlyReached).toEqual([]);
+    expect(seen.explicitWrite).toBe('engine_capability_missing');
+    expect(toolWrites).toEqual([{ member: 'executeRaw', remote: true, outcome: 'engine_capability_missing' }]);
     expect(toolWrites.filter(call => !call.remote || call.outcome !== 'engine_capability_missing')).toEqual([]);
     expect(seen.toolWritesAtOwner).toEqual([]);
     expect(seen.ownWrite).toBe('sent');

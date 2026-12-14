@@ -184,6 +184,23 @@ for (const kind of testBackends()) {
       expect(await engine.getConfig(COMPACTED_SWEEP_KEY)).toBe('done');
     });
 
+    // The window selects `sequence::text AS sequence`; ordering by that output name sorts as text ('1','10','11','2',...),
+    // so a cursor past '10' skipped 2..9 for good. The sweep must walk the bigint sequence.
+    check('the one-shot sweep walks every request in numeric sequence order and its cursor never skips one', async engine => {
+      const requests = await requestFixture(engine);
+      const ids: string[] = [];
+      for (let i = 1; i <= 11; i++) ids.push((await requests.admit(`sweep-${i}`)).id);
+      const sequences = (await engine.executeRaw<{ sequence: string }>('SELECT sequence::text AS sequence FROM persistence_requests WHERE id=ANY($1::uuid[]) ORDER BY persistence_requests.sequence', [ids])).map(r => r.sequence);
+      expect(sequences).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11']);
+      const cursors: (string | null)[] = [];
+      for (let pass = 0; pass < 8; pass++) {
+        const step = await sweepCompactedReservations(engine, 2);
+        cursors.push(await engine.getConfig(COMPACTED_SWEEP_KEY));
+        if (step.done) break;
+      }
+      expect(cursors).toEqual(['2', '4', '6', '8', '10', '11', 'done']);
+    });
+
     check('a lifecycle change recorded committed is charged its retained bytes, not 16 KiB', async engine => {
       const requests = await requestFixture(engine);
       const [writer] = await engine.executeRaw<{ id: string }>('SELECT id FROM persistence_local_writers LIMIT 1');

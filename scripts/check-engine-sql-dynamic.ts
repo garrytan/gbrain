@@ -47,6 +47,7 @@ const EXEMPT_FILES: Record<string, string> = {
 };
 
 const CONSTANT_ALLOWLIST: Record<string, string> = {
+  REFRESH_BARRIER_MAX_WAIT_EXPR_SQL: 'src/core/engine-sql/persistence-owner-scans.ts: constant config read of persistence.refresh_barrier_max_wait_ms with a digit-pattern check; no request values',
   SPELLING_KEY_SQL: 'src/core/slug-spelling-key.ts: fixed normalization expression built only from ASCII alphabet constants; no request values',
   SCAN_KEY_SQL: 'src/core/slug-spelling-key.ts: fixed regexp_replace of SPELLING_KEY_SQL; no request values',
   ENRICH_ORDER_SQL: 'src/core/types.ts: ORDER BY text keyed by the EnrichCandidatesOpts order union (whitelisted enum)',

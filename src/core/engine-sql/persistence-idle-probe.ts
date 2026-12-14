@@ -17,9 +17,7 @@
 import { claimableWriteFragment } from './persistence-claims.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { projectionRetryReadyFragment, residentWindowCtesFragment } from './persistence-housekeeping.ts';
-
-/** `REFRESH_BARRIER_MAX_WAIT_*` (refresh-barrier.ts `MAX_WAIT_SQL`): the configured refresh-barrier wait limit in ms, else 15 minutes. */
-const MAX_WAIT_SQL = "COALESCE((SELECT CASE WHEN value ~ '^[1-9][0-9]{0,14}$' THEN value::double precision END FROM config WHERE key='persistence.refresh_barrier_max_wait_ms'), 900000)";
+import { REFRESH_BARRIER_MAX_WAIT_EXPR_SQL } from './persistence-owner-scans.ts';
 
 /** `refreshFenceClear('e')` (worktree-refresh-schema.ts): no refresh fence holds the effect's worktree. */
 const EFFECT_FENCE_CLEAR_SQL = `NOT EXISTS (SELECT 1 FROM persistence_worktree_refreshes fence WHERE fence.worktree_id=e.worktree_id
@@ -27,7 +25,7 @@ const EFFECT_FENCE_CLEAR_SQL = `NOT EXISTS (SELECT 1 FROM persistence_worktree_r
 
 /** `overdueDeferredWorkSql(host)` (refresh-barrier.ts): a deferred or import-held write of this host past its limit. */
 function overdueDeferredFragment(hostId: string): SqlFragment {
-  const wait = trustedSql(MAX_WAIT_SQL);
+  const wait = trustedSql(REFRESH_BARRIER_MAX_WAIT_EXPR_SQL);
   return sqlFragment`(EXISTS (SELECT 1 FROM persistence_requests r JOIN persistence_worktrees w ON w.id=r.worktree_id
     JOIN persistence_worktree_refreshes f ON f.id=r.deferred_refresh_id
     WHERE w.owner_host_id=${hostId}::uuid AND r.state='deferred' AND f.released_at IS NULL AND r.created_at<now()-(${wait}*interval '1 millisecond'))

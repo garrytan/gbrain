@@ -227,16 +227,17 @@ describe('remote Postgres hook budgets (#11278)', () => {
     try {
       // Generous handler deadline (5000ms) vs short IPC backstop (50ms + 200ms = 250ms), with a single 350ms
       // delay on the first query so the backstop fires while assembly is still in-flight (not degraded by deadlineMs).
+      // The session cursor read is the typed member readSessionCursor (engine-sql/session-state.ts), so it counts as a query.
       let delayedOnce = false;
       const delayedEngine = new Proxy(engine, {
         get(target, prop, receiver) {
-          if (prop === 'executeRaw' && !delayedOnce) {
+          if ((prop === 'executeRaw' || prop === 'readSessionCursor') && !delayedOnce) {
             return async (...args: unknown[]) => {
               if (!delayedOnce) {
                 delayedOnce = true;
                 await new Promise((r) => setTimeout(r, 350));
               }
-              return (target.executeRaw as (...a: unknown[]) => unknown)(...args);
+              return (target[prop] as (...a: unknown[]) => unknown).apply(target, args);
             };
           }
           const v = Reflect.get(target, prop, receiver);

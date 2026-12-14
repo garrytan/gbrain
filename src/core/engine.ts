@@ -29,7 +29,7 @@ import type { OnboardSignal } from './engine-sql/health.ts';
 import type { EntityTypeFilter } from './schema-pack/entity-types.ts';
 import type { ChunkMove } from './page-state/chunk-moves.ts';
 import type { DerivedAliasRow } from './engine-sql/pages.ts';
-import type { LocalWriterInsert, LocalWriterRow } from './engine-sql/persistence-state.ts';
+import type { LocalWriterInsert, LocalWriterRow, LocalWriterReceiptGrant } from './engine-sql/persistence-state.ts';
 import type { PageBodySizes } from './engine-sql/large-page.ts';
 import type { TimelineDetailRefresh, TimelineRowRemoval } from './engine-sql/timeline.ts';
 import type { TakeFenceRow } from './engine-sql/takes.ts';
@@ -1054,6 +1054,7 @@ export interface BrainEngine extends RetrievalStateMembers, Part6aProducers, Par
    * by `restore_page` flow, and by operator diagnostics.
    */
   getPage(slug: string, opts?: GetPageOpts): Promise<Page | null>;
+  readValidTimeAdvisoryRow(sourceId: string, slug: string): Promise<import('./engine-sql/pages.ts').ValidTimeAdvisoryRow | null>;
   readPageSnapshot(slug: string, opts?: PageSnapshotOptions): Promise<PageSnapshot | null>;
   /**
    * `readPageSnapshot(slug, { sourceId })` for a run of exact refs in one statement (page-snapshot-batch.ts):
@@ -1632,6 +1633,8 @@ export interface BrainEngine extends RetrievalStateMembers, Part6aProducers, Par
     query: import('./engine-sql/attendance-pages.ts').AttendanceMatchQuery,
   ): Promise<import('./engine-sql/attendance-pages.ts').AttendanceMatch[]>;
   deleteTimelineRows(pageId: number, deletions: readonly TimelineRowDeletion[]): Promise<Array<{ date: string; removed: boolean }>>;
+  /** Deletes canonical timeline rows using the caller's serialized, held-filtered preimages. */
+  deleteCanonicalTimelineRows(pageId: number, json: string): Promise<Array<{ date: string; removed: boolean }>>;
   storedTimelineRowsByPageIds(pageIds: readonly number[]): Promise<PageTimelineRow[]>;
   countSegmentedTimelinePages(sourceIds: readonly string[], limit: number): Promise<SegmentedTimelinePages>;
   countTimelineCommentMarkupRows(sourceIds: readonly string[]): Promise<number>;
@@ -2381,6 +2384,7 @@ export interface BrainEngine extends RetrievalStateMembers, Part6aProducers, Par
    * still equals the preimage `detail`; any other row stays. Event projections are never touched.
    */
   updateTimelineDetails(pageId: number, rows: readonly TimelineDetailRefresh[]): Promise<void>;
+  refreshCanonicalTimelineDetails(pageId: number, json: string): Promise<unknown[]>;
 
   // v0.42.x — Life Chronicle (#2390) per-entity ontology (rides `facts`).
   /**
@@ -2578,6 +2582,7 @@ export interface BrainEngine extends RetrievalStateMembers, Part6aProducers, Par
   matchTakeRows(pageId: number, rows: readonly TakeFenceRow[], limit: number): Promise<number[]>;
   /** Delete the page's takes at `rowNums`, with their synthesis evidence; an empty list deletes nothing. */
   deleteTakeRows(pageId: number, rowNums: readonly number[]): Promise<void>;
+  deleteCanonicalTakeRows(pageId: number, rowNums: readonly number[]): Promise<unknown[]>;
 
   /**
    * Persist a single contradiction-probe run row. Caller supplies a full
@@ -3265,8 +3270,9 @@ export interface BrainEngine extends RetrievalStateMembers, Part6aProducers, Par
   /**
    * The stored `{ key, value }` rows for the named config keys in one read, ordered by key; a key with no row is
    * absent. Reads the table itself, not the request config snapshot (`getConfig` / `getAllConfig` honor that).
+   * `forShare` row-locks the rows until the caller's transaction ends (call it on a transaction handle).
    */
-  getConfigValues(keys: readonly string[]): Promise<Array<{ key: string; value: string }>>;
+  getConfigValues(keys: readonly string[], opts?: { forShare?: boolean }): Promise<Array<{ key: string; value: string }>>;
   /**
    * One config key's stored value (null without a row), never from the request snapshot: inside `transaction()` on its
    * connection, so a value read twice in one transaction is the same (persistence/sync-admission.ts readSyncAdmission);
@@ -3312,6 +3318,9 @@ export interface BrainEngine extends RetrievalStateMembers, Part6aProducers, Par
 
   /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`. */
   readLocalWriterRow(id: string, opts?: { lock?: boolean }): Promise<LocalWriterRow | undefined>;
+
+  /** Receipt authorization's local writer projection, without the credential hash; lock reads FOR SHARE. */
+  localWriterReceiptGrant(id: string, opts?: { lock?: boolean }): Promise<LocalWriterReceiptGrant | undefined>;
 
   /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
   insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;

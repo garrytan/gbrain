@@ -190,12 +190,9 @@ export async function readPassRow(engine: Exec, sourceId: string, incarnation: s
 }
 
 /** The pass rows of the sources' live incarnations (all sources when `sourceIds` is omitted), keyed by source id. */
-export async function readLivePassRows(engine: Exec, sourceIds?: readonly string[]): Promise<Map<string, PassRow>> {
-  const rows = await engine.executeRaw<{ source_id: string; value: ManagedSyncPassValue; updated_at: Date | string; read_at: Date | string }>(
-    `SELECT s.id AS source_id, c.completed_keys->0 AS value, c.updated_at, now() AS read_at FROM sources s
-       JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id||':'||s.incarnation::text
-      WHERE ($2::text[] IS NULL OR s.id=ANY($2::text[]))`, [MANAGED_SYNC_PASS_OP, sourceIds ? [...sourceIds] : null]);
-  return new Map(rows.filter(row => row.value).map(row => [row.source_id, { value: row.value, updated_at: iso(row.updated_at), read_at: iso(row.read_at) }]));
+export async function readLivePassRows(engine: Pick<BrainEngine, 'readLiveSyncPassRows'>, sourceIds?: readonly string[]): Promise<Map<string, PassRow>> {
+  const rows = await engine.readLiveSyncPassRows<ManagedSyncPassValue>(sourceIds ?? null);
+  return new Map(rows.flatMap(row => row.value ? [[row.source_id, { value: row.value, updated_at: iso(row.updated_at), read_at: iso(row.read_at) }] as const] : []));
 }
 
 /**

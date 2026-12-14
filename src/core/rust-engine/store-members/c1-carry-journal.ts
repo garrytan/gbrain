@@ -107,6 +107,12 @@ export const declarePersistence: EngineMember<'declarePersistence'> = async func
   return readPersistenceBrainId(brain);
 };
 
+/**
+ * Synchronous commit for the current transaction: nothing to set. A store commit makes every write durable before it
+ * returns (gbrain-store kv.rs `commit`), so each commit already waits for the flush.
+ */
+export const requireSynchronousCommit: StoreMember<[], void> = async () => undefined;
+
 /** engine-sql `trustRankSql`: a tier's rank, 0 for anything that is not a tier (including ''). */
 const rank = (tier: string): number => (Object.hasOwn(TRUST_TIER_RANK, tier) ? TRUST_TIER_RANK[tier as keyof typeof TRUST_TIER_RANK] : 0);
 

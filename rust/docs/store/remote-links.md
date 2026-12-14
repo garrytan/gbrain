@@ -15,10 +15,14 @@ origin index of `links.rs` and pages through `pages.rs`. Which targets get an ed
 | `brain.readOwnedLinks(linkSource, originPageId)` | `[{ id, slug }]`: the edges whose `link_source` is `linkSource` and whose origin is the page, each with its target's slug, by link id (PGLite sets no order) | `readOwnedLinks` |
 | `brain.deleteOwnedLinks(originPageId, linkSource, ids)` | how many of the edges among `ids` it removed; an edge another producer or another origin owns stays | `deleteOwnedLinks` |
 | `brain.readLinkTargetPages(sourceId, slugs, policy, honorAliases)` | `[{ slug, readable, visible }]` for each live page of the source among `slugs`. `readable` is the writer's read policy (null: every page; a writer with no identities, folder rules or coverage is the record form with no readers, `callerRecord`); `visible` is the privacy part alone (`privacyPartSql`, `privacy_allows`) | `readLinkTargetPages` |
-| `brain.readPageHiddenFromWriter(sourceId, slug, policy, hidePrivate, honorAliases)` | `true` when the row at the slug, live or soft-deleted, fails the writer's read policy (the privacy part too when `hidePrivate`); `false` when the source has no row there. The same policy form as `readLinkTargetPages` (`readable`, `visible`) judged on `read_page`, which returns a soft-deleted row too, where `readLinkTargetPages` skips it | `readPageHiddenFromWriter` |
+| (addon only: no TypeScript adapter or engine method) `brain.readPageHiddenFromWriter(sourceId, slug, policy, hidePrivate, honorAliases)` | `true` when the row at the slug, live or soft-deleted, fails the writer's read policy (the privacy part too when `hidePrivate`); `false` when the source has no row there. The same policy form as `readLinkTargetPages` (`readable`, `visible`) judged on `read_page`, which returns a soft-deleted row too, where `readLinkTargetPages` skips it | none in TypeScript |
 | `brain.rearmLinksEffects({ sourceId, requestIds, slugs })` | how many `links` effects of the requests (of the slugs when given) it queued again: unclaimed, due now, error and outcome cleared, and marked `batch_reconciled`. An effect already marked or recovering is left. The store keeps no persistence protocol setting, so the protocol predicate always holds | `rearmLinksEffects` |
 
-An id that is not a bigint refuses with `invalid input syntax for type bigint: "<id>"`.
+The TypeScript member reads each id as the SQL's parameter does before any store call: a link id as an element of
+`$1::bigint[]`, the origin page id as `origin_page_id=$2`, an INTEGER column. Text that is not an optional sign and
+decimal digits refuses 22P02 (`invalid input syntax for type bigint: "<id>"`, or `integer` for the origin page id), and a
+value past the column's range refuses 22003 (`value "<id>" is out of range for type integer`), on every engine
+(`test/engine-parity/c1-remote-links.test.ts`).
 
 The writer's read policy is gathered by `persistence/page-visibility.ts` (`writerReadPolicy`). The TypeScript member
 renders it as PGLite renders it and serves it only when the text equals the no-caller member-access rendering or a fresh
@@ -33,36 +37,33 @@ Also served:
 - One identity that satisfies folder rules, or whose record names pending prefixes: the same record with `satisfied_rule_ids` and
   `folder_coverage` (sent with `caller_record`), judged for that identity. A page stamped with a rule the writer does not satisfy
   (a retired stamp too, which `stamped_rules` keeps) is not readable; a page under a pending prefix is not readable.
-- A labelled-only writer (`labelledOnly`, GBRA-108 design 1). `renderWriterReadPolicy` renders the rest of the policy ANDed with
-  `labelledOnlyForSql`; the member checks the text is exactly those two parts, serves the rest as above, and sends the conjunct to
-  the store as `labelledOnly: { identity, satisfiedRuleIds }` (the remote reads add `lineage` and `member`, `LabelledOnly` in `privacy.rs`), the two sets `labelledOnlySql` embeds (`labelledOnlyTerms`). The
-  store hides a page unless its readers name one of `identity` (`page_readers && identity`, the `access_readers` normalization, a
-  malformed `readable_by` names nobody) or a folder rule stamped on it is in `satisfiedRuleIds` (`folder_rule_ids && satisfied`,
-  retired stamps included). No lineage: a write never reads through derived origins. So a labelled-only writer's rewrite of an open
-  page, or of a page that names only other members, is `readable: false` and the remote write ends on `page_not_found`, as on PGLite
-  and Postgres (`test/engine-parity/labelled-only-policy.test.ts`).
 
-- A set holding an invalid entry. The SQL text empties a whole identity or satisfied-rule set when any one entry is not valid
-  (`readersAllowedSql`: `validIdentity`; `folderRulesAllowedSql`: `validQualifiedRuleId`), so the member sends the store the sets the
-  SQL applies (`sqlAppliedSets`), never the raw ones: the store matches entries one by one and would admit a page the text denies. One
-  identity with an invalid entry is the writer with no identity above (an empty identity, the record's own coverage), and an invalid
-  rule id alone empties the rule set. One identity emptied that way beside valid satisfied rules, or with the owner flag, is a policy
-  the store cannot hold (it judges rules only for a named identity), so it refuses `engine_capability_missing`. No stored writer can
-  hold such an entry (ids are checked on write), so this is a guard on the member's own argument. Pinned in
-  `test/rust-remote-links-writer-policy.test.ts` and, on every engine through its member with the mixed argument (an invalid id cannot be stored, so no end-to-end path builds one), `test/engine-parity/mixed-set-forwarding.test.ts`.
+These writers refuse `engine_capability_missing` before any store read, because the store does not model them:
 
-Any other writer (an owner record other than the owner speaking for itself, several identities, an empty policy object) refuses
-`engine_capability_missing` before any read. The remote page write check (`authorizePageVisibility`) reads the live page against
-the writer's policy through this member.
+- A labelled-only writer (`labelledOnly`, GBRA-108 design 1).
+- Several identities, or no identity list.
+- An identity or satisfied-rule set holding an invalid entry (`validIdentity`, `validQualifiedRuleId`). No stored writer can hold
+  one (ids are checked on write), so this guards the member's own argument.
+- An empty identity beside satisfied rules or the owner flag.
 
-A labelled-only writer's create or capture of a new page is served. The slug has no live row, so `hiddenUnder` judges its soft-deleted
-row, if any, through `readPageHiddenFromWriter` (below); the create check then reads the folder rules that cover the slug through
-`readSlugFolderRules` (`page-mutation-reads.md`) and judges the overlap with the writer's satisfied rules in TypeScript. A page that
-names the writer (or a group it is in), or has a covering rule listing it, passes this labelled-only check. The other source, access and revision checks still apply. If neither condition holds when the check runs, it refuses with
-`access_labelled_only_unnamed`, the same error body as on PGLite and Postgres (`test/engine-parity/labelled-only-policy.test.ts`). A
-plain member's write over a slug that has only a soft-deleted row it may not read is refused as an unseen page
-(`test/engine-parity/owner-write-privacy.test.ts`).
+A seeded copy, which holds no folder rules or stamps, refuses every writer policy with `folder_rules_unseeded`. These refusals are
+pinned in `test/engine-parity/c1-remote-links.test.ts` (the untranslatable-policy cases and the seeded-copy case).
 
-An OAuth client writer (the HTTP transport) can use these reads: `readWriterSlugFence` reads its stored
-client's bound or delegated slug prefixes, and `readOAuthClientWriteGrant` serves its stored write grant
-([oauth-clients.md](oauth-clients.md)). The writer policy must still match one of the supported forms above.
+Any other policy text (text that is not the one-identity record form the store models) also refuses
+`engine_capability_missing` before any read. In TypeScript only the links effect (`src/core/persistence/effect-links.ts`)
+calls this member.
+
+The addon also has two store calls that no TypeScript code calls: `brain.readPageHiddenFromWriter` (the last read row in
+the table above) and `brain.readSlugFolderRules` ([page-mutation-reads.md](page-mutation-reads.md)). They exist in the Rust
+store (`remote_links.rs`, `page_mutation_reads.rs`) and in the napi families, but no `src/core/rust-engine` adapter wraps
+them and no `BrainEngine` method reaches them. So a labelled-only writer refuses `engine_capability_missing` as listed
+above. On PGLite and Postgres, `test/access-labelled-only.test.ts` pins the labelled-only page-write refusal
+`access_labelled_only_unnamed`, and `test/owner-remote-private-writes-gst2091.test.ts` pins the owner's soft-deleted private
+page. Neither test runs a Rust arm.
+
+An OAuth client writer (the HTTP transport) cannot write to a Rust brain yet (named limit OAUTH-PUT-1). The submission
+stops at `readOAuthClientWriteGrant` (`src/core/persistence/authority.ts`), which the Rust engine does not serve: the
+caller gets "This brain's engine does not support readOAuthClientWriteGrant yet (it needs the persistence_journal
+capability), so nothing ran." `readWriterSlugFence` also refuses an `oauth_client` with `engine_capability_missing`
+([page-visibility.md](page-visibility.md)). PGLite and Postgres read the stored client's grant and its bound or
+delegated slug prefixes. Test: `test/engine-parity/c1-effect-pass-served.test.ts`.

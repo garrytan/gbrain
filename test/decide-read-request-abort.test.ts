@@ -112,6 +112,11 @@ const MOVED_CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   listOpenLoops: (e) => e.listOpenLoops(),
   readEntityOpenLoops: (e) => e.readEntityOpenLoops('people/a', 'default', 10),
   countOpenLoopsByCounterpartyEmail: (e) => e.countOpenLoopsByCounterpartyEmail('default', ['a@example.com'], 'unanswered_inbound'),
+  // Journal-lane moves: the canonical take and timeline row edits and the valid-time advisory read.
+  deleteCanonicalTakeRows: (e) => e.deleteCanonicalTakeRows(1, [1]),
+  deleteCanonicalTimelineRows: (e) => e.deleteCanonicalTimelineRows(1, '[]'),
+  refreshCanonicalTimelineDetails: (e) => e.refreshCanonicalTimelineDetails(1, '[]'),
+  readValidTimeAdvisoryRow: (e) => e.readValidTimeAdvisoryRow('default', 'notes/example'),
 };
 
 test('every moved member that routes through the abort check has a case', () => {

@@ -1,6 +1,7 @@
 /**
- * The cycle-lock members the import path takes (BrainEngine acquireCycleLock, refreshCycleLock, releaseCycleLock), served from the
- * store's `gbrain_cycle_locks` rows, and job admission (BrainEngine admitJob) from its `minion_jobs` rows (rust/docs/store/jobs.md).
+ * The cycle-lock members the import path takes (BrainEngine acquireCycleLock, refreshCycleLock, releaseCycleLock) and the page
+ * embedding lease (take, renew, releasePageEmbeddingLease), served from the store's `gbrain_cycle_locks` rows, and job admission
+ * (BrainEngine admitJob) from its `minion_jobs` rows (rust/docs/store/jobs.md).
  * Timestamps cross the binding as ISO strings and come back as `Date`s, as PGLite returns them.
  */
 import type { BrainEngine } from '../../engine.ts';
@@ -25,6 +26,26 @@ export const refreshCycleLock: StoreMember<[lockId: string, opts: HolderOpts & {
 
 export const releaseCycleLock: StoreMember<[lockId: string, opts: HolderOpts], boolean> = (brain, lockId, opts) =>
   storeCall({ member: 'releaseCycleLock' }, () => brain.releaseCycleLock(lockId, opts));
+
+type LeaseTake = Parameters<BrainEngine['takePageEmbeddingLease']>[1];
+type LeaseRenew = Parameters<BrainEngine['renewPageEmbeddingLease']>[1];
+type LeaseRelease = Parameters<BrainEngine['releasePageEmbeddingLease']>[1];
+
+/**
+ * The page embedding lease (page-embedding-lease.ts): an `embed-page:<page id>` row the store fences on its token alone,
+ * taking over an expired row with no steal grace. Inside a transaction the clone hands the transaction's store, so a
+ * renew there is one statement of that transaction, on its clock, dropped on rollback.
+ */
+export const takePageEmbeddingLease: StoreMember<[leaseId: string, opts: LeaseTake], boolean> = (brain, leaseId, opts) =>
+  storeCall({ member: 'takePageEmbeddingLease' }, () => brain.takePageEmbeddingLease(leaseId, opts));
+
+export const renewPageEmbeddingLease: StoreMember<[leaseId: string, opts: LeaseRenew], boolean> = (brain, leaseId, opts) =>
+  storeCall({ member: 'renewPageEmbeddingLease' }, () => brain.renewPageEmbeddingLease(leaseId, opts));
+
+/** Void, as on PGLite and Postgres: the store's unit answer (null) is not passed on. */
+export const releasePageEmbeddingLease: StoreMember<[leaseId: string, opts: LeaseRelease], void> = async (brain, leaseId, opts) => {
+  await storeCall({ member: 'releasePageEmbeddingLease' }, () => brain.releasePageEmbeddingLease(leaseId, opts));
+};
 
 export const countOauthAccessTokens: StoreMember<[from: number, to: number | null], number> = async (brain, from, to) =>
   Number(await storeCall({ member: 'countOauthAccessTokens' }, () => brain.countOauthAccessTokens(from, to)));

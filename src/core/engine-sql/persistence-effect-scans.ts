@@ -14,10 +14,12 @@ import type { LegacyUnscopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 /**
- * `readRequestEffects`, every kind: $1 request id. The text `publicEffectsForRequest` (persistence/effect-journal.ts) has always
- * sent, with the kind order pinned to `COLLATE "C"` so it never follows the database's locale.
+ * `readRequestEffects`, default mode: $1 request id. Keep the existing typed statement
+ * and its byte-order collation unchanged; public receipt mode has its own original text below.
  */
 export const REQUEST_EFFECTS_SQL = 'SELECT kind,state,error_code,outcome,recovery IS NOT NULL AS recovering FROM persistence_effects WHERE request_id=$1::uuid ORDER BY kind COLLATE "C"';
+/** The public receipt helper's original uncollated order, kept separate from the existing typed default. */
+export const PUBLIC_REQUEST_EFFECTS_SQL = 'SELECT kind,state,error_code,outcome,recovery IS NOT NULL AS recovering FROM persistence_effects WHERE request_id=$1::uuid ORDER BY kind';
 
 /** `readRequestEffects`, the Git effect: $1 request id. The text `gitReceiptState` (persistence/effect-journal.ts) has always sent. */
 export const REQUEST_GIT_EFFECT_SQL = `SELECT state,error_code,outcome,recovery IS NOT NULL AS recovering FROM persistence_effects WHERE request_id=$1::uuid AND kind='git' ORDER BY id DESC LIMIT 1`;
@@ -29,12 +31,12 @@ export interface RequestEffectState { kind: string; state: string; error_code: s
  * The effects of journal request `requestId` as its receipt reads them, in kind order, or only its Git effect when
  * `kind` is `'git'` (`gitReceiptState`). A request id that is not a uuid refuses, as `::uuid` does.
  */
-export async function readRequestEffects(exec: LegacyUnscopedRead, requestId: string, kind?: 'git'): Promise<RequestEffectState[]> {
+export async function readRequestEffects(exec: LegacyUnscopedRead, requestId: string, kind?: 'git' | 'public'): Promise<RequestEffectState[]> {
   if (kind === 'git') {
     const rows = await exec.executeRaw<Omit<RequestEffectState, 'kind'>>(REQUEST_GIT_EFFECT_SQL, [requestId]);
     return rows.map(row => ({ kind: 'git', ...row }));
   }
-  return exec.executeRaw<RequestEffectState>(REQUEST_EFFECTS_SQL, [requestId]);
+  return exec.executeRaw<RequestEffectState>(kind === 'public' ? PUBLIC_REQUEST_EFFECTS_SQL : REQUEST_EFFECTS_SQL, [requestId]);
 }
 
 /** The predicate up to the failed effect's error code, which `embeddingCandidateWhere` and `embeddingCandidateFragment` close with the never-retried list. */
@@ -115,4 +117,51 @@ export const CLAIMABLE_EFFECT_SQL = `SELECT e.* FROM persistence_effects e
 export async function selectClaimableEffect<R = Record<string, unknown>>(exec: LegacyUnscopedRead, hostId: string, deadOwners: readonly string[]): Promise<R | null> {
   const [row] = await exec.executeRaw<R>(CLAIMABLE_EFFECT_SQL, [hostId, [...deadOwners]]);
   return row ?? null;
+}
+
+export interface LinkEffectState { state: string; outcome: Record<string, unknown> | null }
+export const LINK_EFFECT_STATES_SQL = "SELECT state,outcome FROM persistence_effects WHERE kind='links' AND request_id=ANY($1::uuid[])";
+export function readLinkEffectStates(exec: Pick<LegacyUnscopedRead, 'executeRaw'>, requestIds: readonly string[]): Promise<LinkEffectState[]> {
+  return requestIds.length ? exec.executeRaw<LinkEffectState>(LINK_EFFECT_STATES_SQL, [[...requestIds]]) : Promise.resolve([]);
+}
+
+/**
+ * `listGatedMirrorRequests`: $1 host id, $2 the parked target `[{"error_code": gate}]` as JSON text, $3 the error codes a
+ * parked target may carry. The text `resumeGatedMirrors` (persistence/segmented-mirror-gate.ts) has always sent.
+ */
+export const GATED_MIRROR_REQUESTS_SQL = `SELECT DISTINCT r.id::text AS id,r.source_id,r.request_id::text AS request_id FROM persistence_effects e
+       JOIN persistence_requests r ON r.id=e.request_id JOIN persistence_worktrees w ON w.id=e.worktree_id
+       WHERE e.kind='withdrawal-mirror' AND e.state='failed' AND e.error_code='targets_parked' AND w.owner_host_id=$1::uuid
+       AND e.data->'parked' @> $2::text::jsonb
+       AND NOT EXISTS (SELECT 1 FROM persistence_effects o CROSS JOIN LATERAL jsonb_array_elements(COALESCE(o.data->'parked','[]'::jsonb)) AS p(target)
+         WHERE o.request_id=e.request_id AND o.state<>'committed' AND COALESCE(p.target->>'error_code','')<>ALL($3::text[]))
+       LIMIT 100`;
+
+/** One journal request whose withdrawal mirror waits only on the segmented writer gate (`listGatedMirrorRequests`). */
+export interface GatedMirrorRequest { id: string; source_id: string; request_id: string }
+
+/**
+ * Up to 100 requests on worktrees host `hostId` owns whose failed withdrawal mirror parked a target under `gateCode`,
+ * and whose every effect that is not committed parked only targets carrying one of `allowedCodes`. A host id that is
+ * not a uuid refuses, as `::uuid` does.
+ */
+export function listGatedMirrorRequests(exec: Pick<LegacyUnscopedRead, 'executeRaw'>, hostId: string, gateCode: string, allowedCodes: readonly string[]): Promise<GatedMirrorRequest[]> {
+  return exec.executeRaw<GatedMirrorRequest>(GATED_MIRROR_REQUESTS_SQL, [hostId, JSON.stringify([{ error_code: gateCode }]), [...allowedCodes]]);
+}
+
+/**
+ * `listEffectRecoveries`: $1 host id, $2 the effect id to read after (null for the start), $3 the row limit. The text
+ * `selectEffectRecoveries` (persistence/effect-recovery-scan.ts) has always sent.
+ */
+export const EFFECT_RECOVERIES_SQL = `SELECT e.* FROM persistence_effects e
+    JOIN persistence_worktrees w ON w.id=e.worktree_id
+    WHERE e.recovery IS NOT NULL AND w.owner_host_id=$1::uuid AND e.next_attempt_at<=now()
+      AND ($2::bigint IS NULL OR e.id>$2::bigint) ORDER BY e.id LIMIT $3`;
+
+/**
+ * The due effects holding a recovery record on a worktree host `hostId` owns, after effect id `after`, in id order, at
+ * most `limit`. A host id that is not a uuid, or an `after` that is not a bigint, refuses as its cast does.
+ */
+export function listEffectRecoveries<R = Record<string, unknown>>(exec: Pick<LegacyUnscopedRead, 'executeRaw'>, hostId: string, after: string | null, limit: number): Promise<R[]> {
+  return exec.executeRaw<R>(EFFECT_RECOVERIES_SQL, [hostId, after, limit]);
 }

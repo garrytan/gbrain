@@ -66,6 +66,7 @@ import { commitThroughDoor, doorCommitLanded, doorMarker, replayAfterDoorCommit,
 import { captureGitHeadPins } from './effect-git.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
+import { keepCapabilityRefusal } from './capability-refusals.ts';
 
 interface PreparedMutationBase {
   sourceExclusive?: boolean;
@@ -434,7 +435,10 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
     await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(effectiveError) ? 'database_contention' : 'revision_changed_repreparing');
     return (await getWriteRequestById(engine, row.id))!;
   }
-  return engine.transaction(tx => completeWrite(tx, row, failureState(failure.code), {}, failure));
+  const terminal = await engine.transaction(tx => completeWrite(tx, row, failureState(failure.code), {}, failure));
+  // C1 A1: the caller in this process gets the capability refusal back with its label (capability-refusals.ts).
+  keepCapabilityRefusal(engine, terminal, adoption?.error ?? effectiveError);
+  return terminal;
 }
 
 /**
@@ -593,11 +597,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       }
       // Recheck after native exclusion, before reserving or touching any sink.
       // A terminal receipt may still own unresolved physical cleanup.
-      const blocked = await engine.executeRaw(`SELECT 1 FROM persistence_requests
-        WHERE worktree_id=$1::uuid AND id<>$2::uuid AND recovery IS NOT NULL
-        UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL LIMIT 1`,
-      [row.worktree_id, row.id]);
-      if (blocked.length) {
+      if (await engine.worktreeRecoveryBlocked(row.worktree_id, row.id)) {
         await releaseUnpublishedClaim(engine, row, 'recovery_required');
         return (await getWriteRequestById(engine, row.id))!;
       }
@@ -679,7 +679,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
     const done = await publicationTransaction(engine, async tx => {
       await declarePublication(tx);
       const liveBinding = await guardOwnership(tx, row, hostId);
-      if (prepared.sourceExclusive && !prepared.exclusiveSources?.length) await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [row.source_id]);
+      if (prepared.sourceExclusive && !prepared.exclusiveSources?.length) await tx.lockPublicationSource(row.source_id);
       if (prepared.exclusiveSources?.length) await lockCoreSources(tx, prepared.sourceExclusive ? [row.source_id, ...prepared.exclusiveSources] : prepared.exclusiveSources);
       if (binding && String(liveBinding?.owner_epoch) !== String(binding.owner_epoch)) throw opError('owner_unavailable', 'Owner epoch changed before publication.',
         `Source ${row.source_id}'s canonical owner changed (a transfer or re-claim) after request ${row.request_id} was prepared, so this host published nothing for it. Inspect the owner and the request before resubmitting; do not claim or transfer the source to push this write through.`,
@@ -689,9 +689,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       await lockCounters(tx, ['brain', principalKey(requestPrincipal(row)), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])]);
       // A file publication stamps `publication_started` on the row lock it takes anyway; the stamp lives and dies
       // with this transaction either way (control.ts reads a rolled-back stamp as "never started").
-      const [current] = await tx.executeRaw<WriteRequest>(recovery
-        ? 'UPDATE persistence_requests SET publication_started=true WHERE id=$1::uuid RETURNING *'
-        : 'SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [row.id]);
+      const current = recovery ? await tx.startWriteRequestPublication(row.id) : await tx.lockWriteRequestForPublication(row.id);
       if (!current || current.execution_token !== row.execution_token || current.state !== 'running') throw opError('write_claim_lost', 'Execution claim changed before publication.',
         `Another worker took over request ${row.request_id} (its execution claim expired or was reassigned) before this attempt published, so this attempt wrote nothing and the current holder decides the outcome. Inspect the request rather than resubmitting it.`,
         { fix: requestFix(row) });

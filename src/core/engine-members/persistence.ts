@@ -4,13 +4,13 @@ import type { IdleProbeRow, IdleProbeSpec } from '../engine-sql/persistence-idle
 import type { EffectClaim, MirrorGateRow } from '../engine-sql/persistence-effect-worker.ts';
 import type { NoopSettleCandidate, NoopSettleCandidateSpec, NoopSettledRow, NoopSettleWindow } from '../engine-sql/persistence-embedding-noop-settle.ts';
 import type { FenceHoldRow } from '../engine-sql/fence-holds.ts';
-import type { WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts';
+import type { HeldHitQuery, HeldHitRow, WithdrawalEffectsSpec } from '../engine-sql/persistence-journal.ts';
 import type { TopologyChangeInsert } from '../engine-sql/persistence-claims.ts';
 import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../engine-sql/persistence-claims.ts';
-import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary } from '../engine-sql/applied-watermark-reads.ts';
+import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary, SourceMovementBinding, SourceMovementRows } from '../engine-sql/applied-watermark-reads.ts';
 import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
 import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claims.ts';
-import type { ReceiptBudget } from '../engine-sql/persistence-housekeeping.ts';
+import type { ReceiptBudget, ReservationWindowRow, TrueUpCandidate, TrueUpReservation } from '../engine-sql/persistence-housekeeping.ts';
 import type { LocalWriterListRow, LocalWriterRotation } from '../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../engine-sql/persistence-journal.ts';
 import type { GitHoldRecordsQuery, GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
@@ -29,12 +29,14 @@ import type { ManagedRootBindingRow, PersistenceTable } from '../engine-sql/conn
 import type { WriteContextInput, WriteContextResult } from '../engine-sql/transaction-settings.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import type { CounterColumn } from '../engine-sql/writer-release.ts';
-import type { SegmentedGateEvidenceRow } from '../engine-sql/writer-versions.ts';
+import type { SegmentedGateEvidenceRow, WriterVersionRow } from '../engine-sql/writer-versions.ts';
+import type { ActiveWorktreeRefreshRow, BlockingEffectRow, OnboardingSourceRow, WriterDiagnosticRows, WriterStatusRows } from '../engine-sql/writer-status.ts';
+import type { ParkedGroupRow, StalledCatchupRow } from '../engine-sql/doctor-persistence.ts';
 import type { TerminalIntentCompaction } from '../engine-sql/persistence-journal.ts';
 
 import type { WriteRequestGroupInsert, WriteCancellation, WriteCancelResult, WriteRequestListFilter } from '../engine-sql/persistence-journal.ts';
 
-import type { OverdueHoldKind } from '../engine-sql/persistence-owner-scans.ts';
+import type { OverdueHoldKind, OverdueHoldLock } from '../engine-sql/persistence-owner-scans.ts';
 
 import type { GenerationActivationRow, GenerationAttemptCount, GenerationLedgerRow, GenerationRowKey, GenerationValveRow, HeldGenerationInputRow, HeldInputRow, LiveGenerationRow } from '../engine-sql/derived-generations.ts';
 import type { GenerationActivationRecord, GenerationActivationState, GenerationOrphanRow, PendingGenerationMemberRow } from '../engine-sql/generation-activations.ts';
@@ -44,6 +46,10 @@ import type { GenerationRepairFilter, HeldGenerationListRow, SourceIncarnationLi
 import type { IncompleteSyncReceiptSpec, OpenPassWorkSpec, IncompleteSyncReceiptRow } from '../engine-sql/checkpoint-validation.ts';
 
 export interface PersistenceMembers {
+  readLiveSlugAliases(sourceId: string, targets: readonly string[]): Promise<import('../engine-sql/link-endpoints.ts').LiveSlugAlias[]>;
+  /** Live origin endpoints plus missing or explicitly foreign targets; only origin rows carry the UTC update fence. */
+  listLinkEndpointPages(sourceId: string, slugs: readonly string[], crossSourceSlugs: readonly string[]): Promise<import('../engine-sql/link-endpoints.ts').LinkEndpointPage[]>;
+
   recordRenameAlias(sourceId: string, oldSlug: string, newSlug: string): Promise<void>;
   readGraduationGateRow(opts?: { withRunSetting?: boolean }): Promise<GraduationGateRow | null>;
   probeIdleWork(spec: IdleProbeSpec, opts?: { signal?: AbortSignal; lane?: ReservedConnection; direct?: boolean }): Promise<IdleProbeRow | null>;
@@ -55,6 +61,12 @@ export interface PersistenceMembers {
   requeueEffectRow(claim: EffectClaimRef & { dataJson: string; reason: string | null; delayMs: number }): Promise<void>;
   parkEffectRow(claim: EffectClaimRef & { dataJson: string }): Promise<void>;
   readMirrorGateRows(requestIds: readonly string[]): Promise<MirrorGateRow[]>;
+  /** Whether one of these requests has a target parked under `code` that its committed withdrawal mirror re-arms (`hasRearmableTargets`). */
+  hasRearmableTargets(requestIds: readonly string[], code: string): Promise<boolean>;
+  /** Up to 100 requests on worktrees `hostId` owns whose parked mirror waits only on `gateCode` (`resumeGatedMirrors`). */
+  listGatedMirrorRequests(hostId: string, gateCode: string, allowedCodes: readonly string[]): Promise<import('../engine-sql/persistence-effect-scans.ts').GatedMirrorRequest[]>;
+  /** The due effects with a recovery record on worktrees `hostId` owns, after effect id `after`, in id order (`selectEffectRecoveries`). */
+  listEffectRecoveries<R = Record<string, unknown>>(hostId: string, after: string | null, limit: number): Promise<R[]>;
   probeNoopEmbeddingSettle(from: string): Promise<boolean>;
   lockNoopEmbeddingWindow(spec: { from: string; limit: number }): Promise<NoopSettleWindow>;
   readNoopEmbeddingCandidates(spec: NoopSettleCandidateSpec): Promise<NoopSettleCandidate[]>;
@@ -75,11 +87,20 @@ export interface PersistenceMembers {
   readWriteWatermarkRow(sourceId: string): Promise<WriteWatermarkRow>;
   readSourceCheckoutRoot(sourceId: string, hostId: string | null): Promise<SourceCheckoutRoot | null>;
   readUnembeddedPageSummary(sourceId: string, column: string): Promise<UnembeddedPageSummary>;
+  readSourceMovementRows(binding: SourceMovementBinding): Promise<SourceMovementRows>;
+  readLiveSyncJobId(sourceId: string): Promise<number | null>;
   expireStaleWriteClaims(expiry: ClaimExpiry, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<void>;
   hasClaimableWrite(hostId: string, excludeRoots: string[], opts?: { priority?: boolean | null; signal?: AbortSignal }): Promise<boolean>;
   selectClaimableWrite<R = Record<string, unknown>>(spec: ClaimHeadSpec): Promise<R | null>;
   listHostConsumerRows(hostId: string, opts?: { signal?: AbortSignal; direct?: boolean }): Promise<ConsumerRowRead[]>;
   stampWorktreeHeartbeats(hostId: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  /** `{ id, sequence, compacted }` of up to `limit` requests after sequence `after`, in sequence order (the compacted-reservation sweep). */
+  listReservationsAfter(after: string, limit: number): Promise<ReservationWindowRow[]>;
+  // The settlement-time true-up (persistence/receipt-true-up.ts; engine-sql/persistence-housekeeping.ts). Non-uuid ids refuse, as `::uuid[]` does.
+  /** The terminal requests among `ids`, with their effect bytes (text) and whether an effect is unsettled; in no fixed order. */
+  listTrueUpRequests(ids: readonly string[]): Promise<TrueUpCandidate[]>;
+  /** Shrinks each request still as it was read to `kept`, gives the bytes back to its counters (clamped at zero); the bytes given back, as text. */
+  trueUpReservations(rows: readonly TrueUpReservation[]): Promise<string>;
   readReceiptBudget(retentionKey: string, floorDays: number): Promise<ReceiptBudget>;
   listCompactableReceipts<R = Record<string, unknown>>(retentionDays: number): Promise<R[]>;
   readIncompleteSyncReceipt(spec: IncompleteSyncReceiptSpec): Promise<string | null>;
@@ -112,8 +133,14 @@ export interface PersistenceMembers {
   listGenerationOrphanCandidates(sourceIds: readonly string[], kind: string | null): Promise<GenerationOrphanRow[]>;
   listGenerationSourceIncarnations(sourceIds: readonly string[]): Promise<SourceIncarnationListRow[]>;
   listOverdueHeldWrites<R = Record<string, unknown>>(hostId: string, maxWaitMs: number, hold: OverdueHoldKind, opts?: { signal?: AbortSignal }): Promise<R[]>;
+  /** The refresh-barrier wait limit in ms (`persistence.refresh_barrier_max_wait_ms` when a positive integer of at most 15 digits, else 900000). */
+  readRefreshBarrierMaxWaitMs(opts?: { signal?: AbortSignal }): Promise<number>;
+  /** In the expiry's transaction: whether the scanned hold still stands, locking what the completion depends on. */
+  lockOverdueHold(q: OverdueHoldLock): Promise<boolean>;
   listOwnerRecoveryHeads<R = Record<string, unknown>>(hostId: string, excluded: readonly string[], opts?: { signal?: AbortSignal; direct?: boolean }): Promise<R[]>;
   listSourceLastCommits(sourceIds: readonly string[]): Promise<{ last_commit: string | null }[]>;
+  /** The interrupted refreshes of worktrees `hostId` owns, `syncing` last, oldest first, at most 16, each with `stale` once it has not moved for `budgetMs`. */
+  listResumableRefreshes<R = Record<string, unknown>>(hostId: string, budgetMs: number): Promise<R[]>;
   writerReleaseStore(): Promise<import('../engine-sql/writer-release.ts').WriterReleaseStore>;
   groupPublishStore(): Promise<import('../engine-sql/group-publish-store.ts').GroupPublishStore>;
   listWriteRequestsByRequestIds(requestIds: readonly string[]): Promise<WriteRequest[]>;
@@ -132,6 +159,7 @@ export interface PersistenceMembers {
   /** Replace a local writer on the caller's transaction: lock the old row, insert the next one, revoke the old one. False, nothing written, when the old row holds another lane or credential. */
   rotateLocalWriterRow(rotation: LocalWriterRotation): Promise<boolean>;
   readGitHoldRecords<R = Record<string, unknown>>(opts?: GitHoldRecordsQuery): Promise<Array<{ record: R }>>;
+  /** The held-file summary rows of unarchived sources' current incarnations with a held file, by source id; null reads every source. */
   readGitHoldRetryRequest(fingerprint: string): Promise<Array<{ paths?: unknown }> | null>;
   readGitHoldReportInputs(sourceId: string, fingerprint: string): Promise<GitHoldReportInputs>;
   lockGitHoldSummary(sourceId: string, incarnation: string): Promise<number>;
@@ -169,6 +197,10 @@ export interface PersistenceMembers {
   // Write-journal statements (engine-sql/persistence-journal.ts): the text journal.ts, limits.ts and held-reads.ts sent through executeRaw.
   /** The journal limit config rows, then one row with a null key: the largest page stored in segments, or 'unindexed'. */
   readJournalLimitRows(): Promise<Array<{ key: string | null; value: string | null }>>;
+  /** The current-incarnation hold rows (`record`, page `revision`) naming these page ids, in fingerprint order. */
+  readHeldPageRows<R = Record<string, unknown>>(pageIds: string[]): Promise<Array<{ record: R; revision: string | null }>>;
+  /** The holds naming a read's hit pages (`record`, page `revision`) in fingerprint order, then one row with how many held files could affect the read (stampHeldHits). */
+  readHeldHitRows<R = Record<string, unknown>>(query: HeldHitQuery): Promise<Array<HeldHitRow<R>>>;
   /** The source's purge epoch as stored, which every fact purge bumps, or null for an unknown source (SQL in engine-sql/sync-reason-reads.ts). */
   readSourcePurgeEpoch(sourceId: string): Promise<string | number | null>;
   /** The request a principal admitted under `requestId` (a uuid), or null. */
@@ -199,6 +231,14 @@ export interface PersistenceMembers {
   stampWriteClaim(id: string, token: string, leaseMs: number, phaseJson: string): Promise<ClaimedWriteRow | null>;
   /** Request `id` locked FOR UPDATE until the transaction ends, or null. */
   lockWriteRequest(id: string): Promise<WriteRequest | null>;
+  /** Whether worktree `worktreeId` holds a recovery on a request other than `excludeId` or on an effect (coordinator.ts publishMutation's recheck before it publishes). */
+  worktreeRecoveryBlocked(worktreeId: string, excludeId: string): Promise<boolean>;
+  /** Locks source `sourceId` FOR UPDATE until the transaction ends (a source-exclusive publication); a store that runs one write transaction at a time takes no lock. */
+  lockPublicationSource(sourceId: string): Promise<void>;
+  /** Request `id` locked FOR UPDATE until the transaction ends, or null (the row a publication checks before it writes). */
+  lockWriteRequestForPublication(id: string): Promise<WriteRequest | null>;
+  /** Marks request `id` publication_started and returns the stamped row, or null for an unknown id (a recovery's publication). */
+  startWriteRequestPublication(id: string): Promise<WriteRequest | null>;
   /** Records a request's terminal state and releases its counters; null when the result exceeds its reservation. */
   completeWriteRow(completion: WriteCompletion): Promise<CompletedWriteRow | null>;
   /** The requests with these ids, locked FOR UPDATE until the transaction ends, in id order (a purge's cancel of the writes holding a staging). */
@@ -222,9 +262,19 @@ export interface PersistenceMembers {
   deleteProjectionJob(job: ProjectionJobRef): Promise<void>;
   /**
    * The effects of journal request `requestId` as its receipt reads them (state, error code, outcome, whether a recovery
-   * is open), in kind order, or only its Git effect when `kind` is `'git'`. A non-uuid request id refuses.
+   * is open), in kind order, or only its Git effect when `kind` is `'git'`. `public` preserves the public helper's uncollated SQL ordering. A non-uuid request id refuses.
    */
-  readRequestEffects(requestId: string, kind?: 'git'): Promise<RequestEffectState[]>;
+  readLinkEffectStates(requestIds: readonly string[]): Promise<import('../engine-sql/persistence-effect-scans.ts').LinkEffectState[]>;
+  readRequestEffects(requestId: string, kind?: 'git' | 'public'): Promise<RequestEffectState[]>;
+  // A parked-effect retry's reads (engine-sql/effect-retry.ts). Non-uuid ids refuse, as `::uuid` does.
+  /** Request row `id` of the source, or null. */
+  readSourceRequestById(sourceId: string, id: string): Promise<import('../persistence/model.ts').WriteRequest | null>;
+  /** At most two request rows of the source admitted under client request id `requestId` (two: the id is ambiguous). */
+  listSourceRequestsByRequestId(sourceId: string, requestId: string): Promise<import('../persistence/model.ts').WriteRequest[]>;
+  /** The effects of request row `requestRowId` a retry tracks, in kind order (engine-sql/effect-retry.ts RETRY_TRACKED_EFFECTS_SQL). */
+  listRetryTrackedEffects(requestRowId: string, parkedOnly: boolean, failedCodes: readonly string[]): Promise<import('../persistence/effect-model.ts').PersistenceEffect[]>;
+  /** Effect row `id`, row-locked for the caller's transaction, or null. */
+  lockEffectRow(id: string | number): Promise<import('../persistence/effect-model.ts').PersistenceEffect | null>;
   /**
    * Extends an effect claim's lease by 2 minutes; true while it is running under the token with no recovery. `direct`
    * runs it on the Postgres direct lane (`executeRawDirect`), outside any pooled transaction.
@@ -251,6 +301,29 @@ export interface PersistenceMembers {
   setWriteContext(input: WriteContextInput): Promise<WriteContextResult>;
   /** Every writer the segmented-storage gate saw in the last `days` (requests, ingest log, consumers), grouped with its mark, newest first. */
   readSegmentedGateEvidence(days: number): Promise<SegmentedGateEvidenceRow[]>;
+
+  // The reads of `gbrain sources writer status` (engine-sql/writer-status.ts, engine-sql/doctor-persistence.ts,
+  // engine-sql/writer-versions.ts). Each statement is the text its caller always sent, byte for byte.
+  /**
+   * The writer diagnostics row sets: worktrees, counters, blockers (a running claim not updated since `abandonedCutoff`
+   * reads abandoned), the outstanding queue, the unsettled effects (with their Git effects that hold a head pin), the
+   * recorded failures other than `excludedOrigins`, and the outstanding or recovering `fast_import_head` requests.
+   */
+  readWriterDiagnosticRows(abandonedCutoff: string | null, excludedOrigins: readonly string[]): Promise<WriterDiagnosticRows>;
+  /** The source bindings (one source, or all) with `hostId`'s root and Git durability, and the stopped retire requests. */
+  readWriterStatusRows(hostId: string | null, sourceId: string | null): Promise<WriterStatusRows>;
+  /** The active sources (one, or all) the onboarding preflight reads, by id. */
+  listOnboardingSources(sourceId: string | null): Promise<OnboardingSourceRow[]>;
+  /** Effects that keep the brain from quiescing (queued or running unless `recoveringOnly`, or recovering), by id; at most `limit`. */
+  listBlockingEffectRows(sourceId: string | null, limit: number, recoveringOnly: boolean): Promise<BlockingEffectRow[]>;
+  /** The active worktree refreshes (of the source's worktree, or all), oldest first, with each worktree's owner and deferred writes. */
+  listActiveWorktreeRefreshRows(sourceId: string | null): Promise<ActiveWorktreeRefreshRow[]>;
+  /** Queued writer_busy effects per source (of `sourceIds`, or all): how many waited longer than `stallMs`, since when, and the most retries. */
+  listStalledCatchupRows(sourceIds: string[] | null, stallMs: number): Promise<StalledCatchupRow[]>;
+  /** Parked Git targets per source (of `sourceIds`, or all), error code and former binding. */
+  listParkedGroupRows(sourceIds: string[] | null): Promise<ParkedGroupRow[]>;
+  /** The latest admitter and consumer version per host and principal across all retained requests, newest first; at most `limit`. */
+  listWriterVersions(limit: number): Promise<WriterVersionRow[]>;
 
   // The connect gate's persistence reads (engine-sql/connect-gate.ts): table probes, managed roots, graduation, retired epochs.
   /** Whether persistence table `table` exists (a brain before the persistence migrations has none). */
