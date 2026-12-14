@@ -20,6 +20,20 @@ export const listPageTrustTiersByKey: Member<'listPageTrustTiersByKey'> = async 
   return rows.map(r => ({ id: Number(r.id), source_id: r.source_id, slug: r.slug, trust_tier: r.trust_tier ?? null }));
 };
 
+/**
+ * The source, slug and stored type of each listed page by id, deleted or not, once each and in id order, as
+ * engine-sql/trust-tier-reads.ts listPageRefsByIds answers; an unknown id answers nothing. A non-integer id refuses
+ * (the SQL casts it to bigint).
+ */
+export const listPageRefsByIds: Member<'listPageRefsByIds'> = async (brain, ids) => {
+  if (ids.length === 0) return [];
+  const wanted = [...new Set(ids.map(Number))];
+  if (!wanted.every(Number.isSafeInteger)) refuseMember('listPageRefsByIds', 'a page id that is not an integer');
+  const rows: Array<{ id: number; source_id: string; slug: string; type: string | null }> = await storeCall(
+    { member: 'listPageRefsByIds' }, () => brain.listPageRefsByIds({ ids: wanted }));
+  return rows.map(r => ({ id: Number(r.id), source_id: r.source_id, slug: r.slug, type: r.type ?? null }));
+};
+
 /** The named pages that are live. A store transaction is serialized, so the live check needs no row lock: no other write runs until it commits. */
 export const lockLivePagesByKey: Member<'lockLivePagesByKey'> = async (brain, refs) => {
   if (refs.length === 0) return [];

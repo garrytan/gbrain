@@ -24,8 +24,8 @@
  * Product gaps found while authoring (the store refuses these with `engine_capability_missing` today; the last test
  * pins the refusals so a store that starts serving them fails loudly and gains real assertions). readPageSnapshot and
  * searchKeywordPages take `excludePrivate` and judge a caller's record; the operation bodies after them still refuse:
- *  - page and list reads refuse: the get_page op stops at its first raw-SQL statement after the snapshot, and the
- *    list_pages op at `listColumnsOnly`, which the listPages adapter refuses. The search op's keyword member
+ *  - page reads refuse: the get_page op stops at its first raw-SQL statement after the snapshot. (The list_pages op
+ *    serves: its `listColumnsOnly` projection is built in TS, and a test pins its answers.) The search op's keyword member
  *    (`searchKeywordPages`) serves a caller's record; the op body after it stops at its first raw-SQL statement.
  *  - writes refuse: put_page and remember run the persistence admission path (src/core/persistence/journal.ts
  *    admitWrite), which is raw SQL the Rust engine refuses; so no remote write runs end to end on Rust yet;
@@ -536,14 +536,13 @@ describe('remote MCP access on a Rust engine', () => {
     // assertions. The refusals are the product's own typed ones (see the header comment for the product-code origin
     // of each):
     //  - reads: get_page stops at its first raw-SQL statement after the snapshot (which serves the caller record),
-    //    and list_pages at the listColumnsOnly option the listPages adapter refuses. The search op's keyword member
+    //    (list_pages serves since the listColumnsOnly projection: the next test pins its answers). The search op's keyword member
     //    serves a caller's record (its page policy judges the caller); the op body stops at its first raw-SQL call.
     //  - writes: the persistence admission path (src/core/persistence/journal.ts) is raw SQL, which the Rust engine
     //    refuses, so put_page and remember never run end to end (remember's refusal is classified `unavailable`).
     const caller = { transport: 'http', auth: httpAuth('rust', 'bob') };
     const cases: Array<[string, Record<string, unknown>, Record<string, unknown>, string]> = [
       ['get_page', { slug: OPEN.slug }, caller, 'engine_capability_missing'],
-      ['list_pages', { slug_prefix: 'notes/' }, caller, 'engine_capability_missing'],
       ['search', { query: OPEN.canary, match: 'keyword', fields: 'full', limit: 10 }, caller, 'engine_capability_missing'],
       ['put_page', { slug: 'notes/written-remote', content: '---\ntype: note\ntitle: Written\n---\n\nWritten remotely.' }, caller, 'engine_capability_missing'],
       ['remember', { fact: 'Alice likes canaryrmcpfacts', provenance: 'test' }, caller, 'unavailable'],
@@ -553,5 +552,28 @@ describe('remote MCP access on a Rust engine', () => {
       expect({ op, errored: errored(out) }).toEqual({ op, errored: true });
       expect({ op, code: codeOf(out) }).toEqual({ op, code });
     }
+  }, 120_000);
+
+  withAddon('list_pages answers each remote caller as the SQL engine does: same pages, same keys in the same order', async () => {
+    // The listColumnsOnly projection (store-members/pages.ts) feeds list_pages; the caller's page policy still narrows it.
+    const seen: Record<string, string[]> = {};
+    for (const who of ['alice', 'bob'] as const) {
+      const rustOut = await call(rust, 'list_pages', { slug_prefix: 'notes/' }, { transport: 'http', auth: httpAuth('rust', who) });
+      const pgOut = await call(pg, 'list_pages', { slug_prefix: 'notes/' }, { transport: 'http', auth: httpAuth('pglite', who) });
+      expect({ who, rust: errored(rustOut), pg: errored(pgOut) }).toEqual({ who, rust: false, pg: false });
+      // JSON.stringify keeps every key in its order, so a missing, extra or reordered key fails here, not only a different
+      // value. Each engine stamps its own write time (PGLite's clock ticks in milliseconds) and numbers its own rows, so
+      // only the digits of a timestamp string and of a row id go; the timestamp's spelling and every key stay.
+      const view = (out: ToolResult) => JSON.stringify(body(out))
+        .replace(/("(?:updated_at|updated_at_iso|created_at)":")([^"]*)"/g, (_m, head: string, ts: string) => `${head}${ts.replace(/\d/g, 'd')}"`)
+        .replace(/("id":)\d+/g, '$1<id>');
+      expect(view(rustOut)).toBe(view(pgOut));
+      seen[who] = (JSON.stringify(body(rustOut)).match(/notes\/[a-z-]+/g) ?? []).sort();
+    }
+    // Bob is denied Alice's page (readable_by) and the private page; Alice reads her own page.
+    expect(seen.bob).toContain(OPEN.slug);
+    expect(seen.bob).not.toContain(ALICE_PAGE.slug);
+    expect(seen.bob).not.toContain(PRIVATE_PAGE.slug);
+    expect(seen.alice).toContain(ALICE_PAGE.slug);
   }, 120_000);
 });

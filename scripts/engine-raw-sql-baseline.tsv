@@ -328,7 +328,7 @@ src/core/chronicle/campaign.ts	execute_raw	3
 src/core/chronicle/event-identity.ts	execute_raw	1
 src/core/chronicle/execute.ts	execute_raw	9
 src/core/chronicle/ledger-stats.ts	execute_raw	5
-src/core/chronicle/ledger.ts	execute_raw	10	#9636: add_link carries a still-pending automatic decision to its revision, read from chronicle_page_state by page; no typed engine method for the ledger exists yet
+src/core/chronicle/ledger.ts	execute_raw	9	#9636: add_link carries a still-pending automatic decision to its revision, read from chronicle_page_state by page; no typed engine method for the ledger exists yet
 src/core/chronicle/publish.ts	execute_raw	4
 src/core/chunkers/symbol-resolver.ts	execute_raw	8
 src/core/claw-test/seed-pglite.ts	driver_call	1
@@ -655,7 +655,7 @@ src/core/people/purge.ts	execute_raw	5	#9906 people candidates: new tables (v347
 src/core/people/synthesize.ts	execute_raw	4	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI; +1 deletes a label whose evidence changed while it was stored
 src/core/persistence/activation.ts	execute_raw	9
 src/core/persistence/admin-lock.ts	execute_raw	7
-src/core/persistence/administration.ts	execute_raw	8
+src/core/persistence/administration.ts	execute_raw	7
 src/core/persistence/applied-watermark.ts	execute_raw	3
 src/core/persistence/atom-maintenance.ts	execute_raw	32	GST-4061: the managed atom origin reads the newest world withdrawal of the page's claims for its run key, beside the origin's generation read; GST-4135 / #10886: reuseManagedAtomCompletion pins the page and verifies its newest managed completion, live atoms, generation items and optional pre-upgrade receipt before recording the reused completion under the new drain key and contentHash; #10922: managed_atom_delete locks sibling/rename replacement slugs and verifies live settled replacement atoms under locks (generationReplacementReady, liveGenerationReplacementReady)
 src/core/persistence/authority.ts	execute_raw	4
@@ -734,7 +734,7 @@ src/core/persistence/group-publish.ts	execute_raw	11
 src/core/persistence/held-reads.ts	execute_raw	2
 src/core/persistence/hosted-repo.ts	execute_raw	4
 src/core/persistence/housekeeping-turn.ts	execute_raw	2
-src/core/persistence/identity.ts	execute_raw	4
+src/core/persistence/identity.ts	execute_raw	3
 src/core/persistence/import-deferral.ts	execute_raw	1
 src/core/persistence/import-mutations.ts	execute_raw	3
 src/core/persistence/import-prepare.ts	execute_raw	1

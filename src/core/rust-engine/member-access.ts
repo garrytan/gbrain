@@ -462,6 +462,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPageTrustTiersByKey', 'pageAwaitsRederive',
   // v0.28.0 on a Rust brain: the belief-history coverage read the takes fence path reaches.
   'listCoveredSources',
+  // C1 read slice D: the page refs by id that quote typing and chunk reads reach (store-members/c1-carry-trust.ts).
+  'listPageRefsByIds',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */

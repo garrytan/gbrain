@@ -89,8 +89,12 @@ function childEnv(brain: Brain): Record<string, string> {
   };
 }
 
-async function cli(brain: Brain, args: string[]): Promise<Run> {
-  const proc = Bun.spawn(['bun', 'run', CLI, ...args], { cwd: root, env: childEnv(brain), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+/** Test-only additions for one child: a `bun --preload` file and extra env (the refused-setup cases below). */
+interface CliExtra { preload?: string; env?: Record<string, string> }
+
+async function cli(brain: Brain, args: string[], extra: CliExtra = {}): Promise<Run> {
+  const run = extra.preload ? ['bun', 'run', '--preload', extra.preload, CLI] : ['bun', 'run', CLI];
+  const proc = Bun.spawn([...run, ...args], { cwd: root, env: { ...childEnv(brain), ...extra.env }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { stdout, stderr, exitCode };
 }
@@ -235,6 +239,75 @@ let rustArm: 'on' | 'no-engine' = 'on';
 
 const label = (args: string[]) => args.map((a) => (a === FIXTURE ? '<fixture>' : /\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
 
+interface SetupResult { rows: Row[]; useMirror: boolean; arm: 'on' | 'no-engine' }
+
+/**
+ * Runs each setup write on the PGLite and Rust brains (`rustExtra` applies to the Rust child only), and on the mirror
+ * after each write the Rust brain completed. A PGLite or mirror failure throws: the fixture itself is broken.
+ */
+async function runSetup(set: Record<BrainName, Brain>, setup: string[][], rustExtra: CliExtra = {}): Promise<SetupResult> {
+  const rows: Row[] = [];
+  let mirrorOnly = false;
+  let arm: SetupResult['arm'] = 'on';
+  for (const args of setup) {
+    const [pg, rust] = await Promise.all([cli(set.pglite, args), cli(set.rust, args, rustExtra)]);
+    if (pg.exitCode !== 0) throw new Error(`PGLite setup ${label(args)} failed (${pg.exitCode}): ${pg.stdout}\n${pg.stderr}`);
+    if (engineMissing(rust)) { arm = 'no-engine'; rows.push({ command: label(args), state: 'no-engine', note: 'the CLI has no rust engine value' }); continue; }
+    if (rust.exitCode === 0) {
+      const mirror = await cli(set.mirror, args);
+      if (mirror.exitCode !== 0) throw new Error(`mirror setup ${label(args)} failed (${mirror.exitCode}): ${mirror.stdout}\n${mirror.stderr}`);
+    } else {
+      mirrorOnly = true;
+    }
+    const member = refusedMember(rust);
+    rows.push({ command: label(args), state: rust.exitCode === 0 ? 'equal' : member ? 'refused' : 'diverged', note: rust.exitCode === 0 ? 'ran' : member ?? rust.stdout.slice(0, 300) + rust.stderr.slice(0, 300) });
+  }
+  if (mirrorOnly && arm === 'on') rows.push(await compareHeldPages(set.rust, set.mirror));
+  return { rows, useMirror: mirrorOnly, arm };
+}
+
+/** The setup row that compares the pages the Rust brain and the mirror hold after a refused setup write. */
+const HELD_PAGES = 'pages held by the Rust brain and the mirror';
+
+/** Every page a brain holds (soft-deleted and needs_rederive-marked ones too) as sorted `source_id:slug`, read in process after the CLI exited. */
+async function heldPages(brain: Brain): Promise<string[]> {
+  if (!existsSync(brain.db)) return [];
+  if (brain.backend === 'rust') {
+    const store = await openRustStore(await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: ADDON } }), brain.db);
+    try {
+      // By id, not listPages: a listing hides pages a purge marked needs_rederive, and this inventory must not. Page ids
+      // are serial, so every page these small brains hold has an id far below the bound; one near it fails loudly.
+      const BOUND = 10_000;
+      const refs = await store.brain.listPageRefsByIds({ ids: Array.from({ length: BOUND }, (_, i) => i + 1) }) as Array<{ id: number; source_id: string; slug: string }>;
+      if (refs.some((r) => Number(r.id) > BOUND / 2)) throw new Error(`held-page inventory: a page id above ${BOUND / 2}; raise the bound`);
+      return refs.map((p) => `${p.source_id}:${p.slug}`).sort();
+    } finally {
+      await store.close();
+    }
+  }
+  const engine = new PGLiteEngine();
+  await engine.connect({ engine: 'pglite', database_path: brain.db });
+  try {
+    return (await engine.executeRaw<{ source_id: string; slug: string }>('SELECT source_id, slug FROM pages')).map((p) => `${p.source_id}:${p.slug}`).sort();
+  } finally {
+    await engine.disconnect();
+  }
+}
+
+/**
+ * After a refused setup write the mirror is the reference only when it holds exactly the pages the Rust brain holds
+ * (count and slugs). Otherwise the row is diverged: the setup test fails, and so does every read.
+ */
+async function compareHeldPages(rust: Brain, mirror: Brain): Promise<Row> {
+  const [held, mirrored] = await Promise.all([heldPages(rust), heldPages(mirror)]);
+  const pages = (n: number) => `${n} page${n === 1 ? '' : 's'}`;
+  if (held.length === mirrored.length && held.every((slug, i) => slug === mirrored[i])) {
+    return { command: HELD_PAGES, state: 'equal', note: `the Rust brain and the mirror hold the same ${pages(held.length)}` };
+  }
+  return { command: HELD_PAGES, state: 'diverged',
+    note: `the Rust brain holds ${pages(held.length)} (${held.join(', ')}), the mirror holds ${pages(mirrored.length)} (${mirrored.join(', ')})` };
+}
+
 function printTable(): void {
   const lines = ['[rust cli parity] setup:', ...setupRows.map((r) => `  ${r.command} | ${r.state}${r.note ? ` (${r.note})` : ''}`),
     '[rust cli parity] commands:', ...table.map((r) => `  ${r.command} | ${r.state}${r.note ? ` (${r.note})` : ''}`)];
@@ -250,19 +323,10 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
     brains.pglite = makeBrain('pglite');
     brains.rust = makeBrain('rust');
     brains.mirror = makeBrain('pglite', 'mirror');
-    for (const args of SETUP) {
-      const [pg, rust] = await Promise.all([cli(brains.pglite, args), cli(brains.rust, args)]);
-      if (pg.exitCode !== 0) throw new Error(`PGLite setup ${label(args)} failed (${pg.exitCode}): ${pg.stdout}\n${pg.stderr}`);
-      if (engineMissing(rust)) { rustArm = 'no-engine'; setupRows.push({ command: label(args), state: 'no-engine', note: 'the CLI has no rust engine value' }); continue; }
-      if (rust.exitCode === 0) {
-        const mirror = await cli(brains.mirror, args);
-        if (mirror.exitCode !== 0) throw new Error(`mirror setup ${label(args)} failed (${mirror.exitCode}): ${mirror.stdout}\n${mirror.stderr}`);
-      } else {
-        useMirror = true;
-      }
-      const member = refusedMember(rust);
-      setupRows.push({ command: label(args), state: rust.exitCode === 0 ? 'equal' : member ? 'refused' : 'diverged', note: rust.exitCode === 0 ? 'ran' : member ?? rust.stdout.slice(0, 300) + rust.stderr.slice(0, 300) });
-    }
+    const setup = await runSetup(brains, SETUP);
+    setupRows.push(...setup.rows);
+    useMirror = setup.useMirror;
+    rustArm = setup.arm;
   }, 600_000);
 
   afterAll(() => {
@@ -296,6 +360,12 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
         table.push({ command: label(args), state: 'no-engine', note: 'this command lost Rust engine selection' });
         throw new Error(`${label(args)}: the CLI reported an unknown Rust engine for this command although setup selected it (exit ${rust.exitCode})\n${(rust.stdout + rust.stderr).slice(0, 300)}`);
       }
+      const held = setupRows.find((r) => r.command === HELD_PAGES && r.state === 'diverged');
+      if (held) {
+        // The mirror lacks pages the Rust brain holds: no read can be compared with it.
+        table.push({ command: label(args), state: 'diverged', note: 'the mirror does not hold the pages the Rust brain holds' });
+        throw new Error(`${label(args)}: not compared, a refused setup write left different pages: ${held.note}`);
+      }
       const member = refusedMember(rust);
       if (member) {
         table.push({ command: label(args), state: 'refused', note: member });
@@ -315,6 +385,78 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       }
     }, 240_000);
   }
+});
+
+// ---- a refused setup write: the mirror must hold what the Rust brain holds ------------------------------------------
+
+/**
+ * The mirror is a fair reference only while it holds the pages the Rust brain holds. A setup write the Rust brain
+ * refused after it already wrote some pages (master keeps the pages a failed import wrote) leaves pages the mirror never
+ * got, so every read compared with the mirror would compare different data. These cases refuse a real Rust import on
+ * its Nth page write (test/helpers/rust-cli-parity-refuse-preload.ts) and check what the setup reports.
+ */
+const REFUSE_PRELOAD = join(ROOT, 'test', 'helpers', 'rust-cli-parity-refuse-preload.ts');
+const SMALL_FIXTURE_PAGES: Array<[string, string]> = [
+  ['people/aaa-example.md', '---\ntitle: Aaa Example\ntype: person\n---\nAaa Example is a person.\n'],
+  ['people/bbb-example.md', '---\ntitle: Bbb Example\ntype: person\n---\nBbb Example is a person.\n'],
+  ['companies/ccc-example.md', '---\ntitle: Ccc Example\ntype: company\n---\nCcc Example is a company.\n'],
+];
+
+describe.skipIf(!HAVE_ADDON)('a refused Rust setup write is compared with a mirror that holds the same pages', () => {
+  let saved = '';
+  let fixture = '';
+  beforeAll(() => {
+    saved = root;
+    root = mkdtempSync(join(tmpdir(), 'gb-rust-cli-parity-refused-'));
+    fixture = join(root, 'fixture');
+    for (const [path, text] of SMALL_FIXTURE_PAGES) {
+      mkdirSync(join(fixture, path, '..'), { recursive: true });
+      writeFileSync(join(fixture, path), text);
+    }
+  });
+  afterAll(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
+    root = saved;
+  });
+
+  async function refusedImport(name: string, refuseAt: number): Promise<SetupResult & { set: Record<BrainName, Brain> }> {
+    const set = { pglite: makeBrain('pglite', `${name}-pglite` as BrainName), rust: makeBrain('rust', `${name}-rust` as BrainName),
+      mirror: makeBrain('pglite', `${name}-mirror` as BrainName) } as Record<BrainName, Brain>;
+    const setup = await runSetup(set, [['import', fixture, '--no-embed', '--json']],
+      { preload: REFUSE_PRELOAD, env: { GBRAIN_TEST_PARITY_REFUSE_PUT_AT: String(refuseAt) } });
+    return { ...setup, set };
+  }
+
+  test('an import refused after it wrote a page the mirror lacks is a diverged setup row (the setup test and every read fail on it)', async () => {
+    const setup = await refusedImport('partial', 2);
+    expect(setup.useMirror).toBe(true);
+    expect(setup.rows.map((r) => r.state)).toEqual(['refused', 'diverged']);
+    expect(setup.rows[0]!.note).toBe('putPage');
+    expect(setup.rows[1]!.note).toMatch(/^the Rust brain holds 1 page \(default:\S+\), the mirror holds 0 pages \(\)$/);
+  }, 240_000);
+
+  test('a page the refused import wrote still counts when the store hides it from listings (needs_rederive)', async () => {
+    const { set } = await refusedImport('marked', 2);
+    const store = await openRustStore(await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: ADDON } }), set.rust.db);
+    try {
+      const [written] = await store.brain.listPages({ includeDeleted: true, limit: 10 }) as Array<{ id: number }>;
+      expect(written).toBeDefined();
+      await store.brain.markNeedsRederive({ table: 'pages', ids: [String(written!.id)], reason: 'parity-harness-test', hiddenNow: [] });
+      // The listing now hides the page; the held-page inventory must not.
+      expect(await store.brain.listPages({ includeDeleted: true, limit: 10 })).toEqual([]);
+    } finally {
+      await store.close();
+    }
+    const row = await compareHeldPages(set.rust, set.mirror);
+    expect([row.state, row.note.replace(/\(default:\S+\)/, '(default:<slug>)')])
+      .toEqual(['diverged', 'the Rust brain holds 1 page (default:<slug>), the mirror holds 0 pages ()']);
+  }, 240_000);
+
+  test('an import refused before it wrote any page leaves the Rust brain equal to the (empty) mirror', async () => {
+    const setup = await refusedImport('none', 1);
+    expect(setup.useMirror).toBe(true);
+    expect(setup.rows.map((r) => [r.state, r.note])).toEqual([['refused', 'putPage'], ['equal', 'the Rust brain and the mirror hold the same 0 pages']]);
+  }, 240_000);
 });
 
 // ---- whoami `shared` on brains with members, tokens and sign-in apps ----------------------------------------------
