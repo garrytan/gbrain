@@ -773,7 +773,13 @@ export function applyPageSectionEdit(
 
   const truth = page.compiled_truth ?? '';
   const truthBuf = Buffer.from(truth, 'utf8');
-  const scan = scanMarkdownSectionsSync(truthBuf, {
+  // A heading inside a citation block the caller cannot read is not one of its headings: it neither matches the
+  // target nor shows in the list of headings an unmatched edit returns. The scan sees the page with those bytes
+  // blanked (same length, same offsets); the splice and the protected ranges below use the stored bytes.
+  const hiddenRanges = remote && hiddenSources?.size ? hiddenCitationRanges(truth, hiddenSources) : [];
+  const scanBuf = hiddenRanges.length ? Buffer.from(truthBuf) : truthBuf;
+  for (const { start, end } of hiddenRanges) for (let i = start; i < end; i++) if (scanBuf[i] !== 0x0a) scanBuf[i] = 0x20;
+  const scan = scanMarkdownSectionsSync(scanBuf, {
     targetHeading: section.heading,
     skipProtectedFences: true,
     maxScanBytes,
@@ -792,7 +798,7 @@ export function applyPageSectionEdit(
 
   // A citation block the caller cannot read is protected like a fence: a section edit over it would rewrite stored
   // text the caller's view never held (a replace wipes it; the shared check refuses every mode, as for fences).
-  if (remote && hiddenSources?.size) protectedRanges.push(...hiddenCitationRanges(truth, hiddenSources));
+  protectedRanges.push(...hiddenRanges);
 
   const rep = resolveSectionReplacement(page.slug, scan, section, protectedRanges, maxGrowthBytes);
   const newTruthBuf = Buffer.concat([truthBuf.subarray(0, rep.start), rep.bytes, truthBuf.subarray(rep.end)]);
