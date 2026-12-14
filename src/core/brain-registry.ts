@@ -27,6 +27,7 @@ import { join, resolve } from 'path';
 import type { BrainEngine } from './engine.ts';
 import type { EngineConfig } from './types.ts';
 import { GBrainError } from './types.ts';
+import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 import { loadConfig, type GBrainConfig, gbrainPath } from './config.ts';
 
@@ -412,6 +413,7 @@ export class BrainRegistry {
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect(engineConfig); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
+    await recordSchemaVersionIfKnown(engine);
     return { id: HOST_BRAIN_ID, engine, config, path: null };
   }
 
@@ -429,6 +431,7 @@ export class BrainRegistry {
     if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, opts.closingWaitCapMs);
     try { await engine.connect({ ...engineConfig, poolSize: 5 } as EngineConfig & { poolSize: number }); }
     finally { if (opts?.closingWaitCapMs !== undefined) withPgliteClosingWaitCap(engine, undefined); }
+    await recordSchemaVersionIfKnown(engine);
     return {
       id: mount.id,
       engine,
