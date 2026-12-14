@@ -825,6 +825,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listOverdueHeldWrites': OOS.part5_persistence_owner_scans,
   'listOwedPurgeRecords': OOS.part5_retention_purge,
   'listOwnerRecoveryHeads': OOS.part5_persistence_owner_scans,
+  'listResumableRefreshes': OOS.part5_persistence_owner_scans,
   'listPageBeliefLifetimes': OOS.part5_belief_purge_ledger,
   'listPageFenceFactCells': OOS.part5_fence_projection,
   'listPageLinkStreams': OOS.part5_page_purge,

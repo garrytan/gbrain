@@ -139,6 +139,8 @@ export interface PersistenceMembers {
   lockOverdueHold(q: OverdueHoldLock): Promise<boolean>;
   listOwnerRecoveryHeads<R = Record<string, unknown>>(hostId: string, excluded: readonly string[], opts?: { signal?: AbortSignal; direct?: boolean }): Promise<R[]>;
   listSourceLastCommits(sourceIds: readonly string[]): Promise<{ last_commit: string | null }[]>;
+  /** The interrupted refreshes of worktrees `hostId` owns, `syncing` last, oldest first, at most 16, each with `stale` once it has not moved for `budgetMs`. */
+  listResumableRefreshes<R = Record<string, unknown>>(hostId: string, budgetMs: number): Promise<R[]>;
   writerReleaseStore(): Promise<import('../engine-sql/writer-release.ts').WriterReleaseStore>;
   groupPublishStore(): Promise<import('../engine-sql/group-publish-store.ts').GroupPublishStore>;
   listWriteRequestsByRequestIds(requestIds: readonly string[]): Promise<WriteRequest[]>;

@@ -1,5 +1,5 @@
 import type { OverdueHoldKind, OverdueHoldLock } from '../../engine-sql/persistence-owner-scans.ts';
-import { requestRow } from '../store-codec.ts';
+import { requestRow, withDates } from '../store-codec.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 /** `persistence.refresh_barrier_max_wait_ms` as the SQL reads it: `value ~ '^[1-9][0-9]{0,14}$'`, then `::double precision`, else 900000. */
@@ -49,3 +49,8 @@ export const listSourceLastCommits: StoreMember<[sourceIds: readonly string[]], 
   }
   return commits;
 };
+
+/** The interrupted refreshes of worktrees `hostId` owns (the store's `resumable` refresh read), `syncing` last, oldest first, at most 16, each with `stale`. */
+export const listResumableRefreshes: StoreMember<[hostId: string, budgetMs: number], Record<string, unknown>[]> = async (brain, hostId, budgetMs) =>
+  ((await storeCall({ member: 'listResumableRefreshes' }, () => brain.listResumableRefreshes(hostId, budgetMs))) as Record<string, unknown>[])
+    .map(row => withDates(row, ['created_at', 'updated_at', 'completed_at', 'released_at']));

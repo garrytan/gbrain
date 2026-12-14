@@ -282,7 +282,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   generation_reads_direct: ['readLiveGenerationRow', 'readGenerationRestored', 'clearTieHeldGenerationRows', 'listHeldGenerationRows'],
   generation_ledger_members: ['activateGenerationRows', 'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'countGenerationAttempt', 'clearGenerationAttempts', 'readGenerationValve', 'bumpGenerationValve', 'scrubGenerationPageRows', 'scrubGenerationTextRows', 'recordGenerationActivation', 'markGenerationActivated', 'readGenerationActivationState', 'settleGenerationMember', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations'],
   source_creation_holds_direct: ['holdPageEmbedding', 'insertSource', 'lockSourceForUpdate', 'readPageSizeRows'],
-  owner_scans_direct: ['listOverdueHeldWrites', 'listOwnerRecoveryHeads', 'listSourceLastCommits', 'readRefreshBarrierMaxWaitMs', 'lockOverdueHold'],
+  owner_scans_direct: ['listOverdueHeldWrites', 'listOwnerRecoveryHeads', 'listSourceLastCommits', 'readRefreshBarrierMaxWaitMs', 'lockOverdueHold', 'listResumableRefreshes'],
   belief_suppressions_direct: ['registerPurgeRedaction', 'releasePurgeRedactionsForField', 'readBeliefRedactions'],
   page_purge_journal_direct: ['listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes', 'redactWriteRequestRow', 'releaseTerminalBytes'],
   purge_plan_reads_direct: ['listStagingPartEdges', 'listStagingsHoldingClaim', 'purgeSubjectPageLive', 'listPurgePagesById', 'listPurgeMatchCandidates', 'listRequestsCarryingClaim'],

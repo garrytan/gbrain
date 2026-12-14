@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1557/1732
+# covered: 1558/1733
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -223,7 +223,7 @@
 # generation_reads_direct: 4/4
 # generation_ledger_members: 18/18
 # source_creation_holds_direct: 4/4
-# owner_scans_direct: 5/5
+# owner_scans_direct: 6/6
 # belief_suppressions_direct: 3/3
 # page_purge_journal_direct: 6/6
 # purge_plan_reads_direct: 6/6
@@ -1125,6 +1125,7 @@ readRefreshBarrierMaxWaitMs	owner_scans_direct	yes	2	no	yes	yes	serves
 lockOverdueHold	owner_scans_direct	yes	4	no	yes	yes	serves
 listOwnerRecoveryHeads	owner_scans_direct	yes	1	no	yes	yes	serves
 listSourceLastCommits	owner_scans_direct	yes	1	no	yes	yes	serves
+listResumableRefreshes	owner_scans_direct	yes	1	no	yes	yes	serves
 readBeliefRedactions	belief_suppressions_direct	yes	2	no	yes	yes	serves
 registerPurgeRedaction	belief_suppressions_direct	yes	2	no	yes	yes	serves
 releasePurgeRedactionsForField	belief_suppressions_direct	yes	1	no	yes	yes	serves

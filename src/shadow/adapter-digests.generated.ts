@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/part8.ts", "1ae44eb191504d0d614fbfe460249fdd4c0e01b28cfd0cabceddf95ca9b144ea"],
 
-  ["members/persistence.ts", "e0dc48bd8212e70df73285f59bd2ff586b4bf9d2988ffe077950ae73ccaa7eee"],
+  ["members/persistence.ts", "807769626c3392bf6d7628078def90b6da2309bbb38fded14b2276bcdc7f008b"],
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
@@ -271,7 +271,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/origin-purge-reads.ts", "a926c8d3c093c5f1d4857d073f4745dba6413b64e1635b0efc68a1d6d63de5c0"],
 
-  ["store-members/owner-scans.ts", "769468287bc1393cdd9265add23a06b1a04c7a9f80654fa50339499873da7be4"],
+  ["store-members/owner-scans.ts", "927bea2f8ce1bcccfd8b4037b2126c85071640ec10e28450b210e573c39122bc"],
 
   ["store-members/page-body.ts", "2817770554060a93c3628db0a7e87b34303ce96efb82dc706b3b12cebc19795e"],
 

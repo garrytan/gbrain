@@ -82,6 +82,19 @@ export function listOwnerRecoveryHeads<R = Record<string, unknown>>(exec: Legacy
   return exec.executeRaw<R>(OWNER_RECOVERY_HEADS_SQL, [hostId, excluded], opts);
 }
 
+// The owner's topology scan (worktree-refresh.ts `resumeWorktreeRefreshes`) runs this text; its indentation is that
+// caller's, byte for byte as master sent it. #9649: a syncing row that has not moved for a whole sync budget is listed
+// even while its members lag.
+export const RESUMABLE_REFRESHES_SQL = `SELECT f.*,f.updated_at<now()-($2::double precision*interval '1 millisecond') AS stale FROM persistence_worktree_refreshes f
+    JOIN persistence_worktrees w ON w.id=f.worktree_id WHERE w.owner_host_id=$1::uuid AND f.state IN ('draining','fenced','merged','syncing') AND (f.state<>'syncing'
+      OR f.updated_at<now()-($2::double precision*interval '1 millisecond') OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id=ANY(f.source_ids) AND (s.last_commit IS NULL OR s.last_commit=f.old_head)))
+    ORDER BY f.state='syncing', f.created_at LIMIT 16`;
+
+/** The interrupted refreshes of worktrees `hostId` owns, `syncing` last, oldest first, at most 16; `stale` once a row has not moved for `budgetMs`. */
+export function listResumableRefreshes<R = Record<string, unknown>>(exec: LegacyUnscopedRead, hostId: string, budgetMs: number, opts?: QueryOpts): Promise<R[]> {
+  return exec.executeRaw<R>(RESUMABLE_REFRESHES_SQL, [hostId, budgetMs], opts);
+}
+
 export const SOURCE_LAST_COMMITS_SQL = 'SELECT last_commit FROM sources WHERE id=ANY($1::text[]) ORDER BY id COLLATE "C"';
 
 export function listSourceLastCommits(exec: LegacyUnscopedRead, sourceIds: readonly string[], opts?: QueryOpts): Promise<{ last_commit: string | null }[]> {

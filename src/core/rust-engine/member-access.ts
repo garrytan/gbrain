@@ -389,7 +389,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
   'readGenerationActivationState', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readPageSizeRows',
-  'listSourceLastCommits', 'listOwnerRecoveryHeads', 'listOverdueHeldWrites', 'readRefreshBarrierMaxWaitMs',
+  'listSourceLastCommits', 'listOwnerRecoveryHeads', 'listOverdueHeldWrites', 'readRefreshBarrierMaxWaitMs', 'listResumableRefreshes',
   'worktreeRecoveryBlocked',
   'readBeliefRedactions',
   'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes',

@@ -4640,6 +4640,7 @@
         "listReservationsAfter": "none",
         "listRestatedPrivateCopies": "none",
         "listRestrictedIdentityMembers": "none",
+        "listResumableRefreshes": "none",
         "listRetryTrackedEffects": "none",
         "listRevivalPages": "none",
         "listSegmentChunkRows": "none",

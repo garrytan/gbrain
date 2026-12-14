@@ -294,7 +294,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
   'readGenerationActivationState', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates', 'listGenerationSourceIncarnations',
   'readPageSizeRows',
-  'listOverdueHeldWrites', 'listOwnerRecoveryHeads', 'listSourceLastCommits', 'readRefreshBarrierMaxWaitMs',
+  'listOverdueHeldWrites', 'listOwnerRecoveryHeads', 'listSourceLastCommits', 'readRefreshBarrierMaxWaitMs', 'listResumableRefreshes',
   'worktreeRecoveryBlocked',
   'readBeliefRedactions',
   'listRequestsForSlugs', 'readJournalCeiling', 'sweepJournalChunk', 'readEffectBytes',

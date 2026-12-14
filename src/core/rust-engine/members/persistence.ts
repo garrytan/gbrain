@@ -89,6 +89,7 @@ export const PERSISTENCE_MEMBERS = {
   startWriteRequestPublication: 'persistence_journal',
   listOwnerRecoveryHeads: 'persistence_journal',
   listSourceLastCommits: 'persistence_journal',
+  listResumableRefreshes: 'persistence_journal',
   writerReleaseStore: 'managed_persistence',
   groupPublishStore: 'managed_persistence',
   listWriteRequestsByRequestIds: 'persistence_journal',
