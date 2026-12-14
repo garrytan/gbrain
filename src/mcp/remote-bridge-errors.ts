@@ -134,7 +134,7 @@ function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | unde
   const requestId = e.detail?.request_id;
   const extra: Record<string, unknown> = { submission_status: status, ...(requestId ? { request_id: requestId } : {}) };
   if (status === 'not_sent') return { extra: { ...extra, side_effects: 'none' }, retryable: true, recovery: 'Nothing reached the brain host, so resending the same call is safe.' };
-  const ledger = ledgerRecovery(name, sentId);
+  const ledger = ledgerRecovery(name, sentId ?? requestId);
   if (ledger) return ledger;
   if (requestId && isPersistenceIpcMutation(name)) {
     return { code: 'write_outcome_unknown', retryable: false, extra: { ...extra, detail: 'delivery_unknown' },

@@ -255,6 +255,19 @@ test('an in-flight ledger write on EOF is checked by action, not the internal wr
     expect(line).not.toContain('write-request');
     expect(b.exits).toEqual([1]);
   } finally { await b.close(); }
+  let startedBlank = false;
+  const blank = await startBridge({ eofDrainMs: 50, forward: async () => { startedBlank = true; return new Promise<CallToolResult>(() => {}); } });
+  try {
+    void blank.client.callTool({ name: 'policy_reserve', arguments: { request_id: '   ' } }).catch(() => {});
+    for (let i = 0; i < 200 && !startedBlank; i++) await Bun.sleep(5);
+    blank.stdin.emit('end');
+    for (let i = 0; i < 400 && !blank.exits.length; i++) await Bun.sleep(5);
+    const line = blank.logs.find(l => l.includes('code=write_outcome_unknown'));
+    expect(line).toContain('ledger_entries');
+    expect(line).not.toContain('request_id=');
+    expect(line).not.toContain('write-request');
+    expect(blank.exits).toEqual([1]);
+  } finally { await blank.close(); }
 });
 
 describe('unexpected faults', () => {

@@ -736,9 +736,11 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     onDrainExpired: () => {
       for (const w of writes.values()) {
         exitCode = 1;
-        const fix = ledgerRecovery(w.tool, w.requestId)?.recovery
-          ?? (w.requestId ? `gbrain write-request -- ${w.requestId}` : 'ask the brain host owner whether it took effect before resending');
-        log(`${BRIDGE_LOG_PREFIX} code=write_outcome_unknown tool=${w.tool} submission_status=unknown${w.requestId ? ` request_id=${w.requestId}` : ''} fix="${fix}"`);
+        const ledger = ledgerRecovery(w.tool, w.requestId);
+        const requestId = ledger ? (ledger.extra.request_id as string | undefined) : w.requestId;
+        const fix = ledger?.recovery
+          ?? (requestId ? `gbrain write-request -- ${requestId}` : 'ask the brain host owner whether it took effect before resending');
+        log(`${BRIDGE_LOG_PREFIX} code=write_outcome_unknown tool=${w.tool} submission_status=unknown${requestId ? ` request_id=${requestId}` : ''} fix="${fix}"`);
       }
     },
   });
