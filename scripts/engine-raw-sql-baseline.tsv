@@ -241,7 +241,7 @@ src/commands/serve-http-registration.ts	sql_template	3
 src/commands/serve-http-webhooks.ts	execute_raw	5
 src/commands/serve-http.ts	sql_template	1
 src/commands/skill-brain-bridge.ts	execute_raw	15	GST-4236 G2/G6: sources, persistence_brain, unmanaged precondition checks, unpolicied-source lockdown, and access_members lookups alongside sources/shared-skills raw SQL; converts with Track 2
-src/commands/skill-follow.ts	execute_raw	6	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
+src/commands/skill-follow.ts	execute_raw	4	GST-4236 G2: shared_skill_policies/heads/packs lookups for personal skill follow alongside core/shared-skills raw SQL; converts with Track 2
 src/commands/skill-share.ts	execute_raw	7	GST-4236 G6: shared_skill_packs, cross-host persistence_requests pending lookup, and atomic FOR UPDATE proposal status transitions in config alongside core/shared-skills raw SQL; converts with Track 2
 src/commands/sources-add-next.ts	execute_raw	2
 src/commands/sources-canonical.ts	execute_raw	1
@@ -493,7 +493,7 @@ src/core/facts/facts-home.ts	execute_raw	2
 src/core/facts/fence-fact-append.ts	execute_raw	2
 src/core/facts/fence-write.ts	execute_raw	1
 src/core/facts/file-body-guard.ts	execute_raw	1
-src/core/facts/forget.ts	execute_raw	3
+src/core/facts/forget.ts	execute_raw	2
 src/core/facts/fts-index.ts	execute_raw	3
 src/core/facts/held-fact-move.ts	execute_raw	9
 src/core/facts/meta-hook.ts	execute_raw	1
