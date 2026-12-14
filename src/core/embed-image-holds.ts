@@ -143,12 +143,28 @@ export function formatHoldReasonsSummary(
   return pairs.length ? `; reasons: ${pairs.join(', ')}` : '';
 }
 
+function replaceAllCaseInsensitive(text: string, needle: string, replacement: string): string {
+  const lowerNeedle = needle.toLowerCase();
+  if (!lowerNeedle) return text;
+  const lowerText = text.toLowerCase();
+  if (lowerText.length !== text.length) return text.split(needle).join(replacement);
+  let idx = lowerText.indexOf(lowerNeedle);
+  if (idx === -1) return text;
+  let out = '';
+  let last = 0;
+  while (idx !== -1) {
+    out += text.slice(last, idx) + replacement;
+    last = idx + needle.length;
+    idx = lowerText.indexOf(lowerNeedle, last);
+  }
+  return out + text.slice(last);
+}
+
 function stripKnownTokens(text: string, tokens: readonly string[]): string {
   let out = text;
-  for (const token of tokens) {
-    if (!token) continue;
-    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(escaped, 'gi'), '[redacted]');
+  const ordered = [...new Set(tokens.filter(Boolean))].sort((a, b) => b.length - a.length);
+  for (const token of ordered) {
+    out = replaceAllCaseInsensitive(out, token, '[redacted]');
   }
   return out;
 }

@@ -150,7 +150,10 @@ function buildImageCallSignal(opts: { deadline?: number; signal?: AbortSignal })
   const signals: AbortSignal[] = [];
   if (opts.signal) signals.push(opts.signal);
   if (opts.deadline !== undefined) {
-    signals.push(AbortSignal.timeout(Math.max(0, opts.deadline - Date.now())));
+    const remainingMs = opts.deadline - Date.now();
+    signals.push(remainingMs <= 0
+      ? AbortSignal.abort(new DOMException('Time budget exceeded', 'TimeoutError'))
+      : AbortSignal.timeout(remainingMs));
   }
   if (signals.length === 0) return undefined;
   return signals.length === 1 ? signals[0] : AbortSignal.any(signals);
@@ -223,17 +226,7 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
 
   const countRemainingAfterStop = (startIndex: number, isBudgetStop: boolean) => {
     if (isBudgetStop) budgetStopped = true;
-    for (let j = startIndex; j < rows.length; j++) {
-      const rem = rows[j]!;
-      const hold = holds.get(imageHoldFingerprint(rem.source_id, rem.slug));
-      if (hold && rem.content_hash && hold.content_hash === rem.content_hash) {
-        result.skipped_held++;
-        result.held++;
-        bumpHoldReason(hold.reason);
-      } else {
-        result.deferred_by_budget++;
-      }
-    }
+    result.deferred_by_budget += Math.max(0, rows.length - startIndex);
   };
 
   const handleImageFailure = async (
@@ -346,6 +339,9 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
       } else if (cap?.hit() || opts.signal?.aborted) {
         countRemainingAfterStop(i, false);
         break;
+      } else if (callSignal?.aborted) {
+        countRemainingAfterStop(i, true);
+        break;
       } else if (imported.status === 'error') {
         await handleImageFailure(
           row,
@@ -369,7 +365,7 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
         countRemainingAfterStop(i, false);
         break;
       }
-      if (callSignal?.aborted || (opts.deadline !== undefined && Date.now() >= opts.deadline)) {
+      if (callSignal?.aborted) {
         countRemainingAfterStop(i, true);
         break;
       }

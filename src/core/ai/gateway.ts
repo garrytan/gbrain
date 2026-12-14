@@ -2339,6 +2339,7 @@ export async function embedMultimodalSafe(
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
       lastError = err instanceof Error ? err : new Error(String(err));
+      if (opts.abortSignal?.aborted) { for (let i = 0; i < items.length; i++) failedIndices.push(startIdx + i); return; }
       if (isEmbeddingZeroNormError(err)) {
         err.vectors.forEach((v, i) => { if (v) embeddings[startIdx + i] = v; else failedIndices.push(startIdx + i); });
         return;
