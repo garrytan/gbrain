@@ -30,7 +30,7 @@ Every string leaf inside every event is scrubbed before persistence:
 
 ## Immutable local vault and local-only lookup
 
-- **Storage layout:** `~/.gbrain/experience-vault/v1/` uses private owner-only directories (`0700`) and files (`0600`, plus owner-only ACLs on Windows), atomic temp-file + `fsync` + rename writes, and append-only immutable shards (`<source_id>/<harness>/<YYYY-MM-DD>/seg-<sess16>-<sha24>.ndjson.zst`).
+- **Storage layout:** `$GBRAIN_HOME/.gbrain/experience-vault/v1/` (default `~/.gbrain/experience-vault/v1/`) uses private owner-only directories (`0700`) and files (`0600`, plus owner-only ACLs on Windows), atomic temp-file + `fsync` + rename writes, and append-only immutable shards (`<source_id>/<harness>/<YYYY-MM-DD>/seg-<sess16>-<sha24>.ndjson.zst`).
 - **Independent HMAC key:** session identifiers are hashed with an independent local key (`experience-vault/v1/.vault-hmac.key`, `0600`) rather than any database secret.
 - **Streaming decompression guard:** every zstd shard read streams through a bounded decompressor that aborts immediately if uncompressed bytes exceed 64 MiB or the compression ratio exceeds 100:1, rejecting zstd bombs before memory is allocated. Legitimate highly-repetitive shards automatically fall back to standard RFC 8878 raw zstd framing so local writes always stay readable.
 - **Monthly index:** `<source_id>/_meta/<YYYY-MM>.meta.json` stores compact per-session summaries so `experience_find` answers without decompressing shards.
@@ -56,7 +56,7 @@ Two outcomes are strictly separated:
 
 ## Crash traces (`GBRAIN_DEBUG_TRACE=1`)
 
-Set `GBRAIN_DEBUG_TRACE=1` to write redacted crash traces for `gbrain experience` failures under `~/.gbrain/logs/crash-<ts>-<rand>.log` (`0700` directory, `0600` files, capped at 20 files and 7 days retention). Secret-bearing strings are redacted before writing and the file path is returned in the error envelope as `debug_trace`.
+Set `GBRAIN_DEBUG_TRACE=1` to write redacted crash traces for CLI failures (including `gbrain experience`) under `$GBRAIN_HOME/.gbrain/logs/crash-<ts>-<rand>.log` (default `~/.gbrain/logs/crash-<ts>-<rand>.log`, `0700` directory, `0600` files, capped at 20 files and 7 days retention). Secret-bearing strings are redacted before writing; the file path is returned in `--json` error envelopes as `debug_trace` and printed as `Debug trace: <path>` on stderr in human mode.
 
 ## Error codes
 
@@ -70,7 +70,7 @@ Local observable experience capture is off by default. Enable it first with `gbr
 
 ### experience_local_only
 
-`experience_find` and `experience_inspect` run only on the local host via trusted CLI or local stdio MCP. Remote HTTP MCP callers, OAuth/token-authenticated network callers, and delegated subagents are refused. Inspect local shards on the brain host via `gbrain experience find --json`.
+`experience_find` and `experience_inspect` run only for the install owner on the local host via trusted CLI or unnarrowed owner local stdio MCP. Remote HTTP MCP callers, OAuth/token-authenticated callers, member-bound/narrowed or guest-attributed stdio callers, and delegated subagents are refused. Inspect local shards on the brain host via `gbrain experience find --json`.
 
 ### experience_purge_mirror_corrupt
 
@@ -78,7 +78,7 @@ The `experience-vault/v1/purge-events.jsonl` ledger contained malformed or trunc
 
 ### experience_purge_mirror_unavailable
 
-No current/external `experience-vault/v1/purge-events.jsonl` was supplied during restore verification, so deletions made after the snapshot's `deletion_watermark` cannot be verified. Provide `--purge-ledger <path>` from a surviving machine, or pass `--acknowledge-unverified-post-backup-deletions` for disaster recovery after total device loss.
+No current/external `experience-vault/v1/purge-events.jsonl` was supplied during restore verification, so deletions made after the snapshot's `deletion_watermark` cannot be verified. Provide `--purge-ledger <path>` from a surviving machine, or pass `--mode restore --acknowledge-unverified-post-backup-deletions` for disaster recovery after total device loss.
 
 ### experience_redaction_failed
 
