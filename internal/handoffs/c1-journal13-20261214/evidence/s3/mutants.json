@@ -1,0 +1,67 @@
+{
+ "bun": "1.4.4",
+ "oracle_test_sha": "b609cf019551b802",
+ "src_sha": {
+  "consumer-heartbeat.ts": "4840a454baa25079",
+  "c1-journal.ts": "4e3987d3c0efcf78",
+  "member-access.ts": "dc8e99cb38a47afb"
+ },
+ "mutants": {
+  "M1-caller-reverted": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "mutant_sha": "bebd19b5c3faf49b",
+   "failed": [
+    "engine parity: the host consumer list > PGLite and Rust list no"
+   ]
+  },
+  "M2-rust-member-touches-brain": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "mutant_sha": "f62a5ada2c65036d",
+   "failed": [
+    "the Rust member answers [] without touching the store brain [0."
+   ]
+  },
+  "M3-rust-member-answers-a-row": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "mutant_sha": "343566663c999a8b",
+   "failed": [
+    "the Rust member answers [] without touching the store brain [0.",
+    "engine parity: the host consumer list > PGLite and Rust list no"
+   ]
+  },
+  "M4-not-served-in-member-access": {
+   "rc": 0,
+   "verdict": "SURVIVED",
+   "mutant_sha": "5c1b7a74a7c96cd9",
+   "failed": []
+  },
+  "M5-signal-dropped": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "mutant_sha": "6c20c0b04334d4db",
+   "failed": [
+    "engine parity: the host consumer list > PGLite and Rust list no"
+   ]
+  },
+  "M6-host-replaced": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "mutant_sha": "f3912764106aa511",
+   "failed": [
+    "engine parity: the host consumer list > PGLite and Rust list no"
+   ]
+  },
+  "M7-pglite-early-return-removed": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "mutant_sha": "47c905a83544a622",
+   "failed": [
+    "engine parity: the host consumer list > PGLite and Rust list no"
+   ]
+  }
+ },
+ "restored": true
+}
