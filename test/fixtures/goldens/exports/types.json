@@ -4381,7 +4381,7 @@
         "kind": "function",
         "name": "generateOcrText",
         "signature": [
-          "(imageBytes: Buffer, mime: string) => Promise<string>"
+          "(imageBytes: Buffer, mime: string, abortSignal?: AbortSignal) => Promise<string>"
         ]
       },
       {
@@ -8472,6 +8472,7 @@
           "noEmbed?: boolean | undefined",
           "ocrConcurrency?: number | undefined",
           "prepare?: ((prepared: Omit<PreparedContentImport, \"parsedPage\">) => Promise<ImportResult>) | undefined",
+          "signal?: AbortSignal | undefined",
           "sourceId?: string | undefined"
         ],
         "name": "ImportImageOptions"
@@ -8480,6 +8481,7 @@
         "kind": "interface",
         "members": [
           "chunks: number",
+          "contentHash?: string | undefined",
           "embedding_deferred?: boolean | undefined",
           "error?: string | undefined",
           "fence_issues?: FenceIssueWire[] | undefined",
@@ -8488,6 +8490,8 @@
           "flagged?: boolean | undefined",
           "frontmatter_recovery?: { quoted: boolean; comment_value: boolean; } | undefined",
           "gate?: WriteGateAssessment | undefined",
+          "httpStatus?: number | undefined",
+          "invalidImageReason?: ImageHoldReason | undefined",
           "parsedPage?: ParsedPage | undefined",
           "privateRowsKept?: { count: number; renumbered: number; } | undefined",
           "projection?: \"pending\" | undefined",

@@ -80,6 +80,7 @@ import type { PageBodyPolicy } from './page-body/limits.ts';
 import { assertOriginUnclaimed, isOriginClaimRefusal } from './persistence/origin-guard.ts';
 import { fileBodyMatchesStored, readStoredBody } from './facts/file-body-guard.ts';
 import { currentEngineScope, needsEngineScope, runInEngineScope, withEngineScope } from './engine-scope.ts';
+import { invalidImageReasonFromError, type ImageHoldReason } from './ai/errors.ts';
 
 /**
  * The parsed page metadata returned by importFromContent. Callers (specifically
@@ -105,6 +106,7 @@ export interface ImportResult {
   status: 'imported' | 'skipped' | 'error';
   chunks: number;
   error?: string;
+  invalidImageReason?: ImageHoldReason; httpStatus?: number; contentHash?: string;
   /**
    * Parsed page content. Present for status='imported' AND status='skipped'
    * (skip happens when content is identical to existing page; auto-link still
@@ -1733,11 +1735,12 @@ async function maybeOcr(
   engine: BrainEngine,
   imgBuf: Buffer,
   mime: string,
+  signal?: AbortSignal,
 ): Promise<{ text: string; successful: boolean }> {
   const opt = process.env.GBRAIN_EMBEDDING_IMAGE_OCR;
   if (opt !== 'true') return { text: '', successful: false };
   let successful = false;
-  const text = await maybeOcrGated(engine, imgBuf, mime, () => { successful = true; });
+  const text = await maybeOcrGated(engine, imgBuf, mime, () => { successful = true; }, signal);
   return { text, successful };
 }
 
@@ -1746,6 +1749,7 @@ async function maybeOcrGated(
   imgBuf: Buffer,
   mime: string,
   onSuccess?: () => void,
+  signal?: AbortSignal,
 ): Promise<string> {
 
   // Counter helpers — quiet failure if config table is unavailable.
@@ -1785,11 +1789,13 @@ async function maybeOcrGated(
       await bump('ocr_failed_no_key');
       return '';
     }
-    const text = await generateOcrText(imgBuf, mime);
+    signal?.throwIfAborted();
+    const text = await generateOcrText(imgBuf, mime, signal);
     await bump('ocr_succeeded');
     onSuccess?.();
     return text;
   } catch (err) {
+    if (signal?.aborted || (err instanceof Error && err.name === 'BudgetExhausted')) throw err;
     if (!_ocrWarnedThisSession) {
       console.warn(`[gbrain] OCR call failed (continuing without OCR text): ${err instanceof Error ? err.message : String(err)}`);
       _ocrWarnedThisSession = true;
@@ -1812,6 +1818,8 @@ export interface ImportImageOptions {
    * with sourceId would TS-error on the importImageFile branch.
    */
   sourceId?: string;
+  /** Caller abort signal (e.g. shared embed deadline or spend cap). */
+  signal?: AbortSignal;
 }
 
 /** Module-level limiter so concurrent imports across files share the budget. */
@@ -1844,6 +1852,7 @@ export async function importImageFile(
       slug: slugifyPath(relativePath),
       status: 'skipped',
       chunks: 0,
+      invalidImageReason: 'image_too_large',
       error: `Image too large (${stat.size} bytes, max ${MAX_IMAGE_BYTES}). Voyage multimodal caps at 20MB per input.`,
     };
   }
@@ -1858,11 +1867,10 @@ export async function importImageFile(
   const linkOpts = opts.sourceId
     ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId, originSourceId: opts.sourceId }
     : undefined;
+  opts.signal?.throwIfAborted();
   const buf = opts.prepare && opts.bytes ? opts.bytes : readSourceFileSync(filePath);
-  if (buf.byteLength === 0) {
-    return { slug: imageSlug, status: 'error', chunks: 0, error: `Cannot import empty image: ${relativePath}. Restore the original file and retry.` };
-  }
-  if (buf.byteLength > MAX_IMAGE_BYTES) return { slug: imageSlug, status: 'error', chunks: 0, error: `Image too large (max ${MAX_IMAGE_BYTES} bytes).` };
+  if (buf.byteLength === 0) return { slug: imageSlug, status: 'error', chunks: 0, invalidImageReason: 'empty_image', contentHash: createHash('sha256').update(buf).digest('hex'), error: `Cannot import empty image: ${relativePath}. Restore the original file and retry.` };
+  if (buf.byteLength > MAX_IMAGE_BYTES) return { slug: imageSlug, status: 'error', chunks: 0, invalidImageReason: 'image_too_large', error: `Image too large (max ${MAX_IMAGE_BYTES} bytes).` };
   const hash = createHash('sha256').update(buf).digest('hex');
 
   const existing = await engine.getPage(imageSlug, { ...sourceOpts, includeDeleted: true });
@@ -1902,12 +1910,8 @@ export async function importImageFile(
     const maxPixels = parseMaxImagePixelsConfig(await readOptionalEngineConfig(engine, 'ingestion.max_image_pixels'));
     decoded = await decodeIfNeeded(ext, buf, maxPixels);
   } catch (err) {
-    return {
-      slug: imageSlug,
-      status: 'error',
-      chunks: 0,
-      error: `Decode failed for ${relativePath}: ${err instanceof Error ? err.message : String(err)}`,
-    };
+    const unreadable = (err as { code?: unknown; reason?: unknown })?.code === 'document_unreadable' && (err as { reason?: unknown })?.reason !== 'image_worker_error';
+    return { slug: imageSlug, status: 'error', chunks: 0, ...(unreadable ? { invalidImageReason: 'image_decode_failed' as const } : {}), contentHash: hash, error: `Decode failed for ${relativePath}: ${err instanceof Error ? err.message : String(err)}` };
   }
 
   // EXIF metadata (cherry-2). Pure JS, sub-ms; no concurrency knob needed.
@@ -1915,9 +1919,10 @@ export async function importImageFile(
 
   // OCR opt-in (cherry-1). Runs through the per-process limiter so 100
   // images first-import doesn't serialize into 200s of OCR latency.
+  opts.signal?.throwIfAborted();
   const ocr = opts.noEmbed
     ? { text: '', successful: false }
-    : await _ocrLimiter(() => maybeOcr(engine, decoded.buf, decoded.mime));
+    : await _ocrLimiter(() => maybeOcr(engine, decoded.buf, decoded.mime, opts.signal));
   if ((hadProtectedOcr || (existing?.content_hash === hash && await provenanceDistrusted(engine, existing.id))) && !ocr.successful) {
     return { slug: imageSlug, status: 'skipped', chunks: 0,
       error: OCR_REQUIRED_ERROR };
@@ -1929,18 +1934,14 @@ export async function importImageFile(
   // Multimodal embed.
   let embedding: Float32Array | null = null;
   if (!opts.noEmbed) {
+    opts.signal?.throwIfAborted();
     try {
-      const [vec] = await embedMultimodal([
-        { kind: 'image_base64', data: decoded.buf.toString('base64'), mime: decoded.mime },
-      ]);
+      const [vec] = await embedMultimodal([{ kind: 'image_base64', data: decoded.buf.toString('base64'), mime: decoded.mime }], opts.signal ? { abortSignal: opts.signal } : {});
       embedding = vec;
     } catch (err) {
-      return {
-        slug: imageSlug,
-        status: 'error',
-        chunks: 0,
-        error: `embedMultimodal failed for ${relativePath}: ${err instanceof Error ? err.message : String(err)}`,
-      };
+      if (opts.signal?.aborted) throw err;
+      const invalidImageReason = invalidImageReasonFromError(err), httpStatus = typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : undefined;
+      return { slug: imageSlug, status: 'error', chunks: 0, contentHash: hash, ...(invalidImageReason ? { invalidImageReason } : {}), ...(httpStatus !== undefined ? { httpStatus } : {}), error: `embedMultimodal failed for ${relativePath}: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
 

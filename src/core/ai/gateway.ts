@@ -71,7 +71,7 @@ import { dimsProviderOptions } from './dims.ts';
 import { hasAnthropicKey, stashGatewayAnthropicKeyFromEnv } from './anthropic-key.ts';
 import { unscopedInEmbeddedProcess, withEngineScope } from '../engine-scope.ts';
 import { engineScopeMissing, freshGatewayState, refuseUnscoped, releasedKeyEnv, scopedGatewayState, type GatewayState } from './engine-gateway.ts';
-import { AIConfigError, AITransientError, isStructuredOutputRejection, isUnbilledEmbeddingRejection, normalizeAIError } from './errors.ts';
+import { AIConfigError, AITransientError, buildMultimodalHttpError, isMultimodalBatchSplittableConfigError, isStructuredOutputRejection, isUnbilledEmbeddingRejection, normalizeAIError } from './errors.ts';
 import { embeddingModelNotFoundHint, gatewayModelNotFoundHint } from './model-not-found-hint.ts';
 import { fitMatryoshkaPrefix, isEmbeddingZeroNormError, screenAlignedEmbeddings, screenEmbeddings, sendableEmbeddingInputs } from './embedding-guard.ts';
 import { getProviderCapabilities } from './capabilities.ts';
@@ -1924,25 +1924,35 @@ export async function embedMultimodal(
   const mmModelId = `${recipe.id}:${parsed.modelId}`;
   const charsPerToken = Math.max(recipe.touchpoints.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN, 1);
   const estimatedInputTokens = inputs.reduce((n, input) => n + (input.kind === 'text' ? Math.ceil(input.text.length / charsPerToken) : MULTIMODAL_IMAGE_TOKEN_CEILING), 0);
+  opts.abortSignal?.throwIfAborted();
   const reservation = await admitSingleEmbedReservation(tracker, { modelId: mmModelId, estimatedInputTokens, maxOutputTokens: 0, kind: 'embed', label: 'gateway.multimodal' }, opts.abortSignal);
-  const usage: { tokens: number | null } = { tokens: 0 };
+  const usage: { tokens: number | null; sent?: boolean } = { tokens: 0, sent: false };
   try {
     const out = await embedMultimodalUnmetered(inputs, opts, usage);
     recordOnTracker(tracker, { modelId: mmModelId, reservation, requestedModelId: modelStr, kind: 'embed', label: 'gateway.multimodal',
       inputTokens: usage.tokens || estimatedInputTokens, outputTokens: 0, estimated: !usage.tokens });
     return out;
   } catch (err) {
-    if (err instanceof AIConfigError) tracker.release(reservation);
+    const releasable = !usage.sent || (err instanceof AIConfigError
+      && (typeof err.status !== 'number' || err.status === 401 || err.status === 403 || isUnbilledEmbeddingRejection(recipe.id, err)));
+    if (releasable) tracker.release(reservation);
     else recordOnTracker(tracker, { modelId: mmModelId, reservation, requestedModelId: modelStr, kind: 'embed', label: 'gateway.multimodal.failed',
       inputTokens: estimatedInputTokens, outputTokens: 0, failed: true, estimated: true });
     throw err;
   }
 }
 
+function throwMultimodalHttpError(providerLabel: string, recipe: Recipe, status: number, rawText: string): never {
+  if (status === 401 || status === 403) reportEmbeddingAuthFailure(recipe, { status });
+  const requiredKey = recipe.auth_env?.required[0];
+  const authFix = requiredKey ? `Re-export ${requiredKey} or rotate the key at ${recipe.auth_env?.setup_url ?? recipe.setup_hint}.` : recipe.setup_hint;
+  throw buildMultimodalHttpError({ providerLabel, status, rawText, redactedText: redactKeys(rawText), authFix });
+}
+
 async function embedMultimodalUnmetered(
   inputs: MultimodalInput[],
   opts: EmbedMultimodalOpts,
-  usage: { tokens: number | null } = { tokens: null },
+  usage: { tokens: number | null; sent?: boolean } = { tokens: null },
 ): Promise<Float32Array[]> {
 
   const cfg = requireConfig();
@@ -1979,7 +1989,7 @@ async function embedMultimodalUnmetered(
   // path, so we still branch on recipe.id for that one.
   if (recipe.id !== 'voyage' && recipe.implementation === 'openai-compatible') {
     usage.tokens = null;
-    return embedMultimodalOpenAICompat(inputs, recipe, parsed.modelId, cfg, opts);
+    return embedMultimodalOpenAICompat(inputs, recipe, parsed.modelId, cfg, opts, usage);
   }
   if (recipe.id !== 'voyage') {
     throw new AIConfigError(
@@ -2038,6 +2048,8 @@ async function embedMultimodalUnmetered(
       input_type: inputType,
     };
 
+    opts.abortSignal?.throwIfAborted();
+    usage.sent = true;
     let res: Response;
     try {
       res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${parsed.modelId}` }, () => fetch(`${baseUrl}/multimodalembeddings`, {
@@ -2047,9 +2059,7 @@ async function embedMultimodalUnmetered(
           Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(body),
-        // v0.42.20.0 (codex #4) — per-request multimodal timeout (direct fetch
-        // bypasses the SDK abortSignal).
-        signal: AbortSignal.timeout(AI_MULTIMODAL_TIMEOUT_MS),
+        signal: withDefaultTimeout(opts.abortSignal, AI_MULTIMODAL_TIMEOUT_MS),
       }), responseInvocationUsage);
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
@@ -2057,18 +2067,8 @@ async function embedMultimodalUnmetered(
     }
 
     if (!res.ok) {
-      const text = redactKeys(await res.text().catch(() => ''));
-      if (res.status === 401 || res.status === 403) {
-        reportEmbeddingAuthFailure(recipe, { status: res.status });
-        throw new AIConfigError(
-          `Voyage multimodal returned ${res.status}: ${text || 'auth failed'}.`,
-          `Re-export ${recipe.auth_env?.required[0]} or rotate the key at ${recipe.auth_env?.setup_url}.`,
-        );
-      }
-      // 429 / 5xx are transient; let the caller retry.
-      throw new AITransientError(
-        `Voyage multimodal returned ${res.status}: ${text || 'transient error'}.`,
-      );
+      const text = await res.text().catch(() => '');
+      throwMultimodalHttpError('Voyage', recipe, res.status, text);
     }
 
     let parsedBody: { data?: Array<{ embedding: number[] }>; usage?: { total_tokens?: unknown } };
@@ -2131,6 +2131,7 @@ async function embedMultimodalOpenAICompat(
   modelId: string,
   cfg: AIGatewayConfig,
   opts: EmbedMultimodalOpts = {},
+  usage?: { sent?: boolean },
 ): Promise<Float32Array[]> {
   // Auth resolution via the gateway's canonical helper so LiteLLM-style
   // optional-auth recipes (Authorization: Bearer LITELLM_API_KEY) and
@@ -2188,6 +2189,8 @@ async function embedMultimodalOpenAICompat(
       input_type: inputType,
     };
 
+    opts.abortSignal?.throwIfAborted();
+    if (usage) usage.sent = true;
     let res: Response;
     try {
       res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${modelId}` }, () => fetch(`${baseUrl}/embeddings`, {
@@ -2197,8 +2200,7 @@ async function embedMultimodalOpenAICompat(
           [authResult.headerName]: authResult.token,
         },
         body: JSON.stringify(body),
-        // v0.42.20.0 (codex #4) — per-request multimodal timeout (direct fetch).
-        signal: AbortSignal.timeout(AI_MULTIMODAL_TIMEOUT_MS),
+        signal: withDefaultTimeout(opts.abortSignal, AI_MULTIMODAL_TIMEOUT_MS),
       }), responseInvocationUsage);
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
@@ -2206,23 +2208,8 @@ async function embedMultimodalOpenAICompat(
     }
 
     if (!res.ok) {
-      const text = redactKeys(await res.text().catch(() => ''));
-      if (res.status === 401 || res.status === 403) {
-        reportEmbeddingAuthFailure(recipe, { status: res.status });
-        const requiredKey = recipe.auth_env?.required[0];
-        throw new AIConfigError(
-          `${recipe.name} multimodal returned ${res.status}: ${text || 'auth failed'}.`,
-          requiredKey
-            ? `Re-export ${requiredKey} or rotate the key at ${recipe.auth_env?.setup_url ?? recipe.setup_hint}.`
-            : recipe.setup_hint,
-        );
-      }
-      // Surface the upstream error verbatim — 400s here usually mean the
-      // proxied model doesn't support multimodal input. The error text is
-      // the user's best signal for picking a different model id.
-      throw new AITransientError(
-        `${recipe.name} multimodal returned ${res.status}: ${text || 'transient error'}.`,
-      );
+      const text = await res.text().catch(() => '');
+      throwMultimodalHttpError(recipe.name, recipe, res.status, text);
     }
 
     let parsedBody: { data?: Array<{ embedding: number[] }> };
@@ -2347,30 +2334,24 @@ export async function embedMultimodalSafe(
 
   async function attempt(startIdx: number, items: MultimodalInput[]): Promise<void> {
     if (items.length === 0) return;
+    if (opts.abortSignal?.aborted) { for (let i = 0; i < items.length; i++) failedIndices.push(startIdx + i); return; }
     try {
       const vecs = await embedMultimodal(items, opts);
-      for (let i = 0; i < vecs.length; i++) {
-        embeddings[startIdx + i] = vecs[i];
-      }
+      for (let i = 0; i < vecs.length; i++) embeddings[startIdx + i] = vecs[i];
       return;
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
       lastError = err instanceof Error ? err : new Error(String(err));
+      if (opts.abortSignal?.aborted) { for (let i = 0; i < items.length; i++) failedIndices.push(startIdx + i); return; }
       if (isEmbeddingZeroNormError(err)) {
         err.vectors.forEach((v, i) => { if (v) embeddings[startIdx + i] = v; else failedIndices.push(startIdx + i); });
         return;
       }
-      // AIConfigError = permanent misconfig. Retrying smaller won't help.
-      if (lastError instanceof AIConfigError) {
+      if (lastError instanceof AIConfigError && (items.length === 1 || !isMultimodalBatchSplittableConfigError(lastError))) {
         for (let i = 0; i < items.length; i++) failedIndices.push(startIdx + i);
         return;
       }
-      // Single input that failed — record and move on.
-      if (items.length === 1) {
-        failedIndices.push(startIdx);
-        return;
-      }
-      // Binary-search split. Each half gets its own retry.
+      if (items.length === 1) { failedIndices.push(startIdx); return; }
       const mid = Math.floor(items.length / 2);
       await attempt(startIdx, items.slice(0, mid));
       await attempt(startIdx + mid, items.slice(mid));
@@ -2701,7 +2682,7 @@ export async function expand(query: string): Promise<string[]> {
  * Eng-1B counter writes happen at the importImageFile site, not here —
  * keeping the gateway focused on the LLM call.
  */
-export async function generateOcrText(imageBytes: Buffer, mime: string): Promise<string> {
+export async function generateOcrText(imageBytes: Buffer, mime: string, abortSignal?: AbortSignal): Promise<string> {
   // Unconfigured gateway stays a silent '' no-op (the pre-#4107 isAvailable
   // gate's behavior), never a requireConfig() throw.
   if (!gw().config) return '';
@@ -2725,7 +2706,7 @@ export async function generateOcrText(imageBytes: Buffer, mime: string): Promise
       model,
       maxOutputTokens: OCR_MAX_OUTPUT_TOKENS,
       // v0.42.20.0 (codex) — OCR is a 5th unbounded generateText entry point.
-      abortSignal: withDefaultTimeout(undefined, AI_CHAT_TIMEOUT_MS),
+      abortSignal: withDefaultTimeout(abortSignal, AI_CHAT_TIMEOUT_MS),
       messages: [
         {
           role: 'system',

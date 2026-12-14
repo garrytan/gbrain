@@ -9,7 +9,8 @@
  * - Containment is checked separately on the real path: a symlink that leaves the root is `outside_root`, and an
  *   absolute or `..` candidate is never joined. Only the given root is read, so one source never resolves another's file.
  */
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 
 export type RecordedImageFile =
@@ -59,4 +60,19 @@ export function resolveRecordedImageFile(root: string, candidates: Array<string 
     if (real.length) return found(real.join('/'), real.join('/') !== relative);
   }
   return { status: 'missing', tried };
+}
+
+
+const MAX_HASHABLE_IMAGE_BYTES = 20 * 1024 * 1024;
+
+/** Read-only fingerprint of an image file on disk (refuses symlinks/non-files, bounds >20 MiB without multi-GB reads; never mutates). */
+export function hashImageFileBytes(filePath: string): string {
+  const st = lstatSync(filePath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error('Refusing to hash non-regular image file.');
+  }
+  if (st.size > MAX_HASHABLE_IMAGE_BYTES) {
+    return `oversized:${st.size}:${Math.trunc(st.mtimeMs)}`;
+  }
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }

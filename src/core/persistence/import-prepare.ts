@@ -82,9 +82,11 @@ export function readImportBytes(path: string): Buffer {
     throw opError('source_changed', 'Managed import refuses symlinked files or ancestors. Use the real source path.',
       `${path} is a symlink or sits under one, so it was not imported. Import the file at its real location (or copy it into the source) instead.`);
   }
-  const maxBytes = isImageFilePath(path) ? MAX_IMAGE_BYTES : importSizeLimit(path);
+  const isImg = isImageFilePath(path);
+  const maxBytes = isImg ? MAX_IMAGE_BYTES : importSizeLimit(path);
   if (lstatSync(path).size > maxBytes) throw opError('invalid_params', `File too large (max ${maxBytes} bytes).`,
-    `${basename(path)} is over the ${maxBytes}-byte import limit and was not imported. Files under the limit import normally; leave this one out of the import, or split it into files under the limit.`);
+    `${basename(path)} is over the ${maxBytes}-byte import limit and was not imported. Files under the limit import normally; leave this one out of the import, or split it into files under the limit.`,
+    isImg ? { reason: 'image_too_large' } : undefined);
   return readFileSync(path);
 }
 
@@ -216,7 +218,7 @@ export async function assertImportPaths(engine: BrainEngine, sourceId: string, r
  * and prepared again in full by its publication.
  */
 export async function prepareManagedImportMutation(engine: BrainEngine, row: WriteRequest, _config: GBrainConfig,
-  screen?: { snapshot: PageSnapshot | null }): Promise<PreparedMutation> {
+  screen?: { snapshot: PageSnapshot | null }, signal?: AbortSignal, callerSignal?: AbortSignal): Promise<PreparedMutation> {
   const p = row.intent as ManagedImportIntent | null;
   if (row.authority.remote || row.principal_kind !== 'local_cli') throw trustedCliRequired('Filesystem import requires a trusted local CLI writer.');
   const bodyRef = p?.body_ref;
@@ -275,8 +277,16 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
     && (!snapshot?.page.source_uri || snapshot.page.source_uri.startsWith('file:'))
     ? pathToFileURL(realpathOrResolve(p.inputPath)).href
     : undefined;
+  const activeSignal = signal && callerSignal ? AbortSignal.any([signal, callerSignal]) : (callerSignal ?? signal);
   const result = image
-    ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
+    ? await (async () => {
+        try {
+          return await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare, ...(activeSignal ? { signal: activeSignal } : {}) }, externalOriginUri));
+        } catch (err) {
+          if (callerSignal?.aborted) throw opError('cancelled', 'Import cancelled by caller deadline.', `${p.sourcePath} exceeded the caller deadline before completing.`, { retryable: false });
+          throw err;
+        }
+      })()
     : code
     ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
     : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, preserveDbOnlyFences: dbOnly, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
@@ -286,7 +296,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   if (!prepared && result.refusal?.code === 'invalid_fence') throw managedImportRefusal(result.refusal, p.sourcePath);
   if (!prepared) throw opError('invalid_params', result.error ?? 'The file could not be prepared.',
     `${p.sourcePath} was rejected while preparing import request ${row.request_id} for source ${row.source_id}; nothing was published. Fix the file content or frontmatter named in the message, then import it again.`,
-    { fix: reimportFix(p.inputPath, row.source_id) });
+    { ...(result.invalidImageReason ? { reason: result.invalidImageReason } : {}), fix: reimportFix(p.inputPath, row.source_id) });
   const ready = prepared;
   if (ready.slug !== row.slug || ready.observedRevision !== (snapshot?.revision ?? null)) throw opError('revision_conflict', 'The import identity changed during preparation.',
     `Page ${row.slug} in source ${row.source_id} changed while import request ${row.request_id} was prepared, so it published nothing. Import ${p.sourcePath} again against the current page.`,
