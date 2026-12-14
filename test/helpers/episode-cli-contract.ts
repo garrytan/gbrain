@@ -30,7 +30,10 @@ export async function episodeCliContract(databaseUrl?: string) {
     expect(await ep('status', [])).toMatchObject({ mode: 'absent' });
     expect(await ep('import', [...manifest, '--apply'])).toMatchObject({ inserted: 20, searchable: 20 });
     expect(await ep('import', [...manifest, '--apply'])).toMatchObject({ inserted: 0, searchable: 20 });
-    const tree = await ep('query', ['--run', 'r1', '--view', 'tree']);
+    const compactPage = await ep('query', ['--run', 'r1', '--view', 'tree']);
+    expect(compactPage.format).toBe('compact');
+    expect(compactPage.items).toHaveLength(8);
+    const tree = await ep('query', ['--run', 'r1', '--view', 'tree', '--limit', '25']);
     expect(tree.items.find((item: EpisodeItem) => item.event_id === 'e9')).toMatchObject({ disputed: true });
     expect(tree.items.map((item: EpisodeItem) => item.event_id)).not.toContain('e21');
     const rec = await ep('query', ['--view', 'recurrence', '--event', 'e2']);

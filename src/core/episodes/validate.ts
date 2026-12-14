@@ -34,13 +34,13 @@ export function scopeOf(s: EpisodeScope): EpisodeScope {
 export const defaultTerms = [
   'bash', 'edit', 'read', 'write', 'apply_patch', 'test', 'junit', 'test_failed', 'test_error', 'not_ok', 'capy', 'agentrun',
   'tool_failed', 'tool_blocked', 'tool_timed_out', 'tool_cancelled', 'tool_unknown', 'run_failed', 'run_cancelled',
-  'run_timed_out', 'run_blocked', 'run_unknown', 'ms', 's', 'percent', 'bytes', 'count', 'pi', 'codex', 'workflow',
+  'run_timed_out', 'run_blocked', 'run_unknown', 'ms', 's', 'percent', 'bytes', 'count', 'pi', 'codex', 'workflow', 'reverted',
 ];
 const origins = ['portable', 'junit', 'openclaw-file', 'openclaw-gateway', 'capy', 'agentrun'];
 const kinds = new Set('run delegation handoff tool_call tool_result experiment_attempt verification correction regression_link skill_event restart recurrence artifact test compaction'.split(' '));
-const statuses = new Set('unknown running pending waiting blocked ok error timeout cancelled crashed failed discarded passed completed abandoned'.split(' '));
-const handles = 'parent_event_id parent_run_id session_id turn_id task_id worker_id call_id retry_of step_id target_id verifier_id experiment_id artifact_ref'.split(' ');
-const terms = 'tool skill_id error_code model runtime test_id variant objective hypothesis alternative setup control variable unit reason applicability'.split(' ');
+const statuses = new Set('unknown running pending waiting blocked ok error timeout cancelled crashed failed discarded passed completed abandoned reverted'.split(' '));
+const handles = 'parent_event_id parent_run_id session_id turn_id task_id worker_id call_id retry_of step_id target_id verifier_id experiment_id artifact_ref counterexample'.split(' ');
+const terms = 'tool skill_id error_code model runtime test_id variant objective hypothesis alternative setup control variable unit reason applicability domain subject'.split(' ');
 const numerical = ['duration_ms', 'attempt', 'measurement', 'pr_number'];
 const hashes = ['revision', 'artifact_hash', 'before_commit', 'after_commit'];
 const optional = [...handles, ...terms, ...numerical, ...hashes, 'tool_exit_ok', 'task_verified_ok', 'args', 'result', 'stage', 'verdict', 'valid_until'];

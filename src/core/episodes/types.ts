@@ -1,5 +1,5 @@
 export type EpisodeOrigin = 'openclaw-file' | 'openclaw-gateway' | 'capy' | 'agentrun' | 'portable' | 'junit';
-export type EpisodeStatus = 'unknown' | 'running' | 'pending' | 'waiting' | 'blocked' | 'ok' | 'error' | 'timeout' | 'cancelled' | 'crashed' | 'failed' | 'discarded' | 'passed' | 'completed' | 'abandoned';
+export type EpisodeStatus = 'unknown' | 'running' | 'pending' | 'waiting' | 'blocked' | 'ok' | 'error' | 'timeout' | 'cancelled' | 'crashed' | 'failed' | 'discarded' | 'passed' | 'completed' | 'abandoned' | 'reverted';
 export type EpisodeKind = 'run' | 'delegation' | 'handoff' | 'tool_call' | 'tool_result' | 'experiment_attempt' | 'verification' | 'correction' | 'regression_link' | 'skill_event' | 'restart' | 'recurrence' | 'artifact' | 'test' | 'compaction';
 
 export interface EpisodeScope {
@@ -63,6 +63,9 @@ export interface EpisodeEvent extends EpisodeScope {
   verdict?: 'supports' | 'contradicts' | 'unknown';
   applicability?: string;
   valid_until?: string;
+  domain?: string;
+  subject?: string;
+  counterexample?: string;
   cited_event_ids: string[];
   unknown_fields: string[];
 }
@@ -102,6 +105,9 @@ export interface EpisodeObservation extends EpisodeEvent {
   redacted: boolean;
 }
 
+export type EpisodeFormat = 'compact' | 'full';
+export type EpisodeEligibilityFilter = 'all' | 'eligible';
+
 export interface EpisodeQuery {
   view: 'timeline' | 'tree' | 'search' | 'recurrence' | 'event';
   source_id: string;
@@ -115,7 +121,11 @@ export interface EpisodeQuery {
   revision?: string;
   outcome?: EpisodeStatus;
   experiment?: string;
+  domain?: string;
+  subject?: string;
   term?: string;
+  format?: EpisodeFormat;
+  eligibility?: EpisodeEligibilityFilter;
   cursor?: string;
   limit?: number;
 }

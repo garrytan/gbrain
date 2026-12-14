@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 356111,
-    "stdoutSha256": "9c4e0fd02c66a342776250bfe5cb72c484fbae5330ae335f081ab89a4a473b7f",
+    "stdoutBytes": 357178,
+    "stdoutSha256": "4537ced07469dabda357dd09d5126e5e4cefe1e7c3e948e081fb7561faf2a2d0",
     "toolNames": [
       "remember",
       "entity",
@@ -7562,8 +7562,11 @@
         "name": "episode_query",
         "parameters": {
           "cursor": "string?",
+          "domain": "string?",
+          "eligibility": "string?",
           "event": "string?",
           "experiment": "string?",
+          "format": "string?",
           "limit": "integer?",
           "outcome": "string?",
           "project": "string",
@@ -7572,6 +7575,7 @@
           "since": "string?",
           "skill": "string?",
           "source_id": "string",
+          "subject": "string?",
           "term": "string?",
           "tool": "string?",
           "until": "string?",
@@ -7584,6 +7588,18 @@
               "description": "Opaque pagination cursor returned by a previous episode_query page.",
               "type": "string"
             },
+            "domain": {
+              "description": "Filter by registered domain token (strict scope matching).",
+              "type": "string"
+            },
+            "eligibility": {
+              "description": "Eligibility filter: all (default) or eligible (fail-closed established applicable evidence only; active conflicts surfaced in disputes).",
+              "enum": [
+                "all",
+                "eligible"
+              ],
+              "type": "string"
+            },
             "event": {
               "description": "Exact opaque event handle (required when view is event; anchors recurrence).",
               "type": "string"
@@ -7592,8 +7608,16 @@
               "description": "Filter by opaque experiment handle.",
               "type": "string"
             },
+            "format": {
+              "description": "Output projection density: compact (default for list/search/tree/recurrence views) or full (default for view=event).",
+              "enum": [
+                "compact",
+                "full"
+              ],
+              "type": "string"
+            },
             "limit": {
-              "description": "Maximum rows per page (default 25, range 1-100).",
+              "description": "Maximum rows per page (default 8, range 1-100).",
               "type": "integer"
             },
             "outcome": {
@@ -7613,7 +7637,8 @@
                 "discarded",
                 "passed",
                 "completed",
-                "abandoned"
+                "abandoned",
+                "reverted"
               ],
               "type": "string"
             },
@@ -7641,8 +7666,12 @@
               "description": "Exact enrolled source id (active and explicitly granted; __all__ is rejected).",
               "type": "string"
             },
+            "subject": {
+              "description": "Filter by registered subject token (strict scope matching).",
+              "type": "string"
+            },
             "term": {
-              "description": "Filter by indexed dictionary or identifier term (no prose search).",
+              "description": "Tokenized conjunctive filter across indexed fields, args, and result slots (case-insensitive, supports multi-word queries).",
               "type": "string"
             },
             "tool": {

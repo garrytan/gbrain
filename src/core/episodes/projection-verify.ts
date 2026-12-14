@@ -1,5 +1,7 @@
+import type { EpisodeStatus } from './types.ts';
 import type {
   EpisodeApplicabilityStatus,
+  EpisodeEvidenceEligibility,
   EpisodeExperimentGroup,
   EpisodeItem,
   EpisodeMeasurementSummary,
@@ -8,6 +10,56 @@ import type {
   EpisodeSkillEvidence,
   EpisodeVerifierInfo,
 } from './projection-types.ts';
+
+const SUCCESS_STATUSES = new Set<EpisodeStatus>(['passed', 'ok', 'completed']);
+const FAILURE_OR_ABORT_STATUSES = new Set<EpisodeStatus>([
+  'failed', 'error', 'timeout', 'crashed', 'discarded', 'abandoned', 'cancelled',
+]);
+
+function isReversalReason(reason: string | undefined): boolean {
+  return typeof reason === 'string' && /(?:^|[-_.])revert(?:ed|s|al)?(?:$|[-_.])/.test(reason);
+}
+
+function isReversalEvent(item: EpisodeItem): boolean {
+  if (item.status === 'reverted') return true;
+  if (
+    ((item.kind === 'verification' && item.verdict === 'contradicts')
+      || item.kind === 'correction'
+      || item.kind === 'regression_link')
+    && isReversalReason(item.reason)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isFailedOrRevertedOutcome(item: EpisodeItem): boolean {
+  return (
+    item.reverted
+    || item.status === 'reverted'
+    || FAILURE_OR_ABORT_STATUSES.has(item.status)
+    || item.tool_exit_ok === false
+    || item.task_verified_ok === false
+  );
+}
+
+function computeEvidenceEligibility(item: EpisodeItem): EpisodeEvidenceEligibility {
+  if (item.reverted || item.status === 'reverted' || isReversalEvent(item)) return 'reverted';
+  if (item.disputed || item.conflict || item.verification_state === 'contradicted') return 'disputed';
+  if (FAILURE_OR_ABORT_STATUSES.has(item.status) || item.tool_exit_ok === false || item.task_verified_ok === false) {
+    return 'failed';
+  }
+  if (item.applicability_status === 'expired') return 'expired';
+  if (
+    SUCCESS_STATUSES.has(item.status)
+    && item.verification_state === 'verified_independent'
+    && item.applicability_status === 'applicable'
+    && !item.has_missing_evidence
+  ) {
+    return 'eligible';
+  }
+  return 'unverified';
+}
 import { MAX_TRAVERSAL_DEPTH, MAX_TRAVERSAL_VISITED } from './projection-types.ts';
 import { addGap, compareCodeUnit, parseIsoMs, partitionKey, sortedUnique } from './projection-reconcile.ts';
 
@@ -304,6 +356,7 @@ function applyVerificationsAndDisputes(
   }
 
   const verificationsByTarget = new Map<EpisodeItem, EpisodeItem[]>();
+  const reversalsByTarget = new Map<EpisodeItem, EpisodeItem[]>();
   const verifications = activeItems.filter((item) => item.kind === 'verification');
 
   for (const verif of verifications) {
@@ -320,12 +373,40 @@ function applyVerificationsAndDisputes(
   }
 
   for (const item of activeItems) {
+    if (!isReversalEvent(item)) continue;
+    if (item.status === 'reverted') {
+      item.reverted = true;
+      if (item.reason) item.reversal_reasons = sortedUnique([...item.reversal_reasons, item.reason]);
+    }
+    if (!item.target_id) continue;
+    const resolvedTarget = resolvePartitionId(aliases, pKey, item.target_id);
+    const directTargets = byId.get(resolvedTarget);
+    const targets = directTargets && directTargets.length > 0 ? directTargets : byExpId.get(item.target_id) ?? [];
+    for (const target of targets) {
+      if (target === item) continue;
+      const list = reversalsByTarget.get(target);
+      if (list) list.push(item);
+      else reversalsByTarget.set(target, [item]);
+    }
+  }
+
+  for (const item of activeItems) {
     const linked = verificationsByTarget.get(item) ?? [];
+    const reversals = reversalsByTarget.get(item) ?? [];
     const verifierInfos: EpisodeVerifierInfo[] = [];
     const supports: string[] = [];
     const contradicts: string[] = [];
+    const revertedBy: string[] = [...item.reverted_by_event_ids];
+    const reversalReasons: string[] = [...item.reversal_reasons];
     let hasActiveIndependentSupport = false;
     let hasActiveReportedSupport = false;
+
+    for (const rev of reversals) {
+      item.reverted = true;
+      revertedBy.push(rev.event_id);
+      contradicts.push(rev.event_id);
+      if (rev.reason) reversalReasons.push(rev.reason);
+    }
 
     for (const v of linked) {
       const independent = isIndependentVerifier(v, item);
@@ -365,17 +446,23 @@ function applyVerificationsAndDisputes(
     item.verified_by = verifierInfos;
     item.supporting_event_ids = sortedUnique(supports);
     item.contradicting_event_ids = sortedUnique(contradicts);
+    item.reverted_by_event_ids = sortedUnique(revertedBy);
+    item.reversal_reasons = sortedUnique(reversalReasons);
 
-    if (contradicts.length) {
+    const failedOrReverted = isFailedOrRevertedOutcome(item);
+
+    if (contradicts.length || item.reverted) {
       item.verification_state = 'contradicted';
-      item.disputed = true;
-      item.dispute_citations = sortedUnique([
-        ...item.dispute_citations,
-        item.event_id,
-        ...item.supporting_event_ids,
-        ...item.contradicting_event_ids,
-      ]);
-    } else if (hasActiveIndependentSupport) {
+      if (contradicts.length) {
+        item.disputed = true;
+        item.dispute_citations = sortedUnique([
+          ...item.dispute_citations,
+          item.event_id,
+          ...item.supporting_event_ids,
+          ...item.contradicting_event_ids,
+        ]);
+      }
+    } else if (hasActiveIndependentSupport && !failedOrReverted) {
       item.verification_state = 'verified_independent';
     } else if (item.kind === 'verification') {
       const targetId = item.target_id ? resolvePartitionId(aliases, pKey, item.target_id) : undefined;
@@ -385,7 +472,10 @@ function applyVerificationsAndDisputes(
       } else if (item.verdict === 'contradicts') {
         item.verification_state = 'contradicted';
       } else if (item.verdict === 'supports') {
-        const ind = item.applicability_status !== 'expired' && targets.some((t) => isIndependentVerifier(item, t));
+        const ind =
+          !failedOrReverted
+          && item.applicability_status !== 'expired'
+          && targets.some((t) => !isFailedOrRevertedOutcome(t) && isIndependentVerifier(item, t));
         item.verification_state = ind ? 'verified_independent' : 'reported';
       } else {
         item.verification_state = 'unknown';
@@ -394,6 +484,25 @@ function applyVerificationsAndDisputes(
       item.verification_state = 'reported';
     } else {
       item.verification_state = 'unknown';
+    }
+  }
+
+  for (const item of activeItems) {
+    if (item.kind !== 'verification' || item.verdict !== 'supports' || !item.target_id) continue;
+    const resolvedTarget = resolvePartitionId(aliases, pKey, item.target_id);
+    const targets = byId.get(resolvedTarget) ?? byExpId.get(item.target_id) ?? [];
+    const revertedTargets = targets.filter((t) => t.reverted);
+    if (revertedTargets.length > 0 && revertedTargets.length === targets.length) {
+      item.reverted = true;
+      item.reverted_by_event_ids = sortedUnique([
+        ...item.reverted_by_event_ids,
+        ...revertedTargets.flatMap((t) => t.reverted_by_event_ids),
+      ]);
+      item.reversal_reasons = sortedUnique([
+        ...item.reversal_reasons,
+        ...revertedTargets.flatMap((t) => t.reversal_reasons),
+      ]);
+      item.verification_state = 'contradicted';
     }
   }
 
@@ -406,16 +515,17 @@ function applyVerificationsAndDisputes(
 
   for (const item of activeItems) {
     if (item.kind === 'regression_link' || item.kind === 'recurrence') continue;
+    const isReversal = isReversalEvent(item);
     const refs = new Set<string>();
     for (const cite of item.cited_event_ids) {
       refs.add(resolvePartitionId(aliases, pKey, cite));
     }
-    if (item.target_id && !(item.kind === 'verification' && item.verdict === 'contradicts')) {
+    if (item.target_id && !isReversal && !(item.kind === 'verification' && item.verdict === 'contradicts')) {
       refs.add(resolvePartitionId(aliases, pKey, item.target_id));
     }
     for (const refId of refs) {
       if (refId === item.event_id) continue;
-      if (item.kind === 'verification' && item.verdict === 'contradicts') {
+      if (isReversal || (item.kind === 'verification' && item.verdict === 'contradicts')) {
         const targetItems = byId.get(refId) ?? [];
         if (targetItems.some((t) => t.contradicting_event_ids.includes(item.event_id))) continue;
       }
@@ -466,6 +576,7 @@ function applyVerificationsAndDisputes(
   }
 
   for (const item of activeItems) {
+    item.evidence_eligibility = computeEvidenceEligibility(item);
     if (item.has_missing_evidence) {
       item.evidence_status = 'partial';
     } else if (item.status === 'unknown' || item.unknown_fields.length > 0) {

@@ -13,7 +13,7 @@ Every row declares the enrolled partition scope (`source_id`, `tenant`, `project
 ## Permitted Fields, Kinds, and Statuses
 
 - **Closed `kind` enum (15):** `run`, `delegation`, `handoff`, `tool_call`, `tool_result`, `experiment_attempt`, `verification`, `correction`, `regression_link`, `skill_event`, `restart`, `recurrence`, `artifact`, `test`, `compaction`.
-- **Closed `status` enum (15):** `unknown`, `running`, `pending`, `waiting`, `blocked`, `ok`, `error`, `timeout`, `cancelled`, `crashed`, `failed`, `discarded`, `passed`, `completed`, `abandoned`.
+- **Closed `status` enum (16):** `unknown`, `running`, `pending`, `waiting`, `blocked`, `ok`, `error`, `timeout`, `cancelled`, `crashed`, `failed`, `discarded`, `passed`, `completed`, `abandoned`, `reverted`.
 - **Closed `provenance` enum:** `observed`, `agent_reported`, `derived`. Derived rows must cite at least one event in `cited_event_ids` (maximum 32).
 - **Handles and digests:** Use opaque handles (`id-<32 lowerhex>` from `opaqueId`, short typed handles like `e1`/`r1`/`w1`, or enrolled input handles). `artifact_hash`, `before_commit`, and `after_commit` require 40- or 64-char lowerhex digests; `revision` accepts a 40/64-char lowerhex digest or registered dictionary token.
 - **Skill application:** `stage: "applied"` is accepted only when `skill_id`, `revision`, and `step_id` are all present; `read` and `suggested` do not prove application.
@@ -21,7 +21,7 @@ Every row declares the enrolled partition scope (`source_id`, `tenant`, `project
 
 ## Dictionary Constraints (Terms, Not Free Text)
 
-All 16 vocabulary fields — `tool`, `skill_id`, `error_code`, `model`, `runtime`, `test_id`, `variant`, `objective`, `hypothesis`, `alternative`, `setup`, `control`, `variable`, `unit`, `reason`, `applicability` — must be lowercase tokens matching `^[a-z0-9][a-z0-9_.-]{0,62}$` (excluding `__proto__`, `constructor`, `prototype`) and registered in built-in `defaultTerms` or the local policy `dictionary` (up to 512 entries). Never put prose, prompts, file paths, URLs, error strings, or personal names in any event field; unregistered or invalid values are removed into `unknown_fields` and flag `redacted: true`.
+All 18 vocabulary fields — `tool`, `skill_id`, `error_code`, `model`, `runtime`, `test_id`, `variant`, `objective`, `hypothesis`, `alternative`, `setup`, `control`, `variable`, `unit`, `reason`, `applicability`, `domain`, `subject` — (plus `counterexample` as an event handle or registered token) must be lowercase tokens matching `^[a-z0-9][a-z0-9_.-]{0,62}$` (excluding `__proto__`, `constructor`, `prototype`) and registered in built-in `defaultTerms` or the local policy `dictionary` (up to 512 entries). Never put prose, prompts, file paths, URLs, error strings, or personal names in any event field; unregistered or invalid values are removed into `unknown_fields` and flag `redacted: true`.
 
 Portable `args` and `result` maps accept only boolean or bounded finite numbers (`|n| <= 1e9`) under the 19 allowlisted slot keys (`count`, `limit`, `offset`, `exit_code`, `bytes`, `passed`, `failed`, `skipped`, `ok`, `timeout_ms`, `release_order`, `assertions`, `todo`, `threshold_value`, `threshold_passed`, `parallel`, `retries`, `exit-code`, `failed-count`) and require a registered `tool`. (Native `capy` and `agentrun` adapters have a separate narrow `result` slot allowlist for token counts and provisional flags.)
 

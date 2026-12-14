@@ -170,7 +170,8 @@
         "discarded",
         "passed",
         "completed",
-        "abandoned"
+        "abandoned",
+        "reverted"
       ]
     },
     "provenance": {
@@ -400,6 +401,18 @@
       "$ref": "#/$defs/utcTimestamp",
       "description": "Stated conclusion applicability expiry in UTC; never extends storage retention."
     },
+    "domain": {
+      "$ref": "#/$defs/dictionaryTerm",
+      "description": "Optional registered subsystem or problem domain token for scoped retrieval."
+    },
+    "subject": {
+      "$ref": "#/$defs/dictionaryTerm",
+      "description": "Optional registered subject or topic token for scoped retrieval."
+    },
+    "counterexample": {
+      "$ref": "#/$defs/handle",
+      "description": "Optional handle of a counterexample event or registered dictionary token naming a known counterexample condition."
+    },
     "cited_event_ids": {
       "type": "array",
       "maxItems": 32,
@@ -628,7 +641,10 @@
         "result",
         "stage",
         "verdict",
-        "valid_until"
+        "valid_until",
+        "domain",
+        "subject",
+        "counterexample"
       ]
     }
   }

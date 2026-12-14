@@ -6961,7 +6961,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "discarded",
           "passed",
           "completed",
-          "abandoned"
+          "abandoned",
+          "reverted"
         ],
         "description": "Filter by closed EpisodeStatus outcome."
       },
@@ -6969,9 +6970,33 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Filter by opaque experiment handle."
       },
+      "domain": {
+        "type": "string",
+        "description": "Filter by registered domain token (strict scope matching)."
+      },
+      "subject": {
+        "type": "string",
+        "description": "Filter by registered subject token (strict scope matching)."
+      },
       "term": {
         "type": "string",
-        "description": "Filter by indexed dictionary or identifier term (no prose search)."
+        "description": "Tokenized conjunctive filter across indexed fields, args, and result slots (case-insensitive, supports multi-word queries)."
+      },
+      "format": {
+        "type": "string",
+        "enum": [
+          "compact",
+          "full"
+        ],
+        "description": "Output projection density: compact (default for list/search/tree/recurrence views) or full (default for view=event)."
+      },
+      "eligibility": {
+        "type": "string",
+        "enum": [
+          "all",
+          "eligible"
+        ],
+        "description": "Eligibility filter: all (default) or eligible (fail-closed established applicable evidence only; active conflicts surfaced in disputes)."
       },
       "cursor": {
         "type": "string",
@@ -6979,7 +7004,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "limit": {
         "type": "integer",
-        "description": "Maximum rows per page (default 25, range 1-100)."
+        "description": "Maximum rows per page (default 8, range 1-100)."
       }
     },
     "cliHints": {

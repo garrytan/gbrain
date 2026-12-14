@@ -222,9 +222,13 @@ export async function importFixture(engine: BrainEngine, fixture: Fixture, resum
 
 export async function queryEpisodes(engine: BrainEngine, q: EpisodeQuery, reader?: string): Promise<Record<string, unknown>> {
   if (reader === undefined) await requireOwner(engine);
-  const { projectEpisodes } = await import('./projection.ts');
+  const { projectEpisodes, toCompactEpisodeItem } = await import('./projection.ts');
   requireValid(token(q.source_id) && token(q.project));
-  const { cursor, limit = 25, ...filters } = q;
+  const format = q.format ?? (q.view === 'event' ? 'full' : 'compact');
+  const eligibility = q.eligibility ?? 'all';
+  requireValid(format === 'compact' || format === 'full');
+  requireValid(eligibility === 'all' || eligibility === 'eligible');
+  const { cursor, limit = 8, ...filters } = q;
   requireValid(Number.isInteger(limit) && limit >= 1 && limit <= 100);
   return episodeTransaction(engine, async store => {
     const e = await store.enrollment(q.source_id);
@@ -235,13 +239,17 @@ export async function queryEpisodes(engine: BrainEngine, q: EpisodeQuery, reader
     const version = Number(rev);
     if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(version) || offset < 0 || version < 0 || version > e.revision) throw failure('cursor_stale');
     const stats = await store.stats(e, version);
-    const key = (n: number) => `${version}.${n}.${digest(JSON.stringify([e.epoch, e.removal_epoch, reader, Object.entries(filters).sort(), version, n, stats]))}`;
+    const key = (n: number) => `${version}.${n}.${digest(JSON.stringify([e.epoch, e.removal_epoch, reader, Object.entries({ ...filters, format, eligibility }).sort(), version, n, stats]))}`;
     if (cursor && cursor !== key(offset)) throw failure('cursor_stale');
-    const result = projectEpisodes(await store.read(e, version), q, e.state.asOf ?? e.clock);
-    const items = result.items.slice(offset, offset + limit);
-    const next = offset + items.length;
-    return { contract_version: 1, untrusted: true, ...result, items, cursor: next < result.items.length ? key(next) : null, total: result.items.length,
-      coverage: { version, observed: stats.count, expires_at: stats.expiry, synthetic_as_of: e.state.asOf ?? null } };
+    const result = projectEpisodes(await store.read(e, version), { ...q, format, eligibility }, e.state.asOf ?? e.clock);
+    const page = result.items.slice(offset, offset + limit);
+    const items = format === 'compact'
+      ? page.map(item => toCompactEpisodeItem(item, q.view === 'recurrence'))
+      : page;
+    const disputes = result.disputes.slice(0, limit);
+    const next = offset + page.length;
+    return { contract_version: 1, untrusted: true, format, eligibility, ...result, items, disputes, cursor: next < result.items.length ? key(next) : null, total: result.items.length,
+      coverage: { version, observed: stats.count, expires_at: stats.expiry, synthetic_as_of: e.state.asOf ?? null, mode: e.mode } };
   });
 }
 

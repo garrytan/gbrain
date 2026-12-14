@@ -150,8 +150,10 @@ describe('projectEpisodes core views, filters, scope, and deterministic sort', (
     expect(timeBounded.partial).toBe(true);
     expect(timeBounded.gaps.null_occurred_at_excluded).toBe(1);
 
-    const noSubstr = projectEpisodes(rows, query({ view: 'search', term: 'exit' }), NOW);
-    expect(noSubstr.items).toEqual([]);
+    const tokenHit = projectEpisodes(rows, query({ view: 'search', term: 'exit' }), NOW);
+    expect(tokenHit.items.map((item) => item.event_id)).toEqual(['id-1']);
+    const noMidWordSubstr = projectEpisodes(rows, query({ view: 'search', term: 'exi' }), NOW);
+    expect(noMidWordSubstr.items).toEqual([]);
   });
 
   test('isolates sources, projects, tenants, and rooms across joins and citations', () => {

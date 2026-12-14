@@ -36,6 +36,14 @@ export type EpisodeSkillEvidence =
 
 export type EpisodeEvidenceStatus = 'complete' | 'partial' | 'unknown';
 
+export type EpisodeEvidenceEligibility =
+  | 'eligible'
+  | 'reverted'
+  | 'disputed'
+  | 'failed'
+  | 'expired'
+  | 'unverified';
+
 export interface EpisodeVerifierInfo {
   event_id: string;
   principal: string;
@@ -109,6 +117,10 @@ export interface EpisodeItem extends EpisodeObservation {
   contradicting_event_ids: string[];
   dispute_citations: string[];
   disputed_via_event_ids: string[];
+  reverted: boolean;
+  reverted_by_event_ids: string[];
+  reversal_reasons: string[];
+  evidence_eligibility: EpisodeEvidenceEligibility;
   has_missing_evidence: boolean;
   evidence_status: EpisodeEvidenceStatus;
   reason_evidence: EpisodeReasonEvidence;
@@ -124,8 +136,74 @@ export interface EpisodeItem extends EpisodeObservation {
   tree_truncated: boolean;
 }
 
+export interface EpisodeCompactItem {
+  event_id: string;
+  kind: EpisodeItem['kind'];
+  status: EpisodeItem['status'];
+  provenance: EpisodeItem['provenance'];
+  occurred_at: string | null;
+  run_id: string | null;
+  domain: string | null;
+  subject: string | null;
+  tool: string | null;
+  test_id?: string;
+  error_code?: string;
+  skill_id?: string;
+  revision?: string;
+  before_commit?: string;
+  after_commit?: string;
+  artifact_ref?: string;
+  artifact_hash?: string;
+  pr_number?: number;
+  experiment_id?: string;
+  reason?: string;
+  applicability?: string;
+  valid_until?: string;
+  applicability_status: EpisodeApplicabilityStatus;
+  counterexample?: string;
+  verification_state: EpisodeVerificationState;
+  evidence_eligibility: EpisodeEvidenceEligibility;
+  reverted?: boolean;
+  reverted_by_event_ids?: string[];
+  reversal_reasons?: string[];
+  disputed: boolean;
+  dispute_citations: string[];
+  cited_event_ids: string[];
+  target_id?: string;
+  recurrence_group?: EpisodeRecurrenceGroup | null;
+}
+
+export interface EpisodeDisputeSummary {
+  event_id: string;
+  kind: EpisodeItem['kind'];
+  status: EpisodeItem['status'];
+  domain: string | null;
+  subject: string | null;
+  tool: string | null;
+  test_id?: string;
+  after_commit?: string;
+  revision?: string;
+  disputed: true;
+  verification_state: EpisodeVerificationState;
+  evidence_eligibility: EpisodeEvidenceEligibility;
+  dispute_citations: string[];
+  contradicting_event_ids: string[];
+  cited_event_ids: string[];
+  counterexample?: string;
+}
+
+export interface EpisodeExcludedCounts {
+  failed: number;
+  reverted: number;
+  disputed: number;
+  expired: number;
+  unverified: number;
+}
+
 export interface EpisodeProjectionResult {
   items: EpisodeItem[];
+  disputes: EpisodeDisputeSummary[];
+  excluded_counts: EpisodeExcludedCounts;
   partial: boolean;
   gaps: Record<string, number>;
 }

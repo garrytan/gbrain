@@ -22,8 +22,10 @@ export const EPISODE_VIEWS = ['timeline', 'tree', 'search', 'recurrence', 'event
 export const EPISODE_STATUSES = [
   'unknown', 'running', 'pending', 'waiting', 'blocked', 'ok', 'error',
   'timeout', 'cancelled', 'crashed', 'failed', 'discarded', 'passed',
-  'completed', 'abandoned',
+  'completed', 'abandoned', 'reverted',
 ] as const satisfies readonly EpisodeStatus[];
+export const EPISODE_FORMATS = ['compact', 'full'] as const;
+export const EPISODE_ELIGIBILITIES = ['all', 'eligible'] as const;
 
 type _AssertAllViews = Exclude<EpisodeQuery['view'], typeof EPISODE_VIEWS[number]> extends never ? true : never;
 type _AssertAllStatuses = Exclude<EpisodeStatus, typeof EPISODE_STATUSES[number]> extends never ? true : never;
@@ -32,7 +34,7 @@ const _statusesComplete: _AssertAllStatuses = true;
 void _viewsComplete;
 void _statusesComplete;
 
-export const DEFAULT_EPISODE_LIMIT = 25;
+export const DEFAULT_EPISODE_LIMIT = 8;
 export const MAX_EPISODE_LIMIT = 100;
 
 export type EpisodeQueryService = (
@@ -88,6 +90,7 @@ const GENERIC_SCOPE_ERROR_CODES = new Set([
 
 const PROJECT_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 const TOKEN_RE = /^[^\s\u0000-\u001f\u007f\u2028\u2029]{1,256}$/;
+const QUERY_TERM_RE = /^[^\u0000-\u001f\u007f\u2028\u2029]{1,256}$/;
 const CURSOR_RE = /^[^\s\u0000-\u001f\u007f\u2028\u2029]{1,4096}$/;
 const ISO_TS_RE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|([+-])(\d{2}):(\d{2})))?$/;
 
@@ -179,7 +182,11 @@ function queryToCliArgv(q: Omit<EpisodeQuery, 'cursor'>): string[] {
   if (q.revision !== undefined) argv.push('--revision', q.revision);
   if (q.outcome !== undefined) argv.push('--outcome', q.outcome);
   if (q.experiment !== undefined) argv.push('--experiment', q.experiment);
+  if (q.domain !== undefined) argv.push('--domain', q.domain);
+  if (q.subject !== undefined) argv.push('--subject', q.subject);
   if (q.term !== undefined) argv.push('--term', q.term);
+  if (q.format !== undefined) argv.push('--format', q.format);
+  if (q.eligibility !== undefined) argv.push('--eligibility', q.eligibility);
   if (q.limit !== undefined) argv.push('--limit', String(q.limit));
   argv.push('--json');
   return argv;
@@ -449,7 +456,31 @@ export function validateEpisodeQuery(
   }
 
   const experiment = validateOptionalToken(ctx, p.experiment, 'experiment', TOKEN_RE, 'experiment must be a non-empty handle without whitespace or control characters (max 256 chars).');
-  const term = validateOptionalToken(ctx, p.term, 'term', TOKEN_RE, 'term must be a non-empty indexed token without whitespace or control characters (max 256 chars).');
+  const domain = validateOptionalToken(ctx, p.domain, 'domain', TOKEN_RE, 'domain must be a non-empty dictionary token without whitespace or control characters (max 256 chars).');
+  const subject = validateOptionalToken(ctx, p.subject, 'subject', TOKEN_RE, 'subject must be a non-empty dictionary token without whitespace or control characters (max 256 chars).');
+  const rawTerm = validateOptionalToken(ctx, p.term, 'term', QUERY_TERM_RE, 'term must be a non-empty query string without control characters (max 256 chars).');
+  let term: string | undefined;
+  if (rawTerm !== undefined) {
+    const trimmed = rawTerm.trim();
+    if (!trimmed) {
+      throw invalidParam(ctx, EPISODE_QUERY_OP_NAME, 'term', 'term must contain at least one non-whitespace token.', { def: episode_query.params.term });
+    }
+    term = trimmed;
+  }
+  let format: EpisodeQuery['format'] | undefined;
+  if (p.format !== undefined && p.format !== null) {
+    if (typeof p.format !== 'string' || !(EPISODE_FORMATS as readonly string[]).includes(p.format)) {
+      throw invalidParam(ctx, EPISODE_QUERY_OP_NAME, 'format', `format must be one of: ${EPISODE_FORMATS.join(', ')}.`, { choices: EPISODE_FORMATS, def: episode_query.params.format });
+    }
+    format = p.format as EpisodeQuery['format'];
+  }
+  let eligibility: EpisodeQuery['eligibility'] | undefined;
+  if (p.eligibility !== undefined && p.eligibility !== null) {
+    if (typeof p.eligibility !== 'string' || !(EPISODE_ELIGIBILITIES as readonly string[]).includes(p.eligibility)) {
+      throw invalidParam(ctx, EPISODE_QUERY_OP_NAME, 'eligibility', `eligibility must be one of: ${EPISODE_ELIGIBILITIES.join(', ')}.`, { choices: EPISODE_ELIGIBILITIES, def: episode_query.params.eligibility });
+    }
+    eligibility = p.eligibility as EpisodeQuery['eligibility'];
+  }
   const cursor = validateOptionalToken(ctx, p.cursor, 'cursor', CURSOR_RE, 'cursor must be a non-empty opaque token without whitespace or control characters (max 4096 chars).');
 
   let limit = DEFAULT_EPISODE_LIMIT;
@@ -479,7 +510,11 @@ export function validateEpisodeQuery(
     ...(revision !== undefined ? { revision } : {}),
     ...(outcome !== undefined ? { outcome } : {}),
     ...(experiment !== undefined ? { experiment } : {}),
+    ...(domain !== undefined ? { domain } : {}),
+    ...(subject !== undefined ? { subject } : {}),
     ...(term !== undefined ? { term } : {}),
+    ...(format !== undefined ? { format } : {}),
+    ...(eligibility !== undefined ? { eligibility } : {}),
     ...(cursor !== undefined ? { cursor } : {}),
     limit,
   };
@@ -562,9 +597,27 @@ const episode_query: Operation = {
       type: 'string',
       description: 'Filter by opaque experiment handle.',
     },
+    domain: {
+      type: 'string',
+      description: 'Filter by registered domain token (strict scope matching).',
+    },
+    subject: {
+      type: 'string',
+      description: 'Filter by registered subject token (strict scope matching).',
+    },
     term: {
       type: 'string',
-      description: 'Filter by indexed dictionary or identifier term (no prose search).',
+      description: 'Tokenized conjunctive filter across indexed fields, args, and result slots (case-insensitive, supports multi-word queries).',
+    },
+    format: {
+      type: 'string',
+      enum: [...EPISODE_FORMATS],
+      description: 'Output projection density: compact (default for list/search/tree/recurrence views) or full (default for view=event).',
+    },
+    eligibility: {
+      type: 'string',
+      enum: [...EPISODE_ELIGIBILITIES],
+      description: 'Eligibility filter: all (default) or eligible (fail-closed established applicable evidence only; active conflicts surfaced in disputes).',
     },
     cursor: {
       type: 'string',

@@ -96,7 +96,7 @@ describe('episode_query registration and schema', () => {
     const expectedViews: EpisodeQuery['view'][] = ['timeline', 'tree', 'search', 'recurrence', 'event'];
     const expectedStatuses: EpisodeStatus[] = [
       'unknown', 'running', 'pending', 'waiting', 'blocked', 'ok', 'error',
-      'timeout', 'cancelled', 'crashed', 'failed', 'discarded', 'passed', 'completed', 'abandoned',
+      'timeout', 'cancelled', 'crashed', 'failed', 'discarded', 'passed', 'completed', 'abandoned', 'reverted',
     ];
     expect([...EPISODE_VIEWS]).toEqual(expectedViews);
     expect([...EPISODE_STATUSES]).toEqual(expectedStatuses);
@@ -133,6 +133,10 @@ describe('episode_query input validation', () => {
       ['limit float', { source_id: 'build', project: 'demo', limit: 10.5 }],
       ['control char in run', { source_id: 'build', project: 'demo', run: 'r1\u0000' + canary }],
       ['control char in term', { source_id: 'build', project: 'demo', term: 'tok\n' + canary }],
+      ['whitespace-only term', { source_id: 'build', project: 'demo', term: '   ' }],
+      ['invalid format', { source_id: 'build', project: 'demo', format: 'verbose' }],
+      ['invalid eligibility', { source_id: 'build', project: 'demo', eligibility: 'proven' }],
+      ['whitespace in domain', { source_id: 'build', project: 'demo', domain: 'bad domain' }],
       ['oversized cursor', { source_id: 'build', project: 'demo', cursor: 'a'.repeat(4097) }],
       ['whitespace in cursor', { source_id: 'build', project: 'demo', cursor: 'abc def ' + canary }],
     ];
@@ -157,7 +161,7 @@ describe('episode_query input validation', () => {
     const minRes = await callDispatch({ source_id: 'build', project: 'demo' });
     expect(minRes.isError).toBe(false);
     expect(seen[0]).toEqual({
-      q: { view: 'timeline', source_id: 'build', project: 'demo', limit: 25 },
+      q: { view: 'timeline', source_id: 'build', project: 'demo', limit: 8 },
       reader: 'oauth_client:client-ep-1',
     });
 
@@ -174,7 +178,11 @@ describe('episode_query input validation', () => {
       revision: 'rev-1',
       outcome: 'failed',
       experiment: 'exp-1',
-      term: 'test_failed',
+      domain: 'queue',
+      subject: 'temp-queue-drain',
+      term: 'test_failed queue drain',
+      format: 'full',
+      eligibility: 'eligible',
       cursor: 'cur_opaque_1',
       limit: 100,
     });
@@ -192,7 +200,11 @@ describe('episode_query input validation', () => {
       revision: 'rev-1',
       outcome: 'failed',
       experiment: 'exp-1',
-      term: 'test_failed',
+      domain: 'queue',
+      subject: 'temp-queue-drain',
+      term: 'test_failed queue drain',
+      format: 'full',
+      eligibility: 'eligible',
       cursor: 'cur_opaque_1',
       limit: 100,
     });
@@ -379,7 +391,7 @@ describe('operator-v1 error normalization for service errors', () => {
     expect(stale.body.fix?.next).toBe('run');
     expect(stale.body.fix?.mcp).toEqual({
       tool: 'episode_query',
-      arguments: { view: 'timeline', source_id: 'build', project: 'demo', run: 'r1', limit: 25 },
+      arguments: { view: 'timeline', source_id: 'build', project: 'demo', run: 'r1', limit: 8 },
     });
     expect(stale.body.fix?.mcp?.arguments?.cursor).toBeUndefined();
 

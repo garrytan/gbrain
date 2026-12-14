@@ -28,14 +28,16 @@ Off by default. Read cited execution evidence, not conversations or usage.
   report --input ID --junit FILE --job FILE   append mapped test evidence only
   query --view timeline|tree|search|event|recurrence [--run ID] [--event ID]
         [--since UTC] [--until UTC] [--tool NAME] [--skill ID] [--revision ID]
-        [--outcome STATUS] [--experiment ID] [--term TOKEN] [--cursor ID] [--limit N]
+        [--outcome STATUS] [--experiment ID] [--domain NAME] [--subject NAME]
+        [--term QUERY] [--format compact|full] [--eligibility all|eligible]
+        [--cursor ID] [--limit N]
   export                           one scoped page of permitted evidence
   purge --preview|--confirm TOKEN  remove the whole partition only after approval
 Use episode_query on a scoped MCP connection. See docs/guides/engineering-episodes.md.
 `;
 
 const strings = ['source', 'project', 'policy', 'epoch', 'receipt', 'manifest', 'from', 'available-through', 'resume', 'input', 'junit', 'job',
-  'view', 'run', 'event', 'since', 'until', 'tool', 'skill', 'revision', 'outcome', 'experiment', 'term', 'cursor', 'limit', 'confirm'];
+  'view', 'run', 'event', 'since', 'until', 'tool', 'skill', 'revision', 'outcome', 'experiment', 'domain', 'subject', 'term', 'format', 'eligibility', 'cursor', 'limit', 'confirm'];
 const flags = ['json', 'dry-run', 'apply', 'preview'];
 const options = Object.fromEntries([...strings.map(k => [k, { type: 'string' as const }]), ...flags.map(k => [k, { type: 'boolean' as const }])]);
 
@@ -115,9 +117,9 @@ async function perform(engine: BrainEngine, cmd: string, args: string[]): Promis
       return { emitted: rows.length, digest: digest(text), searchable: false };
     }
     case 'export': {
-      allowed('view', 'run', 'event', 'since', 'until', 'tool', 'skill', 'revision', 'outcome', 'experiment', 'term', 'cursor', 'limit');
+      allowed('view', 'run', 'event', 'since', 'until', 'tool', 'skill', 'revision', 'outcome', 'experiment', 'domain', 'subject', 'term', 'format', 'eligibility', 'cursor', 'limit');
       const { source, json, limit, ...fields } = v;
-      const q = { ...fields, ...scope, view: v.view ?? 'timeline', limit: Number(limit ?? 25) } as EpisodeQuery;
+      const q = { ...fields, ...scope, view: v.view ?? 'timeline', limit: Number(limit ?? 8) } as EpisodeQuery;
       requireValid(['timeline', 'tree', 'search', 'event', 'recurrence'].includes(q.view));
       requireValid([q.since, q.until].every(t => !t || timestamp(t)));
       return queryEpisodes(engine, q);

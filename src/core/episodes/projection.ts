@@ -1,5 +1,11 @@
 import type { EpisodeObservation, EpisodeQuery } from './types.ts';
-import type { EpisodeItem, EpisodeProjectionResult } from './projection-types.ts';
+import type {
+  EpisodeCompactItem,
+  EpisodeDisputeSummary,
+  EpisodeExcludedCounts,
+  EpisodeItem,
+  EpisodeProjectionResult,
+} from './projection-types.ts';
 import { MAX_TRAVERSAL_DEPTH, MAX_TRAVERSAL_VISITED } from './projection-types.ts';
 import {
   addGap,
@@ -14,7 +20,11 @@ import { projectRecurrenceView } from './projection-recurrence.ts';
 
 export type {
   EpisodeApplicabilityStatus,
+  EpisodeCompactItem,
+  EpisodeDisputeSummary,
+  EpisodeEvidenceEligibility,
   EpisodeEvidenceStatus,
+  EpisodeExcludedCounts,
   EpisodeExperimentGroup,
   EpisodeItem,
   EpisodeMeasurementSummary,
@@ -30,30 +40,38 @@ export type {
 } from './projection-types.ts';
 export { MAX_TRAVERSAL_DEPTH, MAX_TRAVERSAL_VISITED } from './projection-types.ts';
 
-function matchesIndexedTerm(item: EpisodeItem, term: string): boolean {
-  const fields: (string | number | null | undefined)[] = [
-    item.event_id,
-    item.run_id,
-    item.parent_run_id,
-    item.session_id,
-    item.turn_id,
-    item.task_id,
-    item.worker_id,
-    item.call_id,
+function splitSubtokens(value: string): string[] {
+  const lower = value.toLowerCase();
+  const parts = lower.split(/[^a-z0-9]+/).filter(Boolean);
+  if (parts.length === 0) return [];
+  return parts.length > 1 ? [lower, ...parts] : [parts[0]!];
+}
+
+function extractItemTokens(item: EpisodeItem): { primary: Set<string>; all: Set<string> } {
+  const primary = new Set<string>();
+  const all = new Set<string>();
+  const add = (target: Set<string>, v: string | number | boolean | null | undefined) => {
+    if (v === undefined || v === null) return;
+    const s = String(v).toLowerCase();
+    if (!s) return;
+    target.add(s);
+    all.add(s);
+    for (const tok of splitSubtokens(s)) {
+      target.add(tok);
+      all.add(tok);
+    }
+  };
+
+  const primaryFields: (string | number | null | undefined)[] = [
+    item.domain,
+    item.subject,
     item.tool,
-    item.error_code,
-    item.model,
-    item.runtime,
-    item.skill_id,
-    item.revision,
-    item.step_id,
-    item.artifact_ref,
-    item.artifact_hash,
     item.test_id,
-    item.variant,
-    item.before_commit,
-    item.after_commit,
-    item.pr_number,
+    item.error_code,
+    item.reason,
+    item.applicability,
+    item.counterexample,
+    item.skill_id,
     item.experiment_id,
     item.objective,
     item.hypothesis,
@@ -62,22 +80,146 @@ function matchesIndexedTerm(item: EpisodeItem, term: string): boolean {
     item.control,
     item.variable,
     item.unit,
-    item.reason,
-    item.target_id,
-    item.verifier_id,
-    item.verdict,
-    item.applicability,
+    item.variant,
+    item.artifact_ref,
     item.kind,
     item.status,
+    item.verdict,
+  ];
+  for (const field of primaryFields) add(primary, field);
+
+  const secondaryFields: (string | number | null | undefined)[] = [
+    item.event_id,
+    item.run_id,
+    item.parent_run_id,
+    item.session_id,
+    item.turn_id,
+    item.task_id,
+    item.worker_id,
+    item.call_id,
+    item.model,
+    item.runtime,
+    item.revision,
+    item.step_id,
+    item.artifact_hash,
+    item.before_commit,
+    item.after_commit,
+    item.pr_number,
+    item.target_id,
+    item.verifier_id,
     item.origin,
     item.producer,
     item.producer_stream,
+    ...item.reconciled_event_ids,
+    ...item.cited_event_ids,
+    ...item.reversal_reasons,
   ];
-  for (const field of fields) {
-    if (field === undefined || field === null) continue;
-    if (String(field) === term) return true;
+  for (const field of secondaryFields) add(all, field);
+
+  for (const map of [item.args, item.result]) {
+    if (!map) continue;
+    for (const [key, val] of Object.entries(map)) {
+      add(all, key);
+      add(all, key + '=' + String(val));
+      add(all, val);
+    }
   }
-  return item.reconciled_event_ids.includes(term);
+
+  return { primary, all };
+}
+
+function scoreIndexedTerm(item: EpisodeItem, term: string): number {
+  const clauses = term.trim().split(/\s+/).filter(Boolean);
+  if (clauses.length === 0) return 0;
+  const { primary, all } = extractItemTokens(item);
+  let score = 0;
+
+  for (const raw of clauses) {
+    const lower = raw.toLowerCase();
+    if (all.has(lower)) {
+      score += primary.has(lower) ? 4 : 2;
+      continue;
+    }
+    const sub = lower.split(/[^a-z0-9]+/).filter(Boolean);
+    if (sub.length < 2 || !sub.every((tok) => all.has(tok))) {
+      return 0;
+    }
+    for (const tok of sub) {
+      score += primary.has(tok) ? 2 : 1;
+    }
+  }
+
+  return score;
+}
+
+export function toCompactEpisodeItem(item: EpisodeItem, includeRecurrence = false): EpisodeCompactItem {
+  const compact: EpisodeCompactItem = {
+    event_id: item.event_id,
+    kind: item.kind,
+    status: item.status,
+    provenance: item.provenance,
+    occurred_at: item.occurred_at,
+    run_id: item.run_id,
+    domain: item.domain ?? null,
+    subject: item.subject ?? null,
+    tool: item.tool ?? null,
+    applicability_status: item.applicability_status,
+    verification_state: item.verification_state,
+    evidence_eligibility: item.evidence_eligibility,
+    disputed: item.disputed,
+    dispute_citations: item.dispute_citations,
+    cited_event_ids: item.cited_event_ids,
+  };
+  if (item.test_id !== undefined) compact.test_id = item.test_id;
+  if (item.error_code !== undefined) compact.error_code = item.error_code;
+  if (item.skill_id !== undefined) compact.skill_id = item.skill_id;
+  if (item.revision !== undefined) compact.revision = item.revision;
+  if (item.before_commit !== undefined) compact.before_commit = item.before_commit;
+  if (item.after_commit !== undefined) compact.after_commit = item.after_commit;
+  if (item.artifact_ref !== undefined) compact.artifact_ref = item.artifact_ref;
+  if (item.artifact_hash !== undefined) compact.artifact_hash = item.artifact_hash;
+  if (item.pr_number !== undefined) compact.pr_number = item.pr_number;
+  if (item.experiment_id !== undefined) compact.experiment_id = item.experiment_id;
+  if (item.reason !== undefined) compact.reason = item.reason;
+  if (item.applicability !== undefined) compact.applicability = item.applicability;
+  if (item.valid_until !== undefined) compact.valid_until = item.valid_until;
+  if (item.counterexample !== undefined) compact.counterexample = item.counterexample;
+  if (item.reverted) {
+    compact.reverted = true;
+    compact.reverted_by_event_ids = item.reverted_by_event_ids;
+    compact.reversal_reasons = item.reversal_reasons;
+  }
+  if (item.target_id !== undefined) compact.target_id = item.target_id;
+  if (includeRecurrence && item.recurrence_group !== null) {
+    compact.recurrence_group = item.recurrence_group;
+  }
+  return compact;
+}
+
+function toDisputeSummary(item: EpisodeItem): EpisodeDisputeSummary {
+  const summary: EpisodeDisputeSummary = {
+    event_id: item.event_id,
+    kind: item.kind,
+    status: item.status,
+    domain: item.domain ?? null,
+    subject: item.subject ?? null,
+    tool: item.tool ?? null,
+    disputed: true,
+    verification_state: item.verification_state,
+    evidence_eligibility: item.evidence_eligibility,
+    dispute_citations: item.dispute_citations,
+    contradicting_event_ids: item.contradicting_event_ids,
+    cited_event_ids: item.cited_event_ids,
+  };
+  if (item.test_id !== undefined) summary.test_id = item.test_id;
+  if (item.after_commit !== undefined) summary.after_commit = item.after_commit;
+  if (item.revision !== undefined) summary.revision = item.revision;
+  if (item.counterexample !== undefined) summary.counterexample = item.counterexample;
+  return summary;
+}
+
+function emptyExcludedCounts(): EpisodeExcludedCounts {
+  return { failed: 0, reverted: 0, disputed: 0, expired: 0, unverified: 0 };
 }
 
 interface FilterOptions {
@@ -127,7 +269,9 @@ function filterItems(
     }
     if (query.outcome !== undefined && item.status !== query.outcome) continue;
     if (query.experiment !== undefined && item.experiment_id !== query.experiment) continue;
-    if (query.term !== undefined && !matchesIndexedTerm(item, query.term)) continue;
+    if (query.domain !== undefined && item.domain !== query.domain) continue;
+    if (query.subject !== undefined && item.subject !== query.subject) continue;
+    if (query.term !== undefined && scoreIndexedTerm(item, query.term) <= 0) continue;
 
     if (timeBounded) {
       const itemMs = parseIsoMs(item.occurred_at);
@@ -391,7 +535,7 @@ export function projectEpisodes(
   if (query.view === 'event') {
     if (query.event === undefined) {
       addGap(gaps, 'missing_event_filter');
-      return { items: [], partial: true, gaps: sortGaps(gaps) };
+      return { items: [], disputes: [], excluded_counts: emptyExcludedCounts(), partial: true, gaps: sortGaps(gaps) };
     }
     const filtered = filterItems(verified.items, query, gaps);
     if (filtered.partial) partial = true;
@@ -416,9 +560,36 @@ export function projectEpisodes(
     viewItems = filtered.items;
   }
 
-  viewItems.sort(compareTotalSort);
+  if (query.view === 'search' && query.term !== undefined) {
+    const scores = new Map<EpisodeItem, number>();
+    for (const item of viewItems) scores.set(item, scoreIndexedTerm(item, query.term));
+    viewItems.sort((a, b) => {
+      const diff = (scores.get(b) ?? 0) - (scores.get(a) ?? 0);
+      return diff !== 0 ? diff : compareTotalSort(a, b);
+    });
+  } else {
+    viewItems.sort(compareTotalSort);
+  }
+
+  const excludedCounts = emptyExcludedCounts();
+  const disputes: EpisodeDisputeSummary[] = [];
+  for (const item of viewItems) {
+    if (item.evidence_eligibility !== 'eligible') {
+      excludedCounts[item.evidence_eligibility] += 1;
+    }
+    if (item.disputed && item.evidence_eligibility === 'disputed') {
+      disputes.push(toDisputeSummary(item));
+    }
+  }
+
+  const finalItems = query.eligibility === 'eligible'
+    ? viewItems.filter((item) => item.evidence_eligibility === 'eligible')
+    : viewItems;
+
   return {
-    items: viewItems,
+    items: finalItems,
+    disputes,
+    excluded_counts: excludedCounts,
     partial,
     gaps: sortGaps(gaps),
   };
