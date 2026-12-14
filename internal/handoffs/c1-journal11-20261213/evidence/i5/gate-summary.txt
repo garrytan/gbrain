@@ -1,0 +1,17 @@
+gate rc=0
+guards rc=0
+typecheck rc=0
+check:silent-read-catches rc=0
+check:regen-all rc=0
+check:engine-raw-sql-ratchet rc=0
+check:module-size rc=0
+check:function-size rc=0
+check:engine-sql-ratchet rc=0
+verify rc=0
+start_tree 74852f2abba4d019d51aa58f0bafeb680cc3799d
+end_tree 74852f2abba4d019d51aa58f0bafeb680cc3799d
+FILES 184 TOTALS {'pass': 2861, 'fail': 0, 'skip': 6, 'todo': 1} NONZERO []
+guards  624 pass
+guards  0 fail
+[verify-parallel] elapsed=59s | pass=111 fail=0 skip=1 | all checks green
+commit b9441de0f62e9871d47cf4f81b9ab527b86f76b6 tree 74852f2abba4d019d51aa58f0bafeb680cc3799d parent b0a0bca6ed

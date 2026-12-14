@@ -1,0 +1,13 @@
+7:PROBE-TERMINAL [
+8-  "code", "suggestion", "docs", "detail", "protocolVersion", "writeRequest", "writeError", "requestId",
+9-  "reason", "why", "fix", "retryable", "notices", "fence", "fenceIssues", "withdrawn", "writableSourceIds",
+10-  "syncRefusal", "contractVersion", "canonical", "receiptFields", "name"
+11-] OperationError OperationError: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+12-    at writeResponse (/var/tmp/wt-b0/src/core/persistence/service.ts:444:21)
+13-    at pendingAwareResponse (/var/tmp/wt-b0/src/core/persistence/page-mutations.ts:228:16)
+14-    at <anonymous> (/var/tmp/wt-b0/src/core/persistence/page-mutations.ts:288:66)
+15-    at submitPageMutation (/var/tmp/wt-b0/src/core/persistence/page-mutations.ts:329:26)
+16-    at async promoteProposalViaTakesAdd (/var/tmp/wt-b0/src/core/take-proposals.ts:185:24)
+17-    at async acceptProposal (/var/tmp/wt-b0/src/core/take-proposals.ts:249:22)
+18-    at async cmdPropose (/var/tmp/wt-b0/src/commands/takes.ts:574:42)
+19-178 |     : (terminalError as { code?: unknown } | null)?.code === 'engine_capability_missing' ? `refused ${refusalLabel(terminalError)}`
