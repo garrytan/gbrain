@@ -6,7 +6,7 @@
  *    reader-named snapshot, applies the caller's reader identity and private-readable grant, and withholds a snapshot's
  *    change reason when the next snapshot is hidden from that reader or was pruned. pruneInlineVersionsById deletes exactly
  *    the named inline versions of the live page (page id, source, slug and type fences, newest `keep` spared) and records the
- *    history gap. The Rust arm answers each the same: none of these cases may be refused.
+ *    history gap; a negative `keep` on a page that passes the fences refuses with 2201W and deletes nothing. The Rust arm answers each the same: none of these cases may be refused.
  *  - Regression: the Rust store refused every excludePrivate history read, so a served Rust brain showed a remote reader
  *    snapshots (and reasons) the PGLite and Postgres engines hid.
  *  - Why existing coverage misses it: versions-raw.test.ts seeds reasons through createVersion({ reason }) and observes
@@ -196,11 +196,64 @@ describe('engine parity: pruneInlineVersionsById', () => {
       return result;
     },
   );
+
+  // A negative keep is `LIMIT -1` in the spared-versions subquery: SQL raises 2201W once a live page passes the fences,
+  // before any row is deleted. The Rust store clamped it to 0 and deleted the named versions. (A matching page whose
+  // named ids are not its versions is left out: Postgres plans the LIMIT first and raises, PGLite answers 0.)
+  parityTest(
+    'pruneInlineVersionsById refuses a negative keep with 2201W and deletes nothing',
+    { methods: ['putPage', 'getPage', 'createVersion', 'getVersions', 'pruneInlineVersionsById', 'softDeletePage'] },
+    async (engine) => {
+      const slug = 'notes/keep';
+      const ids: number[] = [];
+      for (let i = 1; i <= 3; i++) {
+        await engine.putPage(slug, { type: 'note', title: 'Keep', compiled_truth: `v${i}`, timeline: '' });
+        ids.push(Number((await engine.createVersion(slug, { sourceId: 'default' })).id));
+      }
+      await engine.putPage('notes/policy', { type: 'agent_policy', title: 'Policy', compiled_truth: 'rules', timeline: '' });
+      const policyVersion = Number((await engine.createVersion('notes/policy', { sourceId: 'default' })).id);
+      const policyId = Number((await engine.getPage('notes/policy', { sourceId: 'default' }))!.id);
+      const pageId = Number((await engine.getPage(slug, { sourceId: 'default' }))!.id);
+      const page = { pageId, sourceId: 'default', slug, keep: -1 };
+      const outcome = async (run: () => Promise<number>) => {
+        try { return `ok:${await run()}`; } catch (e) { return `err:${(e as { code?: unknown }).code}`; }
+      };
+      const kept = async () => (await engine.getVersions(slug, { sourceId: 'default' })).map((v) => v.compiled_truth);
+      const refused = [
+        await outcome(() => engine.pruneInlineVersionsById(page, [ids[0]!])),
+        await outcome(() => engine.pruneInlineVersionsById({ ...page, keep: -2 }, [ids[0]!, ids[1]!])),
+        await outcome(() => engine.pruneInlineVersionsById({ ...page, type: 'note' }, [ids[2]!])),
+      ];
+      const afterRefused = await kept();
+      const fenced = [
+        await outcome(() => engine.pruneInlineVersionsById(page, [])),
+        await outcome(() => engine.pruneInlineVersionsById({ ...page, slug: 'notes/moved' }, [ids[0]!])),
+        await outcome(() => engine.pruneInlineVersionsById({ ...page, sourceId: 'other' }, [ids[0]!])),
+        await outcome(() => engine.pruneInlineVersionsById({ ...page, type: 'person' }, [ids[0]!])),
+        await outcome(() => engine.pruneInlineVersionsById({ ...page, pageId: 987_654 }, [ids[0]!])),
+        await outcome(() => engine.pruneInlineVersionsById({ pageId: policyId, sourceId: 'default', slug: 'notes/policy', keep: -1 }, [policyVersion])),
+      ];
+      const zero = await outcome(() => engine.pruneInlineVersionsById({ ...page, keep: 0 }, [ids[0]!]));
+      const afterZero = await kept();
+      await engine.softDeletePage(slug, { sourceId: 'default' });
+      const deleted = await outcome(() => engine.pruneInlineVersionsById(page, [ids[1]!]));
+      const result = { refused, afterRefused, fenced, zero, afterZero, deleted };
+      expect(result).toEqual({
+        refused: ['err:2201W', 'err:2201W', 'err:2201W'],
+        afterRefused: ['v3', 'v2', 'v1'],
+        fenced: ['ok:0', 'ok:0', 'ok:0', 'ok:0', 'ok:0', 'ok:0'],
+        zero: 'ok:1',
+        afterZero: ['v3', 'v2'],
+        deleted: 'ok:0',
+      });
+      return result;
+    },
+  );
 });
 
 // The versions members must be served by the Rust store: a typed refusal on any of them fails here and in the cases.
 test('the Rust arm compares every excludePrivate and prune case, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/versions-prune-policy.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 0, diverged: 0 });
 });
