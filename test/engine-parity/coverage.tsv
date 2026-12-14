@@ -1201,7 +1201,7 @@ readSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 readLiveSyncPassRows	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
 writeSyncPassRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 runSyncStatement	named_sync_statements	yes	2	no	yes	yes	serves
-topologyStore	source_topology_store	yes	1	no	yes	yes	serves
+topologyStore	source_topology_store	yes	2	no	yes	yes	serves
 gitDurabilityStore	git_durability_store	yes	2	no	yes	yes	serves
 readWorktreeAdmission	worktree_admission	yes	3	no	yes	yes	serves
 completeSyncedRefresh	worktree_admission	yes	3	no	yes	yes	serves
@@ -1915,7 +1915,7 @@ countOpenLoopsByCounterpartyEmail	open_loops	yes	1	no	yes	yes	serves
 purgeStaleAppliedCaptures	open_loops	no	0	no	-	-	-
 listPendingCoreEditNotices	open_loops	no	0	no	-	-	-
 readEntityOpenLoops	open_loops	yes	4	no	yes	yes	serves
-readSourceState	write_misc	yes	11	no	yes	yes	serves
+readSourceState	write_misc	yes	12	no	yes	yes	serves
 readAdmissionSource	write_misc	yes	3	no	yes	yes	serves
 sharedSkillPackTablePresent	write_misc	yes	1	no	yes	yes	serves
 listSharedSkillPackRoots	write_misc	yes	2	no	yes	yes	serves

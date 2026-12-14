@@ -294,17 +294,18 @@ describe('engine parity: C1 writer status reads', () => {
   });
 
   // The command's whole report: the SQL arms read the same seeded brain and report it the same way, with its keys in the same order.
-  // Its Rust arm stops on a typed refusal: reads outside this lane are not typed on the journal yet. The host consumers
-  // are served (listHostConsumerRows answers [] there: the store keeps no consumer rows), so the report now returns, but
-  // the owner activity of each worktree (owner-activity.ts ownerActivity, raw SQL) refuses inside readWriterDiagnostics'
-  // catch and reports owner_live null ("unread"); PGLite and Postgres report false. The case then reads the owner
-  // activity on its own, which ends on that typed refusal uncaught. When it is typed, drop the `requires` line and the
-  // extra read, and the case is equal there too.
+  // Its Rust arm stops on a typed refusal. The host consumers are served (listHostConsumerRows answers [] there: the
+  // store keeps no consumer rows), so the report returns, but the owner activity of each worktree (owner-activity.ts
+  // ownerActivity) reads the topology store, which a Rust brain holds for managed mode as the trunk does: it refuses
+  // with managed_persistence inside readWriterDiagnostics' catch and reports owner_live null ("unread"); PGLite and
+  // Postgres report false. The case then reads the owner activity on its own, which ends on that typed refusal
+  // uncaught. When managed mode serves the store on Rust, drop the `requires` line and the extra read, and the case is
+  // equal there too.
   parityTest('writer status reports the same bindings, queue, effects, versions and onboarding on every arm', {
     methods: ['readWriterDiagnosticRows', 'readWriterStatusRows', 'listOnboardingSources', 'listBlockingEffectRows', 'listActiveWorktreeRefreshRows',
       'listStalledCatchupRows', 'listParkedGroupRows', 'listWriterVersions', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest',
       'insertPublicationEffects', 'readSourceState'],
-    requires: 'raw_sql',
+    requires: 'managed_persistence',
     timeout: 60000,
   }, async (engine, backend) => {
     setEngineHostId(engine, HOST);
