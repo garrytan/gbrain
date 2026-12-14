@@ -63,8 +63,12 @@
     "deleteFactsForPage#excludeSourcePrefixes+preserveExpiredLegacy": {},
     "deletePage#default": {},
     "deletePages#default": {},
-    "discoverOntologyDimensions#default": {},
-    "discoverOntologyDimensions#sourceIds": {},
+    "discoverOntologyDimensions#default": {
+      "tx": 1
+    },
+    "discoverOntologyDimensions#sourceIds": {
+      "tx": 1
+    },
     "expireFact#default": {},
     "expireFact#supersededBy": {},
     "findAnomalies#default": {},
@@ -77,17 +81,27 @@
     "findCandidateDuplicates#embedding": {},
     "findDuplicatePage#default": {},
     "findDuplicatePages#default": {},
-    "findOntologyConflicts#default": {},
-    "findOntologyConflicts#sourceIds+excludePrivate": {},
+    "findOntologyConflicts#default": {
+      "tx": 1
+    },
+    "findOntologyConflicts#sourceIds+excludePrivate": {
+      "tx": 1
+    },
     "findOrphanPages#default": {},
     "findOrphanPages#inbound": {},
     "findOrphanPages#sourceId": {},
     "findOrphanPages#sourceIds+excludePrivate": {},
     "findPages#glob+types+sourceIds+remote": {},
     "findPages#name": {},
-    "findTrajectory#default": {},
-    "findTrajectory#event": {},
-    "findTrajectory#sourceIds+metric+since+until": {},
+    "findTrajectory#default": {
+      "tx": 1
+    },
+    "findTrajectory#event": {
+      "tx": 1
+    },
+    "findTrajectory#sourceIds+metric+since+until": {
+      "tx": 1
+    },
     "getAllSlugs#default": {},
     "getAllSlugs#sourceId": {},
     "getBacklinks#default": {},
@@ -155,8 +169,12 @@
     "getLinks#sourceIds": {},
     "getOnThisDay#date+sourceIds": {},
     "getOnThisDay#default": {},
-    "getOntology#default": {},
-    "getOntology#sourceIds+excludePrivate": {},
+    "getOntology#default": {
+      "tx": 1
+    },
+    "getOntology#sourceIds+excludePrivate": {
+      "tx": 1
+    },
     "getPage#default": {},
     "getPage#includeDeleted": {},
     "getPage#sourceId": {},
@@ -238,15 +256,33 @@
     "listEnrichCandidates#sourceIds+reenrich": {},
     "listEntityKeyRows#after": {},
     "listEntityKeyRows#default": {},
-    "listFactsByEntity#allFilters": {},
-    "listFactsByEntity#default": {},
-    "listFactsBySession#allFilters": {},
-    "listFactsBySession#default": {},
-    "listFactsKeyset#default": {},
-    "listFactsKeyset#keyset": {},
-    "listFactsKeyset#strictTime": {},
-    "listFactsSince#allFilters": {},
-    "listFactsSince#default": {},
+    "listFactsByEntity#allFilters": {
+      "tx": 1
+    },
+    "listFactsByEntity#default": {
+      "tx": 1
+    },
+    "listFactsBySession#allFilters": {
+      "tx": 1
+    },
+    "listFactsBySession#default": {
+      "tx": 1
+    },
+    "listFactsKeyset#default": {
+      "tx": 1
+    },
+    "listFactsKeyset#keyset": {
+      "tx": 1
+    },
+    "listFactsKeyset#strictTime": {
+      "tx": 1
+    },
+    "listFactsSince#allFilters": {
+      "tx": 1
+    },
+    "listFactsSince#default": {
+      "tx": 1
+    },
     "listFiles#default": {},
     "listFiles#page_slug": {},
     "listFilesForPage#default": {},
@@ -302,8 +338,12 @@
     "listStalePagesForExtraction#afterPageId+versionTs+sourceId": {},
     "listStalePagesForExtraction#default": {},
     "listStaleTakes#default": {},
-    "listSupersessions#default": {},
-    "listSupersessions#since+visibility": {},
+    "listSupersessions#default": {
+      "tx": 1
+    },
+    "listSupersessions#since+visibility": {
+      "tx": 1
+    },
     "listTakes#default": {},
     "listTakes#sourceId": {},
     "listTakes#sourceIds+excludePrivate": {},

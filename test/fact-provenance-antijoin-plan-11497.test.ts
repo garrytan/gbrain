@@ -19,9 +19,10 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { quarantinedProvenanceFilterFragment, buildQuarantineMarker, QUARANTINE_KEY } from '../src/core/quarantine.ts';
-import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from '../src/core/eligibility/sql.ts';
-import { poolWhere } from '../src/core/engine-sql/facts-trust.ts';
-import { renderFragment } from '../src/core/engine-sql/fragment.ts';
+import { deletedPageProjectionHiddenSql, quarantinedProjectionHiddenSql, rederiveHiddenSql } from '../src/core/eligibility/sql.ts';
+import { FACT_POOL_COLUMNS, poolWhere, relevanceSimilarity } from '../src/core/engine-sql/facts-trust.ts';
+import { renderFragment, sqlFragment, trustedSql } from '../src/core/engine-sql/fragment.ts';
+import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { engineScopeStore } from '../src/core/engine-scope-store.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { noteSchemaVersion } from '../src/core/migrate-pending.ts';
@@ -38,6 +39,8 @@ const ALL_NON_OWNER_SOURCES = [SRC_MAIN, ...EXTRA_SOURCES, SRC_OTHER];
 // Pre-#11497 SQL shapes for exact semantic-equivalence comparison.
 const PRE_11497_QP = (alias: string) =>
   `NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = ${alias}.source_id AND qp.slug = ${alias}.source_markdown_slug AND NOT NOT (COALESCE(qp.frontmatter, '{}'::jsonb) ? 'quarantine'))`;
+const PRE_11497_ELIG_QP = (alias: string) =>
+  `(${alias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages elig_qp WHERE elig_qp.source_id = ${alias}.source_id AND elig_qp.slug = ${alias}.source_markdown_slug\n      AND elig_qp.deleted_at IS NULL AND (elig_qp.frontmatter ? 'quarantine')))`;
 const PRE_11497_DP = (alias: string) =>
   `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id AND elig_dp.slug = ANY(ARRAY[${alias}.source_markdown_slug, ${alias}.entity_slug]) AND elig_dp.deleted_at IS NOT NULL)`;
 const PRE_11497_NR = (alias: string) =>
@@ -99,10 +102,13 @@ function parseExplainRoot(rows: Array<{ 'QUERY PLAN': unknown }>): PlanNode {
 function assertCleanProvenanceAndDeletedPlans(root: PlanNode, context: string): void {
   const nodes = collectNodes(root);
   const qpNodes = nodes.filter(n => n['Relation Name'] === 'pages' && (n['Alias'] ?? '').startsWith('qp'));
+  const eligQpNodes = nodes.filter(n => n['Relation Name'] === 'pages' && (n['Alias'] ?? '').startsWith('elig_qp'));
   const dpNodes = nodes.filter(n => n['Relation Name'] === 'pages' && (n['Alias'] ?? '').startsWith('elig_dp'));
   const nrpNodes = nodes.filter(n => n['Relation Name'] === 'pages' && (n['Alias'] ?? '').startsWith('elig_nrp'));
 
-  expect(qpNodes.length, `${context}: expected pages qp node in EXPLAIN`).toBeGreaterThan(0);
+  // poolWhere must not duplicate quarantinedProvenanceFilterFragment ('qp') alongside projectionEligibleSql ('elig_qp').
+  expect(qpNodes.length, `${context}: poolWhere must not emit redundant pages qp alongside elig_qp`).toBe(0);
+  expect(eligQpNodes.length, `${context}: expected pages elig_qp node in EXPLAIN`).toBeGreaterThan(0);
   expect(dpNodes.length, `${context}: expected pages elig_dp node in EXPLAIN`).toBeGreaterThan(0);
   expect(nrpNodes.length, `${context}: expected pages elig_nrp node in EXPLAIN`).toBeGreaterThan(0);
 
@@ -112,15 +118,15 @@ function assertCleanProvenanceAndDeletedPlans(root: PlanNode, context: string): 
     'idx_pages_source_type',
   ]);
 
-  for (const n of qpNodes) {
+  for (const n of eligQpNodes) {
     const idx = n['Index Name'] ?? '';
-    expect(n['Node Type'], `${context}: qp must not Seq Scan`).not.toBe('Seq Scan');
-    expect(badIndexes.has(idx), `${context}: qp chose low-startup source scan ${idx}`).toBe(false);
+    expect(n['Node Type'], `${context}: elig_qp must not Seq Scan`).not.toBe('Seq Scan');
+    expect(badIndexes.has(idx), `${context}: elig_qp chose low-startup source scan ${idx}`).toBe(false);
     if (n['Node Type'] === 'Index Scan' && idx === 'pages_deleted_at_purge_idx') {
-      throw new Error(`${context}: qp must not scan pages_deleted_at_purge_idx`);
+      throw new Error(`${context}: elig_qp must not scan pages_deleted_at_purge_idx`);
     }
     if (n['Subplan Name'] && n['Node Type'] === 'Bitmap Heap Scan') {
-      expect(n['Actual Loops'] ?? 0, `${context}: hashed qp SubPlan should execute at most once`).toBeLessThanOrEqual(1);
+      expect(n['Actual Loops'] ?? 0, `${context}: hashed elig_qp SubPlan should execute at most once`).toBeLessThanOrEqual(1);
     }
   }
 
@@ -274,7 +280,7 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
     const cast = embType === 'halfvec' ? '::halfvec' : '::vector';
 
     await engine.executeRaw(`
-      INSERT INTO facts (source_id, source_markdown_slug, entity_slug, visibility, fact, kind, source, embedding, embedding_model, embedded_text_hash, embedded_at)
+      INSERT INTO facts (source_id, source_markdown_slug, entity_slug, visibility, fact, kind, source, valid_from, created_at, embedding, embedding_model, embedded_text_hash, embedded_at, dimension, value, value_hash, confidence)
       SELECT
         $1,
         CASE
@@ -289,10 +295,16 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
         'Synthetic quarterly roadmap milestone ' || g,
         'fact',
         'notes',
+        now() - ((g % 42) || ' days')::interval,
+        now() - ((g % 42) || ' days')::interval,
         CASE WHEN g % 3 = 0 THEN ($3::text)${cast} ELSE ($4::text)${cast} END,
         'synthetic-embed',
-        md5('f-' || g),
-        now()
+        md5('Synthetic quarterly roadmap milestone ' || g),
+        now(),
+        'role',
+        'role-' || (g % 5),
+        md5('role-' || (g % 5)),
+        0.9
       FROM generate_series(1, $5) g
     `, [SRC_MAIN, bulkPages, v1, v2, bulkFacts]);
 
@@ -418,9 +430,9 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
 
   test('owner, non-owner, and local fact lookups return identical rows and ordering as pre-fix SQL', async () => {
     const ids = Object.values(semFactIds);
-    const newQp = quarantinedProvenanceFilterFragment('f');
+    const newEligQp = quarantinedProjectionHiddenSql('facts', 'f');
     const newDp = deletedPageProjectionHiddenSql('facts', 'f');
-    const oldQp = PRE_11497_QP('f');
+    const oldEligQp = PRE_11497_ELIG_QP('f');
     const oldDp = PRE_11497_DP('f');
 
     const checkCaller = async (
@@ -433,7 +445,7 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
       const run = async () => {
         const pw = renderFragment(poolWhere(scope, undefined));
         const newSql = `SELECT f.id FROM facts f WHERE ${pw.text} AND f.id = ANY($${pw.params.length + 1}::bigint[]) ORDER BY f.id ASC`;
-        const oldSql = newSql.replaceAll(newQp, oldQp).replaceAll(newDp, oldDp);
+        const oldSql = `SELECT f.id FROM facts f WHERE ${PRE_11497_QP('f')} AND ${pw.text.replaceAll(newEligQp, oldEligQp).replaceAll(newDp, oldDp)} AND f.id = ANY($${pw.params.length + 1}::bigint[]) ORDER BY f.id ASC`;
         const newRows = (await engine.executeRaw<{ id: number | string }>(newSql, [...pw.params, ids])).map(r => Number(r.id));
         const oldRows = (await engine.executeRaw<{ id: number | string }>(oldSql, [...pw.params, ids])).map(r => Number(r.id));
         expect(newRows, `${label}: result/order parity with pre-fix SQL`).toEqual(oldRows);
@@ -539,7 +551,7 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
         const zeroDelPlan = parseExplainRoot(rows);
         assertCleanProvenanceAndDeletedPlans(zeroDelPlan, `${backend}:zero-deleted-bulk-negative-control`);
         for (const n of collectNodes(zeroDelPlan).filter(
-          node => node['Relation Name'] === 'pages' && /^(qp|elig_dp|elig_nrp)/.test(node['Alias'] ?? ''),
+          node => node['Relation Name'] === 'pages' && /^(qp|elig_qp|elig_dp|elig_nrp)/.test(node['Alias'] ?? ''),
         )) {
           expect(
             n['Actual Loops'] ?? 0,
@@ -550,6 +562,18 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
       }).catch((err: unknown) => {
         if (!(err instanceof Error) || err.message !== '__ROLLBACK_ZERO_DEL__') throw err;
       });
+
+      // 5b. Direct quarantinedProvenanceFilterFragment plan check (used standalone by questions/freshness.ts):
+      const directQpPlan = await explainPlan(
+        `SELECT f.id FROM facts f WHERE f.source_id = ANY($1::text[]) AND ${quarantinedProvenanceFilterFragment('f')} LIMIT 50`,
+        [ALL_NON_OWNER_SOURCES],
+      );
+      const directQpNodes = collectNodes(directQpPlan).filter(n => n['Relation Name'] === 'pages' && (n['Alias'] ?? '').startsWith('qp'));
+      expect(directQpNodes.length, `${backend}:direct-qp: expected pages qp node`).toBeGreaterThan(0);
+      for (const n of directQpNodes) {
+        expect(n['Node Type'], `${backend}:direct-qp: qp must not Seq Scan`).not.toBe('Seq Scan');
+        expect(['idx_pages_source_id', 'pages_links_extracted_at_idx', 'idx_pages_source_type'].includes(n['Index Name'] ?? '')).toBe(false);
+      }
 
       // 6. findOntologyConflicts-shaped query (deletedPageProjectionHiddenSql + rederiveHiddenSql without qp):
       //    must never fall into repeated Seq Scans on elig_nrp when needs_rederive is empty.
@@ -653,6 +677,132 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
       if (!(err instanceof Error) || err.message !== '__ROLLBACK_NR__') throw err;
     });
   }, 60_000);
+
+  if (backend === 'postgres') {
+    test('owner listNearestFacts --since retains idx_facts_embedding_hnsw under default jit=on and hot Postgres fact reads apply SET LOCAL jit = off without leaking', async () => {
+      const dbUrl = process.env.DATABASE_URL!;
+      const qVec = '[' + Array.from({ length: dims }, (_, i) => (i === 0 ? 1 : 0)).join(',') + ']';
+      const cast = embType === 'halfvec' ? '::halfvec' : '::vector';
+      const vecType = embType === 'halfvec' ? 'halfvec' : 'vector';
+      const since7d = new Date(Date.now() - 7 * 86_400_000);
+      const ownerScope = { sourceId: SRC_MAIN, worldOnly: false, excludePrivate: false };
+
+      // 1. Default PG jit=on (jit_above_cost=100000): listNearestFacts --since at limit=80 and limit=20 must retain idx_facts_embedding_hnsw
+      //    both on a brain with deleted/quarantined pages and on a healthy 0-deleted/0-quarantined brain.
+      const defaultReader = new PostgresEngine();
+      await defaultReader.connect({ engine: 'postgres', database_url: dbUrl, poolSize: 1 });
+      try {
+        await defaultReader.executeRaw('SET jit = on');
+        const checkHnsw = async (label: string, runner: Pick<BrainEngine, 'executeRaw'>) => {
+          for (const limit of [80, 20]) {
+            const { text, params } = withCallerAccess(OWNER_ACCESS as never, () => renderFragment(sqlFragment`
+              SELECT ${trustedSql(FACT_POOL_COLUMNS)}, f.similarity FROM (
+                SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${relevanceSimilarity({ literal: qVec, type: vecType, model: 'synthetic-embed', dims })}, f.embedding <=> ${qVec}${trustedSql(cast)} AS distance
+                FROM facts f WHERE ${poolWhere(ownerScope, { since: since7d })} AND f.embedding IS NOT NULL AND f.embedding_model = ${'synthetic-embed'}
+                ORDER BY f.embedding <=> ${qVec}${trustedSql(cast)} LIMIT ${limit}
+              ) f ORDER BY f.distance, f.id`));
+            const rows = await runner.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${text}`, params, { jitOff: true });
+            const rawPlan = rows[0]?.['QUERY PLAN'];
+            const parsed = (typeof rawPlan === 'string' ? JSON.parse(rawPlan) : rawPlan) as Array<{ Plan: PlanNode; JIT?: unknown }>;
+            const factScans = collectNodes(parsed[0]!.Plan)
+              .filter(n => n['Relation Name'] === 'facts')
+              .map(n => `${n['Node Type']}(${n['Index Name'] ?? 'seq'})`);
+            expect(factScans, `${label} limit=${limit}: expected idx_facts_embedding_hnsw`).toContain('Index Scan(idx_facts_embedding_hnsw)');
+            expect(factScans.some(s => s.includes('idx_facts_since_event_time')), `${label} limit=${limit}: must not abandon HNSW for idx_facts_since_event_time`).toBe(false);
+            expect(parsed[0]!.JIT, `${label} limit=${limit}: jitOff must suppress JIT`).toBeUndefined();
+          }
+        };
+
+        await checkHnsw('seeded-del-and-quar', defaultReader);
+
+        await defaultReader.transaction(async (tx) => {
+          await tx.executeRaw(`UPDATE pages SET deleted_at = NULL, frontmatter = '{}'::jsonb WHERE deleted_at IS NOT NULL OR frontmatter ? 'quarantine'`);
+          await tx.executeRaw('ANALYZE pages');
+          await checkHnsw('healthy-0-del-0-quar', tx);
+          throw new Error('__ROLLBACK_HEALTHY_HNSW__');
+        }).catch((err: unknown) => {
+          if (!(err instanceof Error) || err.message !== '__ROLLBACK_HEALTHY_HNSW__') throw err;
+        });
+      } finally {
+        await defaultReader.disconnect();
+      }
+
+      // 2. Forced-JIT session (jit=on, jit_above_cost=0): verify every hot-path Postgres fact read passes { jitOff: true }
+      //    or executes inside jitOffRead, suppressing LLVM JIT while leaving session jit='on' afterwards (pooler-safe).
+      const jitReader = new PostgresEngine();
+      await jitReader.connect({ engine: 'postgres', database_url: dbUrl, poolSize: 1 });
+      try {
+        await jitReader.executeRaw('SET jit = on');
+        await jitReader.executeRaw('SET jit_above_cost = 0');
+
+        type Captured = { label: string; sql: string; params: unknown[]; opts?: { jitOff?: boolean; prepare?: boolean } };
+        const captured: Captured[] = [];
+        const origExec = jitReader.executeRaw.bind(jitReader);
+        const origTx = jitReader.transaction.bind(jitReader);
+        let activeLabel = '';
+        const spy = Object.assign(Object.create(jitReader), {
+          executeRaw: (sql: string, params?: unknown[], opts?: Captured['opts']) => {
+            if (/FROM facts f\b/.test(sql)) captured.push({ label: activeLabel, sql, params: params ?? [], opts });
+            return origExec(sql, params, opts);
+          },
+          transaction: <T>(fn: (tx: BrainEngine) => Promise<T>) => origTx(async (tx) => {
+            const txExec = tx.executeRaw.bind(tx);
+            const txSpy = Object.assign(Object.create(tx), {
+              executeRaw: (sql: string, params?: unknown[], opts?: Captured['opts']) => {
+                if (/FROM facts f\b/.test(sql)) captured.push({ label: activeLabel, sql, params: params ?? [], opts });
+                return txExec(sql, params, opts);
+              },
+            });
+            return fn(txSpy);
+          }),
+        }) as PostgresEngine;
+
+        await engineScopeStore.run(spy, async () => {
+          await withCallerAccess(OWNER_ACCESS as never, async () => {
+            activeLabel = 'listNearestFacts';
+            await spy.listNearestFacts({ scope: ownerScope, filters: { since: since7d }, vector: { literal: qVec, type: vecType, model: 'synthetic-embed', dims }, declared: true, limit: 80 });
+            activeLabel = 'listNearestFacts:iterative';
+            await spy.listNearestFacts({ scope: ownerScope, filters: { since: since7d }, vector: { literal: qVec, type: vecType, model: 'synthetic-embed', dims }, declared: true, limit: 80, hnswIterativeScan: 'relaxed_order' });
+            activeLabel = 'listPoolEntityPairs';
+            await spy.listPoolEntityPairs(ownerScope, {});
+            activeLabel = 'matchSavedFacts:cjk';
+            await spy.matchSavedFacts({ sources: [SRC_MAIN], terms: ['日本語', 'roadmap'], pats: ['%日本語%', null], cue: 'correction', supersede: true, excludePrivate: false, worldOnly: false });
+            activeLabel = 'listFactsForRelevance:keyword';
+            await spy.listFactsForRelevance({ arm: 'keyword', scope: ownerScope, vector: null, terms: 'roadmap', limit: 20 });
+            activeLabel = 'listFactsForRelevance:entity';
+            await spy.listFactsForRelevance({ arm: 'entity', scope: ownerScope, vector: null, entity: { sourceId: SRC_MAIN, slug: 'people/alice-live' }, limit: 20 });
+          });
+        });
+
+        expect(captured.map(c => c.label)).toEqual([
+          'listNearestFacts',
+          'listNearestFacts:iterative',
+          'listPoolEntityPairs',
+          'matchSavedFacts:cjk',
+          'listFactsForRelevance:keyword',
+          'listFactsForRelevance:entity',
+        ]);
+
+        for (const stmt of captured) {
+          expect(stmt.opts?.jitOff, `${stmt.label}: must pass { jitOff: true }`).toBe(true);
+          const [offRow] = await jitReader.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.sql}`, stmt.params, { jitOff: true });
+          expect(JSON.stringify(offRow!['QUERY PLAN']).includes('"JIT"'), `${stmt.label}: jitOff must suppress JIT`).toBe(false);
+          const [onRow] = await jitReader.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.sql}`, stmt.params);
+          expect(JSON.stringify(onRow!['QUERY PLAN']).includes('"JIT"'), `${stmt.label}: negative control must trigger JIT when jitOff omitted`).toBe(true);
+        }
+
+        // Verify jitOffRead-backed methods (ontology + listFacts*) execute cleanly under jit=on, jit_above_cost=0 and leave session jit='on'.
+        await jitReader.listFactsByEntity(SRC_MAIN, 'people/alice-live', { limit: 10 });
+        await jitReader.listFactsSince(SRC_MAIN, since7d, { limit: 10 });
+        await jitReader.listFactsKeyset(SRC_MAIN, null, { limit: 10 });
+        await jitReader.getOntology('people/alice-live', { sourceId: SRC_MAIN });
+        await jitReader.findOntologyConflicts({ sourceId: SRC_MAIN });
+        expect(await jitReader.executeRaw<{ jit: string }>(`SELECT current_setting('jit') AS jit`)).toEqual([{ jit: 'on' }]);
+      } finally {
+        await jitReader.disconnect();
+      }
+    }, 60_000);
+  }
 
 });
 

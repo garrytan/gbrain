@@ -18,7 +18,6 @@ import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
 import { eligibleFactEmbedding, OVERSIZED_SCAN_CAP, staleFactEmbedding } from '../facts/embedding-identity.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import type { FactCandidate as ReplacementFact } from '../facts/single-prepare.ts';
-import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { claimPendingSql } from '../trust/claim-state.ts';
 import { escapeLikePattern } from '../cjk.ts';
@@ -83,7 +82,6 @@ export function poolWhere(scope: FactPoolScope, filters: FactPoolFilters | undef
     filters?.includeExpired
       ? sqlFragment`f.source != ALL(${factsAuditSources()}::text[])`
       : sqlFragment`(f.valid_until IS NULL OR f.valid_until > now()) AND f.source != ALL(${factsAuditSources()}::text[])`,
-    sqlFragment`${trustedSql(quarantinedProvenanceFilterFragment('f'))}`,
     ...(scope.worldOnly ? [sqlFragment`${trustedSql(factVisibilitySql('f', ['world']))}`] : []),
     ...(scope.excludePrivate ? [sqlFragment`${trustedSql(privateProvenanceFilterUnderPolicy('f'))}`] : []),
     sqlFragment`${trustedSql(projectionEligibleSql('facts', 'f', { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }))}`,
@@ -163,7 +161,7 @@ function customPlan<T>(transaction: EngineRawTransaction, fragment: SqlFragment)
   const { text, params } = renderFragment(fragment);
   return transaction(async raw => {
     await raw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return raw<T>(text, params);
+    return raw<T>(text, params, { jitOff: true });
   });
 }
 
@@ -193,7 +191,7 @@ export async function listFactsForRelevance(raw: EngineRawRead, transaction: Eng
        ORDER BY ${ranked} LIMIT ${q.limit}`
     : sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${sim} FROM facts f WHERE ${poolWhere(q.scope, { ...q.filters, includeExpired: true })} AND ${endedFactSql()} AND f.source_id = ${named.sourceId} AND f.entity_slug = ${named.slug}
        ORDER BY ${ranked} LIMIT ${q.limit}`);
-  return raw<FactRelevanceRow>(text, params);
+  return raw<FactRelevanceRow>(text, params, { jitOff: true });
 }
 
 export interface UncomparableFactsQuery {
@@ -285,7 +283,7 @@ export async function matchSavedFacts(raw: EngineRawRead, q: SavedFactsMatchQuer
        WHERE cardinality(m.matched) >= CASE WHEN m.cue THEN LEAST(2, m.need) ELSE m.need END) p
        WHERE p.pool_rank <= 200
        ORDER BY cardinality(p.matched) DESC, p.at DESC, p.id DESC`);
-  return raw<SavedFactMatchRow>(text, params);
+  return raw<SavedFactMatchRow>(text, params, { jitOff: true });
 }
 
 /** Rows `readEntityNewestFacts` reads, so copies of one claim collapse before the caller's cap (#7043). */

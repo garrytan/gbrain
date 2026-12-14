@@ -96,7 +96,7 @@ async function factsRow(r: Reader): Promise<Measure> {
   const [row] = await r.ctx.engine.executeRaw<{ active: number | string; superseded: number | string; withdrawn: number | string }>(
     'SELECT count(*) FILTER (WHERE NOT wd AND live AND superseded_by IS NULL AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now()))::int AS active,'
     + ' count(*) FILTER (WHERE NOT wd AND superseded_by IS NOT NULL)::int AS superseded, count(*) FILTER (WHERE wd)::int AS withdrawn'
-    + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, ' + deletedPageProjectionHiddenSql('facts', 'f') + ' AS live FROM facts f WHERE NOT ' + outcomeMarkerSql('f') + ' AND ' + rederiveHiddenSql('facts', 'f') + ') x');
+    + ' FROM (SELECT f.superseded_by, f.expired_at, f.valid_until, ' + withdrawn + ' AS wd, ' + deletedPageProjectionHiddenSql('facts', 'f') + ' AS live FROM facts f WHERE NOT ' + outcomeMarkerSql('f') + ' AND ' + rederiveHiddenSql('facts', 'f') + ') x', undefined, { jitOff: true });
   return measured({ active: n(row?.active), superseded: n(row?.superseded), withdrawn: n(row?.withdrawn) });
 }
 
