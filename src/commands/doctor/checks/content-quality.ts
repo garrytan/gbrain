@@ -156,7 +156,11 @@ async function settleOversizeWarnEvents(
             stillOversized.add(key);
             continue;
           }
-          if (row.segmented || bytes !== bytesWarn) continue;
+          if (bytes !== bytesWarn) continue;
+          if (row.segmented) {
+            stillOversized.add(key);
+            continue;
+          }
           if (boundaryProbes >= EXACT_BOUNDARY_PROBE_CAP) {
             stillOversized.add(key);
             continue;

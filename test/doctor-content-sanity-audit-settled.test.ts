@@ -281,11 +281,19 @@ for (const kind of testBackends()) describe(`#11492 content_sanity_audit_recent 
     expect(hardCheck.status).toBe('fail');
   }));
 
-  test('segmented pages settle from body_bytes and stay unsettled when > bytes_warn or when bytes are non-finite', () => withAuditDir(async () => {
-    logPureOversizeWarns('notes/seg', 'default', 12, 60_000);
+  test('segmented pages settle from body_bytes, retain exact-boundary rows with nonempty timeline, and stay unsettled when > bytes_warn or non-finite', () => withAuditDir(async () => {
+    // String-imported segmented page with nonempty timeline whose truth+timeline == bytes_warn
+    // is assessed as bytes_warn + 1 because assessContentSanity counts the '\n' separator,
+    // while stageBody stores body_bytes without that separator.
+    const boundaryAssessment = assessContentSanity({ compiled_truth: 's'.repeat(49_999), timeline: 't', title: 'Segmented Boundary' });
+    expect(boundaryAssessment.bytes).toBe(50_001);
+    expect(boundaryAssessment.reasons).toEqual(['oversize_warn']);
+    for (let i = 0; i < 12; i++) {
+      logContentSanityAssessment('notes/seg', 'default', boundaryAssessment);
+    }
     await engine.executeRaw(
-      `INSERT INTO pages (slug, source_id, title, type, compiled_truth, timeline, content_hash, body_storage, body_bytes)
-       VALUES ('notes/seg', 'default', 'Segmented', 'note', NULL, NULL, 'h-seg', 'segmented', 60000)`,
+      `INSERT INTO pages (slug, source_id, title, type, compiled_truth, timeline, content_hash, body_storage, body_bytes, truth_bytes)
+       VALUES ('notes/seg', 'default', 'Segmented', 'note', NULL, NULL, 'h-seg', 'segmented', 60000, 59999)`,
     );
     expect((await runAuditRecent(engine)).status).toBe('warn');
 
@@ -301,9 +309,12 @@ for (const kind of testBackends()) describe(`#11492 content_sanity_audit_recent 
     }) as BrainEngine;
     expect((await runAuditRecent(nullBytesEngine)).status).toBe('warn');
 
-    await engine.executeRaw(`UPDATE pages SET body_bytes = 50000 WHERE slug = 'notes/seg' AND source_id = 'default'`);
-    expect((await runAuditRecent(engine)).status).toBe('ok');
-    await engine.executeRaw(`UPDATE pages SET body_bytes = 40000 WHERE slug = 'notes/seg' AND source_id = 'default'`);
+    // Exact boundary (body_bytes === bytes_warn) with nonempty timeline must stay unsettled (fail closed)
+    await engine.executeRaw(`UPDATE pages SET body_bytes = 50000, truth_bytes = 49999 WHERE slug = 'notes/seg' AND source_id = 'default'`);
+    expect((await runAuditRecent(engine)).status).toBe('warn');
+
+    // Below bytes_warn (even +1 separator <= bytes_warn) settles cleanly
+    await engine.executeRaw(`UPDATE pages SET body_bytes = 49999, truth_bytes = 49998 WHERE slug = 'notes/seg' AND source_id = 'default'`);
     const settled = await runAuditRecent(engine);
     expect(settled.status).toBe('ok');
     expect(settled.message).toMatch(/12 historical oversize warn/i);
