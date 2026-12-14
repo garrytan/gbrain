@@ -161,7 +161,7 @@ is not reported: other members still refuse. Serving the transaction does not es
 | --- | --- |
 | `claimNextWrite` (journal.ts) | it selects the head under `FOR UPDATE SKIP LOCKED` and stamps the claim in one transaction |
 | `compactReceipt` (journal.ts) | it rechecks the receipt under its row lock and releases the counters in one transaction |
-| `trueUpRequests` (receipt-true-up.ts) | it locks the counters, then `trueUpReservations` compare-and-sets the reservations and releases the freed bytes |
+| `trueUpRequests` (receipt-true-up.ts) | it reads `listTrueUpRequests` first, then in one transaction locks the counters and `trueUpReservations` compare-and-sets the reservations and releases the freed bytes |
 
 A true-up with nothing to shrink returns `0` before the check.
 
@@ -584,9 +584,10 @@ limits there, each pinned by `test/engine-parity/c1-effect-pass-served.test.ts` 
 - **An empty pass.** With nothing to claim, a pass resolves 0 and calls only served members
   (`listGatedMirrorRequests`, then `listEffectRecoveries` and `transactionDirect`). Tests:
   `test/effect-order-model.test.ts`, `test/engine-parity/c1-effect-pass-capacity.test.ts`.
-- **The true-up refusal.** After a pass that claimed an effect, `trueUpRequests` runs its SQL through `executeRaw`, which
-  the Rust engine refuses with `raw_sql`. The pass finishes its effects and its other cleanups, then throws that
-  refusal.
+- **The true-up.** After a pass that settles every effect of a request, `trueUpRequests` gives back what the receipt
+  does not keep through the served members `listTrueUpRequests` and `trueUpReservations`, the same on every arm. Tests:
+  `test/engine-parity/c1-true-up.test.ts`, `test/engine-parity/c1-effect-pass-served.test.ts`. A clamp at zero is not
+  reachable through served members on Rust; `test/persistence-receipt-true-up.test.ts` pins it on the SQL arms.
 - **Cleanup refusals surface (EFFECT-SWALLOW-2).** Each cleanup after the pass (`settleDerivedFailures`, the rearm of
   withheld targets, `trueUpRequests`) still ignores an ordinary failure. On a Rust brain the first
   `engine_capability_missing` refusal is kept and thrown after every cleanup has run. The pass's own error wins over it.

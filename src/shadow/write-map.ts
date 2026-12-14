@@ -238,6 +238,10 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // persistence_requests as a whole relation; this entry does the same (the item is labelled relation_level, not raw_sql,
   // and the follower never reads the label).
   startWriteRequestPublication: { tables: ['persistence_requests'] },
+  // The settlement-time true-up's write: the raw CTE it replaced (receipt-true-up.ts) invalidated persistence_requests,
+  // persistence_counters and config as whole relations; this entry does the same (labelled relation_level, not raw_sql;
+  // the follower never reads the label). No plan.
+  trueUpReservations: { tables: ['persistence_requests', 'persistence_counters', 'config'] },
 };
 
 /** A schema change: the copied tables may no longer match what the follower expects. */

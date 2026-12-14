@@ -279,6 +279,9 @@ readDreamJobStatus(id: number) { return dreamCycleImpl.readDreamJobStatus(this.e
     listSourceBindingsForMovement(sourceIds: string[] | null) { return doctorPersistenceImpl.listSourceBindingsForMovement(this.executeRaw.bind(this), sourceIds); }
     listHostCheckoutBindings(sourceIds: readonly string[], hostId: string) { return doctorPersistenceImpl.listHostCheckoutBindings(this.executeRaw.bind(this), sourceIds, hostId); }
     listReservationsAfter(after: string, limit: number) { return this.preparationRead(exec => housekeepingImpl.listReservationsAfter(unscopedExecutor(exec, 'persistence: reservation sweep read ran unscoped through executeRaw'), after, limit)); }
+    // The settlement-time true-up (engine-sql/persistence-housekeeping.ts): the root's candidate read, the transaction's write.
+    listTrueUpRequests(ids: readonly string[]) { return housekeepingImpl.listTrueUpRequests(this.engineSql, ids); }
+    trueUpReservations(rows: readonly housekeepingImpl.TrueUpReservation[]) { return housekeepingImpl.trueUpReservations(this.engineSql, rows); }
     readReceiptBudget(retentionKey: string, floorDays: number) { return this.preparationRead(exec => housekeepingImpl.readReceiptBudget(unscopedExecutor(exec, 'persistence: receipt budget read ran unscoped through executeRaw'), retentionKey, floorDays)); }
     listCompactableReceipts<R = Record<string, unknown>>(retentionDays: number) { return this.preparationRead(exec => housekeepingImpl.listCompactableReceipts<R>(unscopedExecutor(exec, 'persistence: compaction listing ran unscoped through executeRaw'), retentionDays)); }
     readAdmittedWriteRequests(principalKind: string, principalId: string, requestIds: readonly string[], committedOnly: boolean) { return syncRunReadsImpl.readAdmittedWriteRequests(this, principalKind, principalId, requestIds, committedOnly); }

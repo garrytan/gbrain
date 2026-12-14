@@ -121,6 +121,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'hasRearmableTargets', 'listGatedMirrorRequests', 'listEffectRecoveries', 'claimNotifierLease', 'holdsNotifierLease', 'releaseNotifierLease', 'listNotifierHostSourceRows', 'listSourceBindingsForMovement', 'readSourceMovementRows', 'readLiveSyncJobId', 'readHeldCoverageRows', 'listReservationsAfter', 'listManagedSyncBacklogHeaders', 'listHostCheckoutBindings',
   // C1 journal: the retry-effects request and effect reads (engine-sql/effect-retry.ts; test/engine-parity/c1-effect-retry.test.ts).
   'readSourceRequestById', 'listSourceRequestsByRequestId', 'listRetryTrackedEffects', 'lockEffectRow',
+  // C1 journal: the settlement-time true-up's read and write (engine-sql/persistence-housekeeping.ts; test/engine-parity/c1-true-up.test.ts).
+  'listTrueUpRequests', 'trueUpReservations',
   // C1 journal: the deferred-write expiry's wait-limit read and hold lock (engine-sql/persistence-owner-scans.ts; test/engine-parity/c1-journal-tick.test.ts).
   'readRefreshBarrierMaxWaitMs', 'lockOverdueHold',
   // C1 journal: the publication's recovery recheck, source and request locks and its start stamp (engine-sql/publication-journal.ts, engine-sql/persistence-journal.ts; test/engine-parity/c1-journal-publication-locks.test.ts).

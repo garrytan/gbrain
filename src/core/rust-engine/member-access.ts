@@ -379,6 +379,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readAdmittedWriteRequests', 'readSyncAdmissionEffects',
   'computeFactFingerprints', 'listLivePageTitles',
   'readReceiptBudget', 'listReservationsAfter', 'listCompactableReceipts', 'listCapacityCounters', 'listSourceBindingsForMovement', 'listHostCheckoutBindings',
+  // The true-up's candidate read (store-members/housekeeping.ts).
+  'listTrueUpRequests',
   'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readOpenPassWork',
   'readLiveGenerationRow', 'readGenerationRestored', 'listHeldGenerationRows',
   'heldGenerationRowsForInput', 'listHeldGenerationInputRows', 'readHeldGenerationContext', 'liveGenerationForOperation', 'readGenerationValve',
@@ -480,6 +482,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
 /** Served members that write: they wait while a transaction holds the writer. */
 export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'rearmLinksEffects', 'deleteOwnedLinks',
+  // The true-up's compare-and-set and counter release (store-members/housekeeping.ts).
+  'trueUpReservations',
   'deleteCanonicalTimelineRows', 'refreshCanonicalTimelineDetails', 'deleteCanonicalTakeRows',
   // C1 retrieval-state members.
   'recountMentionIndexStatus', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',

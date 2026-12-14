@@ -8,14 +8,17 @@
  *    Rust-only branches keep PGLite and Postgres unchanged: a refused non-embedding effect fails at once
  *    (`recordFailure`), a refused recovery claim throws (`claimAndRecoverEffect`), and a refused cleanup is thrown after
  *    every cleanup ran (EFFECT-SWALLOW-2). A pass that fails on its own throws its own error on every arm, even when a
- *    Rust cleanup refusal is also kept.
+ *    Rust cleanup refusal is also kept. A pass that settles every effect of a request trues the request up on every arm
+ *    (`listTrueUpRequests`, `trueUpReservations`, option A): a request whose page a later write moved on (its embedding
+ *    effect completes as superseded before any page read) settles both effects in one pass, refuses nothing, and its
+ *    reservation shrinks to the same bytes on PGLite, Postgres and Rust, with the same counter release.
  *  - Regression: a Rust put_page whose links effect never drains leaves mention links missing forever; a Rust pass that
- *    swallowed a refused true-up would report success over reservations it never released.
+ *    touched a request threw the true-up's executeRaw refusal and never gave back the reservation.
  *  - Why existing coverage misses it: the pass refused at its entry on Rust, so no case reached the worker there.
  *  - Seam: SQL-arm proofs inject a typed capability refusal with a one-member spy on the arm's own engine.
- * Named limits (Rust only): the embedding effect refuses at `readSegmentedEmbedPage` and stays queued on its retry path;
- * every pass that touched a request refuses at the true-up's `executeRaw` (receipt-true-up.ts) until the true-up members
- * land (option A); an OAuth client put_page refuses at submission (`readOAuthClientWriteGrant`, OAUTH-PUT-1).
+ * Named limits (Rust only): the embedding effect refuses at `readSegmentedEmbedPage` and stays queued on its retry path,
+ * so its request stays unfinished and keeps its reservation until that effect settles; an OAuth client put_page refuses
+ * at submission (`readOAuthClientWriteGrant`, OAUTH-PUT-1).
  */
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -32,6 +35,7 @@ import { preparePageMutation } from '../../src/core/persistence/page-prepare.ts'
 import { publishMutation } from '../../src/core/persistence/coordinator.ts';
 import { claimAndRecoverEffect, runPersistenceEffects } from '../../src/core/persistence/effects.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
+import { retainedReceiptBytes, TRUE_UP_CLAMPED_KEY } from '../../src/core/persistence/receipt-bytes.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -75,7 +79,8 @@ const effectsOf = async (engine: BrainEngine, id: string) => Object.fromEntries(
 const passOutcome = (engine: BrainEngine, backend: ParityBackend) => runPersistenceEffects(engine, configFor(backend), { hostId: localHostId() })
   .then(n => ({ n }), (error: unknown) => ({ error: refusalOf(error) }));
 
-const TRUE_UP_REFUSAL = {
+/** The Rust engine's refusal of `executeRaw` (the test's own wanted_links read, the recovery claim). */
+const EXECUTE_RAW_REFUSAL = {
   code: 'engine_capability_missing', reason: 'raw_sql', detail: 'member=executeRaw capability=raw_sql outcome=none written=nothing',
   message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
 };
@@ -153,14 +158,59 @@ describe('engine parity: a served effect pass', () => {
       // Same links effect, same links. The wanted rows are read back through executeRaw, which Rust refuses.
       expect({ before: rust.before.links, after: rust.after.links, links: rust.links })
         .toEqual({ before: sql.before.links, after: sql.after.links, links: sql.links });
-      // Named divergences: the embedding effect refuses at readSegmentedEmbedPage and waits on its retry backoff (so the
-      // second pass claims nothing), and the pass that touched the request throws the true-up's executeRaw refusal
-      // (EFFECT-SWALLOW-2) after its cleanups, until option A lands.
+      // The pass runs both effects and refuses nothing (the true-up's members are served). Named divergence: the
+      // embedding effect refuses at readSegmentedEmbedPage and waits on its retry backoff, so the second pass claims
+      // nothing and the request stays unfinished (the true-up leaves its reservation as it is).
       expect(rust.after.embedding).toEqual({ state: 'queued', error_code: 'engine_capability_missing', outcome: null });
-      expect({ first: rust.first, second: rust.second }).toEqual({ first: { error: TRUE_UP_REFUSAL }, second: { n: 0 } });
-      expect(rust.wanted).toEqual(TRUE_UP_REFUSAL);
+      expect({ first: rust.first, second: rust.second }).toEqual({ first: sql.first, second: sql.second });
+      expect(rust.wanted).toEqual(EXECUTE_RAW_REFUSAL);
     }
   }, 120_000);
+
+  parityTest('a pass that settles every effect of a request trues it up: same reservation and counter release on every arm', {
+    methods: ['listTrueUpRequests', 'trueUpReservations', 'lockPersistenceCounters', 'readJournalCounterTotals', 'readRequestEffects', 'getConfig'],
+    timeout: 120_000,
+  }, async (engine, backend) => withHome(async () => {
+    try {
+      const id = await stdioPutPage(engine, backend, 'notes/trued-up');
+      // A later direct write moves the page past the request's revision, so its embedding effect completes as superseded
+      // before it reads the page on every arm.
+      await engine.putPage('notes/trued-up', { type: 'note', title: 'Trued up', compiled_truth: 'Rewritten.', timeline: '', frontmatter: {} } as never,
+        { sourceId: SOURCE } as never);
+      const principal = (await engine.listTrueUpRequests([id]))[0]!;
+      const keys = ['brain', `principal:${principal.principal_kind}:${principal.principal_id}`];
+      const counters = async () => Object.fromEntries((await engine.readJournalCounterTotals(keys))
+        .map(c => [c.key === 'brain' ? 'brain' : 'principal', Number(c.terminal_bytes)]));
+      const reservation = async () => {
+        const [row] = await engine.listTrueUpRequests([id]);
+        return { reservation: Number(row!.terminal_reservation), atFormula: Number(row!.terminal_reservation) === retainedReceiptBytes(row!, { stage: 'terminal', effects: Number(row!.effect_bytes) }),
+          effect_bytes: Number(row!.effect_bytes), unfinished: row!.unfinished };
+      };
+      const before = { request: await reservation(), counters: await counters() };
+      const first = await passOutcome(engine, backend);
+      const second = await passOutcome(engine, backend);
+      const after = { request: await reservation(), counters: await counters() };
+      // Effect bytes count the effect data, which holds the page id; Postgres keeps its id sequences across cases, so the
+      // arms compare the reservation less its effect bytes (the receipt part) and whether both counters fell by the freed bytes.
+      const freed = before.request.reservation - after.request.reservation;
+      const answers = { first, second, effects: await effectsOf(engine, id), unshrunk: before.request.reservation,
+        receipt: after.request.reservation - after.request.effect_bytes, atFormula: after.request.atFormula,
+        countersFellByFreed: before.counters.brain! - after.counters.brain! === freed && before.counters.principal! - after.counters.principal! === freed, clamped: await engine.getConfig(TRUE_UP_CLAMPED_KEY) };
+      // Both effects settle in the first pass (the embedding is superseded before any page read), the pass refuses nothing,
+      // and the true-up gives back what the receipt does not keep, from the request and from both counters alike.
+      expect({ first, second, unfinished: [before.request.unfinished, after.request.unfinished] })
+        .toEqual({ first: { n: 2 }, second: { n: 0 }, unfinished: [true, false] });
+      expect(answers.effects).toEqual({ links: { state: 'committed', error_code: null, outcome: expect.anything() },
+        embedding: { state: 'committed', error_code: null, outcome: { embedding: 'superseded', reason: 'revision_changed' } } });
+      expect(freed).toBeGreaterThan(0);
+      expect(answers.atFormula).toBe(true);
+      expect(after.counters).toEqual({ brain: before.counters.brain! - freed, principal: before.counters.principal! - freed });
+      expect(answers.clamped).toBeNull();
+      return answers;
+    } finally {
+      await disposePersistenceConsumer(engine);
+    }
+  }));
 });
 
 describe('engine parity: Rust-only failure branches leave PGLite and Postgres unchanged', () => {
@@ -207,7 +257,7 @@ describe('engine parity: Rust-only failure branches leave PGLite and Postgres un
       seen[backend] = backend === 'rust' ? await claim() : await refusing(engine, 'executeRaw', claim);
     }
     for (const backend of ['pglite', 'postgres'] as const) if (backend in seen) expect({ backend, claim: seen[backend] }).toEqual({ backend, claim: { value: null } });
-    if (rustArmRequested()) expect(seen.rust).toEqual({ error: TRUE_UP_REFUSAL });
+    if (rustArmRequested()) expect(seen.rust).toEqual({ error: EXECUTE_RAW_REFUSAL });
   }, 60_000);
 
   test('EFFECT-SWALLOW-2: a refused cleanup is swallowed on PGLite and Postgres and thrown after the pass on Rust', async () => {
@@ -230,8 +280,7 @@ describe('engine parity: Rust-only failure branches leave PGLite and Postgres un
     for (const backend of ['pglite', 'postgres'] as const) if (backend in seen) {
       expect({ backend, seen: seen[backend] }).toEqual({ backend, seen: { outcome: { n: 2 }, links: 'committed' } });
     }
-    // The spy's refusal comes first (the true-up's refusal follows it and is not the one thrown), and the links effect
-    // the pass ran stays committed.
+    // The spy's refusal is the one thrown after every cleanup ran, and the links effect the pass ran stays committed.
     if (rustArmRequested()) expect(seen.rust).toEqual({ outcome: { error: {
       code: 'engine_capability_missing', reason: 'raw_sql', detail: 'member=hasRearmableTargets capability=raw_sql outcome=none written=nothing',
       message: "This brain's engine does not support hasRearmableTargets yet (it needs the raw_sql capability), so nothing ran.",
@@ -240,7 +289,7 @@ describe('engine parity: Rust-only failure branches leave PGLite and Postgres un
 });
 
 describe('engine parity: the pass\'s own failure wins over a kept cleanup refusal (EFFECT-SWALLOW-2)', () => {
-  test('a claim that fails after the first effect ran throws that failure on every arm, not the Rust true-up refusal', async () => {
+  test('a claim that fails after the first effect ran throws that failure on every arm, not a kept cleanup refusal', async () => {
     const seen: Record<string, unknown> = {};
     for (const arm of arms()) {
       await resetArm(arm);
@@ -249,11 +298,15 @@ describe('engine parity: the pass\'s own failure wins over a kept cleanup refusa
         const target = engine as unknown as Record<string, unknown>;
         const own = Object.prototype.hasOwnProperty.call(target, 'transactionDirect');
         const original = target.transactionDirect as BrainEngine['transactionDirect'];
+        const ownRearm = Object.prototype.hasOwnProperty.call(target, 'hasRearmableTargets');
+        const originalRearm = target.hasRearmableTargets;
         try {
           await stdioPutPage(engine, backend, 'notes/pass-fails');
           // The second claim of the pass fails with a plain error. The first effect has run, so its request is touched
-          // and the cleanups run: on Rust the true-up refuses (raw_sql) and is kept, but the pass's own error is thrown.
+          // and the cleanups run; the rearm cleanup refuses, and Rust keeps that refusal, but the pass's own error is thrown.
           let claims = 0;
+          let refusedCleanups = 0;
+          target.hasRearmableTargets = async () => { refusedCleanups++; throw capabilityMissing('raw_sql', 'hasRearmableTargets'); };
           target.transactionDirect = (fn: (tx: BrainEngine) => Promise<unknown>, ...rest: unknown[]) =>
             (original as (...a: unknown[]) => Promise<unknown>).call(engine, (tx: BrainEngine) => fn(new Proxy(tx, {
               get(t, key) {
@@ -266,16 +319,17 @@ describe('engine parity: the pass\'s own failure wins over a kept cleanup refusa
               },
             })), ...rest);
           const outcome = await passOutcome(engine, backend);
-          return { outcome, claims };
+          return { outcome, claims, refusedCleanups };
         } finally {
           if (own) target.transactionDirect = original; else delete target.transactionDirect;
+          if (ownRearm) target.hasRearmableTargets = originalRearm; else delete target.hasRearmableTargets;
           await disposePersistenceConsumer(engine);
         }
       });
     }
     if (rustArmRequested()) expect(Object.keys(seen)).toContain('rust');
     for (const backend of Object.keys(seen)) {
-      expect({ backend, seen: seen[backend] }).toEqual({ backend, seen: { outcome: { error: { code: undefined, reason: undefined, detail: undefined, message: 'second claim failed' } }, claims: 2 } });
+      expect({ backend, seen: seen[backend] }).toEqual({ backend, seen: { outcome: { error: { code: undefined, reason: undefined, detail: undefined, message: 'second claim failed' } }, claims: 2, refusedCleanups: 1 } });
     }
   }, 120_000);
 });
@@ -304,8 +358,8 @@ describe('engine parity: an OAuth client put_page on Rust (OAUTH-PUT-1)', () => 
   }, 60_000);
 });
 
-test('the Rust arm compares the writer slug fence case', () => {
+test('the Rust arm compares the writer slug fence case and the true-up pass case', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-effect-pass-served.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });

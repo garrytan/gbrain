@@ -54,6 +54,9 @@ export const PERSISTENCE_MEMBERS = {
   stampWorktreeHeartbeats: 'persistence_journal',
   readReceiptBudget: 'persistence_journal',
   listReservationsAfter: 'persistence_journal',
+  // The settlement-time true-up (engine-sql/persistence-housekeeping.ts).
+  listTrueUpRequests: 'persistence_journal',
+  trueUpReservations: 'persistence_journal',
   listCompactableReceipts: 'persistence_journal',
   readLiveGenerationRow: 'persistence_journal',
   readGenerationRestored: 'persistence_journal',

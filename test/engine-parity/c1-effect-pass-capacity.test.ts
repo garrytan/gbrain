@@ -9,8 +9,8 @@
  *   (e) the recovery-byte reservation (persistence.limits.worktree_recovery_bytes) a mirror publication takes.
  * PGLite and Postgres must give the same literal summary. On the Rust arm the empty pass (0) now runs, and the case
  * stops on the typed raw_sql refusal of its seeding (the `executeRaw` writes below). A compared clamp over real effects
- * on Rust waits for the true-up members: every Rust pass that touches a request still refuses at the true-up's
- * `executeRaw` (receipt-true-up.ts). The empty pass is pinned over the whole clamp list below.
+ * on Rust waits for that seeding to move to members; the pass's true-up no longer stops it (a Rust pass that touches a
+ * request trues it up, c1-effect-pass-served.test.ts). The empty pass is pinned over the whole clamp list below.
  * Not reached by the pass and named for the 053/056/058 work: the brain recovery-byte counter (`brain_recovery_bytes`,
  * the same reservation call with the brain key) and the publication lanes' higher writer-pool limit (#5984 lanes).
  */

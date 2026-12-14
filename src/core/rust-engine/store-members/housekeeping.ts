@@ -23,3 +23,26 @@ export const listCompactableReceipts: StoreMember<[retentionDays: number], Recor
   const rows = await storeCall({ member: 'listCompactableReceipts' }, () => brain.listCompactableReceipts(retentionDays)) as unknown[];
   return rows.map(row => requestRow<Record<string, unknown>>(row)!);
 };
+
+// The settlement-time true-up (persistence/receipt-true-up.ts) over the store's members (rust/docs/store/persistence.md
+// "listTrueUpRequests" and "trueUpReservations"). An id the SQL's `::uuid[]` refuses, and an effect byte count its
+// `::bigint[]` refuses, are refused here first with the Postgres message and code (22P02); the store's own wording differs.
+import type { TrueUpCandidate, TrueUpReservation } from '../../engine-sql/persistence-housekeeping.ts';
+import { uuidText } from '../store-codec.ts';
+
+/** An effect byte count as the `$4::bigint[]` element cast reads it: optional sign and decimal digits, blanks around them ignored. */
+function effectBytesText(text: string): string {
+  if (!/^\s*[+-]?\d+\s*$/.test(text)) throw Object.assign(new Error(`invalid input syntax for type bigint: "${text}"`), { code: '22P02' });
+  return text;
+}
+
+export const listTrueUpRequests: StoreMember<[ids: readonly string[]], TrueUpCandidate[]> = async (brain, ids) => {
+  const wanted = ids.map(uuidText);
+  return await storeCall({ member: 'listTrueUpRequests' }, () => brain.listTrueUpRequests(wanted)) as TrueUpCandidate[];
+};
+
+/** The store write is exclusive, so the counter locks the caller took before it are already held. */
+export const trueUpReservations: StoreMember<[rows: readonly TrueUpReservation[]], string> = async (brain, rows) => {
+  const checked = rows.map(row => ({ id: uuidText(row.id), old: row.old, kept: row.kept, effects: effectBytesText(row.effects) }));
+  return await storeCall({ member: 'trueUpReservations' }, () => brain.trueUpReservations(checked)) as string;
+};

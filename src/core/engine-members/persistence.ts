@@ -10,7 +10,7 @@ import type { LaneHeadSpec, LaneHeadStamp, TransientCharge } from '../engine-sql
 import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary, SourceMovementBinding, SourceMovementRows } from '../engine-sql/applied-watermark-reads.ts';
 import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
 import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claims.ts';
-import type { ReceiptBudget, ReservationWindowRow } from '../engine-sql/persistence-housekeeping.ts';
+import type { ReceiptBudget, ReservationWindowRow, TrueUpCandidate, TrueUpReservation } from '../engine-sql/persistence-housekeeping.ts';
 import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../engine-sql/persistence-journal.ts';
 import type { GitHoldRecordsQuery, GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
@@ -94,6 +94,11 @@ export interface PersistenceMembers {
   stampWorktreeHeartbeats(hostId: string, opts?: { signal?: AbortSignal }): Promise<void>;
   /** `{ id, sequence, compacted }` of up to `limit` requests after sequence `after`, in sequence order (the compacted-reservation sweep). */
   listReservationsAfter(after: string, limit: number): Promise<ReservationWindowRow[]>;
+  // The settlement-time true-up (persistence/receipt-true-up.ts; engine-sql/persistence-housekeeping.ts). Non-uuid ids refuse, as `::uuid[]` does.
+  /** The terminal requests among `ids`, with their effect bytes (text) and whether an effect is unsettled; in no fixed order. */
+  listTrueUpRequests(ids: readonly string[]): Promise<TrueUpCandidate[]>;
+  /** Shrinks each request still as it was read to `kept`, gives the bytes back to its counters (clamped at zero); the bytes given back, as text. */
+  trueUpReservations(rows: readonly TrueUpReservation[]): Promise<string>;
   readReceiptBudget(retentionKey: string, floorDays: number): Promise<ReceiptBudget>;
   listCompactableReceipts<R = Record<string, unknown>>(retentionDays: number): Promise<R[]>;
   readIncompleteSyncReceipt(spec: IncompleteSyncReceiptSpec): Promise<string | null>;

@@ -31,7 +31,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/part8.ts", "1ae44eb191504d0d614fbfe460249fdd4c0e01b28cfd0cabceddf95ca9b144ea"],
 
-  ["members/persistence.ts", "325a1d1a1a80817759699f5b8a50c924a8ccf30aa37db855efef5dbca2e3ec91"],
+  ["members/persistence.ts", "eb9624ec02b2d4c331a1fcae5c09af7fcd46e71fb25ed337d85af5969f7e3ce4"],
 
   ["relationship-refresh.ts", "fc4957e233ca08c55eac9b838cdaec9ea341d5119076d3381de67fcb0bf15012"],
 
@@ -211,7 +211,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/handover-reads.ts", "24db19b6314b9d4d6862d6cdc89b41792133800baa2bb1c9b70375f9fec30f93"],
 
-  ["store-members/housekeeping.ts", "a5f845c3d8dd5fcf6193b2a6054def2cb49fbf030f2e9af0d96649966d548f48"],
+  ["store-members/housekeeping.ts", "6d515aca5d7fb1df745c46e6096f91da68d6c8a01358e144609a155c633233a9"],
 
   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
 
