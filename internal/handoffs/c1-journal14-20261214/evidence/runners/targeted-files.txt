@@ -87,3 +87,4 @@ test/upgrade-restart-supervisors-8840-9483-9725.test.ts
 test/upgrade-restart.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/engine-parity/c1-caller-marker-reads.test.ts
+test/engine-parity/c1-world-pool-reads.test.ts

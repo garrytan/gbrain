@@ -1,0 +1,17 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-world-pool-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) world pool reads serve an anonymous remote caller and keep private and other-source facts hidden [443.23ms]
+(pass) world pool reads keep a named refusal on Rust for a caller widened by a member page [327.44ms]
+(pass) world pool reads keep a named refusal on Rust for a caller widened by a private-facts grant [288.29ms]
+[pglite arm] test/engine-parity/c1-world-pool-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-world-pool-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-world-pool-reads.test.ts: 1 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 46 expect() calls
+Ran 3 tests across 1 file. [5.59s]

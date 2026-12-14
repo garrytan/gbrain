@@ -1,5 +1,10 @@
 # HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a, 10a' and 10d record)
 
+Step 10b A update: `vorflux/c1-journal` is now at `eb0547be88cdbb1552521da9d66f40b6e3b5a932` (tree 2c0f87f3b6). Step A
+lets Rust serve the world-only fact pools (unbacked keys, unslotted transition rows, entity pairs, pooled rows, call-off
+cues) to an anonymous remote caller; see "Step 10b A" below. The end-to-end proof comes in the merged-tree run after
+carry lands those reads.
+
 Step 10b C update: `vorflux/c1-journal` is now at `594afce6255dfa54479787cd8ac9a54d49c353cb` (tree e4ba3a7772). Step C
 lets Rust remote search read the page marks (content flag, status, unverified mark, recency date) under the same caller
 policy as SQL; see "Step 10b C" below. The end-to-end proof comes in the merged-tree run after carry lands those reads.
@@ -57,7 +62,8 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 2b12ee3fc5 | Step 10a: held-read pair readHeldPageRows, readHeldHitRows on all three engines | accepted -57 |
 | 0b5be4633c | Step 10a': two-hold collation case, swap report line, engine-swap.md bullet | accepted -58 |
 | b819a1cf5c | Step 10d: rust/README.md "Named limits" bullet for the held-read pair, OWED text | accepted -60 |
-| 594afce625 | Step 10b C: page read scope passes callerReaders, so remote search keeps the page marks on Rust | reported -61 |
+| 594afce625 | Step 10b C: page read scope passes callerReaders, so remote search keeps the page marks on Rust | accepted -61 |
+| eb0547be88 | Step 10b A: world-only fact pools served on Rust for a plain-world caller; widened callers refuse by name | reported -62 |
 
 ## Gate
 
@@ -72,7 +78,10 @@ test/engine-parity/c1-held-pages.test.ts), 3051 pass / 0 fail / 10 skip / 1 todo
 overall rc=0, "receipt: clean", tree start = end = commit tree d54f9047fc (`evidence/s10d/`). 10b C: 210 files
 (extras.txt 41 lines, adds test/engine-parity/c1-caller-marker-reads.test.ts), 3061 pass / 0 fail / 10 skip / 1 todo,
 NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = commit tree e4ba3a7772
-(`evidence/s10b-c/gate/`); targeted 89 files, the same 5 known failures, no new ones. Runners: `evidence/runners/`. Targeted tests carry 5 known
+(`evidence/s10b-c/gate/`); targeted 89 files, the same 5 known failures, no new ones. 10b A: 211 files (extras.txt 42
+lines, adds test/engine-parity/c1-world-pool-reads.test.ts), 3064 pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards
+624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = commit tree 2c0f87f3b6
+(`evidence/s10b-a/gate/`); targeted 90 files, 1636 pass / 5 fail, the same 5 known failures, no new ones. Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -101,8 +110,11 @@ All moves sit inside the single evidence-epoch reset of -24.
   refuses by name, and every caller read on a seeded copy (nativeStore !== true) still refuses (folder_rules_unseeded).
   The search stamps still fail open, so such a refusal drops the marks silently; MCP search on journal still stops later
   at readPageTrustRows (carry)."
-- Current: generated = runtime = f3cf3ca7e796099ad862f9cd1357ed2daf5ff95c5d350512e65e543391810386, version
-  -f3cf3ca7e796099a.rules-7cf5ff9c.
+- Step 10b A: the pool reads (listPoolUnbackedKeys, readUnslottedTransitionRows, listPoolEntityPairs, listPooledFactRows,
+  listCallOffCueFacts) READ, f3cf3ca7 -> 4e4733d9 (store-members/pool-pairs.ts digest). No new PRIVACY FLAG: Rust
+  refused these reads before (loud), and now serves only the plain world rule; a widened caller still refuses by name.
+- Current: generated = runtime = 4e4733d9367836743f9e868a13cb98ab3441761ed6078bac1225ed971a1c2edb, version
+  -4e4733d936783674.rules-7cf5ff9c.
 
 ## PR body items (from changelog.d/vorflux-c1-journal.md)
 
@@ -113,6 +125,9 @@ All moves sit inside the single evidence-epoch reset of -24.
   skipped-target write, so a source_changed failure settles instead of refusing.
 - The PRIVACY FLAG owner-only line above, verbatim.
 - Doctor owner_host_stale: on Rust the check says it is skipped and why, instead of warning check_errored.
+- Step 10b A: on Rust, remote recall and search read the world-only fact pool instead of refusing at the first pool read;
+  a caller widened by a member page or a private-facts grant still refuses by name.
+- NAMED LIMIT, SILENT DROP (all engines' code, seen on Rust): search stamps fail open. See Named limits item 14.
 
 ## Named limits and output differences (-42 to -55; lanes 12 and 13 carry forward)
 
@@ -142,6 +157,19 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
     unknown); PGLite and Postgres print "No managed write is waiting on an owner host."; before, Rust warned check_errored.
 13. Step 7: ownerActivity on Rust ends on the managed_persistence hold (typed) instead of raw_sql; writer status
     `requires` is managed_persistence.
+14. SILENT DROP (lead hand check 1, -62). The search stamps fail open on trunk 31dafce26a and on journal: hybrid.ts
+    stampContentFlags and stampUnverifiedExtractions end in a bare `catch {}` (trunk :145/:179 bodies, journal :148/:188).
+    A refused marker read leaves content_flag, status and the unverified mark off the result with no error. The recency
+    read is not silent: getEffectiveDates' catch calls rethrowCapabilityRefusal, so the whole search refuses. Scratch
+    probe (`evidence/s10b-a/silent-probe/`, not committed): a folder-rules caller on Rust gets keyword hits (searchKeyword
+    serves it since carry) but getContentFlagsByPageIds refuses, so recency=off returns notes/open with flag null and
+    unverified false while PGLite and Postgres show unsafe_instructions and unverified; recency=on throws
+    engine_capability_missing on getEffectiveDates. ops/search.ts sites: journal :236-237 `pageTrust.catch(() => {})` only
+    stops an unhandled rejection (stampPageTrust awaits pageTrust later, so that refusal fails search: the
+    readPageTrustRows stop), :254/:255 the two stamps (swallowed inside hybrid.ts), :433 `stampHeldHits(...).catch(() =>
+    ({ coverage: [], couldAffect: 0 }))` swallows. Trunk has the same layout one line up (:235-236, :253/:254, :432).
+    Options: (a) rethrow capability refusals in both stamp catches, so the whole search refuses; (b) keep the results and
+    add a degraded entry naming the dropped marks; (c) keep fail-open as a named limit (trunk today). Not fixed; lead rules.
 
 ## OWED
 
@@ -168,6 +196,10 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 
 ## Mutant record
 
+- Step 10b A (`evidence/s10b-a/`): MA1 restores the pool-pairs.ts refusal line (`MA1-main.diff`): the new world-slot case
+  fails on Rust with "listPoolEntityPairs (world-only policy not yet ported in this slice)" (5 pass / 1 fail) and
+  c1-world-pool-reads fails 0/3. Killed. MA2 removes the widened-visibility check (`MA2.diff`): both widened cases fail on
+  toMatchObject. Killed. File restored and hash-checked.
 - Step 10b C (`evidence/s10b-c/mutant-drop-callerReaders.txt`): the pre-fix call (no `{ callerReaders: true }` in
   page-ops.ts readScope) fails cases 1-3 on the Rust arm only; cases 4-7 pass. Killed. PGLite and Postgres pass before
   and after, so the red is Rust-only.
@@ -261,6 +293,12 @@ members. Carry moved on to 3151f916ec after this ask; the same command there als
 - 0d10 (coalesceOnIdempotencyKey, jobs.ts:276-277 fallback): if it works on Rust, facts.extraction_enabled=false can leave
   the links cases.
 - Carry's 3 embed reads: readSegmentedEmbedPage, readPageIndexingState, readPageEmbeddingBudget.
+- Merged-tree check (carry relay EMBER-c1-123, carry 2af1efc918): carry infers the c1-owner-only-links.test.ts
+  sources-remove pin becomes `after: { present: true, rows: [] }` after the carry+journal merge. Not edited on journal;
+  check it in the merged-tree run.
+- test/engine-parity/c1-carry-world-slot-rows.test.ts is shared with carry (last carry change 020dc68f93, already in
+  carry; carry has no diff since). Step 10b A replaced its last case on journal, so the merge should take journal's side
+  cleanly; confirm in the merged-tree run.
 
 ## B1 source-line count (step 9 item 3)
 
@@ -439,6 +477,30 @@ withdrawal.ts:222 (carry R7), MCP remember at page-body/projection.ts:235 (carry
 readPageTrustRows (stamp.ts:47/:81, ops/search.ts:236, carry): the end-to-end proof comes in the merged-tree run after
 carry lands those reads.
 
+## Step 10b A
+
+Code: src/core/rust-engine/store-members/pool-pairs.ts poolArgs drops `if (member !== 'listSlotRows') refuseMember(member,
+'world-only policy not yet ported in this slice')` and keeps the check that refuses a widened visibility ("visibility
+widened by member pages or grants"). Generated: src/shadow/adapter-digests.generated.ts (`bun scripts/build-adapter-digests.ts`)
+and test/engine-parity/coverage.tsv (`bun test/engine-parity/coverage.ts --write`). Test:
+test/engine-parity/c1-world-pool-reads.test.ts (3 cases; added to test/postgres-unit-arms.txt).
+
+| Case | SQL arms | Rust |
+|---|---|---|
+| Anonymous remote caller, 5 pool members | world rows of the default source only | same as PGLite |
+| Member-page caller | widened rows | refuses: "visibility widened by member pages or grants" |
+| Private-facts-grant caller | widened rows | refuses: the same message |
+
+Hand check 2 (-61): the deleted case in c1-carry-world-slot-rows.test.ts was replaced at the same spot by a served case.
+Old: `parityTest('world slot change does not enable sibling world pools', ...)`, Rust arm
+`expect(error).toMatchObject({ code: 'engine_capability_missing', reason: 'facts' })` then
+`throw new Error('Rust must refuse sibling pool')`. New: `parityTest('world slot change and sibling world pools serve a
+world-only save', ...)`, every arm `expect(seen).toEqual({ pairs: [`default:${ENTITY}`], rows: ['default:Alice Example
+works at Open Example.'] })` under an anonymous stdio caller with strict reads. Under MA1 the new case fails on Rust.
+
+Callers on journal: fact-relevance.ts:638 poolUnbackedKeys and :435 readUnslottedTransitionRows. listPoolEntityPairs,
+listPooledFactRows and listCallOffCueFacts have no production caller on journal.
+
 ## Losses
 
 - No test ran on a merged tree (part 8+journal or carry+journal). Conflict resolutions are from merge-tree reading only.
@@ -461,6 +523,11 @@ carry lands those reads.
   616 / 8, check:regen-all and verify rc 1, overall rc=1: src/shadow/adapter-digests.generated.ts was stale, because
   page-ops.ts is a shadow adapter file. The receipt check named all four problems. The digests were regenerated and the
   whole run repeated green (`evidence/s10b-c/run1-stale/`).
+- 10b A: the first full gate (tree f95ac0bbc9) had verify rc 1, overall rc=1: check:postgres-lanes
+  (postgres_arm_list_invalid) because c1-world-pool-reads was placed after c1-writer-status; "world" sorts first. Tests
+  were 3064 / 0 and guards 624 / 0. The line was moved and the whole run repeated green (`evidence/s10b-a/run1-unsorted/`).
+- SILENT DROP (Named limits 14): content_flag, status and the unverified mark drop silently when a marker read refuses;
+  shown on Rust for a folder-rules caller by a scratch probe only. Not fixed.
 
 ## Machine notes
 

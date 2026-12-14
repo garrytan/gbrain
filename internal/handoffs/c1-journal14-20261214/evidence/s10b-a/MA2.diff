@@ -1,0 +1,14 @@
+diff --git a/var/tmp/j14/ev/s10b/a/pool-pairs.fixed.ts b/src/core/rust-engine/store-members/pool-pairs.ts
+index 6ce9a6eb65..8b045b5f18 100644
+--- a/var/tmp/j14/ev/s10b/a/pool-pairs.fixed.ts
++++ b/src/core/rust-engine/store-members/pool-pairs.ts
+@@ -18,9 +18,6 @@ async function poolArgs(brain: StoreBrain, member: string, scope: FactPoolScope,
+   // the caller's member page and private-facts grant; the store has no widening rule yet (trunk storeVisibility is not
+   // ported), so a widened caller refuses by name instead of reading the narrower world rows.
+   if (scope.worldOnly) {
+-    if (factVisibilitySql('facts', ['world']) !== "facts.visibility IN ('world')") {
+-      refuseMember(member, 'visibility widened by member pages or grants');
+-    }
+   }
+   const widen=undefined;
+   const grep = filters?.grep?.trim();

@@ -1,0 +1,65 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-world-slot-rows.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) world slot reads keep private and other-source rows hidden for an anonymous caller [317.85ms]
+(pass) anonymous remote recall returns the same readable claim as CLI recall [350.86ms]
+(pass) world slot boundary retains named refusal for member widening [153.55ms]
+(pass) world slot boundary retains named refusal for private grants [135.33ms]
+(pass) world slot boundary retains named refusal for lineage [128.62ms]
+17 | const { parityTest } = parityArms(testBackends());
+18 | const ENTITY = 'people/alice-example';
+19 | const scope = { sourceId: 'default', worldOnly: true, excludePrivate: true };
+20 | const slots = [{ source_id: 'default', entity_slug: ENTITY, dimension: 'employer' }];
+21 | const strict = async <T>(read: () => Promise<T>): Promise<T> => read().catch(error => {
+22 |   throw new Error(`world slot read must complete: ${error.message}`, { cause: error });
+                 ^
+error: [rust] world slot read must complete: This brain's engine does not support listPoolEntityPairs (world-only policy not yet ported in this slice) yet (it needs the facts capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-world-slot-rows.test.ts:22:13)
+
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support listPoolEntityPairs (world-only policy not yet ported in this slice) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=listPoolEntityPairs (world-only policy not yet ported in this slice) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:13)
+      at refuseMember (/code/garrytan/gbrain/src/core/rust-engine/store-members/common.ts:43:17)
+      at poolArgs (/code/garrytan/gbrain/src/core/rust-engine/store-members/pool-pairs.ts:21:36)
+      at <anonymous> (/code/garrytan/gbrain/src/core/rust-engine/store-members/pool-pairs.ts:58:22)
+      at _runAdmitted (/code/garrytan/gbrain/src/core/rust-engine.ts:540:27)
+(fail) world slot change and sibling world pools serve a world-only save [172.74ms]
+[pglite arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-world-slot-rows.test.ts: 2 equal to PGLite, 3 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 1 fail
+ 56 expect() calls
+Ran 6 tests across 1 file. [5.79s]

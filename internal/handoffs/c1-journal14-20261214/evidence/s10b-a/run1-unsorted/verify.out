@@ -1,0 +1,26 @@
+$ bash scripts/run-verify-parallel.sh
+[verify-parallel] PGLite snapshot active: test/fixtures/pglite-snapshot.tar
+[verify-parallel] running 112 checks: 111 in the pool, then 1 solo (pool=8, timeout=120s, logs=/tmp/gbrain-verify-zcKZF9)
+[verify-parallel] slowest checks (wall seconds, see outcomes.tsv): typecheck 45s, check:search-path 45s, check:newlines 27s, check:module-size 25s, check:test-placeholders 17s
+[verify-parallel] 1 check(s) self-skipped (recorded as skip, not pass):
+  check:moved-skills: skills/moved-skills.json names no destination yet
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+❌ verify failed: 1/112 checks did not pass
+Failed: check:postgres-lanes
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+--- check:postgres-lanes (rc=1) ---
+$ bun scripts/check-postgres-lane-coverage.ts
+FAIL [postgres_arm_list_invalid]: test/postgres-unit-arms.txt:286: test/engine-parity/c1-world-pool-reads.test.ts is out of sorted order (insert it after the last path that sorts before it)
+  Why: unit-postgres-arms and the race hunt read every row; a bad row drops or duplicates an arm.
+  Fix: correct that line of test/postgres-unit-arms.txt
+  Docs: docs/TESTING.md#postgres-arm-lanes
+
+1 Postgres-arm lane problem(s).
+error: script "check:postgres-lanes" exited with code 1
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+Generated artifact, golden or manifest drift? Run: bun run regen:all (offline, keyless; prints what changed).
+[verify-parallel] elapsed=59s | pass=110 fail=1 skip=1
+[verify-parallel] per-check logs kept in /tmp/gbrain-verify-zcKZF9 (outcomes.tsv lists every check)
+error: script "verify" exited with code 1

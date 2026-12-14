@@ -1,0 +1,92 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-world-pool-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+31 | const ACME = 'companies/acme-example';
+32 | const WORLD = { sourceId: 'default', worldOnly: true, excludePrivate: true };
+33 | const SOURCE = 'cli:extract-conversation-facts:test';
+34 | 
+35 | const strict = async <T>(read: () => Promise<T>): Promise<T> => read().catch(error => {
+36 |   throw new Error(`world pool read must complete: ${error.message}`, { cause: error });
+                 ^
+error: [rust] world pool read must complete: This brain's engine does not support listPoolUnbackedKeys (world-only policy not yet ported in this slice) yet (it needs the facts capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-world-pool-reads.test.ts:36:13)
+
+201 |  */
+202 | export function markNotAdmitted(error: OperationError): OperationError { notAdmittedWrites.add(error); return error; }
+203 | export function provesNotAdmitted(error: unknown): boolean { return error instanceof OperationError && notAdmittedWrites.has(error); }
+204 | 
+205 | export function opError(code: RegistryCode, message: string, suggestion: string, opts: OpErrorOpts = {}): OperationError {
+206 |   const e = new OperationError(opts.legacy_error ?? code, message, suggestion, opts.docs);
+                  ^
+OperationError: This brain's engine does not support listPoolUnbackedKeys (world-only policy not yet ported in this slice) yet (it needs the facts capability), so nothing ran.
+ suggestion: "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+       docs: undefined,
+     detail: "member=listPoolUnbackedKeys (world-only policy not yet ported in this slice) capability=facts outcome=none written=nothing",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "facts",
+        why: undefined,
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/code/garrytan/gbrain/src/core/ops/contract.ts:206:13)
+      at refuseMember (/code/garrytan/gbrain/src/core/rust-engine/store-members/common.ts:43:17)
+      at poolArgs (/code/garrytan/gbrain/src/core/rust-engine/store-members/pool-pairs.ts:21:36)
+      at <anonymous> (/code/garrytan/gbrain/src/core/rust-engine/store-members/pool-pairs.ts:51:22)
+      at _runAdmitted (/code/garrytan/gbrain/src/core/rust-engine.ts:540:27)
+(fail) world pool reads serve an anonymous remote caller and keep private and other-source facts hidden [446.57ms]
+118 |     return [];
+119 |   }
+120 |   for (const read of Object.values(reads)) {
+121 |     const refused = await read().then(() => undefined, (e: unknown) => e);
+122 |     expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
+123 |     expect((refused as Error).message).toContain('visibility widened by member pages or grants');
+                                             ^
+error: [rust] expect(received).toContain(expected)
+
+Expected to contain: "visibility widened by member pages or grants"
+Received: "This brain's engine does not support listPoolUnbackedKeys (world-only policy not yet ported in this slice) yet (it needs the facts capability), so nothing ran."
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-world-pool-reads.test.ts:123:40)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) world pool reads keep a named refusal on Rust for a caller widened by a member page [311.97ms]
+118 |     return [];
+119 |   }
+120 |   for (const read of Object.values(reads)) {
+121 |     const refused = await read().then(() => undefined, (e: unknown) => e);
+122 |     expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
+123 |     expect((refused as Error).message).toContain('visibility widened by member pages or grants');
+                                             ^
+error: [rust] expect(received).toContain(expected)
+
+Expected to contain: "visibility widened by member pages or grants"
+Received: "This brain's engine does not support listPoolUnbackedKeys (world-only policy not yet ported in this slice) yet (it needs the facts capability), so nothing ran."
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-world-pool-reads.test.ts:123:40)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) world pool reads keep a named refusal on Rust for a caller widened by a private-facts grant [268.48ms]
+[pglite arm] test/engine-parity/c1-world-pool-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-world-pool-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-world-pool-reads.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 3 fail
+ 29 expect() calls
+Ran 3 tests across 1 file. [5.26s]

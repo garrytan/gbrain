@@ -1,0 +1,8 @@
+Scratch probe probe6.test.ts (not committed), run in wt-10b (C+A+B tree), output probe6.txt.
+Fixture: default notes/open with content_flag+auto-extracted+unverified; ruled84 notes/ruled under folder rule r-ruled.
+Caller member {identity alice, hidePrivate}: all 3 arms stamp flag=unsafe_instructions, unverified=true (recency off and on).
+Caller memberCovered {identity alice, hidePrivate, satisfiedRuleIds, folderCoverage} (folder-rules widened):
+  pglite/postgres: [default:notes/open flag=unsafe_instructions unverified=true]
+  rust recency=off: searchKeyword SERVES, getContentFlagsByPageIds refuses (excludePrivate ... widen the policy),
+                    hybridSearch returns [default:notes/open flag=null unverified=false]  <- SILENT DROP, no error
+  rust recency=on : getEffectiveDates refusal rethrown (rethrowCapabilityRefusal): whole search throws engine_capability_missing (LOUD)
