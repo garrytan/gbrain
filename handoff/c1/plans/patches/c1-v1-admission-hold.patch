@@ -1,0 +1,286 @@
+diff --git a/src/core/facts/withdrawal.ts b/src/core/facts/withdrawal.ts
+index a015b59b8a..5d87f020f9 100644
+--- a/src/core/facts/withdrawal.ts
++++ b/src/core/facts/withdrawal.ts
+@@ -1,4 +1,5 @@
+ import type { BrainEngine } from '../engine.ts';
++import { isRustEngineKind } from '../sql-engine-kind.ts';
+ import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+ import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
+ import { fenceOperationError } from '../fence-repair/refusal.ts';
+@@ -265,6 +266,7 @@ export async function isFactWithdrawn(
+   engine: BrainEngine, sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null = null,
+ ): Promise<boolean> {
+   // GST-359 D: `memberPage` (a claim saved on a member page) also matches that page's own withdrawals.
++  if (isRustEngineKind(engine.kind)) return storeFactWithdrawn(engine, sourceId, visibility, claim, entitySlug, memberPage);
+   const rows = await engine.executeRaw(`SELECT 1 FROM fact_withdrawals
+     WHERE source_id=$1 AND ($2::text IS NULL OR visibility=$2) AND fact_hash IN (gbrain_fact_fingerprint($3),gbrain_fact_fingerprint_v1($3))
+       AND (subject = '*' OR subject = $4::text OR subject = $5::text)
+@@ -273,6 +275,20 @@ export async function isFactWithdrawn(
+   return rows.length > 0;
+ }
+ 
++/**
++ * C1 V1: isFactWithdrawn from the Rust store's served withdrawal and purge reads. A withdrawal under subject '*', the
++ * entity or the member page (only '*' without both), at `visibility` or either visibility when null.
++ */
++async function storeFactWithdrawn(engine: BrainEngine, sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, memberPage: string | null): Promise<boolean> {
++  const visibilities = visibility === null ? ['private', 'world'] : [visibility];
++  const claims = visibilities.map((v, row_num) => ({ row_num, claim, visibility: v }));
++  for (const subject of [entitySlug ?? '*', ...(memberPage === null ? [] : [memberPage])]) {
++    if ((await engine.listFactWithdrawalDates(sourceId, claims, subject)).length > 0) return true;
++  }
++  for (const v of visibilities) if (await engine.isFactPurged(sourceId, v, claim, entitySlug)) return true;
++  return false;
++}
++
+ export async function isBoundFactWithdrawn(
+   engine: BrainEngine, sourceId: string, visibility: string | null, claim: string, entitySlug: string | null, originalSubject?: string | null,
+ ): Promise<boolean> {
+diff --git a/src/core/persistence/consumer-heartbeat.ts b/src/core/persistence/consumer-heartbeat.ts
+index b6fa761759..c4c1edcadd 100644
+--- a/src/core/persistence/consumer-heartbeat.ts
++++ b/src/core/persistence/consumer-heartbeat.ts
+@@ -30,6 +30,7 @@
+ import { randomBytes } from 'node:crypto';
+ import { readlinkSync } from 'node:fs';
+ import type { BrainEngine } from '../engine.ts';
++import { isRustEngineKind } from '../sql-engine-kind.ts';
+ import { isProcessAlive, processStartTime, readBootId } from '../pglite-lock.ts';
+ import { VERSION } from '../../version.ts';
+ import { hostIdentityPathsFor } from './identity.ts';
+@@ -234,7 +235,8 @@ const RENEW_SQL = `WITH purged AS (
+  * counted as a failure. Inert on PGLite (`stop()` resolves at once).
+  */
+ export function startConsumerHeartbeat(engine: DirectEngine, hostId: string, opts: ConsumerHeartbeatOpts): ConsumerHeartbeat {
+-  if (engine.kind === 'pglite') return { renew: async () => {}, get failures() { return 0; }, stop: async () => {} };
++  // C1 V1: a Rust store keeps no consumer heartbeat rows (rust/docs/store/persistence.md), so it is inert there too.
++  if (engine.kind === 'pglite' || isRustEngineKind(engine.kind)) return { renew: async () => {}, get failures() { return 0; }, stop: async () => {} };
+   requireLegacyPart5Sql(engine, 'renewConsumerRow');
+   const self = opts.identity ?? consumerIdentity();
+   const paths = opts.paths ?? hostIdentityPathsFor(engine);
+diff --git a/src/core/persistence/graduation-schema.ts b/src/core/persistence/graduation-schema.ts
+index db0c099a96..3b9be2da4d 100644
+--- a/src/core/persistence/graduation-schema.ts
++++ b/src/core/persistence/graduation-schema.ts
+@@ -88,6 +88,8 @@ function rootEngine(engine: object): object {
+ }
+ export async function graduationTablePresent(engine: BrainEngine, opts: { cached?: boolean } = {}): Promise<boolean> {
+   if (opts.cached && tablePresent.has(rootEngine(engine))) return true;
++  // C1 V1: an engine without raw SQL (a Rust store) keeps no graduation custody table (gbrain-store seed/not_copied.rs).
++  if (lacksRawSql(engine)) return false;
+   const [row] = await engine.executeRaw<{ present: boolean }>(`SELECT to_regclass('persistence_graduation') IS NOT NULL AS present`);
+   if (row?.present === true) tablePresent.add(rootEngine(engine));
+   return row?.present === true;
+diff --git a/src/core/persistence/journal.ts b/src/core/persistence/journal.ts
+index c373b71a1b..a22c3c41d2 100644
+--- a/src/core/persistence/journal.ts
++++ b/src/core/persistence/journal.ts
+@@ -1,6 +1,7 @@
+ import { randomUUID } from 'node:crypto';
+ import { WRITE_SWITCHES, writeSwitchOn } from './switches.ts';
+ import type { BrainEngine } from '../engine.ts';
++import { isRustEngineKind } from '../sql-engine-kind.ts';
+ import { getCode } from '../retry-matcher.ts';
+ import { assertRecoveryStagingAbsent } from './staging.ts';
+ import { markNotAdmitted, OperationError, opError } from '../ops/contract.ts';
+@@ -245,17 +246,22 @@ export const LOCK_COUNTERS_SQL = 'SELECT * FROM persistence_counters WHERE key=A
+ export async function lockCounters(tx: Pick<BrainEngine, 'lockPersistenceCounters'>, keys: string[]): Promise<Counter[]> {
+   return tx.lockPersistenceCounters(keys);
+ }
+-export async function getWriteRequest(engine: SqlEngine, principal: Principal, requestId: string): Promise<WriteRequest | null> {
++/** C1 V1: a Rust store answers the journal's reads below from served members; SQL engines keep the statements. */
++type StoreReads = SqlEngine & Partial<Pick<BrainEngine, 'kind' | 'readWriteRequest' | 'findTopologyChanges'>>;
++const topologyUses = (engine: StoreReads, principalId: string, requestId: string): Promise<unknown[]> =>
++  isRustEngineKind(engine.kind) && engine.findTopologyChanges ? engine.findTopologyChanges(principalId, [requestId])
++    : engine.executeRaw('SELECT id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=$2::uuid', [principalId, requestId]);
++export async function getWriteRequest(engine: StoreReads, principal: Principal, requestId: string): Promise<WriteRequest | null> {
++  if (isRustEngineKind(engine.kind) && engine.readWriteRequest) return engine.readWriteRequest(principal.kind, principal.id, requireUuid(requestId));
+   const [row] = await engine.executeRaw<WriteRequest>(
+     'SELECT * FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=$3::uuid',
+     [principal.kind, principal.id, requireUuid(requestId)]);
+   return row ?? null;
+ }
+ /** Resolve other operation domains before repeating target/provider preparation. */
+-export async function assertPageRequestIdentity(engine: SqlEngine, principal: Principal, requestId: string): Promise<void> {
++export async function assertPageRequestIdentity(engine: StoreReads, principal: Principal, requestId: string): Promise<void> {
+   if (principal.kind !== 'local_cli') return;
+-  const [topology] = await engine.executeRaw('SELECT id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=$2::uuid',
+-    [principal.id, requireUuid(requestId)]);
++  const [topology] = await topologyUses(engine, principal.id, requireUuid(requestId));
+   if (topology) throw lifecycleIdConflict(requestId);
+ }
+ export async function getWriteRequestById(engine: Pick<BrainEngine, 'readWriteRequestById'>, id: string, signal?: AbortSignal): Promise<WriteRequest | null> {
+@@ -298,6 +304,11 @@ export async function admitWrite(engine: BrainEngine, input: WriteAdmission, ove
+ export async function admitWriteInTransaction(tx: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>): Promise<WriteRequest> {
+   return (await prepareAdmission(tx, input, overrides)).apply(tx);
+ }
++/** C1 V1: the admitting source's incarnation and archived flag from a Rust store, locked (FOR UPDATE stands for FOR SHARE). */
++async function lockedStoreSource(tx: BrainEngine, sourceId: string): Promise<Array<{ incarnation: string; archived: boolean }>> {
++  const row = await tx.lockSourceRow(sourceId), born = row && await tx.readSourceIncarnation(sourceId);
++  return row && born ? [{ incarnation: String(born.incarnation), archived: row.archived === true }] : [];
++}
+ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, overrides?: Partial<JournalLimits>, hooks?: { onReplay?: () => void }) {
+   const limits = await readJournalLimits(engine,overrides);
+   const requestId = requireUuid(input.requestId ?? randomUUID());
+@@ -322,7 +333,7 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
+       // Source membership is locked before principal/counter/request guards. A
+       // deleted/recreated source never receives work accepted for its old identity.
+       async () => {
+-        const [source] = await tx.executeRaw<{ incarnation: string; archived: boolean }>(
++        const [source] = isRustEngineKind(tx.kind) ? await lockedStoreSource(tx, input.sourceId) : await tx.executeRaw<{ incarnation: string; archived: boolean }>(
+           'SELECT incarnation,archived FROM sources WHERE id=$1 FOR SHARE', [input.sourceId]);
+         if (!source || source.archived || source.incarnation !== input.sourceIncarnation) {
+           throw new OperationError('source_changed', 'The write source is missing, archived, or was replaced.', 'Resolve the source again and submit a new request.');
+@@ -330,8 +341,7 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
+       },
+       () => authorizeWrite(tx, input.authority, input.operation, input.slug, true),
+       () => lockCounters(tx, ['brain', principalKey(input.principal)]),
+-      () => input.principal.kind === 'local_cli' ? tx.executeRaw('SELECT id FROM persistence_topology_changes WHERE principal_id=$1::uuid AND request_id=$2::uuid', [input.principal.id, requestId])
+-        : Promise.resolve([]),
++      () => input.principal.kind === 'local_cli' ? topologyUses(tx, input.principal.id, requestId) : Promise.resolve([]),
+       () => getWriteRequest(tx, input.principal, requestId),
+     ]) as [unknown, unknown, unknown, unknown, unknown, Counter[], unknown[], WriteRequest | null];
+     if (topology.length) throw lifecycleIdConflict(requestId);
+@@ -365,6 +375,14 @@ async function prepareAdmission(engine: BrainEngine, input: WriteAdmission, over
+     }
+     if (origin === 'background') await assertBackgroundRoom(tx, counters, limits, 1, terminalBytes);
+     // The request row and its counter reservation in one statement; the counters are already locked.
++    if (isRustEngineKind(tx.kind)) {
++      // C1 V1: the store's served admission (engine-sql/persistence-journal.ts ADMIT_WRITE_SQL, the statement below).
++      return tx.insertWriteRequest({ principalKind: input.principal.kind, principalId: input.principal.id, requestId, operation: input.operation,
++        sourceId: input.sourceId, sourceIncarnation: input.sourceIncarnation, pageId: input.pageId ?? null, slug: input.slug, worktreeId: input.worktreeId ?? null,
++        topologyGeneration: input.topologyGeneration ?? null, digest: fingerprint, intent: input.intent, authority: input.authority, intentBytes: bytes,
++        terminalReservation: terminalBytes, targetKind: input.targetKind ?? 'page', protocolVersion: input.protocolVersion ?? 1, admitterVersion: stamp.version,
++        admitterHostId: stamp.hostId, counterKeys: counters.map(c => c.key), clientRequestId: input.clientRequestId ?? null, state: deferTo ? 'deferred' : 'queued', deferredRefreshId: deferTo });
++    }
+     const [row] = await tx.executeRaw<WriteRequest>(`WITH reserved AS (UPDATE persistence_counters SET outstanding_count=outstanding_count+1,
+       intent_bytes=intent_bytes+$14,lifetime_ids=lifetime_ids+1,terminal_bytes=terminal_bytes+$15 WHERE key=ANY($20::text[]))
+       INSERT INTO persistence_requests
+diff --git a/src/core/persistence/limits.ts b/src/core/persistence/limits.ts
+index 9f7e622eb3..6a1f918938 100644
+--- a/src/core/persistence/limits.ts
++++ b/src/core/persistence/limits.ts
+@@ -4,6 +4,7 @@ import { DEFAULT_JOURNAL_LIMITS, principalKey, type JournalLimits, type Principa
+ import { engineKey } from '../engine-key.ts';
+ import { COMPACTED_RECEIPT_BYTES_SQL, EFFECT_BYTES_SQL, RECEIPT_RESERVATION_FLOOR } from './receipt-bytes.ts';
+ import type { BrainEngine } from '../engine.ts';
++import { isRustEngineKind } from '../sql-engine-kind.ts';
+ import { readConfigValue, type ConfigReader } from '../config-values.ts';
+ 
+ /** Fallback compacted receipt size when no receipt is sampled; a compacted put_page measures about 3.9 KB. */
+@@ -71,8 +72,18 @@ export const JOURNAL_LIMITS_SQL=`SELECT key,value FROM config WHERE key LIKE 'pe
+ export async function outstandingAdmissionWindow(engine:Pick<BrainEngine,'readJournalLimitRows'> & { kind?: string }):Promise<number> {
+   return Math.max(1,Math.min(64,Math.floor((await readJournalLimits(engine)).principalOutstanding/2)));
+ }
+-export async function readJournalLimits(engine:Pick<BrainEngine,'readJournalLimitRows'> & { kind?: string },overrides?:Partial<JournalLimits>):Promise<JournalLimits> {
+-  const rows=await engine.readJournalLimitRows();
++/**
++ * C1 V1: JOURNAL_LIMITS_SQL's rows from a Rust store, which has no statement for them: each journal key through the
++ * served getConfig, and 'unindexed' for the largest segmented page (no segmented-size index, so the engine ceiling).
++ */
++async function storeJournalLimitRows(getConfig:BrainEngine['getConfig']):Promise<Array<{ key: string | null; value: string | null }>> {
++  const keys=[...(Object.keys(DEFAULT_JOURNAL_LIMITS) as Array<keyof JournalLimits>).map(journalLimitKey),PAGE_BODY_CONFIG_KEYS.segmentedStorage,PAGE_BODY_CONFIG_KEYS.maxBytes];
++  const rows:Array<{ key: string | null; value: string | null }>=[];
++  for(const key of keys) { const value=await getConfig(key); if(value!==null) rows.push({key,value}); }
++  return [...rows,{key:null,value:'unindexed'}];
++}
++export async function readJournalLimits(engine:Pick<BrainEngine,'readJournalLimitRows'> & Partial<Pick<BrainEngine,'getConfig'>> & { kind?: string },overrides?:Partial<JournalLimits>):Promise<JournalLimits> {
++  const rows=isRustEngineKind(engine.kind as never) && engine.getConfig ? await storeJournalLimitRows(engine.getConfig.bind(engine)) : await engine.readJournalLimitRows();
+   const kind=engine.kind === 'pglite' ? 'pglite' : 'postgres';
+   const configured=new Map(rows.filter(row=>row.key!==null && row.value!==null).map(row=>[row.key!,row.value!]));
+   const stored=rows.find(row=>row.key===null)?.value ?? null;
+diff --git a/src/core/persistence/memory-mutations.ts b/src/core/persistence/memory-mutations.ts
+index ab635bdb12..4e16e12063 100644
+--- a/src/core/persistence/memory-mutations.ts
++++ b/src/core/persistence/memory-mutations.ts
+@@ -4,6 +4,7 @@ import { assertStorageSourceWriter } from '../storage-manifest/door.ts';
+ import { forgetRequiresOwner, guardRemoteForget, remoteForgetRaced, supersessionGuarded } from '../trust/supersede-handlers.ts';
+ import { storedTrustTier } from '../trust/tier.ts';
+ import { randomUUID } from 'node:crypto';
++import { isRustEngineKind } from '../sql-engine-kind.ts';
+ import { isAbsolute } from 'node:path';
+ import type { OperationContext } from '../ops/contract.ts';
+ import { opError, OperationError, verbError } from '../ops/contract.ts';
+@@ -85,6 +86,14 @@ async function submission(ctx: OperationContext, operation: string, params: Reco
+ }
+ 
+ type RememberSource = { incarnation: string; archived: boolean; local_path: string | null; kind: string | null };
++/** C1 V1: the remember source read from the Rust store's served source reads; `config->>key` is the string or the value's JSON text. */
++async function storeRememberSource(engine: OperationContext['engine'], sourceId: string): Promise<Array<RememberSource & { role: string | null }>> {
++  const row = await engine.readSourceRow(sourceId), born = row && await engine.readSourceIncarnation(sourceId);
++  if (!row || !born) return [];
++  const config = (typeof row.config === 'string' ? JSON.parse(row.config) : row.config ?? {}) as Record<string, unknown>;
++  const text = (v: unknown) => v === undefined || v === null ? null : typeof v === 'string' ? v : JSON.stringify(v);
++  return [{ incarnation: String(born.incarnation), archived: row.archived === true, local_path: row.local_path, kind: text(config.kind), role: text(config.role) }];
++}
+ type EntityWarning = 'NO_ENTITY' | 'ENTITY_LINK_FAILED';
+ /** An inferred entity that fails a preflight the explicit path would throw on; the save falls back to unattributed. */
+ class InferredTargetRejected extends Error { constructor(readonly warning: EntityWarning) { super(warning); } }
+@@ -247,7 +256,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
+   const sub = await submission(ctx, 'remember', params, opts.visibilityDefaulted ? withoutDefault : params);
+   if (sub.prior) { const prior = sub.prior; const settled = await waitForWrite(ctx.engine, prior, ctx.config, waitMs ?? ctx.writeWaitMs); return rememberLanded(ctx, settled, throwIfHeld(withRememberTarget(prior, () => writeResponse(settled))), { replay: true }); }
+   const { p, sourceId, principal, callerIntent, requestId, clientRequestId } = sub;
+-  const [source] = await ctx.engine.executeRaw<RememberSource & { role: string | null }>(
++  const [source] = isRustEngineKind(ctx.engine.kind) ? await storeRememberSource(ctx.engine, sourceId) : await ctx.engine.executeRaw<RememberSource & { role: string | null }>(
+     "SELECT incarnation,archived,local_path,config->>'kind' AS kind,config->>'role' AS role FROM sources WHERE id=$1", [sourceId]);
+   if (!source || source.archived) throw sourceInactive(sourceId);
+   assertStorageSourceWriter(ctx, sourceId, source.role, {});
+@@ -519,7 +528,7 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
+   const hidePrivate = ownerReach || excludePrivate;
+   // #5575 I3: a remote caller cannot forget a fact more trusted than its own writes; the owner is asked instead.
+   if (remote) await guardRemoteForget(ctx.engine, { sourceId, factId: id, principal, reason, excludePrivate });
+-  const [source] = await ctx.engine.executeRaw<RememberSource & { role: string | null }>(
++  const [source] = isRustEngineKind(ctx.engine.kind) ? await storeRememberSource(ctx.engine, sourceId) : await ctx.engine.executeRaw<RememberSource & { role: string | null }>(
+     "SELECT incarnation,archived,local_path,config->>'kind' AS kind,config->>'role' AS role FROM sources WHERE id=$1", [sourceId]);
+   if (!source || source.archived) throw sourceInactive(sourceId);
+   assertStorageSourceWriter(ctx, sourceId, source.role, {});
+diff --git a/src/core/persistence/protocol.ts b/src/core/persistence/protocol.ts
+index 9455275be6..7b352d922f 100644
+--- a/src/core/persistence/protocol.ts
++++ b/src/core/persistence/protocol.ts
+@@ -2,6 +2,7 @@ import type { SqlEngine, WriteRequest } from './model.ts';
+ import { opError, OperationError } from '../ops/contract.ts';
+ import { readPersistenceBrain } from './managed-mode.ts';
+ import type { BrainEngine } from '../engine.ts';
++import { isRustEngineKind } from '../sql-engine-kind.ts';
+ 
+ const declared = new WeakSet<object>();
+ /** An engine that can declare the protocol (BrainEngine declarePersistence; engine-sql/persistence-declaration.ts holds the text). */
+@@ -52,7 +53,13 @@ export async function declarePersistenceProtocol(tx: DeclaringEngine): Promise<v
+  * Returns the brain id read under that lock (null when the row is missing). `idleInTransaction` also sets a
+  * transaction-local idle bound in the same statement, first (a publication's, publication-deadline.ts).
+  */
+-export async function declareDurablePersistence(tx: SqlEngine, lockTimeout = '1s', statementTimeout = '5s', idleInTransaction?: string): Promise<string | null> {
++export async function declareDurablePersistence(tx: SqlEngine & Partial<Pick<BrainEngine, 'declarePersistence' | 'kind'>>, lockTimeout = '1s', statementTimeout = '5s', idleInTransaction?: string): Promise<string | null> {
++  // C1 V1: a Rust store serves the same declaration as a typed member (engine-sql/persistence-declaration.ts DURABLE).
++  if (isRustEngineKind(tx.kind) && tx.declarePersistence) {
++    const brain = await tx.declarePersistence({ durable: { lockTimeout, statementTimeout, ...(idleInTransaction === undefined ? {} : { idleInTransaction }) } });
++    if ((tx as { _pageTransaction?: boolean })._pageTransaction === true) declared.add(tx);
++    return brain;
++  }
+   const idle = idleInTransaction === undefined ? '' : "set_config('idle_in_transaction_session_timeout',$3,true),";
+   const [row] = await tx.executeRaw<{ brain: string | null }>(`SELECT ${idle}set_config('gbrain.persistence_protocol','2',true),set_config('synchronous_commit','on',true),
+     set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true),${BRAIN_SHARE}`,
+diff --git a/src/core/persistence/schema-admission.ts b/src/core/persistence/schema-admission.ts
+index a46b20c200..c7ad96941a 100644
+--- a/src/core/persistence/schema-admission.ts
++++ b/src/core/persistence/schema-admission.ts
+@@ -11,6 +11,7 @@
+  * orchestration lock and are never refused. A missing or unparsable version is not judged here.
+  */
+ import type { BrainEngine } from '../engine.ts';
++import { isRustEngineKind } from '../sql-engine-kind.ts';
+ import { opError, type OperationError } from '../ops/contract.ts';
+ import type { Action } from '../agent-output.ts';
+ import { LATEST_SCHEMA_VERSION } from '../schema-migrations/latest.generated.ts';
+@@ -41,7 +42,8 @@ export function schemaBehindFix(ownsSchema: boolean): Action {
+  * raise for a new request, or null.
+  */
+ export async function schemaAdmissionRefusal(tx: BrainEngine): Promise<OperationError | null> {
+-  const [row] = await tx.executeRaw<{ value: string | null }>(`SELECT value FROM config WHERE key='version'`);
++  // C1 V1: a Rust store reads the same config row through the served getConfig.
++  const [row] = isRustEngineKind(tx.kind) ? [{ value: await tx.getConfig('version') }] : await tx.executeRaw<{ value: string | null }>(`SELECT value FROM config WHERE key='version'`);
+   const current = Number.parseInt(row?.value ?? '', 10);
+   if (!Number.isSafeInteger(current) || current >= LATEST_SCHEMA_VERSION) return null;
+   // Loaded only when behind: the lock module pulls in the engine factory.
