@@ -200,6 +200,9 @@ export async function maybeDelegateLocalOperation(
   const writeTarget = isPersistenceIpcMutation(operation) && typeof params.source_id === 'string' ? params.source_id : null;
   const explicit = options.source ?? (sourceInParams && typeof params.source === 'string' ? params.source : writeTarget);
   const source = resolveSourceIdEngineFree(explicit, cwd);
+  if (operation === 'prune_skill_revisions' && params.dry_run) {
+    throw (await import('../shared-skills/fixes.ts')).prunePreviewError(typeof params.source_id === 'string' ? params.source_id : source);
+  }
   const wireParams = { ...params };
   // These belong to the CLI context/renderer, not the operation schema.
   if (sourceInParams) delete wireParams.source;
