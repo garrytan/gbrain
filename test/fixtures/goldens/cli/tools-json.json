@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 352361,
-    "stdoutSha256": "ff63fbfbb0c43894236b966485dd21af991b9db163bd9dfa789ce4d8c637dd6e",
+    "stdoutBytes": 353762,
+    "stdoutSha256": "69bdc9cd8ea2660f1933b525c22b1435a0fe100c3936bacc9f4f3645d168f148",
     "toolNames": [
       "remember",
       "entity",
@@ -67,6 +67,7 @@
       "promote_guest_note",
       "list_skills",
       "get_skill",
+      "resolve_skills",
       "list_brain_skillpack",
       "advisor",
       "get_status_snapshot",
@@ -3694,6 +3695,55 @@
             }
           },
           "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Rank authorized published skills for a task query using BM25F with dynamic DF/IDF strictly over the caller scope. Read-only.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "resolve_skills",
+        "parameters": {
+          "audience": "string?",
+          "include_explain": "boolean?",
+          "limit": "number?",
+          "query": "string",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "audience": {
+              "description": "Optional audience filter (scoped grants default to non-owner skills).",
+              "enum": [
+                "readers",
+                "others",
+                "all"
+              ],
+              "type": "string"
+            },
+            "include_explain": {
+              "description": "Include per-field BM25F match details.",
+              "type": "boolean"
+            },
+            "limit": {
+              "description": "Maximum ranked skills to return (1-50, default 5).",
+              "type": "number"
+            },
+            "query": {
+              "description": "Task or prompt text to rank authorized skills against.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Optional source filter within the caller grant.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
           "type": "object"
         },
         "scope": "read"

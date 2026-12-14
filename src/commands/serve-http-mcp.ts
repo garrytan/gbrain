@@ -64,6 +64,9 @@ import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withBearerScopeHint } from './serve-http-oauth.ts';
 import { mcpForegroundMiddleware } from '../core/foreground-activity.ts';
 import type { ServeHttpContext } from './serve-http.ts';
+import { createScopedHttpPreAuthMiddleware, filterToolsForScopedGrant, SCOPED_MAX_HTTP_BODY_BYTES, type ScopedGrantContext, type ScopedGrantStore } from '../mcp/scope-middleware.ts';
+import type { RelayAuditSink } from '../mcp/audit-receipts.ts';
+export type { ScopedGrantStore, RelayAuditSink };
 
 /** Per-request state shared by the tools/list and tools/call handlers of one POST /mcp. */
 interface McpRequestState {
@@ -94,6 +97,7 @@ interface McpRequestState {
   userAgent: string | undefined;
   /** The caller's self-declared agent label (X-Gbrain-Agent-Label): recorded on its write requests, never authority. */
   agentLabel: string | undefined;
+  scopedGrant?: ScopedGrantContext;
 }
 
 export function mountMcp(app: Express, ctx: ServeHttpContext): void {
@@ -164,9 +168,15 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
   const ipLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_IP', limiters.ip, req => req.ip ?? req.socket.remoteAddress ?? 'unknown', 'Too many requests');
   const tokenLimit = rateLimitStep('GBRAIN_HTTP_RATE_LIMIT_TOKEN', limiters.token,
     req => createHash('sha256').update(((req as any).auth as AuthInfo).token).digest('hex'), 'Too many requests for this token');
-  app.post('/mcp', ipLimit, withBearerScopeHint(
+  const oauthBearer = withBearerScopeHint(
     requireBearerAuth({ verifier: resourceVerifier, resourceMetadataUrl }), ['read', 'write'],
-  ), mcpForegroundMiddleware, tokenLimit, (req: Request, res: Response) => withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => handleMcpPost(req, res))));
+  );
+  const scopedPreAuth = ctx.scopedGrants
+    ? createScopedHttpPreAuthMiddleware({ grantStore: ctx.scopedGrants, auditSink: ctx.relayAudit })
+    : (_req: Request, _res: Response, next: NextFunction) => next();
+  const bearerOrScoped = (req: Request, res: Response, next: NextFunction) =>
+    (req as unknown as { scopedGrantContext?: ScopedGrantContext }).scopedGrantContext ? next() : oauthBearer(req, res, next);
+  app.post('/mcp', ipLimit, scopedPreAuth, bearerOrScoped, mcpForegroundMiddleware, tokenLimit, (req: Request, res: Response) => withEngineScope(engine, () => withRequestConfigSnapshot(engine, () => handleMcpPost(req, res))));
 
   // #6721: one config snapshot serves every config read of one POST /mcp (the
   // surface, row-shape and writeback reads below, tools/list and a read op's
@@ -216,11 +226,12 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     const clientHeader = req.get(GBRAIN_CLIENT_HEADER);
     const thinClient = isGbrainThinClient(clientHeader);
     const legacyBridgeCatalog = isLegacyBridgeCatalogClient(clientHeader);
+    const scopedGrant = (req as unknown as { scopedGrantContext?: ScopedGrantContext }).scopedGrantContext;
     const state: McpRequestState = { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient, legacyBridgeCatalog,
       onBehalfOfHeader: req.get(ON_BEHALF_OF_HEADER), roomHeader: req.get(ROOM_HEADER), guestHeader: req.get(GUEST_HEADER), actorHeader: req.get(ACTOR_HEADER), audienceHeader: req.get(QM_AUDIENCE_HEADER),
-      userAgent: req.get('user-agent'), agentLabel: parseAgentLabel(req.get(AGENT_LABEL_HEADER)) };
+      userAgent: req.get('user-agent'), agentLabel: parseAgentLabel(req.get(AGENT_LABEL_HEADER)), ...(scopedGrant ? { scopedGrant } : {}) };
     const server = createMcpRequestServer(ctx, state, writeback, writeback?.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null);
-    await serveMcpRequest(server, req, res);
+    await serveMcpRequest(server, req, res, scopedGrant ? Math.min(SCOPED_MAX_HTTP_BODY_BYTES, scopedGrant.grant?.max_body_bytes ?? SCOPED_MAX_HTTP_BODY_BYTES) : undefined);
   }
 }
 
@@ -321,6 +332,10 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   const publishGates = publishGatesFromDisabled(mcpOperations, gateDisabled);
   // GST-359 C1: under a valid x-qm-actor header from an attest credential, only the operations it may run as the person.
   const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
+  if (state.scopedGrant?.grant) {
+    const scopedVisible = filterToolsForScopedGrant(mcpOperations, state.scopedGrant.grant);
+    return { tools: buildVisibleToolDefs(scopedVisible, scopedVisible, { strictParams: strictParamsMode === 'reject' }) };
+  }
   const visibleOps = filterCallableOperations(mcpOperations, {
     transport: 'http',
     surface,
@@ -373,6 +388,14 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
   const { engine, broadcastEvent, logFullParams } = ctx;
   const { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient, legacyBridgeCatalog } = state;
   const { name, arguments: params } = request.params;
+  if (state.scopedGrant) {
+    return dispatchToolCall(engine, name, params as Record<string, unknown> | undefined, {
+      remote: true,
+      transport: 'http',
+      config: ctx.config,
+      scopedGrant: state.scopedGrant,
+    });
+  }
   // A server that recovered from status-only mode answers clients still holding the status tool list (never listed).
   const statusMode = name === STATUS_TOOL_NAME ? statusModeOf(engine) : null;
   if (statusMode && hasScope(authInfo.scopes, 'read')) return statusToolResult(statusMode, 'http');
@@ -731,7 +754,7 @@ function rateLimitStep(envName: string, limiter: RateLimiter, key: (req: Request
   };
 }
 
-async function serveMcpRequest(server: Server, req: Request, res: Response): Promise<void> {
+async function serveMcpRequest(server: Server, req: Request, res: Response, bodyCapOverride?: number): Promise<void> {
   // F14: wrap transport setup + handleRequest in try/catch. Without this,
   // an SDK-level throw (e.g., schema parse failure on a malformed request)
   // propagates to express's default error handler, which renders an HTML
@@ -739,7 +762,7 @@ async function serveMcpRequest(server: Server, req: Request, res: Response): Pro
   // !res.headersSent we emit a minimal JSON 500 so the client at least
   // gets parseable JSON back.
   try {
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as any, maxRequestBodySize: mcpBodyCap() });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as any, maxRequestBodySize: bodyCapOverride ?? mcpBodyCap() });
     // #2844: per-request teardown (SDK stateless pattern) — without it every POST /mcp leaks the transport+Server pair (~3GB/day RSS). Registered BEFORE connect/handleRequest so early disconnects and handleRequest throws still clean up; best-effort catches so cleanup never surfaces an unhandledRejection.
     res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
     await server.connect(transport);

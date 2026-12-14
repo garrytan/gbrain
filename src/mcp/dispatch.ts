@@ -75,7 +75,7 @@ import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanRe
 import { withRemoteCaller } from '../core/remote-caller.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
-import { budgetMcpRecallResult } from './recall-inline-budget.ts';
+import { budgetMcpRecallResult } from './recall-inline-budget.ts'; import { dispatchScopedToolCall, type ScopedGrantContext } from './scope-middleware.ts';
 
 // WP3: normalization + validation moved to validate-params.ts (direct unit
 // surface). Re-exported here so existing imports/tests keep working.
@@ -189,6 +189,8 @@ export interface ToolResult {
 }
 
 export interface DispatchOpts {
+  /** MR-279104 M1A: optional scoped capability grant context; undefined for unscoped callers. */
+  scopedGrant?: ScopedGrantContext;
   /** Wakeshift: the MCP caller as the transport saw it (OperationContext.mcpCaller); never from tool arguments. */
   mcpCaller?: OperationContext['mcpCaller'];
   /** GST-359 C1: the x-qm-actor header the HTTP transport read (a trusted system names the person); stdio never sets it. */
@@ -1022,8 +1024,8 @@ export async function dispatchToolCall(
   // GBRA-498: a room declaration only marks the answer; its argument is taken out here, before any validation,
   // handler, cache, retry call or stored write intent sees it, and a trusted local caller's is ignored.
   // An engine without `access_control` (the Rust engine) answers only the trusted local caller (mcp/engine-access-refusal.ts).
-  const accessRefusal = remoteAccessRefusal(engine, name, opts.remote);
-  if (accessRefusal) return errorResult(accessRefusal, opts, { op: name });
+  if (opts.scopedGrant) return dispatchScopedToolCall(engine, name, params, opts, dispatchToolCall);
+  const accessRefusal = remoteAccessRefusal(engine, name, opts.remote); if (accessRefusal) return errorResult(accessRefusal, opts, { op: name });
   const roomRead = readRoomDeclaration(opts.remote === false ? undefined : opts.room, params);
   params = roomRead.args;
   const roomDeclaration = opts.remote === false ? undefined : roomRead.declaration ?? undefined;
@@ -1402,7 +1404,7 @@ async function dispatchResolvedCall(
     const metaHook = namesOwnSources(safeParams, ctx.sourceId) ? undefined : opts.metaHook;
     const earlyMeta = metaHook && op.mutating === false && !isEngineDegraded(engine) ? runMetaHook(metaHook, name, ctx) : undefined;
     const sharedStdio = ctx.transport === 'stdio' && !ctx.auth &&
-      (op.requiredScopes?.length || ['list_skills', 'get_skill', 'get_skill_asset', 'list_brain_skillpack'].includes(name));
+      (op.requiredScopes?.length || ['list_skills', 'get_skill', 'resolve_skills', 'get_skill_asset', 'list_brain_skillpack'].includes(name));
     let registration: Awaited<ReturnType<typeof readLocalWriter>> | undefined;
     if (sharedStdio) {
       try { registration = await readLocalWriter(engine, 'stdio'); }

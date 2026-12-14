@@ -421,9 +421,27 @@ const get_status_snapshot: Operation = {
 };
 
 
+const resolve_skills: Operation = {
+  name: 'resolve_skills',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: 'no_stored_text',
+  description: 'Rank authorized published skills for a task query using BM25F with dynamic DF/IDF strictly over the caller scope. Read-only.',
+  publishGateKey: 'mcp.publish_skills',
+  params: {
+    query: { type: 'string', required: true, description: 'Task or prompt text to rank authorized skills against.' },
+    limit: { type: 'number', minimum: 1, description: 'Maximum ranked skills to return (1-50, default 5).' },
+    source_id: { type: 'string', description: 'Optional source filter within the caller grant.' },
+    audience: { type: 'string', enum: ['readers', 'others', 'all'], description: 'Optional audience filter (scoped grants default to non-owner skills).' },
+    include_explain: { type: 'boolean', description: 'Include per-field BM25F match details.' },
+  },
+  handler: async (ctx, p) => (await import('../../mcp/tools/resolve-skills.ts')).resolveSkillsToolHandler(ctx, p),
+  scope: 'read',
+};
+
 // Ops in EXACTLY the canonical `operations` array order.
 export const skillsCatalogOperations: Operation[] = [
-  list_skills, get_skill, list_brain_skillpack, advisor, get_status_snapshot,
+  list_skills, get_skill, resolve_skills, list_brain_skillpack, advisor, get_status_snapshot,
   get_skill_asset, put_skill, delete_skill, set_skill_policy, get_skill_policy,
   get_skill_retention, prune_skill_revisions, retain_skill_revision,
   import_skill_proposal,

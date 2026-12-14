@@ -136,6 +136,7 @@ export const OPERATION_LOADERS: Record<string, readonly [() => Promise<Record<st
   "promote_guest_note": [load_trust, "trustOperations"],
   "list_skills": [load_skills_catalog, "skillsCatalogOperations"],
   "get_skill": [load_skills_catalog, "skillsCatalogOperations"],
+  "resolve_skills": [load_skills_catalog, "skillsCatalogOperations"],
   "list_brain_skillpack": [load_skills_catalog, "skillsCatalogOperations"],
   "advisor": [load_skills_catalog, "skillsCatalogOperations"],
   "get_status_snapshot": [load_skills_catalog, "skillsCatalogOperations"],

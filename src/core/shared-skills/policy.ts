@@ -9,6 +9,7 @@ import { ownerMemberId } from '../access/owner.ts';
 import { READ_SOURCE_OWNER_ONLY_SQL } from '../access/owner-only.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 import { currentVerifiedLocalWriter, type LocalGrant } from '../persistence/identity.ts';
+import { currentScopedGrant, grantAllowedSources } from '../../mcp/scope-middleware.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
 import type { SqlEngine, WriteAuthority } from '../persistence/model.ts';
@@ -32,6 +33,8 @@ function grantFix(kind: string | undefined, why: string): Action {
 }
 
 export function skillPrincipal(ctx: OperationContext): string {
+  const scoped = currentScopedGrant();
+  if (scoped) return `scoped:${scoped.namespace_id}:${scoped.agent_id}`;
   const p = ctx.auth?.principal ?? currentVerifiedLocalWriter()?.principal;
   if (p) return `${p.kind}:${p.id}`;
   if (ctx.remote === false) return 'local_cli';
@@ -75,6 +78,19 @@ async function filterOwnerOnlySkillSources(
 
 export async function authorizeSkillRead(ctx: OperationContext, operation: string): Promise<OperationContext> {
   if (ctx.remote === false) return ctx;
+  const scoped = currentScopedGrant();
+  if (scoped) {
+    if (!scoped.allowed_tools.includes(operation)) {
+      throw opError('permission_denied', 'The scoped capability grant excludes this operation.',
+        'Request only operations permitted by the active capability grant.');
+    }
+    const grantSources = [...grantAllowedSources(scoped)];
+    const filtered = scoped.allow_owner_only === true ? grantSources : ((await filterOwnerOnlySkillSources(ctx, grantSources, null, true)) ?? []);
+    const scope = sourceScopeOpts(ctx);
+    const requested = scope.sourceIds ?? (scope.sourceId ? [scope.sourceId] : filtered);
+    const allowed = intersect(requested, filtered);
+    return { ...ctx, sourceId: allowed[0] ?? '__denied__', auth: { token: '', clientId: scoped.grant_id, scopes: ['read'], allowedSources: allowed, allowedOperations: [...scoped.allowed_tools] } };
+  }
   const auth = ctx.auth;
   const verified = currentVerifiedLocalWriter();
   if (!auth?.principal && verified) {
