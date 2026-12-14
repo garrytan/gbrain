@@ -66,6 +66,7 @@ import { commitThroughDoor, doorCommitLanded, doorMarker, replayAfterDoorCommit,
 import { captureGitHeadPins } from './effect-git.ts';
 import { assertSkillBundleGitConsumers } from './journal.ts';
 import { assertNoPrivateCommit, declareStrictPublication } from './git-declared.ts';
+import { keepCapabilityRefusal } from './capability-refusals.ts';
 
 interface PreparedMutationBase {
   sourceExclusive?: boolean;
@@ -434,7 +435,10 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
     await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(effectiveError) ? 'database_contention' : 'revision_changed_repreparing');
     return (await getWriteRequestById(engine, row.id))!;
   }
-  return engine.transaction(tx => completeWrite(tx, row, failureState(failure.code), {}, failure));
+  const terminal = await engine.transaction(tx => completeWrite(tx, row, failureState(failure.code), {}, failure));
+  // C1 A1: the caller in this process gets the capability refusal back with its label (capability-refusals.ts).
+  keepCapabilityRefusal(terminal, adoption?.error ?? effectiveError);
+  return terminal;
 }
 
 /**
