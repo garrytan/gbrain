@@ -15,11 +15,17 @@
  *   four capabilities, which the issue body records), and PGLite and Postgres each ran with no error, a passing import smoke test,
  *   both verb suites run with every check passing, and every search arm present, scored on every question and never
  *   degraded. See `knownOnlyProblems`.
+ * - A run whose ONE failure is the Rust import refused on a missing capability (the `Rust:` line alone, with the
+ *   detail exactly `import refuse: ... does not support <method> yet (it needs the <capability> capability)`, and
+ *   everything else as clean as for the known gap) comments on the lowest-numbered OPEN `Nightly red` pre-gate issue
+ *   whose one reason is that same refusal (same method, same capability). With no such open issue it opens one, which
+ *   the next identical run then comments on. See `importRefusal`.
  * - Anything else, a missing or unreadable report included, opens a NEW issue every time. No adoption of an older
- *   issue, no dedupe, no auto-close: people close these issues, and close duplicates by hand.
+ *   issue, no auto-close: people close these issues.
+ * A closed issue is never updated or commented on.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { createIssue, ensureLabel, inert, restClient, updateIssue, type GitHubClient, type Issue } from './lib/gh-issue.ts';
+import { commentIssue, createIssue, ensureLabel, inert, listLabeled, restClient, updateIssue, type GitHubClient, type Issue } from './lib/gh-issue.ts';
 
 /** The exact `rust.expected` text scripts/engine-pregate.ts writes for the known gap (pinned equal by the test). */
 export const KNOWN_GAP = 'Rust: import refused on master (engine_capability_missing persistence_journal) — expected until the Rust engine parts land';
@@ -145,7 +151,31 @@ export function knownOnlyProblems(f: RunFacts): string[] {
   return out;
 }
 
-export interface Filed { action: 'create' | 'update'; title: string; issue?: number; reasons: string[] }
+export interface Filed { action: 'create' | 'update' | 'comment'; title: string; issue?: number; reasons: string[] }
+
+/** The whole `Rust:` reason for an import refused on a missing capability, as knownOnlyProblems writes it. */
+const IMPORT_REFUSAL = /^Rust: fail: the brain did not work: import refuse: engine_capability_missing: This brain's engine does not support ([\w.]+) yet \(it needs the (\w+) capability\), so nothing ran\.$/;
+/**
+ * `method/capability` when the run's only problem is the Rust import refused on a missing capability; null otherwise.
+ * PGLite, Postgres and the Rust verb suites were then as clean as for the known gap, so a repeat of the same refusal
+ * is the same open failure, not a new one.
+ */
+export function importRefusal(reasons: readonly string[]): string | null {
+  const m = reasons.length === 1 ? IMPORT_REFUSAL.exec(reasons[0]!) : null;
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+const RED_TITLE = `Nightly red: ${WORKFLOW} (run `;
+/** The lowest-numbered OPEN pre-gate issue this router filed for the same import refusal alone. */
+async function openTracker(client: GitHubClient, signature: string): Promise<Issue | undefined> {
+  const open = await listLabeled(client, 'engine-pregate', 'open');
+  return open
+    .filter(i => i.state === 'open' && !i.pull_request && i.title.startsWith(RED_TITLE))
+    .filter(i => {
+      const listed = (i.body ?? '').split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2));
+      return importRefusal(listed) === signature;
+    })
+    .sort((a, b) => a.number - b.number)[0];
+}
 
 function body(runUrl: string, f: RunFacts, reasons: string[]): string {
   const rust = obj(obj(f.report)?.rust);
@@ -164,16 +194,26 @@ function body(runUrl: string, f: RunFacts, reasons: string[]): string {
     if (lines.at(-1) !== '') lines.push('');
   }
   lines.push('The report is in the run\'s `engine-pregate` artifact. Re-check: `gh workflow run engine-pregate-nightly.yml --ref master`.');
-  if (reasons.length) lines.push('', 'The nightly pre-gate opens a new issue for every run that is not the known gap alone; duplicates are closed by hand.');
+  if (reasons.length) lines.push('', importRefusal(reasons)
+    ? 'A later run that fails with this same Rust import refusal alone comments here while this issue is open; any other failure opens a new issue.'
+    : 'The nightly pre-gate opens a new issue for every run that is not the known gap alone.');
   return lines.join('\n');
 }
 
-/** Files this run's issue: the standing known-red issue for the known gap alone, a new issue for anything else. */
+/** Files this run's issue: the standing known-red issue for the known gap alone, a comment on the open issue for a
+ * repeated Rust import refusal alone, a new issue for anything else. */
 export async function fileIssue(client: GitHubClient, f: RunFacts, runId: number, repo: string, dryRun = false): Promise<Filed> {
   const reasons = knownOnlyProblems(f);
   const runUrl = `https://github.com/${repo}/actions/runs/${runId}`;
   if (reasons.length) {
-    const title = `Nightly red: ${WORKFLOW} (run ${runId})`;
+    const title = `${RED_TITLE}${runId})`;
+    const signature = importRefusal(reasons);
+    // A failed listing must not lose the run's issue: it then opens a new one, as before.
+    const tracker = signature ? await openTracker(client, signature).catch(() => undefined) : undefined;
+    if (tracker) {
+      if (!dryRun) await commentIssue(client, tracker.number, `Scheduled run ${runUrl} failed the same way: the Rust import refused on ${inert(signature, 120)} and nothing else failed.`);
+      return { action: 'comment', title: tracker.title, issue: tracker.number, reasons };
+    }
     if (dryRun) return { action: 'create', title, reasons };
     for (const name of LABELS) await ensureLabel(client, name, 'b60205', 'A scheduled workflow is red');
     const made = await createIssue(client, title, body(runUrl, f, reasons), LABELS);
@@ -183,7 +223,7 @@ export async function fileIssue(client: GitHubClient, f: RunFacts, runId: number
   const open: Issue[] = [];
   for (let page = 1; page <= 50; page++) {
     const batch = await client.request<Issue[]>('GET', `repos/{repo}/issues?labels=known-red&state=open&per_page=100&page=${page}`);
-    open.push(...batch.filter(i => !i.pull_request && i.title === KNOWN_TITLE));
+    open.push(...batch.filter(i => i.state === 'open' && !i.pull_request && i.title === KNOWN_TITLE));
     if (batch.length < 100) break;
   }
   const standing = open.sort((a, b) => a.number - b.number)[0];
