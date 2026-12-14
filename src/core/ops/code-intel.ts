@@ -44,7 +44,7 @@ const code_callers: Operation = {
   params: {
     symbol: { type: 'string', required: true, description: 'Symbol to find callers of (bare or qualified name).' },
     limit: { type: 'number', description: 'Max edges returned. Default 100.' },
-    source_id: { type: 'string', nonBlank: true, description: "Scope to a single source. Defaults to ctx.sourceId; '__all__' spans every source for trusted local callers, your granted sources for remote callers." },
+    source_id: { type: 'string', description: "Scope to a single source. Defaults to ctx.sourceId; '__all__' spans every source for trusted local callers, your granted sources for remote callers." },
     all_sources: { type: 'boolean', description: 'Span sources (equivalent to source_id=__all__): every source locally, your grant remotely.' },
   },
   scope: 'read',
@@ -86,7 +86,7 @@ const code_callees: Operation = {
   params: {
     symbol: { type: 'string', required: true, description: 'Symbol to find callees of (bare or qualified name).' },
     limit: { type: 'number', description: 'Max edges returned. Default 100.' },
-    source_id: { type: 'string', nonBlank: true, description: "Scope to a single source. Defaults to ctx.sourceId; '__all__' spans every source for trusted local callers, your granted sources for remote callers." },
+    source_id: { type: 'string', description: "Scope to a single source. Defaults to ctx.sourceId; '__all__' spans every source for trusted local callers, your granted sources for remote callers." },
     all_sources: { type: 'boolean', description: 'Span sources: every source locally, your grant remotely.' },
   },
   scope: 'read',
@@ -212,7 +212,7 @@ const code_blast: Operation = {
     depth: { type: 'number', description: 'Hop cap (default 5, max 8)' },
     max_nodes: { type: 'number', description: 'Result-set cap (default 200)' },
     exact: { type: 'boolean', description: 'Skip bare-name disambiguation; treat symbol as exact qualified name' },
-    source_id: { type: 'string', nonBlank: true, description: 'Source to traverse. Defaults to ctx.sourceId; federated clients with multiple granted sources must specify one.' },
+    source_id: { type: 'string', description: 'Source to traverse. Defaults to ctx.sourceId; federated clients with multiple granted sources must specify one.' },
   },
   scope: 'read',
   handler: async (ctx, p) => {
@@ -250,7 +250,7 @@ const code_flow: Operation = {
     depth: { type: 'number', description: 'Hop cap (default 8, max 12)' },
     max_nodes: { type: 'number', description: 'Result-set cap (default 200)' },
     exact: { type: 'boolean', description: 'Skip bare-name disambiguation' },
-    source_id: { type: 'string', nonBlank: true, description: 'Source to traverse. Defaults to ctx.sourceId; federated clients with multiple granted sources must specify one.' },
+    source_id: { type: 'string', description: 'Source to traverse. Defaults to ctx.sourceId; federated clients with multiple granted sources must specify one.' },
   },
   scope: 'read',
   handler: async (ctx, p) => {

@@ -55,7 +55,6 @@ export function findInvalidParam(op: Operation, params: Record<string, unknown>)
     }
     if (params[key] !== undefined && params[key] !== null) {
       const val = params[key];
-      if (def.nonBlank && typeof val === 'string' && val.trim() === '') return fail(`Parameter "${key}" must be a non-blank string`);
       if (def.anyOf?.length) {
         if (!matchesParamBranch(def, val)) return fail(`Parameter "${key}" must be ${describeAnyOf(def.anyOf)}`);
         continue;
@@ -138,8 +137,8 @@ function retryWithValidParam(op: Operation, failure: ParamValidationFailure, par
 
 /**
  * Normalize the absent-idioms real MCP clients send for OPTIONAL params
- * before validation and dispatch: `null` (any type), `''` (string params
- * except `nonBlank` and CLI-only mutations) and the empty values in `isAbsentValue` (GST-927)
+ * before validation and dispatch: `null` (any type), `''` (string-typed
+ * params) and the schema-ruled-out empty values in `isAbsentValue` (GST-927)
  * become "not provided"; then a param declared `appliesWith` another one that
  * is absent is dropped too (get_page `context` without `grep`).
  *
@@ -192,10 +191,7 @@ export function normalizeOptionalParams(op: Operation, params: Record<string, un
  */
 function isAbsentValue(op: Operation, def: Operation['params'][string], val: unknown): boolean {
   if (val === null) return true;
-  if (val === '') {
-    if (def.nonBlank || (op.cliOnly && op.mutating === true)) return false;
-    return def.type === 'string' || (def.anyOf?.some(b => b.type === 'string') ?? false);
-  }
+  if (val === '') return !(op.cliOnly && op.mutating === true) && (def.type === 'string' || (def.anyOf?.some(b => b.type === 'string') ?? false));
   if (val === 0) return (def.minimum ?? 0) > 0 || (def.exclusiveMinimum ?? -1) >= 0;
   if (val === false) return def.actsWhenTrue === true;
   if (Array.isArray(val)) return val.length === 0 && (def.minItems ?? 0) >= 1;
