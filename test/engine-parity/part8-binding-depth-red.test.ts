@@ -322,6 +322,24 @@ function observed(row: Record<string, unknown>, backend: ParityBackend, label: s
   };
 }
 
+/**
+ * The write origin bytes the record holds now, read without writing: the page version row for createVersion (whose own
+ * call is the write, so it is not made again), the path's read for every other record.
+ */
+async function storedOriginBytes(path: OutputPath, engine: BrainEngine, backend: ParityBackend, seeded: Seeded): Promise<string> {
+  if (path.label !== 'createVersion') return JSON.stringify((await path.read(engine, backend, seeded)).write_origin);
+  const version = only(await engine.getVersions(SLUG, { includeBody: false }));
+  const versionId = Number((version as { id: unknown }).id);
+  const row = backend === 'rust'
+    ? await (rustStore(engine, 'readPageVersionRow') as unknown as VersionRowBrain).readPageVersionRow(versionId, seeded.pageId)
+    // The row createVersion returned (`SELECT * FROM page_versions WHERE id = $1 AND page_id = $2`), harness-only SQL.
+    : only(await engine.executeRaw<Record<string, unknown>>('SELECT * FROM page_versions WHERE id = $1 AND page_id = $2', [versionId, seeded.pageId]));
+  expect(row).not.toBeNull();
+  return JSON.stringify((row as Record<string, unknown>).write_origin);
+}
+
+interface VersionRowBrain { readPageVersionRow(versionId: number, pageId: number): Promise<unknown> }
+
 /** A call's failure as a value, so the case that only counts survivors does not depend on the call's own result. */
 const settled = async (run: () => Promise<unknown>): Promise<'ok' | 'failed'> => run().then(() => 'ok' as const, () => 'failed' as const);
 
@@ -358,19 +376,22 @@ describe('engine parity: a 128-deep write origin read back out of every Rust sto
       });
   }
 
-  // (b) The write ran once: exactly one record survives a full close and reopen, whatever the read returned.
+  // (b) The write ran once: exactly one record survives a full close and reopen, whatever the read returned, and that
+  // record still holds the write origin's exact bytes after the reopen.
   for (const path of PATHS) {
     const depth = path.maxStored;
-    parityTest(`${path.label}: a ${depth}-deep write origin leaves exactly one record, also after the store is closed and reopened`,
+    const origin = originText(depth, KEYS.plain);
+    parityTest(`${path.label}: a ${depth}-deep write origin leaves exactly one record, also after the store is closed and reopened, and the record keeps the same origin bytes`,
       { methods: [...path.methods, path.countMethod, 'reconnect'] }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
-        const seeded = await path.seed(engine, originText(depth, KEYS.plain));
+        const seeded = await path.seed(engine, origin);
         // One call, no retry; its own result is the (a) case's concern. For createVersion the call is the write itself.
         await settled(() => path.read(engine, backend, seeded));
         const afterCall = await path.count(engine);
         await engine.reconnect();
         const afterReopen = await path.count(engine);
-        const view = { afterCall, afterReopen };
-        expect(view).toEqual({ afterCall: 1, afterReopen: 1 });
+        const originAfterReopen = await storedOriginBytes(path, engine, backend, seeded);
+        const view = { afterCall, afterReopen, originAfterReopen };
+        expect(view).toEqual({ afterCall: 1, afterReopen: 1, originAfterReopen: origin });
         return view;
       }));
   }
@@ -568,4 +589,161 @@ describe('engine parity: VALCOUNT-1, a result over 1,000,000 JSON values (red: R
       const pages = await engine.listPages({ limit: 100 });
       return { pages: pages.length, values: pages.map((p) => (p.frontmatter as { numbers?: unknown[] }).numbers?.length ?? 0) };
     });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Round 2 of the binding depth fix: more origin shapes at the depth limit (F7), a result that is both too deep and too
+// wide in either key order (F2), a throwing JSON.parse during the fallback (F1), and the record depth refusal with and
+// without an origin (F3).
+// ---------------------------------------------------------------------------------------------------------------
+
+/** `levels` arrays around `leaf`. */
+function chain(levels: number, leaf: unknown): unknown {
+  let value = leaf;
+  for (let i = 0; i < levels; i++) value = [value];
+  return value;
+}
+
+/** `levels` containers around `leaf`, alternating arrays and objects (`{ v: ... }`), an array outermost. */
+function mixed(levels: number, leaf: unknown): unknown {
+  let value = leaf;
+  for (let i = levels - 1; i >= 0; i--) value = i % 2 === 0 ? [value] : { v: value };
+  return value;
+}
+
+/** How many JSON containers deep `value` nests (a scalar is 0). */
+function depthOf(value: unknown): number {
+  if (value === null || typeof value !== 'object') return 0;
+  let deepest = 0;
+  for (const child of Array.isArray(value) ? value : Object.values(value)) deepest = Math.max(deepest, depthOf(child));
+  return 1 + deepest;
+}
+
+/**
+ * Write origins nested exactly 128 deep in shapes beyond one key around arrays of 0. Keys are written in jsonb order
+ * (shorter first, then by bytes), the order every engine stores them in, so the stored bytes are the same on every arm.
+ */
+const DEEP_SHAPES: ReadonlyArray<readonly [string, unknown]> = [
+  ['sibling keys before the deep branch', { a: 1, b: 'x', c: chain(127, 0) }],
+  ['siblings after the deep branch', { a: chain(127, 0), b: { c: [1, 2.5, 'x'] }, c: 'tail', d: [true, null] }],
+  ['objects inside arrays', { o: mixed(127, 0) }],
+  ['the reserved key deeper down', { x: [{ [RESERVED]: chain(125, 0) }] }],
+  ['Unicode and escapes', { s: 'quote " back \\ newline \n tab \t \u00e9 \u65e5\u672c \u{1F600} \u2028', t: chain(127, '\u00e9"\\\u{1F600}') }],
+  ['booleans, nulls and floats', { f: -0.25, n: null, t: true, u: false, z: chain(126, [1.5, null, false, 3.14159, -2e-7]) }],
+];
+
+describe('engine parity: 128-deep write origins of more shapes read back out of every Rust store path that can hold one', () => {
+  for (const path of PATHS.filter((p) => p.maxStored >= 128)) {
+    for (const [shape, value] of DEEP_SHAPES) {
+      const origin = JSON.stringify(value);
+      parityTest(`${path.label}: a 128-deep write origin with ${shape} comes back as the same object`,
+        { methods: path.methods }, async (engine, backend) => {
+          expect(depthOf(value)).toBe(128);
+          const seeded = await path.seed(engine, origin);
+          const view = observed(await path.read(engine, backend, seeded), backend, path.label);
+          expect({ type: view.originType, origin: view.origin }).toEqual({ type: 'object', origin });
+          return view;
+        });
+    }
+  }
+});
+
+/**
+ * A 128-deep origin that also holds over 1,000,000 JSON values, with the deep branch first or the wide branch first
+ * (the shorter key sorts first in jsonb order, so each text is stored in the order written). napi walks a result depth
+ * first in key order and fails on whichever limit it meets first; the binding must reject both as too many values.
+ */
+const DEEP_AND_WIDE: ReadonlyArray<readonly [string, string]> = [
+  ['the deep branch first', `{"d":${JSON.stringify(chain(127, 0))},"ww":${JSON.stringify(Array.from({ length: 1_000_001 }, () => 0))}}`],
+  ['the wide branch first', `{"w":${JSON.stringify(Array.from({ length: 1_000_001 }, () => 0))},"dd":${JSON.stringify(chain(127, 0))}}`],
+];
+
+describe('engine parity: a result both too deep and too wide rejects on Rust as too many values in either key order (guard)', () => {
+  for (const path of PATHS.filter((p) => p.maxStored >= 128)) {
+    for (const [order, origin] of DEEP_AND_WIDE) {
+      parityTest(`${path.label}: a 128-deep write origin holding over 1,000,000 JSON values, ${order}, is returned by PGLite and Postgres and rejected by Rust as too many values`,
+        { methods: path.methods }, async (engine, backend) => {
+          const seeded = await path.seed(engine, origin);
+          const out = await path.read(engine, backend, seeded).then((row) => ({ row }), (error: unknown) => ({ error }));
+          if (backend === 'rust') {
+            expect('error' in out).toBe(true);
+            const error = (out as { error: Error }).error;
+            expect({ message: String(error?.message ?? error), code: (error as { code?: unknown })?.code })
+              .toEqual({ message: 'Exceeded maximum JSON value count', code: 'InvalidArg' });
+          } else {
+            expect('row' in out).toBe(true);
+            expect(JSON.stringify((out as { row: Record<string, unknown> }).row.write_origin)).toBe(origin);
+          }
+          // The arms differ on purpose (Rust refuses the size, the SQL engines have no such limit): one verdict is compared.
+          return `too many values in either key order (${order}): a rejection on Rust only`;
+        });
+    }
+  }
+});
+
+/** The values a replaced `JSON.parse` throws: an Error, and a plain object (not an Error, so it must not be coerced). */
+const THROWN: ReadonlyArray<readonly [string, () => unknown]> = [
+  ['an Error', () => new Error('replaced JSON.parse refused')],
+  ['a plain object', () => ({ refusedBy: 'replaced JSON.parse' })],
+];
+
+describe('engine parity: when the deep result fallback\'s JSON.parse throws, Rust rejects with the thrown value itself', () => {
+  for (const [label, make] of THROWN) {
+    parityTest(`readPageTrustRows: a 128-deep write origin read while JSON.parse throws ${label} rejects on Rust with that same value, and reads whole once JSON.parse is back`,
+      { methods: ['transaction', 'applyTransactionSettings', 'putPage'] }, async (engine, backend) => {
+        const origin = originText(128, KEYS.plain);
+        const seeded = await seedPage(engine, origin);
+        if (backend !== 'rust') {
+          // JSON.parse is replaced on the Rust arm only: the SQL engines read the row as usual.
+          const row = only(await engine.readPageTrustRows({ ids: seeded.ids }) as unknown as Record<string, unknown>[]);
+          expect(JSON.stringify(row.write_origin)).toBe(origin);
+          return 'the thrown value on Rust, the row on PGLite and Postgres';
+        }
+        const brain = rustStore(engine, 'readPageTrustRows');
+        const thrown = make();
+        const parse = JSON.parse;
+        let out: { rows: unknown } | { error: unknown };
+        JSON.parse = (() => { throw thrown; }) as typeof JSON.parse;
+        try {
+          out = await brain.readPageTrustRows({ ids: seeded.ids }).then((rows: unknown) => ({ rows }), (error: unknown) => ({ error }));
+        } finally {
+          JSON.parse = parse;
+        }
+        expect('error' in out).toBe(true);
+        expect((out as { error: unknown }).error).toBe(thrown);
+        const row = only(await brain.readPageTrustRows({ ids: seeded.ids }) as Record<string, unknown>[]);
+        expect(JSON.stringify(row.write_origin)).toBe(origin);
+        return 'the thrown value on Rust, the row on PGLite and Postgres';
+      });
+  }
+});
+
+/** Frontmatter nested 127 deep: the page record around it is 128 deep, past the store's record limit of 127. */
+const DEEP_FRONTMATTER = { deep: chain(126, 0) };
+const SHALLOW_ORIGIN = JSON.stringify({ source: 'test' });
+
+describe('engine parity: a page record too deep to store is refused with one text, with or without a write origin (guard)', () => {
+  for (const origin of [null, SHALLOW_ORIGIN]) {
+    const how = origin ? 'with a shallow write origin' : 'with no write origin';
+    parityTest(`putPage ${how}: frontmatter nested 127 deep is refused on Rust with invalid_argument and the depth text, and leaves 0 pages after a reopen; PGLite and Postgres keep 1`,
+      { methods: [...(origin ? ['transaction', 'applyTransactionSettings'] as const : []), 'putPage', 'listPages', 'reconnect'] },
+      async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+        const page = { ...NOTE, frontmatter: DEEP_FRONTMATTER };
+        const write = origin ? () => withOrigin(engine, origin, (tx) => tx.putPage(SLUG, page)) : () => engine.putPage(SLUG, page);
+        const out = await write().then(() => ({ kept: true as const }), (error: unknown) => ({ error }));
+        const afterCall = await countPages(engine);
+        await engine.reconnect();
+        const afterReopen = await countPages(engine);
+        if (backend === 'rust') {
+          expect('error' in out).toBe(true);
+          const error = (out as { error: { message?: unknown; code?: unknown } }).error;
+          expect({ code: error?.code, message: String(error?.message), afterCall, afterReopen })
+            .toEqual({ code: 'invalid_argument', message: DEEP_STORE_127_REFUSAL, afterCall: 0, afterReopen: 0 });
+        } else {
+          expect({ kept: 'kept' in out, afterCall, afterReopen }).toEqual({ kept: true, afterCall: 1, afterReopen: 1 });
+        }
+        // The arms differ on purpose and each is pinned above: one verdict is compared.
+        return `record too deep ${how}: refused with the depth text on Rust, kept once on PGLite and Postgres`;
+      }));
+  }
 });

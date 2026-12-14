@@ -91,6 +91,31 @@ async function readPage(engine: BrainEngine, slug: string) {
   return { page, versions };
 }
 
+/**
+ * The write origin bytes the page and its one version hold now, read without writing (no second createVersion): the
+ * page's trust row and the stored version row. The Rust arm reads them through the store members of the same name.
+ */
+async function storedOrigins(engine: BrainEngine, backend: ParityBackend, slug: string) {
+  const page = await engine.getPage(slug);
+  const pageId = Number(page?.id);
+  const [versionMeta] = await engine.getVersions(slug, { includeBody: false });
+  const versionId = Number((versionMeta as { id: unknown }).id);
+  const store = backend === 'rust' ? (engine as unknown as RustEngine).openStore('readPageTrustRows').brain as unknown as OriginReads : null;
+  const [pageRow] = store
+    ? await store.readPageTrustRows({ ids: [pageId] }) as Record<string, unknown>[]
+    : await engine.readPageTrustRows({ ids: [pageId] }) as unknown as Record<string, unknown>[];
+  const versionRow = store
+    ? await store.readPageVersionRow(versionId, pageId) as Record<string, unknown> | null
+    // The row createVersion returned (`SELECT * FROM page_versions WHERE id = $1 AND page_id = $2`), harness-only SQL.
+    : (await engine.executeRaw<Record<string, unknown>>('SELECT * FROM page_versions WHERE id = $1 AND page_id = $2', [versionId, pageId]))[0] ?? null;
+  return { page: JSON.stringify(pageRow?.write_origin), version: JSON.stringify(versionRow?.write_origin) };
+}
+
+interface OriginReads {
+  readPageTrustRows(lookup: { ids: number[] }): Promise<unknown>;
+  readPageVersionRow(versionId: number, pageId: number): Promise<unknown>;
+}
+
 async function writeWithOrigin(engine: BrainEngine, text: string) {
   return outcome(() => engine.transaction(async (tx) => {
     await tx.applyTransactionSettings([TIER, ORIGIN], ['operator_curated', text]);
@@ -117,13 +142,16 @@ describe('engine parity: part 8 review items R1-R3 (red)', () => {
         const listed = await readPage(engine, 'notes/r1');
         await engine.reconnect();
         const reopened = await readPage(engine, 'notes/r1');
-        const view = { set, written, version, listed, reopened };
+        const reopenedOrigin = await storedOrigins(engine, backend, 'notes/r1');
+        const view = { set, written, version, listed, reopened, reopenedOrigin };
+        const origin = originText(depth, key);
         expect(view).toEqual({
           set: 'ok',
           written: { page: 'R1 origin', versions: 0 },
           version: depth,
           listed: { page: 'R1 origin', versions: 1 },
           reopened: { page: 'R1 origin', versions: 1 },
+          reopenedOrigin: { page: origin, version: origin },
         });
         return view;
       }));
