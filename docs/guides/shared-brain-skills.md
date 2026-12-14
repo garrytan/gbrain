@@ -309,6 +309,14 @@ running harness unloaded or used those instructions.
 
 ## Update a shared skill
 
+`put_skill`, `delete_skill` and `import_skill_proposal` submit real writes.
+They refuse `dry_run: true` and the CLI `--dry-run` flag. Older releases can
+publish or delete despite those options. Inspect the current revision with
+`get_skill` before deciding to delete. To check a staged folder without publishing,
+use `gbrain skills check <folder> --target local --json`. For a team proposal,
+use [the share preview](skill-development.md#team-skill-sharing). Neither
+check verifies that the canonical publisher will accept the write.
+
 An authorized editor calls `put_skill` with a unique `request_id`, the current
 `expected_revision` (JSON null for creation), source/incarnation, pack/name,
 and the **complete** declared file set. `delete_skill` uses the same identity,
