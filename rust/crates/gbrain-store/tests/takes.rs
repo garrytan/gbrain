@@ -400,6 +400,58 @@ fn resolve_checks_consistency_and_is_immutable() {
 }
 
 #[test]
+fn scorecard_and_curve_use_live_nonfacts() {
+    let dir = TempDir::new("takes-score-live");
+    let store = open(&dir);
+    store
+        .upsert_source(&de::<SourceInput>(json!({"id": "side"})))
+        .unwrap();
+    let live = page(&store, "default", "notes/live", json!({}));
+    let gone = page(&store, "default", "notes/gone", json!({}));
+    let side = page(&store, "side", "notes/live", json!({}));
+    store
+        .add_takes_batch(&[
+            take(live, 1, "forecast", json!({"weight": 0.8})),
+            take(live, 2, "opinion", json!({"kind": "take", "weight": 0.7})),
+            take(live, 3, "retired", json!({"active": false})),
+            take(live, 4, "observed", json!({"kind": "fact"})),
+            take(gone, 1, "gone", json!({})),
+            take(side, 1, "archived", json!({})),
+        ])
+        .unwrap();
+    for (pid, row) in [
+        (live, 1),
+        (live, 2),
+        (live, 3),
+        (live, 4),
+        (gone, 1),
+        (side, 1),
+    ] {
+        store
+            .resolve_take(&de::<ResolveTakeInput>(json!({
+                "page_id": pid, "row_num": row,
+                "resolution": {"quality": "correct", "outcome": true},
+            })))
+            .unwrap();
+    }
+    store
+        .soft_delete_page("notes/gone", Some("default"))
+        .unwrap();
+    store.archive_source("side", 72).unwrap().unwrap();
+    let card = store.get_scorecard(&ScorecardOptions::default()).unwrap();
+    assert_eq!(card["total_bets"], 1);
+    assert_eq!(card["resolved"], 2);
+    assert!((card["brier"].as_f64().unwrap() - 0.065).abs() < 1e-6);
+    let curve = store
+        .get_calibration_curve(&CalibrationOptions::default())
+        .unwrap();
+    assert_eq!(
+        curve.iter().map(|b| b["n"].as_u64().unwrap()).sum::<u64>(),
+        2
+    );
+}
+
+#[test]
 fn scorecard_and_calibration() {
     let dir = TempDir::new("takes-score");
     let store = open(&dir);
