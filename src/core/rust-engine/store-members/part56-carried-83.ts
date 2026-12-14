@@ -5,6 +5,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { refuseSeededFolderRules } from './private-provenance.ts';
 import type { StoreBrain } from '../store.ts';
 import type { EntityTypeFilter } from '../../schema-pack/entity-types.ts';
 import type { AliasTarget } from '../../engine-sql/alias-orphans.ts';
@@ -80,7 +81,9 @@ export const listFactsForPage: Member<'listFactsForPage'> = async (brain, source
  * and distinct), and `honorAliases` is read off the rendered snapshot filter. The folder coverage is read live, as the
  * builders read it outside a caller access scope.
  */
-export const listOpenTwinRows: Member<'listOpenTwinRows'> = (brain, pages, outside) => {
+export const listOpenTwinRows: Member<'listOpenTwinRows'> = async (brain, pages, outside) => {
+  // Each reader's folder rules judge the twins, which a seeded copy does not hold: it refuses, as isFolderRestricted does.
+  await refuseSeededFolderRules(brain, 'listOpenTwinRows');
   const honorAliases = privateSnapshotFilterFragment('t').includes(privacyAliasSql('t'));
   const readers = outside.map(reader => ({
     identity: reader.identity.length && validIdentity(reader.identity) ? [...reader.identity] : [],

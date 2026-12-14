@@ -21,7 +21,8 @@ import type { TakeFenceRow } from '../../engine-sql/takes.ts';
 import type { SearchOpts } from '../../types.ts';
 import { GBrainError } from '../../types.ts';
 import { refuseMember, storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
+import type { StoreBrain } from '../store.ts';
 
 /** Page-read options these members accept and that change nothing here, as the takes SQL never reads them (trust applies through `eligibility`). */
 const IGNORED_READ_OPTIONS = ['minTrust', 'suppressFlagged', 'requireSafeChunks'] as const;
@@ -91,6 +92,13 @@ export const addTakesBatch: StoreMember<[rows: TakeBatchInput[], opts?: BatchOpt
   return rows.length;
 };
 
+/** The caller's page policy for a takes read, after the owner-only and seeded-copy gate every policy read runs. */
+async function takesPolicy(brain: StoreBrain, member: string, excludePrivate: unknown): Promise<unknown> {
+  const policy = await storePagePolicy(brain, member, excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, member, policy);
+  return policy ?? null;
+}
+
 export const listTakes: StoreMember<[opts?: TakesListOpts], Take[]> = async (brain, opts = {}) => {
   const o = takeOptions('listTakes', opts, [
     'page_id', 'page_slug', 'holder', 'kind', 'active', 'resolved', 'takesHoldersAllowList', 'sortBy', 'oldestFirst',
@@ -113,7 +121,7 @@ export const listTakes: StoreMember<[opts?: TakesListOpts], Take[]> = async (bra
     offset: Number.isFinite(offset) ? offset : String(offset),
     source_ids: emptyAwareSourceScope(o),
     ...eligibilityScope(o.eligibility),
-    exclude_private: await storePagePolicy(brain, 'listTakes', o.excludePrivate, { callerReaders: true }) ?? null,
+    exclude_private: await takesPolicy(brain, 'listTakes', o.excludePrivate),
   };
   const rows: Take[] = await storeCall({ member: 'listTakes' }, () => brain.listTakes(filter));
   return rows.map(toTake);
@@ -131,7 +139,7 @@ export const searchTakes: StoreMember<
     allow_list: allowList(o.takesHoldersAllowList),
     source_ids: sourceScope(o),
     ...eligibilityScope(o.eligibility),
-    exclude_private: await storePagePolicy(brain, 'searchTakes', o.excludePrivate, { callerReaders: true }) ?? null,
+    exclude_private: await takesPolicy(brain, 'searchTakes', o.excludePrivate),
   };
   return storeCall({ member: 'searchTakes' }, () => brain.searchTakes(options));
 };
@@ -227,7 +235,7 @@ export const getScorecard: StoreMember<[opts: TakesScorecardOpts, allowList: str
       until: o.until || null,
       allow_list: list ? list : null,
       source_ids: sourceScope(o),
-      exclude_private: await storePagePolicy(brain, 'getScorecard', o.excludePrivate, { callerReaders: true }) ?? null,
+      exclude_private: await takesPolicy(brain, 'getScorecard', o.excludePrivate),
     };
     const raw: Parameters<typeof finalizeScorecard>[0] = await storeCall({ member: 'getScorecard' }, () => brain.getScorecard(options));
     return finalizeScorecard(raw);
@@ -242,7 +250,7 @@ export const getCalibrationCurve: StoreMember<[opts: CalibrationCurveOpts, allow
       bucket_size: bucketSize,
       allow_list: list ? list : null,
       source_ids: sourceScope(o),
-      exclude_private: await storePagePolicy(brain, 'getCalibrationCurve', o.excludePrivate, { callerReaders: true }) ?? null,
+      exclude_private: await takesPolicy(brain, 'getCalibrationCurve', o.excludePrivate),
     };
     return storeCall({ member: 'getCalibrationCurve' }, () => brain.getCalibrationCurve(options));
   };

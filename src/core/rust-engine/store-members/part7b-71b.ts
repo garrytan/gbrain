@@ -7,7 +7,7 @@ import { withDates } from '../store-codec.ts';
 import { FACTS_FENCE_BEGIN } from '../../facts-fence.ts';
 import { checkPgIntegers } from './pg-integer.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { refuseUnmodelledLineage, storePageTextPolicy, storePagePolicy, storePrivacyPolicy } from './private-provenance.ts';
+import { refuseSeededFolderRules, refuseUnmodelledLineage, storePageTextPolicy, storePagePolicy, storePrivacyPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof Part7b71bMembers> = Part7b71bMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
@@ -55,9 +55,14 @@ export const listFencedFactsOfMissingPages: Member<'listFencedFactsOfMissingPage
 /** The store matches the fence marker as plain text, as the SQL's `LIKE '%marker%'` does. */
 export const listFactsReconcileBacklog: Member<'listFactsReconcileBacklog'> = brain =>
   call('listFactsReconcileBacklog', undefined, () => brain.listFactsReconcileBacklog({ marker: FACTS_FENCE_BEGIN }));
-/** The entity travels as the page args' `slug`. */
-export const readHeldAccessState: Member<'readHeldAccessState'> = (brain, sourceId, entity) =>
-  call('readHeldAccessState', sourceId, () => brain.readHeldAccessState({ sourceId, slug: entity }));
+/**
+ * The entity travels as the page args' `slug`. `restricted` judges folder rules, which a seeded copy does not hold: it
+ * refuses, as isFolderRestricted does.
+ */
+export const readHeldAccessState: Member<'readHeldAccessState'> = async (brain, sourceId, entity) => {
+  await refuseSeededFolderRules(brain, 'readHeldAccessState');
+  return call('readHeldAccessState', sourceId, () => brain.readHeldAccessState({ sourceId, slug: entity }));
+};
 export const listHeldMoveRows: Member<'listHeldMoveRows'> = async (brain, sourceId) =>
   dated(await call('listHeldMoveRows', sourceId, () => brain.listHeldMoveRows({ sourceId })), FENCE_DATES);
 export const listStruckHeldRows: Member<'listStruckHeldRows'> = (brain, sourceId) => call('listStruckHeldRows', sourceId, () => brain.listStruckHeldRows({ sourceId }));

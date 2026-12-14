@@ -12,7 +12,7 @@ import type {
   TakePreimageRead,
 } from '../../engine-sql/takes-reads.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 export * from './take-proposals.ts';
 
@@ -23,6 +23,7 @@ function ints(member: string, values: readonly number[]): number[] {
 
 export const countMcpResolvedTakes: StoreMember<[spec: McpResolvedSpec], number> = async (brain, spec) => {
   const excludePrivate = await storePagePolicy(brain, 'countMcpResolvedTakes', spec.excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, 'countMcpResolvedTakes', excludePrivate);
   return storeCall({ member: 'countMcpResolvedTakes' }, () => brain.countMcpResolvedTakes({
     sourceIds: spec.sourceIds ? [...spec.sourceIds] : null,
     holders: spec.holders ? [...spec.holders] : null,

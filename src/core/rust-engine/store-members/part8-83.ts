@@ -7,7 +7,7 @@ import type { BrainEngine, SourceRecordRow } from '../../engine.ts';
 import { writeReasonPurgeTombstones } from './track2-repair.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { storePagePolicy, storePageTextPolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storeNativeCached, storePagePolicy, storePageTextPolicy } from './private-provenance.ts';
 import type { StoreBrain } from '../store.ts';
 import type { GitGapBatch, GitGapLiveCount, GitGapLiveCountOptions, GitGapPageRow, GitGapSourceRow, GitGapSourceRows } from '../../engine-sql/git-gap-census.ts';
 import { privacyAliasSql, privacyPartSql, remoteReadFloorSql } from '../../search/private-visibility.ts';
@@ -58,7 +58,9 @@ function text(member: string, name: string, value: string): string {
 
 /** The store policy of a readable read, null when it hides nothing. */
 async function policy(brain: StoreBrain, member: string, excludePrivate: boolean): Promise<unknown> {
-  return (await storePagePolicy(brain, member, excludePrivate, { callerReaders: true })) ?? null;
+  const readers = await storePagePolicy(brain, member, excludePrivate, { callerReaders: true });
+  await refuseUnmodelledLineage(brain, member, readers);
+  return readers ?? null;
 }
 
 export const hasFileWithHash: Member<'hasFileWithHash'> = (brain, contentHash, storagePath) =>
@@ -255,9 +257,13 @@ export const listSourcePathPages: StoreMember<[sourceId: string], SourcePathPage
 
 /** The bounded unscoped-read refusal check, with the same remote page floor as the SQL engines. */
 export const readSourcesNotReadable: StoreMember<[readable: readonly string[], opts: SourcesNotReadableOpts], boolean> = async (brain, readable, opts) => {
+  // The remote read floor over `p`, with the caller tiers a record needs and the store's own native flag (a seeded
+  // copy holds no folder rules to judge any page by), then the owner-only and seeded-copy gate, as
+  // readLiveFactEntityPage pairs them.
   const policy = opts.excludePrivate
-    ? storePageTextPolicy('readSourcesNotReadable', () => remoteReadFloorSql('p'), { callerRecord: true })
+    ? storePageTextPolicy('readSourcesNotReadable', () => remoteReadFloorSql('p'), { callerReaders: true, callerRecord: true, nativeStore: await storeNativeCached(brain) })
     : undefined;
+  await refuseUnmodelledLineage(brain, 'readSourcesNotReadable', policy);
   return Boolean(await storeCall({ member: 'readSourcesNotReadable' }, () =>
     brain.readSourcesNotReadable([...readable], opts.facts, policy ?? null)));
 };
