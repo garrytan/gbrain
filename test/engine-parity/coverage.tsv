@@ -873,7 +873,7 @@ listPageRefsForSlugs	sweep_reads	yes	2	no	yes	yes	serves
 readTokenLifetimeClampedClients	client_lifetime_direct	yes	1	no	yes	yes	refuses:minion_queue
 setOauthClientTokenTtl	client_lifetime_direct	yes	2	no	yes	yes	serves
 oauthClientLive	client_lifetime_direct	yes	2	no	yes	yes	serves
-replaceAccessInvalidCoverage	access_policy_mutations_direct	yes	1	no	yes	yes	serves
+replaceAccessInvalidCoverage	access_policy_mutations_direct	yes	2	no	yes	yes	serves
 finishAccessRestamp	access_policy_mutations_direct	yes	10	no	yes	yes	serves
 restampAccessWindow	access_policy_mutations_direct	yes	1	no	yes	yes	serves
 applyAccessRuleChanges	access_policy_mutations_direct	yes	15	no	yes	yes	serves
@@ -881,12 +881,12 @@ approveAccessPolicyRevision	access_policy_revisions_direct	yes	1	no	yes	yes	serv
 markAccessRevisionsApplied	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 insertAccessPolicyRevision	access_policy_revisions_direct	yes	2	no	yes	yes	serves
 lockAccessPolicy	access_policy_state_direct	yes	1	no	yes	yes	serves
-ensureAccessPolicyState	access_policy_state_direct	yes	14	no	yes	yes	serves
-writeAccessStoreConfig	access_policy_state_direct	yes	1	no	yes	yes	serves
+ensureAccessPolicyState	access_policy_state_direct	yes	15	no	yes	yes	serves
+writeAccessStoreConfig	access_policy_state_direct	yes	4	no	yes	yes	serves
 readAccessPolicyMarks	access_policy_reads_direct	yes	1	no	yes	yes	serves
 hasAccessPolicyState	access_policy_reads_direct	yes	2	no	yes	yes	serves
 readAccessStateUnreadable	access_policy_reads_direct	yes	1	no	yes	yes	serves
-listAccessCoverage	access_policy_reads_direct	yes	2	no	yes	yes	serves
+listAccessCoverage	access_policy_reads_direct	yes	4	no	yes	yes	serves
 readAccessPolicyRevisions	access_policy_reads_direct	yes	1	no	yes	yes	serves
 listAccessRules	access_policy_reads_direct	yes	2	no	yes	yes	serves
 deleteTakesByIds	take_fence_direct	yes	3	no	yes	yes	serves
@@ -963,7 +963,7 @@ deletePurgedPageTrustProposals	purge_trust_proposals_direct	yes	2	no	yes	yes	ser
 insertAccessMember	access_member_insert_direct	yes	18	no	yes	yes	serves
 recordRenameAlias	rename_alias_direct	yes	4	no	yes	yes	serves
 readGraduationGateRow	graduation_gate_direct	yes	2	no	yes	yes	refuses:persistence_journal
-readAccessStoreConfig	access_store_config_direct	yes	2	no	yes	yes	serves
+readAccessStoreConfig	access_store_config_direct	yes	5	no	yes	yes	serves
 listRekeyLosers	rekey_losers_direct	yes	3	no	yes	yes	serves
 deleteRekeyLosers	ontology_writes_direct	yes	2	no	yes	yes	serves
 repointSupersededToKept	ontology_writes_direct	yes	2	no	yes	yes	serves
@@ -1750,9 +1750,9 @@ hasWithdrawnFenceClaim	withdrawal_fence	yes	1	no	yes	yes	serves
 listFactWithdrawalDates	withdrawal_fence	yes	1	no	yes	yes	serves
 readPageTrustForFenceAppend	fence_append_trust	yes	2	no	yes	yes	serves
 restorePageTrust	fence_append_trust	yes	2	no	yes	yes	serves
-readSourceIdAndPath	source_add	yes	10	no	yes	yes	serves
-listOtherSourcePaths	source_add	yes	10	no	yes	yes	serves
-insertPathSource	source_add	yes	10	no	yes	yes	serves
+readSourceIdAndPath	source_add	yes	13	no	yes	yes	serves
+listOtherSourcePaths	source_add	yes	13	no	yes	yes	serves
+insertPathSource	source_add	yes	13	no	yes	yes	serves
 attachSourceLocalPath	source_add	yes	3	no	yes	yes	serves
 readAddedSourceRow	source_add	yes	6	no	yes	yes	serves
 readClientOpUsageRows	source_add	yes	1	no	yes	yes	serves

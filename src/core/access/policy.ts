@@ -28,6 +28,7 @@ import { opError } from '../ops/contract.ts';
 import { classifyRulebook, coversDerived, folderRulesAllow, ruleCovers, rulebookDigest, rulesFromJson, sortRules, type Classification, type FolderRule, type RuleChange } from './folder-rules.ts';
 import { identityFor } from './principals.ts';
 import { listMembers } from './members.ts';
+import * as accessPolicySql from '../engine-sql/access-policy.ts';
 
 export type AccessStore = 'git' | 'database';
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -87,9 +88,13 @@ function toRevision(row: Record<string, unknown>): RevisionRow {
   };
 }
 
-/** The persisted store of a source, or null when it has never had a rule. Refuses an unknown source. */
-export async function readAccessStore(engine: Exec, sourceId: string): Promise<AccessStore | null> {
-  const [row] = await engine.executeRaw<{ store: string | null }>(`SELECT config->>'access_store' AS store FROM sources WHERE id = $1`, [sourceId]);
+/**
+ * The persisted store of a source, or null when it has never had a rule. Refuses an unknown source. An engine reads it
+ * through its readAccessStoreConfig member (the Rust store serves it; PGLite and Postgres send the same statement as
+ * before, test/access-store-sql-pin.test.ts); a narrow executor sends that statement itself.
+ */
+export async function readAccessStore(engine: Exec | Pick<BrainEngine, 'readAccessStoreConfig'>, sourceId: string): Promise<AccessStore | null> {
+  const row = await ('readAccessStoreConfig' in engine ? engine.readAccessStoreConfig(sourceId) : accessPolicySql.readAccessStoreConfig(engine, sourceId));
   if (!row) throw opError('unknown_source', `No source "${sourceId}".`, 'List sources with gbrain sources list.');
   return row.store === 'git' || row.store === 'database' ? row.store : null;
 }
@@ -132,9 +137,9 @@ export async function getRevision(engine: Exec, sourceId: string, revision?: num
   return rows[0] ? toRevision(rows[0]) : null;
 }
 
-export async function coverageRows(engine: Exec, sourceId: string): Promise<CoverageRow[]> {
-  const rows = await engine.executeRaw<Record<string, unknown>>(
-    'SELECT prefix, reason, revision, detail FROM access_pending_coverage WHERE source_id = $1 ORDER BY reason, prefix', [sourceId]);
+/** The source's pending and invalid prefixes, through the listAccessCoverage member when the engine has it (same statement on PGLite and Postgres). */
+export async function coverageRows(engine: Exec | Pick<BrainEngine, 'listAccessCoverage'>, sourceId: string): Promise<CoverageRow[]> {
+  const rows: accessPolicySql.AccessCoverageRow[] = await ('listAccessCoverage' in engine ? engine.listAccessCoverage(sourceId) : accessPolicySql.listAccessCoverage(engine, sourceId));
   return rows.map(r => ({ prefix: String(r.prefix), reason: r.reason as CoverageRow['reason'], revision: r.revision === null ? null : Number(r.revision),
     detail: typeof r.detail === 'string' ? JSON.parse(r.detail) : r.detail ?? null }));
 }
