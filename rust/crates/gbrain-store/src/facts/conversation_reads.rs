@@ -286,7 +286,8 @@ struct PageHead {
     page_type: String,
     #[serde(default)]
     deleted_at_us: Option<i64>,
-    #[serde(default)]
+    /// Read with the plain visitor: a user key such as `$serde_json::private::RawValue` is data.
+    #[serde(default, deserialize_with = "crate::jsonb::plain::de_map")]
     frontmatter: Map<String, Value>,
 }
 
@@ -1268,6 +1269,16 @@ mod tests {
             "an unanchored row is outside every live window"
         );
         assert!(live.eligible(&expired) && !live.eligible(&w2));
+    }
+
+    #[test]
+    fn a_page_head_reads_a_reserved_raw_value_key_as_plain_frontmatter() {
+        let record = br#"{"slug":"conversations/a","type":"conversation","frontmatter":{"aux":{"$serde_json::private::RawValue":{"inner":1}}}}"#;
+        let page: PageHead = serde_json::from_slice(record).expect("plain frontmatter decodes");
+        assert_eq!(
+            page.frontmatter["aux"],
+            serde_json::json!({"$serde_json::private::RawValue": {"inner": 1}})
+        );
     }
 
     fn head(slug: &str, frontmatter: Value) -> PageHead {

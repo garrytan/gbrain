@@ -179,6 +179,11 @@ pub(crate) fn de_opt_map<'de, D: Deserializer<'de>>(
     de_opt_object(d).map(|map| map.map(super::order_map))
 }
 
+/// A required plain JSON object column in jsonb order (a stored page's `frontmatter`).
+pub(crate) fn de_map<'de, D: Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
+    de_opt_map(d)?.ok_or_else(|| serde::de::Error::custom("expected a plain JSON object"))
+}
+
 /// Optional plain JSON object in the caller's key order: an input whose key order a caller
 /// still reads (`PageInput.frontmatter` feeds `content_hash`).
 pub(crate) fn de_opt_object<'de, D: Deserializer<'de>>(
