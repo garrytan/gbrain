@@ -34,6 +34,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { basename, join } from 'node:path';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
+import { parseCorpusTurns } from './corpus-turns.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
@@ -235,18 +236,177 @@ export function splitByBoundaries(
  * dir is 0700-local; a segment skip is safe — session-end's coverage check
  * fails for that window and the full fallback carries the text).
  */
+export type RenderedSegment = { text: string; redactions: number; echoValues?: Map<string, string> };
+
 export async function renderSegmentText(
   turns: WindowTurn[],
-): Promise<{ text: string; redactions: number } | null> {
+  opts: { echoValues?: Map<string, string> } = {},
+): Promise<RenderedSegment | null> {
   if (!turns.length) return { text: '', redactions: 0 };
   const text = toCorpusText(turns);
   try {
     const scan = await import('../secret-scan.ts');
-    const redacted = scan.redactFindings(text);
-    return { text: redacted.text, redactions: redacted.redactions.length };
+    const redacted = scan.redactFindings(text, opts.echoValues ? { echoValues: new Map(opts.echoValues) } : undefined);
+    return { text: redacted.text, redactions: redacted.redactions.length, echoValues: redacted.echoValues };
   } catch {
     return null;
   }
+}
+
+const MAX_DEDUP_SEGMENTS = 40;
+const MAX_DEDUP_BYTES = 4 * 1024 * 1024;
+
+function readRecentBankedTurnHashes(dir: string, sessionId: string, minTurns: number): string[] {
+  const id = safeIdComponent(sessionId);
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch { // silent-read-ok: absent or unreadable spool dir fails open and keeps every turn
+    return [];
+  }
+  const byHash = new Map<string, string[]>();
+  const allForSession: string[] = [];
+  for (const name of names) {
+    const parsed = parseSegmentFileName(name);
+    if (!parsed || parsed.sessionId !== id) continue;
+    allForSession.push(name);
+    const list = byHash.get(parsed.hash);
+    if (list) list.push(name);
+    else byHash.set(parsed.hash, [name]);
+  }
+  if (!allForSession.length) return [];
+
+  const orderedNewestFirst: string[] = [];
+  const seen = new Set<string>();
+  const ledger = readSegmentLedger(dir, sessionId);
+  for (let i = ledger.length - 1; i >= 0; i--) {
+    const matches = byHash.get(ledger[i].hash);
+    if (!matches) continue;
+    for (let j = matches.length - 1; j >= 0; j--) {
+      if (!seen.has(matches[j])) { seen.add(matches[j]); orderedNewestFirst.push(matches[j]); }
+    }
+  }
+  const unledgered = allForSession.filter((name) => !seen.has(name));
+  if (unledgered.length) {
+    const withMtime = unledgered.map((name) => {
+      try { return { name, mtimeMs: statSync(join(dir, name)).mtimeMs }; }
+      catch { return { name, mtimeMs: 0 }; } // silent-read-ok: vanished segment falls back to mtime 0
+    });
+    withMtime.sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name));
+    for (const entry of withMtime) orderedNewestFirst.push(entry.name);
+  }
+
+  const chunksNewestFirst: string[][] = [];
+  let collectedTurns = 0;
+  let totalBytes = 0;
+  let filesRead = 0;
+  for (const name of orderedNewestFirst) {
+    if (filesRead >= MAX_DEDUP_SEGMENTS || totalBytes >= MAX_DEDUP_BYTES) break;
+    let raw: string;
+    try {
+      raw = readFileSync(join(dir, name), 'utf8');
+    } catch { // silent-read-ok: a vanished or unreadable prior segment skips that file rather than blocking banking
+      continue;
+    }
+    filesRead++;
+    totalBytes += Buffer.byteLength(raw, 'utf8');
+    const hashes = parseCorpusTurns(raw).map((t) => t.sha256);
+    if (!hashes.length) continue;
+    chunksNewestFirst.push(hashes);
+    collectedTurns += hashes.length;
+    if (collectedTurns >= minTurns) break;
+  }
+  const chronological: string[] = [];
+  for (let i = chunksNewestFirst.length - 1; i >= 0; i--) chronological.push(...chunksNewestFirst[i]);
+  return chronological;
+}
+
+/**
+ * Drop the leading turns of a compaction window that form a contiguous suffix
+ * of the chronologically ordered recent banked turns for this session, so Dream
+ * synthesizes each turn once without dropping recurring post-boundary turns
+ * (e.g. "yes" / "continue") or stripping cross-turn redaction echoValues.
+ */
+export async function dropBankedTurns(
+  dir: string,
+  sessionId: string,
+  turns: WindowTurn[],
+  opts: { renderedText?: string; echoValues?: Map<string, string> } = {},
+): Promise<WindowTurn[]> {
+  if (!turns.length) return turns;
+  const recent = readRecentBankedTurnHashes(dir, sessionId, turns.length);
+  if (!recent.length) return turns;
+
+  let perTurnHashes: string[][] | null = null;
+  if (typeof opts.renderedText === 'string') {
+    const parsedWindow = parseCorpusTurns(opts.renderedText);
+    if (parsedWindow.length === turns.length) {
+      perTurnHashes = parsedWindow.map((t) => [t.sha256]);
+    }
+  }
+  if (!perTurnHashes) {
+    let redactFindings: (text: string, o?: { echoValues?: Map<string, string> }) => { text: string; echoValues: Map<string, string> };
+    try {
+      ({ redactFindings } = await import('../secret-scan.ts'));
+    } catch { // silent-read-ok: unavailable secret scanner fails open and keeps every turn
+      return turns;
+    }
+    const baseEcho = opts.echoValues ?? redactFindings(toCorpusText(turns)).echoValues;
+    perTurnHashes = turns.map((turn) =>
+      parseCorpusTurns(redactFindings(toCorpusText([turn]), { echoValues: new Map(baseEcho) }).text).map((t) => t.sha256),
+    );
+  }
+
+  let bestDrop = 0;
+  const flattened: string[] = [];
+  for (let i = 0; i < turns.length; i++) {
+    const hashes = perTurnHashes[i];
+    if (!hashes.length) break;
+    flattened.push(...hashes);
+    if (flattened.length > recent.length) break;
+    const start = recent.length - flattened.length;
+    let matches = true;
+    for (let j = 0; j < flattened.length; j++) {
+      if (recent[start + j] !== flattened[j]) { matches = false; break; }
+    }
+    if (matches) bestDrop = i + 1;
+  }
+  return bestDrop > 0 ? turns.slice(bestDrop) : turns;
+}
+
+/**
+ * Filter a compaction window against earlier banked segments of the same
+ * session and re-render (preserving full-window redaction echoValues) only if
+ * leading turns were dropped. When every turn was already banked and the exact
+ * full-window segment file already exists on disk, falls through so Rung 2/3
+ * backoff and retry semantics stay intact with zero duplicate files written.
+ */
+export async function prepareUnbankedCompactWindow(
+  dir: string,
+  sessionId: string,
+  windowTurns: WindowTurn[],
+  rendered: RenderedSegment,
+  opts: { existingSegmentFile?: string } = {},
+): Promise<
+  | { status: 'ok'; windowTurns: WindowTurn[]; rendered: RenderedSegment }
+  | { status: 'skipped'; reason: 'already_banked' | 'scan_unavailable' | 'empty_window' }
+> {
+  const fresh = await dropBankedTurns(dir, sessionId, windowTurns, {
+    renderedText: rendered.text,
+    echoValues: rendered.echoValues,
+  });
+  if (!fresh.length) {
+    if (opts.existingSegmentFile && existsSync(opts.existingSegmentFile)) {
+      return { status: 'ok', windowTurns, rendered };
+    }
+    return { status: 'skipped', reason: 'already_banked' };
+  }
+  if (fresh.length === windowTurns.length) return { status: 'ok', windowTurns, rendered };
+  const fullEcho = rendered.echoValues ?? (await renderSegmentText(windowTurns))?.echoValues;
+  const next = await renderSegmentText(fresh, fullEcho ? { echoValues: fullEcho } : undefined);
+  if (!next) return { status: 'skipped', reason: 'scan_unavailable' };
+  if (!next.text.trim()) return { status: 'skipped', reason: 'empty_window' };
+  return { status: 'ok', windowTurns: fresh, rendered: next };
 }
 
 /** Read the ledger. Fail-open: absent/unreadable/malformed ⇒ []. */

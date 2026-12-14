@@ -73,7 +73,7 @@ describe(`extract timeline --from-meetings on a managed brain (#6273, ${database
       // The source's owner binding is gone on this host: maintenance cannot publish.
       await engine.transaction(async tx => {
         await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true),set_config('gbrain.persistence_protocol','2',true)");
-        await tx.executeRaw("UPDATE sources SET archived=true WHERE id='default'");
+        await tx.executeRaw("DELETE FROM persistence_source_bindings WHERE source_id='default'");
       });
       const result = await extractTimelineFromMeetings(engine);
       expect(result.batch_errors).toBeGreaterThan(0);
