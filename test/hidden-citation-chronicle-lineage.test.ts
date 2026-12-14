@@ -80,13 +80,21 @@ for (const backend of testBackends()) describe(`source mentions under a global o
     await rust?.disconnect(); await close?.(); if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  for (const [member, run] of READS) test(`${member} hides the entry on SQL and refuses on Rust`, async () => {
+  for (const [member, run] of READS) test(`${member} hides the entry on SQL`, async () => {
     await withEngineScope(primary, async () => {
       expect({ member, rows: (await run(primary)).length }).toEqual({ member, rows: 0 });
-      if (rust) {
-        const out = await run(rust).then(rows => ({ rows: rows.length }), (error: unknown) => ({ refused: namedRefusalOf(error) ?? String(error) }));
-        expect({ member, ...out }).toEqual({ member, refused: 'owner_only_closed' } as never);
-      }
     });
   }, 60_000);
+
+  // Runs only on the Rust arm (GBRAIN_TEST_RUST_ARM=1, PGLite primary); the addon workflow's lane proves it ran, so
+  // a lane without the flag fails instead of passing on the SQL half alone.
+  describe.skipIf(!(rustArmRequested() && backend === 'pglite'))('the Rust copy refuses each read by name (rust)', () => {
+    for (const [member, run] of READS) test(`${member} refuses on Rust`, async () => {
+      expect(rust).toBeDefined();
+      await withEngineScope(primary, async () => {
+        const out = await run(rust!).then(rows => ({ rows: rows.length }), (error: unknown) => ({ refused: namedRefusalOf(error) ?? String(error) }));
+        expect({ member, ...out }).toEqual({ member, refused: 'owner_only_closed' } as never);
+      });
+    }, 60_000);
+  });
 });
