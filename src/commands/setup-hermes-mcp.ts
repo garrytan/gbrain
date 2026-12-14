@@ -129,7 +129,15 @@ export function syncHermesMcp(o: HermesMcpOptions): HermesMcpOutcome {
       const restored = back.ok && canon(readEntry(path, o.name)) === canon(entry);
       return { action: 'error', path, detail: `${detail}; ${restored ? 'the previous entry was put back' : `putting the previous entry back failed too (${tail(back.output) || 'no output'})`}`, command };
     };
-    const added = withHermesHookBlockSetAside(o.hermesHome, () => run(argv, 'y\ny\n'));
+    let added = withHermesHookBlockSetAside(o.hermesHome, () => run(argv, 'y\ny\n'));
+    // Hermes 1.x has no `--connect-timeout` on `mcp add`: add without it, then set the key.
+    if (!added.ok && added.output.includes('unrecognized arguments: --connect-timeout')) {
+      const bare = argv.filter((a, i) => a !== '--connect-timeout' && argv[i - 1] !== '--connect-timeout');
+      added = withHermesHookBlockSetAside(o.hermesHome, () => run(bare, 'y\ny\n'));
+      if (!o.name.includes('.') && matches(readEntry(path, o.name))) {
+        withHermesHookBlockSetAside(o.hermesHome, () => run([bin, 'config', 'set', `mcp_servers.${o.name}.connect_timeout`, timeout], ''));
+      }
+    }
     if (!matches(readEntry(path, o.name))) {
       return fail(`hermes mcp add did not save the requested ${o.name} entry (${tail(added.output) || 'no output'}); run \`hermes mcp test ${o.name}\` to see why`);
     }

@@ -31,8 +31,14 @@ const servers = doc.mcp_servers || {};
 const answers = stdin.split('\\n');
 const name = argv[2];
 const mode = process.env.FAKE_HERMES_MODE || '';
+if (mode === 'no-timeout-flag' && argv.includes('--connect-timeout')) {
+  console.error('hermes: error: unrecognized arguments: --connect-timeout 60');
+  process.exit(2);
+}
 if (argv[0] === 'config' && argv[1] === 'set') {
-  servers[argv[2].replace(/^mcp_servers\./, '')] = JSON.parse(argv[3]);
+  const [server, key] = argv[2].replace(/^mcp_servers\./, '').split('.');
+  if (key) servers[server][key] = JSON.parse(argv[3]);
+  else servers[server] = JSON.parse(argv[3]);
   writeFileSync(path, dump({ ...doc, mcp_servers: servers }));
 } else if (argv[1] === 'add') {
   if (servers[name] && answers.shift() !== 'y') process.exit(0);
@@ -189,6 +195,16 @@ describe('gbrain setup hermes registers MCP through hermes mcp add', () => {
     expect(calls(b).some((c) => c.argv[1] === 'remove')).toBe(true);
     expect((load(config(b)) as any)?.mcp_servers).toBeUndefined();
   });
+  test('a Hermes without --connect-timeout still registers, and the timeout is set afterwards', async () => {
+    const b = box({ hermes: true });
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag';
+    const run = await setup(b, []);
+    expect(run.exitCode).toBe(0);
+    expect(run.doc.mcp).toMatchObject({ setup: 'write' });
+    expect((load(config(b)) as any).mcp_servers.gbrain.connect_timeout).toBe(60);
+    expect(calls(b).find((c) => c.argv[0] === 'config').argv).toEqual(['config', 'set', 'mcp_servers.gbrain.connect_timeout', '60']);
+  });
+
   test('an add that saves nothing fails setup with exit 1', async () => {
     const b = box({ hermes: true });
     b.env.FAKE_HERMES_MODE = 'save-nothing';
