@@ -611,7 +611,18 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   // of it on this page (both expired history and any active world copy retained by a window/mixed-noise publication),
   // matched by claim fingerprint, so an unrelated heartbeat window can never leave a private claim publicly visible.
   const narrowed = kept.flatMap(({ row }) => row.visibility === 'private' && !OUTCOME_SOURCES.has(row.source) ? [row.fact] : []);
-  if (narrowed.length) await tx.narrowConversationExpiredCopies(sourceId, slug, narrowed);
+  if (narrowed.length) {
+    await tx.narrowConversationExpiredCopies(sourceId, slug, narrowed);
+    // A partial run on a page with other active facts stores no fact row, so a claim it marks private with no copy on the
+    // page changed no row: an older entry frozen at the same generation still matched and published it world. Each such
+    // claim keeps an expired private history row, which moves the page's base state (readConversationBaseState).
+    const uncopied = new Set((await tx.executeRaw<{ fact: string }>(`SELECT n AS fact FROM unnest($3::text[]) AS n WHERE NOT EXISTS (
+        SELECT 1 FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'
+          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n))`, [sourceId, slug, narrowed])).map(r => r.fact));
+    const markers = kept.flatMap(({ row }) => uncopied.delete(row.fact) && row.visibility === 'private' ? [row] : []);
+    const marked = await withWriteTrust(tx, derivation.trust, () => insertConversationFacts(tx, sourceId, slug, markers, { skipRelinkCarry: true }));
+    if (marked.ids.length) await tx.expireFactsByIds(sourceId, marked.ids);
+  }
   if (segments) await stampSourceWindows(tx, ids, stored.map(({ index }) => segments.windows[index] ?? null));
   for (const [i, id] of ids.entries()) {
     await recordTaintEdges(tx, { table: 'facts', id, sourceId }, derivation.inputs);
