@@ -40,6 +40,6 @@ if (mode === 'read') {
     return engine;
   };
   await initRust({ jsonOutput: true, customPath: path, aiOpts: { embedding_model: model, embedding_dimensions: Number(dims) }, apiKey: null,
-    schemaPack: 'gbrain-base-v2', skipEmbedCheck: true, embeddingRequested: true, engineFactory });
+    schemaPack: 'gbrain-base-v2', skipEmbedCheck: true, engineFactory });
   process.stdout.write('RESULT initialised\n');
 }
