@@ -286,7 +286,7 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   if (!prepared && result.refusal?.code === 'invalid_fence') throw managedImportRefusal(result.refusal, p.sourcePath);
   if (!prepared) throw opError('invalid_params', result.error ?? 'The file could not be prepared.',
     `${p.sourcePath} was rejected while preparing import request ${row.request_id} for source ${row.source_id}; nothing was published. Fix the file content or frontmatter named in the message, then import it again.`,
-    { fix: reimportFix(p.inputPath, row.source_id) });
+    { ...(result.invalidImageReason ? { reason: result.invalidImageReason } : {}), fix: reimportFix(p.inputPath, row.source_id) });
   const ready = prepared;
   if (ready.slug !== row.slug || ready.observedRevision !== (snapshot?.revision ?? null)) throw opError('revision_conflict', 'The import identity changed during preparation.',
     `Page ${row.slug} in source ${row.source_id} changed while import request ${row.request_id} was prepared, so it published nothing. Import ${p.sourcePath} again against the current page.`,

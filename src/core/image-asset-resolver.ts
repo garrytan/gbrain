@@ -9,7 +9,8 @@
  * - Containment is checked separately on the real path: a symlink that leaves the root is `outside_root`, and an
  *   absolute or `..` candidate is never joined. Only the given root is read, so one source never resolves another's file.
  */
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 
 export type RecordedImageFile =
@@ -59,4 +60,25 @@ export function resolveRecordedImageFile(root: string, candidates: Array<string 
     if (real.length) return found(real.join('/'), real.join('/') !== relative);
   }
   return { status: 'missing', tried };
+}
+
+
+const STREAM_HASH_THRESHOLD_BYTES = 20 * 1024 * 1024;
+
+/** Read-only sha256 of an image file on disk (streams >20 MiB in 64 KiB chunks; never mutates the file). */
+export function hashImageFileBytes(filePath: string): string {
+  const size = statSync(filePath).size;
+  if (size <= STREAM_HASH_THRESHOLD_BYTES) return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+  const hash = createHash('sha256');
+  const buf = Buffer.allocUnsafe(64 * 1024);
+  const fd = openSync(filePath, 'r');
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = readSync(fd, buf, 0, buf.length, null)) > 0) {
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest('hex');
 }

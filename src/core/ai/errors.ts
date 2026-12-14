@@ -22,6 +22,8 @@ export class AIServiceError extends Error {
   apiErrorStatus?: number;
   /** HTTP status carried through from a wrapped error's own `status` field. */
   status?: number;
+  /** Confirmed content-specific invalid-image reason code (never set on generic 4xx or transient errors). */
+  invalidImageReason?: ImageHoldReason;
 
   constructor(message: string, public readonly cause?: unknown) {
     super(message);
@@ -571,4 +573,162 @@ export function isUnbilledEmbeddingRejection(recipeId: string, err: unknown): bo
   const e = err as { statusCode?: unknown; status?: unknown } | null;
   const status = typeof e?.statusCode === 'number' ? e.statusCode : typeof e?.status === 'number' ? e.status : undefined;
   return status === 400 || status === 413 || status === 422;
+}
+
+/**
+ * Bounded reason codes for confirmed content-specific invalid/corrupt image
+ * rejections eligible for a per-content-hash hold. Generic HTTP 400s (bad
+ * parameter, bad model, malformed JSON, unsupported model capability) never
+ * map to any code here and must never quarantine valid images.
+ */
+export type ImageHoldReason =
+  | 'empty_image'
+  | 'image_too_large'
+  | 'image_decode_failed'
+  | 'invalid_image_bytes'
+  | 'unsupported_image_format'
+  | 'image_dimensions_invalid';
+
+export const IMAGE_HOLD_REASONS: ReadonlySet<ImageHoldReason> = new Set<ImageHoldReason>([
+  'empty_image',
+  'image_too_large',
+  'image_decode_failed',
+  'invalid_image_bytes',
+  'unsupported_image_format',
+  'image_dimensions_invalid',
+]);
+
+export function isImageHoldReason(value: unknown): value is ImageHoldReason {
+  return typeof value === 'string' && IMAGE_HOLD_REASONS.has(value as ImageHoldReason);
+}
+
+/**
+ * Strip echoed data URIs, base64 image payloads, and filesystem path-like
+ * tokens from upstream provider error text before placing it in exceptions or
+ * diagnostics. Keeps a short bounded reason snippet.
+ */
+export function sanitizeProviderErrorText(text: string, maxLen = 180): string {
+  const cleaned = text
+    .replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=_-]*/gi, '[redacted-image-payload]')
+    .replace(/(?:^|[\s("':,=])(?:[A-Za-z]:\\|\/)[\w./\\-]+/g, (m) => {
+      const lead = /^\s|[("':,=]/.test(m[0] ?? '') ? m[0] : '';
+      return `${lead}[redacted-path]`;
+    })
+    .replace(/[A-Za-z0-9+/]{32,}={0,2}/g, '[redacted-payload]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length > maxLen ? `${cleaned.slice(0, Math.max(0, maxLen - 3))}...` : cleaned;
+}
+
+const NON_CONTENT_IMAGE_4XX_RE = /\b(?:unknown\s+(?:parameter|field|argument|option)|unexpected\s+(?:field|parameter|property|token)|unrecognized\s+(?:request\s+argument|parameter|field)|missing\s+required|required\s+(?:field|parameter)|invalid\s+(?:model|api|key|token|parameter|argument|option|json|request\s+(?:body|format|payload|schema)|input_type|header|endpoint|url|route)|malformed\s+json|schema\s+validation|model\s+not\s+found|does\s+not\s+support\s+(?:multimodal|image|images|vision)|not\s+(?:a\s+)?multimodal|rate\s+limit|quota|billing|insufficient\s+quota|unauthorized|forbidden|authentication|permission\s+denied|context\s+length|token\s+limit)\b/i;
+
+const IMAGE_EMPTY_RE = /\b(?:empty\s+image|zero[- ]byte\s+image|image\s+(?:file\s+)?is\s+empty|cannot\s+import\s+empty\s+image)\b/i;
+const IMAGE_TOO_LARGE_RE = /\b(?:image\s+(?:is\s+)?too\s+large|image\s+(?:file\s+)?size\s+exceeds?|image\s+exceeds?\s+(?:the\s+)?max(?:imum)?|exceeds?\s+(?:the\s+)?max(?:imum)?\s+(?:image|pixel|pixels|resolution|file\s+size|dimensions?)|too\s+many\s+pixels|max(?:imum)?\s+image\s+(?:size|bytes|pixels|dimensions?))\b/i;
+const IMAGE_DIMENSIONS_RE = /\b(?:invalid\s+image\s+dimensions?|image\s+(?:dimensions?|width|height|aspect\s+ratio|resolution)\s+(?:is\s+|are\s+)?(?:invalid|unsupported|too\s+(?:small|large)|out\s+of\s+range|exceeds?|must\s+be|cannot\s+be\s+zero)|image\s+(?:is\s+)?too\s+small|0\s*x\s*0\s+image)\b/i;
+const IMAGE_UNSUPPORTED_FORMAT_RE = /\b(?:unsupported\s+image(?:\s+(?:format|type|media\s+type|mime(?:\s+type)?|codec|encoding))?|invalid\s+image\s+(?:format|type|mime(?:\s+type)?|media\s+type)|image\s+(?:format|type|mime(?:\s+type)?)\s+(?:is\s+)?(?:not\s+supported|unsupported|invalid))\b/i;
+const IMAGE_INVALID_BYTES_RE = /\b(?:invalid\s+image(?:\s+(?:data|bytes|file|content|encoding|base64|payload))?|cannot\s+identify\s+image\s+file|unidentified\s+image|corrupt(?:ed)?\s+image|malformed\s+image|damaged\s+image|truncated\s+image|image\s+file\s+is\s+truncated|(?:failed|unable|could\s+not|cannot)\s+(?:to\s+)?(?:decode|open|read|parse|load|process)\s+(?:the\s+)?image|image\s+(?:decode|decoding)\s+failed|not\s+a\s+valid\s+(?:image|png|jpe?g|webp|gif|bmp|tiff|heic|avif)|invalid\s+(?:png|jpe?g|webp|gif|heic|avif)\s+(?:data|file|header|image|bytes)|bad\s+image\s+(?:data|file|bytes|format))\b/i;
+
+/**
+ * Classify a deterministic HTTP 400/413/415/422 multimodal rejection as a
+ * confirmed content-specific image defect, or null for generic/config 4xx.
+ */
+export function classifyInvalidImageHttpRejection(
+  status: number | undefined,
+  bodyText: string,
+): ImageHoldReason | null {
+  if (status !== 400 && status !== 413 && status !== 415 && status !== 422) return null;
+  if (!bodyText || NON_CONTENT_IMAGE_4XX_RE.test(bodyText)) return null;
+  if (IMAGE_EMPTY_RE.test(bodyText)) return 'empty_image';
+  if (IMAGE_TOO_LARGE_RE.test(bodyText)) return 'image_too_large';
+  if (IMAGE_DIMENSIONS_RE.test(bodyText)) return 'image_dimensions_invalid';
+  if (
+    IMAGE_UNSUPPORTED_FORMAT_RE.test(bodyText)
+    || (status === 415 && /\b(?:image|png|jpe?g|webp|gif|heic|avif|bmp|tiff|media\s+type)\b/i.test(bodyText))
+  ) {
+    return 'unsupported_image_format';
+  }
+  if (IMAGE_INVALID_BYTES_RE.test(bodyText)) return 'invalid_image_bytes';
+  return null;
+}
+
+export function isInvalidImageRejectionError(
+  err: unknown,
+): err is AIServiceError & { invalidImageReason: ImageHoldReason } {
+  return err instanceof AIServiceError && isImageHoldReason(err.invalidImageReason);
+}
+
+/**
+ * Extract a confirmed content-specific ImageHoldReason from a thrown error or
+ * managed OperationError receipt. Returns null for generic 400s, transient
+ * errors, or aborts so valid images are never quarantined.
+ */
+export function invalidImageReasonFromError(err: unknown): ImageHoldReason | null {
+  if (!err || typeof err !== 'object') return null;
+  const typed = (err as { invalidImageReason?: unknown; reason?: unknown }).invalidImageReason;
+  if (isImageHoldReason(typed)) return typed;
+  const opReason = (err as { reason?: unknown }).reason;
+  if (isImageHoldReason(opReason)) return opReason;
+  const status = (err as { status?: unknown; statusCode?: unknown }).status
+    ?? (err as { statusCode?: unknown }).statusCode;
+  const msg = err instanceof Error ? err.message : String(err);
+  if (typeof status === 'number') {
+    return classifyInvalidImageHttpRejection(status, msg);
+  }
+  // Managed write receipts serialize OperationError(code='invalid_params', message=result.error).
+  const code = (err as { code?: unknown; writeRequest?: unknown }).code;
+  const isManagedReceipt = code === 'invalid_params' && Boolean((err as { writeRequest?: unknown }).writeRequest);
+  if (isManagedReceipt) {
+    if (/^Cannot import empty image:/i.test(msg)) return 'empty_image';
+    if (/^Image too large \(max /i.test(msg)) return 'image_too_large';
+    if (/^Decode failed for /i.test(msg)) return 'image_decode_failed';
+    const match = msg.match(/returned\s+(400|413|415|422):\s*(.+)$/i);
+    if (match) return classifyInvalidImageHttpRejection(Number(match[1]), match[2] ?? '');
+  }
+  return null;
+}
+
+/**
+ * Build the classified AIServiceError for a non-OK multimodal HTTP response.
+ * Deterministic 4xx (excluding 408, 429, and Ollama runner restarts) become
+ * non-retryable AIConfigError carrying `.status` and, ONLY for confirmed
+ * content-specific image defects, `.invalidImageReason`. 408/429/5xx remain
+ * AITransientError so callers preserve retry behavior.
+ */
+export function buildMultimodalHttpError(opts: {
+  providerLabel: string;
+  status: number;
+  rawText: string;
+  redactedText: string;
+  authFix?: string;
+}): AIServiceError {
+  const { providerLabel, status, rawText, redactedText, authFix } = opts;
+  const safeText = sanitizeProviderErrorText(redactedText);
+  if (status === 401 || status === 403) {
+    return Object.assign(
+      new AIConfigError(`${providerLabel} multimodal returned ${status}: ${safeText || 'auth failed'}.`, authFix),
+      { status },
+    );
+  }
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+    if (/\bconnect: connection refused\b|"error"\s*:\s*"connection refused"/.test(rawText)) {
+      return Object.assign(
+        new AITransientError(`${providerLabel} multimodal returned ${status}: ${safeText || 'transient error'}.`),
+        { status },
+      );
+    }
+    const invalidImageReason = classifyInvalidImageHttpRejection(status, rawText);
+    return Object.assign(
+      new AIConfigError(
+        `${providerLabel} multimodal returned ${status}: ${safeText || (invalidImageReason ? 'invalid image' : 'request rejected')}.`,
+        invalidImageReason
+          ? 'Verify or replace the source image file; unchanged invalid image bytes will not be retried.'
+          : 'Check the multimodal model id and provider request options.',
+      ),
+      { status, ...(invalidImageReason ? { invalidImageReason } : {}) },
+    );
+  }
+  return Object.assign(
+    new AITransientError(`${providerLabel} multimodal returned ${status}: ${safeText || 'transient error'}.`),
+    { status },
+  );
 }

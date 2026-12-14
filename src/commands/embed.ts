@@ -34,7 +34,7 @@ import { countRestampOnlyChunks, hasSignatureDrift, invalidateStaleSignatureEmbe
 import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStatus } from '../core/content-drift-sweep.ts';
 import { loadConfig, type GBrainConfig } from '../core/config.ts';
 import { slog, serr } from '../core/console-prefix.ts';
-import { embedBudgetStopVerdict, noteEmbedBudgetStop } from '../core/embed-budget-stop.ts';
+import { embedBudgetStopVerdict, noteEmbedBudgetStop, resolveEmbedTimeBudgetMs } from '../core/embed-budget-stop.ts';
 import { embedCostCap, embedCostStopVerdict, isCostCapAbort, noteEmbedCostStop } from '../core/embed-cost-cap.ts';
 import type { Authorization } from '../core/consent.ts';
 import { BudgetExhausted, loadPricingOverrides } from '../core/budget/budget-tracker.ts';
@@ -265,7 +265,7 @@ export interface EmbedOpts {
    * function refreshes them (heartbeat) but never releases them.
    */
   heldLocks?: DbLockHandle[];
-  assertOwned?: (tx?: BrainEngine) => Promise<void>;
+  assertOwned?: (tx?: BrainEngine) => Promise<void>; startedAt?: number;
   /**
    * #5885: a `stale` drain also embeds stale takes (missing, claim-drifted or
    * other-model vectors). Unset follows `takes.auto_embed` / GBRAIN_EMBED_TAKES
@@ -372,8 +372,8 @@ export interface EmbedResult {
    * failures>0 consumers surface it unchanged.
    */
   reason?: 'stall_timeout' | 'time_budget' | 'cost_cap';
-  /** With `reason: 'time_budget'` (src/core/embed-budget-stop.ts): stale chunks left and the command that finishes them. */
-  remaining_stale?: number;
+  /** With `reason: 'time_budget'` (src/core/embed-budget-stop.ts): stale chunks/images left and the command that finishes them. */
+  remaining_stale?: number; remaining_images?: number; held_images?: number;
   resume_command?: string;
   /** With `reason: 'cost_cap'` (src/core/embed-cost-cap.ts): the approved cap, what the run spent, and the refusal's reason. */
   cap_usd?: number;
@@ -748,7 +748,7 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
           paceMaxConcurrency,
           quiet: opts.quiet,
           includeNullSignature: opts.includeNullSignature,
-          assertOwned: opts.assertOwned,
+          assertOwned: opts.assertOwned, startedAt: opts.startedAt,
         }, drainSignal));
         if (opts.stale && !isAborted(drainSignal)) await embedTakesForStaleDrain(engine, {
           dryRun: !!opts.dryRun, signal: drainSignal, sourceId: opts.sourceId, assertOwned: opts.assertOwned, quiet: opts.quiet,
@@ -926,7 +926,7 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
   }
   const authorization = consent?.authorization ?? null;
   const costCap = args.includes('--dry-run') || authorization?.cap_usd == null ? null : embedCostCap(authorization.cap_usd, authorization.cap_source, consent?.plan?.pricingOverrides ?? await loadPricingOverrides(engine));
-  if (args.includes('--images')) return (await import('../core/embed-stale-images.ts')).runEmbedStaleImagesCli(engine, args, costCap, consent?.plan?.imagePlan); // lazy: keeps import-file out of embed's graph
+  if (args.includes('--images')) { const ms = resolveEmbedTimeBudgetMs(args.includes('--catch-up'), process.env.GBRAIN_EMBED_TIME_BUDGET_MS); return (await import('../core/embed-stale-images.ts')).runEmbedStaleImagesCli(engine, args, costCap, consent?.plan?.imagePlan, ms === null ? undefined : Date.now() + ms); }
   // v0.36+ T7: --background submits via Minion queue, returns job_id to
   // stdout, exits. Same semantics in TTY and cron (D9).
   if (args.includes('--background')) {
@@ -1017,9 +1017,10 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
 
   if (costCap) opts.signal = costCap.signal;
   try {
-    // #6529: a multimodal install rebuilds its image pages first, inside the same cap (lazy: keeps import-file out of embed's graph).
-    const images = stale && !all && slugsIdx < 0 && !args.includes('--no-images') && (!consent?.plan || consent.plan.imagePlan) ? await (await import('../core/embed-stale-images.ts')).runStaleImageSweepFirst(engine, { sourceId, dryRun, costCap, frozenPlan: consent?.plan?.imagePlan }) : null;
-    const result = (await import('../core/embed-stale-images.ts')).foldImageSweep(costCap ? await costCap.metered(() => runEmbedCore(engine, opts)) : await runEmbedCore(engine, opts), images);
+    // GST-6900: text runs first under one shared cycle deadline; images receive the remaining budget (lazy: keeps import-file out of embed's graph).
+    const startedAt = Date.now(), budgetMs = resolveEmbedTimeBudgetMs(catchUp, process.env.GBRAIN_EMBED_TIME_BUDGET_MS), deadline = budgetMs === null ? undefined : startedAt + budgetMs;
+    const textResult = costCap ? await costCap.metered(() => runEmbedCore(engine, stale ? { ...opts, startedAt } : opts)) : await runEmbedCore(engine, stale ? { ...opts, startedAt } : opts);
+    const result = stale && !all && slugsIdx < 0 && !args.includes('--no-images') && (!consent?.plan || consent.plan.imagePlan) ? await (await import('../core/embed-stale-images.ts')).runAndFoldStaleImageSweep(engine, textResult, { sourceId, dryRun, costCap, frozenPlan: consent?.plan?.imagePlan, deadline, signal: opts.signal, catchUp, includeNullSignature }) : textResult;
     if (progressDone !== null) progress.finish();
     const capped = costCap?.hit();
     if (capped) {
@@ -1312,7 +1313,7 @@ async function embedAll(
     quiet?: boolean;
     /** #3391: lift the NULL-signature grandfather clause (see EmbedOpts). */
     includeNullSignature?: boolean;
-    assertOwned?: (tx?: BrainEngine) => Promise<void>;
+    assertOwned?: (tx?: BrainEngine) => Promise<void>; startedAt?: number;
   },
   signal?: AbortSignal,
 ) {
@@ -1697,20 +1698,14 @@ async function embedAllStale(
     quiet?: boolean;
     /** #3391: lift the NULL-signature grandfather clause (see EmbedOpts). */
     includeNullSignature?: boolean;
-    assertOwned?: (tx?: BrainEngine) => Promise<void>;
+    assertOwned?: (tx?: BrainEngine) => Promise<void>; startedAt?: number;
   },
   signature?: string,
   externalSignal?: AbortSignal,
 ) {
-  // Shared wall-clock anchor (review catch): the healing sweep below and the
-  // main stale loop's own budget timer (further down) both measure against
-  // this SAME start time, so a run's total wall-clock spend stays capped at
-  // ONE `GBRAIN_EMBED_TIME_BUDGET_MS` window instead of summing two
-  // independent 30-minute budgets.
-  const overallStartedAt = Date.now();
-  const BUDGET_MS: number | null = staleOpts?.catchUp
-    ? null
-    : parseInt(process.env.GBRAIN_EMBED_TIME_BUDGET_MS || `${30 * 60 * 1000}`, 10);
+  // Shared wall-clock anchor across text (healing + stale loop) and image phases.
+  const overallStartedAt = staleOpts?.startedAt ?? Date.now();
+  const BUDGET_MS = resolveEmbedTimeBudgetMs(staleOpts?.catchUp, process.env.GBRAIN_EMBED_TIME_BUDGET_MS);
 
   // D7: thread sourceId so source-scoped runs only count + visit
   // that source's NULL embeddings.

@@ -17,17 +17,22 @@
  * its repo-relative path) and the import records `source_path`. #6543 D3: the
  * recorded path resolves through the shared case-insensitive resolver
  * (`image-asset-resolver.ts`), so a lower-cased slug finds `IMG_1453.PNG` and the
- * import records the real-case path; two case-fold matches refuse. A sweep that
- * finds no file for any candidate is a failure (non-zero exit) that names the
- * paths it tried; `missing_samples` names them on a partial sweep too. Plain
- * `embed --stale` runs this sweep first on a multimodal install
- * (`runStaleImageSweepFirst`), inside the run's cost cap.
+ * import records the real-case path; two case-fold matches refuse.
+ *
+ * GST-6900: plain `embed --stale` runs text embedding FIRST and hands the
+ * remaining shared cycle deadline (`GBRAIN_EMBED_TIME_BUDGET_MS`) to this sweep
+ * (`runAndFoldStaleImageSweep`), so images never starve text chunks or overrun
+ * the cycle deadline. Confirmed content-specific invalid/corrupt image
+ * rejections enter a persistent per-content-hash hold in `op_checkpoints` so
+ * unchanged bad bytes make 0 provider calls on later cycles and auto-retry once
+ * the bytes on disk change. Generic HTTP 400s never enter the hold.
  */
 
+import { basename } from 'node:path';
 import { execFileSync } from './spawn.ts';
 import type { BrainEngine } from './engine.ts';
 import { importImageFile } from './import-file.ts';
-import { resolveRecordedImageFile, type DirectoryListings, type RecordedImageFile } from './image-asset-resolver.ts';
+import { hashImageFileBytes, resolveRecordedImageFile, type DirectoryListings, type RecordedImageFile } from './image-asset-resolver.ts';
 import { importManagedFile } from './persistence/import-mutations.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
 import { OCR_REQUIRED_ERROR, safeChunksFilter } from './search/safe-chunks.ts';
@@ -36,12 +41,37 @@ import { serr } from './console-prefix.ts';
 import { gitChildEnv } from './git-env.ts';
 import { isMultimodalEnabled } from './sync.ts';
 import { embedCostStopVerdict, noteEmbedCostStop, type EmbedCostCap, type EmbedCostStopFields } from './embed-cost-cap.ts';
+import { buildEmbedResumeCommand, embedBudgetStopVerdict } from './embed-budget-stop.ts';
+import { invalidImageReasonFromError, type ImageHoldReason } from './ai/errors.ts';
+import {
+  clearImageBadBytesHold,
+  formatHoldReasonsSummary,
+  formatSafeImageFailureSample,
+  imageHoldFingerprint,
+  readImageBadBytesHolds,
+  recordImageBadBytesHold,
+  shouldTouchHold,
+  touchImageBadBytesHolds,
+  type ImageBadBytesHoldRecord,
+} from './embed-image-holds.ts';
 
 export interface StaleImageSweepResult extends EmbedCostStopFields {
   candidates: number;
   rebuilt: number;
   /** Candidates the importer left unchanged (complete by its own check, or refused for another reason). */
   skipped: number;
+  /** Candidates skipped with 0 provider calls because unchanged bytes match a confirmed invalid-image hold. */
+  skipped_held: number;
+  /** Candidates newly placed into a per-content-hash hold in this sweep. */
+  held_new: number;
+  /** Total candidates in scope currently held by content hash (skipped_held + held_new). */
+  held: number;
+  /** Unheld candidates not processed because the shared time deadline or spend cap stopped the sweep. */
+  deferred_by_budget: number;
+  /** Unheld candidates still remaining after this sweep (deferred_by_budget + non-held failures). */
+  remaining: number;
+  /** Bounded counts by confirmed hold reason code (zero paths, filenames, slugs, or payloads). */
+  hold_reasons?: Partial<Record<ImageHoldReason, number>>;
   /**
    * #6803: the classes of the image pages in scope (page-state/projection-class.ts).
    * `reimport`: unsealed images only the importer can seal (doctor's `reimport`);
@@ -83,8 +113,8 @@ export async function planStaleImageWork(engine: BrainEngine, opts: { sourceId?:
   const incompleteSealed = `(NOT (${safeChunksFilter('p')})
           OR NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL)
           OR ($1 AND COALESCE(p.frontmatter->>'ocr_status', '') <> 'done' AND btrim(p.compiled_truth) = ''))`;
-  const rows = await engine.executeRaw<{ slug: string; source_id: string; source_path: string | null; local_path: string | null }>(
-    `SELECT p.slug, p.source_id, p.source_path, s.local_path ${scope}
+  const rows = await engine.executeRaw<{ slug: string; source_id: string; source_path: string | null; local_path: string | null; content_hash: string | null }>(
+    `SELECT p.slug, p.source_id, p.source_path, s.local_path, p.content_hash ${scope}
         AND CASE WHEN ${unsealed} THEN k.cls = 'reimport' ELSE ${incompleteSealed} END
       ORDER BY p.id`, params);
   const [counts] = await engine.executeRaw<Record<'reimport' | 'incomplete_sealed' | 'ocr_required' | 'sealable' | 'protected' | 'archived', number>>(
@@ -100,32 +130,169 @@ export async function planStaleImageWork(engine: BrainEngine, opts: { sourceId?:
 }
 
 export type StaleImagePlan = Awaited<ReturnType<typeof planStaleImageWork>>;
-interface SweepOptions { sourceId?: string; dryRun: boolean; costCap?: EmbedCostCap | null; frozenPlan?: StaleImagePlan }
+
+export interface SweepOptions {
+  sourceId?: string;
+  dryRun: boolean;
+  costCap?: EmbedCostCap | null;
+  frozenPlan?: StaleImagePlan;
+  /** Shared wall-clock deadline (epoch ms); stops before starting work once reached. */
+  deadline?: number;
+  /** External abort signal (e.g. spend cap or caller cancellation). */
+  signal?: AbortSignal;
+  /** True when --catch-up disables wall-clock deadlines. */
+  catchUp?: boolean;
+  /** Forwarded to resume_command when folded into a text --stale run. */
+  includeNullSignature?: boolean;
+}
+
+function buildImageCallSignal(opts: { deadline?: number; signal?: AbortSignal }): AbortSignal | undefined {
+  const signals: AbortSignal[] = [];
+  if (opts.signal) signals.push(opts.signal);
+  if (opts.deadline !== undefined) {
+    signals.push(AbortSignal.timeout(Math.max(0, opts.deadline - Date.now())));
+  }
+  if (signals.length === 0) return undefined;
+  return signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+}
 
 export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions): Promise<StaleImageSweepResult> {
   const { rows, counts } = opts.frozenPlan ?? await planStaleImageWork(engine, opts);
-  const result: StaleImageSweepResult = { candidates: rows.length, rebuilt: 0, skipped: 0, missingFile: 0, missingSourcePath: rows.filter(row => row.source_path === null).length,
-    failures: 0, failure_samples: [], missing_samples: [], reimport: Number(counts?.reimport ?? 0), incomplete_sealed: Number(counts?.incomplete_sealed ?? 0),
-    ocr_required: Number(counts?.ocr_required ?? 0), sealable: Number(counts?.sealable ?? 0), protected: Number(counts?.protected ?? 0), archived: Number(counts?.archived ?? 0) };
-  const fail = (row: { source_id: string; slug: string }, error: string) => {
+  const result: StaleImageSweepResult = {
+    candidates: rows.length,
+    rebuilt: 0,
+    skipped: 0,
+    skipped_held: 0,
+    held_new: 0,
+    held: 0,
+    deferred_by_budget: 0,
+    remaining: 0,
+    missingFile: 0,
+    missingSourcePath: rows.filter(row => row.source_path === null).length,
+    failures: 0,
+    failure_samples: [],
+    missing_samples: [],
+    reimport: Number(counts?.reimport ?? 0),
+    incomplete_sealed: Number(counts?.incomplete_sealed ?? 0),
+    ocr_required: Number(counts?.ocr_required ?? 0),
+    sealable: Number(counts?.sealable ?? 0),
+    protected: Number(counts?.protected ?? 0),
+    archived: Number(counts?.archived ?? 0),
+  };
+  const holdReasons: Partial<Record<ImageHoldReason, number>> = {};
+  const bumpHoldReason = (reason: ImageHoldReason) => {
+    holdReasons[reason] = (holdReasons[reason] ?? 0) + 1;
+  };
+  const failRaw = (row: { source_id: string; slug: string }, error: string) => {
     result.failures++;
     if (result.failure_samples.length < SAMPLE_CAP) result.failure_samples.push(`${row.source_id}:${row.slug}: ${error}`);
   };
-  if (opts.dryRun) return result;
-  result.ocr_required = 0;
-  const repoPath = await engine.getConfig('sync.repo_path').catch(() => null);
-  const managed = await readManagedMode(engine);
+
+  const holds = await readImageBadBytesHolds(engine, rows);
+  const repoPath = rows.length ? await engine.getConfig('sync.repo_path').catch(() => null) : null;
   const gitRoots = new Map<string, string | null>();
   const listings: DirectoryListings = new Map();
+
+  if (opts.dryRun) {
+    for (const row of rows) {
+      const hold = holds.get(imageHoldFingerprint(row.source_id, row.slug));
+      if (!hold) continue;
+      const root = row.local_path ?? (row.source_id === 'default' ? repoPath : null);
+      const located = root ? locateSourceFile(root, [row.source_path, row.slug], gitRoots, listings) : null;
+      if (located?.status === 'found') {
+        try {
+          if (hashImageFileBytes(located.abs) === hold.content_hash) {
+            result.skipped_held++;
+            result.held++;
+            bumpHoldReason(hold.reason);
+          }
+        } catch { /* ignore unreadable file in dry-run preview */ }
+      }
+    }
+    result.remaining = Math.max(0, result.candidates - result.held);
+    if (Object.keys(holdReasons).length > 0) result.hold_reasons = holdReasons;
+    return result;
+  }
+
+  result.ocr_required = 0;
+  const managed = await readManagedMode(engine);
   const cap = opts.costCap;
-  for (const row of rows) {
-    // Fix wave 13 P1.18: the approved cap stops the sweep before the next image; a refused image is not a failure.
-    if (cap?.hit()) break;
+  const toTouch: ImageBadBytesHoldRecord[] = [];
+  let budgetStopped = false;
+  let nonHeldFailures = 0;
+
+  const countRemainingAfterStop = (startIndex: number, isBudgetStop: boolean) => {
+    if (isBudgetStop) budgetStopped = true;
+    for (let j = startIndex; j < rows.length; j++) {
+      const rem = rows[j]!;
+      const hold = holds.get(imageHoldFingerprint(rem.source_id, rem.slug));
+      if (hold && rem.content_hash && hold.content_hash === rem.content_hash) {
+        result.skipped_held++;
+        result.held++;
+        bumpHoldReason(hold.reason);
+      } else {
+        result.deferred_by_budget++;
+      }
+    }
+  };
+
+  const handleImageFailure = async (
+    row: { source_id: string; slug: string },
+    root: string | null,
+    file: string,
+    sourcePath: string,
+    contentHash: string,
+    existingHold: ImageBadBytesHoldRecord | undefined,
+    holdReason: ImageHoldReason | null,
+    status: number | undefined,
+    rawError: string,
+  ) => {
+    result.failures++;
+    if (holdReason) {
+      await recordImageBadBytesHold(engine, {
+        source_id: row.source_id,
+        slug: row.slug,
+        content_hash: contentHash,
+        reason: holdReason,
+        ...(status !== undefined ? { status } : {}),
+      }).catch(() => {});
+      result.held_new++;
+      result.held++;
+      bumpHoldReason(holdReason);
+    } else {
+      nonHeldFailures++;
+      if (existingHold) {
+        await clearImageBadBytesHold(engine, row.source_id, row.slug).catch(() => {});
+      }
+    }
+    if (result.failure_samples.length < SAMPLE_CAP) {
+      result.failure_samples.push(formatSafeImageFailureSample({
+        holdReason,
+        status,
+        rawError,
+        redactTokens: [root ?? '', file, sourcePath, row.slug, row.source_id, basename(sourcePath)],
+      }));
+    }
+  };
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    // Fix wave 13 P1.18: the approved cap or caller abort stops before the next image.
+    if (cap?.hit() || opts.signal?.aborted) {
+      countRemainingAfterStop(i, false);
+      break;
+    }
+    // GST-6900: obey shared cycle deadline with zero provider calls after expiry.
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) {
+      countRemainingAfterStop(i, true);
+      break;
+    }
+
     const root = row.local_path ?? (row.source_id === 'default' ? repoPath : null);
     // An image slug is the lower-cased repo-relative path, so it names the file when the importer never recorded source_path.
     const located = root ? locateSourceFile(root, [row.source_path, row.slug], gitRoots, listings) : null;
-    if (located?.status === 'ambiguous') { fail(row, `ambiguous case-insensitive match for ${located.tried}: ${located.matches.join(', ')}; rename one, then rerun (nothing was imported)`); continue; }
-    if (located?.status === 'outside_root') { fail(row, `${located.tried} resolves outside source ${row.source_id}'s root ${root}; not imported`); continue; }
+    if (located?.status === 'ambiguous') { nonHeldFailures++; failRaw(row, `ambiguous case-insensitive match for ${located.tried}: ${located.matches.join(', ')}; rename one, then rerun (nothing was imported)`); continue; }
+    if (located?.status === 'outside_root') { nonHeldFailures++; failRaw(row, `${located.tried} resolves outside source ${row.source_id}'s root ${root}; not imported`); continue; }
     if (located?.status !== 'found') {
       result.missingFile++;
       if (result.missing_samples.length < SAMPLE_CAP) result.missing_samples.push(`${row.source_id}:${row.slug}: no file at ${located ? located.tried : `<source ${row.source_id} has no local path>`}`);
@@ -135,19 +302,100 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
     const { abs: file, relative: sourcePath } = located;
     // A managed brain imports through the source's owner (the coordinated importer, as `gbrain import` does); the legacy writer refuses it.
     // The owner reads only files inside the source root: a subpath-scoped page found under the git root is reported, not copied in.
-    if (managed && located.viaGitRoot) { fail(row, `${file} is outside source ${row.source_id}'s root ${root}; a managed brain imports only files inside the source root`); continue; }
+    if (managed && located.viaGitRoot) { nonHeldFailures++; failRaw(row, `${file} is outside source ${row.source_id}'s root ${root}; a managed brain imports only files inside the source root`); continue; }
+
+    let contentHash: string;
     try {
-      const run = () => managed ? importManagedFile(engine, file, sourcePath, { sourceId: row.source_id }) : importImageFile(engine, file, sourcePath, { sourceId: row.source_id });
-      const imported = cap ? await cap.metered(run) : await run();
-      if (imported.status === 'imported') result.rebuilt++;
-      else if (cap?.hit()) break;
-      else if (imported.status === 'error') fail(row, imported.error ?? 'import failed');
-      else if (imported.error === OCR_REQUIRED_ERROR) result.ocr_required++;
-      else result.skipped++;
+      contentHash = hashImageFileBytes(file);
     } catch (e) {
-      if (cap?.hit()) break;
-      fail(row, e instanceof Error ? e.message : String(e));
+      nonHeldFailures++;
+      if (result.failure_samples.length < SAMPLE_CAP) {
+        result.failure_samples.push(formatSafeImageFailureSample({
+          holdReason: null,
+          rawError: e instanceof Error ? e.message : String(e),
+          redactTokens: [root ?? '', file, sourcePath, row.slug, row.source_id, basename(sourcePath)],
+        }));
+      }
+      result.failures++;
+      continue;
     }
+
+    const fp = imageHoldFingerprint(row.source_id, row.slug);
+    const existingHold = holds.get(fp);
+    if (existingHold && existingHold.content_hash === contentHash) {
+      result.skipped_held++;
+      result.held++;
+      bumpHoldReason(existingHold.reason);
+      if (shouldTouchHold(existingHold)) toTouch.push(existingHold);
+      continue;
+    }
+
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) {
+      countRemainingAfterStop(i, true);
+      break;
+    }
+    const callSignal = buildImageCallSignal(opts);
+    try {
+      const run = () => managed
+        ? importManagedFile(engine, file, sourcePath, { sourceId: row.source_id, ...(callSignal ? { signal: callSignal } : {}) })
+        : importImageFile(engine, file, sourcePath, { sourceId: row.source_id, ...(callSignal ? { signal: callSignal } : {}) });
+      const imported = cap ? await cap.metered(run) : await run();
+      if (imported.status === 'imported') {
+        result.rebuilt++;
+        if (existingHold) await clearImageBadBytesHold(engine, row.source_id, row.slug).catch(() => {});
+      } else if (cap?.hit() || opts.signal?.aborted) {
+        countRemainingAfterStop(i, false);
+        break;
+      } else if (imported.status === 'error') {
+        await handleImageFailure(
+          row,
+          root,
+          file,
+          sourcePath,
+          contentHash,
+          existingHold,
+          imported.invalidImageReason ?? null,
+          imported.httpStatus,
+          imported.error ?? 'import failed',
+        );
+      } else if (imported.error === OCR_REQUIRED_ERROR) {
+        result.ocr_required++;
+      } else {
+        result.skipped++;
+        if (existingHold) await clearImageBadBytesHold(engine, row.source_id, row.slug).catch(() => {});
+      }
+    } catch (e) {
+      if (cap?.hit() || opts.signal?.aborted) {
+        countRemainingAfterStop(i, false);
+        break;
+      }
+      if (callSignal?.aborted || (opts.deadline !== undefined && Date.now() >= opts.deadline)) {
+        countRemainingAfterStop(i, true);
+        break;
+      }
+      const holdReason = invalidImageReasonFromError(e);
+      const status = typeof (e as { status?: unknown })?.status === 'number'
+        ? (e as { status: number }).status
+        : undefined;
+      await handleImageFailure(
+        row,
+        root,
+        file,
+        sourcePath,
+        contentHash,
+        existingHold,
+        holdReason,
+        status,
+        e instanceof Error ? e.message : String(e),
+      );
+    }
+  }
+
+  if (toTouch.length > 0) await touchImageBadBytesHolds(engine, toTouch).catch(() => {});
+  result.remaining = result.deferred_by_budget + nonHeldFailures;
+  if (Object.keys(holdReasons).length > 0) result.hold_reasons = holdReasons;
+  if (budgetStopped && result.deferred_by_budget > 0 && !cap?.hit()) {
+    result.reason = 'time_budget';
   }
   return result;
 }
@@ -156,12 +404,15 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
  * Candidates and nothing rebuilt: the explicit `--images` sweep did no work, so it must not read as success (#7193: not
  * only when every file is missing; files the importer left unchanged or refused for want of OCR count too). Every
  * unrebuilt candidate becomes a failure, so the exit is 1 (agent operator protocol: failed), and `reason` names the causes.
+ * Stops due to time_budget, cost_cap, or candidates already held unchanged by content hash are not synthetic failures.
  */
 function markNothingRebuilt(result: StaleImageSweepResult): void {
   if (result.candidates === 0 || result.rebuilt > 0) return;
+  if (result.reason === 'time_budget' || result.reason === 'cost_cap') return;
+  if (result.skipped_held === result.candidates && result.held_new === 0 && result.failures === 0) return;
   result.status = 'nothing_rebuilt';
   result.reason = `rebuilt 0 of ${result.candidates} candidate image page(s): ${result.missingFile} missing source file, ${result.skipped} left unchanged by the importer, `
-    + `${result.ocr_required} need a fresh OCR pass (GBRAIN_EMBEDDING_IMAGE_OCR=true), ${result.failures} failed`;
+    + `${result.skipped_held} held unchanged, ${result.ocr_required} need a fresh OCR pass (GBRAIN_EMBEDDING_IMAGE_OCR=true), ${result.failures} failed`;
   const missingOnly = result.missingFile === result.candidates;
   result.failures = result.candidates;
   result.failure_samples.push(...result.missing_samples.slice(0, SAMPLE_CAP - result.failure_samples.length));
@@ -169,26 +420,77 @@ function markNothingRebuilt(result: StaleImageSweepResult): void {
 }
 
 /**
- * #6529: the image sweep plain `embed --stale` runs before its text drain on a
- * multimodal install (`GBRAIN_EMBEDDING_MULTIMODAL=true`), so image pages get
- * their image vector, OCR text and sealed projection in the same run instead of
- * a printed `--images` command; a text-only install gets null (and keeps the hint).
+ * Backwards-compatible wrapper for direct callers. Plain `embed --stale` now
+ * runs text first and calls `runAndFoldStaleImageSweep` with the shared cycle
+ * deadline so images never starve text chunks.
  */
 export async function runStaleImageSweepFirst(engine: BrainEngine, opts: SweepOptions): Promise<StaleImageSweepResult | null> {
   if (!isMultimodalEnabled()) return null;
   return embedStaleImages(engine, opts);
 }
 
+export type FoldableEmbedResult = {
+  embedded?: number;
+  failures: number;
+  failure_samples: string[];
+  lock_skipped?: boolean;
+  reason?: 'stall_timeout' | 'time_budget' | 'cost_cap';
+  remaining_stale?: number;
+  remaining_images?: number;
+  held_images?: number;
+  resume_command?: string;
+  images?: StaleImageSweepResult;
+};
+
+/**
+ * Run the stale image sweep AFTER the text drain under the SAME shared cycle
+ * deadline and spend cap, then fold its bounded counts and failures into the
+ * text result.
+ */
+export async function runAndFoldStaleImageSweep<T extends FoldableEmbedResult>(
+  engine: BrainEngine,
+  textResult: T,
+  opts: SweepOptions,
+): Promise<T> {
+  if (!isMultimodalEnabled()) return textResult;
+  if (textResult.lock_skipped || textResult.reason === 'stall_timeout' || opts.costCap?.hit()) return textResult;
+  const sweep = await embedStaleImages(engine, opts);
+  return foldImageSweep(textResult, sweep, opts);
+}
+
 /**
  * Folds the image sweep into the text run's result: image pages count as failures only when the sweep failed on them.
- * Pages whose file is gone from the checkout are reported (`images.missingFile`, the first `missing_samples` line on
- * stderr), never failed: the text run's exit code is the text run's, so a routine `embed --stale` stays green while an
- * out-of-scope backlog of fileless image pages remains (#6529).
+ * Pages whose file is gone from the checkout are reported (`images.missingFile`), never failed: the text run's exit
+ * code is the text run's, so a routine `embed --stale` stays green while an out-of-scope backlog of fileless image
+ * pages remains (#6529). Stderr summaries emit bounded counts and reason codes only (no raw paths, filenames, slugs,
+ * or payloads).
  */
-export function foldImageSweep<T extends { failures: number; failure_samples: string[]; images?: StaleImageSweepResult }>(result: T, sweep: StaleImageSweepResult | null): T {
+export function foldImageSweep<T extends FoldableEmbedResult>(
+  result: T,
+  sweep: StaleImageSweepResult | null,
+  opts?: { sourceId?: string; includeNullSignature?: boolean },
+): T {
   if (!sweep) return result;
   result.images = sweep;
-  if (sweep.missingFile > 0) serr(`[embed] images: ${sweep.missingFile} image page(s) have no source file in the checkout and were not rebuilt (first: ${sweep.missing_samples[0]}); delete those pages or restore the files.`);
+  if (sweep.deferred_by_budget > 0) result.remaining_images = sweep.deferred_by_budget;
+  if (sweep.held > 0) result.held_images = sweep.held;
+  if (!result.reason && sweep.reason === 'time_budget') {
+    result.reason = 'time_budget';
+    result.remaining_stale = result.remaining_stale ?? 0;
+    result.resume_command = buildEmbedResumeCommand({
+      sourceId: opts?.sourceId,
+      includeNullSignature: opts?.includeNullSignature,
+    });
+  }
+  if (sweep.missingFile > 0) {
+    serr(`[embed] images: ${sweep.missingFile} image page(s) have no source file in the checkout and were not rebuilt; delete those pages or restore the files.`);
+  }
+  if (sweep.held > 0) {
+    serr(`[embed] images: ${sweep.held} invalid image(s) held by content hash (${sweep.skipped_held} skipped unchanged, ${sweep.held_new} newly held${formatHoldReasonsSummary(sweep.hold_reasons)}); replace the source file bytes to retry automatically.`);
+  }
+  if (sweep.deferred_by_budget > 0) {
+    serr(`[embed] images: ${sweep.deferred_by_budget} image(s) deferred by budget (${sweep.rebuilt} rebuilt, ${sweep.held} held).`);
+  }
   if (sweep.failures > 0) {
     result.failures += sweep.failures;
     result.failure_samples.push(`${sweep.failures} image page(s) could not be rebuilt by the image sweep (${sweep.failure_samples.slice(0, 3).join('; ')}); every other stale image was rebuilt first.`);
@@ -197,27 +499,49 @@ export function foldImageSweep<T extends { failures: number; failure_samples: st
 }
 
 /** The `gbrain embed --stale --images` CLI surface (dispatched from commands/embed.ts). */
-export async function runEmbedStaleImagesCli(engine: BrainEngine, args: string[], costCap: EmbedCostCap | null = null, frozenPlan?: StaleImagePlan): Promise<StaleImageSweepResult> {
+export async function runEmbedStaleImagesCli(engine: BrainEngine, args: string[], costCap: EmbedCostCap | null = null, frozenPlan?: StaleImagePlan, deadline?: number): Promise<StaleImageSweepResult> {
   if (!args.includes('--stale') || !isMultimodalEnabled()) {
     serr('Usage: gbrain embed --stale --images [--source <id>] [--dry-run] [--json] (requires GBRAIN_EMBEDDING_MULTIMODAL=true)');
     process.exit(1);
   }
   const srcI = args.indexOf('--source');
+  const sourceId = srcI >= 0 ? args[srcI + 1] : undefined;
   const dryRun = args.includes('--dry-run');
-  const result = await embedStaleImages(engine, { sourceId: srcI >= 0 ? args[srcI + 1] : undefined, dryRun, costCap, frozenPlan });
+  const catchUp = args.includes('--catch-up');
+  const result = await embedStaleImages(engine, {
+    sourceId,
+    dryRun,
+    costCap,
+    frozenPlan,
+    deadline,
+    signal: costCap?.signal,
+    catchUp,
+  });
   const capped = costCap?.hit();
   if (!dryRun && !capped) markNothingRebuilt(result);
   if (capped) noteEmbedCostStop(result, capped, args);
   if (args.includes('--json')) console.log(JSON.stringify(result));
   else {
     console.log(`[embed] images: ${result.candidates} incomplete (${result.reimport} to reimport, ${result.incomplete_sealed} sealed but incomplete)${result.missingSourcePath ? ` (${result.missingSourcePath} with no recorded source_path, located by slug)` : ''}, ${dryRun ? '(dry run) nothing rebuilt'
-      : `${result.rebuilt} rebuilt, ${result.skipped} unchanged, ${result.ocr_required} need OCR, ${result.missingFile} missing source file, ${result.failures} failed`}`);
+      : `${result.rebuilt} rebuilt, ${result.skipped} unchanged, ${result.skipped_held} held unchanged, ${result.held_new} newly held, ${result.deferred_by_budget} deferred by budget, ${result.ocr_required} need OCR, ${result.missingFile} missing source file, ${result.failures} failed`}`);
     console.log(`[embed] images: ${result.ocr_required} ${dryRun ? 'would be refused until OCR is enabled' : 'refused for lack of a successful fresh OCR pass'} (ocr_required; GBRAIN_EMBEDDING_IMAGE_OCR=true), `
       + `${result.sealable} sealable (not candidates: gbrain projections drain seals them keyless), ${result.protected} protected and ${result.archived} archived (not candidates, by design)`);
   }
-  if (result.missing_samples.length) serr(`[embed] first missing image file: ${result.missing_samples[0]}`);
-  if (result.failures > 0) serr(`[embed] first image failure: ${result.failure_samples[0]}`);
-  if (result.reason) serr(`[embed] images: nothing rebuilt; ${result.reason}.`);
+  if (result.missingFile > 0) serr(`[embed] images: ${result.missingFile} candidate image(s) have no source file in the checkout.`);
+  if (result.held > 0) serr(`[embed] images: ${result.held} invalid image(s) held by content hash (${result.skipped_held} skipped unchanged, ${result.held_new} newly held${formatHoldReasonsSummary(result.hold_reasons)}).`);
+  if (result.deferred_by_budget > 0) serr(`[embed] images: ${result.deferred_by_budget} image(s) deferred by time budget.`);
+  if (result.failures > 0) serr(`[embed] images: ${result.failures} image failure(s) recorded.`);
+  if (result.status === 'nothing_rebuilt' && result.reason) serr(`[embed] images: nothing rebuilt; ${result.reason}.`);
+  if (result.reason === 'time_budget' && !capped) {
+    (args.includes('--json') ? serr : console.log)(embedBudgetStopVerdict({
+      embedded: result.rebuilt,
+      reason: 'time_budget',
+      remaining_stale: 0,
+      remaining_images: result.deferred_by_budget,
+      held_images: result.held,
+      resume_command: ['gbrain embed --stale --images --catch-up', sourceId && `--source ${sourceId}`].filter(Boolean).join(' '),
+    }));
+  }
   if (capped) (args.includes('--json') ? serr : console.log)(embedCostStopVerdict(result, capped));
   return result;
 }
