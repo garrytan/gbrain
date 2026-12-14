@@ -129,20 +129,21 @@ for (const kind of testBackends()) {
         expect(JSON.parse(hMark.content[0]!.text)).toMatchObject(refusal);
         expect(await Promise.all([page(markSlug), candidates()])).toEqual(mBefore);
 
+        const sourcesAuth = { token: '', clientId: 'test-sources', scopes: ['sources_admin'], sourceId: 'default' };
         const srcUrl = await dispatchToolCall(engine, 'sources_add', { id: 'remote-seedlings', url: 'https://github.com/example/repo.git', dry_run: true }, {
-          sourceId: 'default', transport: 'http', remote: true, auth: { clientId: 'test-sources', scopes: ['sources_admin'], sourceId: 'default' },
+          sourceId: 'default', transport: 'http', remote: true, auth: sourcesAuth,
         });
         expect(srcUrl.isError).toBe(true);
         expect(JSON.parse(srcUrl.content[0]!.text)).toMatchObject(refusal);
         expect(await engine.getSource('remote-seedlings')).toBeNull();
 
         const srcPath = await dispatchToolCall(engine, 'sources_add', { id: 'remote-path', path: '/tmp/not-allowed', dry_run: true }, {
-          sourceId: 'default', transport: 'http', remote: true, auth: { clientId: 'test-sources', scopes: ['sources_admin'], sourceId: 'default' },
+          sourceId: 'default', transport: 'http', remote: true, auth: sourcesAuth,
         });
         expect(srcPath.isError).toBe(true);
         expect(JSON.parse(srcPath.content[0]!.text)).toMatchObject({ code: 'invalid_params', message: expect.stringContaining('path is not honored over MCP') });
 
-        const nonOwnerAuth = { clientId: 'member-client', scopes: ['write'], sourceId: 'default', member: 'non-owner-example' };
+        const nonOwnerAuth = { token: '', clientId: 'member-client', scopes: ['write'], sourceId: 'default', member: { id: 'non-owner-example', groups: [] } };
         const nonOwnerOnb = await dispatchToolCall(engine, 'onboarding_off', { dry_run: true }, { sourceId: 'default', transport: 'http', remote: true, auth: nonOwnerAuth });
         expect(nonOwnerOnb.isError).toBe(true);
         expect(JSON.parse(nonOwnerOnb.content[0]!.text)).toMatchObject({ code: 'onboarding_owner_only' });
