@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "7faf5c358291715fd190f275ce34c6665622dd8161bbb2f857129d8d012ce909"],
 
-  ["members.ts", "567f93969455443c9d0383f1e843cba6eb2eff493ec411a16773352e2265cc12"],
+  ["members.ts", "1380b6a0bc01c1427d61811915fb972cf4d86c5e2656b7b7a506bd602539ac8c"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -215,7 +215,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
 
-  ["store-members/index.ts", "0a0e9b2099e1af1c3c4432a4d6be789fbaba142022aceb26f096d2e7d2451263"],
+  ["store-members/index.ts", "616fff9f685288fce13bf2fe0b3a2dffd142357ff6833897e94e0bf41bb0ab55"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -406,6 +406,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/search.ts", "546f0a703b1ce16d6959fbe2c65df297fecf7fd00aca79434aaf66704ff5c074"],
 
   ["store-members/segmented-reads.ts", "c123ededa46582806f5257aa699655a6bcb9f83904998df3a446dbfae394bc27"],
+
+  ["store-members/session-state.ts", "7483e46764da09c26de0b13c5a36eda72404b194b237459b0e96b65aa09b2ead"],
 
   ["store-members/shared-skill-call.ts", "8b817014282201b5dd64dc013a2de089a9613ae97f1f710e83ef45a55e2937d9"],
 

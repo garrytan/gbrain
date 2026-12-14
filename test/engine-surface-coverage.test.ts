@@ -105,6 +105,9 @@ const INTERFACE_METHODS: readonly string[] = [
   'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
   // C1 backup maturity read: engine-parity/c1-brain-maturity.test.ts.
   'readBrainMaturity',
+  // C1 session state members: engine-parity/c1-session-state.test.ts, session-state.test.ts and session-state-cap.test.ts.
+  'upsertSessionState', 'readSessionCursor', 'readDeltaSessionRow', 'readCheckpointManifestRow', 'writeCheckpointManifest', 'ageOutSessionState',
+  'capSessionStatePerClient',
   // Typed persistence effect, no-op embedding, and remember members (part 5b-02).
   'advanceEffectRow', 'retryEffectRow', 'retryBusyEffectRow', 'requeueEffectRow', 'parkEffectRow', 'selectClaimableEffect', 'readMirrorGateRows',
   'probeNoopEmbeddingSettle', 'lockNoopEmbeddingWindow', 'readNoopEmbeddingCandidates', 'settleNoopEmbeddingRows',

@@ -825,16 +825,10 @@ src/core/context/seat.ts#readSeatSidecar	catch_empty	1
 src/core/context/session-speaker.ts#readSpeakerSidecar	catch_empty	1
 src/core/context/session-speaker.ts#sessionHasCorpusFiles	catch_empty	1
 src/core/context/session-start-pack.ts#contextSourceId	catch_empty	1
-src/core/context/session-state.ts#appendCheckpointManifest	capability_refusal_swallowed	1
 src/core/context/session-state.ts#appendCheckpointManifest	catch_empty	1
-src/core/context/session-state.ts#gcSessionContextState	capability_refusal_swallowed	1
 src/core/context/session-state.ts#gcSessionContextState	catch_empty	1
-src/core/context/session-state.ts#getCheckpointManifest	capability_refusal_swallowed	1
 src/core/context/session-state.ts#getCheckpointManifest	catch_empty	1
-src/core/context/session-state.ts#getSessionContextState	capability_refusal_swallowed	1
 src/core/context/session-state.ts#getSessionContextState	catch_empty	1
-src/core/context/session-state.ts#readDeltaSessionState	capability_refusal_swallowed	1
-src/core/context/session-state.ts#upsertSessionContextState	capability_refusal_swallowed	1
 src/core/context/title-matches.ts#preferEntityTitleMatches	promise_catch_empty	1
 src/core/context/turn-context.ts#assembleDelta	promise_catch_empty	1
 src/core/context/turn-context.ts#assembleTurnContext<anon@4>	catch_empty	1

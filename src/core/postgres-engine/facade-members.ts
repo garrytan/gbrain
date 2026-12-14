@@ -174,6 +174,7 @@ import * as accessTokens from '../engine-sql/access-tokens.ts';
 import * as c1Privacy from '../engine-sql/c1-privacy.ts';
 import * as c1Count from '../engine-sql/c1-count.ts';
 import * as healthImpl from '../engine-sql/health.ts';
+import * as sessionStateImpl from '../engine-sql/session-state.ts';
 import * as effectRetryImpl from '../engine-sql/effect-retry.ts';
 import type { OauthClientGrantInsert, OauthTokenRung, TokenByHashCaller } from '../engine-sql/access-credentials.ts';
 import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
@@ -448,6 +449,14 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readLabelGuardTiers(pageId: number) { return c1Privacy.readLabelGuardTiers(this, pageId); }
     countBrainLivePages() { return c1Count.countBrainLivePages(this); }
     async readBrainMaturity() { return this.engineSqlRead(exec => healthImpl.readBrainMaturity(unscopedExecutor(exec, 'search reads: master engine.executeRaw, unscoped'))); }
+    // Session state runs through this engine's executeRaw, as context/session-state.ts did (engine-sql/session-state.ts).
+    upsertSessionState(sourceId: string, clientId: string, sessionId: string, write: sessionStateImpl.SessionStateWrite) { return sessionStateImpl.upsertSessionState(this, sourceId, clientId, sessionId, write); }
+    readSessionCursor(sourceId: string, clientId: string, sessionId: string) { return this.ownRawRead(exec => sessionStateImpl.readSessionCursor(exec, sourceId, clientId, sessionId)); }
+    readDeltaSessionRow(sourceId: string, clientId: string, sessionId: string) { return this.ownRawRead(exec => sessionStateImpl.readDeltaSessionRow(exec, sourceId, clientId, sessionId)); }
+    readCheckpointManifestRow(sourceId: string, clientId: string, sessionId: string) { return this.ownRawRead(exec => sessionStateImpl.readCheckpointManifestRow(exec, sourceId, clientId, sessionId)); }
+    writeCheckpointManifest(sourceId: string, clientId: string, sessionId: string, manifest: readonly unknown[]) { return sessionStateImpl.writeCheckpointManifest(this, sourceId, clientId, sessionId, manifest); }
+    ageOutSessionState(olderThanDays: number) { return sessionStateImpl.ageOutSessionState(this, olderThanDays); }
+    capSessionStatePerClient(maxRowsPerClient: number) { return sessionStateImpl.capSessionStatePerClient(this, maxRowsPerClient); }
     revokeAccessTokensNamed(name: string) { return accessCredentials.revokeAccessTokensNamed(this, name); }
     revokeAccessToken(id: string) { return accessCredentials.revokeAccessToken(this, id); }
     insertOauthClientGrant(row: OauthClientGrantInsert) { return accessCredentials.insertOauthClientGrant(this, row); }

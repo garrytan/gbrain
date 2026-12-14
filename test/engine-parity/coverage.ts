@@ -472,6 +472,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
     'listRestatedPrivateCopies', 'readPendingWriteReceipt', 'listFactsToRetireFromPage', 'readMemberPageWithdrawal',
     'readFactVisibility', 'readReplacementTarget', 'readFactForForget', 'countPageVersionRows',
     'findActiveSingleFact', 'listSingleFactMetadata', 'findActiveUnlinkedFactCopy', 'retireSupersededFact'],
+  // session_state: context_pack, delta and the checkpoint manifest (engine-sql/session-state.ts)
+  session_state: ['upsertSessionState', 'readSessionCursor', 'readDeltaSessionRow', 'readCheckpointManifestRow', 'writeCheckpointManifest', 'ageOutSessionState', 'capSessionStatePerClient'],
 };
 
 /**

@@ -148,6 +148,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'staleLinkRelationshipKeys',
   'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
   'readBrainMaturity',
+  'readSessionCursor', 'readDeltaSessionRow', 'readCheckpointManifestRow',
   // The large-page guard's reads (store-members/large-page.ts).
   'readStoredBodyBytes', 'readPageBodySizes',
   'isFactPurged', 'listWriteGateReceiptsFor',
@@ -710,6 +711,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpoint', 'deleteOpCheckpointPaths',
   'writeOpCheckpointRecords',
   'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease',
+  'upsertSessionState', 'writeCheckpointManifest', 'ageOutSessionState', 'capSessionStatePerClient',
   'acquireCycleLock', 'addCodeEdges', 'addLink', 'addLinksBatch', 'addPageTagsById', 'addSynthesisEvidence',
   'addTag', 'addTakesBatch', 'addTimelineEntriesBatch', 'addTimelineEntry', 'allocateBodyOccurrenceIds',
   'applyDecideReviewQueue', 'applyDecideSweepDeferred', 'applyTransactionSettings', 'bumpPageRetrievals', 'closeOpenLoop',

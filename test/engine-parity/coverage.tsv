@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1562/1734
+# covered: 1569/1741
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -330,6 +330,7 @@
 # part7_facts_exact21: 44/44
 # part7_repair_exact21: 12/12
 # first_day_bindings: 15/15
+# session_state: 7/7
 method	family	covered	parity_cases	legacy_e2e	pglite	postgres	rust
 countActiveConversationFacts	part7b_71a_conversation	yes	1	no	yes	yes	serves
 countConversationFactsOutsideWindows	part7b_71a_conversation	yes	1	no	yes	yes	serves
@@ -1453,7 +1454,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	143	no	yes	yes	serves
+transaction	lifecycle	yes	147	no	yes	yes	serves
 transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -2065,3 +2066,10 @@ readFactVisibility	first_day_bindings	yes	1	no	yes	yes	serves
 readReplacementTarget	first_day_bindings	yes	3	no	yes	yes	serves
 readFactForForget	first_day_bindings	yes	1	no	yes	yes	serves
 countPageVersionRows	first_day_bindings	yes	1	no	yes	yes	serves
+upsertSessionState	session_state	yes	12	no	yes	yes	serves
+readSessionCursor	session_state	yes	9	no	yes	yes	serves
+readDeltaSessionRow	session_state	yes	3	no	yes	yes	serves
+readCheckpointManifestRow	session_state	yes	3	no	yes	yes	serves
+writeCheckpointManifest	session_state	yes	3	no	yes	yes	serves
+ageOutSessionState	session_state	yes	3	no	yes	yes	serves
+capSessionStatePerClient	session_state	yes	6	no	yes	yes	serves
