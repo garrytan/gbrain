@@ -1813,7 +1813,6 @@ src/core/sync-rename-identity.ts#workingTreeHead	catch_empty	1
 src/core/sync-status-report.ts#buildSyncStatusReport	catch_empty	1
 src/core/sync-upstream-rewrite.ts#recordUpstreamBeforeFetch	catch_empty	1
 src/core/sync-upstream-rewrite.ts#settleUpstreamAfterPull	catch_empty	1
-src/core/sync-upstream.ts#recordUpstreamObservation	capability_refusal_swallowed	1
 src/core/sync-upstream.ts#recordUpstreamObservation	catch_empty	1
 src/core/sync.ts#ownsGlobalSyncAnchor	catch_empty	1
 src/core/sync.ts#pruneDir	catch_empty	1

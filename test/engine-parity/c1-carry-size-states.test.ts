@@ -131,13 +131,13 @@ function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
 }
 
 /**
- * The refusals a first sync of a folder swallows on Rust after its size states: the upstream observation
- * (sync-upstream.ts:75), then dedupe's two identity-decision reads, each twice.
+ * The refusals a first sync of a folder swallows on Rust after its size states: dedupe's two identity-decision reads,
+ * each twice. Its upstream observation is recorded (test/engine-parity/c1-carry-upstream-observation.test.ts).
  */
-const FIRST_SYNC_REFUSALS = ['executeRaw: SELECT local_path,last_commit FROM sources WHERE', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions'];
+const FIRST_SYNC_REFUSALS = ['listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions'];
 
 /**
- * The refusals an incremental sync swallows on Rust: the upstream observation and dedupe, as a first sync does. Its
+ * The refusals an incremental sync swallows on Rust: dedupe's, as a first sync does. Its
  * checkpoint loads and pins (test/engine-parity/c1-carry-incremental-sync.test.ts) and its changed file is versioned
  * (test/engine-parity/c1-carry-version-options.test.ts).
  */
@@ -254,8 +254,7 @@ describe('c1 carry: the size-state read of a sync on a brain without managed sto
 });
 
 // Carry alone: the direct and order cases are compared. A first sync reports its size states on Rust (checked in each case) and
-// then swallows refusals: the upstream observation's executeRaw (sync-upstream.ts:75, from commands/sync/perform.ts:151),
-// then dedupe's listIdentityDecisions. The first-sync case ends on the first of them. The incremental run loads and pins
+// then swallows dedupe's listIdentityDecisions refusals. The first-sync case ends on the first of them. The incremental run loads and pins
 // its checkpoint, imports the added page and the changed one and reports its size states, then ends on the same
 // refusals. A size-state read that starts refusing on Rust, or a sync that runs clean, changes
 // this pin.

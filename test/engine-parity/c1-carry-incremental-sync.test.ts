@@ -130,14 +130,13 @@ function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
 }
 
 /**
- * The refusals three syncs of a folder swallow on Rust. Each sync ends with the upstream observation (sync-upstream.ts:75)
- * and dedupe's identity-decision reads: four for a sync that imported pages, two for the third, which finds nothing to
- * import. The second sync's changed files are versioned with the sync's
- * change reason (test/engine-parity/c1-carry-version-options.test.ts).
+ * The refusals three syncs of a folder swallow on Rust: each ends with dedupe's identity-decision reads, four for a
+ * sync that imported pages, two for the third, which finds nothing to import. The second sync's changed files are
+ * versioned with the sync's change reason (test/engine-parity/c1-carry-version-options.test.ts), and each sync records
+ * its upstream observation (test/engine-parity/c1-carry-upstream-observation.test.ts).
  */
-const UPSTREAM = 'executeRaw: SELECT local_path,last_commit FROM sources WHERE';
 const DEDUPE = ['listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions'];
-const SYNC_REFUSALS = [UPSTREAM, ...DEDUPE, UPSTREAM, ...DEDUPE, UPSTREAM, ...DEDUPE.slice(2)];
+const SYNC_REFUSALS = [...DEDUPE, ...DEDUPE, ...DEDUPE.slice(2)];
 
 /** Writes a capped (no cap left) or an open (cap enough) budget on the page; on Rust through the store (module docs). */
 async function budget(engine: BrainEngine, backend: string, slug: string, state: 'capped' | 'open'): Promise<string> {
@@ -222,8 +221,7 @@ describe('c1 carry: the checkpoint of an incremental sync on a brain without man
 
 // Carry alone: the helper case is compared. The sync case checks on Rust that the second sync loads and pins its
 // checkpoint and imports the added and changed files and that the third finds nothing to do, then ends on the refusals
-// named in SYNC_REFUSALS: the upstream observation's executeRaw (sync-upstream.ts:75, from commands/sync/perform.ts:151)
-// and dedupe's listIdentityDecisions. A checkpoint helper that starts refusing on Rust, or a sync that runs
+// named in SYNC_REFUSALS: dedupe's listIdentityDecisions. A checkpoint helper that starts refusing on Rust, or a sync that runs
 // clean, changes this pin.
 test('the Rust arm compares the helper case and stops the sync case where its comment names', () => {
   if (!rustArmRequested()) return;

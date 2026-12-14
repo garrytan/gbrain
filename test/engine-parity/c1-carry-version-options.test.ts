@@ -9,7 +9,8 @@
  *    for a file with no trailer, nothing for a (commit, path) a purge tombstoned, and the newest commit's reason for a
  *    file changed by several commits (which also marks the page's history gap). The versions hold the pre-sync body,
  *    frontmatter, title and tags. A createVersion given a preimage versions the page as read, not the page as stored, at
- *    the revision read; a segmented page's preimage versions its body generation by reference.
+ *    the revision read, also when the snapshot, the page write and the version run in one transaction (the import
+ *    path's order); a segmented page's preimage versions its body generation by reference.
  *  - Regression: on Rust the createVersion store member took `sourceId` only (rust-engine/store-members/versions.ts),
  *    so any other key with a value other than false refused. A sync passes `reason: null` for a file with no trailer, so every changed
  *    file of an incremental sync failed its import and the sync ended blocked_by_failures.
@@ -115,12 +116,11 @@ function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
 }
 
 /**
- * The refusals two syncs of a folder swallow on Rust: each ends with the upstream observation (sync-upstream.ts:75)
- * and dedupe's two identity-decision reads, each twice (test/engine-parity/c1-carry-incremental-sync.test.ts).
+ * The refusals two syncs of a folder swallow on Rust: each ends with dedupe's two identity-decision reads, each twice
+ * (test/engine-parity/c1-carry-incremental-sync.test.ts).
  */
-const UPSTREAM = 'executeRaw: SELECT local_path,last_commit FROM sources WHERE';
 const DEDUPE = ['listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions'];
-const SYNC_REFUSALS = [UPSTREAM, ...DEDUPE, UPSTREAM, ...DEDUPE];
+const SYNC_REFUSALS = [...DEDUPE, ...DEDUPE];
 
 /** A version as every arm reports it: without its ids, snapshot time and revision token (each arm mints its own). */
 function view(v: PageVersion): Record<string, unknown> {
@@ -204,6 +204,33 @@ describe('c1 carry: createVersion options from a sync and from a page read', () 
     return seen;
   }));
 
+  parityTest('createVersion with a preimage read before a putPage in the same transaction versions the page as read', { methods: ['putPage', 'readPageSnapshot', 'createVersion', 'getVersions'] }, async (raw) => guarded(async () => {
+    // The import path's shape (import-file.ts pipelined apply): read the snapshot, write the page, then version the read state, in one transaction.
+    const errors: Refusal[] = [];
+    const engine = strict(raw, errors);
+    await engine.putPage('notes/tx', { type: 'note', title: 'Before', compiled_truth: 'Body before.', timeline: '', frontmatter: { status: 'before' } });
+    const { read, ...inside } = await engine.transaction(async (tx) => {
+      const preimage = await tx.readPageSnapshot('notes/tx');
+      await tx.putPage('notes/tx', { type: 'note', title: 'After', compiled_truth: 'Body after.', timeline: '', frontmatter: { status: 'after' } });
+      const created = await tx.createVersion('notes/tx', { preimage: preimage!, reason: 'Rewritten in one go', historyGap: false });
+      const stored = await tx.readPageSnapshot('notes/tx');
+      return { revisionRead: created.knowledge_revision === preimage!.revision, storedMoved: stored!.revision !== preimage!.revision, created: view(created), read: preimage!.revision };
+    });
+    // The stored version carries the revision read, too (view() hides the token itself).
+    const [listedRow] = await engine.getVersions('notes/tx');
+    expect(listedRow!.knowledge_revision).toBe(read);
+    const seen = { inside, versions: await versions(engine, 'notes/tx'), live: (await engine.getPage('notes/tx'))?.compiled_truth ?? null };
+    expect(errors.map(e => e.at)).toEqual([]);
+    expect(seen).toEqual({
+      inside: { revisionRead: true, storedMoved: true,
+        created: expect.objectContaining({ compiled_truth: 'Body before.', title: 'Before', frontmatter: { status: 'before' }, change_reason: 'Rewritten in one go' }) },
+      versions: [{ compiled_truth: 'Body before.', frontmatter: { status: 'before' }, timeline: '', title: 'Before', type: 'note', tags: [],
+        is_deleted: false, source_path: null, replaced_because: 'Rewritten in one go', valid_from: null, valid_until: null, revision: 'uuid' }],
+      live: 'Body after.',
+    });
+    return seen;
+  }));
+
   parityTest('createVersion with a segmented page\'s preimage versions its body generation by reference', { methods: ['createSegmentedPageShell', 'flipBodyGeneration', 'readPageSnapshot', 'createVersion', 'getVersions', 'getPage'] }, async (raw) => guarded(async () => {
     const errors: Refusal[] = [];
     const engine = strict(raw, errors);
@@ -237,11 +264,10 @@ describe('c1 carry: createVersion options from a sync and from a page read', () 
   }));
 });
 
-// Carry alone: both preimage cases are compared. The sync case checks the versions on every arm against one literal,
-// then on Rust ends on the refusals named in SYNC_REFUSALS (the upstream observation's executeRaw and dedupe's
-// listIdentityDecisions). A createVersion option that starts refusing again, or a sync that runs clean, changes this pin.
+// Carry alone: the three preimage cases are compared. The sync case checks the versions on every arm against one literal,
+// then on Rust ends on the refusals named in SYNC_REFUSALS (dedupe's listIdentityDecisions). A createVersion option that starts refusing again, or a sync that runs clean, changes this pin.
 test('the Rust arm compares the preimage cases and stops the sync case where its comment names', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-version-options.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 1, diverged: 0 });
 });

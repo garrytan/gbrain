@@ -252,10 +252,10 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
     };
     expect(result.title).toBe('Alpha');
     expect(result.anchor).toEqual({ path: true, commit: true, synced: true, chunker: true });
-    // On Rust the sync swallows exactly these refusals after its imports (the upstream observation, then dedupe); the
+    // On Rust the sync swallows exactly these refusals after its imports (dedupe; the upstream observation is recorded); the
     // case ends on the first. Any other, or an earlier one, fails as an ordinary failure.
     if (errors.length > 0) {
-      expect(errors.map(e => e.at)).toEqual(['executeRaw: SELECT local_path,last_commit FROM sources WHERE', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions']);
+      expect(errors.map(e => e.at)).toEqual(['listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions']);
       checked.add(errors[0]!.error as object);
       throw errors[0]!.error;
     }
@@ -316,9 +316,8 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
 });
 
 // Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane), and the sync passes the
-// anchor, hold, folder-rule store and size-state reads, imports the page and stamps its anchors, and stops next on the
-// upstream observation's executeRaw (sync-upstream.ts:75, from sync/perform.ts:151), which the sync swallows; dedupe's
-// listIdentityDecisions refuses after it. The partway-attach case, the anchor
+// anchor, hold, folder-rule store and size-state reads, imports the page, stamps its anchors and records its upstream
+// observation, and stops next on dedupe's listIdentityDecisions, which the sync swallows. The partway-attach case, the anchor
 // helpers case and the anchor path write case are compared, so the attach and the sync anchor members are served. A
 // served case that starts refusing changes this pin.
 test('the Rust arm compares six cases of this file and stops only the sync on a typed refusal', () => {

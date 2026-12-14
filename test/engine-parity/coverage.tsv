@@ -1237,7 +1237,7 @@ readChatUsage	telemetry	yes	4	no	yes	yes	serves
 countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
 renameSource	sources	yes	2	no	yes	yes	serves
 advanceSourceCommit	sources	yes	7	no	yes	yes	serves
-readDoctorSources	sources	yes	7	no	yes	yes	serves
+readDoctorSources	sources	yes	9	no	yes	yes	serves
 listGuestSourceRows	sources	yes	2	no	yes	yes	serves
 listCheckoutRoots	sources	yes	3	no	yes	yes	serves
 listPendingRoster	sources	yes	3	no	yes	yes	serves
@@ -1250,7 +1250,7 @@ readSoleSourceId	sources	yes	2	no	yes	yes	serves
 lockAllSourceRows	sources	yes	1	no	yes	yes	serves
 readSourceChunkerVersion	sources	yes	4	no	yes	yes	serves
 setSourceChunkerVersion	sources	yes	3	no	yes	yes	serves
-writeSourceUpstreamObservation	sources	yes	1	no	yes	yes	serves
+writeSourceUpstreamObservation	sources	yes	3	no	yes	yes	serves
 replaceSearchVectorTriggerFunction	keyword_search	yes	2	no	yes	yes	serves
 backfillSearchVectors	keyword_search	yes	4	no	yes	yes	serves
 ensureFactsKeywordIndex	keyword_search	yes	2	no	yes	yes	serves
@@ -1442,10 +1442,10 @@ transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
 getPage	pages	yes	136	yes	yes	yes	serves
-readPageSnapshot	pages	yes	42	no	yes	yes	serves
+readPageSnapshot	pages	yes	43	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	598	yes	yes	yes	serves
+putPage	pages	yes	599	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1467,8 +1467,8 @@ listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	refuses:pages
 applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	2	yes	yes	yes	serves
 listAllSources	pages	yes	6	no	yes	yes	serves
-updateSourceConfig	pages	yes	19	no	yes	yes	serves
-getSource	pages	yes	25	no	yes	yes	serves
+updateSourceConfig	pages	yes	20	no	yes	yes	serves
+getSource	pages	yes	27	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
 listSourceRoutingRows	pages	no	0	no	-	-	-
@@ -1718,8 +1718,8 @@ readSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 upsertSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 retireSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 deleteRewrittenSegmentDerivations	segmented_body	no	0	no	-	-	-
-createVersion	versions	yes	37	no	yes	yes	serves
-getVersions	versions	yes	26	no	yes	yes	serves
+createVersion	versions	yes	38	no	yes	yes	serves
+getVersions	versions	yes	27	no	yes	yes	serves
 revertToVersion	versions	yes	2	no	yes	yes	serves
 pruneInlineVersionsById	versions	yes	2	no	yes	yes	serves
 countOnboardSignal	stats_ingest	yes	1	no	yes	yes	refuses:health
@@ -1750,9 +1750,9 @@ hasWithdrawnFenceClaim	withdrawal_fence	yes	1	no	yes	yes	serves
 listFactWithdrawalDates	withdrawal_fence	yes	1	no	yes	yes	serves
 readPageTrustForFenceAppend	fence_append_trust	yes	2	no	yes	yes	serves
 restorePageTrust	fence_append_trust	yes	2	no	yes	yes	serves
-readSourceIdAndPath	source_add	yes	16	no	yes	yes	serves
+readSourceIdAndPath	source_add	yes	18	no	yes	yes	serves
 listOtherSourcePaths	source_add	yes	15	no	yes	yes	serves
-insertPathSource	source_add	yes	16	no	yes	yes	serves
+insertPathSource	source_add	yes	18	no	yes	yes	serves
 attachSourceLocalPath	source_add	yes	3	no	yes	yes	serves
 readAddedSourceRow	source_add	yes	6	no	yes	yes	serves
 readClientOpUsageRows	source_add	yes	1	no	yes	yes	serves
