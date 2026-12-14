@@ -7,7 +7,7 @@ import { OperationError, opError, type OperationContext } from '../ops/contract.
 import { validatePageSlug, slugUnderBoundPrefixes } from '../ops/context.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { submissionAuthority, authorizeStoredRequest } from './authority.ts';
-import { currentVerifiedLocalWriter } from './identity.ts';
+import { currentVerifiedLocalWriter, pendingWriterRow } from './identity.ts';
 import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest } from './journal.ts';
 import { assertPersistenceAccepting, waitForWrite, writeResponse } from './service.ts';
 import { digest, requireUuid, sha256, stableJson } from './digest.ts';
@@ -55,8 +55,10 @@ export async function authorizeReconcileGrant(engine: BrainEngine, sourceId: unk
     (grant.slugPrefixes === null || slugUnderBoundPrefixes(grant.slugPrefixes, slug));
   if (!permitted(verified.grant)) throw opError('permission_denied', 'Reconciliation exceeds the original CLI grant.',
     `The CLI writer registration does not grant put_page on ${slug} in '${sourceId}'. Review its grant with the command in fix; widening it is the user's decision.`, { fix: grantFix() });
-  const [writer] = await engine.executeRaw<{ grant_ceiling: LocalGrant; revoked_at: unknown; lane: string }>(
+  const [stored] = await engine.executeRaw<{ grant_ceiling: LocalGrant; revoked_at: unknown; lane: string }>(
     'SELECT grant_ceiling,revoked_at,lane FROM persistence_local_writers WHERE id=$1::uuid', [verified.principal.id]);
+  // LW-1: a writer whose row its first write will insert is read as that row.
+  const writer = stored ?? pendingWriterRow(engine, verified.principal.id);
   if (!writer || writer.revoked_at !== null || writer.lane !== 'cli' || !permitted(writer.grant_ceiling)) {
     throw opError('permission_denied', 'Reconciliation exceeds the current CLI grant.',
       `The current CLI writer registration is revoked or no longer grants put_page on ${slug} in '${sourceId}'. Review it with the command in fix; widening or re-registering it is the user's decision.`, { fix: grantFix() });

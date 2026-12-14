@@ -7,7 +7,7 @@ import type { GBrainConfig } from './config.ts';
 import { redactConnectionInfo } from './audit/redact-connection-info.ts';
 import { redactUrlsInText } from './url-redact.ts';
 import { redactFindings } from './secret-scan.ts';
-import { currentVerifiedLocalWriter } from './persistence/identity.ts';
+import { currentVerifiedLocalWriter, pendingWriterRow } from './persistence/identity.ts';
 import { submissionAuthority, authorizeWrite } from './persistence/authority.ts';
 import type { OperationContext } from './ops/contract.ts';
 import { OperationError, opError } from './ops/contract.ts';
@@ -83,7 +83,8 @@ export async function embedStaleFacts(engine: BrainEngine, opts: EmbedFactsOpts,
   const authorize = async (target: BrainEngine, lock = false) => {
     if (!authority) return;
     await authorizeWrite(target, authority, 'submit_job', '__fact_embeddings__', lock);
-    const writer = await target.readLocalWriterRow(authority.principal.id);
+    // LW-1: a writer whose first write was refused in this process is still pending; its pending grant is read, as master read the row.
+    const writer = await target.readLocalWriterRow(authority.principal.id) ?? pendingWriterRow(target, authority.principal.id);
     if (writer?.grant_ceiling?.slugPrefixes !== null) throw opError('permission_denied', 'Fact backfill requires a current source-wide CLI grant',
       `The current CLI writer registration has slug prefixes, so it cannot repair every fact of source ${opts.sourceId}. Show the grant to the user; replacing it with an unprefixed grant is their decision.`,
       { fix: readFix('Shows the local writer registrations and their grants, read-only.', { argv: ['gbrain', 'auth', 'local-writer', 'list', '--json'] }) });

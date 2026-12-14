@@ -75,8 +75,11 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
       `SELECT scopes,revoked_at FROM access_tokens WHERE id=$1${suffix}`, [principal.id]);
     if (!row || row.revoked_at != null || !hasScope(normalizeTokenScopes(row.scopes) ?? ['read', 'write', 'admin'], 'write')) throw denied();
   } else if (principal.kind === 'local_cli' || principal.kind === 'local_stdio') {
-    const [row] = await ctx.engine.executeRaw<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant }>(
+    const [stored] = await ctx.engine.executeRaw<{ lane: string; revoked_at: unknown; grant_ceiling: LocalGrant }>(
       `SELECT lane,revoked_at,grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid${suffix}`, [principal.id]);
+    // LW-1: a writer whose row its first write will insert reads receipts as that row grants (it owns none yet).
+    const { pendingWriterRow } = await import('../persistence/identity.ts');
+    const row = stored ?? pendingWriterRow(ctx.engine, principal.id);
     const lane = principal.kind === 'local_cli' ? 'cli' : 'stdio';
     if (!row || row.revoked_at != null || row.lane !== lane || (ctx.remote !== false) !== (lane === 'stdio')
       || !stringArray(row.grant_ceiling?.scopes) || !hasScope(row.grant_ceiling.scopes, 'write')

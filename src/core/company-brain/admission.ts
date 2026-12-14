@@ -9,7 +9,7 @@ import { isValidSourceId } from '../source-id.ts';
 import { assertNoOverlappingPath } from '../sources-ops.ts';
 import { checkApprovedSchemaForEngine } from '../schema-pack/engine-resolution.ts';
 import { getWorktreeBinding, managedPersistenceEnabled, readPersistenceBrain } from '../persistence/ownership.ts';
-import { registerLocalWriter, currentVerifiedLocalWriter, hostIdFor } from '../persistence/identity.ts';
+import { registerLocalWriter, currentVerifiedLocalWriter, hostIdFor, unstoredPendingWriters } from '../persistence/identity.ts';
 import { isWriteRequestId } from '../persistence/types.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
 import { topologyTransaction } from '../persistence/topology-transaction.ts';
@@ -207,8 +207,11 @@ export async function checkCompanyBrainDestination(engine: BrainEngine, input: C
       UNION ALL SELECT id::text FROM persistence_local_writers WHERE lane='stdio' AND revoked_at IS NULL
         AND grant_ceiling->'sourceIds' ? '*' AND grant_ceiling->'scopes' ? 'read'
     ) grants`);
+  // LW-1: a stdio writer whose first write was refused in this process is still pending, and can read here; master counted its row.
+  const pending = (await unstoredPendingWriters(engine)).filter(writer => writer.lane === 'stdio'
+    && writer.grant.sourceIds?.includes('*') && writer.grant.scopes?.includes('read')).length;
   return { brainId: input.brainId, databaseId: brain.brain_id, sourceId: input.sourceId, managed: brain.enabled,
-    schemaBinding: checked.binding?.value ?? null, policy: { audience: 'internal', existingBroadGrants: Number(broad?.count ?? 0), grantsUnchanged: true, federated: false },
+    schemaBinding: checked.binding?.value ?? null, policy: { audience: 'internal', existingBroadGrants: Number(broad?.count ?? 0) + pending, grantsUnchanged: true, federated: false },
     planDigest: input.plan.plan_digest, approvedRevision: input.plan.revision.commit };
 }
 
