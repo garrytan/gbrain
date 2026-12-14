@@ -261,6 +261,7 @@ test/engine-parity/c1-public-effect-receipts.test.ts
 test/engine-parity/c1-receipt-access.test.ts
 test/engine-parity/c1-refusal-label.test.ts
 test/engine-parity/c1-remote-links.test.ts
+test/engine-parity/c1-segment-sweep.test.ts
 test/engine-parity/c1-stored-timeline-read.test.ts
 test/engine-parity/c1-take-match.test.ts
 test/engine-parity/c1-timeline-refresh.test.ts

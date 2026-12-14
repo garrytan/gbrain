@@ -1221,16 +1221,13 @@ const SEGMENT_SWEEP_SOURCES_PER_WRITE = 100;
  * segment pays one existence probe.
  */
 export async function sweepSegmentStorage(engine: BrainEngine): Promise<void> {
-  const [row] = await engine.executeRaw<{ present: boolean }>(
-    'SELECT EXISTS (SELECT 1 FROM page_body_stagings) OR EXISTS (SELECT 1 FROM page_segment_texts) AS present');
-  if (!row?.present) return;
+  if (!await engine.hasSegmentStorage()) return;
   if (!await readManagedMode(engine)) { await engine.sweepSegments({ expireStagings: true }); return; }
-  const owned = await engine.executeRaw<{ source_id: string }>(`SELECT s.source_id FROM persistence_source_bindings s
-    JOIN persistence_worktrees w ON w.id=s.worktree_id WHERE w.owner_host_id=$1::uuid AND w.state='active'`, [hostIdFor(engine)]);
+  const owned = (await (await engine.persistenceUpkeepStore()).listOwnedBoundSources(hostIdFor(engine)));
   // Each write declares only its own sources; the native page_body sweep scopes one source, so a Rust brain goes per source.
   const per = engine.kind === 'rust' ? 1 : SEGMENT_SWEEP_SOURCES_PER_WRITE;
   for (let at = 0; at < owned.length; at += per) {
-    const sourceIds = owned.slice(at, at + per).map(row => row.source_id);
+    const sourceIds = owned.slice(at, at + per);
     const writes = await segmentWriteScope(engine, sourceIds);
     await writes(exec => exec.sweepSegments(per === 1 ? { sourceId: sourceIds[0], expireStagings: true } : { sourceIds, expireStagings: true }));
   }
