@@ -13,8 +13,8 @@ import { opError, type AuthInfo, type OperationContext, type OperationError, typ
 
 type TransportCtx = Pick<OperationContext, 'remote' | 'transport'>;
 
-export function rejectDryRun(ctx: OperationContext, params: Record<string, unknown>, tool: string, suggestion: string): void {
-  if (ctx.dryRun || params.dry_run) {
+export function rejectDryRun(ctx: OperationContext, params: Record<string, unknown> | undefined, tool: string, suggestion: string): void {
+  if (ctx.dryRun || params?.dry_run) {
     throw opError('invalid_params', `${tool} does not support dry_run. No changes were made.`, suggestion);
   }
 }

@@ -6,6 +6,7 @@ import { noticeMutePath } from '../src/core/notice-ledger.ts';
 import { FIRST_SESSION_KEY } from '../src/core/onboard/first-session.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { questionSlug } from '../src/core/questions/identity.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { getPin } from '../src/core/questions/store.ts';
 import { buildOperationContext, dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
@@ -110,6 +111,85 @@ for (const kind of testBackends()) {
       test('onboarding_off suggestion', () => check('onboarding_off', {}, () => engine.getConfig(FIRST_SESSION_KEY)));
       test('propose_decide answer', () => check('propose_decide', { signal: 'owe_reply', decision: 'declined' },
         () => engine.getConfig(FIRST_SESSION_KEY)));
+
+      test('remote household, questions, sources, onboarding, and propose previews', async () => {
+        if (!dry_run) return;
+        const refusal = { code: 'invalid_params', message: expect.stringContaining('dry_run') };
+
+        const hBefore = await Promise.all([page('household/money/bill/remote-garden'), candidates()]);
+        const hAdd = await dispatchToolCall(engine, 'household_add', { ...bill, title: 'Remote Garden', dry_run: true }, { sourceId: 'default', transport: 'stdio', remote: true });
+        expect(hAdd.isError).toBe(true);
+        expect(JSON.parse(hAdd.content[0]!.text)).toMatchObject(refusal);
+        expect(await Promise.all([page('household/money/bill/remote-garden'), candidates()])).toEqual(hBefore);
+
+        const { slug: markSlug } = await handleToolCall(engine, 'household_add', { ...bill, title: 'Remote Heating' }) as { slug: string };
+        const mBefore = await Promise.all([page(markSlug), candidates()]);
+        const hMark = await dispatchToolCall(engine, 'household_mark', { slug: markSlug, event: 'paid', on: '2028-04-09', dry_run: true }, { sourceId: 'default', transport: 'stdio', remote: true });
+        expect(hMark.isError).toBe(true);
+        expect(JSON.parse(hMark.content[0]!.text)).toMatchObject(refusal);
+        expect(await Promise.all([page(markSlug), candidates()])).toEqual(mBefore);
+
+        const srcUrl = await dispatchToolCall(engine, 'sources_add', { id: 'remote-seedlings', url: 'https://github.com/example/repo.git', dry_run: true }, {
+          sourceId: 'default', transport: 'http', remote: true, auth: { clientId: 'test-sources', scopes: ['sources_admin'], sourceId: 'default' },
+        });
+        expect(srcUrl.isError).toBe(true);
+        expect(JSON.parse(srcUrl.content[0]!.text)).toMatchObject(refusal);
+        expect(await engine.getSource('remote-seedlings')).toBeNull();
+
+        const srcPath = await dispatchToolCall(engine, 'sources_add', { id: 'remote-path', path: '/tmp/not-allowed', dry_run: true }, {
+          sourceId: 'default', transport: 'http', remote: true, auth: { clientId: 'test-sources', scopes: ['sources_admin'], sourceId: 'default' },
+        });
+        expect(srcPath.isError).toBe(true);
+        expect(JSON.parse(srcPath.content[0]!.text)).toMatchObject({ code: 'invalid_params', message: expect.stringContaining('path is not honored over MCP') });
+
+        const nonOwnerAuth = { clientId: 'member-client', scopes: ['write'], sourceId: 'default', member: 'non-owner-example' };
+        const nonOwnerOnb = await dispatchToolCall(engine, 'onboarding_off', { dry_run: true }, { sourceId: 'default', transport: 'http', remote: true, auth: nonOwnerAuth });
+        expect(nonOwnerOnb.isError).toBe(true);
+        expect(JSON.parse(nonOwnerOnb.content[0]!.text)).toMatchObject({ code: 'onboarding_owner_only' });
+
+        const nonOwnerProp = await dispatchToolCall(engine, 'propose_decide', { signal: 'waiting_on_you', decision: 'declined', dry_run: true }, { sourceId: 'default', transport: 'http', remote: true, auth: nonOwnerAuth });
+        expect(nonOwnerProp.isError).toBe(true);
+        expect(JSON.parse(nonOwnerProp.content[0]!.text)).toMatchObject({ code: 'propose_owner_only' });
+
+        const fsBefore = await engine.getConfig(FIRST_SESSION_KEY);
+        const stdioOnb = await dispatchToolCall(engine, 'onboarding_off', { dry_run: true }, { sourceId: 'default', transport: 'stdio', remote: true });
+        expect(stdioOnb.isError).toBe(true);
+        expect(JSON.parse(stdioOnb.content[0]!.text)).toMatchObject(refusal);
+        const stdioProp = await dispatchToolCall(engine, 'propose_decide', { signal: 'waiting_on_you', decision: 'declined', dry_run: true }, { sourceId: 'default', transport: 'stdio', remote: true });
+        expect(stdioProp.isError).toBe(true);
+        expect(JSON.parse(stdioProp.content[0]!.text)).toMatchObject(refusal);
+        expect(await engine.getConfig(FIRST_SESSION_KEY)).toEqual(fsBefore);
+
+        const restrictedPin = await dispatchToolCall(engine, 'questions_pin', { question: 'Remote restricted question?', defer: true, dry_run: true }, { sourceId: 'default', transport: 'stdio', remote: true });
+        expect(restrictedPin.isError).toBe(true);
+        expect(JSON.parse(restrictedPin.content[0]!.text)).toMatchObject({ code: 'question_owner_only' });
+
+        const prevVis = await engine.getConfig('search.remote_private_pages');
+        await engine.setConfig('search.remote_private_pages', 'visible');
+        __resetPrivateVisibilityCacheForTests();
+        try {
+          const qText = 'Remote visible question?';
+          const qSlug = questionSlug(qText, { source: 'default' });
+          const qPin = await dispatchToolCall(engine, 'questions_pin', { question: qText, defer: true, dry_run: true }, { sourceId: 'default', transport: 'stdio', remote: true });
+          expect(qPin.isError).toBe(true);
+          expect(JSON.parse(qPin.content[0]!.text)).toMatchObject(refusal);
+          expect(await getPin(engine, 'default', qSlug)).toBeNull();
+          expect(await page(qSlug)).toBeNull();
+
+          const unpinQ = 'Remote unpin question?';
+          const unpinSlug = questionSlug(unpinQ, { source: 'default' });
+          await handleToolCall(engine, 'questions_pin', { question: unpinQ, defer: true });
+          const uBefore = await Promise.all([getPin(engine, 'default', unpinSlug), page(unpinSlug)]);
+          const qUnpin = await dispatchToolCall(engine, 'questions_unpin', { id: `default:${unpinSlug}`, dry_run: true }, { sourceId: 'default', transport: 'stdio', remote: true });
+          expect(qUnpin.isError).toBe(true);
+          expect(JSON.parse(qUnpin.content[0]!.text)).toMatchObject(refusal);
+          expect(await Promise.all([getPin(engine, 'default', unpinSlug), page(unpinSlug)])).toEqual(uBefore);
+        } finally {
+          if (prevVis === null) await engine.executeRaw("DELETE FROM config WHERE key = 'search.remote_private_pages'", []);
+          else await engine.setConfig('search.remote_private_pages', prevVis);
+          __resetPrivateVisibilityCacheForTests();
+        }
+      });
     });
   }
 }
