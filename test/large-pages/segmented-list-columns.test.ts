@@ -12,8 +12,13 @@ import { detectAddonTarget } from '../../src/core/rust-engine/addon-target.ts';
 import { openRustBrain, removeBrainDir, rustArmAddonPath, type RustBrainDir } from '../engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = detectAddonTarget() !== null && existsSync(rustArmAddonPath());
-if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
-  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist; run bun run rust:build`);
+// An arm that was asked for never skips: any of the three require flags with no addon is a failed run. The
+// GBRAIN_TEST_REQUIRE_RUST_ADDON reference stays literal (not `process.env[name]`) so the stress gate's skip
+// exemption can read it.
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1'
+  || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1'
+  || process.env.GBRAIN_TEST_RUST_ARM === '1')) {
+  throw new Error(`an addon-requiring arm was set (GBRAIN_TEST_REQUIRE_RUST_ADDON, GBRAIN_TEST_RUST_ADDON_REQUIRED or GBRAIN_TEST_RUST_ARM) but ${rustArmAddonPath()} does not exist; run bun run rust:build`);
 }
 
 const INLINE = { type: 'note', title: 'Inline note', compiled_truth: 'An ordinary inline page.', timeline: '', frontmatter: {} };

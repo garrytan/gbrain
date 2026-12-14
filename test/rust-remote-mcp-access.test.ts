@@ -61,6 +61,7 @@ import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { chunk, installChunks } from './engine-parity/chunk-fixtures.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
@@ -550,6 +551,8 @@ describe('remote MCP access on a Rust engine', () => {
     //    op stops at findPagesByTitles with excludePrivate, which the store does not serve.
     //  - writes: the persistence admission path (src/core/persistence/journal.ts) is raw SQL, which the Rust engine
     //    refuses, so put_page and remember never run end to end (remember's refusal is classified `unavailable`).
+    // The folder rule names alice, so it widens her policy; seeded here so the pin does not hang on test order.
+    await ruleFolder();
     const caller = { transport: 'http', auth: httpAuth('rust', 'bob') };
     const cases: Array<[string, Record<string, unknown>, Record<string, unknown>, string]> = [
       ['search', { query: OPEN.canary, match: 'keyword', fields: 'full', limit: 10 }, { transport: 'http', auth: httpAuth('rust', 'alice') }, 'engine_capability_missing'],
@@ -561,10 +564,21 @@ describe('remote MCP access on a Rust engine', () => {
       expect({ op, errored: errored(out) }).toEqual({ op, errored: true });
       expect({ op, code: codeOf(out) }).toEqual({ op, code });
     }
-    // The search refusal names its member; the same search by a narrowing caller (bob) answers.
+    // The search refusal names its member; the same search by a narrowing caller (bob) answers with the open page,
+    // as the SQL engine does. OPEN's text is installed as a sealed (searchable) projection on both engines first, so
+    // an empty answer cannot pass.
+    for (const engine of [pg, rust] as BrainEngine[]) {
+      await installChunks(engine, OPEN.slug, [chunk(0, `body of Open plan: ${OPEN.canary}`)], { sourceId: SRC_A });
+    }
     const search = { query: OPEN.canary, match: 'keyword', fields: 'full', limit: 10 };
     expect(text(await call(rust, 'search', search, { transport: 'http', auth: httpAuth('rust', 'alice') }))).toContain('member=findPagesByTitles');
-    expect(errored(await call(rust, 'search', search, caller))).toBe(false);
+    const rustBob = await call(rust, 'search', search, caller);
+    const pgBob = await call(pg, 'search', search, { transport: 'http', auth: httpAuth('pglite', 'bob') });
+    expect({ rust: errored(rustBob), pg: errored(pgBob) }).toEqual({ rust: false, pg: false });
+    const slugs = (out: ToolResult) => [...new Set([...text(out).matchAll(/"slug":\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
+    expect(slugs(pgBob)).toEqual([OPEN.slug]);
+    expect(slugs(rustBob)).toEqual(slugs(pgBob));
+    expect(text(rustBob)).toContain(OPEN.canary);
   }, 120_000);
 
   withAddon('get_page answers each remote caller as the SQL engine does: the same page or the same refusal, same keys in the same order', async () => {
