@@ -120,6 +120,9 @@ const refusedMember = (v: unknown): string | null => {
 };
 /** The one retrieval error a refused import leaves: the import's own refusal, on the question it stopped after. */
 const IMPORT_STOP = /^stopped after question 1: the engine refused the import$/;
+/** What a smoke step prints when the engine refuses it on a capability, and what `get` prints for the page the refused import never wrote. */
+const SMOKE_REFUSAL = /^engine_capability_missing: This brain's engine does not support [\w.]+(?: \([^()\n]*\))? yet \(it needs the \w+ capability\), so nothing ran\.$/;
+const PAGE_ABSENT = /^Error \[page_not_found\]: Page not found: [^|\n]+ \| Fix: [^|\n]+ \| Docs: \S+$/;
 const emptyObj = (v: unknown) => !!obj(v) && Object.keys(obj(v)!).length === 0;
 /** What else went wrong in the Rust run whose import was refused on `signature`: its smoke steps after the import may
  * only refuse, and its retrieval must be that one refused import and nothing more (it stopped after question 1 on it,
@@ -129,7 +132,9 @@ function besidesRefusal(rustEngine: Obj | null | undefined, signature: string): 
   const smoke = obj(rustEngine?.import_smoke);
   for (const step of ['get', 'search', 'list']) {
     const st = obj(smoke?.[step]);
-    if (st?.status !== 'refuse') out.push(`Rust import smoke ${step}: ${text(st?.status ?? 'not run', 30)}, not a refusal`);
+    // The producer reports every non-zero exit as `refuse`, so the status alone does not tell a crash from a refusal.
+    const expected = st?.status === 'refuse' && typeof st.detail === 'string' && (SMOKE_REFUSAL.test(st.detail) || (step === 'get' && PAGE_ABSENT.test(st.detail)));
+    if (!expected) out.push(`Rust import smoke ${step} did not fail as a missing capability or an absent page: ${text(st ? `${String(st.status)} ${String(st.detail ?? '')}` : 'not run', 120)}`);
   }
   const l = obj(rustEngine?.lme);
   if (!l) return [...out, 'Rust retrieval did not run beside the refused import'];

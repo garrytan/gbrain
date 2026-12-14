@@ -306,7 +306,7 @@ const importRefusedRun = (detail = ALIAS_REFUSAL): RunFacts => {
   const lme = { questions: 48, answered: 1, errors: 1, first_error: `gbrain import: ${detail.replace(/^.*import refuse: /, '')}`, stopped_early: 'stopped after question 1: the engine refused the import', degraded: {}, arms: {} };
   // The smoke steps after the refused import refuse too, each on a capability of its own (run 49088866317).
   const refuse = { status: 'refuse', detail: "engine_capability_missing: This brain's engine does not support listPages yet (it needs the pages capability), so nothing ran." };
-  const import_smoke = { import: { status: 'refuse', detail: detail.replace(/^.*import refuse: /, '') }, get: refuse, search: refuse, list: refuse };
+  const import_smoke = { import: { status: 'refuse', detail: detail.replace(/^.*import refuse: /, '') }, get: { status: 'refuse', detail: 'Error [page_not_found]: Page not found: people/alice-example | Fix: Check the slug or use --fuzzy | Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#page_not_found' }, search: refuse, list: { status: 'refuse', detail: "engine_capability_missing: This brain's engine does not support listPages (option listColumnsOnly) yet (it needs the pages capability), so nothing ran." } };
   return knownRun({ ...r, rust: { status: 'fail', detail }, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, lme, import_smoke } : e)) });
 };
 /** The body the router wrote for such a run on Dec 11, 12 and 13 (issues 11432, 11503, 11688). */
@@ -461,7 +461,7 @@ describe('engine pre-gate issue routing: one open issue per repeated Rust import
     const withSmoke = (step: string, status: string) => knownRun({
       ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, import_smoke: { ...base.import_smoke, [step]: { status, detail: 'exited with code 139' } } } : e)),
     });
-    for (const [step, status] of [['search', 'fail'], ['get', 'fail'], ['list', 'fail'], ['search', 'pass']] as const) {
+    for (const [step, status] of [['search', 'fail'], ['get', 'fail'], ['list', 'fail'], ['search', 'pass'], ['search', 'refuse'], ['get', 'refuse'], ['list', 'refuse']] as const) {
       const s = issueStore([redIssue(11432, 'open')]);
       const facts = withSmoke(step, status);
       await fileIssue(s.client, facts, 7, REPO);
