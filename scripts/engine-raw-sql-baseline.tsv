@@ -120,7 +120,7 @@ src/commands/doctor/checks/provenance-stamp-drift.ts	execute_raw	1
 src/commands/doctor/checks/purge-mirror.ts	execute_raw	1
 src/commands/doctor/checks/queue-assets.ts	execute_raw	4	+1 #9966: index_audit moved from the module connection sql template (that row removed) to engine.executeRaw, so it runs on the engine doctor was given
 src/commands/doctor/checks/queue-jobs.ts	execute_raw	2
-src/commands/doctor/checks/routing-federation.ts	execute_raw	7
+src/commands/doctor/checks/routing-federation.ts	execute_raw	5
 src/commands/doctor/checks/rows-behind.ts	execute_raw	1
 src/commands/doctor/checks/runtime-build-skew.ts	execute_raw	1
 src/commands/doctor/checks/safe-index.ts	execute_raw	1

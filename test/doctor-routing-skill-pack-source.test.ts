@@ -114,10 +114,12 @@ describe('checkSourceRoutingHealth on a schema without shared skills', () => {
       if (/FROM pages/.test(sql)) return [{ n: '0' }];
       return [{ id: 'skills' }];
     };
-    // The adopted skill-pack read is the typed member: its engine-sql statement over the same executeRaw.
+    // The adopted skill-pack read, the source list and the page count are typed members, with the same answers.
     const preSharedSkills = {
       executeRaw,
       listAdoptedSkillPackSourceIds: () => listAdoptedSkillPackSourceIds(executeRaw as never),
+      listSourceRoutingRows: async () => [{ id: 'skills', local_path: null, archived: false, config: {}, default_has_pages: false }],
+      countSourcePages: async () => 0,
     } as unknown as BrainEngine;
     const r = await checkSourceRoutingHealth(preSharedSkills);
     expect(r.status).toBe('warn');

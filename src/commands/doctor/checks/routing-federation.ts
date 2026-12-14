@@ -25,9 +25,8 @@ export const DCR_PRIVILEGED_SCOPES: ReadonlyArray<string> = Object.freeze(
 /**
  * v0.37.7.0 — Tier 5K source_routing_health (D5 lock: 200-page total cap).
  *
- * On a multi-source brain, sample up to 200 recent pages across all
- * non-default sources (per-source cap = min(50, ceil(200/N))). Warn
- * when:
+ * On a multi-source brain, count each non-default source's pages
+ * (soft-deleted pages included). Warn when:
  *  - A non-default source has zero pages (silent-collapse-to-default
  *    fingerprint from #1167 + #1222).
  *  - The brain repo has a `.gitignore` file but
@@ -40,25 +39,18 @@ export const DCR_PRIVILEGED_SCOPES: ReadonlyArray<string> = Object.freeze(
  * source or its `<source>-owner` twin (#10151): the archive registers it
  * before its first archived day.
  *
- * Cost-bounded: total cap of 200 means a 20-source CEO brain pays
- * 20*10 = 200 selects rather than 20*50 = 1000.
+ * Zero-page sources are listed in id order on every engine.
  */
 export async function checkSourceRoutingHealth(engine: BrainEngine): Promise<Check> {
   try {
-    const sources = await engine.executeRaw<{ id: string }>(
-      `SELECT id FROM sources WHERE id <> 'default'`,
-    );
+    const sources = (await engine.listSourceRoutingRows()).filter(s => s.id !== 'default');
     if (sources.length === 0) {
       return { name: 'source_routing_health', status: 'ok', message: 'Single-source brain (no federation to check)' };
     }
-    const perSourceCap = Math.min(50, Math.ceil(200 / Math.max(1, sources.length)));
     const zeroPageSources: string[] = [];
     for (const s of sources) {
-      const rows = await engine.executeRaw<{ n: string }>(
-        `SELECT COUNT(*)::text AS n FROM pages WHERE source_id = $1 LIMIT $2`,
-        [s.id, perSourceCap],
-      );
-      if (Number(rows[0]?.n ?? 0) === 0) {
+      // Soft-deleted pages count, as before: a source whose pages are all deleted is not empty.
+      if (await engine.countSourcePages(s.id, { includeDeleted: true }) === 0) {
         zeroPageSources.push(s.id);
       }
     }
