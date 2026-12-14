@@ -18,13 +18,13 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import type { SearchOpts, SearchResult } from '../src/core/types.ts';
 import { rescoreReadable } from '../src/core/search/keyword-rescore.ts';
 
-type Call = { query: string; chunkIds: number[]; texts: string[] };
+type Call = { query: string; chunkIds: number[]; texts: string[]; handles?: boolean };
 
 function engineAnswering(scores: Record<number, number>): { engine: BrainEngine; calls: Call[] } {
   const calls: Call[] = [];
   const engine = {
-    async searchKeywordPages(query: string, _opts: SearchOpts | undefined, window: { readable?: { chunkIds: number[]; texts: string[] } }) {
-      calls.push({ query, chunkIds: window.readable!.chunkIds, texts: window.readable!.texts });
+    async searchKeywordPages(query: string, _opts: SearchOpts | undefined, window: { readable?: { chunkIds: number[]; texts: string[]; handles?: boolean } }) {
+      calls.push({ query, chunkIds: window.readable!.chunkIds, texts: window.readable!.texts, handles: window.readable!.handles });
       return window.readable!.chunkIds.filter(id => id in scores).map(id => ({ chunk_id: id, score: scores[id] }) as SearchResult);
     },
   } as unknown as BrainEngine;
@@ -76,6 +76,13 @@ describe('rescoreReadable', () => {
     const out = await rescoreReadable(engine, 'alpha', {}, BEFORE, SHOWN, true);
     expect(calls.map(c => c.chunkIds)).toEqual([[1, 2, 3, 4]]);
     expect(ids(out)).toEqual([[1, 0.9], [2, 0.8], [4, 0.6]]);
+  });
+
+  test('`handles` asks for the handle score of the pages statement, and is not sent otherwise', async () => {
+    const { engine, calls } = engineAnswering({ 1: 1, 2: 0.5, 4: 0.6 });
+    await rescoreReadable(engine, 'alpha', {}, BEFORE, SHOWN, false, true);
+    await rescoreReadable(engine, 'alpha', {}, BEFORE, SHOWN);
+    expect(calls.map(c => c.handles)).toEqual([true, undefined]);
   });
 
   test('opts.rankQuery wins for the replacement read', async () => {

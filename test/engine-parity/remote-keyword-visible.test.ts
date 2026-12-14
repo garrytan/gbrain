@@ -215,6 +215,46 @@ describe('engine parity: searchKeywordPages with readable', () => {
     }));
 });
 
+describe('engine parity: searchKeywordPages with readable and slug handles', () => {
+  // A page a slug handle names scores (1 + rank) * factor over its text, ahead of every text match; `handles` asks the readable
+  // score for that form (the rows of the pages statement), and without it a chunk is scored by its text match alone.
+  parityTest('a page a slug handle names keeps its handle score over the readable text, equal to PGLite',
+    { methods: ['searchKeywordPages', 'getChunks'], timeout: 120_000 }, served(async (engine) => {
+      await seedPage(engine, { slug: 'people/zorblat-example', input: { type: 'person', title: 'Zorblat Example', compiled_truth: 'Public profile text', timeline: '' }, chunks: [chunk(0, 'Public profile text')] });
+      await seedPage(engine, { slug: 'notes/zorblat-mention', input: { type: 'note', title: 'Mention', compiled_truth: 'zorblat-example here', timeline: '' }, chunks: [chunk(0, 'zorblat-example here')] });
+      const idOf = async (slug: string) => (await engine.getChunks(slug))[0]!.id as number;
+      const named = await idOf('people/zorblat-example'), mention = await idOf('notes/zorblat-mention');
+      const slugOf = new Map([[named, 'named'], [mention, 'mention']]);
+      const score = async (query: string, readable: { chunkIds: number[]; texts: string[]; handles?: boolean }, opts?: SearchOpts) =>
+        Object.fromEntries((await engine.searchKeywordPages(query, opts, { limit: 2, readable })).map(r => [slugOf.get(Number(r.chunk_id))!, r.score]));
+      const texts = ['Public profile text', 'zorblat-example here'];
+      const read = { chunkIds: [named, mention], texts };
+      const stored = Object.fromEntries((await engine.searchKeywordPages('zorblat-example', undefined, { limit: 2 })).map(r => [r.slug, r.score]));
+      const value = {
+        stored,
+        withHandles: await score('zorblat-example', { ...read, handles: true }),
+        withoutHandles: await score('zorblat-example', read),
+        boosted: await score('zorblat-example', { ...read, handles: true }, { source_boosts: { 'people/': 1.5 } }),
+        notAHandle: await score('zorblat example', { ...read, handles: true }),
+        quoted: await score('"zorblat-example" OR other', { ...read, handles: true }),
+        excluded: await score('zorblat-example -draft', { ...read, handles: true }),
+      };
+      // The named page's text holds no match, so only the handle arm scores it: (1 + 0) * factor, the score its stored text earns
+      // in the statement, never 0. The plain match stays a text score below 1.
+      expect(value.withHandles.named).toBeGreaterThanOrEqual(1);
+      expect(value.withHandles.named).toBe(value.stored['people/zorblat-example']);
+      expect(value.withHandles.mention).toBeGreaterThan(0);
+      expect(value.withHandles.mention).toBeLessThan(1);
+      expect(value.withoutHandles.named).toBeLessThan(0.001);
+      expect(value.withoutHandles.mention).toBe(value.withHandles.mention);
+      expect(value.boosted.named).toBe(1.5);
+      expect(value.quoted.named).toBe(value.withHandles.named);
+      expect(value.notAHandle.named).toBeLessThan(0.001);
+      expect(value.excluded.named).toBeLessThan(0.001);
+      return value;
+    }));
+});
+
 describe('engine parity: searchKeywordPages edge cases', () => {
   // JavaScript's trim (the SQL statement's emptiness check) keeps U+0085 and drops U+FEFF; a query of only U+0085
   // therefore builds a statement that matches nothing and scores every given chunk 0, on every arm.

@@ -134,8 +134,11 @@ and the paging members' `opts.limit` / `opts.offset` (the `page` window wins). O
 arm does; the other members ignore `visibleKeyword`, as the SQL engines do. `searchTitles` reads `onKeywordIncomplete`.
 `searchKeywordPages` with `page.readable` (`buildKeywordReadableScoreStatement`) scores each given chunk id over its
 given text: the chunk's vector rebuilt with that text, `ts_rank` times the phrase factor times the page's source factor,
-one `{ chunk_id, score }` row per pair whose chunk exists. That statement applies no filter, so it reads only
-`keywordPhrase`, `source_boosts` and `detail`, and the page policy and the safe-chunks rule have no effect on it.
+one `{ chunk_id, score }` row per pair whose chunk exists. With `handles` (the query's slug handles, sent only for the rows
+of the pages statement), a chunk of a page whose slug basename is one of them scores `(1 + ts_rank × phrase) × factor`, the
+handle arm's form, so a page a handle names keeps its direct-match score over the readable text. That statement applies no
+filter, so it reads only `keywordPhrase`, `source_boosts`, `detail` and the handles, and the page policy and the safe-chunks
+rule have no effect on it. Pinned by `tests/keyword_readable_handles.rs`.
 `searchKeywordPages` with `page.witness` (`buildKeywordWitnessStatement`, the hidden citation witness of
 search/evidence.ts) reads one page under every filter the options carry, `excludePrivate` included (with the count's
 caller opt-in): the `text` arm returns `{ chunk_id, chunk_text }` for each admitted text chunk whose vector matches

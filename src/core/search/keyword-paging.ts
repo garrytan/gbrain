@@ -631,7 +631,7 @@ export async function visibleKeywordRows(engine: BrainEngine, query: string, opt
       requestSignal()?.throwIfAborted();
       const batch = await engine.searchKeywordPages(searchQuery, opts, { limit: 256, ...(after ? { after } : {}) });
       // A page's score is re-read over the text this caller can read; a recovered page is scored by the original statement.
-      shown.push(...await rescoreReadable(engine, query, opts, batch, await visible(batch, candidateSuperset), candidateSuperset));
+      shown.push(...await rescoreReadable(engine, query, opts, batch, await visible(batch, candidateSuperset), candidateSuperset, true));
       if (batch.length < 256) return shown;
       const last = batch.at(-1)!;
       after = { score: last.score, page_id: last.page_id };
