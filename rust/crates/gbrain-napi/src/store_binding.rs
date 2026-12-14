@@ -8,13 +8,14 @@
 //!   store codes in the README;
 //! - a call made while the brain is closed rejects with `store_closed`.
 
+use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gbrain_store::{OpenOptions, Store, StoreError};
-use napi::Env;
-use napi::bindgen_prelude::Object;
+use napi::bindgen_prelude::{Object, ToNapiValue};
+use napi::{Env, Status, sys};
 use napi_derive::napi;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -185,7 +186,7 @@ impl Brain {
             let store = store.ok_or_else(|| {
                 TaskError::new(gbrain_store::error::STORE_CLOSED, "the brain is not open")
             })?;
-            call(&store, work)
+            call(&store, work).map(StoreResult)
         })
     }
 
@@ -385,5 +386,143 @@ impl Brain {
             let row = Value::Object(row);
             Ok(if as_list { Value::Array(vec![row]) } else { row })
         })
+    }
+}
+
+/// A returned row or list can push an accepted write origin past napi's JSON depth limit.
+/// Keep the encoded value until conversion succeeds; the store call may already have committed.
+struct StoreResult(Value);
+
+fn is_json_depth_error(status: Status, reason: &str) -> bool {
+    status == Status::InvalidArg && reason == "Exceeded maximum JSON nesting depth"
+}
+
+impl ToNapiValue for StoreResult {
+    unsafe fn to_napi_value(env: sys::napi_env, val: Self) -> napi::Result<sys::napi_value> {
+        // SAFETY: The deferred invokes this conversion on the JS thread with a live environment.
+        match unsafe { <&Value>::to_napi_value(env, &val.0) } {
+            Err(error) if is_json_depth_error(error.status, &error.reason) => {
+                // SAFETY: Still in the same JS callback and handle scope.
+                unsafe { parse_deep_result(env, &val.0) }
+            }
+            result => result,
+        }
+    }
+}
+
+fn fallback_text(value: &Value) -> napi::Result<String> {
+    serde_json::to_string(value)
+        .map_err(|e| napi::Error::from_reason(format!("Could not serialize store result: {e}")))
+}
+
+#[cold]
+unsafe fn parse_deep_result(env: sys::napi_env, value: &Value) -> napi::Result<sys::napi_value> {
+    let text = fallback_text(value)?;
+
+    // SAFETY: `env` is live on the JS thread. Handles stay in this scope, each out pointer
+    // is writable, and the input buffers live through the calls that read them.
+    unsafe {
+        let check = |status: sys::napi_status, operation: &str| -> napi::Result<()> {
+            if status == sys::Status::napi_ok {
+                return Ok(());
+            }
+            // A property getter or JSON.parse may have thrown. Clear any pending exception
+            // before returning the operation's failure so the deferred can reject normally.
+            let mut exception = ptr::null_mut();
+            let cleared = sys::napi_get_and_clear_last_exception(env, &mut exception);
+            if cleared != sys::Status::napi_ok {
+                return Err(napi::Error::new(
+                    Status::from(cleared),
+                    format!("Could not clear exception after {operation} failed"),
+                ));
+            }
+            Err(napi::Error::new(
+                Status::from(status),
+                format!("{operation} failed while converting a deep store result"),
+            ))
+        };
+
+        let mut global = ptr::null_mut();
+        check(
+            sys::napi_get_global(env, &mut global),
+            "Getting the global object",
+        )?;
+        let mut json = ptr::null_mut();
+        check(
+            sys::napi_get_named_property(env, global, c"JSON".as_ptr(), &mut json),
+            "Getting global JSON",
+        )?;
+        let mut parse = ptr::null_mut();
+        check(
+            sys::napi_get_named_property(env, json, c"parse".as_ptr(), &mut parse),
+            "Getting JSON.parse",
+        )?;
+        let mut arg = ptr::null_mut();
+        check(
+            sys::napi_create_string_utf8(env, text.as_ptr().cast(), text.len() as isize, &mut arg),
+            "Creating JSON text",
+        )?;
+        let mut parsed = ptr::null_mut();
+        check(
+            sys::napi_call_function(env, json, parse, 1, &arg, &mut parsed),
+            "JSON.parse",
+        )?;
+
+        // Only an object or array can hit the depth limit. Reject a replaced parser that
+        // returns a primitive instead of silently resolving with text or undefined.
+        let mut kind = 0;
+        check(
+            sys::napi_typeof(env, parsed, &mut kind),
+            "Checking JSON.parse result",
+        )?;
+        if napi::ValueType::from(kind) != napi::ValueType::Object {
+            return Err(napi::Error::from_reason(
+                "JSON.parse did not return an object or array",
+            ));
+        }
+        Ok(parsed)
+    }
+}
+
+#[cfg(test)]
+mod result_tests {
+    use super::{Map, Status, Value, fallback_text, is_json_depth_error};
+
+    #[test]
+    fn only_the_exact_napi_depth_error_triggers_fallback() {
+        let depth = "Exceeded maximum JSON nesting depth";
+        assert!(is_json_depth_error(Status::InvalidArg, depth));
+        assert!(!is_json_depth_error(Status::GenericFailure, depth));
+        assert!(!is_json_depth_error(
+            Status::InvalidArg,
+            "Exceeded maximum JSON value count"
+        ));
+        assert!(!is_json_depth_error(
+            Status::InvalidArg,
+            "Exceeded maximum JSON nesting depth "
+        ));
+    }
+
+    #[test]
+    fn fallback_preserves_deep_origin_bytes_and_row_order() -> napi::Result<()> {
+        for key in ["origin", "$serde_json::private::RawValue"] {
+            let mut inner = Value::from(0);
+            for _ in 1..128 {
+                inner = Value::Array(vec![inner]);
+            }
+            let mut origin = Map::new();
+            origin.insert(key.to_owned(), inner);
+            let mut row = Map::new();
+            row.insert("write_origin".to_owned(), Value::Object(origin));
+            row.insert("id".to_owned(), Value::from(1));
+            let rows = Value::Array(vec![Value::Object(row)]);
+
+            let arrays = format!("{}0{}", "[".repeat(127), "]".repeat(127));
+            assert_eq!(
+                fallback_text(&rows)?,
+                format!(r#"[{{"write_origin":{{"{key}":{arrays}}},"id":1}}]"#)
+            );
+        }
+        Ok(())
     }
 }
