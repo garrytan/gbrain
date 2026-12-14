@@ -1263,8 +1263,8 @@ function inferTitle(filePath?: string): string {
 
   // Extract filename without extension, convert dashes/underscores to spaces
   const parts = filePath.split('/');
-  const filename = parts[parts.length - 1]?.replace(/\.md$/i, '') || 'Untitled';
-  return filename.replace(/[-_]/g, ' ').trim().replace(/\b\w/g, c => c.toUpperCase()) || 'Untitled';
+  const filename = parts[parts.length - 1]?.replace(/\.mdx?$/i, '') || 'Untitled';
+  return filename.replace(/[-_]/g, ' ').trim().replace(/(?<![\p{L}\p{N}])\p{L}/gu, c => c.toUpperCase()) || 'Untitled'; // Unicode word starts, so "über" is "Über", not "üBer"
 }
 
 function inferSlug(filePath?: string): string {
