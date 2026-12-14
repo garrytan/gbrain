@@ -28,6 +28,10 @@ export const WRITE_ERROR_CODES = [
 
 export type WriteErrorCode = typeof WRITE_ERROR_CODES[number];
 
+export const WORKTREE_REFRESH_STATES = [
+  'draining', 'fenced', 'merged', 'syncing', 'recovery_required', 'completed', 'aborted',
+] as const satisfies readonly WorktreeRefreshState[];
+
 export const WRITE_HEALTH_REASONS = ['pending', 'waiting_on_earlier_write', 'database_contention', 'writer_busy',
   'revision_changed_repreparing', 'recovery_required', 'writer_pool_capacity', 'owner_unavailable',
   'writer_lock_unavailable', 'consumer_stopping', 'cause_unknown'] as const;
@@ -114,6 +118,16 @@ export function isWriteDiagnostic(value: unknown): value is WriteDiagnostic {
   return true;
 }
 
+export function isWriteDeferred(value: unknown): value is NonNullable<WriteReceipt['deferred']> {
+  if (!isRecord(value)) return false;
+  if (value.refresh_id !== undefined && (typeof value.refresh_id !== 'string' || !value.refresh_id)) return false;
+  if (value.refresh_state !== undefined && !(WORKTREE_REFRESH_STATES as readonly unknown[]).includes(value.refresh_state)) return false;
+  if (value.refresh_released !== undefined && typeof value.refresh_released !== 'boolean') return false;
+  if (value.refresh_resumed !== undefined && typeof value.refresh_resumed !== 'boolean') return false;
+  if (value.pending_import !== undefined && typeof value.pending_import !== 'boolean') return false;
+  return true;
+}
+
 /** Validate a receipt received over a transport before exposing structured retry information. */
 export function isWriteReceipt(value: unknown): value is WriteReceipt {
   if (!isRecord(value) || !isWriteRequestId(value.request_id)
@@ -128,6 +142,8 @@ export function isWriteReceipt(value: unknown): value is WriteReceipt {
   if (value.created_at !== undefined && typeof value.created_at !== 'string') return false;
   if (value.updated_at !== undefined && typeof value.updated_at !== 'string') return false;
   if (value.diagnostic !== undefined && (!isWriteDiagnostic(value.diagnostic)
+    || isTerminalWriteState(value.state as WriteRequestState))) return false;
+  if (value.deferred !== undefined && (!isWriteDeferred(value.deferred)
     || isTerminalWriteState(value.state as WriteRequestState))) return false;
   if (value.persistence !== undefined) {
     if (!isRecord(value.persistence) || !['filesystem', 'database'].includes(String(value.persistence.mode))) return false;
@@ -171,7 +187,7 @@ export function publicWriteReceipt(receipt: WriteReceipt): WriteReceipt {
     ...(receipt.created_at !== undefined ? { created_at: receipt.created_at } : {}),
     ...(receipt.updated_at !== undefined ? { updated_at: receipt.updated_at } : {}),
     ...(receipt.target !== undefined ? { target: receipt.target } : {}),
-    ...(receipt.deferred !== undefined && !isTerminalWriteState(receipt.state) ? { deferred: {
+    ...(!isTerminalWriteState(receipt.state) && isWriteDeferred(receipt.deferred) ? { deferred: {
       ...(receipt.deferred.refresh_id !== undefined ? { refresh_id: receipt.deferred.refresh_id } : {}),
       ...(receipt.deferred.refresh_state !== undefined ? { refresh_state: receipt.deferred.refresh_state } : {}),
       ...(receipt.deferred.refresh_released !== undefined ? { refresh_released: receipt.deferred.refresh_released } : {}),

@@ -35,17 +35,22 @@ export function matchWriteHealthFacts(pending: WriteRequest[], facts: WriteHealt
   for (const row of pending) {
     const fact = byRoot.get(row.worktree_id ?? `db:${row.source_incarnation}`);
     if (!fact) continue;
-    // #5984 Phase 4.5: a foreground write publishing beside running lane groups (claimed sync jobs) is not waiting on them.
-    const head = row.state === 'queued' ? fact.sequence : row.worktree_id && row.operation !== 'submit_job' ? fact.started_unlaned : fact.started_sequence;
-    const owner = row.worktree_id ? owners.get(row.worktree_id) : undefined;
     const linked = row.state === 'deferred' && row.deferred_refresh_id ? byRefresh.get(row.deferred_refresh_id) : undefined;
+    const refresh = linked?.refresh_state && linked.root === row.worktree_id
+      ? { state: linked.refresh_state, released: linked.refresh_released, resumed: linked.refresh_resumed === true }
+      : undefined;
+    // #5984 Phase 4.5: a foreground write publishing beside running lane groups (claimed sync jobs) is not waiting on them.
+    // GST-6741: a deferred write behind an unreleased refresh waits on the barrier, not an earlier claim; once released
+    // without an import hold, it waits behind fact.sequence like a queued row.
+    const head = refresh?.released === false ? null
+      : row.state === 'queued' || (refresh?.released === true && row.deferred_import_from == null) ? fact.sequence
+      : row.worktree_id && row.operation !== 'submit_job' ? fact.started_unlaned : fact.started_sequence;
+    const owner = row.worktree_id ? owners.get(row.worktree_id) : undefined;
     result.set(row.id, { observed_at, recovery_required: fact.recovery_required,
       owner_unavailable: fact.owner_unavailable,
       inspect_owner: fact.inspect_owner,
       earlier_write: head != null && BigInt(head) < BigInt(row.sequence),
-      ...(linked?.refresh_state && linked.root === row.worktree_id ? {
-        refresh: { state: linked.refresh_state, released: linked.refresh_released, resumed: linked.refresh_resumed === true },
-      } : {}),
+      ...(refresh ? { refresh } : {}),
       ...(owner ? { owner } : {}) });
   }
   return result;

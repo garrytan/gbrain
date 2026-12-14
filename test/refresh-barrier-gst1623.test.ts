@@ -174,7 +174,7 @@ test('polls follow the original deferred write across refresh phases and do not 
   expect(done.diagnostic).toBeUndefined();
 }), 180_000);
 
-test('a poll spanning a refresh takeover sees the resume marker but no holder details', () => each(async f => {
+test('a poll spanning a refresh takeover sees the resume marker while syncing and after completion without holder details', () => each(async f => {
   let row!: WriteRequest;
   await expect(duringRefresh(f, async () => {
     const out = await call(f, 'put_page', { slug: 'notes/adoption', content: page('Adoption', 'One write.') });
@@ -184,11 +184,44 @@ test('a poll spanning a refresh takeover sees the resume marker but no holder de
   })).rejects.toThrow('interrupted during sync');
   const refresh_id = row.deferred_refresh_id;
   if (!refresh_id) throw new Error('Expected a linked refresh');
+  const poll = async () => (await call(f, 'get_write_request', { request_id: row.request_id })).body;
   const snapshot = async () => publicWriteReceipt(receiptFor(row, (await writeHealthFacts(f.engine, [row])).get(row.id)));
-  expect((await snapshot()).deferred).toEqual({ refresh_id, refresh_state: 'syncing', refresh_released: false });
+  expect((await poll()).deferred).toEqual({ refresh_id, refresh_state: 'syncing', refresh_released: false });
+  await f.engine.executeRaw(`UPDATE persistence_worktree_refreshes
+    SET outcome=outcome||jsonb_build_object('holder',jsonb_build_object('host_id',NULL,'hostname','host-example','pid',424242,'started_at','2026-01-01T00:00:00.000Z'),
+      'previous_holder',COALESCE(outcome->'previous_holder',outcome->'holder'))
+    WHERE id=$1::uuid`, [refresh_id]);
+  const midTakeover = await poll();
+  expect(midTakeover.deferred).toEqual({ refresh_id, refresh_state: 'syncing', refresh_released: false, refresh_resumed: true });
+  expect(midTakeover.diagnostic).toMatchObject({ assessment: 'blocked', reason: 'writer_busy' });
+  expect(JSON.stringify(midTakeover)).not.toMatch(/previous_holder|"holder"|host-example|424242/);
   const successor = await refreshWorktree(f.engine, f.alpha);
   expect(successor.recovered).toMatchObject({ refresh_id, status: 'completed' });
-  expect((await snapshot()).deferred).toEqual({ refresh_id, refresh_state: 'completed', refresh_released: true, refresh_resumed: true });
+  const after = await snapshot();
+  expect(after.deferred).toEqual({ refresh_id, refresh_state: 'completed', refresh_released: true, refresh_resumed: true });
+  expect(JSON.stringify(after)).not.toMatch(/previous_holder|"holder"|host-example|424242/);
+  expect((await settle(f, row)).state).toBe('committed');
+}), 180_000);
+
+test('a poll after an aborted refresh reports refresh_released true and drops writer_busy', () => each(async f => {
+  let row!: WriteRequest;
+  await expect(duringRefresh(f, async () => {
+    const out = await call(f, 'put_page', { slug: 'notes/aborted-refresh', content: page('Aborted', 'One write.') });
+    row = await requestRow(f, out.body.request_id);
+    await disposePersistenceConsumer(f.engine);
+  }, undefined, async point => {
+    if (point === 'fenced') throw new Error('interrupted before merge');
+  })).rejects.toThrow('interrupted before merge');
+  const refresh_id = row.deferred_refresh_id;
+  if (!refresh_id) throw new Error('Expected a linked refresh');
+  const resumed = await refreshWorktree(f.engine, f.alpha, { resume: true });
+  expect(resumed).toMatchObject({ status: 'abandoned', refresh_id });
+  const afterAbort = (await call(f, 'get_write_request', { request_id: row.request_id })).body;
+  expect(afterAbort).toMatchObject({
+    state: 'queued',
+    deferred: { refresh_id, refresh_state: 'aborted', refresh_released: true },
+    diagnostic: { assessment: 'pending', reason: 'pending' },
+  });
   expect((await settle(f, row)).state).toBe('committed');
 }), 180_000);
 
