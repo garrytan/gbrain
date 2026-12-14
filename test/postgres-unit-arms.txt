@@ -237,6 +237,7 @@ test/engine-parity/c1-carry-telemetry.test.ts
 test/engine-parity/c1-carry-timeline-bytes.test.ts
 test/engine-parity/c1-carry-timeline-retract.test.ts
 test/engine-parity/c1-carry-trust-reads.test.ts
+test/engine-parity/c1-carry-version-options.test.ts
 test/engine-parity/c1-carry-world-slot-rows.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-doctor-served-routes.test.ts

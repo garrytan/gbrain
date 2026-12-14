@@ -137,11 +137,11 @@ function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
 const FIRST_SYNC_REFUSALS = ['executeRaw: SELECT local_path,last_commit FROM sources WHERE', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions'];
 
 /**
- * The refusals an incremental sync swallows on Rust: the changed file's createVersion with the sync's change reason
- * (the Rust store member refuses the `reason` option), which fails that file's import, then the upstream observation
- * and dedupe. Its checkpoint loads and pins (test/engine-parity/c1-carry-incremental-sync.test.ts).
+ * The refusals an incremental sync swallows on Rust: the upstream observation and dedupe, as a first sync does. Its
+ * checkpoint loads and pins (test/engine-parity/c1-carry-incremental-sync.test.ts) and its changed file is versioned
+ * (test/engine-parity/c1-carry-version-options.test.ts).
  */
-const INCREMENTAL_REFUSALS = ['createVersion: alpha', 'transaction', 'executeRaw: SELECT local_path,last_commit FROM sources WHERE', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions'];
+const INCREMENTAL_REFUSALS = FIRST_SYNC_REFUSALS;
 
 describe('c1 carry: the size-state read of a sync on a brain without managed storage', () => {
   parityTest('a first sync of an added folder reports its embed_skip pages and leaves the ordinary page out', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'readSourceSyncAnchor', 'advanceSourceCommit', 'readPageSizeRows', 'getPage'] }, async (raw, backend) => guarded(async () => {
@@ -171,12 +171,11 @@ describe('c1 carry: the size-state read of a sync on a brain without managed sto
     const mark = errors.length;
     const second = await sync(engine, 'notes');
     const skip = (await engine.getPage('skip', { sourceId: 'notes' }))?.title ?? null;
-    // Every arm imports the added embed_skip page. On Rust the changed alpha.md stops at createVersion
-    // (INCREMENTAL_REFUSALS); a sync blocked by a failed file reports no size states, so the case ends on the first
-    // refusal of that run before its size states.
+    // Every arm imports the added embed_skip page and the changed alpha.md and reports the size states; on Rust the case
+    // then ends on the refusals of the sync's best-effort steps (INCREMENTAL_REFUSALS).
     expect(skip).toBe('Skip');
-    const result = endOn(errors.slice(mark), INCREMENTAL_REFUSALS, { first, second, skip });
     expect(second.size_states).toEqual({ total: 1, pages: [skipped('skip', 'operator_marker', bodyBytes(SKIP))] });
+    const result = endOn(errors.slice(mark), INCREMENTAL_REFUSALS, { first, second, skip });
     return endOn(errors, FIRST_SYNC_REFUSALS, result);
   }));
 
@@ -257,8 +256,8 @@ describe('c1 carry: the size-state read of a sync on a brain without managed sto
 // Carry alone: the direct and order cases are compared. A first sync reports its size states on Rust (checked in each case) and
 // then swallows refusals: the upstream observation's executeRaw (sync-upstream.ts:75, from commands/sync/perform.ts:151),
 // then dedupe's listIdentityDecisions. The first-sync case ends on the first of them. The incremental run loads and pins
-// its checkpoint and imports the added page, then its changed file stops at createVersion (the `reason` option) and the
-// blocked sync reports no size states; that case ends there. A size-state read that starts refusing on Rust, or a sync that runs clean, changes
+// its checkpoint, imports the added page and the changed one and reports its size states, then ends on the same
+// refusals. A size-state read that starts refusing on Rust, or a sync that runs clean, changes
 // this pin.
 test('the Rust arm compares the direct and order cases and stops each sync where its comment names', () => {
   if (!rustArmRequested()) return;

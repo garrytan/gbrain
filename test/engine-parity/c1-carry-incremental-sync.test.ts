@@ -14,8 +14,8 @@
  *    checkpoint (op-checkpoint.ts:141, swallowed), failed its pin write (:202) and aborted before its import with
  *    "[sync] checkpoint target write failed (pool unavailable)" (commands/sync/sync-run.ts abortUnpersistedPin).
  *  - Rust end: the sync case checks on every arm that the second sync passed its checkpoint and imported the added
- *    file, then ends on the first typed refusal a step swallowed (endOn), so the Rust arm counts it as stopped there
- *    rather than as clean. The changed files still stop at createVersion on Rust (SECOND_REFUSALS, a named limit).
+ *    and changed files, then ends on the first typed refusal a step swallowed (endOn), so the Rust arm counts it as
+ *    stopped there rather than as clean.
  *  - Why existing coverage misses it: the typed checkpoint members are compared directly elsewhere but had no caller;
  *    the incremental sync tests run on PGLite and Postgres only.
  *  - Seam: none for the sync. Real engines and real git checkouts. The capped and open budgets are written through
@@ -130,16 +130,14 @@ function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
 }
 
 /**
- * The refusals two syncs of a folder swallow on Rust. Each sync ends with the upstream observation (sync-upstream.ts:75)
- * and dedupe's two identity-decision reads, each twice. Between them the second sync's changed files stop at
- * createVersion: the import versions an existing page with the sync's change reason, and the Rust store member refuses
- * the `reason` option (rust-engine/store-members/versions.ts), so the import transaction of each file fails.
+ * The refusals three syncs of a folder swallow on Rust. Each sync ends with the upstream observation (sync-upstream.ts:75)
+ * and dedupe's identity-decision reads: four for a sync that imported pages, two for the third, which finds nothing to
+ * import. The second sync's changed files are versioned with the sync's
+ * change reason (test/engine-parity/c1-carry-version-options.test.ts).
  */
 const UPSTREAM = 'executeRaw: SELECT local_path,last_commit FROM sources WHERE';
 const DEDUPE = ['listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions'];
-const SECOND_REFUSALS = [UPSTREAM, ...DEDUPE,
-  'createVersion: open', 'transaction', 'createVersion: capped', 'transaction', 'createVersion: alpha', 'transaction',
-  UPSTREAM, ...DEDUPE];
+const SYNC_REFUSALS = [UPSTREAM, ...DEDUPE, UPSTREAM, ...DEDUPE, UPSTREAM, ...DEDUPE.slice(2)];
 
 /** Writes a capped (no cap left) or an open (cap enough) budget on the page; on Rust through the store (module docs). */
 async function budget(engine: BrainEngine, backend: string, slug: string, state: 'capped' | 'open'): Promise<string> {
@@ -167,8 +165,8 @@ describe('c1 carry: the checkpoint of an incremental sync on a brain without man
     });
     const second = await sync(engine, 'notes');
     const body = async (slug: string) => (await engine.getPage(slug, { sourceId: 'notes' }))?.compiled_truth ?? null;
-    // Every arm loads and pins the checkpoint and imports the added file. On Rust the changed files then stop at
-    // createVersion (the store member refuses its `reason` option), so the case ends there (named in SECOND_REFUSALS).
+    // Every arm loads and pins the checkpoint, imports the added file and versions the changed ones. On Rust the case
+    // ends on the refusals of the syncs' best-effort steps (SYNC_REFUSALS), after every check.
     expect(errors.map(e => e.at)).not.toContain('readOpCheckpointKeys');
     expect(errors.map(e => e.at)).not.toContain('writeOpCheckpointKeys');
     expect({ first, budgets, skip: await body('skip') }).toEqual({
@@ -176,7 +174,6 @@ describe('c1 carry: the checkpoint of an incremental sync on a brain without man
       budgets: { capped: 'capped', open: 'open' },
       skip: 'Skip note body about gadgets.',
     });
-    endOn(errors, SECOND_REFUSALS, null);
     const third = await sync(engine, 'notes');
     const result = { first, budgets, second, third, alpha: await body('alpha'), skip: await body('skip'), capped: await body('capped'), open: await body('open') };
     expect(result).toEqual({
@@ -189,7 +186,7 @@ describe('c1 carry: the checkpoint of an incremental sync on a brain without man
       capped: 'Capped note body about cranks.',
       open: 'Open note body about winches.',
     });
-    return result;
+    return endOn(errors, SYNC_REFUSALS, result);
   }));
 
   parityTest('the checkpoint helpers load, append, replace and clear an op checkpoint', { methods: ['readOpCheckpointKeys', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpoint', 'deleteOpCheckpointPaths'] }, async (raw) => {
@@ -224,9 +221,9 @@ describe('c1 carry: the checkpoint of an incremental sync on a brain without man
 });
 
 // Carry alone: the helper case is compared. The sync case checks on Rust that the second sync loads and pins its
-// checkpoint and imports the added file, then ends on the refusals named in SECOND_REFUSALS: the upstream observation's
-// executeRaw (sync-upstream.ts:75, from commands/sync/perform.ts:151), dedupe's listIdentityDecisions, and createVersion
-// with a change reason for each changed file. A checkpoint helper that starts refusing on Rust, or a sync that runs
+// checkpoint and imports the added and changed files and that the third finds nothing to do, then ends on the refusals
+// named in SYNC_REFUSALS: the upstream observation's executeRaw (sync-upstream.ts:75, from commands/sync/perform.ts:151)
+// and dedupe's listIdentityDecisions. A checkpoint helper that starts refusing on Rust, or a sync that runs
 // clean, changes this pin.
 test('the Rust arm compares the helper case and stops the sync case where its comment names', () => {
   if (!rustArmRequested()) return;

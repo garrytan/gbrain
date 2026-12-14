@@ -455,7 +455,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/vectors.ts", "f5b59cc6295a914c8926157551035269ae6011d56a154128b29cd81b4b7a7131"],
 
-  ["store-members/versions.ts", "3810e7bb5a76d538e74936e146dc56e3fb8346c28e6bc951a94d19957da8ce26"],
+  ["store-members/versions.ts", "c1ceb7be6662947893d728366387d610a29e3ea946c230d9e1dd163037e6cece"],
 
   ["store-members/volunteer-events.ts", "47ce488f5233299f9e237d53462bb4ed245c9eaf19e18b68df2eabdfbde9d7ec"],
 
