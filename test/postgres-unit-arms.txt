@@ -255,6 +255,7 @@ test/engine-parity/c1-link-effect-states.test.ts
 test/engine-parity/c1-link-endpoints.test.ts
 test/engine-parity/c1-links-rearm.test.ts
 test/engine-parity/c1-live-slug-aliases.test.ts
+test/engine-parity/c1-memory-proposal-upkeep.test.ts
 test/engine-parity/c1-privacy-bindings.test.ts
 test/engine-parity/c1-public-effect-receipts.test.ts
 test/engine-parity/c1-receipt-access.test.ts

@@ -222,6 +222,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listSourceIds',
   'isSourceClaimed',
   'readSourceState',
+  // The memory proposal queue's waiting list (store-members/write-misc.ts): the store keeps no proposals.
+  'listAwaitingMemoryProposals',
   'listQuarantinedSlugs',
   'readReasonPurgeTombstones',
   'readSyncDispatchRow',
@@ -741,6 +743,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'insertTakeGrade', 'deleteTakeGrade', 'revertWaveTakeResolutions', 'unapplyWaveTakeGrades', 'purgeTakeNudgesByWave',
   'insertTakeNudge', 'claimTakeProposal', 'releaseTakeProposalClaim', 'setTakeProposalPromotedRow', 'rejectTakeProposal',
   'insertTakeProposal', 'supersedeStaleTakeProposals', 'deleteTakeProposalTombstones', 'writeOpCheckpointDoc', 'deleteTakeRows',
+  // The memory proposal queue's expiry and purge (store-members/write-misc.ts): the store keeps no proposals.
+  'expireMemoryProposals', 'purgeMemoryProposals',
   // C1 carry writes: purge tombstones, timeline row removal, the import seal and the persistence journal's claim,
   // completion, counters, effects and publication store, which reach Store::write.
   'removeTimelineRows', 'sealImportedPage', 'insertFactPurge', 'insertTakePurge', 'lockPersistenceCounters',

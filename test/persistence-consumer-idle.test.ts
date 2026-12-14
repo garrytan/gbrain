@@ -46,8 +46,10 @@ function counting(target: PGLiteEngine) {
       statements.push(`getConfigValues ${JSON.stringify(keys)}`);
       return obj.getConfigValues(keys);
     };
-    // So are the housekeeping pass's typed reads: the receipt target, the receipt budget, the sweep window and the due-receipt list.
-    if (key === 'readStoredConfigValue' || key === 'readReceiptBudget' || key === 'listReservationsAfter' || key === 'listCompactableReceipts') return (...args: unknown[]) => {
+    // So are the housekeeping pass's typed reads: the receipt target, the receipt budget, the sweep window and the due-receipt list,
+    // and the memory proposal upkeep's expiry, waiting list and purge.
+    if (key === 'readStoredConfigValue' || key === 'readReceiptBudget' || key === 'listReservationsAfter' || key === 'listCompactableReceipts'
+      || key === 'expireMemoryProposals' || key === 'listAwaitingMemoryProposals' || key === 'purgeMemoryProposals') return (...args: unknown[]) => {
       statements.push(`${key} ${JSON.stringify(args)}`);
       return (obj[key] as (...a: unknown[]) => Promise<unknown>)(...args);
     };

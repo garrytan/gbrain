@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "7faf5c358291715fd190f275ce34c6665622dd8161bbb2f857129d8d012ce909"],
 
-  ["members.ts", "d287f865b713f5b562117fa501b5eb7845ab0a67051cadbe2d1add9c7e65f9d2"],
+  ["members.ts", "1b6b602165c8f58e082d43e38ff6dca7a5f2277ad670adf5202801e728e2babf"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -467,7 +467,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/write-guards.ts", "bdf4f2d964ab76a5105145c9e4d3d16655f16cbf67c8071fd20d25349456de75"],
 
-  ["store-members/write-misc.ts", "b998992b71e789e9166960715be76014c7f6e618f615d016668d104e2ff437f5"],
+  ["store-members/write-misc.ts", "35727dac28e356701dfc9e28a7c2a9ef98fdda5d53f73f75a6d3ba0760544d70"],
 
   ["store-members/write-scope.ts", "a3b1efe408218b3f447e74b20ffec06d90f8c8c4ce90f1c4f2f100e138ff7380"],
 

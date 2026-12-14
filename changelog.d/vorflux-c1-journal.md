@@ -25,3 +25,5 @@ On a Rust brain, a write whose preparation runs longer than one claim renewal (1
 Rust brains can now tell whether they serve one person or several: the check reads the brain's access member list through the typed engine member instead of failing on a Rust brain. PGLite and Postgres send the same SQL as before.
 
 On a Rust brain, the facts step after a put now hands the page's extraction to its facts job (or skips it when extraction is off or the page moved on), instead of failing at that step. The step checks the writer's grant, turns on synchronous commit, reads the write request and locks the effect through typed engine members; PGLite and Postgres send the same SQL and parameters as before.
+
+On a Rust brain, the memory proposal upkeep in idle maintenance now runs instead of reporting a failure each pass. A Rust brain never holds a memory proposal (it refuses the writes that make one), so upkeep finds none to expire, list or purge; a copy seeded from another brain refuses upkeep, because the seed does not copy proposals. PGLite and Postgres send the same SQL as before.

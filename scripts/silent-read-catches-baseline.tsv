@@ -1357,7 +1357,6 @@ src/core/persistence/loop-fact-retirement.ts#retireLoopFact	capability_refusal_s
 src/core/persistence/managed-sync-orphans.ts#mirrorOnlyManagedFailures	catch_empty	1
 src/core/persistence/memory-proposals.ts#pendingProposalSummary	capability_refusal_swallowed	1
 src/core/persistence/memory-proposals.ts#readProposalLimits<anon@1>	promise_catch_empty	1
-src/core/persistence/memory-proposals.ts#runMemoryProposalUpkeep	capability_refusal_swallowed	1
 src/core/persistence/page-advisories.ts#similarPagesAdvisory	promise_catch_empty	1
 src/core/persistence/page-append.ts#prepareSegmentedSpliceMutation	promise_catch_empty	1
 src/core/persistence/page-prepare.ts#prepareInlineOrSegmentedMutation<anon@3>	promise_catch_empty	1
