@@ -168,9 +168,10 @@ export function verifyManifests(
   }
   const byShard = new Map<number, ShardManifest>();
   for (const m of manifests) {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return fail('manifest entry is not an object');
     if (m.schema_version !== 1) return fail(`unsupported manifest schema_version ${String(m.schema_version)}`);
     if (m.total_shards !== expectedTotalShards) {
-      return fail(`shard ${m.shard} reports total_shards=${m.total_shards}, expected ${expectedTotalShards}`);
+      return fail(`shard ${String(m.shard)} reports total_shards=${String(m.total_shards)}, expected ${expectedTotalShards}`);
     }
     if (!Number.isInteger(m.shard) || m.shard < 1 || m.shard > expectedTotalShards) {
       return fail(`out-of-range shard index ${String(m.shard)}`);
@@ -188,9 +189,12 @@ export function verifyManifests(
   if (!Number.isInteger(totalLanes) || totalLanes <= 0) {
     return fail(`invalid total_lanes ${String(totalLanes)}`);
   }
-  if (!/^[0-9a-f]{64}$/.test(orderSha256)) {
+  if (typeof orderSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(orderSha256)) {
     return fail(`invalid order_sha256 ${String(orderSha256)}`);
   }
+
+  const isStringIdList = (v: unknown): v is string[] =>
+    Array.isArray(v) && v.every((x) => typeof x === 'string' && x.length > 0);
 
   const allPassed = new Set<string>();
   const mergedDurationsMs: Record<string, number> = {};
@@ -200,14 +204,16 @@ export function verifyManifests(
   for (let s = 1; s <= expectedTotalShards; s++) {
     const m = byShard.get(s)!;
     if (m.total_lanes !== totalLanes) {
-      return fail(`shard ${s} reports total_lanes=${m.total_lanes}, shard 1 reports ${totalLanes}`);
+      return fail(`shard ${s} reports total_lanes=${String(m.total_lanes)}, shard 1 reports ${totalLanes}`);
     }
-    if (m.order_sha256 !== orderSha256) {
-      return fail(`shard ${s} order_sha256 (${m.order_sha256.slice(0, 12)}) differs from shard 1 (${orderSha256.slice(0, 12)})`);
+    if (typeof m.order_sha256 !== 'string' || m.order_sha256 !== orderSha256) {
+      return fail(`shard ${s} order_sha256 (${typeof m.order_sha256 === 'string' ? m.order_sha256.slice(0, 12) : String(m.order_sha256)}) differs from shard 1 (${orderSha256.slice(0, 12)})`);
     }
     if (!Array.isArray(m.failed_ids) || m.failed_ids.length > 0) {
-      return fail(`shard ${s} had ${m.failed_ids?.length ?? 'invalid'} failed lane(s)`);
+      return fail(`shard ${s} had ${Array.isArray(m.failed_ids) ? m.failed_ids.length : 'invalid'} failed lane(s)`);
     }
+    if (!isStringIdList(m.assigned_ids)) return fail(`shard ${s} has invalid assigned_ids`);
+    if (!isStringIdList(m.passed_ids)) return fail(`shard ${s} has invalid passed_ids`);
     const assignedSet = new Set(m.assigned_ids);
     const passedSet = new Set(m.passed_ids);
     if (assignedSet.size !== m.assigned_ids.length) return fail(`shard ${s} has duplicate assigned_ids`);
@@ -223,7 +229,7 @@ export function verifyManifests(
     const wall = Number.isFinite(m.wall_s) && m.wall_s >= 0 ? m.wall_s : 0;
     maxWallS = Math.max(maxWallS, wall);
     sumWallS += wall;
-    if (m.lane_durations_ms && typeof m.lane_durations_ms === 'object') {
+    if (m.lane_durations_ms && typeof m.lane_durations_ms === 'object' && !Array.isArray(m.lane_durations_ms)) {
       for (const [laneName, ms] of Object.entries(m.lane_durations_ms)) {
         if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) {
           mergedDurationsMs[laneName] = Math.round(ms);
@@ -235,9 +241,8 @@ export function verifyManifests(
   if (allPassed.size !== totalLanes) {
     return fail(`union of passed lanes has ${allPassed.size} entries, expected ${totalLanes}`);
   }
-  const padWidth = Math.max(3, String(totalLanes).length);
   for (let i = 1; i <= totalLanes; i++) {
-    const expectedId = String(i).padStart(padWidth, '0');
+    const expectedId = String(i).padStart(3, '0');
     if (!allPassed.has(expectedId)) {
       return fail(`lane id ${expectedId} missing from shard union`);
     }
@@ -358,7 +363,15 @@ if (import.meta.main) {
     };
     if (existsSync(dir)) walk(dir);
     files.sort();
-    const manifests = files.map((f) => JSON.parse(readFileSync(f, 'utf8')) as ShardManifest);
+    const manifests: ShardManifest[] = [];
+    for (const f of files) {
+      try {
+        manifests.push(JSON.parse(readFileSync(f, 'utf8')) as ShardManifest);
+      } catch (err) {
+        console.error(`::error::RUST_ADDON_SHARDS verification failed: invalid JSON in ${f}: ${err instanceof Error ? err.message : String(err)}`);
+        process.exit(1);
+      }
+    }
     const verdict = verifyManifests(manifests, total);
     if (!verdict.ok) {
       console.error(`::error::RUST_ADDON_SHARDS verification failed: ${verdict.reason}`);

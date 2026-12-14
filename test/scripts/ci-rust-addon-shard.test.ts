@@ -5,8 +5,10 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   computeOrderSha256,
+  loadWeightsJson,
   mergeWeights,
   partitionLanes,
+  readPoolEntries,
   verifyManifests,
   type LaneEntry,
   type ShardManifest,
@@ -45,7 +47,55 @@ describe('scripts/ci-rust-addon-shard.ts', () => {
     expect(a.buckets.flat()).toHaveLength(40);
   });
 
-  test('verifyManifests accepts exact 4/4 disjoint cover and rejects missing, duplicate, failed, or mismatched-order shards', () => {
+  test('loadWeightsJson falls back safely on missing, corrupt, non-object, or invalid entries', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rust-shard-weights-'));
+    try {
+      expect(loadWeightsJson(undefined)).toEqual({});
+      expect(loadWeightsJson(join(dir, 'missing.json'))).toEqual({});
+      const badJson = join(dir, 'bad.json');
+      writeFileSync(badJson, '{not-json');
+      expect(loadWeightsJson(badJson)).toEqual({});
+      const arrJson = join(dir, 'arr.json');
+      writeFileSync(arrJson, '[1, 2, 3]');
+      expect(loadWeightsJson(arrJson)).toEqual({});
+      const mixedJson = join(dir, 'mixed.json');
+      writeFileSync(mixedJson, JSON.stringify({ ok: 1200, zero: 0, neg: -5, str: '100', nul: null }));
+      expect(loadWeightsJson(mixedJson)).toEqual({ ok: 1200 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('readPoolEntries and partitionLanes reject empty, duplicate, missing-field, or invalid-shard inputs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rust-shard-pool-err-'));
+    try {
+      const emptyPool = join(dir, 'empty');
+      mkdirSync(emptyPool);
+      writeFileSync(join(emptyPool, 'order.txt'), '\n');
+      expect(() => readPoolEntries(emptyPool)).toThrow('order.txt is empty');
+
+      const dupPool = join(dir, 'dup');
+      mkdirSync(dupPool);
+      writeFileSync(join(dupPool, 'order.txt'), '001\n001\n');
+      writeFileSync(join(dupPool, '001.name'), 'a\n');
+      writeFileSync(join(dupPool, '001.file'), 'test/a.test.ts\n');
+      expect(() => readPoolEntries(dupPool)).toThrow('duplicate lane id 001');
+
+      const blankPool = join(dir, 'blank');
+      mkdirSync(blankPool);
+      writeFileSync(join(blankPool, 'order.txt'), '001\n');
+      writeFileSync(join(blankPool, '001.name'), '\n');
+      writeFileSync(join(blankPool, '001.file'), 'test/a.test.ts\n');
+      expect(() => readPoolEntries(blankPool)).toThrow('missing name or file');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(() => partitionLanes([], 4)).toThrow('cannot partition zero lanes');
+    expect(() => partitionLanes(makeEntries(4), 0)).toThrow('invalid totalShards');
+    expect(() => partitionLanes(makeEntries(4), 1.5)).toThrow('invalid totalShards');
+  });
+
+  test('verifyManifests accepts exact 4/4 disjoint cover and rejects missing, duplicate, failed, mismatched, gapped, or malformed manifests without throwing', () => {
     const entries = makeEntries(12);
     const orderSha256 = computeOrderSha256(entries);
     const { buckets } = partitionLanes(entries, 4, {}, () => 1000);
@@ -87,6 +137,41 @@ describe('scripts/ci-rust-addon-shard.ts', () => {
     dup[0]!.assigned_ids.push(stolen);
     dup[0]!.passed_ids.push(stolen);
     expect(verifyManifests(dup, 4).ok).toBe(false);
+
+    const gapped = mk();
+    gapped[0]!.assigned_ids[0] = '999';
+    gapped[0]!.passed_ids[0] = '999';
+    expect(verifyManifests(gapped, 4).ok).toBe(false);
+
+    // Malformed shapes must return { ok: false }, never throw TypeError.
+    expect(verifyManifests([null as unknown as ShardManifest], 1).ok).toBe(false);
+    const badOrder = mk();
+    (badOrder[1] as unknown as Record<string, unknown>).order_sha256 = null;
+    expect(verifyManifests(badOrder, 4).ok).toBe(false);
+    const badAssigned = mk();
+    (badAssigned[0] as unknown as Record<string, unknown>).assigned_ids = '001';
+    expect(verifyManifests(badAssigned, 4).ok).toBe(false);
+    const badPassedElem = mk();
+    (badPassedElem[0] as unknown as Record<string, unknown>).passed_ids = [123];
+    expect(verifyManifests(badPassedElem, 4).ok).toBe(false);
+
+    // 1000 lanes match bash printf '%03d' ('001'..'999', '1000').
+    const thousand = makeEntries(1000);
+    const tSha = computeOrderSha256(thousand);
+    const { buckets: tBuckets } = partitionLanes(thousand, 4, {}, () => 1000);
+    const tManifests: ShardManifest[] = tBuckets.map((b, idx) => ({
+      schema_version: 1,
+      shard: idx + 1,
+      total_shards: 4,
+      total_lanes: 1000,
+      order_sha256: tSha,
+      assigned_ids: b.map(e => e.id),
+      passed_ids: b.map(e => e.id),
+      failed_ids: [],
+      lane_durations_ms: {},
+      wall_s: 5,
+    }));
+    expect(verifyManifests(tManifests, 4).ok).toBe(true);
   });
 
   test('mergeWeights smooths retained lanes and prunes deleted lanes', () => {
@@ -96,7 +181,7 @@ describe('scripts/ci-rust-addon-shard.ts', () => {
     });
   });
 
-  test('CLI select -> write-manifest -> verify-manifests round-trips end to end', () => {
+  test('CLI select -> write-manifest -> verify-manifests round-trips end to end and exits non-zero on invalid inputs', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rust-shard-cli-'));
     try {
       const pool = join(dir, 'pool');
@@ -133,6 +218,16 @@ describe('scripts/ci-rust-addon-shard.ts', () => {
       expect(existsSync(weightsOut)).toBe(true);
       const saved = JSON.parse(readFileSync(weightsOut, 'utf8')) as Record<string, number>;
       expect(Object.keys(saved)).toHaveLength(10);
+
+      // Corrupt manifest exits 1 cleanly with ::error::.
+      writeFileSync(join(manifests, 'rust-addon-shard-4.json'), '{broken');
+      const badVer = spawnSync(process.execPath, [SCRIPT, 'verify-manifests', '--dir', manifests, '--total', '4'], { encoding: 'utf8' });
+      expect(badVer.status).toBe(1);
+      expect(badVer.stderr).toContain('::error::');
+
+      // Unknown subcommand exits 2.
+      const badCmd = spawnSync(process.execPath, [SCRIPT, 'bogus'], { encoding: 'utf8' });
+      expect(badCmd.status).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

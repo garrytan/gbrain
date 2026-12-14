@@ -3,7 +3,7 @@ name: Rust addon required
 # A required check for the optional Rust engine: every pull request and every push to master builds the Linux x64
 # addon once in rust-addon-prepare (or reuses one built from the same rust/ tree), distributes the compiled .node
 # binary via a run-scoped artifact with SHA-256 verification to K=4 parallel LPT-balanced shards on
-# ubicloud-standard-4-ubuntu-2404, and verifies 100% lane completeness in the required rust-addon-required aggregator:
+# ubicloud-standard-4-ubuntu-2404, and verifies 100% lane completeness in the required rust-addon-required aggregator (ubuntu-latest):
 #   - the files that load the addon and that no other workflow runs (listed in the shard test step), with the
 #     PostgreSQL files run against each shard's service container;
 #   - every test/engine-parity/*.test.ts file with the Rust arm added (GBRAIN_TEST_RUST_ARM=1).
@@ -110,10 +110,11 @@ jobs:
       - name: Upload built addon for this run's shards
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
-          name: rust-addon-binary-${{ github.run_id }}-${{ github.run_attempt }}
+          name: rust-addon-binary-${{ github.run_id }}
           path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
           retention-days: 1
           if-no-files-found: error
+          overwrite: true
       - name: Restore shard timing weights (best effort; deterministic cold fallback when absent)
         continue-on-error: true
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
@@ -138,10 +139,11 @@ jobs:
       - name: Upload frozen shard timing weights
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
-          name: rust-addon-weights-${{ github.run_id }}-${{ github.run_attempt }}
+          name: rust-addon-weights-${{ github.run_id }}
           path: .context/shard-weights/rust-addon-weights.json
           retention-days: 1
           if-no-files-found: error
+          overwrite: true
 
   rust-addon-shard:
     name: rust-addon-shard (${{ matrix.shard }}/4)
@@ -205,12 +207,12 @@ jobs:
       - name: Download built Rust addon from prepare
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
-          name: rust-addon-binary-${{ github.run_id }}-${{ github.run_attempt }}
+          name: rust-addon-binary-${{ github.run_id }}
           path: rust/target/addon
       - name: Download frozen shard timing weights
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
-          name: rust-addon-weights-${{ github.run_id }}-${{ github.run_attempt }}
+          name: rust-addon-weights-${{ github.run_id }}
           path: .context/shard-weights
       - name: Fail when the addon or frozen weights are missing or tampered
         shell: bash
@@ -407,10 +409,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
-          name: rust-addon-shard-manifest-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
+          name: rust-addon-shard-manifest-${{ github.run_id }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/rust-addon-shard-${{ matrix.shard }}.json
           if-no-files-found: ignore
           retention-days: 1
+          overwrite: true
       # A lane that hangs until the step's or the job's timeout never reaches the printout above, so keep every
       # lane's log (<id>.name names the lane of <id>.log). A job timeout cancels the job, hence cancelled().
       - name: Keep the test logs when the shard fails or times out
@@ -421,12 +424,13 @@ jobs:
           path: ${{ runner.temp }}/test-pool/
           if-no-files-found: ignore
           retention-days: 14
+          overwrite: true
 
   rust-addon-required:
     name: rust-addon-required
     needs: [rust-addon-prepare, rust-addon-shard]
     if: always()
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - id: checkout
@@ -436,6 +440,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          sparse-checkout: scripts/ci-rust-addon-shard.ts
+          sparse-checkout-cone-mode: false
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -443,6 +449,8 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          sparse-checkout: scripts/ci-rust-addon-shard.ts
+          sparse-checkout-cone-mode: false
       - name: Confirm the checkout is the commit under review
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -473,13 +481,13 @@ jobs:
       - name: Download shard manifests
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
-          pattern: rust-addon-shard-manifest-${{ github.run_id }}-${{ github.run_attempt }}-*
+          pattern: rust-addon-shard-manifest-${{ github.run_id }}-*
           merge-multiple: true
           path: ${{ runner.temp }}/manifests
       - name: Download frozen shard timing weights
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
-          name: rust-addon-weights-${{ github.run_id }}-${{ github.run_attempt }}
+          name: rust-addon-weights-${{ github.run_id }}
           path: .context/shard-weights
       - name: Verify complete 4-shard disjoint lane coverage
         id: verify
@@ -494,7 +502,7 @@ jobs:
         if: steps.verify.outcome == 'success' && needs.rust-addon-prepare.outputs.engine-hit != 'true' && needs.rust-addon-prepare.outputs.own-hit != 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
-          name: rust-addon-binary-${{ github.run_id }}-${{ github.run_attempt }}
+          name: rust-addon-binary-${{ github.run_id }}
           path: rust/target/addon
       - name: Verify addon sha256 before caching
         if: steps.verify.outcome == 'success' && needs.rust-addon-prepare.outputs.engine-hit != 'true' && needs.rust-addon-prepare.outputs.own-hit != 'true'

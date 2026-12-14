@@ -78,7 +78,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
-          sparse-checkout: scripts/ci-bun-install.ts
+          sparse-checkout: |
+            scripts/ci-bun-install.ts
+            scripts/ci-bounded-run.ts
+          sparse-checkout-cone-mode: false
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -86,7 +89,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 1
-          sparse-checkout: scripts/ci-bun-install.ts
+          sparse-checkout: |
+            scripts/ci-bun-install.ts
+            scripts/ci-bounded-run.ts
+          sparse-checkout-cone-mode: false
       - name: Clone harness-evals at the pin
         if: steps.gate.outputs.run == 'true'
         env:
@@ -106,8 +112,8 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: |
           set -euo pipefail
-          gbrain_base="$(sed -nE 's/^FROM[[:space:]]+(oven/bun:[^[:space:]]+).*/\1/p' "$RUNNER_TEMP/harness-evals/gbrain/Dockerfile" | head -1)"
-          fake_base="$(sed -nE 's/^FROM[[:space:]]+(debian:[^[:space:]]+).*/\1/p' "$RUNNER_TEMP/harness-evals/harnesses/_fake/Dockerfile" | head -1)"
+          gbrain_base="$(sed -nE 's|^FROM[[:space:]]+(oven/bun:[^[:space:]]+).*|\1|p' "$RUNNER_TEMP/harness-evals/gbrain/Dockerfile" | head -1)"
+          fake_base="$(sed -nE 's|^FROM[[:space:]]+(debian:[^[:space:]]+).*|\1|p' "$RUNNER_TEMP/harness-evals/harnesses/_fake/Dockerfile" | head -1)"
           allow='^(oven/bun|debian):[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?$'
           if [[ ! "$gbrain_base" =~ $allow ]] || [[ ! "$fake_base" =~ $allow ]]; then
             echo "::error::unexpected public base image refs: gbrain=${gbrain_base:-<none>} fake=${fake_base:-<none>}"

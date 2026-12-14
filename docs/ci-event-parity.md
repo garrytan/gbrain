@@ -538,7 +538,7 @@ a week, the agent on release duty records it on the CI health issue.
 Ubicloud runners: `rust-addon-prepare` (40-minute limit) restores or builds the Linux x64 addon once and uploads it
 as a run-scoped artifact with its SHA-256 alongside the frozen shard-weight table, `rust-addon-shard` fans the lane
 list across four parallel LPT-balanced shards (25-minute limit each) that verify both digests before running tests,
-and the required `rust-addon-required` aggregator verifies a pairwise-disjoint 100% union across all four shards
+and the required `rust-addon-required` aggregator (`ubuntu-latest`) verifies a pairwise-disjoint 100% union across all four shards
 before saving the addon cache (and updated shard weights on master pushes). Unlike `rust-engine.yml` it has no
 path filter, so a head that does not touch the Rust engine still proves the addon builds and loads. It takes the
 Linux x64 addon `rust-engine.yml` saved for the same `rust/` tree, else the one it saved itself, else it builds

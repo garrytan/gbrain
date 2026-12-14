@@ -1,12 +1,15 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
 
 type Step = { id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
 type Workflow = { jobs: { keyless: { 'runs-on': string; steps: Step[] } } };
 
-const text = readFileSync(join(import.meta.dir, '../../.github/workflows/harness-check.yml'), 'utf8');
+const REPO = join(import.meta.dir, '../..');
+const text = readFileSync(join(REPO, '.github/workflows/harness-check.yml'), 'utf8');
 const wf = load(text) as Workflow;
 const steps = wf.jobs.keyless.steps;
 
@@ -23,12 +26,21 @@ describe('harness-check workflow public base-image cache safety invariants', () 
     }
   });
 
-  test('sparse-checks out only scripts/ci-bun-install.ts on both primary and retry checkouts', () => {
+  test('non-cone sparse-checkout lists scripts/ci-bun-install.ts and every relative import it needs', () => {
     const checkouts = steps.filter(s => s.uses?.startsWith('actions/checkout@'));
     expect(checkouts).toHaveLength(2);
+    const bunInstallSrc = readFileSync(join(REPO, 'scripts/ci-bun-install.ts'), 'utf8');
+    const relImports = [...bunInstallSrc.matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)].map(m => `scripts/${m[1]}`);
+    const requiredFiles = ['scripts/ci-bun-install.ts', ...relImports].sort();
     for (const step of checkouts) {
       expect(step.with?.['fetch-depth']).toBe(1);
-      expect(step.with?.['sparse-checkout']).toBe('scripts/ci-bun-install.ts');
+      expect(step.with?.['sparse-checkout-cone-mode']).toBe(false);
+      const entries = String(step.with?.['sparse-checkout'] ?? '')
+        .split(/\r?\n/)
+        .map(s => s.trim())
+        .filter(Boolean)
+        .sort();
+      expect(entries).toEqual(requiredFiles);
     }
   });
 
@@ -52,12 +64,72 @@ describe('harness-check workflow public base-image cache safety invariants', () 
     const prepStep = steps.find(s => /docker save/.test(s.run ?? ''));
     expect(prepStep).toBeDefined();
     expect(steps.indexOf(prepStep!)).toBeLessThan(buildIdx);
-    // Allowlist ensures only public upstream Docker Hub base images can be saved.
     const resolveStep = steps.find(s => s.id === 'base-images');
     expect(resolveStep).toBeDefined();
     expect(resolveStep!.run).toContain('^(oven/bun|debian):');
     expect(prepStep!.run).not.toContain('harness-eval/gbrain');
     expect(prepStep!.run).not.toContain('harness-eval/fake');
     expect(prepStep!.run).not.toContain('/brains');
+  });
+
+  describe('base-images step executes cleanly on fixture Dockerfiles and rejects non-allowlisted refs', () => {
+    const resolveStep = steps.find(s => s.id === 'base-images')!;
+    const runResolve = (gbrainDockerfile: string, fakeDockerfile: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'harness-base-imgs-'));
+      try {
+        const he = join(dir, 'harness-evals');
+        mkdirSync(join(he, 'gbrain'), { recursive: true });
+        mkdirSync(join(he, 'harnesses', '_fake'), { recursive: true });
+        writeFileSync(join(he, 'gbrain', 'Dockerfile'), gbrainDockerfile);
+        writeFileSync(join(he, 'harnesses', '_fake', 'Dockerfile'), fakeDockerfile);
+        const ghOut = join(dir, 'github-output.txt');
+        writeFileSync(ghOut, '');
+        const res = spawnSync('bash', ['-e', '-c', resolveStep.run!], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: { PATH: process.env.PATH!, RUNNER_TEMP: dir, GITHUB_OUTPUT: ghOut },
+        });
+        const outputs = Object.fromEntries(
+          readFileSync(ghOut, 'utf8')
+            .split(/\r?\n/)
+            .filter(Boolean)
+            .map(line => {
+              const eq = line.indexOf('=');
+              return [line.slice(0, eq), line.slice(eq + 1)];
+            }),
+        );
+        return { status: res.status, stdout: res.stdout, stderr: res.stderr, outputs };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    test('resolves tagged public oven/bun and debian FROM refs and emits a 16-hex hash', () => {
+      const res = runResolve('FROM oven/bun:1.4.4-debian AS base\nRUN echo ok\n', 'FROM debian:bookworm-slim\n');
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.outputs.gbrain_base).toBe('oven/bun:1.4.4-debian');
+      expect(res.outputs.fake_base).toBe('debian:bookworm-slim');
+      expect(res.outputs.hash).toMatch(/^[0-9a-f]{16}$/);
+    });
+
+    test('resolves digest-pinned public oven/bun and debian FROM refs', () => {
+      const d1 = 'a'.repeat(64);
+      const d2 = 'b'.repeat(64);
+      const res = runResolve(`FROM oven/bun:1.4.4-debian@sha256:${d1} AS base\n`, `FROM debian:bookworm-slim@sha256:${d2}\n`);
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.outputs.gbrain_base).toBe(`oven/bun:1.4.4-debian@sha256:${d1}`);
+      expect(res.outputs.fake_base).toBe(`debian:bookworm-slim@sha256:${d2}`);
+    });
+
+    test('rejects private or non-allowlisted registry FROM refs', () => {
+      const res = runResolve('FROM ghcr.io/org/private-image:latest\n', 'FROM debian:bookworm-slim\n');
+      expect(res.status).not.toBe(0);
+      expect(res.stdout + res.stderr).toContain('unexpected public base image refs');
+    });
+
+    test('rejects malformed or missing FROM lines', () => {
+      const res = runResolve('RUN echo no-from\n', 'FROM debian:bookworm-slim\n');
+      expect(res.status).not.toBe(0);
+    });
   });
 });
