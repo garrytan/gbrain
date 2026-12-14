@@ -708,6 +708,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'claimHousekeepingTurn', 'completeHousekeepingTurn',
   'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpoint', 'deleteOpCheckpointPaths',
   'writeOpCheckpointRecords',
+  'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease',
   'acquireCycleLock', 'addCodeEdges', 'addLink', 'addLinksBatch', 'addPageTagsById', 'addSynthesisEvidence',
   'addTag', 'addTakesBatch', 'addTimelineEntriesBatch', 'addTimelineEntry', 'allocateBodyOccurrenceIds',
   'applyDecideReviewQueue', 'applyDecideSweepDeferred', 'applyTransactionSettings', 'bumpPageRetrievals', 'closeOpenLoop',
