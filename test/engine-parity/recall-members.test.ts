@@ -70,6 +70,8 @@ describe('engine parity: the candidate-pool reads of a recall', () => {
     await createSource(engine, backend, 'other');
     const mid = Float32Array.from({ length: 1536 }, (_, i) => (i === 0 ? 0.6 : i === 1 ? 0.8 : 0));
     const far = Float32Array.from({ length: 1536 }, (_, i) => (i === 2 ? 1 : 0));
+    // Cosine 0.5 to the query, below `near`'s 0.6: rows that tie at a limit cut are approximate by design, so no two ranked rows tie.
+    const wide = Float32Array.from({ length: 1536 }, (_, i) => (i === 0 ? 0.5 : i === 1 ? Math.sqrt(0.75) : 0));
     const ids = await remember(engine, [
       { fact: 'same direction', entity_slug: 'people/a', embedding: basisEmbedding(0), embedding_model: 'm1' },
       { fact: 'near', entity_slug: 'people/a', embedding: mid, embedding_model: 'm1' },
@@ -77,7 +79,7 @@ describe('engine parity: the candidate-pool reads of a recall', () => {
       { fact: 'opposite', entity_slug: 'people/a', embedding: Float32Array.from({ length: 1536 }, (_, i) => (i === 0 ? -1 : 0)), embedding_model: 'm1' },
       { fact: 'other model', entity_slug: 'people/a', embedding: basisEmbedding(0), embedding_model: 'm2' },
       { fact: 'no vector', entity_slug: 'people/a' },
-      { fact: 'no entity', embedding: mid, embedding_model: 'm1' },
+      { fact: 'no entity', embedding: wide, embedding_model: 'm1' },
       { fact: 'ended', entity_slug: 'people/a', embedding: basisEmbedding(0), embedding_model: 'm1' },
     ]);
     await engine.expireFact(ids.get('ended')!);
