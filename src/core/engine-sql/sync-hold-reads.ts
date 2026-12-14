@@ -1,9 +1,9 @@
 /**
  * The git sync hold reads persistence/sync-holds.ts readGitSourceHolds, readGitHoldRetryPaths and buildHoldReport ran through
  * `executeRaw` (Rust engine lane 11).
- * The statement text is the caller's, byte for byte (test/engine-sql-caller-raw-sql-pins.test.ts), so PGLite and
- * Postgres answer exactly as before. A Rust brain keeps no hold rows: its git sync path, the only hold writer, refuses
- * (src/core/rust-engine/store-members/persistence.ts).
+ * The statement text is the caller's, byte for byte (test/sync-holds-sql-pin.test.ts), so PGLite and Postgres answer
+ * exactly as before. On a Rust brain the store answers them from its op checkpoint rows
+ * (src/core/rust-engine/store-members/sync-hold-store.ts), so a sync of an added folder reads its holds there.
  */
 import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from './persistence-journal.ts';
 
@@ -22,7 +22,7 @@ export interface GitHoldRecordsQuery { sourceIds?: string[]; runId?: string }
 export const GIT_HOLD_RECORDS_SQL = `SELECT CASE WHEN COALESCE(s.config->>'mirror_read_only','false')='true' THEN jsonb_set(h.completed_keys->0,'{read_only_checkout}','true'::jsonb) ELSE h.completed_keys->0 END AS record FROM op_checkpoints h
     JOIN sources s ON s.id=h.completed_keys->0->>'source_id' AND s.incarnation::text=h.completed_keys->0->>'incarnation'
     WHERE h.op=$1 AND ($2::text[] IS NULL OR s.id=ANY($2::text[])) AND ($3::text IS NULL OR h.completed_keys->0->>'run_id'=$3)
-    ORDER BY s.id COLLATE "C",h.fingerprint COLLATE "C"`;
+    ORDER BY s.id,h.fingerprint`;
 
 /** The hold records of each source's current incarnation, by source id then fingerprint. */
 export function readGitHoldRecords<R = Record<string, unknown>>(exec: HoldRead, opts: GitHoldRecordsQuery = {}): Promise<Array<{ record: R }>> {

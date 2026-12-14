@@ -229,6 +229,7 @@ test/engine-parity/c1-carry-setup-migration.test.ts
 test/engine-parity/c1-carry-sources-add.test.ts
 test/engine-parity/c1-carry-sources-not-readable.test.ts
 test/engine-parity/c1-carry-sweep-reads.test.ts
+test/engine-parity/c1-carry-sync-holds.test.ts
 test/engine-parity/c1-carry-telemetry.test.ts
 test/engine-parity/c1-carry-timeline-bytes.test.ts
 test/engine-parity/c1-carry-timeline-retract.test.ts

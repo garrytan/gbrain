@@ -415,7 +415,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/sweep-reads.ts", "5ae89ed7e1aa31cf7184fa760b75e77830ad00771a100b7efa00e42aeaacaae3"],
 
-  ["store-members/sync-hold-store.ts", "91d9895bfa6c21a5ef36be3db7d75eb248b240f1cf010810f77f4dcd6863584b"],
+  ["store-members/sync-hold-store.ts", "d6427b65b1367830c04d7bcfd56c80f6b67090bb35fd320df86260b6a2cbb978"],
 
   ["store-members/sync-run-reads.ts", "f8fe8510542dfa4467fad2346ce0a7a895eaaf9231f0008286ee1e89104c8f59"],
 

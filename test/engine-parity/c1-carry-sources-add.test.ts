@@ -281,7 +281,7 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
 });
 
 // Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane), and the sync passes the
-// anchor reads and stops next at readGitSourceHolds (persistence/sync-holds.ts:566). The partway-attach case, the anchor
+// anchor and hold reads and stops next at readAccessStore (access/policy.ts:92). The partway-attach case, the anchor
 // helpers case and the anchor path write case are compared, so the attach and the sync anchor members are served. A
 // served case that starts refusing changes this pin.
 test('the Rust arm compares six cases of this file and stops only the sync on a typed refusal', () => {

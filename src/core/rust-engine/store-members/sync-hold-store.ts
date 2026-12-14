@@ -182,7 +182,7 @@ export const writeSyncPassRow: StoreMember<[sourceId: string, incarnation: strin
     return false;
   };
 
-/** The current-incarnation hold rows naming these page ids, each with its page's revision (any source, deleted too). */
+/** The hold records of each source's current incarnation (only `sourceIds`, only `runId`'s when given), by source id then fingerprint, marked `read_only_checkout` on a read-only mirror. */
 export const readGitHoldRecords: StoreMember<[opts?: GitHoldRecordsQuery], Array<{ record: never }>> = async (brain, opts = {}) => {
   const member = 'readGitHoldRecords';
   const sources = await liveSources(brain, member);
