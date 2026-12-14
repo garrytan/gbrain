@@ -476,4 +476,25 @@ describe('engine pre-gate issue routing: one open issue per repeated Rust import
     const filed = await fileIssue(hung, importRefusedRun(), 7, REPO, false, 20);
     expect({ action: filed.action, created: s.created().length, commented: s.commented() }).toEqual({ action: 'create', created: 1, commented: [] });
   });
+
+  test('a comment on the open tracker that never answers opens the run its own issue within the lookup limit', async () => {
+    // Without a limit the nightly issue job runs into its own timeout and files nothing, so a red night goes silent.
+    const s = issueStore([redIssue(11432, 'open')]);
+    const stalled: GitHubClient = { request: (m, p, b) => (m === 'POST' && p.endsWith('/comments') ? new Promise<never>(() => {}) : s.client.request(m, p, b)) };
+    const started = performance.now();
+    const filed = await fileIssue(stalled, importRefusedRun(), 7, REPO, false, 20);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect({ action: filed.action, created: s.created().length, touched: s.patched() }).toEqual({ action: 'create', created: 1, touched: [] });
+  }, 2000);
+
+  test('a tracker listing or re-read that fails opens the run its own issue', async () => {
+    const listing = issueStore([redIssue(11432, 'open')]);
+    const noList: GitHubClient = { request: (m, p, b) => (m === 'GET' && p.includes('labels=engine-pregate') ? Promise.reject(new Error('502 Bad Gateway')) : listing.client.request(m, p, b)) };
+    expect((await fileIssue(noList, importRefusedRun(), 7, REPO)).action).toBe('create');
+    expect({ created: listing.created().length, commented: listing.commented() }).toEqual({ created: 1, commented: [] });
+    const reread = issueStore([redIssue(11432, 'open')]);
+    const noReread: GitHubClient = { request: (m, p, b) => (m === 'GET' && p.endsWith('/issues/11432') ? Promise.reject(new Error('502 Bad Gateway')) : reread.client.request(m, p, b)) };
+    expect((await fileIssue(noReread, importRefusedRun(), 8, REPO)).action).toBe('create');
+    expect({ created: reread.created().length, commented: reread.commented() }).toEqual({ created: 1, commented: [] });
+  });
 });
