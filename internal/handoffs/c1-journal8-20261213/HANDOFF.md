@@ -78,4 +78,4 @@ both refuse executeRaw on the Rust brain (`evidence/step2/probes/`). RETRY_TRACK
 
 Worktree `/code/wt-c1-journal`; addon `/var/tmp/addons/gbrain_engine.11542af2.node`; Postgres 17 on 127.0.0.1:55432
 (socket /var/tmp/pg); DBs gbrain_test, gbrain_test_g0..g3, gbrain_test_mut. Runners use old-machine paths: fix ROOT and
-addon paths. Compactions in lane 8: 4 (rotation due at this checkpoint).
+addon paths. Compactions in lane 8: 5 (4 at the start of the step 2 segment; rotation due at this checkpoint).
