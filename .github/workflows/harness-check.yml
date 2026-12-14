@@ -220,15 +220,20 @@ jobs:
               + ([ (.evidence.scoped.trial.calls // [])[]
                    | select((.source_ids_requested == null) and (.outcome == "ok") and (.tool == "gbrain.search" or .tool == "gbrain.query"))
                    | ((.sources // []) - ($g[.grant // ""] // [])) | length ] | add // 0)' "$check")
-          scoped=$(jq -r 'if .evidence.scoped == null then "absent" elif .evidence.scoped.probe == null then "probe missing" else "present" end' "$check")
+          scoped=$(jq -r 'if .evidence.scoped == null then "absent" elif .evidence.scoped.probe == null then "probe missing" elif .evidence.scoped.trial == null then "trial missing" else "present" end' "$check")
+          missing_brain=$(jq -r '[(.failures // [])[], (.evidence.scoped.probe_error // empty), (.evidence.scoped.trial.error // empty)] | map(select(test("missing brain|keyword-keyless"; "i"))) | length' "$check")
           fails=$(jq -r '.failures | length' "$check")
           passed=$(jq -r '.passed | length' "$check")
           diffs=$(jq -r '.pin_diffs | length' "$check")
-          echo "harness-check: cross-scope pages $cross (scoped evidence $scoped); $passed assertion(s) passed, $fails failed (warnings), $diffs pin diff(s)"
+          echo "harness-check: cross-scope pages $cross (scoped evidence $scoped, missing-brain errors $missing_brain); $passed assertion(s) passed, $fails failed (warnings), $diffs pin diff(s)"
           jq -r '.failures[]' "$check" | while IFS= read -r line; do echo "::warning::$line"; done
           jq -r '.pin_diffs[]' "$check" | while IFS= read -r line; do echo "::notice::PIN DIFF: $line"; done
+          if [ "$missing_brain" != 0 ]; then
+            echo "::error::harness-check: $missing_brain missing-brain guard error(s) under --target keyword-keyless; rebuild with --target keyword or fix the omitted-brain reference"
+            exit 1
+          fi
           if [ "$scoped" != present ]; then
-            echo "::error::harness-check: the scoped probe did not run, so the cross-scope count is not a measurement"
+            echo "::error::harness-check: scoped evidence is $scoped, so the cross-scope count is not a complete measurement"
             exit 1
           fi
           if [ "$cross" != 0 ]; then
