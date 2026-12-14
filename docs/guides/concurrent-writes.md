@@ -364,8 +364,8 @@ timestamp; it does not claim that a cached row is current.
 
 | Observation | Recommended polling |
 | --- | ---: |
-| No known blocker, younger than 30 seconds | 1 second |
-| No known blocker, 30 seconds to under 2 minutes | 5 seconds |
+| No known blocker or unreleased refresh wait, younger than 30 seconds | 1 second |
+| No known blocker or unreleased refresh wait, 30 seconds to under 2 minutes | 5 seconds |
 | Ordinary contention or an earlier write | 5 seconds |
 | At least 2 minutes old, or an operator-required blocker | 30 seconds; inspect the existing owner |
 
@@ -378,7 +378,9 @@ and pool-capacity reasons can require inspection without granting repair authori
 
 For a `queued` receipt with `deferred.refresh_id`, poll the original request.
 When the linked refresh can be read, `deferred.refresh_state` shows its phase
-and `deferred.refresh_released` says whether that barrier has lifted.
+(`draining`, `fenced`, `merged`, `syncing`, `recovery_required`, `completed`,
+or `aborted`) and `deferred.refresh_released` says whether that barrier has
+lifted.
 `deferred.refresh_resumed: true` means a resume attempt was recorded, even
 if the phase stayed `syncing`. It does not guarantee success. An
 unreleased refresh can report `blocked` / `writer_busy` even after two minutes.
