@@ -34,7 +34,7 @@
  */
 
 import { formatUsdAmount } from './format-usd.ts';
-import { priceChatUsage, uncachedTokens, type CacheWriteTtl } from './chat-pricing.ts';
+import { hasCacheWriteTokens, priceChatUsage, uncachedTokens, type CacheWriteTtl } from './chat-pricing.ts';
 import { mkdirSync, appendFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { gbrainPath } from '../config.ts';
@@ -319,6 +319,7 @@ export class BudgetTracker {
   private readonly auditPath: string;
   private readonly onExhaustedCbs: Array<() => void> = [];
   private exhaustedFired = false;
+  private unpricedWriteModelId: string | null = null;
 
   constructor(private readonly opts: BudgetTrackerOpts) {
     this.startedAt = Date.now();
@@ -380,6 +381,23 @@ export class BudgetTracker {
    */
   reserve(estimate: BudgetEstimate): BudgetReservation | undefined {
     this.assertRuntime(estimate.modelId);
+    if (this.unpricedWriteModelId && this.opts.maxCostUsd !== undefined && this.capSource === 'user') {
+      appendAuditLine(this.auditPath, {
+        schema_version: 1,
+        ts: new Date().toISOString(),
+        event: 'reserve_no_pricing',
+        label: this.opts.label,
+        kind: estimate.kind,
+        model: this.unpricedWriteModelId,
+        sub_label: estimate.label,
+        estimated_input_tokens: estimate.estimatedInputTokens,
+        max_output_tokens: estimate.maxOutputTokens,
+        cumulative_cost_usd: this.cumulativeUsd,
+        max_cost_usd: this.opts.maxCostUsd,
+        reason: 'no_pricing',
+      });
+      throw this.unpricedWriteExhausted(this.unpricedWriteModelId, this.opts.maxCostUsd);
+    }
 
     const projected = reservationCostUsd(
       estimate.modelId,
@@ -513,6 +531,9 @@ export class BudgetTracker {
   async admitReservation(estimate: BudgetEstimate, opts: { allowSplit?: boolean; signal?: AbortSignal } = {}): Promise<BudgetAdmission> {
     for (;;) {
       this.assertRuntime(estimate.modelId);
+      if (this.unpricedWriteModelId && this.opts.maxCostUsd !== undefined && this.capSource === 'user') {
+        return { kind: 'admitted', reservation: this.reserve(estimate) };
+      }
       const projected = reservationCostUsd(estimate.modelId, estimate.kind, estimate.estimatedInputTokens, estimate.maxOutputTokens, this.opts.pricingOverrides, estimate);
       const cap = this.opts.maxCostUsd;
       // The same sum, in the same order, as reserve(): the two can never disagree on whether a call fits.
@@ -589,12 +610,8 @@ export class BudgetTracker {
     });
 
     if (cost === null) {
-      // Unpriced served model: no per-token math. A user cap
-      // already rejected this call at reserve(); a record() here means the
-      // unpriced warn-once path let it through (cap unset or default/derived).
-      // A served model can be unpriced while the requested one held a priced
-      // projection (a fallback hop, a renamed id): the real cost is unknown,
-      // so the held ceiling becomes spend and the cap stays a real ceiling.
+      // A priced reservation can return an unpriced model or unexpected
+      // cache writes. Book the hold as spend but leave ledger cost unknown.
       if (held !== undefined) {
         this.settleReservation(actual.reservation!);
         this.cumulativeUsd += held;
@@ -613,6 +630,11 @@ export class BudgetTracker {
         unknown_usage: actual.unknownUsage,
         charged_reservation_usd: held ?? null,
       });
+      if (kind === 'chat' && !actual.unknownUsage && hasCacheWriteTokens(actual)
+        && this.opts.maxCostUsd !== undefined && this.capSource === 'user') {
+        this.unpricedWriteModelId = actual.modelId;
+        throw this.unpricedWriteExhausted(actual.modelId, this.opts.maxCostUsd);
+      }
       return;
     }
 
@@ -726,6 +748,15 @@ export class BudgetTracker {
       sub_label: label, reservation, projected_cost_usd: usd, cumulative_cost_usd: this.cumulativeUsd, max_cost_usd: this.opts.maxCostUsd,
     });
     return reservation;
+  }
+
+  private unpricedWriteExhausted(modelId: string, cap: number): BudgetExhausted {
+    const pricing = noPricingGuidance(modelId, 'chat');
+    this.fireExhausted();
+    return new BudgetExhausted(
+      `${this.opts.label}: a prior call to ${modelId} returned unpriced cache-write tokens, so the user cap of ${formatUsdAmount(cap)} can't be enforced.`,
+      { reason: 'no_pricing', spent: this.cumulativeUsd, cap, modelId, capSource: 'user', pricing, fix: noPricingFix(pricing, this.opts.transport) },
+    );
   }
 
   /** The cost-cap BudgetExhausted; a derived cap's exhaustion is logged to E11 (A4). */

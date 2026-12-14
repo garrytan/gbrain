@@ -16,18 +16,22 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 
 // Stub gateway.chat BEFORE importing the runner so the runner picks up
 // the mocked module.
+const gatewayOrig = { ...(await import('../src/core/ai/gateway.ts')) };
 let chatHandler: ((opts: any) => Promise<any>) | null = null;
+let availabilityFilter: ((modelId: string) => boolean) | null = null;
 mock.module('../src/core/ai/gateway.ts', () => ({
+  ...gatewayOrig,
   chat: async (opts: any) => {
     if (!chatHandler) throw new Error('chatHandler not set in test');
     return chatHandler(opts);
   },
   configureGateway: () => undefined,
-  isAvailable: () => true,
+  isAvailable: (_kind: string, modelId?: string) => (availabilityFilter && modelId ? availabilityFilter(modelId) : true),
 }));
 
 const { runEval } = await import('../src/core/takes-quality-eval/runner.ts');
-const { RUBRIC_DIMENSIONS } = await import('../src/core/takes-quality-eval/rubric.ts');
+const { RUBRIC_DIMENSIONS, renderJudgePrompt } = await import('../src/core/takes-quality-eval/rubric.ts');
+const { estimateTokens } = await import('../src/core/search/token-budget.ts');
 
 let engine: PGLiteEngine;
 
@@ -55,6 +59,7 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  mock.module('../src/core/ai/gateway.ts', () => ({ ...gatewayOrig }));
   await engine.disconnect();
 });
 
@@ -381,5 +386,138 @@ describe('runner — malformed-slot correction pass (#5325, protocol 2)', () => 
     expect(r.receipt.corrections).toEqual([{
       cycle: 0, modelId: PANEL[1], first_error: `incomplete_scores: missing dim(s) [${RUBRIC_DIMENSIONS[0]}]`, corrected: null, skipped_reason: 'budget',
     }]);
+  });
+});
+
+describe('runner — Option B long-prompt tier, rendered prompt/correction sizing, sparse lists & overrides (GST-6613)', () => {
+  const JUDGE_SYSTEM = 'You are an evaluation judge. Return strict JSON in the requested shape. Do not include markdown fences in your final response.';
+
+  async function engineWithSingleClaim(claim: string): Promise<PGLiteEngine> {
+    const e = new PGLiteEngine();
+    await e.connect({});
+    await e.initSchema();
+    await e.putPage('test/gst6613-long', { type: 'note', title: 't', compiled_truth: 'b', frontmatter: {} });
+    const rows = await e.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'test/gst6613-long' LIMIT 1`);
+    await e.addTakesBatch([{ page_id: rows[0]!.id, row_num: 1, claim, kind: 'take', holder: 'world', weight: 0.5 }]);
+    return e;
+  }
+
+  test('rendered ~300k-token prompt for openai:gpt-6-sol is rejected under $1 cap before any provider call', async () => {
+    const e = await engineWithSingleClaim('a'.repeat(1_200_000));
+    try {
+      let calls = 0;
+      chatHandler = async () => {
+        calls++;
+        throw new Error('chat should not be called when real rendered prompt exceeds $1 cap');
+      };
+      const r = await runEval(e, { limit: 5, cycles: 1, models: ['openai:gpt-6-sol'], budgetUsd: 1.0 });
+      expect(r.budgetAborted).toBe(true);
+      expect(r.receipt.cycles_run).toBe(0);
+      expect(calls).toBe(0);
+    } finally {
+      await e.disconnect();
+    }
+  });
+
+  test('settlement prices >272k openai:gpt-6-sol usage at long tier ($1.215) and explicit overrides are preserved', async () => {
+    const e = await engineWithSingleClaim('a'.repeat(1_200_000));
+    try {
+      chatHandler = async () => ({
+        text: fullScoreJson(8),
+        blocks: [],
+        stopReason: 'end',
+        usage: { input_tokens: 300_000, output_tokens: 1_000, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        model: 'openai:gpt-6-sol',
+        providerId: 'openai',
+      });
+      const r = await runEval(e, { limit: 5, cycles: 1, models: ['openai:gpt-6-sol'], budgetUsd: 5.0 });
+      expect(r.budgetAborted).toBe(false);
+      expect(r.receipt.cycles_run).toBe(1);
+      expect(r.receipt.cost_usd).toBeCloseTo(1.215, 10);
+
+      // Explicit override ($1/$6 flat) fits under $1.00 cap ($0.312 projected) and settles $0.306
+      await e.setConfig('pricing.overrides', JSON.stringify({ 'openai:gpt-6-sol': { input: 1, output: 6 } }));
+      const over = await runEval(e, { limit: 5, cycles: 1, models: ['openai:gpt-6-sol'], budgetUsd: 1.0 });
+      expect(over.budgetAborted).toBe(false);
+      expect(over.receipt.cycles_run).toBe(1);
+      expect(over.receipt.cost_usd).toBeCloseTo(0.306, 10);
+    } finally {
+      await e.disconnect();
+    }
+  });
+
+  test('correction prompt crossing 272k boundary is projected at long tier and skipped under budget cap', async () => {
+    // Size the claim so initial rendered prompt is just below 272,000 tokens (short tier ~$0.564),
+    // while correctionPrompt(prompt, firstError) pushes rendered tokens above 272,000 (long tier ~$1.118+).
+    const probeTakes = '- take | holder=world | weight=0.5 | since=— | src=—\n  ';
+    const baseTokens = estimateTokens(`${JUDGE_SYSTEM}\n${renderJudgePrompt(probeTakes).prompt}`);
+    const targetInitialTokens = 271_990;
+    const claim = 'b'.repeat((targetInitialTokens - baseTokens) * 4);
+    const e = await engineWithSingleClaim(claim);
+    try {
+      const calls: string[] = [];
+      chatHandler = async (opts) => {
+        calls.push(opts.model);
+        return {
+          text: 'not valid json',
+          blocks: [],
+          stopReason: 'end',
+          usage: { input_tokens: 271_990, output_tokens: 500, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          model: 'openai:gpt-6-sol',
+          providerId: 'openai',
+        };
+      };
+      // Cap $1.50 admits initial short-tier call (~$0.564, settles ~$0.549),
+      // leaves ~$0.951 which would fit short-tier (~$0.564) but NOT long-tier correction (~$1.118+).
+      const r = await runEval(e, { limit: 5, cycles: 1, models: ['openai:gpt-6-sol'], budgetUsd: 1.50 });
+      expect(r.budgetAborted).toBe(false);
+      expect(calls).toEqual(['openai:gpt-6-sol']);
+      expect(r.receipt.corrections).toHaveLength(1);
+      expect(r.receipt.corrections![0]).toMatchObject({
+        cycle: 0,
+        modelId: 'openai:gpt-6-sol',
+        corrected: null,
+        skipped_reason: 'budget',
+      });
+    } finally {
+      await e.disconnect();
+    }
+  });
+
+  test('sparse panel skips unavailable slot while projecting runnable slots with real rendered prompt and output ceilings', async () => {
+    const e = await engineWithSingleClaim('c'.repeat(1_200_000));
+    try {
+      availabilityFilter = (m) => m !== 'google:gemini-4-neon';
+      const calls: string[] = [];
+      chatHandler = async (opts) => {
+        calls.push(opts.model);
+        return {
+          text: fullScoreJson(8),
+          blocks: [],
+          stopReason: 'end',
+          usage: { input_tokens: 300_000, output_tokens: 1_000, cache_read_tokens: 0, cache_creation_tokens: 0 },
+          model: opts.model,
+          providerId: 'stub',
+        };
+      };
+      // Runnable: openai:gpt-6-sol (~$1.23 w/ 2000 out cap) + anthropic:claude-opus-5-5 (~$1.28192 w/ 4096 adaptive cap) = ~$2.51.
+      // Unavailable: google:gemini-4-neon (must not be priced or called).
+      // Cap $2.00 rejects before any call; cap $3.00 runs only the 2 available models!
+      const denied = await runEval(e, {
+        limit: 5, cycles: 1, models: ['openai:gpt-6-sol', 'anthropic:claude-opus-5-5', 'google:gemini-4-neon'], budgetUsd: 2.0,
+      });
+      expect(denied.budgetAborted).toBe(true);
+      expect(calls).toHaveLength(0);
+
+      const allowed = await runEval(e, {
+        limit: 5, cycles: 1, models: ['openai:gpt-6-sol', 'anthropic:claude-opus-5-5', 'google:gemini-4-neon'], budgetUsd: 3.0,
+      });
+      expect(allowed.budgetAborted).toBe(false);
+      expect(calls).toEqual(['openai:gpt-6-sol', 'anthropic:claude-opus-5-5']);
+      expect(allowed.receipt.verdict).toBe('pass');
+    } finally {
+      availabilityFilter = null;
+      await e.disconnect();
+    }
   });
 });

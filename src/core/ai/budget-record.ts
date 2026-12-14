@@ -23,7 +23,8 @@ export function partialChatCostUsd(modelId: string, usage: ReturnType<typeof nor
   const measured = priceChatUsage({ ...usage, modelId, overrides,
     uncachedInputTokens: usage.totalInputTokens ? usage.uncachedInputTokens : estimatedInputTokens,
     outputTokens: usage.outputTokens || maxOutputTokens });
-  return Math.max(ceiling, measured ?? 0);
+  if (measured === null) return undefined;
+  return Math.max(ceiling, measured);
 }
 
 export function recordOnTracker(tracker: BudgetTracker | null, actual: BudgetActualUsage & { kind?: BudgetKind }): void {

@@ -40,6 +40,7 @@ import type { TakesQualityCorrection, TakesQualityReceipt } from './receipt.ts';
 import { estimateCost, getPricing, unpricedUnderCapError, unpricedWarning } from './pricing.ts';
 import type { PricingOverrides } from '../budget/reservation-cost.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
+import { estimateTokens } from '../search/token-budget.ts';
 import { DEFAULT_CYCLES_NONTTY } from '../eval/cycle-default.ts';
 import { TIER_DEFAULTS } from '../model-config.ts';
 
@@ -64,8 +65,13 @@ function correctionPrompt(prompt: string, formatFailure: string): string {
 export const JUDGE_MAX_TOKENS = 2000;
 /** Output cap for native Anthropic adaptive-only judges (Opus 5.5, Fable 5.x); mirrors grade-takes.ts. */
 export const JUDGE_ADAPTIVE_MAX_TOKENS = 4096;
-/** Assumed judge prompt size for the pre-call projection (real usage is counted after each call). */
+/** Minimum prompt size for the pre-call projection (real usage is counted after each call). */
 const PROJECTED_INPUT_TOKENS = 5000;
+const JUDGE_SYSTEM_PROMPT = 'You are an evaluation judge. Return strict JSON in the requested shape. Do not include markdown fences in your final response.';
+
+function projectedPromptInputTokens(prompt: string): number {
+  return Math.max(PROJECTED_INPUT_TOKENS, estimateTokens(`${JUDGE_SYSTEM_PROMPT}\n${prompt}`));
+}
 
 export interface TakesJudgeCallOptions {
   maxTokens: number;
@@ -92,8 +98,8 @@ export function resolveTakesJudgeCallOptions(modelId: string, requestedMaxTokens
 }
 
 /** Worst-case price of one judge call (or correction) to `modelId`, or null when unpriced. */
-export function judgeCallCostUsd(modelId: string, overrides?: PricingOverrides): number | null {
-  return estimateCost(modelId, PROJECTED_INPUT_TOKENS, resolveTakesJudgeCallOptions(modelId).budgetedOutputTokens, overrides);
+export function judgeCallCostUsd(modelId: string, overrides?: PricingOverrides, inputTokens: number = PROJECTED_INPUT_TOKENS): number | null {
+  return estimateCost(modelId, inputTokens, resolveTakesJudgeCallOptions(modelId).budgetedOutputTokens, overrides);
 }
 
 // Matches gbrain eval cross-modal's 3-provider frontier panel (Google,
@@ -226,7 +232,7 @@ async function callOneModel(
     const callOpts = resolveTakesJudgeCallOptions(modelId);
     const result = await chat({
       model: modelId,
-      system: 'You are an evaluation judge. Return strict JSON in the requested shape. Do not include markdown fences in your final response.',
+      system: JUDGE_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: systemPrompt }],
       maxTokens: callOpts.maxTokens,
       abortSignal,
@@ -305,6 +311,7 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
 
   const corpus_sha8 = corpusSha8(takesText);
   const { prompt, sha8: prompt_sha8 } = renderJudgePrompt(takesText);
+  const promptInputTokens = projectedPromptInputTokens(prompt);
   const models_sha8 = modelSetSha8(models);
   const rubric_sha8 = rubricSha8();
 
@@ -352,14 +359,14 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
       break;
     }
 
-    // Project the worst-case spend for runnable judges in this cycle if budget
-    // is set (~5k input tokens plus each runnable judge's output cap). Unavailable
+    // Project spend for runnable judges in this cycle if budget is set
+    // (rendered prompt plus each runnable judge's output cap). Unavailable
     // slots are not called and are recorded as provider_unavailable in the receipt.
     if (budgetUsd !== null) {
       let projected = 0;
       for (const m of models) {
         if (unavailableSet.has(m)) continue;
-        projected += judgeCallCostUsd(m, overrides) ?? 0;
+        projected += judgeCallCostUsd(m, overrides, promptInputTokens) ?? 0;
       }
       if (cumulativeCost + projected > budgetUsd) {
         process.stderr.write(
@@ -402,14 +409,16 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
       const firstError = slotFormatFailure(slots[i]!);
       if (!firstError) continue;
       const m = models[i]!;
+      const retryPrompt = correctionPrompt(prompt, firstError);
+      const retryInputTokens = projectedPromptInputTokens(retryPrompt);
       const skipped = opts.abortSignal?.aborted ? 'aborted'
-        : budgetUsd !== null && cumulativeCost + (judgeCallCostUsd(m, overrides) ?? 0) > budgetUsd ? 'budget'
+        : budgetUsd !== null && cumulativeCost + (judgeCallCostUsd(m, overrides, retryInputTokens) ?? 0) > budgetUsd ? 'budget'
         : null;
       if (skipped) {
         corrections.push({ cycle, modelId: m, first_error: firstError, corrected: null, skipped_reason: skipped });
         continue;
       }
-      const retry = await callOneModel(m, correctionPrompt(prompt, firstError), opts.abortSignal);
+      const retry = await callOneModel(m, retryPrompt, opts.abortSignal);
       if (retry._usage) cumulativeCost += estimateCost(m, retry._usage.input_tokens, retry._usage.output_tokens, overrides) ?? 0;
       const retryError = retry.ok ? slotFormatFailure(retry) : retry.error;
       corrections.push({

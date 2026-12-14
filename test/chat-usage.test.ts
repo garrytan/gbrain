@@ -121,15 +121,15 @@ describe('estimateChatCostUsd — canonical pricing incl. cache tokens', () => {
     expect(cost).toBeCloseTo(1 + 5 + 0.1 + 1.25, 8);
   });
 
-  test('provider without cache rates falls back to the input rate for cache tokens', () => {
-    // gpt-4o: $2.50/M in, $10/M out; no cache fields → cache tokens at input rate
-    const cost = estimateChatCostUsd('openai:gpt-4o', {
+  test('provider without cache rates falls back to input for reads but leaves writes unpriced', () => {
+    const usage = {
       input_tokens: 0,
       output_tokens: 0,
       cache_read_tokens: 1_000_000,
-      cache_write_tokens: 1_000_000,
-    });
-    expect(cost).toBeCloseTo(2.5 + 2.5, 8);
+      cache_write_tokens: 0,
+    };
+    expect(estimateChatCostUsd('openai:gpt-4o', usage)).toBeCloseTo(2.5, 8);
+    expect(estimateChatCostUsd('openai:gpt-4o', { ...usage, cache_write_tokens: 1_000_000 })).toBeNull();
   });
 
   test('unknown model → null, never a fake 0', () => {

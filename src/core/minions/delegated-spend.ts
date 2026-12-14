@@ -24,7 +24,7 @@ function rowFor(call: AIInvocation, overrides?: PricingOverrides): ModelPricing 
 function prices(call: AIInvocation, overrides?: PricingOverrides): { input: number; output: number; read: number; write: number } | null {
   if (call.kind === 'chat') {
     const rates = chatRates(call.model, call.maxInputTokens ?? 0, overrides, call.route);
-    return rates && { ...rates, write: call.cacheWriteTtl === '1h' ? rates.hourly : rates.write };
+    return rates && { ...rates, write: (call.cacheWriteTtl === '1h' ? rates.hourly : rates.write) ?? rates.input };
   }
   const row = rowFor(call, overrides);
   if (!row) return null;

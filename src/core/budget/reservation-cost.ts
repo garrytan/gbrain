@@ -263,7 +263,8 @@ export function reservationCostUsd(
   if (base === null || kind !== 'chat' || !opts?.cacheWriteTtl) return base;
   const cached = priceChatUsage({ modelId, uncachedInputTokens: 0, outputTokens: maxOutputTokens,
     cacheWriteTokens: inputTokens, cacheWriteTtl: opts.cacheWriteTtl, overrides });
-  return Math.max(base, cached ?? 0);
+  if (cached === null) return null;
+  return Math.max(base, cached);
 }
 
 /**

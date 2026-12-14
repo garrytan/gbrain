@@ -24,6 +24,10 @@ function writes(input: CacheUsage) {
   return { cacheWrite5mTokens, cacheWrite1hTokens, cacheWriteTokens: cacheWrite5mTokens + cacheWrite1hTokens };
 }
 
+export function hasCacheWriteTokens(input: CacheUsage): boolean {
+  return writes(input).cacheWriteTokens > 0;
+}
+
 export function normalizeChatSdkUsage(usage: unknown, providerMetadata?: unknown, defaultCacheWriteTtl?: CacheWriteTtl) {
   const u = (usage ?? {}) as Record<string, any>;
   const a = (providerMetadata as Record<string, any> | undefined)?.anthropic ?? {};
@@ -63,9 +67,11 @@ export function chatRates(modelId: string, prompt: number, overrides?: PricingOv
   const row = priceFor(modelId, 'chat', overrides);
   if (!row) return null;
   const p = priceAtPromptSize(pricingForRoute(row.pricing, route), prompt);
-  const hourly = p.cache_write === undefined ? p.input
+  const free = p.input === 0 && p.output === 0;
+  const write = p.cache_write !== undefined ? p.cache_write : free ? 0 : null;
+  const hourly = p.cache_write === undefined ? (free ? 0 : null)
     : row.source === 'table' ? p.input * ANTHROPIC_CACHE_WRITE_1H_MULT : p.cache_write * 1.6;
-  return { input: p.input, output: p.output, read: p.cache_read ?? p.input, write: p.cache_write ?? p.input, hourly };
+  return { input: p.input, output: p.output, read: p.cache_read ?? p.input, write, hourly };
 }
 
 export function priceChatUsage(input: CacheUsage & {
@@ -77,8 +83,9 @@ export function priceChatUsage(input: CacheUsage & {
   const prompt = input.uncachedInputTokens + read + write.cacheWriteTokens;
   const p = chatRates(input.modelId, prompt, input.overrides, input.route);
   if (!p) return null;
+  if ((write.cacheWrite5mTokens > 0 && p.write === null) || (write.cacheWrite1hTokens > 0 && p.hourly === null)) return null;
   return (input.uncachedInputTokens * p.input + input.outputTokens * p.output + read * p.read
-    + write.cacheWrite5mTokens * p.write + write.cacheWrite1hTokens * p.hourly) / 1_000_000;
+    + write.cacheWrite5mTokens * (p.write ?? 0) + write.cacheWrite1hTokens * (p.hourly ?? 0)) / 1_000_000;
 }
 
 export function uncachedTokens(total: number, input: CacheUsage): number {

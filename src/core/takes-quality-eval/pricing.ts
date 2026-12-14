@@ -11,7 +11,7 @@
  * registration, because the cap could not be enforced.
  */
 
-import { canonicalLookup } from '../model-pricing.ts';
+import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
 import { overrideFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { noPricingFix, noPricingGuidance, noPricingMessage, noPricingSteps, pricingSetCommand } from '../budget/no-pricing.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
@@ -31,8 +31,10 @@ export function getPricing(modelId: string, overrides?: PricingOverrides): Model
 
 /** USD for a call's token usage; null when the model is unpriced. */
 export function estimateCost(modelId: string, inTokens: number, outTokens: number, overrides?: PricingOverrides): number | null {
-  const p = getPricing(modelId, overrides);
-  return p ? (inTokens * p.input_per_1m + outTokens * p.output_per_1m) / 1_000_000 : null;
+  const raw = overrideFor(modelId, overrides) ?? canonicalLookup(modelId);
+  if (!raw) return null;
+  const p = priceAtPromptSize(raw, inTokens);
+  return (inTokens * p.input + outTokens * p.output) / 1_000_000;
 }
 
 /** The refusal for an unpriced model under a user-set `--budget-usd` cap. */
