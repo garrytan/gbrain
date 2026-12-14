@@ -497,6 +497,8 @@ export const RELEASED_BEHAVIOR_CHANGES: ReadonlyArray<{ since: string; id: strin
   { since: '0.60.846.0', id: 'skill_prune_refuse_preview', kind: 'fix', text: "The local prune_skill_revisions operation now refuses dry_run requests instead of deleting eligible skill revisions. Use get_skill_retention to inspect eligibility without changing history." },
   { since: '0.60.848.0', id: 'bridge_ledger_recovery_11740', kind: 'fix', text: "When the remote stdio bridge loses a reply to log_action or policy_reserve after sending it, it now returns write_outcome_unknown with retryable set to false. Check get_action with the original request_id. If you sent no ID, do not resend. Check ledger_entries or ask the host owner to check for a duplicate spend or hold." },
   { since: '0.60.848.0', id: 'refuse_unsupported_write_previews', kind: 'fix', text: "Requests with dry_run set to true now return invalid_params instead of saving changes in household_add, household_mark, household_replace, questions_pin, questions_unpin, mute_notice, ontology_propose, sources_add, onboarding_off and propose_decide. These operations have no preview. If you tried a dry run on an older version, check the stored state before trying again." },
+  { since: '0.60.850.0', id: 'blank_read_selectors', kind: 'fix', text: "Passing an explicit blank or whitespace-only source_id to code_callers, code_callees, code_blast or code_flow (direct calls and whitespace-only tool calls), or a blank or whitespace-only type to get_backlinks (CLI --type flags, direct calls and whitespace-only tool calls) in link-row or grouped-page mode, now returns invalid_params instead of widening the read. MCP empty-string optional-parameter normalization for read operations remains unchanged; omit the argument to use the usual default." },
+  { since: '0.60.850.0', id: 'reject_empty_image_imports', kind: 'fix', text: "Image imports reject zero-byte files before OCR or embedding, even when embedding is off. The error names the empty file. Restore the original image before retrying. This does not repair earlier imports." },
 ];
 
 /** The release of every marked id, so a function row dated releasedIn(id) takes the release that disclosed it. */
@@ -995,4 +997,6 @@ export const BEHAVIOR_CHANGE_RELEASES: Readonly<Record<string, string>> = {
   skill_prune_refuse_preview: '0.60.846.0',
   bridge_ledger_recovery_11740: '0.60.848.0',
   refuse_unsupported_write_previews: '0.60.848.0',
+  blank_read_selectors: '0.60.850.0',
+  reject_empty_image_imports: '0.60.850.0',
 };
