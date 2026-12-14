@@ -200,6 +200,29 @@ describe('Rust brain: a page over 1 MiB fails only its own file', () => {
     expect(run.stderr).not.toMatch(/content-sanity[^\n]*notes\/over/);
   }, 300_000);
 
+  withAddon('with a timeline, the limit counts truth plus timeline bytes: 1 MiB in all stays inline and prints its size line, one byte more refuses with none', async () => {
+    // The stored body puts one separator byte between truth and timeline; the limit does not count it, and the early
+    // check and the writer measure the same way, so a page at exactly 1 MiB is stored, never refused after "stored".
+    const timeline = textOfBytes(200, 'Timeline');
+    const withTimeline = (title: string, truthBytes: number) => `---\ntype: note\ntitle: ${title}\n---\n${textOfBytes(truthBytes, title)}\n\n<!-- timeline -->\n\n${timeline}\n`;
+    const files = { 'tl-exact': withTimeline('Exact', MiB - 200), 'tl-over': withTimeline('Over', MiB - 199) };
+    for (const [name, content] of Object.entries(files)) {
+      const parsed = parseMarkdown(content, `notes/${name}.md`);
+      expect(parsed.timeline).toBe(timeline);
+      expect(Buffer.byteLength(parsed.compiled_truth) + Buffer.byteLength(parsed.timeline)).toBe(name === 'tl-exact' ? MiB : MiB + 1);
+    }
+    const brain = makeRustBrain('timeline-boundary');
+    const run = await importJson(brain, folder('timeline-boundary-src', files));
+    expect(run.exitCode, run.stdout + run.stderr).toBe(1);
+    expect(run.json, run.stdout).toMatchObject({ status: 'partial', imported: 1, errors: 1, failures: [{ path: 'notes/tl-over.md', error: refusalText('notes/tl-over', MiB + 1) }] });
+    expect(await heldSlugs(brain)).toEqual(['notes/tl-exact']);
+    expect(run.stderr).toMatch(/\[gbrain\] content-sanity warn: notes\/tl-exact \(\d+ bytes\) — exceeds warn threshold; stored and searchable/);
+    expect(run.stderr).not.toMatch(/content-sanity[^\n]*notes\/tl-over/);
+    const got = await cli(brain, ['get', 'notes/tl-exact']);
+    expect(got.exitCode, got.stderr).toBe(0);
+    expect(got.stdout).toContain(timeline);
+  }, 300_000);
+
   withAddon('a refused page prints no content-sanity line; a stored page over the warn threshold still does', async () => {
     // The size warning says "stored and searchable": it must print only for a page the engine stores (GAP-C).
     const brain = makeRustBrain('warn');
