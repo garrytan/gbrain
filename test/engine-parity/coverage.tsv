@@ -1374,7 +1374,7 @@ deletePurgeTakeProposals	facts_purge	no	0	no	-	-	-
 listPurgedPageRevisions	facts_purge	no	0	no	-	-	-
 insertPurgeEffects	facts_purge	no	0	no	-	-	-
 readReflexLiveKeys	reflex_reads	yes	2	no	yes	yes	refuses:pages
-readReflexPages	reflex_reads	yes	3	no	yes	yes	refuses:pages
+readReflexPages	reflex_reads	yes	3	no	yes	yes	serves
 insertTrustProposal	trust_proposals	yes	3	no	yes	yes	refuses:pages
 getTrustProposal	trust_proposals	no	0	no	-	-	-
 listTrustProposals	trust_proposals	yes	2	no	yes	yes	refuses:pages
