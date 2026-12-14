@@ -33,6 +33,14 @@ export function parseDurationShorthandMs(raw: string): number | null {
     n * 24 * 60 * 60 * 1000;
 }
 
+export function parseFactInstant(text: string): Date | null {
+  const day = /^(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i.exec(text)?.[1];
+  if (!day || new Date(day).toJSON()?.slice(0, 10) !== day) return null;
+  const date = new Date(text.replace(' ', 'T'));
+  const year = date.getUTCFullYear();
+  return year >= 1 && year <= 9999 ? date : null;
+}
+
 /**
  * Parse a ttl value into an absolute `valid_until` Date. Non-throwing: every
  * failure is a typed code the caller renders (the verb wrapper keeps its
@@ -58,15 +66,8 @@ export function parseTtlShorthand(raw: unknown): TtlParseResult {
     return Number.isFinite(validUntil.getTime()) ? { ok: true, validUntil } : { ok: false, code: 'unparseable', input: s };
   }
 
-  if (/^\d{4}-\d{2}-\d{2}$/.test(s) &&
-      (!Number.isFinite(Date.parse(s)) || new Date(s).toISOString().slice(0, 10) !== s)) {
-    return { ok: false, code: 'unparseable', input: s };
-  }
-
-  const iso = Date.parse(s);
-  if (Number.isFinite(iso)) return { ok: true, validUntil: new Date(iso) };
-
-  return { ok: false, code: 'unparseable', input: s };
+  const validUntil = parseFactInstant(s);
+  return validUntil ? { ok: true, validUntil } : { ok: false, code: 'unparseable', input: s };
 }
 
 /** Bounds for the TRANSIENT-ttl config value (OV2-16): a standing config must

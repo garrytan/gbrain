@@ -112,6 +112,41 @@ pub(crate) fn required_object(value: Value, what: &str) -> Result<Map<String, Va
     }
 }
 
+/// Declares a `#[napi] impl Brain` block whose methods each decode one required JSON argument
+/// struct via [`required`] and forward it to the same-named [`Store`] method on the worker pool
+/// via [`Brain::run`].
+///
+/// Transaction (`families/transactions.rs`), trust/authorization (`families/write_trust.rs`,
+/// `families/access_*.rs`), and custom multi-argument bindings remain bespoke and must not use
+/// this macro.
+macro_rules! brain_required_args_methods {
+    (
+        $(
+            $(#[doc = $doc:expr])*
+            $method:ident($arg:ty, $label:literal);
+        )*
+    ) => {
+        #[::napi_derive::napi]
+        impl Brain {
+            $(
+                $(#[doc = $doc])*
+                #[napi]
+                pub fn $method<'env>(
+                    &self,
+                    env: &'env ::napi::Env,
+                    args: ::serde_json::Value,
+                ) -> ::napi::Result<::napi::bindgen_prelude::Object<'env>> {
+                    self.run(env, move |s| {
+                        let a: $arg = $crate::store_binding::required(args, $label)?;
+                        s.$method(&a)
+                    })
+                }
+            )*
+        }
+    };
+}
+pub(crate) use brain_required_args_methods;
+
 /// Options for `Brain#open`.
 #[napi(object)]
 pub struct BrainOpenOptions {
