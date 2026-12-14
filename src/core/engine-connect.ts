@@ -20,6 +20,7 @@ import { buildGatewayConfig } from './ai/build-gateway-config.ts';
 import { claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeConfigDir } from './bootstrap/host-specs.ts';
 import { opError } from './ops/contract.ts';
 import { openRequestConfigSnapshot, type RequestConfigSnapshot } from './config-snapshot.ts';
+import { recordSchemaVersionIfKnown } from './migrate-pending.ts';
 import { withPgliteClosingWaitCap } from './pglite-lifecycle.ts';
 
 /** The CLI-owned pieces the connect records into (cli.ts passes its dispatch context). */
@@ -709,6 +710,8 @@ export async function connectEngineForServe(hooks: EngineConnectHooks, opts: Eng
       await snapshot.run(() => hooks.completeStartup(engine, opts));
     } else if (opts.probeOnly !== true) {
       await hooks.completeStartup(engine, opts);
+    } else {
+      await recordSchemaVersionIfKnown(engine);
     }
   } catch (e) {
     takeStartupConfigSnapshot(engine)?.close();

@@ -360,6 +360,19 @@ describe('per-segment projection', () => {
     }
   });
 
+  test('segment and inline outline bounds count only calendar days (#11570)', () => {
+    for (const [text, min, max] of [
+      ['1900-02-29 2026-02-29 2026-02-30 2026-02-31 2026-04-31 2026-06-31 2026-09-31 2026-11-31', null, null],
+      ['1900-02-29 2024-04-30 2000-02-29 2026-02-31', '2000-02-29', '2024-04-30'],
+      ['2024-02-29', '2024-02-29', '2024-02-29'],
+    ] as const) {
+      const [segment] = segmentPieces(text, segmentOptions('trusted'), () => 3);
+      expect([segment!.dateMin, segment!.dateMax]).toEqual([min, max]);
+      const [entry] = pageOutline(Buffer.from(text)).entries;
+      expect([entry!.date_min, entry!.date_max]).toEqual([min ?? undefined, max ?? undefined]);
+    }
+  });
+
   test('static projection sizes, lines, outline and dates match the joined static projection', () => {
     const r = mulberry32(71);
     const body = bigPage(r, 2_500_000, { facts: false });
