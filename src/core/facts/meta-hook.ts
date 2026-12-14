@@ -45,7 +45,7 @@ import { partitionForActivation, suppressionSummary, type ActivationPartition, t
 import { trustFields } from '../eligibility/labels.ts';
 import { factsFromQuotedPages, fenceTranscriptText, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
-import { callerRelaxesPrivacy, privateFactSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { callerRelaxesPrivacy, currentOwnerOnlyForm, privateFactSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { isConfigTruthy } from '../config.ts';
 import { callerIdentityKey, ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
@@ -629,6 +629,7 @@ export async function getBrainHotMemoryMeta(
   // and attested caller identity.
   const engineKey = engineCacheField(ctx.engine);
   const identityKey = ctx.remote === false ? '' : callerIdentityKey();
+  const ownerOnlyFormKey = ctx.remote === false ? 'all' : currentOwnerOnlyForm();
   const cacheKey = JSON.stringify([
     engineKey,
     sourceId,
@@ -643,6 +644,7 @@ export async function getBrainHotMemoryMeta(
     allowWidenedFallback,
     tailScoring,
     identityKey,
+    ownerOnlyFormKey,
   ]);
 
   // Cache hit?
