@@ -32,7 +32,7 @@ async function search(engine: BrainEngine, auth: Auth, query: string, match: 'ke
   return { error: out.isError === true, text: out.content.map(x => x.text).join('\n') };
 }
 for (const kind of testBackends()) {
-  let engine: BrainEngine; let close: () => Promise<void>; let unlisted: Auth;
+  let engine: BrainEngine; let close: () => Promise<void>; let unlisted: Auth; let owner: Auth;
   beforeAll(async () => {
     if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
     else { const e = new PGLiteEngine(); await e.connect({ engine: 'pglite' } as never); await e.initSchema(); engine = e; close = () => e.disconnect(); }
@@ -44,6 +44,7 @@ for (const kind of testBackends()) {
       return { token: t.token, principal: { kind: 'legacy_token', id: t.id }, member: { id: member, groups: [] }, scopes: ['read'], sourceId: 'default', allowedSources: ['default'] };
     };
     unlisted = await mint('keyword-unlisted', UNLISTED);
+    owner = await mint('keyword-owner', OWNER);
     await engine.putPage(HIDDEN, { type: 'note', title: 'Keyword hidden', compiled_truth: 'hidden source', timeline: '', frontmatter: { readable_by: [OWNER, READER] } }, { sourceId: 'default' });
     const body = `${PUBLIC_WORD} xy\n\n- **2026-12-01** | ${HIDDEN} — ${HIDDEN_WORD}`;
     await engine.putPage(PARENT, { type: 'person', title: 'Keyword parent', compiled_truth: body, timeline: '', frontmatter: {} }, { sourceId: 'default' });
@@ -115,13 +116,16 @@ for (const kind of testBackends()) {
       } finally { await engine.setConfig('search.mcp_keyword_only', 'false'); }
     }, 180_000);
   }
-  // A segmented page that cites only readable pages keeps its hit, bytes unchanged; the segmented parents of a hidden
-  // citation fail closed, so the hidden word finds neither (the hidden/absent cases above hold with them seeded).
-  test(`a segmented page citing only readable pages keeps its keyword hit (${kind})`, async () => {
-    const out = await search(engine, unlisted, SEG_WORD);
+  // A page stored in segments is read only by the brain owner: the owner's credential keeps the hit on a segmented page that
+  // cites only readable pages, bytes unchanged; anyone else finds nothing of it, and the hidden word finds neither parent.
+  test(`a segmented page citing only readable pages keeps its keyword hit for the owner and is closed to anyone else (${kind})`, async () => {
+    const out = await search(engine, owner, SEG_WORD);
     expect(out.error).toBe(false);
     expect(out.text).toContain(SEG_CLEAN);
     expect(out.text).toContain(`${SEG_WORD} clean segment`);
+    const closed = await search(engine, unlisted, SEG_WORD);
+    expect(closed.error).toBe(false);
+    expect([closed.text.includes(SEG_CLEAN), closed.text.includes(`${SEG_WORD} clean segment`)]).toEqual([false, false]);
     const hidden = await search(engine, unlisted, HIDDEN_WORD);
     expect(hidden.error).toBe(false);
     expect([hidden.text.includes(SEG_PARENT), hidden.text.includes(SEG_UNMARKED), hidden.text.includes(HIDDEN_WORD)]).toEqual([false, false, false]);
