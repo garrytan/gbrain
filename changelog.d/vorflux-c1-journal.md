@@ -21,3 +21,7 @@ On a Rust brain, an effect pass that settles every effect of a write now gives b
 Publishing a page on a Rust brain now reads its stored timeline through the typed timeline read, so `gbrain tag` and other page edits get past the timeline step instead of failing there. PGLite and Postgres send the same SQL and parameters as before.
 
 On a Rust brain, a write whose preparation runs longer than one claim renewal (10 seconds by default, such as a large put) now keeps its claim and commits, instead of losing the claim and starting over. The write consumer renews its claim through the typed engine member; PGLite and Postgres send the same SQL and parameters as before.
+
+Rust brains can now tell whether they serve one person or several: the check reads the brain's access member list through the typed engine member instead of failing on a Rust brain. PGLite and Postgres send the same SQL as before.
+
+On a Rust brain, the facts step after a put now hands the page's extraction to its facts job (or skips it when extraction is off or the page moved on), instead of failing at that step. The step checks the writer's grant, turns on synchronous commit, reads the write request and locks the effect through typed engine members; PGLite and Postgres send the same SQL and parameters as before.
