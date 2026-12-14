@@ -2,6 +2,7 @@ import type * as SourceArchiveSql from '../engine-sql/source-archive.ts';
 
 import type * as FenceAppendTrustSql from '../engine-sql/fence-append-trust.ts';
 import type * as SourceAddSql from '../engine-sql/source-add.ts';
+import type * as SyncAnchorSql from '../engine-sql/sync-anchor.ts';
 import type * as TrustWithdrawalsSql from '../engine-sql/trust-withdrawals.ts';
 import type * as TrustWriteGateSql from '../engine-sql/trust-write-gate.ts';
 
@@ -30,6 +31,13 @@ export interface GovernanceMembers {
   readAddedSourceRow(sourceId: string): Promise<SourceAddSql.AddedSourceRow | null>;
   /** Successful MCP requests per (client, operation) created in the trailing `days` (an integer in [1, 3650]); no-client rows left out. No set order. */
   readClientOpUsageRows(days: number): Promise<SourceAddSql.ClientOpUsageRow[]>;
+  // The per-source sync anchor (sync-anchor.ts readSyncAnchor, the two anchor guards, writeSyncAnchor 'repo_path'): engine-sql/sync-anchor.ts.
+  /** The source's directory ('repo_path') or last synced commit ('last_commit'), archived or not; null when unset or there is no such source. */
+  readSourceSyncAnchor(sourceId: string, which: SyncAnchorSql.SourceSyncAnchor): Promise<string | null>;
+  /** The source's stored `local_path` an anchor guard judges against ('' stays ''); null when unset or there is no such source. */
+  readSourceAnchorPath(sourceId: string): Promise<string | null>;
+  /** Points the source's directory anchor (`local_path`) at `localPath`; an unknown source changes nothing. */
+  setSourceAnchorPath(sourceId: string, localPath: string): Promise<void>;
   /** The earliest withdrawal of each fence row of `claims` (fingerprint or v1 fingerprint, at its visibility, subject '*' or `subject`; any subject when null). No set order; [] for no claims. */
   listFactWithdrawalDates(sourceId: string, claims: readonly TrustWithdrawalsSql.WithdrawalClaimRow[], subject: string | null): Promise<TrustWithdrawalsSql.WithdrawalDateRow[]>;
   /** Records a withdrawal of `claim` (by its fingerprint) for `subject`, at `withdrawnAt` (an ISO time) or now; false when that withdrawal was already recorded. */

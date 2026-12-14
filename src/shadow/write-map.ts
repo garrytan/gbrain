@@ -206,6 +206,8 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // `sources add` without managed storage: Path B's insert and the #3903 attach set one source row, and the sources trigger may rewrite the owner-only marks.
   insertPathSource: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0]?.id } }, ...OWNER_MARKS] },
   attachSourceLocalPath: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }, ...OWNER_MARKS] },
+  // The sync's directory anchor write (writeSyncAnchor 'repo_path'): one source row's local_path; config is not named, so the owner-only trigger does not fire.
+  setSourceAnchorPath: { tables: ['sources'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }] },
   createVersion: { tables: ['page_versions'], plan: (a) => [child('page_versions', a[0], a[1]?.sourceId, true)] },
   // Relation-level: no stable selector on the member's arguments
   applyIdentityDecisions: { tables: ['entity_identities', 'entity_identity_reviews'] },

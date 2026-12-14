@@ -8,7 +8,10 @@
  *    lines on every arm; a later `sources add <id> --path <dir>` on that path-less source attaches the path instead of
  *    refusing. With no federated choice the new source joins default search on a single-user personal brain (the
  *    stored `config.federated` and the printed `federated:` line agree with PGLite). A sync of the added folder imports
- *    its page.
+ *    its page and stamps the source anchors (path, commit, sync time, chunker version). The sync anchor helpers
+ *    (src/core/sync-anchor.ts) write the same anchors on every arm, and a write from a foreign folder moves neither.
+ *  - Regression (sync anchors): readSyncAnchor, writeSyncAnchor and the chunker-version pair ran `executeRaw`, so a
+ *    Rust sync refused at readSyncAnchor (sync-anchor.ts:33), and the foreign-folder guards failed open on Rust.
  *  - Regression: addSource (src/core/sources-ops.ts) read, checked, inserted and re-read the source row through
  *    `executeRaw`, which the Rust engine refuses, so every `sources add` on a Rust brain failed with
  *    `engine_capability_missing` and a later sync answered `unknown_source`. The default-search choice read the MCP
@@ -32,6 +35,8 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { runSources } from '../../src/commands/sources.ts';
 import { addSource } from '../../src/core/sources-ops.ts';
 import { performSync } from '../../src/commands/sync.ts';
+import { readChunkerVersion, readSyncAnchor, writeChunkerVersion, writeSyncAnchor } from '../../src/core/sync-anchor.ts';
+import { chunkerStamp } from '../../src/core/chunkers/code.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -156,24 +161,84 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
     return result;
   });
 
-  parityTest('a sync of the added folder imports its page', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'readAddedSourceRow', 'getPage'] }, async (raw) => {
+  parityTest('a sync of the added folder imports its page and stamps the source anchors', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'readAddedSourceRow', 'readSourceSyncAnchor', 'readSourceAnchorPath', 'setSourceAnchorPath', 'advanceSourceCommit', 'readSourceChunkerVersion', 'setSourceChunkerVersion', 'getPage', 'getSource'] }, async (raw) => {
     const refused: string[] = [];
     const engine = strict(raw, refused);
     const add = await cli(engine, ['add', 'notes', '--path', dir, '--federated']);
     expect(add.code).toBe(0);
     const sync = await performSync(engine, { sourceId: 'notes', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
     const page = await engine.getPage('alpha', { sourceId: 'notes' });
-    const result = { status: sync.status, added: sync.added, chunks: sync.chunksCreated, title: page?.title ?? null };
+    const row = await engine.getSource('notes');
+    const head = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD']).toString().trim();
+    const result = {
+      status: sync.status, added: sync.added, chunks: sync.chunksCreated, title: page?.title ?? null,
+      anchor: { path: await readSyncAnchor(engine, 'notes', 'repo_path') === dir, commit: await readSyncAnchor(engine, 'notes', 'last_commit') === head,
+        synced: row?.last_sync_at instanceof Date, chunker: await readChunkerVersion(engine, 'notes') === chunkerStamp() },
+    };
     expect(refused).toEqual([]);
     expect(result.title).toBe('Alpha');
+    expect(result.anchor).toEqual({ path: true, commit: true, synced: true, chunker: true });
+    return result;
+  });
+
+  parityTest('the sync anchor helpers stamp the source, and a foreign folder moves neither its path nor its commit', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'readAddedSourceRow', 'readSourceAnchorPath', 'setSourceAnchorPath', 'advanceSourceCommit', 'readSourceSyncAnchor', 'readSourceChunkerVersion', 'setSourceChunkerVersion', 'getSource'] }, async (raw) => {
+    const refused: string[] = [];
+    const engine = strict(raw, refused);
+    const add = await cli(engine, ['add', 'notes', '--path', dir, '--federated']);
+    expect(add.code).toBe(0);
+    const foreign = join(root, 'elsewhere');
+    const lines: string[] = [];
+    const error = spyOn(console, 'error').mockImplementation((...a: unknown[]) => { lines.push(a.map(String).join(' ').split(root).join('<root>')); });
+    try {
+      await writeSyncAnchor(engine, 'notes', 'repo_path', foreign);
+      await writeSyncAnchor(engine, 'notes', 'last_commit', 'f'.repeat(40), 1_700_000_000_000, foreign);
+      await writeSyncAnchor(engine, 'notes', 'last_commit', 'e'.repeat(40), null, dir);
+      await writeSyncAnchor(engine, 'notes', 'repo_path', dir);
+      await writeChunkerVersion(engine, 'notes', 'chunker-v-test');
+    } finally { error.mockRestore(); }
+    const row = await engine.getSource('notes');
+    const result = {
+      lines, path: row?.local_path === dir, anchor: await readSyncAnchor(engine, 'notes', 'repo_path') === dir,
+      commit: await readSyncAnchor(engine, 'notes', 'last_commit'), synced: row?.last_sync_at instanceof Date, chunker: await readChunkerVersion(engine, 'notes'),
+    };
+    expect(refused).toEqual([]);
+    expect(lines.length).toBe(2);
+    expect(result).toMatchObject({ path: true, anchor: true, commit: 'e'.repeat(40), synced: true, chunker: 'chunker-v-test' });
+    return result;
+  });
+
+  parityTest('the anchor path write moves the path, refuses a NUL byte, and never creates a source', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'readAddedSourceRow', 'readSourceAnchorPath', 'setSourceAnchorPath', 'readSourceSyncAnchor', 'getSource'] }, async (raw) => {
+    const refused: string[] = [];
+    const engine = strict(raw, refused);
+    expect((await cli(engine, ['add', 'notes', '--path', dir, '--federated'])).code).toBe(0);
+    const outcome = async (run: () => Promise<unknown>) => {
+      try { await run(); return 'ok'; } catch (e) { return `${(e as { code?: unknown }).code ?? null}: ${(e as Error).message}`; }
+    };
+    const moved = join(root, 'moved');
+    const result = {
+      moved: await outcome(() => engine.setSourceAnchorPath('notes', moved)), path: await engine.readSourceAnchorPath('notes') === moved,
+      unknown: await outcome(() => engine.setSourceAnchorPath('ghost', moved)), created: await engine.getSource('ghost'),
+      nulPath: await outcome(() => engine.setSourceAnchorPath('notes', 'a\u0000b')), keptAfterNul: await engine.readSourceAnchorPath('notes') === moved,
+      nulAnchorRead: await outcome(() => engine.readSourceSyncAnchor('no\u0000tes', 'last_commit')),
+      nulPathRead: await outcome(() => engine.readSourceAnchorPath('no\u0000tes')),
+      empty: await outcome(() => engine.setSourceAnchorPath('notes', '')), emptyPath: await engine.readSourceAnchorPath('notes'),
+    };
+    const nul = '22021: invalid byte sequence for encoding "UTF8": 0x00';
+    expect(refused).toEqual([]);
+    expect(result).toEqual({
+      moved: 'ok', path: true, unknown: 'ok', created: null, nulPath: nul, keptAfterNul: true, nulAnchorRead: nul, nulPathRead: nul,
+      empty: 'ok', emptyPath: '',
+    });
     return result;
   });
 });
 
-// Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane) and the sync stops at
-// readSyncAnchor (sync-anchor.ts:33); every other case is served. A served case that starts refusing changes this pin.
-test('the Rust arm compares three cases of this file and stops only the sync on a typed refusal', () => {
+// Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane), and the sync passes the
+// anchor reads and stops next at readGitSourceHolds (persistence/sync-holds.ts:566). The anchor helpers case and the
+// anchor path write case are compared, so the sync anchor members are served. A served case that starts refusing
+// changes this pin.
+test('the Rust arm compares five cases of this file and stops only the sync on a typed refusal', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-sources-add.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 1, diverged: 0 });
 });

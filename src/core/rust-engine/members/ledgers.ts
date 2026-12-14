@@ -95,6 +95,9 @@ export const LEDGER_MEMBERS = {
   attachSourceLocalPath: 'sources',
   readAddedSourceRow: 'sources',
   readClientOpUsageRows: 'telemetry',
+  readSourceSyncAnchor: 'sources',
+  readSourceAnchorPath: 'sources',
+  setSourceAnchorPath: 'sources',
   listValidTimeIdentities: 'pages',
   pickValidTimeEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
   listAmendmentsNotApplied: 'links',

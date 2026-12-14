@@ -390,6 +390,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // source_add: the source-row statements of `sources add` without managed storage and the client-usage read of its
   // default-search choice (sources-ops.ts addSource, mcp-usage.ts readClientOpUsage)
   source_add: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'attachSourceLocalPath', 'readAddedSourceRow', 'readClientOpUsageRows'],
+  // sync_anchor: the per-source sync anchor read, the anchor guards' directory read and the directory anchor write (sync-anchor.ts)
+  sync_anchor: ['readSourceSyncAnchor', 'readSourceAnchorPath', 'setSourceAnchorPath'],
   // embed_stale_reads: the pending-projection reads of `embed --stale` (embedding-readiness.ts)
   embed_stale_reads: ['countArchivedEmbeddingWork', 'countEmbedPendingProjections', 'listEmbedPendingProjections', 'listEmbedProjectionRepairPages', 'readPageIsSegmented'],
   // cross_entity_duplicate: the exact candidates remember's cross-entity duplicate notice names (facts/cross-entity-duplicate.ts)

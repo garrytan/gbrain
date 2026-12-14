@@ -129,6 +129,7 @@ import * as syncReasonReadsImpl from '../engine-sql/sync-reason-reads.ts';
 import * as trustWithdrawalsImpl from '../engine-sql/trust-withdrawals.ts';
 import * as fenceAppendTrustImpl from '../engine-sql/fence-append-trust.ts';
 import * as sourceAddImpl from '../engine-sql/source-add.ts';
+import * as syncAnchorImpl from '../engine-sql/sync-anchor.ts';
 import * as crossEntityImpl from '../engine-sql/cross-entity-duplicate.ts';
 import * as beliefLedgerImpl from '../engine-sql/belief-ledger.ts';
 import * as beliefStateImpl from '../engine-sql/belief-state.ts';
@@ -638,6 +639,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     attachSourceLocalPath(sourceId: string, localPath: string, name: string | null, federated: boolean | null) { return sourceAddImpl.attachSourceLocalPath(this, sourceId, localPath, name, federated); }
     readAddedSourceRow(sourceId: string) { return sourceAddImpl.readAddedSourceRow(this, sourceId); }
     readClientOpUsageRows(days: number) { return sourceAddImpl.readClientOpUsageRows(this, days); }
+    readSourceSyncAnchor(sourceId: string, which: syncAnchorImpl.SourceSyncAnchor) { return syncAnchorImpl.readSourceSyncAnchor(this, sourceId, which); }
+    readSourceAnchorPath(sourceId: string) { return syncAnchorImpl.readSourceAnchorPath(this, sourceId); }
+    setSourceAnchorPath(sourceId: string, localPath: string) { return syncAnchorImpl.setSourceAnchorPath(this, sourceId, localPath); }
     findCrossEntityExactCandidates(q: crossEntityImpl.CrossEntityExactQuery) { return crossEntityImpl.findCrossEntityExactCandidates(this, q); }
     listFactWithdrawalDates(sourceId: string, claims: readonly trustWithdrawalsImpl.WithdrawalClaimRow[], subject: string | null) { return trustWithdrawalsImpl.listFactWithdrawalDates(unscopedExecutor(this.engineSql, 'trust: the withdrawal and purge ledger read ran through executeRaw unscoped'), sourceId, claims, subject); }
     readPageHiddenFromCaller(sourceId: string, slug: string, opts: { policy: pageVisibilityImpl.PagePolicyPart }) { return pageVisibilityImpl.readPageHiddenFromCaller(unscopedExecutor(this.engineSql, 'page visibility: caller policy read ran unscoped through executeRaw'), sourceId, slug, opts); }

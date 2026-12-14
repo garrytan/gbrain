@@ -21,7 +21,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/jobs.ts", "a22b4fe270cf75b67a4990a4327c6e0e742e363aea7c20d5066db92c9f21b052"],
 
-  ["members/ledgers.ts", "eb56eb86359f7fa17479361259d256b475f3c129619bde510350c03919d05a7f"],
+  ["members/ledgers.ts", "ba1ca7e3d49c1d8a1f983d26718c6dd3fb7244c18b71fbcd097a8c9d5ebe5d55"],
 
   ["members/pages.ts", "2ebdbaae89338588ba9a075e4cee46e2cb8e688f23d10411ce591b0fea49afb1"],
 
@@ -74,6 +74,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/c1-carry-reads2.ts", "bc01a53026bd8fa2b127f5b1c1f10d25738a5337c9996bef0ef1585feda02707"],
 
   ["store-members/c1-carry-sources.ts", "d8e9e2a942936f2aef02d85c503774334ce50fa464b58286bf553e517efc585b"],
+
+  ["store-members/c1-carry-sync-anchor.ts", "b335e148b1a65f1bdb4cda6c607f6fe16490ce809066ef5dafefbc2b96b69b8d"],
 
   ["store-members/c1-carry-trust.ts", "42555d1c1a8deddef329ed7ac091cc161d3f59f67a46316f017ac26e76231c39"],
 
@@ -213,7 +215,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
 
-  ["store-members/index.ts", "4a105f1960fbfaaceed762bce17d68906dfa208611bcd3aa6c9094bc29335af5"],
+  ["store-members/index.ts", "275adec0b386c98db7a7e494ea9792da99fed1368e73a38bf7063b8b022eac7a"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 

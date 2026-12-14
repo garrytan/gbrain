@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1530/1711
+# covered: 1533/1714
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -294,6 +294,7 @@
 # withdrawal_fence: 2/2
 # fence_append_trust: 2/2
 # source_add: 6/6
+# sync_anchor: 3/3
 # embed_stale_reads: 5/5
 # cross_entity_duplicate: 1/1
 # import_guards: 10/12
@@ -1235,7 +1236,7 @@ logChatUsage	telemetry	yes	3	no	yes	yes	serves
 readChatUsage	telemetry	yes	4	no	yes	yes	serves
 countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
 renameSource	sources	yes	2	no	yes	yes	serves
-advanceSourceCommit	sources	yes	3	no	yes	yes	serves
+advanceSourceCommit	sources	yes	5	no	yes	yes	serves
 readDoctorSources	sources	yes	7	no	yes	yes	serves
 listGuestSourceRows	sources	yes	2	no	yes	yes	serves
 listCheckoutRoots	sources	yes	3	no	yes	yes	serves
@@ -1247,8 +1248,8 @@ listTrustClaimTargets	sources	yes	1	no	yes	yes	serves
 listStaleSyncSourceIds	sources	yes	1	no	yes	yes	serves
 readSoleSourceId	sources	yes	2	no	yes	yes	serves
 lockAllSourceRows	sources	yes	1	no	yes	yes	serves
-readSourceChunkerVersion	sources	yes	2	no	yes	yes	serves
-setSourceChunkerVersion	sources	yes	1	no	yes	yes	serves
+readSourceChunkerVersion	sources	yes	4	no	yes	yes	serves
+setSourceChunkerVersion	sources	yes	3	no	yes	yes	serves
 writeSourceUpstreamObservation	sources	yes	1	no	yes	yes	serves
 replaceSearchVectorTriggerFunction	keyword_search	yes	2	no	yes	yes	serves
 backfillSearchVectors	keyword_search	yes	4	no	yes	yes	serves
@@ -1467,7 +1468,7 @@ applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	2	yes	yes	yes	serves
 listAllSources	pages	yes	6	no	yes	yes	serves
 updateSourceConfig	pages	yes	18	no	yes	yes	serves
-getSource	pages	yes	20	no	yes	yes	serves
+getSource	pages	yes	23	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
 listSourceRoutingRows	pages	no	0	no	-	-	-
@@ -1749,12 +1750,15 @@ hasWithdrawnFenceClaim	withdrawal_fence	yes	1	no	yes	yes	serves
 listFactWithdrawalDates	withdrawal_fence	yes	1	no	yes	yes	serves
 readPageTrustForFenceAppend	fence_append_trust	yes	2	no	yes	yes	serves
 restorePageTrust	fence_append_trust	yes	2	no	yes	yes	serves
-readSourceIdAndPath	source_add	yes	4	no	yes	yes	serves
-listOtherSourcePaths	source_add	yes	4	no	yes	yes	serves
-insertPathSource	source_add	yes	4	no	yes	yes	serves
-attachSourceLocalPath	source_add	yes	1	no	yes	yes	serves
-readAddedSourceRow	source_add	yes	4	no	yes	yes	serves
+readSourceIdAndPath	source_add	yes	6	no	yes	yes	serves
+listOtherSourcePaths	source_add	yes	6	no	yes	yes	serves
+insertPathSource	source_add	yes	6	no	yes	yes	serves
+attachSourceLocalPath	source_add	yes	2	no	yes	yes	serves
+readAddedSourceRow	source_add	yes	5	no	yes	yes	serves
 readClientOpUsageRows	source_add	yes	1	no	yes	yes	serves
+readSourceSyncAnchor	sync_anchor	yes	2	no	yes	yes	serves
+readSourceAnchorPath	sync_anchor	yes	2	no	yes	yes	serves
+setSourceAnchorPath	sync_anchor	yes	2	no	yes	yes	serves
 countArchivedEmbeddingWork	embed_stale_reads	yes	2	no	yes	yes	serves
 countEmbedPendingProjections	embed_stale_reads	yes	2	no	yes	yes	serves
 listEmbedPendingProjections	embed_stale_reads	yes	1	no	yes	yes	serves
