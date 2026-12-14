@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1507/1690
+# covered: 1509/1692
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -249,7 +249,7 @@
 # mention_pass: 0/1
 # belief_purge: 2/2
 # connect_gate: 0/2
-# projection_rebuild: 0/14
+# projection_rebuild: 2/16
 # facts_cycle_sites: 0/1
 # cli_reads_ops: 6/6
 # link_reads: 2/2
@@ -1253,6 +1253,8 @@ readChunkKeepState	projection_rebuild	no	0	no	-	-	-
 clearUnkeptChunkVectors	projection_rebuild	no	0	no	-	-	-
 setProjectionChunkerVersion	projection_rebuild	no	0	no	-	-	-
 hasDrainableProjectionJob	projection_rebuild	no	0	no	-	-	-
+listPendingSegmentedProjections	projection_rebuild	yes	1	no	yes	yes	serves
+selectProjectionWindowJobs	projection_rebuild	yes	1	no	yes	yes	serves
 readChunkRowsFingerprint	projection_rebuild	no	0	no	-	-	-
 deleteUnkeptChunks	projection_rebuild	no	0	no	-	-	-
 listStaleChunkVectors	projection_rebuild	no	0	no	-	-	-
@@ -1433,7 +1435,7 @@ getPage	pages	yes	128	yes	yes	yes	serves
 readPageSnapshot	pages	yes	40	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	586	yes	yes	yes	serves
+putPage	pages	yes	588	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves

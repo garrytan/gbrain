@@ -308,7 +308,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   mention_pass: ['storeSegmentDerivationsIfLive'],
   belief_purge: ['hasBeliefEvents', 'bumpSourcePurgeEpoch'],
   connect_gate: ['listManagedRootBindings', 'hasPersistenceTable'],
-  projection_rebuild: ['queuePageProjectionJob', 'releaseDeferredReplacementClaim', 'renewDeferredReplacementClaim', 'isDeferredReplacementHeld', 'readProjectionHead', 'countPendingTextChunks', 'clearChunkVectors', 'listStaleChunkVectors', 'deleteUnkeptChunks', 'readChunkRowsFingerprint', 'hasDrainableProjectionJob', 'setProjectionChunkerVersion', 'clearUnkeptChunkVectors', 'readChunkKeepState'],
+  projection_rebuild: ['queuePageProjectionJob', 'releaseDeferredReplacementClaim', 'renewDeferredReplacementClaim', 'isDeferredReplacementHeld', 'readProjectionHead', 'countPendingTextChunks', 'clearChunkVectors', 'listStaleChunkVectors', 'deleteUnkeptChunks', 'readChunkRowsFingerprint', 'hasDrainableProjectionJob', 'setProjectionChunkerVersion', 'clearUnkeptChunkVectors', 'readChunkKeepState', 'listPendingSegmentedProjections', 'selectProjectionWindowJobs'],
   facts_cycle_sites: ['readLiveStoredBody'],
   cli_reads_ops: ['readFenceOverlayRows', 'listHeldFenceCells', 'listExtractionPendingPages', 'listExactIdentityCandidates', 'rankEntities', 'readRankCoverage'],
   link_reads: ['readLinkContextOriginPages', 'readLinkContextMatches'],

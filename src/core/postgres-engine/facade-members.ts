@@ -151,6 +151,8 @@ import * as factsCycleImpl from '../engine-sql/facts-cycle.ts';
 import * as factsPurgeImpl from '../engine-sql/facts-purge.ts';
 import * as factsPurgePlanImpl from '../engine-sql/facts-purge-plan.ts';
 import * as projectionRebuildImpl from '../engine-sql/projection-rebuild.ts';
+import * as projectionQueueImpl from '../engine-sql/projection-queue.ts';
+import type { ProjectionScanCursor } from '../page-state/projection-window.ts';
 import * as factsRecallImpl from '../engine-sql/facts-recall.ts';
 import * as factsTrustImpl from '../engine-sql/facts-trust.ts';
 import * as versionPrune from '../engine-sql/version-prune.ts';
@@ -721,6 +723,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     writeSyncPassRow(sourceId: string, incarnation: string, value: { lease_token?: unknown }, opts?: SyncPassRowWrite) { return syncHoldStoreImpl.writeSyncPassRow(this, sourceId, incarnation, value, opts); }
     listLocalWriters(opts: { before: string | null; limit: number }) { return this.preparationRead(exec => persistenceStateImpl.listLocalWriters(unscopedExecutor(exec, 'persistence: local writer list ran unscoped through executeRaw'), opts)); }
     revokeLocalWriterRow(id: string) { return persistenceStateImpl.revokeLocalWriterRow(this.autocommitSql, id); }
+    listPendingSegmentedProjections(filter: projectionQueueImpl.SegmentedProjectionFilter) { return projectionQueueImpl.listPendingSegmentedProjections(this.executeRaw.bind(this), filter); }
+    selectProjectionWindowJobs(cursor: Pick<ProjectionScanCursor, 'after' | 'highWater'>, retryCooldown: boolean) { return projectionQueueImpl.selectProjectionWindowJobs(this.executeRaw.bind(this), cursor, retryCooldown); }
     rotateLocalWriterRow(rotation: persistenceStateImpl.LocalWriterRotation) { return persistenceStateImpl.rotateLocalWriterRow(refuseAborted(this.autocommitSql), rotation); }
     clearStalePageGateReceipts(sourceId: string, slug: string, contentHash: string | null) { return trustWriteGateImpl.clearStalePageGateReceipts(refuseAborted(this.autocommitSql), sourceId, slug, contentHash); }
     listWriteRequestsByRequestIds(requestIds: readonly string[]) { return this.preparationRead(exec => persistenceJournalImpl.listWriteRequestsByRequestIds(unscopedExecutor(exec, 'persistence: request read ran unscoped through executeRaw'), requestIds)); }

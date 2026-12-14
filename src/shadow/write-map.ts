@@ -298,6 +298,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'markTransactionReadOnly', 'sourceIdExists', 'entityFeatureCoverage', 'probeSlugSources',
   // part8-82: the owner-reach read selects rows and never writes.
   'ownerReachesFact',
+  // C1 carry D-3: the resident's projection-queue window selects queue rows and never writes.
+  'selectProjectionWindowJobs',
   // part8-82: the evals' harness catalog scan and the relational recall arm's seed read select rows and never write.
   'scanTextColumns', 'filterPageIdsByFrontmatter',
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',

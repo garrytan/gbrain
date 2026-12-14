@@ -208,6 +208,7 @@ test/engine-parity/c1-carry-large-page-guard.test.ts
 test/engine-parity/c1-carry-link-reads.test.ts
 test/engine-parity/c1-carry-migrations.test.ts
 test/engine-parity/c1-carry-page-batch-read.test.ts
+test/engine-parity/c1-carry-projection-queue-reads.test.ts
 test/engine-parity/c1-carry-purge.test.ts
 test/engine-parity/c1-carry-readiness-probes.test.ts
 test/engine-parity/c1-carry-reads.test.ts

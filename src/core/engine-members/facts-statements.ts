@@ -13,6 +13,8 @@ import type * as FactsRecallSql from '../engine-sql/facts-recall.ts';
 import type { UnslottedTransitionRow } from '../facts/slots.ts';
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
+import type * as ProjectionQueueSql from '../engine-sql/projection-queue.ts';
+import type { ProjectionScanCursor } from '../page-state/projection-window.ts';
 
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 import type * as PagePurgeSql from '../engine-sql/page-purge.ts';
@@ -273,6 +275,10 @@ export interface FactsStatementMembers {
   setProjectionChunkerVersion(sourceId: string, slug: string, version: number): Promise<void>;
   /** Whether a queue row of a live inline page (with `media`, or a sealable image) is queued and not marked failed. */
   hasDrainableProjectionJob(opts?: { media?: boolean }): Promise<boolean>;
+  /** The queued rows of live segmented pages of active sources that `filter` admits, oldest first, at most max(1, limit). */
+  listPendingSegmentedProjections(filter: ProjectionQueueSql.SegmentedProjectionFilter): Promise<ProjectionQueueSql.PendingSegmentedProjection[]>;
+  /** #6803: the resident's selection, the recency lane then the key window after `cursor.after`; one row of nulls but `high_water` when empty. */
+  selectProjectionWindowJobs(cursor: Pick<ProjectionScanCursor, 'after' | 'highWater'>, retryCooldown: boolean): Promise<ProjectionQueueSql.ProjectionWindowRow[]>;
   /** The page's chunk rows as (id, index) pairs, hashed: an opaque value two reads of one engine compare. */
   readChunkRowsFingerprint(pageId: number): Promise<string>;
   /** Deletes each chunk row of the page whose id is not in `keptIds`. */

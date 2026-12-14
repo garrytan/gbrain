@@ -464,6 +464,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listCoveredSources',
   // C1 read slice D: the page refs by id that quote typing and chunk reads reach (store-members/c1-carry-trust.ts).
   'listPageRefsByIds',
+  // C1 carry D-3: the projection queue's two selection reads, from the first housekeeping turn (store-members/housekeeping.ts).
+  'listPendingSegmentedProjections', 'selectProjectionWindowJobs',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */

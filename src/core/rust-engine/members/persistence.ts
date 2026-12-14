@@ -170,6 +170,8 @@ export const PERSISTENCE_MEMBERS = {
   writeChunkInputHashes: 'persistence_journal',
   setProjectionChunkerVersion: 'persistence_journal',
   hasDrainableProjectionJob: 'persistence_journal',
+  listPendingSegmentedProjections: 'persistence_journal',
+  selectProjectionWindowJobs: 'persistence_journal',
   queuePageProjectionJob: 'persistence_journal',
   readChunkRowsFingerprint: 'persistence_journal',
   deleteUnkeptChunks: 'persistence_journal',
