@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **279 commands**, **801 flags**, **4 `--json` fields**, **580 config keys**, and **1004 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **279 commands**, **804 flags**, **4 `--json` fields**, **580 config keys**, and **1004 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -104,7 +104,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | --- | --- | --- |
 | `gbrain edge-proposals` | — | Run `gbrain edge-proposals --help`. |
 | `gbrain edges-backfill` | — | Run `gbrain edges-backfill --help`. |
-| `gbrain edit` | `--edits`, `--expected-revision`, `--reason`, `--refuse-lowering`, `--request-id`, `--section`, `--slug`, `--source-id`, `--within` | Partial edit: prefer this over put_page for small changes. |
+| `gbrain edit` | `--edits`, `--expected-revision`, `--reason`, `--refuse-lowering`, `--request-id`, `--section`, `--slug`, `--source-id`, `--wait-ms`, `--within` | Partial edit: prefer this over put_page for small changes. |
 | `gbrain embed` | — | Generate/refresh embeddings |
 | `gbrain embeddings` | — | Subcommands: enable, prewarm. |
 | `gbrain engine` | — | Subcommands: status, swap. |
@@ -280,7 +280,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain reindex-search-vector` | — | Recreate FTS triggers + backfill under $GBRAIN_FTS_LANGUAGE (default 'english') |
 | `gbrain reinit-pglite` | — | Run `gbrain reinit-pglite --help`. |
 | `gbrain relay` | — | Standalone isolated MCP relay surfaces (v1 & v2) |
-| `gbrain remember` | `--claim-metric`, `--claim-period`, `--claim-unit`, `--claim-value`, `--content-origin`, `--entity`, `--expected-revision`, `--facet`, `--fact`, `--force`, `--infer-entity`, `--items`, `--kind`, `--provenance`, `--replaces`, `--request-id`, `--share`, `--source-id`, `--ttl`, `--valid-from`, `--visibility` | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. |
+| `gbrain remember` | `--claim-metric`, `--claim-period`, `--claim-unit`, `--claim-value`, `--content-origin`, `--entity`, `--expected-revision`, `--facet`, `--fact`, `--force`, `--infer-entity`, `--items`, `--kind`, `--provenance`, `--replaces`, `--request-id`, `--share`, `--source-id`, `--ttl`, `--valid-from`, `--visibility`, `--wait-ms` | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. |
 | `gbrain remote` | — | Run `gbrain remote --help`. |
 | `gbrain repair` | — | Preview/apply residual repairs (timeline, visibility, safe-chunks) |
 | `gbrain repair-jsonb` | — | Run `gbrain repair-jsonb --help`. |
@@ -378,7 +378,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain telemetry` | — | Opt-in usage telemetry: off unless you say yes; show prints what is sent |
 | `gbrain think` | — | Multi-hop cited synthesis across pages + takes + graph |
 | `gbrain timeline` | `--after`, `--before`, `--limit`, `--min-trust`, `--since`, `--slug`, `--source-id`, `--source-ids`, `--until` | Get timeline entries for a page, optionally filtered by date window. |
-| `gbrain timeline-add` | `--date`, `--detail`, `--expected-revision`, `--force`, `--request-id`, `--slug`, `--source`, `--summary` | Append a dated timeline entry (replays no-op; Timeline section needs no call). |
+| `gbrain timeline-add` | `--date`, `--detail`, `--expected-revision`, `--force`, `--request-id`, `--slug`, `--source`, `--summary`, `--wait-ms` | Append a dated timeline entry (replays no-op; Timeline section needs no call). |
 | `gbrain transcripts` | — | v0.46: import agent session logs + chat exports (local-only) |
 | `gbrain trust` | — | Run `gbrain trust --help`. |
 

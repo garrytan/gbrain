@@ -372,10 +372,11 @@ const put_page: Operation = {
   mutating: true,
   scope: 'write',
   handler: async (ctx, p) => {
-    const { pageMutationSource, submitPageMutation } = await pageMutations();
+    const { pageMutationSource, parseWireWriteWaitMs, submitPageMutation } = await pageMutations();
     const sourceId = pageMutationSource(ctx, p, 'put_page');
     await guardUnsourcedPutEarly(ctx, sourceId, p); // a real put is checked in admission (after the write authority and a request_id replay)
     if (ctx.dryRun) {
+      parseWireWriteWaitMs(p.wait_ms);
       if (typeof p.slug === 'string') {
         validatePageSlug(p.slug);
         enforceClientSlugFence(ctx, p.slug, 'put_page');
@@ -720,6 +721,7 @@ const capture: Operation = {
     local_file: { type: 'string', description: 'Local CLI only.', required: false, fullSurfaceOnly: true },
     slug: { type: 'string', required: false, description: 'Default inbox/<date>-<hash>.' },
     type: { type: 'string', required: false, description: 'Page type (default note).' },
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
   },
   scope: 'write',
   mutating: true,
@@ -728,9 +730,10 @@ const capture: Operation = {
   // hidden hint per the advisor pattern.
   cliHints: { name: 'capture', hidden: true },
   handler: async (ctx, p) => {
-    const { pageMutationSource, submitPageMutation } = await pageMutations();
+    const { pageMutationSource, parseWireWriteWaitMs, submitPageMutation } = await pageMutations();
     const sourceId = pageMutationSource(ctx, p, 'capture');
     if (ctx.dryRun) {
+      parseWireWriteWaitMs(p.wait_ms);
       if (typeof p.slug === 'string') {
         validatePageSlug(p.slug);
         enforceClientSlugFence(ctx, p.slug, 'capture');

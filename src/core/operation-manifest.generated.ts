@@ -129,6 +129,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.",
         "fullSurfaceOnly": true
+      },
+      "wait_ms": {
+        "type": "number",
+        "description": "Commit wait ms (0-30000, default 5000).",
+        "fullSurfaceOnly": true
       }
     },
     "mutating": true,
@@ -265,6 +270,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "semantic_review": {
         "type": "boolean",
         "description": "false: skip overnight rewording review.",
+        "fullSurfaceOnly": true
+      },
+      "wait_ms": {
+        "type": "number",
+        "description": "Commit wait ms (0-30000, default 5000).",
         "fullSurfaceOnly": true
       }
     },
@@ -882,6 +892,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "required": false,
         "description": "Page type (default note)."
+      },
+      "wait_ms": {
+        "type": "number",
+        "description": "Commit wait ms (0-30000, default 5000).",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "write",
@@ -1080,6 +1095,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "request_id": {
         "type": "string",
         "description": "Reuse only to retry."
+      },
+      "wait_ms": {
+        "type": "number",
+        "description": "Commit wait ms (0-30000, default 5000).",
+        "fullSurfaceOnly": true
       },
       "reason": {
         "type": "string",
@@ -2652,6 +2672,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "request_id": {
         "type": "string",
         "description": "Reuse only to retry."
+      },
+      "wait_ms": {
+        "type": "number",
+        "description": "Commit wait ms (0-30000, default 5000).",
+        "fullSurfaceOnly": true
       },
       "expected_revision": {
         "type": "string",

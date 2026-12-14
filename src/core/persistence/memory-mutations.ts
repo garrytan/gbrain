@@ -27,6 +27,9 @@ import { resolveFactWriteTarget } from './fact-write-target.ts';
 import { readOnlyCheckout } from './mirror-read-only.ts';
 import { readOnlyMirrorForgetError } from './unbound-source.ts';
 import { clientRequestIdOf, parseMutationPrecondition } from './preconditions.ts';
+import { parseWireWriteWaitMs } from './write-wait.ts';
+export { parseWireWriteWaitMs };
+import { withRefreshFenceBudget } from './admission-retry.ts';
 import { grantedWriteSource, readsButWritesOnly, writeGrantRefusal } from './write-grant.ts';
 import type { WriteRequest } from './model.ts';
 import { prepareMemoryMutation } from './memory-prepare.ts';
@@ -239,6 +242,11 @@ async function inferRememberTarget(ctx: OperationContext, sourceId: string, sour
 export async function submitRememberMutation(ctx: OperationContext, params: Record<string, unknown>, waitMs?: number,
   opts: { visibilityDefaulted?: boolean } = {}): Promise<Record<string, unknown>> {
   registerMutationPreparer('remember', prepareMemoryMutation);
+  const arrived = performance.now();
+  const { wait_ms: wireWait, ...restParams } = params;
+  const wireWaitMs = parseWireWriteWaitMs(wireWait);
+  const remainingWaitMs = () => wireWaitMs !== undefined ? Math.max(0, wireWaitMs - (performance.now() - arrived)) : waitMs ?? ctx.writeWaitMs;
+  params = restParams;
   if (ctx.remote !== false && isRuleSlug(params.entity)) {
     const refused = ruleOwnerOnly(String(params.entity));
     throw Object.assign(verbError('scope_denied', refused.message, refused.suggestion ?? ''), { canonical: 'rule_owner_only' });
@@ -247,7 +255,7 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
   params = screened.params;
   const { visibility: _defaulted, ...withoutDefault } = params;
   const sub = await submission(ctx, 'remember', params, opts.visibilityDefaulted ? withoutDefault : params);
-  if (sub.prior) { const prior = sub.prior; const settled = await waitForWrite(ctx.engine, prior, ctx.config, waitMs ?? ctx.writeWaitMs); return rememberLanded(ctx, settled, throwIfHeld(withRememberTarget(prior, () => writeResponse(settled))), { replay: true }); }
+  if (sub.prior) { const prior = sub.prior; const settled = await waitForWrite(ctx.engine, prior, ctx.config, remainingWaitMs()); return rememberLanded(ctx, settled, throwIfHeld(withRememberTarget(prior, () => writeResponse(settled))), { replay: true }); }
   const { p, sourceId, principal, callerIntent, requestId, clientRequestId } = sub;
   const [source] = await ctx.engine.executeRaw<RememberSource & { role: string | null }>(
     "SELECT incarnation,archived,local_path,config->>'kind' AS kind,config->>'role' AS role FROM sources WHERE id=$1", [sourceId]);
@@ -318,10 +326,10 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       snapshot,
       binding,
       remote: ctx.remote !== false,
-      remainingWaitMs: waitMs ?? ctx.writeWaitMs,
+      remainingWaitMs: remainingWaitMs(),
     });
   }
-  const row = await admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation: 'remember', sourceId, sourceIncarnation: source.incarnation,
+  const row = await withRefreshFenceBudget(() => admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation: 'remember', sourceId, sourceIncarnation: source.incarnation,
     slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId, callerIntent,
     // The transport's session (MCP `_meta.session_id`) is recorded on the fact, as extract_facts records
     // it, so recall's session_id filter finds single facts too. Identity only — never a trust surface.
@@ -329,8 +337,8 @@ export async function submitRememberMutation(ctx: OperationContext, params: Reco
       visibility, ...(call.visibilityDefaulted ? { visibility_defaulted: true } : {}), ...(scopePage ? { scope_page: true } : memberPage ? { member_page: true } : {}),
       ...(linked ? { entity_inferred: linked.via } : {}), ...(inference && 'warning' in inference ? { entity_warning: inference.warning } : {}),
       session_id: ctx.sessionId ?? null, share_held: heldFor ?? undefined },
-    authority, worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: true });
-  const written = await waitForWrite(ctx.engine, row, ctx.config, waitMs ?? ctx.writeWaitMs);
+    authority, worktreeId: writeThrough ? binding?.worktree_id : null, topologyGeneration: writeThrough ? binding?.topology_generation : null, deferrable: true }), wireWaitMs !== undefined ? remainingWaitMs() : undefined);
+  const written = await waitForWrite(ctx.engine, row, ctx.config, remainingWaitMs());
   const response = { ...throwIfHeld(withRememberTarget(row, () => writeResponse(written))), ...(screened.redacted ? { secrets_redacted: screened.redacted } : {}) };
   emitFenceNotice(ctx, response, row.slug);
   return rememberLanded(ctx, written, response);
@@ -468,9 +476,13 @@ async function resolveRememberEntity(ctx: OperationContext, sourceId: string, en
  * checks here fail fast before admission; preparation and publication repeat them under their locks.
  */
 export async function submitForgetMutation(ctx: OperationContext, operation: 'forget' | 'forget_fact', params: Record<string, unknown>, waitMs?: number): Promise<Record<string, unknown>> {
-  const sub = await submission(ctx, operation, params);
+  const arrived = performance.now();
+  const { wait_ms: wireWait, ...restParams } = params;
+  const wireWaitMs = parseWireWriteWaitMs(wireWait);
+  const remainingWaitMs = () => wireWaitMs !== undefined ? Math.max(0, wireWaitMs - (performance.now() - arrived)) : waitMs ?? ctx.writeWaitMs;
+  const sub = await submission(ctx, operation, restParams);
   if (sub.prior) {
-    const replayed = await waitForWrite(ctx.engine, sub.prior, ctx.config, waitMs ?? ctx.writeWaitMs);
+    const replayed = await waitForWrite(ctx.engine, sub.prior, ctx.config, remainingWaitMs());
     return withStaleCompiledViews(ctx, replayed, await withSimilarActive(ctx, operation, sub.sourceId, sub.p, writeResponse(replayed)));
   }
   const { p, sourceId, principal, callerIntent, requestId, clientRequestId } = sub;
@@ -574,11 +586,11 @@ export async function submitForgetMutation(ctx: OperationContext, operation: 'fo
   const binding = target?.kind === 'unbound' ? await claimWorktree(ctx.engine, sourceId, target.root, undefined, undefined, { automatic: true })
     : target?.binding ?? null;
   // GST-359 D: a member's own-page withdrawal is recorded for that page alone and queues no semantic review.
-  const row = await admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation, sourceId, sourceIncarnation: source.incarnation,
+  const row = await withRefreshFenceBudget(() => admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation, sourceId, sourceIncarnation: source.incarnation,
     slug, pageId: snapshot?.page.id ?? null, requestId, clientRequestId, callerIntent,
     intent: { ...callerIntent, reason, semantic_review: !ownPage && p.semantic_review !== false, ...(ownPage ? { member_page: ownPage } : {}), ...(ownerReach ? { owner_reach: true } : {}) }, authority,
-    worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true });
-  const written = await waitForWrite(ctx.engine, row, ctx.config, waitMs ?? ctx.writeWaitMs);
+    worktreeId: binding?.worktree_id ?? null, topologyGeneration: binding?.topology_generation ?? null, deferrable: true }), wireWaitMs !== undefined ? remainingWaitMs() : undefined);
+  const written = await waitForWrite(ctx.engine, row, ctx.config, remainingWaitMs());
   const affectedSlugs = plan ? [...new Set([...plan.slugs, ...(heldOn ? [heldOn] : [])])] : (slug ? [slug] : []);
   return withStaleCompiledViews(ctx, written, await withSimilarActive(ctx, operation, sourceId, p, writeResponse(written)), affectedSlugs);
 }

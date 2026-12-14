@@ -31,7 +31,7 @@ import { isPersistenceIpcMutation } from '../core/persistence/ipc.ts';
 import { VERSION } from '../version.ts';
 import { hiddenToolHint, paramNotOnSurface } from './hidden-tool-hint.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstructions } from './instructions.ts';
-import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
+import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeDrainExpiredLine, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, rewriteBridgePendingResult, writeBridgeTrace, type BridgeCallMeta, type BridgeErrorContext } from './remote-bridge-errors.ts';
 import { BRIDGE_STDIO_CLIENT_NAME, COMPACT_CATALOG_CAP } from './result-rows.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
 import { allowedOpNames, clampSurface, CORE_OPS, createStdioSurfaceState, filterOpsForSurface, isToolPackName, packOps, readForceSurfaceEnv, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, TOOL_PACK_NAMES, type McpSurface } from './surface.ts';
@@ -518,7 +518,13 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const warnedUnknown = new Set<string>();
   const render: RenderContext = {
     transport: 'stdio', surface: session.surface,
-    isCallable: (n) => hostNames.has(n) && (!session.allowedOps || session.allowedOps.has(n)),
+    isCallable: (n, args) => {
+      if (!hostNames.has(n) || (session.allowedOps && !session.allowedOps.has(n))) return false;
+      if (!args || session.surface === 'full') return true;
+      const op = byName.get(n);
+      if (!op) return true;
+      return !paramNotOnSurface(op as Operation, args, { transport: 'stdio', surface: session.surface, ceiling: 'full', canWiden: false, isCallable: () => false });
+    },
     preapproved: () => false,
   };
   const errCtx: BridgeErrorContext = { render, mcpUrl, clientId: remote?.oauth_client_id, timeoutMs };
@@ -579,7 +585,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   });
 
   let inFlight = 0;
-  const writes = new Map<number, { tool: string; requestId?: string }>();
+  const writes = new Map<number, { tool: string } & BridgeCallMeta>();
   let nextCall = 0;
   const track = async <T>(work: () => Promise<T>): Promise<T> => {
     inFlight++;
@@ -631,12 +637,24 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   const relay = async (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined): Promise<CallToolResult> => {
     const op = byName.get(name);
     const audience = meta?.on_behalf_of !== undefined;
-    const baseArgs = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
+    const bridgeMintedId = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true;
+    const baseArgs = bridgeMintedId ? { ...args, request_id: randomUUID() } : args;
     const { sent, localAreaFilter } = name === 'request_tools'
       ? prepareNarrowAreaRelay(baseArgs, bridgeCatalogBounds(session).allowedOps)
       : { sent: baseArgs, localAreaFilter: undefined };
+    const sentRequestId = typeof sent.request_id === 'string' && sent.request_id.length > 0 ? sent.request_id : undefined;
+    const batchKind = name === 'put_pages'
+      ? 'put_pages' as const
+      : name === 'remember' && Array.isArray(sent.items) && sent.items.length > 0
+        ? 'remember_items' as const
+        : undefined;
+    const batchSize = batchKind === 'put_pages'
+      ? (Array.isArray(sent.pages) ? sent.pages.length : 0)
+      : batchKind === 'remember_items'
+        ? (sent.items as unknown[]).length
+        : undefined;
     const id = nextCall++;
-    if (!op || op.mutating) writes.set(id, { tool: name, ...(typeof sent.request_id === 'string' ? { requestId: sent.request_id } : {}) });
+    if (!op || op.mutating) writes.set(id, { tool: name, ...(sentRequestId ? { sentRequestId } : {}), ...(batchKind ? { batchKind, batchSize } : {}) });
     let result: CallToolResult;
     try {
       result = await forward(cfg, name, sent, {
@@ -645,7 +663,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       });
     } catch (e) {
       if (!(e instanceof RemoteMcpError)) throw e;
-      return bridgeCallFailure(e, name, op, errCtx) as CallToolResult;
+      return bridgeCallFailure(e, name, op, errCtx, { sentRequestId, ...(batchKind ? { batchKind, batchSize } : {}) }) as CallToolResult;
     } finally {
       writes.delete(id);
     }
@@ -654,7 +672,8 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       if (audience && op && !op.mutating && !result.isError && !Array.isArray((result._meta as { access?: { audience?: unknown } } | undefined)?.access?.audience)) {
         return audienceUnsupported(undefined);
       }
-      return name === 'request_tools' && !result.isError ? sessionRequestTools(result, localAreaFilter, args.dry_run === true) : result;
+      if (name === 'request_tools' && !result.isError) return sessionRequestTools(result, localAreaFilter, args.dry_run === true);
+      return rewriteBridgePendingResult(result, name, { bridgeMintedId, narrowed: listingNarrowed(), render, sentRequestId });
     } catch (error) {
       const trace = writeBridgeTrace(home, error, { stage: 'read_result', tool: name });
       log(`${BRIDGE_LOG_PREFIX} code=internal_error stage=read_result tool=${name} diagnostic=${trace.id}; relayed the host's answer unchanged`);
@@ -736,7 +755,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     onDrainExpired: () => {
       for (const w of writes.values()) {
         exitCode = 1;
-        log(`${BRIDGE_LOG_PREFIX} code=write_outcome_unknown tool=${w.tool} submission_status=unknown${w.requestId ? ` request_id=${w.requestId} fix="gbrain write-request -- ${w.requestId}"` : ' fix="ask the brain host owner whether it took effect before resending"'}`);
+        log(bridgeDrainExpiredLine(w));
       }
     },
   });

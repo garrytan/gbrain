@@ -377,6 +377,7 @@ const NARROW = 'Only narrows the read to sources the grant already reads, as sea
 const LIST_FILTER = 'The starter list_pages description names it; it only filters pages the caller can already list.';
 const FULL_ROWS = 'The starter tool description and the lean-row contract name fields: "full" to restore every row field.';
 const THIN_SOURCE = 'gbrain\'s thin client maps GBRAIN_SOURCE, .gbrain-source or --source onto it; a source outside the grant is refused.';
+const WRITE_WAIT = 'Transport-only commit wait deadline (0-30000 ms, same as put_page wait_ms named in initialize instructions); never widens access or changes write identity.';
 
 /**
  * #9669: parameters a starter caller may still pass although its tool schema leaves them out (to stay inside the starter
@@ -389,7 +390,9 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     view: WINDOW, outline_from: WINDOW, grep: WINDOW, context: WINDOW,
     grammar_diagnostics: 'The line-grammar findings for the page being read; put_page and capture receipts on starter point at it.',
   },
-  edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.' },
+  edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.', wait_ms: WRITE_WAIT },
+  capture: { wait_ms: WRITE_WAIT },
+  add_timeline_entry: { wait_ms: WRITE_WAIT },
   correct: { resume: 'A stopped correction\'s receipt names correct {receipt_id, resume: true} as its next call; it finishes only the uncommitted steps of a receipt this caller made.' },
   put_page: { drop_timeline: 'Confirms a timeline removal the starter schema already allows by omitting the section; put_page\'s own refusal names it.' },
   remember: {
@@ -399,7 +402,9 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     facet: 'The brain-ops skill and docs/guides/profile.md name it; it only labels a fact for the caller\'s own profile, and the profile checks refuse any other page.',
     replaces: 'correct\'s refusal for a fact fix with no rule names remember {fact, replaces}; per call and per items[] entry, the target must be a world fact (or one on the caller\'s own member page) on the same entity and page, and a lower-tier write is held contested, so it changes only what forget plus remember could.',
     content_origin: 'gbrain profile import labels each imported fact inferred; a starter caller may pass only inferred or tool_output (STARTER_PARAM_VALUES), which only lower a write\'s trust tier, and an inferred write never supersedes a user_said fact.',
+    wait_ms: WRITE_WAIT,
   },
+  forget: { wait_ms: WRITE_WAIT },
   recall: {
     grep: 'A substring filter that only narrows the facts returned; gbrain\'s connection check passes it.',
     limit: 'Caps rows per arm at 100; gbrain\'s connection check passes it.',

@@ -27,7 +27,7 @@
 
 import { recordFunnelEvent, recordRememberOutcome } from './funnel.ts';
 import type { Operation } from './operations.ts';
-import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, AGENT_CONTENT_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
+import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, WRITE_WAIT_PARAM, AGENT_CONTENT_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
 import { WRITE_ERROR_CODES } from './persistence/types.ts';
 import { isStrictIsoDateTime } from './utils.ts';
 import { ENTITY_INCLUDE_META_PARAM, includeFullMeta, leanEntityCard } from './lean-meta.ts';
@@ -121,6 +121,7 @@ const remember: Operation = {
     claim_unit: { type: 'string', description: 'Typed claim unit, e.g. USD.', fullSurfaceOnly: true },
     claim_period: { type: 'string', description: 'Typed claim period, e.g. monthly.', fullSurfaceOnly: true },
     facet: { type: 'string', description: 'Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.', fullSurfaceOnly: true },
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
   },
   mutating: true,
   scope: 'write',
@@ -233,6 +234,14 @@ const remember: Operation = {
     }
     if (ctx.dryRun) {
       parseTtlParam(p.ttl); // Dry runs still validate without admitting intent.
+      if (p.wait_ms !== undefined) {
+        const { parseWireWriteWaitMs } = await import('./persistence/memory-mutations.ts');
+        try { parseWireWriteWaitMs(p.wait_ms); } catch (e) {
+          const err = e as { code?: string; message?: string; suggestion?: string; docs?: string };
+          if (err?.code === 'invalid_write_wait') throw Object.assign(verbError('invalid_params', err.message ?? 'Invalid wait_ms.', err.suggestion ?? ''), { canonical: 'invalid_write_wait', docs: err.docs });
+          throw e;
+        }
+      }
       return {
         dry_run: true,
         action: 'remember',
@@ -514,6 +523,7 @@ const forget: Operation = {
     id: { type: 'string', description: 'fact_id alias.' },
     reason: { type: 'string', description: 'Audit note.' },
     semantic_review: { type: 'boolean', description: 'false: skip overnight rewording review.', fullSurfaceOnly: true },
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
   },
   mutating: true,
   scope: 'write',
@@ -555,6 +565,14 @@ const forget: Operation = {
     const reason = typeof p.reason === 'string' && p.reason.trim() ? p.reason.trim() : null;
 
     if (ctx.dryRun) {
+      if (p.wait_ms !== undefined) {
+        const { parseWireWriteWaitMs } = await import('./persistence/memory-mutations.ts');
+        try { parseWireWriteWaitMs(p.wait_ms); } catch (e) {
+          const err = e as { code?: string; message?: string; suggestion?: string; docs?: string };
+          if (err?.code === 'invalid_write_wait') throw Object.assign(verbError('invalid_params', err.message ?? 'Invalid wait_ms.', err.suggestion ?? ''), { canonical: 'invalid_write_wait', docs: err.docs });
+          throw e;
+        }
+      }
       return { dry_run: true, action: 'forget', id: rawId, protocol_version: MEMORY_VERBS_VERSION };
     }
 

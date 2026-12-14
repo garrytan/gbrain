@@ -25,6 +25,8 @@ import { parseRepoBase } from './repo-base.ts';
 import { recordAgentContractEvent } from './agent-contract-log.ts';
 import { cliRouting, pinRouting, type FixRouting } from './fix-routing.ts';
 import { noteCliErrorCode } from './telemetry/error-tally.ts';
+import { pendingHintOperation, pendingWriteHint } from './persistence/health.ts';
+import { isTerminalWriteState } from './persistence/types.ts';
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -917,6 +919,20 @@ export function toAgentError(e: unknown, ctx: AgentErrorContext): AgentEnvelope 
     }
     const notAdmitted = provesNotAdmitted(e) || parts.not_admitted === true;
     if (ctx.mutating === true && ctx.idempotent !== true && !notAdmitted) parts = { ...parts, retryable: false };
+    if (e instanceof OperationError && e.writeRequest && !isTerminalWriteState(e.writeRequest.state)) {
+      const tag = pendingHintOperation(e);
+      if (tag.tagged) {
+        parts = {
+          ...parts,
+          suggestion: pendingWriteHint(e.writeRequest, tag.operation, {
+            transport: ctx.transport,
+            canReadReceipt: ctx.render.isCallable('get_write_request'),
+            canReadApplied: ctx.render.isCallable('get_write_request', { request_id: e.writeRequest.request_id, applied: true }),
+            canBatchPages: ctx.render.isCallable('put_pages'),
+          }),
+        };
+      }
+    }
     const env = buildEnvelope(parts, ctx.render);
     if (env.code === 'internal_error' || env.code === 'internal' || !env.suggestion) {
       recordAgentContractEvent({ transport: ctx.transport, op: ctx.op, command: ctx.command, code: env.code, has_suggestion: !!env.suggestion, outcome: ctx.outcome });

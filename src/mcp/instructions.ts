@@ -113,7 +113,12 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
   }
   if (c('put_page')) {
     const batch = c('put_pages');
-    out.push(`Writing:${batch ? ' for more than 3 pages use put_pages (one request_id per batch, about 5-8 large pages per call).' : ''} Pass wait_ms (e.g. 25000) instead of polling; if still pending, ${batch ? 'follow the reply\'s `next`' : 'replay with the same request_id'} no sooner than retry_after_ms.`);
+    const receipt = c('get_write_request');
+    if (batch) {
+      out.push(`Writing: >3 pages use put_pages (one request_id/batch, ~5-8 large pages/call). Pass request_id and wait_ms (e.g. 25000) instead of polling; if still pending, ${receipt ? 'follow the reply\'s `next` (same ID),' : 'replay with the same request_id,'} no sooner than retry_after_ms.`);
+    } else {
+      out.push(`Writing: Pass request_id (wait_ms where listed, 25000); if pending, ${receipt ? 'follow the reply\'s `next` (same ID),' : 'replay with the same request_id,'} no sooner than retry_after_ms.`);
+    }
   }
   // Entity recall: a brief starts from the single-name card's referrers, wherever `entity` is served; a `names` row
   // carries no `referenced_by`, so the clause names only the fields those rows carry on this brain.

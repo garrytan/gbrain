@@ -3,8 +3,8 @@
  */
 import type { Operation } from './contract.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence, validatePageSlug } from './context.ts';
-import { pageMutationSource, submitPageMutation } from '../persistence/page-mutations.ts';
-import { PAGE_MUTATION_PARAMS, REASON_PARAM, REFUSE_LOWERING_PARAM, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
+import { pageMutationSource, parseWireWriteWaitMs, submitPageMutation } from '../persistence/page-mutations.ts';
+import { PAGE_MUTATION_PARAMS, REASON_PARAM, REFUSE_LOWERING_PARAM, WRITE_REQUEST_PARAM, WRITE_WAIT_PARAM } from '../persistence/params.ts';
 import { EDIT_PAGE_MAX_EDITS, EDIT_PAGE_MAX_EXPECT_MATCHES, parseEditTarget } from '../persistence/page-edit.ts';
 import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
 
@@ -50,6 +50,7 @@ const edit_page: Operation = {
     },
     source_id: PAGE_MUTATION_PARAMS.source_id,
     request_id: WRITE_REQUEST_PARAM,
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
     reason: REASON_PARAM,
     refuse_lowering: REFUSE_LOWERING_PARAM,
   },
@@ -61,6 +62,7 @@ const edit_page: Operation = {
     const sourceId = pageMutationSource(ctx, p, 'edit_page');
     parseEditTarget(p);
     if (ctx.dryRun) {
+      parseWireWriteWaitMs(p.wait_ms);
       if (typeof p.slug === 'string') {
         validatePageSlug(p.slug);
         enforceClientSlugFence(ctx, p.slug, 'edit_page');

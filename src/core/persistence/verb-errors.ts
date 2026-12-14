@@ -1,7 +1,7 @@
 import { markNotAdmitted, provesNotAdmitted, verbError, opError, OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
 import { isTerminalWriteState, isWriteErrorCode, type WriteErrorCode, type WriteReceipt } from './types.ts';
-import { pendingWriteHint } from './health.ts';
+import { markPendingHintError, pendingWriteHint } from './health.ts';
 import { UNBOUND_COLLISION_MESSAGE, UNBOUND_PUBLICATION_MESSAGE } from './unbound-source.ts';
 import { isFrontmatterHoldMessage } from '../markdown.ts';
 import { fenceLocationFromMessage, fenceWhere } from '../fence-repair/refusal.ts';
@@ -281,8 +281,14 @@ export async function runMemoryWrite<T>(run: () => Promise<T>): Promise<T> {
   try { return await run(); } catch (error) {
     if (!(error instanceof OperationError)) throw error;
     if (error.protocolVersion === 1 && ['invalid_params','provenance_required','not_found','scope_denied','unavailable','budget_unsatisfiable','internal'].includes(error.code)) throw error;
+    if (error.code === 'invalid_write_wait') {
+      const badWait = verbError('invalid_params', error.message, error.suggestion ?? '');
+      Object.assign(badWait, { canonical: 'invalid_write_wait', ...(error.docs ? { docs: error.docs } : {}) });
+      throw badWait;
+    }
     if (error.writeRequest) {
       const frozen = frozenVerbWriteError(error.writeRequest, error.writeError, error.message);
+      if (error.receiptFields) frozen.receiptFields = error.receiptFields;
       // #6188: the frozen v1 code stays; the fence refusal's reason, location and issues ride along additively.
       if (error.canonicalCode === 'invalid_fence') Object.assign(frozen, { reason: error.reason, fence: error.fence, fenceIssues: error.fenceIssues });
       if (error.withdrawn) frozen.withdrawn = error.withdrawn;
@@ -401,6 +407,7 @@ export function frozenVerbWriteError(receipt: WriteReceipt, reason?: WriteErrorC
   if (writeError === 'purged_content') error.canonical = 'purged_content';
   if (writeError === 'page_body_segmented') Object.assign(error, { canonical: 'page_body_segmented', fix: segmentedRememberFix() });
   if (writeError === 'page_body_rows_unreadable') error.canonical = 'page_body_rows_unreadable';
+  if (pending) markPendingHintError(error, undefined);
   error.writeError = writeError;
   error.writeRequest = receipt;
   return error;

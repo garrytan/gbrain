@@ -29,6 +29,7 @@ import type { GBrainConfig } from './config.ts';
 import { discoverOAuth, mintClientCredentialsToken } from './remote-mcp-probe.ts';
 import { clearTokenCacheFile, dropCachedToken, readCachedToken, tokenCacheKey, writeCachedToken, type CachedToken } from './remote-token-cache.ts';
 import { isTerminalWriteState, isWriteErrorCode, isWriteReceipt, isWriteRequestId, publicWriteReceipt, type WriteReceipt } from './persistence/types.ts';
+import { parseWriteRequestId } from './persistence/preconditions.ts';
 import { GBRAIN_CLIENT_HEADER, GBRAIN_THIN_CLIENT_NAME } from '../mcp/result-rows.ts';
 import { VERSION } from '../version.ts';
 import { RemoteMcpError, extractResponseMeta, type RemoteMcpErrorDetail } from './remote-mcp-error.ts';
@@ -636,7 +637,7 @@ export async function forwardRemoteToolCall(
 ): Promise<CallToolResult> {
   const remote = requireRemoteMcp(config);
   const sent = isPersistenceIpcMutation(toolName) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
-  const requestId = isPersistenceIpcMutation(toolName) && isWriteRequestId(sent.request_id) ? sent.request_id : undefined;
+  const requestId: string | undefined = isPersistenceIpcMutation(toolName) && typeof sent.request_id === 'string' ? (() => { try { return parseWriteRequestId(sent.request_id) ? (sent.request_id as string) : undefined; } catch { return undefined; } })() : undefined;
   let submitted = false;
   const { signal, cleanup } = buildAbortController(opts);
   const send = async (token: string): Promise<CallToolResult> => {

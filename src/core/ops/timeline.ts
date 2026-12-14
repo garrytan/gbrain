@@ -1,6 +1,6 @@
 import { normalizeSlug } from '../utils.ts';
-import { submitPageMutation } from '../persistence/page-mutations.ts';
-import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
+import { parseWireWriteWaitMs, submitPageMutation } from '../persistence/page-mutations.ts';
+import { MERGE_PRECONDITION_PARAMS, WRITE_REQUEST_PARAM, WRITE_WAIT_PARAM } from '../persistence/params.ts';
 /**
  * Timeline operation cluster — pure move from operations.ts (v0.46.x
  * tranche 1). Op consts stay module-private; `timelineOperations` below
@@ -49,6 +49,7 @@ const add_timeline_entry: Operation = {
   description: 'Append a dated timeline entry (replays no-op; Timeline section needs no call). To change or remove, edit its bullet via edit_page with expected_revision.',
   params: {
     request_id: WRITE_REQUEST_PARAM,
+    wait_ms: { ...WRITE_WAIT_PARAM, fullSurfaceOnly: true },
     ...MERGE_PRECONDITION_PARAMS,
     slug: { type: 'string', description: 'Page slug.', required: true },
     date: { type: 'string', required: true, description: 'YYYY-MM-DD.' },
@@ -65,7 +66,7 @@ const add_timeline_entry: Operation = {
     // the dry-run short-circuit so preview calls surface the same rejection.
     enforceSubagentSlugFence(ctx, p.slug as string, 'add_timeline_entry');
     enforceClientSlugFence(ctx, p.slug as string, 'add_timeline_entry');
-    if (ctx.dryRun) return { dry_run: true, action: 'add_timeline_entry', slug: p.slug };
+    if (ctx.dryRun) { parseWireWriteWaitMs(p.wait_ms); return { dry_run: true, action: 'add_timeline_entry', slug: p.slug }; }
     assertTimelineDate(ctx, p.date);
     // #8377: an entry an agent copied out of a quoted read (get_timeline, chronicle) is stored without the fence, so its replay key matches; #8384: its source too.
     const unquote = (v: unknown) => typeof v === 'string' && ctx.remote !== false ? unquoteTranscriptText(v, normalizeSlug(String(p.slug))) : v;

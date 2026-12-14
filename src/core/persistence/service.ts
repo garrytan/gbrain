@@ -27,7 +27,7 @@ import { registerPgliteReopen } from '../pglite-lifecycle.ts';
 import { hostIdFor } from './identity.ts';
 import { assertMutationProtocol } from './protocol.ts';
 import { writeSwitchOn } from './switches.ts';
-import { pendingWriteHint } from './health.ts';
+import { markPendingHintError, pendingWriteHint } from './health.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { receiptDeliveredHint } from './connector-errors.ts';
 import type { PgAccessReason } from '../pg-access-classify.ts';
@@ -491,6 +491,7 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   const withdrawn = isTerminal(row) && row.authority?.remote === false ? withdrawnFromDetail(row.error_detail) : undefined;
   if (withdrawn) error.withdrawn = withdrawn;
   if (reason === 'page_identity_changed' && isMissingPageMessage(row.error_message)) error.canonical = 'page_not_found';
+  if (!isTerminal(row)) markPendingHintError(error, row.operation);
   error.receiptFields = { operation: row.operation, source_id: row.source_id, slug: row.slug || null, principal_kind: row.principal_kind, principal_id: row.principal_id };
   error.writeRequest = receipt as WriteReceipt;
   error.writeError = isWriteErrorCode(reason) ? reason : reason === 'page_identity_changed' ? 'source_changed' : 'storage_error';

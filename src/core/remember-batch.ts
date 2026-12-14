@@ -25,6 +25,8 @@ import { OperationError } from './ops/contract.ts';
 import { clientRequestIdOf, parseWriteRequestId } from './persistence/preconditions.ts';
 import { CLAIM_PARAM_KEYS, claimColumns } from './facts/typed-claim.ts';
 import { withRefreshFenceBudget } from './persistence/admission-retry.ts';
+import { parseWireWriteWaitMs } from './persistence/write-wait.ts';
+import { stripUrlSecrets } from './url-redact.ts';
 
 export const REMEMBER_BATCH_MAX = 20;
 const CLAIM_KEYS: readonly string[] = CLAIM_PARAM_KEYS;
@@ -40,6 +42,29 @@ export function childRequestId(requestId: string, index: number): string {
 }
 
 type Handler = (ctx: OperationContext, p: Record<string, unknown>) => Promise<unknown>;
+
+/** Coherent next-step guidance for remember(items) batches across direct MCP and narrowed stdio bridges. */
+export function rememberBatchNext(opts: { failed: number; pending: number; canReadReceipt: boolean; rootId?: string }): string | undefined {
+  const { failed, pending, canReadReceipt, rootId } = opts;
+  const safeRoot = rootId !== undefined && stripUrlSecrets(rootId) === rootId ? rootId : undefined;
+  const rootRef = safeRoot ? `the same request_id ${safeRoot}` : 'your exact original unmodified request_id (never a redacted or new request_id)';
+  if (failed > 0 && pending > 0) {
+    if (canReadReceipt) {
+      return 'Reconcile pending items first by polling get_write_request with each pending item\'s request_id (do not replay the batch or resend saved/pending items). Only after checking each failed item\'s error, fix and send failed items in a new remember call with a new request_id.';
+    }
+    return `Reconcile this batch first before creating any new request_id: this surface has no receipt-status tool, so replay this exact remember call with identical items and ${rootRef} after retry_after_ms (committed children return their receipts without duplicating, and transient failures retry under their original child IDs). Do not send failed items under a new request_id until that replay confirms which items still fail with a non-retryable error.`;
+  }
+  if (pending > 0) {
+    if (canReadReceipt) {
+      return 'Pending items are accepted and still publishing: poll get_write_request with each pending item\'s request_id; do not send them again.';
+    }
+    return `Pending items are accepted and still publishing${safeRoot ? ` under request_id ${safeRoot}` : ''}: this surface has no receipt-status tool, so replay this exact remember call with identical items and ${rootRef} after retry_after_ms (never a new request_id), or ask the brain host to check each pending item's request_id via gbrain write-request.`;
+  }
+  if (failed > 0) {
+    return 'Fix each failed item as its error says, then send only the failed items in a new remember call with a new request_id; the saved items are already stored.';
+  }
+  return undefined;
+}
 
 export interface BatchItemResult {
   index: number;
@@ -68,8 +93,14 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
     throw verbError('invalid_params', `${sharedClaim.join(', ')} describe one fact, so they cannot apply to a whole batch.`,
       'Put the typed claim on the item it belongs to: items: [{ "fact": "...", "claim_metric": "mrr", "claim_value": 50000 }].');
   }
-  // #6280: an unusable request_id refuses the batch before any write (F6 accepts a UUID or a printable client id).
+  // #6280: an unusable request_id or wait_ms refuses the batch before any write (F6 accepts a UUID or a printable client id).
   if (p.request_id !== undefined) parseWriteRequestId(p.request_id);
+  const arrived = performance.now();
+  let wireWaitMs: number | undefined;
+  try { wireWaitMs = parseWireWriteWaitMs(p.wait_ms); } catch (e) {
+    if (e instanceof OperationError && e.code === 'invalid_write_wait') throw Object.assign(verbError('invalid_params', e.message, e.suggestion ?? ''), { canonical: 'invalid_write_wait', docs: e.docs });
+    throw e;
+  }
   const shared: Record<string, unknown> = {};
   for (const key of SHARED_KEYS) if (p[key] !== undefined) shared[key] = p[key];
   const normalized = items.map((raw, index) => {
@@ -99,10 +130,12 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
   const hints = new Set<string>();
   const failures: Array<{ index: number; error: OperationError }> = [];
   // GST-1387: the items share one refresh-fence wait, so a fenced checkout delays the batch once, not once per item.
+  const remainingWait = () => wireWaitMs !== undefined ? Math.max(0, Math.floor(wireWaitMs - (performance.now() - arrived))) : undefined;
   await withRefreshFenceBudget(async () => { for (const [index, item] of normalized.entries()) {
     const child = childRequestId(rootId, index);
+    const itemWait = remainingWait();
     try {
-      const out = await single(ctx, { ...item, request_id: child }) as Record<string, unknown>;
+      const out = await single(ctx, { ...item, request_id: child, ...(itemWait !== undefined ? { wait_ms: itemWait } : {}) }) as Record<string, unknown>;
       // Compact per-item receipt: a batch lands in the agent's context, so it carries what the agent acts on, not the full single-fact envelope.
       if (typeof out?.hint === 'string') hints.add(out.hint);
       results.push({
@@ -128,9 +161,11 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
       failures.push({ index, error: e });
       results.push({ index, request_id: child, status: 'failed', error: { code: e.code, message: e.message, ...(e.canonical ? { canonical: e.canonical } : {}), ...(e.retryable !== undefined ? { retryable: e.retryable } : {}), ...(e.writeError ? { write_error: e.writeError } : {}), ...(e.detail ? { detail: e.detail } : {}), ...(e.suggestion ? { suggestion: e.suggestion } : {}), ...(e.withdrawn ? { withdrawn: e.withdrawn } : {}) } });
     }
-  } });
+  } }, remainingWait(), wireWaitMs !== undefined ? arrived + wireWaitMs : undefined);
   const failed = results.filter(r => r.status === 'failed').length;
   const pending = results.filter(r => r.status === 'pending').length;
+  const saved = results.length - failed - pending;
+  const nextHint = rememberBatchNext({ failed, pending, canReadReceipt: ctx.isCallable?.('get_write_request') !== false, rootId });
   // GST-1387: a batch that saved nothing is a refusal on every surface (CLI exit non-zero, MCP isError), never a success
   // envelope; its first item's error keeps that item's code and fix. An item with a receipt (accepted, or its outcome
   // unknown) keeps the per-item envelope so its child request_id is never lost.
@@ -150,17 +185,18 @@ export async function runRememberBatch(ctx: OperationContext, p: Record<string, 
   }
   return {
     ...(failures.length ? { status: 'error', error: failures[0]!.error.code, code: failures[0]!.error.code,
-      message: `${failed} of ${results.length} item(s) failed (first: items[${failures[0]!.index}] ${failures[0]!.error.code}); see items[].error. Items not marked failed are stored.` } : {}),
+      message: pending > 0
+        ? `${failed} of ${results.length} item(s) failed (first: items[${failures[0]!.index}] ${failures[0]!.error.code}); ${saved} saved, ${pending} pending (still publishing, not confirmed stored yet); see items[].error and items[].status.`
+        : `${failed} of ${results.length} item(s) failed (first: items[${failures[0]!.index}] ${failures[0]!.error.code}); see items[].error. Items not marked failed are stored.` } : {}),
     protocol_version: 1,
     request_id: requestId,
     ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
     items: results,
-    saved: results.length - failed - pending,
+    saved,
     failed,
     ...(pending ? { pending } : {}),
     partial: failed > 0 && failed < results.length,
     ...(hints.size ? { hints: [...hints] } : {}),
-    ...(failed > 0 ? { next: 'Fix each failed item as its error says, then send only the failed items in a new remember call with a new request_id; the saved items are already stored.' }
-      : pending > 0 ? { next: 'Pending items are accepted and still publishing: poll get_write_request with each pending item\'s request_id; do not send them again.' } : {}),
+    ...(nextHint ? { next: nextHint } : {}),
   };
 }

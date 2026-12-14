@@ -412,10 +412,15 @@ put_pages with one request_id per batch and wait_ms 25000."*
   `request_id` reads the batch's progress without resending the pages. A
   replay with different pages refuses with `idempotency_conflict` and names
   the pages that changed.
-- **`wait_ms`** (put_page and put_pages, 0-30000 ms) holds the reply until
-  the commit. It is not part of the write, so changing it on a replay is
-  safe. When a reply is still pending, follow `next` no sooner than
-  `retry_after_ms`.
+- **`wait_ms`** (`0-30000` ms) holds the reply until the commit on write
+  operations that accept it. It is listed on every surface where the tool
+  appears for `put_page`, `put_pages`, `append_page`, and `commit_page_upload`
+  (plus `remember` and `forget` on `verbs`), and listed on `full`
+  (server-accepted on `core` and `starter`, though omitted from strict
+  schemas there) for `edit_page`, `capture`, `add_timeline_entry`,
+  `remember`, and `forget`. It is not part of the write identity, so
+  changing it on a replay is safe. When a reply is still pending, follow
+  `next` no sooner than `retry_after_ms`.
 - **Links.** For remote writes, `[[wikilinks]]` in a page body that point at
   pages already in the same source become plain `mentions` links after the
   commit, and a batch links pages to each other once its last page commits.
