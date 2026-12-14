@@ -82,14 +82,6 @@ export async function reportBlockedProjections(engine: BrainEngine, opts: Projec
   return new Set(pages.map(page => `${page.source_id}::${page.slug}`));
 }
 
-export async function isDeferredReimportImage(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
-  const [row] = await engine.executeRaw<{ deferred: boolean }>(
-    `SELECT (p.page_kind = 'image' AND (${projectionClassSql('p', 's')}) = 'reimport') AS deferred FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`,
-    [sourceId, slug],
-  );
-  return Boolean(row?.deferred);
-}
-
 export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { sourceId?: string; limit?: number; repair?: boolean; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean }; deferReimportImages?: boolean; signal?: AbortSignal; deadline?: number; assertOwned?: (tx?: BrainEngine) => Promise<void> } = {}) {
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 100));
   const { where, params } = await pendingProjectionWhere(engine, opts);

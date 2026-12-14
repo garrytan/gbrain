@@ -3,7 +3,8 @@ import { type EmbedBackfillPlan } from '../core/embed-consent.ts';
 import { jsonRequested } from '../core/cli-force-exit.ts';
 import { prepareProseChunks } from '../core/markdown-chunks.ts';
 import type { FenceChunkOverlay } from '../core/eligibility/fence-overlay.ts';
-import { prepareEmbeddingProjections, countArchivedEmbeddingWork, reportBlockedProjections, isDeferredReimportImage } from '../core/embedding-readiness.ts';
+import { prepareEmbeddingProjections, countArchivedEmbeddingWork, reportBlockedProjections } from '../core/embedding-readiness.ts';
+import { projectionClassSql } from '../core/page-state/projection-class.ts';
 import { embedStaleFacts, refusedFactsLine, type EmbedFactsResult } from '../core/embed-facts.ts';
 import { embedTakesForStaleDrain, type EmbedTakesResult } from '../core/embed-takes.ts';
 import { parseFactEmbedArgs } from './embed-facts-delegate.ts';
@@ -741,14 +742,8 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
     const drain = (async () => {
       try {
         await withChunkStatisticsRefresh(engine, () => opts.dryRun || isAborted(drainSignal) ? 0 : result.embedded, () => embedAll(engine, !!opts.stale, !!opts.dryRun, result, opts.onProgress, opts.sourceId, {
-          batchSize: opts.batchSize,
-          priority: opts.priority,
-          catchUp: opts.catchUp,
-          pacer,
-          paceMaxConcurrency,
-          quiet: opts.quiet,
-          includeNullSignature: opts.includeNullSignature,
-          assertOwned: opts.assertOwned, startedAt: opts.startedAt, deferReimportImages: opts.deferReimportImages,
+          batchSize: opts.batchSize, priority: opts.priority, catchUp: opts.catchUp, pacer, paceMaxConcurrency, quiet: opts.quiet,
+          includeNullSignature: opts.includeNullSignature, assertOwned: opts.assertOwned, startedAt: opts.startedAt, deferReimportImages: opts.deferReimportImages,
         }, drainSignal));
         const staleBudgetMs = opts.stale ? resolveEmbedTimeBudgetMs(opts.catchUp, process.env.GBRAIN_EMBED_TIME_BUDGET_MS) : null, sleptMs = pacer.snapshot().totalSleptMs;
         const takesLeft = staleBudgetMs === null ? null : (opts.startedAt ?? Date.now()) + staleBudgetMs + sleptMs - Date.now();
@@ -2117,8 +2112,11 @@ async function embedAllStale(
           if (!prepared) {
             // #5804: a page edited, deleted or unsealed mid-run is a counted failure, not a silent
             // skip. An archived source is left to reportArchived, which already counts its pages.
-            const [source] = await observed(pacer, () => engine.executeRaw<{ archived: boolean }>('SELECT archived FROM sources WHERE id = $1', [keySourceId]));
-            if (!source?.archived && !(staleOpts?.deferReimportImages && await observed(pacer, () => isDeferredReimportImage(engine, keySourceId, slug)))) { result.failures += stale.length; if (!blockedProjections.has(key)) unavailablePages.set(key, slug); }
+            const [source] = await observed(pacer, () => engine.executeRaw<{ archived: boolean; deferred_image?: boolean }>(
+              staleOpts?.deferReimportImages ? `SELECT s.archived, COALESCE((p.page_kind = 'image' AND (${projectionClassSql('p', 's')}) = 'reimport'), false) AS deferred_image FROM sources s LEFT JOIN pages p ON p.source_id = s.id AND p.slug = $2 AND p.deleted_at IS NULL WHERE s.id = $1` : 'SELECT archived FROM sources WHERE id = $1',
+              staleOpts?.deferReimportImages ? [keySourceId, slug] : [keySourceId],
+            ));
+            if (!source?.archived && !source?.deferred_image) { result.failures += stale.length; if (!blockedProjections.has(key)) unavailablePages.set(key, slug); }
             return;
           }
           const selected = new Map(stale.map(c => [c.chunk_index, c]));
