@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1524/1706
+# covered: 1530/1711
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -285,7 +285,7 @@
 # dream: 3/3
 # contradictions: 6/7
 # facts: 14/14
-# segmented_body: 15/17
+# segmented_body: 16/17
 # versions: 4/4
 # stats_ingest: 5/5
 # sync_aliases: 10/10
@@ -294,6 +294,7 @@
 # withdrawal_fence: 2/2
 # fence_append_trust: 2/2
 # source_add: 6/6
+# embed_stale_reads: 5/5
 # cross_entity_duplicate: 1/1
 # import_guards: 10/12
 # cycle_locks: 6/9
@@ -1505,9 +1506,9 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	35	yes	yes	yes	serves
+upsertChunks	chunks	yes	36	yes	yes	yes	serves
 sealChunks	chunks	yes	73	no	yes	yes	serves
-getChunks	chunks	yes	48	yes	yes	yes	serves
+getChunks	chunks	yes	49	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
 getChunkWindows	chunks	yes	10	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves
@@ -1704,7 +1705,7 @@ stageSegmentTexts	segmented_body	yes	24	no	yes	yes	serves
 readSegmentTexts	segmented_body	yes	4	no	yes	yes	serves
 stageManifestRows	segmented_body	yes	25	no	yes	yes	serves
 readManifest	segmented_body	yes	7	no	yes	yes	serves
-readSegmentedEmbedPage	segmented_body	no	0	no	-	-	-
+readSegmentedEmbedPage	segmented_body	yes	1	no	yes	yes	serves
 stageSegmentChunks	segmented_body	yes	9	no	yes	yes	serves
 createSegmentedPageShell	segmented_body	yes	30	no	yes	yes	serves
 flipBodyGeneration	segmented_body	yes	36	no	yes	yes	serves
@@ -1754,6 +1755,11 @@ insertPathSource	source_add	yes	4	no	yes	yes	serves
 attachSourceLocalPath	source_add	yes	1	no	yes	yes	serves
 readAddedSourceRow	source_add	yes	4	no	yes	yes	serves
 readClientOpUsageRows	source_add	yes	1	no	yes	yes	serves
+countArchivedEmbeddingWork	embed_stale_reads	yes	2	no	yes	yes	serves
+countEmbedPendingProjections	embed_stale_reads	yes	2	no	yes	yes	serves
+listEmbedPendingProjections	embed_stale_reads	yes	1	no	yes	yes	serves
+listEmbedProjectionRepairPages	embed_stale_reads	yes	1	no	yes	yes	serves
+readPageIsSegmented	embed_stale_reads	yes	1	no	yes	yes	serves
 findCrossEntityExactCandidates	cross_entity_duplicate	yes	2	no	yes	yes	serves
 ownsSchemaTables	import_guards	no	0	no	-	-	-
 readManagedModeRows	import_guards	yes	2	no	yes	yes	serves

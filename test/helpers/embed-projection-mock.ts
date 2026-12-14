@@ -1,5 +1,6 @@
 import type { BrainEngine } from '../../src/core/engine.ts';
 import * as embedStaleWork from '../../src/core/engine-sql/embed-stale-work.ts';
+import * as readinessReads from '../../src/core/engine-sql/embedding-readiness-reads.ts';
 import { readPageProvenanceComplete } from '../../src/core/engine-sql/embedding-provenance.ts';
 
 /** Minimal coherent read/transaction surface for provider orchestration tests. */
@@ -72,6 +73,11 @@ export function mockEmbedProjectionEngine(overrides: Partial<Record<string, any>
   const raw = ((sql: string, params?: unknown[]) => engine.executeRaw(sql, params)) as embedStaleWork.EngineRawRead;
   overrides.hasEmbeddingSignatureDrift ??= (opts: embedStaleWork.SignatureDriftOpts) => embedStaleWork.hasEmbeddingSignatureDrift(raw, opts);
   overrides.listUnembeddedChunkIndexes ??= (slug: string, sourceId: string, column: string) => embedStaleWork.listUnembeddedChunkIndexes(raw, slug, sourceId, column);
+  overrides.countArchivedEmbeddingWork ??= (opts: readinessReads.ArchivedEmbeddingWorkOpts) => readinessReads.countArchivedEmbeddingWork(raw, opts);
+  overrides.countEmbedPendingProjections ??= (scope: readinessReads.EmbedPendingScope) => readinessReads.countEmbedPendingProjections(raw, scope);
+  overrides.listEmbedPendingProjections ??= (scope: readinessReads.EmbedPendingScope, limit: number) => readinessReads.listEmbedPendingProjections(raw, scope, limit);
+  overrides.listEmbedProjectionRepairPages ??= (scope: readinessReads.EmbedPendingScope, afterPageId: number, limit: number) => readinessReads.listEmbedProjectionRepairPages(raw, scope, afterPageId, limit);
+  overrides.readPageIsSegmented ??= (pageId: number) => readinessReads.readPageIsSegmented(raw, pageId);
   overrides.readPageProvenanceComplete ??= (slug: string, sourceId: string, model: string, dims: number | null, column: string) =>
     readPageProvenanceComplete({ executeRaw: raw } as unknown as Pick<BrainEngine, 'executeRaw'>, slug, sourceId, model, dims, column);
   const calls: { method: string; args: any[] }[] = [];

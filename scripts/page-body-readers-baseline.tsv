@@ -217,7 +217,6 @@ src/core/eligibility/scan.ts	SELECT	sql	STREAM
 src/core/eligibility/scan.ts	assess	field	STREAM	
 src/core/embed-stale-images.ts	embedStaleImages	sql	INLINE	
 src/core/embedding-migration-worst-case.ts	REPROJECTED_PAGE	sql	META	
-src/core/embedding-readiness.ts	countArchivedEmbeddingWork	sql	META	
 src/core/engine-sql/belief-state.ts	readBeliefStateRows	sql	META	size only (the over-1 MiB creation rule); a segmented page counts as large by body_storage
 src/core/engine-sql/chunks.ts	chunklessPagesWhere	sql	META	lane 1e file: body <> '' predicate
 src/core/engine-sql/chunks.ts	getChunkWindows	sql	STREAM	lane 1e file: ships whole bodies per hit for inline pages; a segmented page ships none (NULL) and its chunks carry occurrence_id + span, read by search/segmented-evidence.ts
@@ -242,6 +241,7 @@ src/core/engine-sql/doctor-search.ts	RECENT_PAGE_BODIES_IN_SOURCES_SQL	sql	LEAD
 src/core/engine-sql/doctor-search.ts	RECENT_PAGE_BODIES_SQL	sql	LEAD	
 src/core/engine-sql/doctor-search.ts	TRUNCATED_MARKDOWN_BODIES_SQL	sql	META	
 src/core/engine-sql/embed-stale-work.ts	sumEmbedBackfillChars	sql	META	moved from embed-consent.ts estimateEmbedBackfillUsd (cut 8.2): the chunkless-page character estimate, same SQL
+src/core/engine-sql/embedding-readiness-reads.ts	countArchivedEmbeddingWork	sql	META	moved from embedding-readiness.ts countArchivedEmbeddingWork unchanged: compiled_truth/timeline <> '' or a segmented body (body_bytes), same SQL
 src/core/engine-sql/embedding-catalog.ts	FALSE_STAMPED_SQL	sql	META	falseStampPageWhere (embedding-invalidation.ts) inlined as constant text (cut 8.2): size only, a segmented page reads body_bytes
 src/core/engine-sql/export-reads.ts	listExportPageKeys	sql	STREAM	moved from commands/export.ts runExport unchanged: octet_length of the inline body columns for the batch size; a segmented page reads body_bytes
 src/core/engine-sql/export-reads.ts	normalizeFenceLines	sql	STREAM	moved from export-snapshot.ts readExportPages unchanged: lower-cases inline bodies already read for the fence check; a segmented page's body is blank here

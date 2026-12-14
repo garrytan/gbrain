@@ -171,6 +171,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // Page tier read and restore of a fence append (engine-sql/fence-append-trust.ts; pinned by test/fence-append-trust-sql-pin.test.ts)
   'readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'attachSourceLocalPath', 'readAddedSourceRow', 'readClientOpUsageRows',
   // Source rows of `sources add` and the client-usage read of its default-search choice (engine-sql/source-add.ts; pinned by test/source-add-sql-pin.test.ts)
+  'countArchivedEmbeddingWork', 'countEmbedPendingProjections', 'listEmbedPendingProjections', 'listEmbedProjectionRepairPages', 'readPageIsSegmented',
+  // Pending-projection reads of `embed --stale` (engine-sql/embedding-readiness-reads.ts; pinned by test/embed-stale-reads-sql-pin.test.ts)
   'findCrossEntityExactCandidates',
   // Exact candidates of remember's cross-entity duplicate notice (engine-sql/cross-entity-duplicate.ts; pinned by test/cross-entity-duplicate-sql-pin.test.ts)
   'listPendingSegmentedProjections', 'selectProjectionWindowJobs',

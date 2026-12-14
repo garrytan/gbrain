@@ -42,6 +42,7 @@ const EXEMPT_FILES: Record<string, string> = {
   'retention-purge.ts': 'static statement table intentionally preserves the positional SQL sent by purge callers; no dynamic request text is spliced',
   'stale-origin-release.ts': 'static statement intentionally preserves the positional SQL sent by the origin-park caller; no dynamic request text is spliced',
   'cross-entity-duplicate.ts': 'the exact candidate read intentionally preserves the positional SQL facts/cross-entity-duplicate.ts sent (byte-identical, pinned by test/cross-entity-duplicate-sql-pin.test.ts); every value is a bound parameter and only module-constant fragments and SQL builders are spliced',
+  'embedding-readiness-reads.ts': 'the embed --stale readiness reads intentionally preserve the positional SQL embedding-readiness.ts sent (byte-identical, pinned by test/embed-stale-reads-sql-pin.test.ts); every value is a bound parameter and only module constants and the quoted active vector column are spliced',
   'projection-queue.ts': 'the two queue selections intentionally preserve the positional SQL their callers sent (byte-identical, pinned by test/engine-parity/c1-carry-projection-queue-reads.test.ts); every value is a bound parameter and only module-constant fragments are spliced',
 };
 

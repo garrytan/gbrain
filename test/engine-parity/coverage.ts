@@ -390,6 +390,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // source_add: the source-row statements of `sources add` without managed storage and the client-usage read of its
   // default-search choice (sources-ops.ts addSource, mcp-usage.ts readClientOpUsage)
   source_add: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'attachSourceLocalPath', 'readAddedSourceRow', 'readClientOpUsageRows'],
+  // embed_stale_reads: the pending-projection reads of `embed --stale` (embedding-readiness.ts)
+  embed_stale_reads: ['countArchivedEmbeddingWork', 'countEmbedPendingProjections', 'listEmbedPendingProjections', 'listEmbedProjectionRepairPages', 'readPageIsSegmented'],
   // cross_entity_duplicate: the exact candidates remember's cross-entity duplicate notice names (facts/cross-entity-duplicate.ts)
   cross_entity_duplicate: ['findCrossEntityExactCandidates'],
   import_guards: ['setWriteContext', 'beginSnapshotRead', 'ownsSchemaTables', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'readLocalWriterRow', 'insertLocalWriterRow',
