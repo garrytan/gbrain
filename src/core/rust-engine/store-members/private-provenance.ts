@@ -416,9 +416,13 @@ export async function storePagePolicy(
   });
 }
 
-/** The page policy an entry's free-text source mention uses before a timeline LIMIT. */
+/**
+ * The page policy an entry's free-text source mention uses before a timeline LIMIT. Both parts carry the SQL owner-only
+ * page clause, so the policy passes the same owner-only gate as any page read: a closed lineage mark refuses here.
+ */
 export async function storeSourceMentionPolicy(brain: StoreBrain, member: string, part: 'read' | 'access'): Promise<StorePrivacyPolicy> {
   const policy = (await storePagePolicy(brain, member, true, await callerTiers(brain, true, CALLER_RECORD)))!;
+  await refuseUnmodelledLineage(brain, member, policy);
   // `access` is callerAccessAllowedSql: retain the caller identity/rules but
   // omit the privacy conjunct that the normal page filter adds.
   return part === 'access' ? { ...policy, entityPrivacy: false } : policy;
