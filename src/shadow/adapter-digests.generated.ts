@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "7faf5c358291715fd190f275ce34c6665622dd8161bbb2f857129d8d012ce909"],
 
-  ["members.ts", "422e79ae7a856750fb8dd4817cf3df90ec4d316a1e38815c09fdc732155c3dd5"],
+  ["members.ts", "d287f865b713f5b562117fa501b5eb7845ab0a67051cadbe2d1add9c7e65f9d2"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -39,7 +39,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-errors.ts", "3da9a4e6f3e44528ed5aa4a1da74b6b74c4931cd5641a5ead427856025fa4230"],
 
-  ["store-members/access-identity.ts", "1a6cd249244953ce48bc67d14ea543112e52b0e6194847b3608ca1f8d411eb67"],
+  ["store-members/access-identity.ts", "51d835f925bd07e982ae473873713044bffdd00787a6e1f6b76baf82441bd3e0"],
 
   ["store-members/access-policy-mutations.ts", "893681c52d5f1cfb8f166c777af45b854d2312863ff0c1bad38c1f911b8efb14"],
 

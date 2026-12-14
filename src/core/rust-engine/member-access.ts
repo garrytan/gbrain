@@ -180,6 +180,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readLiveMember',
   'readFolderAccess',
   'hasLabelledOnlyMember',
+  'listActiveAccessMembers',
   'readMayActFor',
   'readAudiencePrincipals',
   'readAccessMembers',

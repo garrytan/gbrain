@@ -213,7 +213,7 @@ export function assertHouseholdTransition(previous: { type?: string | null; fron
  * `readable_by` from the table. A readable_by the server wrote is replaced; one the author wrote is kept where the table
  * allows it and never widened (on a brain that serves one person it is kept as written). Mutates `frontmatter`.
  */
-export async function placeHouseholdFrontmatter(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage'>, sourceId: string,
+export async function placeHouseholdFrontmatter(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage' | 'listActiveAccessMembers'>, sourceId: string,
   frontmatter: Record<string, unknown>, tags: readonly string[], previous?: { slug?: string; type?: string | null; frontmatter?: Record<string, unknown> | null; deleted_at?: unknown } | null,
   body?: { compiled_truth?: string | null; timeline?: string | null }): Promise<PlacementDecision> {
   assertHouseholdTransition(previous, frontmatter, previous?.slug ?? 'this page');
@@ -319,7 +319,7 @@ export function nonOwnerRoleRefusal(subject: string, role: string) {
  *
  * gbrain household replace --about (or a trusted local write) makes these changes on the brain host.
  */
-export async function householdWriteAdmission(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage' | 'listPages'>, sourceId: string, slug: string,
+export async function householdWriteAdmission(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage' | 'listPages' | 'listActiveAccessMembers'>, sourceId: string, slug: string,
   parsed: { type: string; frontmatter: Record<string, unknown>; tags: readonly string[]; compiled_truth?: string | null; timeline?: string | null },
   previous: StoredPage | null | undefined, remote: boolean, owner?: () => Promise<boolean>): Promise<void> {
   const live = previous && !previous.deleted_at ? previous : null;

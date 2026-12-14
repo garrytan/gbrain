@@ -426,7 +426,7 @@ export const RUST_ENGINE_MEMBERS = {
   insertDecideReceipts: 'eval_capture',
   insertDecideReviewProposal: 'eval_capture',
   insertDecideSpend: 'eval_capture',
-  listActiveAccessMembers: 'raw_sql',
+  listActiveAccessMembers: 'access_control',
   listAwaitingMemoryProposals: 'raw_sql',
   listDecideCalibrations: 'eval_capture',
   listDecideMixedModelDecisions: 'eval_capture',
