@@ -9,7 +9,7 @@
 import type { Check } from '../../doctor.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { loadConfigFileOnly, type GBrainConfig } from '../../../core/config.ts';
-import { enableArgv } from '../../../core/readiness.ts';
+import { embeddingEnablement, enableArgv, RUST_EMBEDDING_UPGRADE_UNAVAILABLE } from '../../../core/readiness.ts';
 import { readPrimaryEmbeddingStores, readStoredEmbeddingIdentity } from '../../../core/stored-embedding-identity.ts';
 import { checkError, doctorVerify } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
@@ -33,6 +33,13 @@ export async function embeddingPlaneDisagreementCheck(engine: BrainEngine, file:
       message: `${message}Run gbrain migrate embeddings --status to read the stored identity before turning embeddings back on.`,
       fix: { argv: ['gbrain', 'migrate', 'embeddings', '--status', '--json'], consent: [], actor: 'agent', requires_exclusive: false, verify: doctorVerify('embedding_plane_disagreement'), docs: DOCS,
         why: 'Read-only: shows the vectors\' recorded model and width, which the enable command must match.' } };
+    // A Rust brain has no in-place embedding upgrade, so the readiness fix names no command (as init and embed do).
+    if (file.engine === 'rust') {
+      const enable = embeddingEnablement(file);
+      return { name: 'embedding_plane_disagreement', status: 'warn', details,
+        message: `${message}${RUST_EMBEDDING_UPGRADE_UNAVAILABLE}: there is no command that turns them back on for a Rust brain yet, so search stays keyword-only; pages and vectors are kept.`,
+        fix: { ...enable, verify: doctorVerify('embedding_plane_disagreement'), docs: DOCS } };
+    }
     const argv = enableArgv(file, stored.model, stored.dimensions);
     return { name: 'embedding_plane_disagreement', status: 'warn', details,
       message: `${message}With the provider key set, \`${argv.join(' ')}\` turns them back on for the same model and width; pages and vectors are kept.`,
