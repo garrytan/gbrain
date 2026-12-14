@@ -10,6 +10,9 @@
  *    stored `config.federated` and the printed `federated:` line agree with PGLite). A sync of the added folder imports
  *    its page and stamps the source anchors (path, commit, sync time, chunker version). The sync anchor helpers
  *    (src/core/sync-anchor.ts) write the same anchors on every arm, and a write from a foreign folder moves neither.
+ *  - Regression (attach): on Rust the attach of a path to a path-less source ran its read, its path-and-name write and
+ *    its config merge as separate store writes, while PGLite and Postgres run one UPDATE. A failure after the first
+ *    write left the path set without the federated choice, and a rerun refused `source_id_taken`.
  *  - Regression (sync anchors): readSyncAnchor, writeSyncAnchor and the chunker-version pair ran `executeRaw`, so a
  *    Rust sync refused at readSyncAnchor (sync-anchor.ts:33), and the foreign-folder guards failed open on Rust.
  *  - Regression: addSource (src/core/sources-ops.ts) read, checked, inserted and re-read the source row through
@@ -21,7 +24,10 @@
  *    through addSource on a Rust arm.
  *  - A NUL byte in a source name (the MCP `sources_add` op passes the name as given): PGLite and Postgres text columns
  *    refuse it with 22021 and store nothing; the Rust store would keep it, so the adapter refuses it the same way first.
- *  - Seam: none. Real engines, the real CLI handler (runSources), addSource (what MCP `sources_add` calls) and performSync.
+ *  - Seam: the partway-attach case injects one fault: on Rust in the store's config merge (the attach's second write),
+ *    on PGLite and Postgres in the attach UPDATE itself (one statement, so there is no point between writes).
+ *    Everywhere else: none. Real engines, the real CLI handler (runSources), addSource (what MCP `sources_add` calls)
+ *    and performSync.
  *
  * Strict: every typed `engine_capability_missing` an engine call raises during a case is recorded, even one a caller
  * swallows, and fails the case.
@@ -32,6 +38,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import type { RustEngine } from '../../src/core/rust-engine.ts';
+import { ATTACH_SOURCE_PATH_SQL } from '../../src/core/engine-sql/source-add.ts';
 import { runSources } from '../../src/commands/sources.ts';
 import { addSource } from '../../src/core/sources-ops.ts';
 import { performSync } from '../../src/commands/sync.ts';
@@ -78,6 +86,14 @@ function strict(engine: BrainEngine, refused: string[]): BrainEngine {
     },
   });
   return wrap(engine);
+}
+
+/** The object on `engine`'s prototype chain that holds `member` (a proxy's target's chain), for a fault spy. */
+function ownerOf(engine: object, member: string): Record<string, unknown> {
+  let at: object | null = Object.getPrototypeOf(engine);
+  while (at && !Object.prototype.hasOwnProperty.call(at, member)) at = Object.getPrototypeOf(at);
+  if (!at) throw new Error(`no ${member} on the engine`);
+  return at as Record<string, unknown>;
 }
 
 /** The CLI handler's printed lines (the temp folder written as `<dir>`) and exit code. */
@@ -139,6 +155,37 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
     expect(refused).toEqual([]);
     expect(add.code).toBe(0);
     expect(result.row?.federated).toBe(true);
+    return result;
+  });
+
+  parityTest('an attach that fails partway leaves the source as it was, and a rerun attaches it', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'attachSourceLocalPath', 'getSource'] }, async (raw, backend) => {
+    const refused: string[] = [];
+    const engine = strict(raw, refused);
+    await addSource(engine, { id: 'halfway', federated: false });
+    // The fault: on Rust the attach's second store write (the config merge) fails after the first (path and name) ran;
+    // PGLite and Postgres run the attach as one UPDATE, so the fault there is that statement failing.
+    const fault = new Error('injected attach fault');
+    const spy = backend === 'rust'
+      ? spyOn(Object.getPrototypeOf((await (raw as unknown as RustEngine).storeFor('attachSourceLocalPath')).brain), 'updateSourceConfig').mockImplementationOnce(() => Promise.reject(fault))
+      : (() => {
+        const owner = ownerOf(raw, 'executeRaw');
+        const original = owner.executeRaw as (this: unknown, sql: string, params?: unknown[]) => Promise<unknown>;
+        return spyOn(owner, 'executeRaw').mockImplementation(function (this: unknown, sql: string, params?: unknown[]) {
+          return sql === ATTACH_SOURCE_PATH_SQL ? Promise.reject(fault) : original.call(this, sql, params);
+        } as never);
+      })();
+    let failed: boolean;
+    try {
+      failed = await addSource(engine, { id: 'halfway', name: 'Halfway', localPath: dir, federated: true }).then(() => false, () => true);
+    } finally { spy.mockRestore(); }
+    const afterFault = await stored(engine, 'halfway');
+    const rerun = await addSource(engine, { id: 'halfway', name: 'Halfway', localPath: dir, federated: true }).then(() => 'ok', (e: unknown) => String((e as { code?: unknown }).code ?? (e as Error).message));
+    const result = { failed, afterFault, rerun, afterRerun: await stored(engine, 'halfway') };
+    expect(refused).toEqual([]);
+    expect(result).toEqual({
+      failed: true, afterFault: { id: 'halfway', name: 'halfway', local_path: null, federated: false },
+      rerun: 'ok', afterRerun: { id: 'halfway', name: 'Halfway', local_path: '<dir>', federated: true },
+    });
     return result;
   });
 
@@ -234,11 +281,11 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
 });
 
 // Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane), and the sync passes the
-// anchor reads and stops next at readGitSourceHolds (persistence/sync-holds.ts:566). The anchor helpers case and the
-// anchor path write case are compared, so the sync anchor members are served. A served case that starts refusing
-// changes this pin.
-test('the Rust arm compares five cases of this file and stops only the sync on a typed refusal', () => {
+// anchor reads and stops next at readGitSourceHolds (persistence/sync-holds.ts:566). The partway-attach case, the anchor
+// helpers case and the anchor path write case are compared, so the attach and the sync anchor members are served. A
+// served case that starts refusing changes this pin.
+test('the Rust arm compares six cases of this file and stops only the sync on a typed refusal', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-sources-add.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 5, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 1, diverged: 0 });
 });
