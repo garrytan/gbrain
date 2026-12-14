@@ -193,6 +193,20 @@ function factCellsDiffer(stored: ExistingPageFact, desired: FenceExtractedFact):
 /** forget's marker for a supersession by a fact on another page (no `#N`): the row's stored link is the only record of the target. */
 const BARE_SUPERSEDED_MARKER = /^superseded\s*(\||$)/i;
 
+/** A struck fence row that keeps its stored link under the bare marker. */
+const keepsCrossPageLink = (f: FenceExtractedFact, stored: number | null) =>
+  stored != null && f.expired_at != null && f.superseded_by_row === undefined && BARE_SUPERSEDED_MARKER.test(f.context?.trim() ?? '');
+
+/**
+ * `chain` plus each row superseded by a fact on another page, so a row that names it (`superseded by #N`) resolves as it
+ * would to any superseded row. Such a row's next hop is off the page; -1 is no fence row number, so the walk ends there.
+ */
+function withCrossPageLinks(chain: SupersessionChain, desired: readonly FenceExtractedFact[], storedOf: (row: number) => number | null): SupersessionChain {
+  const linked = new Map(chain);
+  for (const f of desired) if (!linked.has(f.row_num) && keepsCrossPageLink(f, storedOf(f.row_num))) linked.set(f.row_num, -1);
+  return linked;
+}
+
 /**
  * Resolve one fence row's `superseded by #N` against the page's row -> id map. A struck row whose context opens with the
  * bare `superseded` marker keeps its `stored` link; removing the marker or the strike clears it.
@@ -204,10 +218,7 @@ function resolveSupersession(
   slug: string,
   stored: number | null,
 ): { superseded_by: number | null; warning: string | null } {
-  if (desired.superseded_by_row === undefined) {
-    const bare = desired.expired_at != null && BARE_SUPERSEDED_MARKER.test(desired.context?.trim() ?? '');
-    return { superseded_by: bare ? stored : null, warning: null };
-  }
+  if (desired.superseded_by_row === undefined) return { superseded_by: keepsCrossPageLink(desired, stored) ? stored : null, warning: null };
   return resolveSupersededByRow(desired.row_num, desired.superseded_by_row, byRow.get(desired.superseded_by_row), slug, chain);
 }
 
@@ -233,13 +244,18 @@ async function syncSupersession(
   );
   const rows = new Map(current.map(r => [Number(r.row_num), r]));
   const byRow = new Map([...rows].map(([row, r]) => [row, { id: Number(r.id), struck: r.expired_at != null }]));
+  const storedOf = (rowNum: number) => { const link = rows.get(rowNum)?.superseded_by; return link == null ? null : Number(link); };
+  const links = withCrossPageLinks(chain, desired, storedOf);
   const warnings: string[] = [];
   const changed: number[] = [];
   for (const f of desired) {
     const row = rows.get(f.row_num);
     if (!row) continue;
-    const stored = row.superseded_by == null ? null : Number(row.superseded_by);
-    const { superseded_by, warning } = resolveSupersession(f, byRow, chain, slug, stored);
+    // A plan that read the row active while a forget expired it since (a reconcile with only inserts runs without the
+    // page lock) does not judge the row's link: an active fence row is reactivated above, under the lock, before this.
+    if (f.expired_at == null && row.expired_at != null) continue;
+    const stored = storedOf(f.row_num);
+    const { superseded_by, warning } = resolveSupersession(f, byRow, links, slug, stored);
     const differs = superseded_by !== stored;
     if (warning && (differs || inserted.has(f.row_num))) warnings.push(warning);
     if (!differs) continue;
@@ -526,11 +542,9 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   let inSync = false;
   if (retired.length === 0 && updates.length === 0 && toInsert.length === 0) {
     const byRow = new Map([...matched].map(([row, fact]) => [row, { id: Number(fact.id), struck: fact.expired_at != null }]));
-    inSync = extracted.every(f => {
-      const raw = matched.get(f.row_num)!.superseded_by;
-      const stored = raw == null ? null : Number(raw);
-      return resolveSupersession(f, byRow, chain, slug, stored).superseded_by === stored;
-    });
+    const storedOf = (row: number) => { const raw = matched.get(row)?.superseded_by; return raw == null ? null : Number(raw); };
+    const links = withCrossPageLinks(chain, extracted, storedOf);
+    inSync = extracted.every(f => resolveSupersession(f, byRow, links, slug, storedOf(f.row_num)).superseded_by === storedOf(f.row_num));
   }
   const read: FenceRead = segmented ? fenceReadOf(segmented.blocks) : readFenceBlocks(page, 'facts');
   return { fenceRows: parsed.facts.length, read, extracted, matched, stale: retired, updates, toInsert, kept, chain, inSync };
