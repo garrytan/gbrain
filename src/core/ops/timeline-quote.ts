@@ -1,5 +1,4 @@
 import { citationCandidatePresent, filterSourceBlocks, remoteHiddenSource, streamCitationSources } from '../timeline-source-blocks.ts';
-import { citationSourceHidden } from '../persistence/citation-source.ts';
 import { remoteReadPolicyPart } from '../persistence/page-visibility.ts';
 import { resolveReadEligibility } from '../eligibility/policy.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
@@ -68,13 +67,13 @@ export async function quoteTimelineRows<T extends { page_id: number; summary: st
 
 /** Drop citation blocks only when the current caller cannot read their source page. */
 export async function withoutHiddenSourceBullets(ctx: Pick<OperationContext, 'engine'>, sourceId: string, body: string): Promise<string> {
-  return filterSourceBlocks(ctx.engine, sourceId, body, source => citationSourceHidden(ctx.engine, sourceId, source));
+  return filterSourceBlocks(body, written => remoteHiddenSource(ctx.engine, sourceId, written));
 }
 
 /** True when the body holds at least one citation block this remote caller cannot read. */
 export async function hiddenCitationPresent(ctx: Pick<OperationContext, 'engine'>, sourceId: string, body: string): Promise<boolean> {
   if (!citationCandidatePresent(body)) return false;
-  return (await filterSourceBlocks(ctx.engine, sourceId, body, slug => remoteHiddenSource(ctx.engine, sourceId, slug))) !== body;
+  return (await filterSourceBlocks(body, written => remoteHiddenSource(ctx.engine, sourceId, written))) !== body;
 }
 
 /** The stored fields with hidden citation blocks dropped, for containment checks against chunk text. */

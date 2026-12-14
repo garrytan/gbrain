@@ -69,12 +69,16 @@ export function sourceBlocks(body: string): Array<{ source: string; text: string
   return blocks;
 }
 
-/** Resolve each source once, under the caller's own visibility policy. */
-async function hiddenSourceLookup(engine: BrainEngine, sourceId: string, hidden: (slug: string) => Promise<boolean>): Promise<(slug: string) => Promise<boolean>> {
+/**
+ * Judge each source once, under the caller's own visibility policy. `hidden` gets the source as the body wrote it, not
+ * its alias target: the bare-word rule reads the written form, so resolving here first let a path alias of a private
+ * root-level page show, and told a bare alias of a private path apart from an unknown word.
+ */
+function hiddenSourceLookup(hidden: (written: string) => Promise<boolean>): (slug: string) => Promise<boolean> {
   const seen = new Map<string, boolean>();
   return async slug => {
     if (!slug) return false;
-    if (!seen.has(slug)) seen.set(slug, await hidden(await engine.resolveSlugWithAlias(slug, sourceId)));
+    if (!seen.has(slug)) seen.set(slug, await hidden(slug));
     return seen.get(slug) === true;
   };
 }
@@ -227,10 +231,10 @@ export function hiddenLineSpans(units: readonly CitationUnit[], hidden: Readonly
  *
  * Callers who can read every cited source get their original bytes back.
  */
-export async function filterSourceBlocks(engine: BrainEngine, sourceId: string, body: string, hidden: (slug: string) => Promise<boolean>): Promise<string> {
+export async function filterSourceBlocks(body: string, hidden: (written: string) => Promise<boolean>): Promise<string> {
   const { lines, units } = scanCitations(body);
   if (!units.length) return body;
-  const hiddenSlug = await hiddenSourceLookup(engine, sourceId, hidden);
+  const hiddenSlug = hiddenSourceLookup(hidden);
   const hiddenSet = new Set<string>();
   for (const slug of unitSources(units)) if (await hiddenSlug(slug)) hiddenSet.add(slug);
   const dropped = new Array<boolean>(lines.length).fill(false);
@@ -320,5 +324,5 @@ export async function remoteHiddenSource(engine: CitationSourceEngine & Pick<Bra
 
 /** The citation-block filter as the context surfaces use it: drop hidden source blocks from one stored body. */
 export async function withoutHiddenSourceBullets(engine: BrainEngine, sourceId: string, body: string): Promise<string> {
-  return filterSourceBlocks(engine, sourceId, body, slug => remoteHiddenSource(engine, sourceId, slug));
+  return filterSourceBlocks(body, written => remoteHiddenSource(engine, sourceId, written));
 }
