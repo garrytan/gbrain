@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**1516 of 1724 members (87.9%)** run on the Rust engine: 62 lifecycle members the engine class handles itself and 1454 served by the store. 207 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**1518 of 1724 members (88.1%)** run on the Rust engine: 62 lifecycle members the engine class handles itself and 1456 served by the store. 205 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -32,14 +32,14 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | health | 20 | 21 | no |
 | ingest_log | 3 | 3 | yes |
 | keyword_search | 13 | 13 | yes |
-| links | 37 | 40 | no |
+| links | 38 | 40 | no |
 | managed_persistence | 34 | 36 | no |
 | minion_queue | 78 | 87 | no |
 | ontology | 5 | 5 | yes |
 | page_body | 33 | 37 | no |
 | page_versions | 16 | 16 | yes |
 | pages | 222 | 320 | no |
-| persistence_journal | 260 | 294 | no |
+| persistence_journal | 261 | 294 | no |
 | raw_data | 2 | 2 | yes |
 | raw_sql | 1 | 39 | no |
 | salience | 5 | 5 | yes |

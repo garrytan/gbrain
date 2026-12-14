@@ -1,0 +1,311 @@
+/**
+ * EFFECT-PASS-SERVED: the effect worker pass with its entry gate removed (EMBER-journal-4-12, option B).
+ *
+ * Authoring gate (docs/TESTING.md#authoring-gate):
+ *  - Contract: on a Rust brain `runPersistenceEffects` runs the pass instead of refusing at its entry. A fresh stdio
+ *    put_page's links effect commits with the same links and wanted rows on PGLite, Postgres and Rust. The writer slug
+ *    fence (`readWriterSlugFence`) gives the same answer on every arm for a local writer and a malformed id. Three
+ *    Rust-only branches keep PGLite and Postgres unchanged: a refused non-embedding effect fails at once
+ *    (`recordFailure`), a refused recovery claim throws (`claimAndRecoverEffect`), and a refused cleanup is thrown after
+ *    every cleanup ran (EFFECT-SWALLOW-2). A pass that fails on its own throws its own error on every arm, even when a
+ *    Rust cleanup refusal is also kept.
+ *  - Regression: a Rust put_page whose links effect never drains leaves mention links missing forever; a Rust pass that
+ *    swallowed a refused true-up would report success over reservations it never released.
+ *  - Why existing coverage misses it: the pass refused at its entry on Rust, so no case reached the worker there.
+ *  - Seam: SQL-arm proofs inject a typed capability refusal with a one-member spy on the arm's own engine.
+ * Named limits (Rust only): the embedding effect refuses at `readSegmentedEmbedPage` and stays queued on its retry path;
+ * every pass that touched a request refuses at the true-up's `executeRaw` (receipt-true-up.ts) until the true-up members
+ * land (option A); an OAuth client put_page refuses at submission (`readOAuthClientWriteGrant`, OAUTH-PUT-1).
+ */
+import { describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import type { GBrainConfig } from '../../src/core/config.ts';
+import type { OperationContext } from '../../src/core/ops/contract.ts';
+import { authorizeWrite, submissionAuthority } from '../../src/core/persistence/authority.ts';
+import { admitWrite, claimNextWrite } from '../../src/core/persistence/journal.ts';
+import { localHostId, registerLocalWriter } from '../../src/core/persistence/identity.ts';
+import { preparePageMutation } from '../../src/core/persistence/page-prepare.ts';
+import { publishMutation } from '../../src/core/persistence/coordinator.ts';
+import { claimAndRecoverEffect, runPersistenceEffects } from '../../src/core/persistence/effects.ts';
+import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
+import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+import { withEnv } from '../helpers/with-env.ts';
+import { parityArms, rustArmTally, type ParityBackend } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
+
+const { parityTest, arms, resetArm } = parityArms(testBackends());
+const SOURCE = 'default';
+const BODY = `---\ntype: note\ntitle: Served pass\n---\n\nMet [[people/alice-example]] today. Also [[people/bob-missing]].\n`;
+const configFor = (backend: ParityBackend) => ({ engine: backend, embedding_disabled: true }) as unknown as GBrainConfig;
+const refusalOf = (error: unknown) => {
+  const e = error as { code?: string; reason?: string; detail?: string; message?: string } | null;
+  return e ? { code: e.code, reason: e.reason, detail: e.detail, message: e.message } : null;
+};
+
+async function withHome<T>(run: (home: string) => Promise<T>): Promise<T> {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'gbrain-pass-served-')));
+  try { return await withEnv({ GBRAIN_HOME: home }, () => run(home)); }
+  finally { rmSync(home, { recursive: true, force: true }); }
+}
+
+/** A remote stdio put_page of BODY, admitted, claimed and published; resolves the committed request id. */
+async function stdioPutPage(engine: BrainEngine, backend: ParityBackend, slug: string): Promise<string> {
+  const config = configFor(backend);
+  await engine.putPage('people/alice-example', { type: 'person', title: 'Alice', compiled_truth: 'Alice.', timeline: '', frontmatter: {} } as never, { sourceId: SOURCE } as never);
+  await registerLocalWriter(engine, 'stdio');
+  const incarnation = String((await engine.readSourceState(SOURCE))!.incarnation);
+  const ctx = { engine, config, dryRun: false, remote: true, sourceId: SOURCE, logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
+  const authority = await submissionAuthority(ctx, 'put_page', SOURCE, incarnation, slug);
+  await admitWrite(engine, { principal: authority.principal, authority, operation: 'put_page', sourceId: SOURCE, sourceIncarnation: incarnation,
+    slug, pageId: null, requestId: randomUUID(), callerIntent: { content: BODY }, intent: { content: BODY } } as never);
+  const row = (await claimNextWrite(engine, localHostId()))!;
+  const committed = await publishMutation(engine, row, await preparePageMutation(engine, row, config)) as { id: string };
+  return committed.id;
+}
+
+const effectsOf = async (engine: BrainEngine, id: string) => Object.fromEntries((await engine.readRequestEffects(id))
+  .map(e => [e.kind, { state: e.state, error_code: e.error_code, outcome: e.outcome }]));
+
+/** One pass, its outcome as a value: the count, or the error's typed fields. */
+const passOutcome = (engine: BrainEngine, backend: ParityBackend) => runPersistenceEffects(engine, configFor(backend), { hostId: localHostId() })
+  .then(n => ({ n }), (error: unknown) => ({ error: refusalOf(error) }));
+
+const TRUE_UP_REFUSAL = {
+  code: 'engine_capability_missing', reason: 'raw_sql', detail: 'member=executeRaw capability=raw_sql outcome=none written=nothing',
+  message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+};
+
+describe('engine parity: the writer slug fence', () => {
+  parityTest('readWriterSlugFence answers a local writer, an unknown id, other spellings and a malformed id alike', {
+    methods: ['readWriterSlugFence'], timeout: 60_000,
+  }, async (engine) => withHome(async () => {
+    const stdio = await registerLocalWriter(engine, 'stdio', { sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: ['notes/'] } as never);
+    const cli = await registerLocalWriter(engine, 'cli');
+    const fence = (kind: string, id: string) => engine.readWriterSlugFence({ kind, id } as never).then(value => ({ value }), (error: unknown) =>
+      ({ error: { code: (error as { code?: string }).code, message: (error as Error).message } }));
+    const bare = stdio.id.replace(/-/g, '');
+    return {
+      stdio: await fence('local_stdio', stdio.id),
+      stdioUpper: await fence('local_stdio', stdio.id.toUpperCase()),
+      stdioBraced: await fence('local_stdio', `{${stdio.id}}`),
+      stdioBare: await fence('local_stdio', bare),
+      cli: await fence('local_cli', cli.id),
+      unknown: await fence('local_cli', '00000000-0000-4000-8000-00000000f00d'),
+      malformed: await fence('local_cli', 'not-a-uuid'),
+      application: await fence('application', stdio.id),
+    };
+  }));
+
+  test('an OAuth client fence reads no row on PGLite and Postgres and refuses by name on Rust (OAUTH-PUT-1)', async () => {
+    const seen: Record<string, unknown> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      seen[arm.backend] = await arm.engine.readWriterSlugFence({ kind: 'oauth_client', id: 'client-example' } as never)
+        .then(value => ({ value }), (error: unknown) => ({ error: refusalOf(error) }));
+    }
+    for (const backend of ['pglite', 'postgres'] as const) if (backend in seen) expect(seen[backend]).toEqual({ value: null });
+    if (rustArmRequested()) expect(seen.rust).toEqual({ error: {
+      code: 'engine_capability_missing', reason: 'persistence_journal',
+      detail: 'member=readWriterSlugFence (an OAuth client writer: the Rust engine serves no OAuth write grant) capability=persistence_journal outcome=none written=nothing',
+      message: "This brain's engine does not support readWriterSlugFence (an OAuth client writer: the Rust engine serves no OAuth write grant) yet (it needs the persistence_journal capability), so nothing ran.",
+    } });
+  }, 60_000);
+});
+
+describe('engine parity: a served effect pass', () => {
+  test('a fresh stdio put_page commits the same links effect, links and wanted rows on every arm', async () => {
+    const seen: Record<string, unknown> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const { engine, backend } = arm;
+      seen[backend] = await withHome(async () => {
+        try {
+          const id = await stdioPutPage(engine, backend, 'notes/served-pass');
+          const before = await effectsOf(engine, id);
+          const first = await passOutcome(engine, backend);
+          const second = await passOutcome(engine, backend);
+          const after = await effectsOf(engine, id);
+          const links = (await engine.getLinks('notes/served-pass', { sourceId: SOURCE } as never)).map(l => ({ to: l.to_slug, type: l.link_type, source: l.link_source }));
+          const wanted = await engine.executeRaw<{ target_ref: string; link_type: string }>(
+            `SELECT target_ref, link_type FROM wanted_links ORDER BY target_ref`).catch((error: unknown) => refusalOf(error));
+          return { before, first, second, after, links, wanted };
+        } finally {
+          await disposePersistenceConsumer(engine);
+        }
+      });
+    }
+    const sql = seen.pglite as Record<string, any>;
+    const embeddingSkipped = { state: 'committed', error_code: null, outcome: { reason: 'embedding_disabled', embedding: 'skipped' } };
+    expect(sql.before.links).toEqual({ state: 'queued', error_code: null, outcome: null });
+    expect(sql.after.embedding).toEqual(embeddingSkipped);
+    expect(sql.after.links.state).toBe('committed');
+    expect(sql.links).toEqual([{ to: 'people/alice-example', type: 'mentions', source: expect.any(String) }]);
+    expect(sql.wanted).toEqual([{ target_ref: 'people/bob-missing', link_type: 'mentions' }]);
+    expect({ first: sql.first, second: sql.second }).toEqual({ first: { n: 2 }, second: { n: 0 } });
+    if ('postgres' in seen) expect(seen.postgres).toEqual(sql);
+    if (rustArmRequested()) {
+      const rust = seen.rust as Record<string, any>;
+      // Same links effect, same links. The wanted rows are read back through executeRaw, which Rust refuses.
+      expect({ before: rust.before.links, after: rust.after.links, links: rust.links })
+        .toEqual({ before: sql.before.links, after: sql.after.links, links: sql.links });
+      // Named divergences: the embedding effect refuses at readSegmentedEmbedPage and waits on its retry backoff (so the
+      // second pass claims nothing), and the pass that touched the request throws the true-up's executeRaw refusal
+      // (EFFECT-SWALLOW-2) after its cleanups, until option A lands.
+      expect(rust.after.embedding).toEqual({ state: 'queued', error_code: 'engine_capability_missing', outcome: null });
+      expect({ first: rust.first, second: rust.second }).toEqual({ first: { error: TRUE_UP_REFUSAL }, second: { n: 0 } });
+      expect(rust.wanted).toEqual(TRUE_UP_REFUSAL);
+    }
+  }, 120_000);
+});
+
+describe('engine parity: Rust-only failure branches leave PGLite and Postgres unchanged', () => {
+  /** Replace one member of the arm's own engine with a typed refusal for the length of `run`. */
+  async function refusing<T>(engine: BrainEngine, member: string, run: () => Promise<T>): Promise<T> {
+    const target = engine as unknown as Record<string, unknown>;
+    const own = Object.prototype.hasOwnProperty.call(target, member);
+    const original = target[member];
+    target[member] = async () => { throw capabilityMissing('raw_sql', member); };
+    try { return await run(); } finally { if (own) target[member] = original; else delete target[member]; }
+  }
+
+  test('recordFailure: a refused links effect is requeued on PGLite and Postgres and fails at once on Rust', async () => {
+    const seen: Record<string, unknown> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const { engine, backend } = arm;
+      seen[backend] = await withHome(async () => {
+        try {
+          const id = await stdioPutPage(engine, backend, 'notes/refused-links');
+          // runLinksEffect reads the page snapshot first; the refusal there stands for any unserved call of the effect.
+          await refusing(engine, 'readPageSnapshot', () => passOutcome(engine, backend));
+          const links = (await engine.readRequestEffects(id)).find(e => e.kind === 'links')!;
+          return { state: links.state, error_code: links.error_code };
+        } finally {
+          await disposePersistenceConsumer(engine);
+        }
+      });
+    }
+    for (const backend of ['pglite', 'postgres'] as const) if (backend in seen) {
+      expect({ backend, links: seen[backend] }).toEqual({ backend, links: { state: 'queued', error_code: 'engine_capability_missing' } });
+    }
+    if (rustArmRequested()) expect(seen.rust).toEqual({ state: 'failed', error_code: 'engine_capability_missing' });
+  }, 120_000);
+
+  test('claimAndRecoverEffect: a refused claim is swallowed on PGLite and Postgres and thrown on Rust', async () => {
+    const seen: Record<string, unknown> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const { engine, backend } = arm;
+      const claim = () => claimAndRecoverEffect(engine, 1, '00000000-0000-4000-8000-0000000000a1')
+        .then(value => ({ value: value ?? null }), (error: unknown) => ({ error: refusalOf(error) }));
+      // The Rust engine refuses executeRaw itself; the SQL arms get the same typed refusal from a spy.
+      seen[backend] = backend === 'rust' ? await claim() : await refusing(engine, 'executeRaw', claim);
+    }
+    for (const backend of ['pglite', 'postgres'] as const) if (backend in seen) expect({ backend, claim: seen[backend] }).toEqual({ backend, claim: { value: null } });
+    if (rustArmRequested()) expect(seen.rust).toEqual({ error: TRUE_UP_REFUSAL });
+  }, 60_000);
+
+  test('EFFECT-SWALLOW-2: a refused cleanup is swallowed on PGLite and Postgres and thrown after the pass on Rust', async () => {
+    const seen: Record<string, unknown> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const { engine, backend } = arm;
+      seen[backend] = await withHome(async () => {
+        try {
+          const id = await stdioPutPage(engine, backend, 'notes/refused-cleanup');
+          // hasRearmableTargets runs in the cleanup after the pass for the requests it touched.
+          const outcome = await refusing(engine, 'hasRearmableTargets', () => passOutcome(engine, backend));
+          const links = (await engine.readRequestEffects(id)).find(e => e.kind === 'links')!;
+          return { outcome, links: links.state };
+        } finally {
+          await disposePersistenceConsumer(engine);
+        }
+      });
+    }
+    for (const backend of ['pglite', 'postgres'] as const) if (backend in seen) {
+      expect({ backend, seen: seen[backend] }).toEqual({ backend, seen: { outcome: { n: 2 }, links: 'committed' } });
+    }
+    // The spy's refusal comes first (the true-up's refusal follows it and is not the one thrown), and the links effect
+    // the pass ran stays committed.
+    if (rustArmRequested()) expect(seen.rust).toEqual({ outcome: { error: {
+      code: 'engine_capability_missing', reason: 'raw_sql', detail: 'member=hasRearmableTargets capability=raw_sql outcome=none written=nothing',
+      message: "This brain's engine does not support hasRearmableTargets yet (it needs the raw_sql capability), so nothing ran.",
+    } }, links: 'committed' });
+  }, 120_000);
+});
+
+describe('engine parity: the pass\'s own failure wins over a kept cleanup refusal (EFFECT-SWALLOW-2)', () => {
+  test('a claim that fails after the first effect ran throws that failure on every arm, not the Rust true-up refusal', async () => {
+    const seen: Record<string, unknown> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const { engine, backend } = arm;
+      seen[backend] = await withHome(async () => {
+        const target = engine as unknown as Record<string, unknown>;
+        const own = Object.prototype.hasOwnProperty.call(target, 'transactionDirect');
+        const original = target.transactionDirect as BrainEngine['transactionDirect'];
+        try {
+          await stdioPutPage(engine, backend, 'notes/pass-fails');
+          // The second claim of the pass fails with a plain error. The first effect has run, so its request is touched
+          // and the cleanups run: on Rust the true-up refuses (raw_sql) and is kept, but the pass's own error is thrown.
+          let claims = 0;
+          target.transactionDirect = (fn: (tx: BrainEngine) => Promise<unknown>, ...rest: unknown[]) =>
+            (original as (...a: unknown[]) => Promise<unknown>).call(engine, (tx: BrainEngine) => fn(new Proxy(tx, {
+              get(t, key) {
+                if (key === 'selectClaimableEffect') return (...a: unknown[]) => {
+                  if (++claims === 2) throw new Error('second claim failed');
+                  return (t.selectClaimableEffect as (...b: unknown[]) => unknown).apply(t, a);
+                };
+                const value = Reflect.get(t, key, t);
+                return typeof value === 'function' ? value.bind(t) : value;
+              },
+            })), ...rest);
+          const outcome = await passOutcome(engine, backend);
+          return { outcome, claims };
+        } finally {
+          if (own) target.transactionDirect = original; else delete target.transactionDirect;
+          await disposePersistenceConsumer(engine);
+        }
+      });
+    }
+    if (rustArmRequested()) expect(Object.keys(seen)).toContain('rust');
+    for (const backend of Object.keys(seen)) {
+      expect({ backend, seen: seen[backend] }).toEqual({ backend, seen: { outcome: { error: { code: undefined, reason: undefined, detail: undefined, message: 'second claim failed' } }, claims: 2 } });
+    }
+  }, 120_000);
+});
+
+describe('engine parity: an OAuth client put_page on Rust (OAUTH-PUT-1)', () => {
+  test('authorizeWrite denies an unknown OAuth client on PGLite and Postgres and refuses by name on Rust', async () => {
+    const seen: Record<string, unknown> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const { engine } = arm;
+      const incarnation = String((await engine.readSourceState(SOURCE))!.incarnation);
+      seen[arm.backend] = await authorizeWrite(engine as never, {
+        version: 1, principal: { kind: 'oauth_client', id: 'client-example' }, sourceId: SOURCE, sourceIncarnation: incarnation,
+        scopes: ['write'], remote: true,
+      } as never, 'put_page', 'notes/oauth-example').then(() => ({ allowed: true }), (error: unknown) => ({ error: refusalOf(error) }));
+    }
+    for (const backend of ['pglite', 'postgres'] as const) if (backend in seen) {
+      expect({ backend, message: (seen[backend] as { error?: { message?: string } }).error?.message })
+        .toEqual({ backend, message: 'The owning OAuth client is revoked or its source changed.' });
+    }
+    if (rustArmRequested()) expect((seen.rust as { error: unknown }).error).toEqual({
+      code: 'engine_capability_missing', reason: 'persistence_journal',
+      detail: 'member=readOAuthClientWriteGrant capability=persistence_journal outcome=none written=nothing',
+      message: "This brain's engine does not support readOAuthClientWriteGrant yet (it needs the persistence_journal capability), so nothing ran.",
+    });
+  }, 60_000);
+});
+
+test('the Rust arm compares the writer slug fence case', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/c1-effect-pass-served.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+});

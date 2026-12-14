@@ -11,8 +11,10 @@
  * index can supply id order and hide an ignored tie (M2 survived).
  * Tokens are compared as labels the oracle mints in claim order; provider work is a manually released promise.
  *
- * PGLite and Postgres must match the oracle step for step. The Rust arm is pinned at the worker's entry refusal
- * (effects.ts `requireLegacyPart5Sql(engine, 'hasRearmableTargets')`) until the links worker is served there.
+ * PGLite and Postgres must match the oracle step for step. The Rust arm runs no oracle step: the store has no clock
+ * seam (no `public.now()` to replace) and no plan seam, so its claim order cannot be held to the oracle's fixture
+ * instants (named limit "ORDER-MODEL plan seam"). Its empty pass is pinned instead: it resolves 0 and calls only
+ * members the Rust engine serves.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -35,6 +37,7 @@ import { EffectOracle, LEASE_US, type EffectView, type OracleState } from './hel
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested } from './engine-parity/rust-arm.ts';
+import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 
 /** 2030-01-01T00:00:00Z in microseconds: oracle time 0. */
 const T0_US = 1_893_456_000_000_000n;
@@ -418,7 +421,7 @@ describe('effect order model (PGLite and Postgres against the reference state ma
 });
 
 describe('effect order model on Rust', () => {
-  test.skipIf(!rustArmRequested())('the worker pass refuses at its entry before any storage call (pinned until the links worker is served)', async () => {
+  test.skipIf(!rustArmRequested())('an empty worker pass resolves 0 and calls only served members', async () => {
     const brain = await openRustBrain();
     try {
       const calls: string[] = [];
@@ -428,10 +431,9 @@ describe('effect order model on Rust', () => {
           return typeof value === 'function' ? (...args: unknown[]) => { calls.push(String(key)); return (value as (...a: unknown[]) => unknown).apply(target, args); } : value;
         },
       });
-      const refusal = await runPersistenceEffects(recorded, {} as GBrainConfig, { hostId: HOST, limit: 2 }).then(() => null, (error: unknown) => error) as
-        { code?: string; reason?: string; detail?: string } | null;
-      expect({ code: refusal?.code, reason: refusal?.reason, detail: refusal?.detail, calls }).toEqual({
-        code: 'engine_capability_missing', reason: 'raw_sql', detail: 'member=hasRearmableTargets capability=raw_sql outcome=none written=nothing', calls: [],
+      const attempted = await runPersistenceEffects(recorded, {} as GBrainConfig, { hostId: HOST, limit: 2 });
+      expect({ attempted, calls, unserved: calls.filter((member) => !(member in STORE_MEMBERS)) }).toEqual({
+        attempted: 0, calls: ['listGatedMirrorRequests', 'listEffectRecoveries', 'transactionDirect'], unserved: [],
       });
     } finally {
       await brain.engine.disconnect().catch(() => undefined);

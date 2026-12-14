@@ -186,18 +186,15 @@ test('put_pages commits both pages with equal full first and terminal receipts a
       const final={effects,links:await Promise.all(pages.map(p=>engine.getLinks(p.slug))),backlinks:await Promise.all(pages.map(p=>engine.getBacklinks(p.slug))),receipt:JSON.parse(textOf(await dispatchToolCall(recorded,'put_pages',{request_id:requestId},STDIO(arm.backend))))};
       console.log('FINAL LINK STATE',arm.backend,JSON.stringify(final));
       results[results.length-1].final=final;
+      // The links worker is served on every arm (EMBER-journal-4-12 gate move): fresh mention-link effects commit on Rust too.
+      expect(final.effects).toEqual(pages.map(()=>({kind:'links',state:'committed',error_code:null,outcome:{added:0,links:'committed',removed:0,skipped_targets:[]},recovering:false})));
+      expect(final.receipt.links).toEqual({state:'committed',pages:2,added:0});
       if(arm.backend==='rust'){
-        // TODO LINKS-WORKER-1 (owner: this lane, next slice): fresh Rust mention-link effects never drain through raw_sql.
-        expect(final.effects).toEqual(pages.map(()=>({kind:'links',state:'queued',error_code:null,outcome:null,recovering:false})));
-        expect(final.receipt.links).toEqual({state:'queued',pages:2,added:0,why:'Mention links from [[wikilinks]] to existing pages are built after commit; read this batch again with put_pages {request_id} to see them settle. Do not add them by hand.'});
         const {runPersistenceEffects}=await import('../../src/core/persistence/effects.ts');
         const {hostIdFor}=await import('../../src/core/persistence/identity.ts');
-        try{await runPersistenceEffects(recorded,{engine:'rust'} as never,{hostId:hostIdFor(engine),limit:20});throw new Error('LINKS-WORKER-1 unexpectedly served');}
-        catch(error){console.log('LINKS-WORKER-1 GATE',JSON.stringify({stack:(error as Error).stack,...JSON.parse(JSON.stringify(error))}));expect(error).toMatchObject({code:'engine_capability_missing',reason:'raw_sql',detail:'member=hasRearmableTargets capability=raw_sql outcome=none written=nothing'});expect((error as Error).stack).toContain('requireLegacyPart5Sql');}
-
-      }else{
-        expect(final.effects).toEqual(pages.map(()=>({kind:'links',state:'committed',error_code:null,outcome:{added:0,links:'committed',removed:0,skipped_targets:[]},recovering:false})));
-        expect(final.receipt.links).toEqual({state:'committed',pages:2,added:0});
+        // A later pass finds nothing left to run and resolves 0 (it no longer refuses at its entry).
+        const outcome=await runPersistenceEffects(recorded,{engine:'rust'} as never,{hostId:hostIdFor(engine),limit:20}).then(n=>({n}),(error:any)=>({code:error?.code,reason:error?.reason,detail:error?.detail}));
+        expect(outcome).toEqual({n:0});
       }
       expect(final.links).toEqual([[],[]]);expect(final.backlinks).toEqual([[],[]]);
     } finally { await disposePersistenceConsumer(recorded);engine.executeRaw=raw; }

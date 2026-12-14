@@ -61,6 +61,9 @@ above. On PGLite and Postgres, `test/access-labelled-only.test.ts` pins the labe
 `access_labelled_only_unnamed`, and `test/owner-remote-private-writes-gst2091.test.ts` pins the owner's soft-deleted private
 page. Neither test runs a Rust arm.
 
-An OAuth client writer (the HTTP transport) can use these reads: `readWriterSlugFence` reads its stored
-client's bound or delegated slug prefixes, and `readOAuthClientWriteGrant` serves its stored write grant
-([oauth-clients.md](oauth-clients.md)). The writer policy must still match one of the supported forms above.
+An OAuth client writer (the HTTP transport) cannot write to a Rust brain yet (named limit OAUTH-PUT-1). The submission
+stops at `readOAuthClientWriteGrant` (`src/core/persistence/authority.ts`), which the Rust engine does not serve: the
+caller gets "This brain's engine does not support readOAuthClientWriteGrant yet (it needs the persistence_journal
+capability), so nothing ran." `readWriterSlugFence` also refuses an `oauth_client` with `engine_capability_missing`
+([page-visibility.md](page-visibility.md)). PGLite and Postgres read the stored client's grant and its bound or
+delegated slug prefixes. Test: `test/engine-parity/c1-effect-pass-served.test.ts`.

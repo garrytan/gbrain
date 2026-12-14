@@ -63,7 +63,7 @@ import { planPageEmbedding } from '../page-embedding-budget.ts';
 import { acquirePageEmbeddingLease, pageEmbeddingLeaseUnavailable } from '../page-embedding-lease.ts';
 import { chunkGenerationFilter, chunkManifestReads } from '../search/safe-chunks.ts';
 import { classifyItemFailure, ItemRun } from '../item-failure.ts';
-import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
+import { isEngineCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 const effectStatusFix = (effect: Pick<PersistenceEffect, 'source_id'>): Action => readFix(
   `Shows source ${effect.source_id}'s canonical owner with its blocking, retrying and parked effects, read-only.`,
@@ -800,6 +800,11 @@ function embeddingStorageFailure(error: unknown): unknown {
 }
 
 async function recordFailure(engine: BrainEngine, effect: PersistenceEffect, error: unknown, signal?: AbortSignal, target?: string, derived?: DerivedFailures): Promise<void> {
+  // A Rust brain refuses a storage call its build does not serve (engine_capability_missing); retrying cannot help until a
+  // build serves it. A non-embedding effect fails at once with that code, and `gbrain sources writer retry-effects`
+  // re-queues it (engine-sql/effect-retry.ts selects failed non-embedding effects) once the build serves the call. An
+  // embedding effect keeps the retry path below (a named Rust limit). PGLite and Postgres never take this branch.
+  if (engine.kind === 'rust' && effect.kind !== 'embedding' && isEngineCapabilityRefusal(error)) { await failEffect(engine, effect, 'engine_capability_missing'); return; }
   const code = error instanceof OperationError ? error.code : isLockOpenFailure(error) ? error.code : 'effect_unavailable';
   // Source replacement is final only without recovery. Unknown physical bytes
   // retain their record and continue to block this root for explicit repair.
@@ -942,7 +947,11 @@ export async function claimAndRecoverEffect(engine: BrainEngine, id: string | nu
     [claimed] = await engine.executeRaw<PersistenceEffect>(`UPDATE persistence_effects SET state='running',execution_token=$2::uuid,claim_owner=$3::text::jsonb,
       claim_expires_at=now()+interval '2 minutes',attempts=attempts+1,updated_at=now() WHERE id=$1 AND recovery IS NOT NULL AND ${PERSISTENCE_PROTOCOL_PREDICATE} RETURNING *`, [id, token, effectClaimStamp(token)]);
     if (claimed) await recoverEffectPublication(engine, claimed, hostId, { ...hooks, between: hooks.between ?? effectClaimKeeper(engine, claimed, effectRenewalIntervalMs) });
-  } catch (error) { if (claimed) await recordFailure(engine, claimed, error); }
+  } catch (error) {
+    // A claim a Rust brain refused (its raw claim UPDATE) is not a missing recovery record: it throws. PGLite and
+    // Postgres keep swallowing an unclaimed failure.
+    if (claimed) await recordFailure(engine, claimed, error); else if (engine.kind === 'rust') rethrowCapabilityRefusal(error);
+  }
   return claimed;
 }
 
@@ -951,19 +960,25 @@ export async function claimAndRecoverEffect(engine: BrainEngine, id: string | nu
  * Resolves with the number of effects attempted, so a caller can keep draining.
  */
 export async function runPersistenceEffects(engine: BrainEngine, config: GBrainConfig, opts: EffectWorkerOptions): Promise<number> {
-  requireLegacyPart5Sql(engine, 'hasRearmableTargets');
   // #6696 (A1): every request whose effect this pass claimed is trued up after the pass, outside the settling transactions.
   const touched = new Set<string>();
   const derived: DerivedFailures = { run: new ItemRun('effects.derived_retry_budget'), counted: [] };
   const waited = new Set<string>();
-  try { return await runEffectPass(engine, config, opts, touched, derived, waited); }
-  finally {
-    for (const path of waited) clearWaiting(path);
-    await settleDerivedFailures(engine, derived).catch(() => { /* an unsettled claim expires and the effect is claimed again */ });
-    await (async () => { if (await hasRearmableTargets(engine, [...touched])) await engine.transaction(tx => rearmWithheldTargets(tx, [...touched])); })()
-      .catch(() => { /* idempotent; the next pass touching the request retries it */ });
-    await trueUpRequests(engine, touched).catch(() => { /* idempotent; the next settlement of the request retries it */ });
-  }
+  const pass = await runEffectPass(engine, config, opts, touched, derived, waited).then(n => ({ n }), (error: unknown) => ({ error }));
+  for (const path of waited) clearWaiting(path);
+  // EFFECT-SWALLOW-2: each cleanup still swallows an ordinary failure (each is idempotent and the next pass retries it),
+  // but on a Rust brain an engine capability refusal (an unserved call) is kept and thrown once every cleanup has run, so
+  // a pass never reports success over a step the engine refused. The pass's own error wins over a cleanup refusal.
+  // PGLite and Postgres swallow every cleanup failure, as before.
+  let refusal: { error: unknown } | undefined;
+  const keepRefusal = (error: unknown) => { if (!refusal && engine.kind === 'rust' && isEngineCapabilityRefusal(error)) refusal = { error }; };
+  await settleDerivedFailures(engine, derived).catch(keepRefusal); // an unsettled claim expires and the effect is claimed again
+  await (async () => { if (await hasRearmableTargets(engine, [...touched])) await engine.transaction(tx => rearmWithheldTargets(tx, [...touched])); })()
+    .catch(keepRefusal); // idempotent; the next pass touching the request retries it
+  await trueUpRequests(engine, touched).catch(keepRefusal); // idempotent; the next settlement of the request retries it
+  if ('error' in pass) throw pass.error;
+  if (refusal) throw refusal.error;
+  return pass.n;
 }
 
 /**

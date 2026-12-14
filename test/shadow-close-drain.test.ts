@@ -3,9 +3,10 @@
  * with the real supervisor, follower and reconciler and an in-process shadow child whose store is a fake that records
  * every interval it is asked to rewrite (test/helpers/shadow-stable-harness.ts). No Rust addon needed.
  *
- * Protects: a post-commit raw SQL write to `timeline_entries` or `wanted_links` (the effect writers in
- * src/core/wanted-links-store.ts and src/core/persistence/canonical-projections.ts) reaches the follower only as a
- * relation-level `raw_sql` dirty item, which the reconciler repairs on a 2 s debounce. A session that closes inside
+ * Protects: a post-commit write the follower can only mark dirty (a raw SQL write to `timeline_entries`, as the effect
+ * writer in src/core/persistence/canonical-projections.ts makes, or to `wanted_links`; a `replaceWantedLinkRows` write
+ * goes dirty the same way, test/shadow-wanted-links-follow.test.ts) reaches the follower only as a relation-level dirty
+ * item, which the reconciler repairs on a 2 s debounce. A session that closes inside
  * that debounce used to abandon the item (`stop()` cleared the timer and the set), so the Rust store missed the row and
  * the next session's full pass repaired it and was not clean. Each test fails on a build whose close does not run one
  * last dirty pass: it asserts the store was handed the row, and that a dirty pass for the relation is on record.

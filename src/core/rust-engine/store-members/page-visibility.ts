@@ -4,6 +4,7 @@ import { callerAccessAllowedSql, callerAccessRecord, currentCallerAccess, privat
 import { ownerOnlyPageSql } from '../../access/owner-only.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { uuidText } from '../store-codec.ts';
 import { refuseSeededCopyRead, refuseUnmodelledLineage, storeNativeCached, storePagePolicy, storePageTextPolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 async function callerPolicy(brain: StoreBrain, member: string, part: PagePolicyPart): Promise<StorePrivacyPolicy> {
@@ -77,3 +78,19 @@ export const readPageWorldVisible: StoreMember<[sourceId:string,slug:string],boo
   const rows = await storeCall({member:'readPageWorldVisible',sourceId,slug}, () => brain.readCallerPageAccess([{sourceId,slug}],policy)) as CallerPageAccessRow[];
   return rows.some(row => row.source_id === sourceId && row.slug === slug && row.readable === true);
 };
+
+/**
+ * The slug fence of a stored writer (engine-sql/page-visibility.ts readWriterSlugFence). A local writer's fence is its
+ * stored grant ceiling's `slugPrefixes` (`brain.readLocalWriter`); the id goes through `uuidText` first, so a malformed id
+ * fails with the message PostgreSQL's `$1::uuid` cast gives. An OAuth client's fence is refused: an OAuth write on a Rust
+ * brain already refuses at submission (`readOAuthClientWriteGrant`, OAUTH-PUT-1), so no stored OAuth write reaches here.
+ * Another kind carries no fence and reads nothing.
+ */
+export const readWriterSlugFence: StoreMember<[principal: { kind: string; id: string }, opts?: { delegated?: boolean }], unknown> =
+  async (brain, principal) => {
+    if (principal.kind === 'oauth_client') return refuseMember('readWriterSlugFence', 'an OAuth client writer: the Rust engine serves no OAuth write grant');
+    if (principal.kind !== 'local_cli' && principal.kind !== 'local_stdio') return null;
+    const id = uuidText(principal.id);
+    const row = await storeCall({ member: 'readWriterSlugFence' }, () => brain.readLocalWriter(id)) as { grant_ceiling?: { slugPrefixes?: unknown } | null } | null;
+    return row?.grant_ceiling?.slugPrefixes ?? null;
+  };

@@ -228,6 +228,7 @@ test/engine-parity/c1-carry-world-slot-rows.test.ts
 test/engine-parity/c1-count-bindings.test.ts
 test/engine-parity/c1-doctor-served-routes.test.ts
 test/engine-parity/c1-effect-pass-capacity.test.ts
+test/engine-parity/c1-effect-pass-served.test.ts
 test/engine-parity/c1-effect-retry.test.ts
 test/engine-parity/c1-effect-scans.test.ts
 test/engine-parity/c1-fact-projection.test.ts

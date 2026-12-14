@@ -100,6 +100,7 @@ import * as salience from './salience.ts';
 import * as stats from './stats.ts';
 import * as rawFiles from './raw-files.ts';
 import * as linkQueries from './link-queries.ts';
+import * as wantedLinks from './wanted-links.ts';
 import * as timelineQueries from './timeline-queries.ts';
 import * as keyword from './keyword.ts';
 import * as chunkQueries from './chunk-queries.ts';
@@ -212,7 +213,7 @@ const BASE_STORE_MEMBERS = {
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
   ...pageOps, ...extraction, ...pageExtractionState, ...doctorDerived, ...doctorSearch, ...aliases, ...aliasFanoutReads, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
-  ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...largePage, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
+  ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...largePage, ...rawFiles, ...linkQueries, ...wantedLinks, ...timelineQueries, ...keyword,
   ...chunkQueries, ...vectors, ...embeddings, ...embeddingCatalog, ...embedStaleWork, ...embeddingInstall, ...evalHarnessReads, ...contentSetup, ...transactions, ...relations,
   // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
   ...fieldUsage,

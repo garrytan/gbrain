@@ -7,9 +7,10 @@
  *   (c) GIT_GROUP_SIZE: one claimed single-file Git effect brings at most 99 siblings and counts as one attempt;
  *   (d) SKIPPED_TARGET_LIMIT: a withdrawal-mirror walk records at most 100 skipped targets;
  *   (e) the recovery-byte reservation (persistence.limits.worktree_recovery_bytes) a mirror publication takes.
- * PGLite and Postgres must give the same literal summary. The Rust arm is pinned at the worker's entry refusal
- * (effects.ts `requireLegacyPart5Sql(engine, 'hasRearmableTargets')`) until the links worker is served there; the
- * pin goes to compared with the gate move.
+ * PGLite and Postgres must give the same literal summary. On the Rust arm the empty pass (0) now runs, and the case
+ * stops on the typed raw_sql refusal of its seeding (the `executeRaw` writes below). A compared clamp over real effects
+ * on Rust waits for the true-up members: every Rust pass that touches a request still refuses at the true-up's
+ * `executeRaw` (receipt-true-up.ts). The empty pass is pinned over the whole clamp list below.
  * Not reached by the pass and named for the 053/056/058 work: the brain recovery-byte counter (`brain_recovery_bytes`,
  * the same reservation call with the brain key) and the publication lanes' higher writer-pool limit (#5984 lanes).
  */
@@ -29,6 +30,7 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { parityArms, rustArmTally } from './harness.ts';
 import { openRustBrain, removeBrainDir, rustArmRequested } from './rust-arm.ts';
+import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts';
 
 const config = { embedding_disabled: true } as unknown as GBrainConfig;
 const note = (title: string) => ({ type: 'note' as const, title, compiled_truth: `A synthetic observation about ${title}.`, timeline: '', frontmatter: {} });
@@ -49,8 +51,7 @@ describe('engine parity: effect pass capacity', () => {
     let host = '';
     const pass = (limit: number | undefined) => withEnv(env, () => runPersistenceEffects(own, config, { hostId: host, limit }));
     try {
-      // (0) An empty pass first, before any storage call: 0 on the SQL arms; the Rust arm stops here on the worker's entry
-      // refusal (effects.ts requireLegacyPart5Sql 'hasRearmableTargets', raw_sql).
+      // (0) An empty pass first, before any storage call: 0 on every arm.
       host = await withEnv(env, async () => localHostId());
       const empty = await pass(5);
       await withEnv(env, () => registerLocalWriter(engine, 'cli'));
@@ -185,7 +186,7 @@ describe('engine parity: effect pass capacity', () => {
   });
 });
 
-// Pinned: the Rust arm stops on the pass's entry refusal. The gate move turns this into one compared case.
+// Pinned: the Rust arm stops the case on its seeding's raw_sql refusal, after the empty pass.
 test('the Rust arm stops the pass-capacity case on its typed refusal, comparing none yet', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-effect-pass-capacity.test.ts');
@@ -193,7 +194,7 @@ test('the Rust arm stops the pass-capacity case on its typed refusal, comparing 
 });
 
 describe('effect pass capacity on Rust', () => {
-  test.skipIf(!rustArmRequested())('the pass refuses at its entry before any storage call or clamp (pinned until the links worker is served)', async () => {
+  test.skipIf(!rustArmRequested())('an empty pass resolves 0 for every clamp input and calls only served members', async () => {
     const brain = await openRustBrain();
     try {
       const calls: string[] = [];
@@ -203,14 +204,14 @@ describe('effect pass capacity on Rust', () => {
           return typeof value === 'function' ? (...args: unknown[]) => { calls.push(String(key)); return (value as (...a: unknown[]) => unknown).apply(target, args); } : value;
         },
       });
-      const refusals: unknown[] = [];
-      for (const limit of [0, 50]) {
-        const refusal = await runPersistenceEffects(recorded, config, { hostId: 'e0000000-0000-4000-8000-0000000000a1', limit }).then(() => null, (error: unknown) => error) as
-          { code?: string; reason?: string; detail?: string } | null;
-        refusals.push({ code: refusal?.code, reason: refusal?.reason, detail: refusal?.detail });
+      const attempted: number[] = [];
+      for (const limit of [0, undefined, -5, 50, 3, 20]) {
+        attempted.push(await runPersistenceEffects(recorded, config, { hostId: 'e0000000-0000-4000-8000-0000000000a1', limit }));
       }
-      const pinned = { code: 'engine_capability_missing', reason: 'raw_sql', detail: 'member=hasRearmableTargets capability=raw_sql outcome=none written=nothing' };
-      expect({ refusals, calls }).toEqual({ refusals: [pinned, pinned], calls: [] });
+      // The gated-mirror scan runs at most once per SEGMENTED_WRITER_GATE_TTL_MS per engine, so only the first pass lists.
+      const pass = ['listEffectRecoveries', 'transactionDirect'];
+      expect({ attempted, calls, unserved: calls.filter((member) => !(member in STORE_MEMBERS)) })
+        .toEqual({ attempted: [0, 0, 0, 0, 0, 0], calls: ['listGatedMirrorRequests', ...Array.from({ length: 6 }, () => pass).flat()], unserved: [] });
     } finally {
       await brain.engine.disconnect().catch(() => undefined);
       removeBrainDir(brain.dir);

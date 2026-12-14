@@ -84,7 +84,8 @@ describe.skipIf(!requested)('Rule409 reachable historical boundaries', () => {
 
   test('real Rust caller paths name each first historical boundary before SQL or a swallowing catch', async () => {
     await expectRefusal(() => claimCoalescedGitEffects(rust.engine, HOST, WORKTREE, 1), 'claimCoalescedGitEffects');
-    await expectRefusal(() => runPersistenceEffects(rust.engine, { engine: 'pglite' } as never, { hostId: HOST, limit: 0 }), 'hasRearmableTargets');
+    // The effect pass is served on Rust now (EMBER-journal-4-12, gate move): an empty pass resolves 0 like the SQL arms.
+    expect(await runPersistenceEffects(rust.engine, { engine: 'pglite' } as never, { hostId: HOST, limit: 0 })).toBe(0);
     await expectRefusal(() => runPersistenceAdministration(rust.engine, 'writer_status', {}), 'listWriterVersions');
     await expectRefusal(() => writerVersionCheck(rust.engine), 'recentWriterVersions');
     await expectRefusal(() => extractorFactsRepair.plan(rust.engine, scope, null, { apply: false }), 'recentWriterVersions');

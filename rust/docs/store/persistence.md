@@ -576,6 +576,33 @@ committed. A request id or host id that is not a uuid refuses with
 `invalid input syntax for type uuid: "<id>"`, and an effect id that is not a bigint with the bigint
 syntax message.
 
+### The worker pass on a Rust brain
+
+`runPersistenceEffects` (`src/core/persistence/effects.ts`) no longer refuses up front on a Rust brain. Its named
+limits there, each pinned by `test/engine-parity/c1-effect-pass-served.test.ts` unless another test is named:
+
+- **An empty pass.** With nothing to claim, a pass resolves 0 and calls only served members
+  (`listGatedMirrorRequests`, then `listEffectRecoveries` and `transactionDirect`). Tests:
+  `test/effect-order-model.test.ts`, `test/engine-parity/c1-effect-pass-capacity.test.ts`.
+- **The true-up refusal.** After a pass that claimed an effect, `trueUpRequests` runs its SQL through `executeRaw`, which
+  the Rust engine refuses with `raw_sql`. The pass finishes its effects and its other cleanups, then throws that
+  refusal.
+- **Cleanup refusals surface (EFFECT-SWALLOW-2).** Each cleanup after the pass (`settleDerivedFailures`, the rearm of
+  withheld targets, `trueUpRequests`) still ignores an ordinary failure. On a Rust brain the first
+  `engine_capability_missing` refusal is kept and thrown after every cleanup has run. The pass's own error wins over it.
+  PGLite and Postgres ignore every cleanup failure, as before.
+- **A refused effect fails at once.** When a non-embedding effect's work is refused with `engine_capability_missing`,
+  `recordFailure` fails the effect with that code instead of scheduling a retry. The guard is
+  `engine.kind === 'rust'`, so PGLite and Postgres never take it. `gbrain sources writer retry-effects`
+  (`RETRY_TRACKED_EFFECTS_SQL`, `src/core/engine-sql/effect-retry.ts`) queues a failed links effect again once the build
+  serves the call, but that requeue is itself refused on Rust today.
+- **Embedding retries.** A refused embedding effect keeps the ordinary retry path: it is re-queued with backoff until
+  `MAX_RATE_LIMIT_RETRIES`, then fails with `embedding_attempts_exhausted`.
+- **A refused recovery claim throws.** `claimAndRecoverEffect` sends its claim through `executeRaw`. On a Rust brain the
+  refusal is thrown; PGLite and Postgres still ignore a failure that claimed nothing.
+- **No order-model step (ORDER-MODEL plan seam).** `test/effect-order-model.test.ts` runs no oracle step on the Rust arm:
+  the engine has no clock seam and no plan seam. It pins the empty pass only.
+
 ## Idle probe
 
 `brain.probeIdleWork(spec)` answers the consumer's idle probe (`persistence-idle-probe.ts`):

@@ -67,8 +67,10 @@ async function withFailingExecuteRaw<T>(engine: BrainEngine, error: () => unknow
 }
 
 describe('C1 part 2 (F5): authorizePageVisibility lets a store or capability refusal of its probe through', () => {
-  // Rust raises no database error; with no probe its live owner-only read is a member it does not serve yet, so that
-  // arm stops on the typed refusal of the live read rather than on the probe's error.
+  // Rust raises no database error, so only the injected probe error reaches it. With no probe the live owner-only read
+  // (readOwnerOnlySourceConfig) is a member Rust does not serve yet; sourceIsOwnerOnly counts that unreadable answer as
+  // owner-only (fail closed, owner-only.ts), and the served writer fence (readWriterSlugFence) finds this legacy token is
+  // no owner speaking for itself, so the Rust arm refuses the write as a page it may not see.
   test('a database error from the probe still reads as no probe', async () => {
     expect(await perArm(async ({ engine }) => {
       const spy = spyOn(engine, 'readWriteVisibilityProbe').mockImplementationOnce((() => Promise.reject(databaseError())) as never);
@@ -77,7 +79,7 @@ describe('C1 part 2 (F5): authorizePageVisibility lets a store or capability ref
       } finally {
         spy.mockRestore();
       }
-    })).toEqual(Object.fromEntries(arms().map(arm => [arm.backend, arm.backend === 'rust' ? { code: 'engine_capability_missing' } : { ok: null }])));
+    })).toEqual(Object.fromEntries(arms().map(arm => [arm.backend, arm.backend === 'rust' ? { code: 'page_not_found' } : { ok: null }])));
   }, 60_000);
 
   test('a capability refusal of the probe throws', async () => {
