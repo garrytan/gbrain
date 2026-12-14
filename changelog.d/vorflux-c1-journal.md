@@ -17,3 +17,5 @@ Rust brains now store page timelines through the typed timeline insert, so pages
 Rust brains now scan effect recoveries and parked gated mirrors through typed engine reads. When a mirror resume hits an engine that cannot run a step, it now reports that refusal instead of reading as "nothing parked". PGLite and Postgres send the same SQL and parameters as before.
 
 On a Rust brain, an effect pass that settles every effect of a write now gives back the reserved bytes the write receipt no longer needs, as PGLite and Postgres already did, instead of failing at that step. PGLite and Postgres send the same SQL and parameters as before.
+
+Publishing a page on a Rust brain now reads its stored timeline through the typed timeline read, so `gbrain tag` and other page edits get past the timeline step instead of failing there. PGLite and Postgres send the same SQL and parameters as before.
