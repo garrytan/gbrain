@@ -25,6 +25,27 @@ describe('usage mistakes exit 2 with the usage and an example', () => {
   }, 150_000);
   afterAll(() => { rmSync(home, { recursive: true, force: true }); });
 
+  for (const flag of ['--source-id', '--source']) {
+    test(`put ending in ${flag} refuses before writing to default`, async () => {
+      const slug = `notes/missing-${flag.slice(2)}`;
+      const put = await gb(home, ['put', slug, '--content', '# Wrong destination', flag]);
+      const read = await gb(home, ['get', slug, '--source-id', 'default', '--json']);
+      expect({ exit: put.exitCode, read: lastJson(read.stdout).code }).toEqual({ exit: 2, read: 'page_not_found' });
+      expect(put.stderr).toContain(`Error [invalid_params]: ${flag} requires a value`);
+    }, 60_000);
+  }
+
+  test('put still routes omitted and explicit source IDs', async () => {
+    const add = await gb(home, ['sources', 'add', 'second-example']);
+    expect(add.exitCode, add.stderr).toBe(0);
+    for (const source of ['default', 'second-example']) {
+      const selector = source === 'default' ? [] : ['--source-id', source];
+      const put = await gb(home, ['put', `notes/${source}`, '--content', '# Intended destination', ...selector]);
+      expect(put.exitCode, put.stderr).toBe(0);
+      expect(lastJson(put.stdout).source_id).toBe(source);
+    }
+  }, 60_000);
+
   const rows: Array<{ args: string[]; legacy?: Record<string, unknown> }> = [
     { args: ['sources', 'harden', '--json'] },
     { args: ['migrate', '--json'] },

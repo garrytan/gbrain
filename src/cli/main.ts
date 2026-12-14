@@ -1168,10 +1168,10 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
               fileHint = ` If '${prevValue}' is a file you meant to ingest, use: gbrain capture --file ${prevValue} --slug <slug>`; // nosemgrep: javascript.express.security.injection.raw-html-format.raw-html-format -- stderr text, never HTML
             }
           } catch { /* best-effort hint */ }
-          process.stderr.write(
-            `Warning: --${key.replace(/_/g, '-')} overwrites the positional value '${String(prevValue)}'.${fileHint}\n`,
-          );
+          process.stderr.write(`Warning: --${key.replace(/_/g, '-')} overwrites the positional value '${String(prevValue)}'.${fileHint}\n`);
         }
+      } else if (op.name === 'put_page' && (key === 'source_id' || key === 'source')) {
+        throw usageError(`${arg} requires a value.`, `Pass a source ID after ${arg}, or omit ${arg} to use the current source.`);
       }
     } else if (posIdx < positional.length) {
       const key = positional[posIdx++];
