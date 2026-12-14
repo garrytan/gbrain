@@ -302,7 +302,9 @@ const ALIAS_REFUSAL = "the brain did not work: import refuse: engine_capability_
 /** A run whose one failure is a Rust import refused on a capability (PGLite, Postgres and the Rust verb suites clean). */
 const importRefusedRun = (detail = ALIAS_REFUSAL): RunFacts => {
   const r = knownReport();
-  return knownRun({ ...r, rust: { status: 'fail', detail } });
+  // Retrieval stops on the same refusal at its first import, as in the real run's report.
+  const lme = { questions: 48, answered: 1, errors: 1, first_error: `gbrain import: ${detail.replace(/^.*import refuse: /, '')}`, stopped_early: 'stopped after question 1: the engine refused the import', degraded: {}, arms: {} };
+  return knownRun({ ...r, rust: { status: 'fail', detail }, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, lme } : e)) });
 };
 /** The body the router wrote for such a run on Dec 11, 12 and 13 (issues 11432, 11503, 11688). */
 const trackerBody = (detail = ALIAS_REFUSAL) => [
@@ -322,13 +324,21 @@ function issueStore(issues: Issue[]) {
     async request<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<T> {
       calls.push({ method, path, body: body as Record<string, unknown> });
       const label = /[?&]labels=([^&]+)/.exec(path)?.[1];
-      if (method === 'GET' && label) return all.filter(i => (i.labels ?? []).some(l => (typeof l === 'string' ? l : l.name) === decodeURIComponent(label))) as T;
+      if (method === 'GET' && label) {
+        // Newest first and paged, as the API serves it: a caller that stops early never sees the older issues.
+        const page = Number(/[?&]page=(\d+)/.exec(path)?.[1] ?? 1);
+        const per = Number(/[?&]per_page=(\d+)/.exec(path)?.[1] ?? 30);
+        const hits = all.filter(i => (i.labels ?? []).some(l => (typeof l === 'string' ? l : l.name) === decodeURIComponent(label))).sort((a, b) => b.number - a.number);
+        return hits.slice((page - 1) * per, page * per) as T;
+      }
       if (method === 'POST' && path === 'repos/{repo}/issues') {
         const b = body as { title: string; body: string; labels: string[] };
         const made = { number: 12000 + all.length, title: b.title, body: b.body, state: 'open', labels: b.labels.map(name => ({ name })) } as Issue;
         all.push(made);
         return made as T;
       }
+      const one = method === 'GET' ? /^repos\/\{repo\}\/issues\/(\d+)$/.exec(path) : null;
+      if (one) return all.find(i => i.number === Number(one[1])) as T;
       if (method === 'GET') throw new Error(`unexpected GET ${path}`);
       return {} as T;
     },
@@ -386,5 +396,55 @@ describe('engine pre-gate issue routing: one open issue per repeated Rust import
     await fileIssue(s.client, facts, 7, REPO);
     await fileIssue(s.client, facts, 8, REPO);
     expect({ created: s.created().length, commented: s.commented(), touched11432: s.touched(11432) }).toEqual({ created: 2, commented: [], touched11432: false });
+  });
+
+  test('the same refusal next to an independent Rust retrieval failure opens a new issue every time', async () => {
+    const r = (importRefusedRun().report as ReturnType<typeof knownReport>);
+    const refusedRetrieval = { questions: 48, answered: 1, errors: 1, first_error: `gbrain import: ${ALIAS_REFUSAL.replace(/^.*import refuse: /, '')}`, stopped_early: 'stopped after question 1: the engine refused the import', degraded: {}, arms: {} };
+    const withLme = (change: Record<string, unknown>) => knownRun({
+      ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, lme: { ...refusedRetrieval, ...change } } : e)),
+    });
+    // The retrieval refusal alone, shaped like the real run, is the same refusal: it comments.
+    const same = issueStore([redIssue(11432, 'open')]);
+    expect((await fileIssue(same.client, withLme({}), 6, REPO)).action).toBe('comment');
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['another retrieval error', { first_error: 'cli_timeout: retrieval import timed out' }],
+      ['a different refused capability', { first_error: "gbrain import: engine_capability_missing: This brain's engine does not support upsertChunks yet (it needs the chunks capability), so nothing ran." }],
+      ['more than the one refused import', { errors: 2 }],
+      ['another stop', { stopped_early: 'stopped after question 1: the run timed out' }],
+      ['a cleanup failure', { cleanup_errors: ['could not remove the scratch brain'] }],
+    ];
+    for (const [why, change] of cases) {
+      const s = issueStore([redIssue(11432, 'open')]);
+      const facts = withLme(change);
+      await fileIssue(s.client, facts, 7, REPO);
+      await fileIssue(s.client, facts, 8, REPO);
+      expect({ why, created: s.created().length, commented: s.commented() }).toEqual({ why, created: 2, commented: [] });
+    }
+    // A run with no retrieval report at all is no proof that retrieval was only refused.
+    const none = issueStore([redIssue(11432, 'open')]);
+    await fileIssue(none.client, knownRun({ ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, lme: undefined } : e)) }), 7, REPO);
+    expect({ created: none.created().length, commented: none.commented() }).toEqual({ created: 1, commented: [] });
+  });
+
+  test('an open tracker older than the newest 300 labeled issues is still found', async () => {
+    // Other failures open an issue every night, so many newer engine-pregate issues can sit above the tracker.
+    const newer = Array.from({ length: 305 }, (_, i) => redIssue(20000 + i, 'open', trackerBody("the brain did not work: import refuse: engine_capability_missing: This brain's engine does not support upsertChunks yet (it needs the chunks capability), so nothing ran.")));
+    const s = issueStore([redIssue(11432, 'open'), ...newer]);
+    expect(await fileIssue(s.client, importRefusedRun(), 9, REPO)).toMatchObject({ action: 'comment', issue: 11432 });
+    expect({ created: s.created(), commented: s.commented() }).toEqual({ created: [], commented: [11432] });
+  });
+
+  test('a tracker that closed after the listing, or refuses the comment, is not commented on and the run opens a new issue', async () => {
+    // The listing says open; the re-read says closed.
+    const a = issueStore([redIssue(11432, 'open')]);
+    const closed: GitHubClient = { request: async (m, p, b) => (m === 'GET' && p.endsWith('/issues/11432') ? ({ number: 11432, state: 'closed' } as never) : a.client.request(m, p, b)) };
+    expect((await fileIssue(closed, importRefusedRun(), 7, REPO)).action).toBe('create');
+    expect({ commented: a.commented(), created: a.created().length }).toEqual({ commented: [], created: 1 });
+    // The tracker was deleted between the read and the comment.
+    const b = issueStore([redIssue(11432, 'open')]);
+    const gone: GitHubClient = { request: async (m, p, body) => { if (m === 'POST' && p.endsWith('/comments')) throw new Error('404 Not Found'); return b.client.request(m, p, body); } };
+    expect((await fileIssue(gone, importRefusedRun(), 8, REPO)).action).toBe('create');
+    expect(b.created().length).toBe(1);
   });
 });

@@ -22,7 +22,8 @@
  *   the next identical run then comments on. See `importRefusal`.
  * - Anything else, a missing or unreadable report included, opens a NEW issue every time. No adoption of an older
  *   issue, no auto-close: people close these issues.
- * A closed issue is never updated or commented on.
+ * A closed issue is never updated or commented on: the tracker is read again just before the comment, and when it has
+ * closed, vanished or refuses the comment the run opens a new issue.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { commentIssue, createIssue, ensureLabel, inert, listLabeled, restClient, updateIssue, type GitHubClient, type Issue } from './lib/gh-issue.ts';
@@ -112,6 +113,24 @@ function engineProblems(kind: string, e: Obj | null): string[] {
   return out;
 }
 
+/** The method and capability a refusal text names, as `method/capability`; null when it names none. */
+const refusedMember = (v: unknown): string | null => {
+  const m = typeof v === 'string' ? /does not support ([\w.]+) yet \(it needs the (\w+) capability\)/.exec(v) : null;
+  return m ? `${m[1]}/${m[2]}` : null;
+};
+/** What else went wrong in the Rust retrieval of a run whose import was refused on `signature`: only that one refusal,
+ * with the run stopped on it, is its expected consequence (the same rule as scripts/engine-pregate.ts besidesKnownGap). */
+function retrievalBesidesRefusal(rustEngine: Obj | null | undefined, signature: string): string[] {
+  const l = obj(rustEngine?.lme);
+  if (!l) return ['Rust retrieval did not run beside the refused import'];
+  const out: string[] = [];
+  if (refusedMember(l.first_error) !== signature) out.push(`Rust retrieval failed for another reason than the refused import: ${text(l.first_error ?? 'no error recorded')}`);
+  if (l.errors !== 1) out.push(`Rust retrieval had ${text(l.errors ?? 'an unknown number of', 20)} errored question(s), not only the refused import`);
+  if (l.stopped_early && !(typeof l.stopped_early === 'string' && /the engine refused the import$/.test(l.stopped_early))) out.push(`Rust retrieval stopped early: ${text(l.stopped_early)}`);
+  if (Array.isArray(l.cleanup_errors) ? l.cleanup_errors.length : l.cleanup_errors) out.push(`Rust retrieval cleanup failed: ${text(l.cleanup_errors)}`);
+  return out;
+}
+
 /** Why this run is not "only the known gap"; empty means the report proves it failed only on the known Rust refusal. */
 export function knownOnlyProblems(f: RunFacts): string[] {
   const out: string[] = [];
@@ -148,6 +167,9 @@ export function knownOnlyProblems(f: RunFacts): string[] {
     }
   }
   for (const kind of ['pglite', 'postgres']) out.push(...engineProblems(kind, engines.find(e => e?.engine === kind) ?? null));
+  // The producer's summary names only the import refusal, so a refusal alone must also have a retrieval that stopped on it.
+  const refused = importRefusal(out);
+  if (refused) out.push(...retrievalBesidesRefusal(rustEngine, refused));
   return out;
 }
 
@@ -167,7 +189,8 @@ export function importRefusal(reasons: readonly string[]): string | null {
 const RED_TITLE = `Nightly red: ${WORKFLOW} (run `;
 /** The lowest-numbered OPEN pre-gate issue this router filed for the same import refusal alone. */
 async function openTracker(client: GitHubClient, signature: string): Promise<Issue | undefined> {
-  const open = await listLabeled(client, 'engine-pregate', 'open');
+  // Every open page: this router opens an issue for most other failures each night, so an older tracker can sit far down.
+  const open = await listLabeled(client, 'engine-pregate', 'open', 50);
   return open
     .filter(i => i.state === 'open' && !i.pull_request && i.title.startsWith(RED_TITLE))
     .filter(i => {
@@ -210,9 +233,13 @@ export async function fileIssue(client: GitHubClient, f: RunFacts, runId: number
     const signature = importRefusal(reasons);
     // A failed listing must not lose the run's issue: it then opens a new one, as before.
     const tracker = signature ? await openTracker(client, signature).catch(() => undefined) : undefined;
-    if (tracker) {
-      if (!dryRun) await commentIssue(client, tracker.number, `Scheduled run ${runUrl} failed the same way: the Rust import refused on ${inert(signature, 120)} and nothing else failed.`);
-      return { action: 'comment', title: tracker.title, issue: tracker.number, reasons };
+    // The listing can be stale by the time of the write: read the tracker again, and when it closed, vanished or refuses
+    // the comment, open a new issue so this run's failure is not lost.
+    const live = tracker && (await client.request<Issue>('GET', `repos/{repo}/issues/${tracker.number}`).catch(() => undefined))?.state === 'open';
+    if (tracker && live) {
+      const said = `Scheduled run ${runUrl} failed the same way: the Rust import refused on ${inert(signature, 120)} and nothing else failed.`;
+      const commented = dryRun || await commentIssue(client, tracker.number, said).then(() => true, () => false);
+      if (commented) return { action: 'comment', title: tracker.title, issue: tracker.number, reasons };
     }
     if (dryRun) return { action: 'create', title, reasons };
     for (const name of LABELS) await ensureLabel(client, name, 'b60205', 'A scheduled workflow is red');
