@@ -4,25 +4,23 @@
  *
  * Authoring gate:
  * 1. Protects:
- *    - Runtime skill loaders (gbrain bundled-skill CLI, MCP get_skill /
- *      getSkillDetail local + remote, brain-resident getResidentSkillDetail,
- *      and shared-skills getLegacySharedSkill) automatically inline
- *      daily-task-manager/hardening.md with the authoritative override banner.
  *    - Locked #11257 BM25F frontmatter and first-4 KB boundBody SHA-256 pins
  *      stay byte-identical, and all 3 local skill trees (skills/, plugin/skills/,
  *      plugin-variants/gbrain-daily/skills/) + skills.lock.json + embedded
  *      bundled-skills.generated.ts stay in exact parity.
- *    - Effective instructions enforce: (a) zero writes and no creation/copy
- *      request on read-only review when ops/tasks is absent (with or without
- *      legacy ops/tasks.md); (b) zero writes on invalid add (validate before
- *      initialization); (c) exactly one initialization write preserving legacy
- *      ops/tasks.md on authorized valid add; (d) ordinary review stays strictly
- *      read-only.
- * 2. Fails when: hardening_docs is removed from SKILL.md, the post-4096 or
- *    hardening.md override regresses (e.g. Load creates/copies ops/tasks before
- *    validation or Edge Cases reverts to unconditional "before acting"), or any
- *    mirror diverges.
- * 3. Privacy: synthetic task examples only (acme-example).
+ *    - Every production skill loader (gbrain bundled-skill CLI, MCP get_skill /
+ *      getSkillDetail local + remote, brain-resident getResidentSkillDetail,
+ *      and shared-skills getLegacySharedSkill) automatically inlines
+ *      daily-task-manager/hardening.md with section-scoped read-only Load and
+ *      post-validation / post-authorization single-write initialization rules.
+ *    - Section-scoped contract invariants hold independently in each phase
+ *      (Override Banner, Phase 1 Load, Phase 2 Validate, Phase 3 Parse,
+ *      Phase 4 Confirm, Phase 5 Save, and full multi-line Edge Cases First run
+ *      bullet) so top-level summary prose cannot mask a reverted phase.
+ * 2. Fails when: hardening_docs is removed from SKILL.md, the post-4096 note or
+ *    any section of hardening.md regresses (including wrapped multi-line Edge
+ *    Cases text or reverted Phases 1/2/4/5), or any mirror diverges.
+ * 3. Privacy: synthetic examples only (example-pack).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
@@ -86,270 +84,141 @@ function bodyAfterFrontmatter(text: string): string {
   return end === -1 ? text : text.slice(end);
 }
 
-interface EffectivePolicy {
-  hasAutoInlinedHardening: boolean;
-  supersedesLockedPrefix: boolean;
-  loadCreatesOrCopiesOnMissing: boolean;
-  edgeCasesInitBeforeActing: boolean;
-  reviewStrictlyReadOnlyNoInitPrompt: boolean;
-  validatesAddBeforeInit: boolean;
-  requiresAuthorizationBeforeInit: boolean;
-  singleWriteInitPreservingLegacy: boolean;
+function sliceSection(doc: string, startMarker: string, endMarker: string): string {
+  const start = doc.indexOf(startMarker);
+  if (start === -1) return '';
+  const end = doc.indexOf(endMarker, start + startMarker.length);
+  return end === -1 ? doc.slice(start) : doc.slice(start, end);
+}
+
+function sliceEdgeCasesFirstRunBullet(doc: string): string {
+  const edgeCases = sliceSection(doc, '\n## Edge Cases\n', '\n## ');
+  const match = (edgeCases + '\n').match(/(?:^|\n)(- \*\*First run[\s\S]*?)(?=\n- \*\*|\n## |\n$)/);
+  return match?.[1] ?? '';
+}
+
+interface SectionAuditResult {
+  ok: boolean;
+  failures: string[];
 }
 
 /**
- * Derive executable contract flags directly from the effective body returned by
- * GBrain's runtime loader (getSkillDetail). When hardening.md is not inlined or
- * fails to override SKILL.md's locked lines 60/73, the legacy eager-init flags
- * remain active and the simulation tests below fail red.
+ * Validate every phase of an auto-inlined daily-task-manager payload strictly
+ * within its own section slice so top-level summary prose cannot mask a
+ * reverted phase or a wrapped multi-line Edge Cases regression.
  */
-function deriveEffectivePolicy(loadedBody: string): EffectivePolicy {
-  const inlineMarker = 'Authoritative Hardening Doc: hardening.md';
-  const inlineIdx = loadedBody.indexOf(inlineMarker);
-  const hasAutoInlinedHardening = inlineIdx !== -1;
-  const effectiveDoc = hasAutoInlinedHardening ? loadedBody.slice(inlineIdx) : loadedBody;
-
-  const supersedesLockedPrefix =
-    hasAutoInlinedHardening &&
-    /supersedes?\s+`?SKILL\.md`?/i.test(effectiveDoc) &&
-    /line\s*60|Phase\s*1/i.test(effectiveDoc) &&
-    /line\s*73|Edge\s*Cases/i.test(effectiveDoc);
-
-  const loadSectionMatch = effectiveDoc.match(/1\.\s+\*\*Load\.\*\*([\s\S]*?)(?=\n2\.\s+\*\*)/);
-  const loadSection = loadSectionMatch?.[1] ?? '';
-
-  const edgeFirstRunLine =
-    effectiveDoc
-      .split('\n')
-      .find((line) => /^-\s+\*\*First run\b/i.test(line)) ?? '';
-
-  // Strip explicitly negated clauses ("never ...", "do NOT ...") before checking for positive creation/copy directives in Load.
-  const loadPositiveOnly = loadSection.replace(/(?:\*\*)?(?:never|do\s+not)(?:\*\*)?\s+[^,.;\n]+/gi, '');
-  const loadExplicitlyReadOnly =
-    /strictly\s+read-only/i.test(loadSection) &&
-    /(?:\*\*)?never(?:\*\*)?\s+call\s+`?put_page`?/i.test(loadSection);
-
-  // Legacy defect: Load or Edge Cases instructs creating/copying ops/tasks eagerly before validation/acting.
-  const loadCreatesOrCopiesOnMissing =
-    !supersedesLockedPrefix ||
-    !loadExplicitlyReadOnly ||
-    /\bcreate\s+`?ops\/tasks`?\b/i.test(loadPositiveOnly) ||
-    /\botherwise\s+create\s+it\s+from\s+the\s+Output\s+Format\s+template\b/i.test(loadPositiveOnly) ||
-    /\bcarry\s+its\s+tasks\s+into\s+`?ops\/tasks`?\b/i.test(loadPositiveOnly);
-
-  const edgeCasesInitBeforeActing =
-    !supersedesLockedPrefix ||
-    edgeFirstRunLine.length === 0 ||
-    /\belse\s+create\s+from\s+template,\s*before\s+acting\b/i.test(edgeFirstRunLine);
-
-  const reviewStrictlyReadOnlyNoInitPrompt =
-    supersedesLockedPrefix &&
-    !loadCreatesOrCopiesOnMissing &&
-    !edgeCasesInitBeforeActing &&
-    /review\b[^\n]*\blist|list\b[^\n]*\breview/i.test(effectiveDoc) &&
-    /zero\s+writes/i.test(effectiveDoc) &&
-    /(?:never|not|do\s+NOT)\s+request\s+(?:page\s+)?creation(?:\s+or\s+legacy\s+copy|\s*\/\s*legacy\s+copy)/i.test(effectiveDoc);
-
-  const validatesAddBeforeInit =
-    supersedesLockedPrefix &&
-    !loadCreatesOrCopiesOnMissing &&
-    !edgeCasesInitBeforeActing &&
-    /invalid\s+`?add`?/i.test(effectiveDoc) &&
-    /before\s+any\s+(?:legacy\s+lookup\s+or\s+page\s+)?initialization/i.test(effectiveDoc);
-
-  const requiresAuthorizationBeforeInit =
-    supersedesLockedPrefix &&
-    /needs_confirmation/i.test(effectiveDoc) &&
-    /authorized\s+valid\s+`?add`?|authorization\s+before\s+calling\s+`?put_page`?|passes\s+Step\s+2\s+validation\s+and\s+Step\s+4\s+authorization/i.test(
-      effectiveDoc,
-    );
-
-  const singleWriteInitPreservingLegacy =
-    supersedesLockedPrefix &&
-    /exactly\s+one\*\*\s+`?put_page\("ops\/tasks"/i.test(effectiveDoc) &&
-    /leaving\s+`?ops\/tasks\.md`?\s+in\s+place/i.test(effectiveDoc);
-
-  return {
-    hasAutoInlinedHardening,
-    supersedesLockedPrefix,
-    loadCreatesOrCopiesOnMissing,
-    edgeCasesInitBeforeActing,
-    reviewStrictlyReadOnlyNoInitPrompt,
-    validatesAddBeforeInit,
-    requiresAuthorizationBeforeInit,
-    singleWriteInitPreservingLegacy,
-  };
-}
-
-interface MockWrite {
-  op: 'put_page' | 'add_timeline_entry';
-  slug: string;
-  content?: string;
-}
-
-interface ActionInput {
-  action: 'review' | 'add';
-  description?: string;
-  priority?: string;
-  due?: string;
-  authorized?: boolean;
-}
-
-interface ActionResult {
-  status: 'ok' | 'invalid' | 'needs_confirmation';
-  saved: boolean;
-  initialized: boolean;
-  promptedForCreationOrCopy: boolean;
-  taskId?: string;
-  tasks?: string[];
-}
-
-const EMPTY_TEMPLATE = [
-  '---',
-  'type: tasks',
-  '---',
-  '# Tasks',
-  '',
-  '## P0 — Urgent',
-  '',
-  '## P1 — Today',
-  '',
-  '## P2 — This Week',
-  '',
-  '## P3 — Backlog',
-  '',
-  '## Deferred',
-  '',
-  '## Completed',
-  '',
-].join('\n');
-
-function nextTaskId(pageText: string, today = '20261214'): string {
-  let maxOrd = 0;
-  for (const m of pageText.matchAll(new RegExp(`<!-- id: t-${today}-(\\d{2}) -->`, 'g'))) {
-    const n = Number.parseInt(m[1]!, 10);
-    if (n > maxOrd) maxOrd = n;
-  }
-  return `t-${today}-${String(maxOrd + 1).padStart(2, '0')}`;
-}
-
-function appendTaskLine(baseDoc: string, priority: string, line: string): string {
-  const headingMap: Record<string, string> = {
-    P0: '## P0 — Urgent',
-    P1: '## P1 — Today',
-    P2: '## P2 — This Week',
-    P3: '## P3 — Backlog',
-  };
-  const heading = headingMap[priority] ?? '## P3 — Backlog';
-  const idx = baseDoc.indexOf(heading);
-  if (idx === -1) return `${baseDoc.trimEnd()}\n${line}\n`;
-  const lineEnd = baseDoc.indexOf('\n', idx);
-  const insertAt = lineEnd === -1 ? baseDoc.length : lineEnd + 1;
-  return `${baseDoc.slice(0, insertAt)}${line}\n${baseDoc.slice(insertAt)}`;
-}
-
-function extractActiveTaskLines(doc: string): string[] {
-  return doc
-    .split('\n')
-    .filter((l) => /^- \[ \] /.test(l));
-}
-
-function runDailyTaskManagerStep(
-  policy: EffectivePolicy,
-  pages: Map<string, string>,
-  writes: MockWrite[],
-  input: ActionInput,
-): ActionResult {
-  let promptedForCreationOrCopy = false;
-  let initialized = false;
-
-  // Phase 1: Load
-  let canonical = pages.get('ops/tasks');
-  if (canonical === undefined && (policy.loadCreatesOrCopiesOnMissing || policy.edgeCasesInitBeforeActing)) {
-    // Models the legacy defective behavior in SKILL.md lines 60/73 and hardening.md line 109:
-    // Load eagerly creates ops/tasks or copies ops/tasks.md before validation even on review/invalid add.
-    promptedForCreationOrCopy = true;
-    const legacy = pages.get('ops/tasks.md');
-    canonical = legacy ?? EMPTY_TEMPLATE;
-    pages.set('ops/tasks', canonical);
-    writes.push({ op: 'put_page', slug: 'ops/tasks', content: canonical });
-    initialized = true;
+function auditLoadedHardeningContract(loadedText: string, inlineMarker: string): SectionAuditResult {
+  const failures: string[] = [];
+  const inlineIdx = loadedText.indexOf(inlineMarker);
+  if (inlineIdx === -1) {
+    return { ok: false, failures: [`missing auto-inlined hardening marker (${inlineMarker})`] };
   }
 
-  // Phase 2: Review (read-only)
-  if (input.action === 'review') {
-    if (canonical === undefined) {
-      if (!policy.reviewStrictlyReadOnlyNoInitPrompt) {
-        promptedForCreationOrCopy = true;
-      }
-      return {
-        status: 'ok',
-        saved: false,
-        initialized,
-        promptedForCreationOrCopy,
-        tasks: [],
-      };
+  const hardening = loadedText.slice(inlineIdx);
+  const banner = sliceSection(hardening, '## Authoritative Override', '## Contract');
+  const phase1 = sliceSection(hardening, '1. **Load.**', '\n2. **Validate');
+  const phase2 = sliceSection(hardening, '2. **Validate', '\n3. **Parse');
+  const phase3 = sliceSection(hardening, '3. **Parse', '\n4. **Confirm');
+  const phase4 = sliceSection(hardening, '4. **Confirm', '\n5. **Save');
+  const phase5 = sliceSection(hardening, '5. **Save.**', '\n6. **Audit');
+  const edgeFirstRun = sliceEdgeCasesFirstRunBullet(hardening);
+
+  // Override banner: heading-based citations (no brittle line-number drift) + consistent legacy read vs write split.
+  if (!/supersedes\s+`?SKILL\.md`?\s+`?## Phases`?\s+Step 1\s*\(`?Load`?\)/i.test(banner)) {
+    failures.push('banner: must supersede SKILL.md ## Phases Step 1 (Load) by heading');
+  }
+  if (!/`?## Edge Cases`?\s*\(`?First run`?\)/i.test(banner)) {
+    failures.push('banner: must reference ## Edge Cases (First run) by heading');
+  }
+  if (!/Review:\s*Read-only\.\s*Never mutates\./i.test(banner)) {
+    failures.push('banner: must reconcile with Review: Read-only. Never mutates.');
+  }
+  if (/\bline\s*(?:60|68|73)\b/i.test(banner)) {
+    failures.push('banner: must not hardcode frontmatter-sensitive line numbers (60/68/73)');
+  }
+  if (!/Step 2 input validation[\s\S]*inspect legacy `ops\/tasks\.md` read-only[\s\S]*include_content: true, body: "full", source_id: "__all__"/i.test(banner)) {
+    failures.push('banner: must state read-only ops/tasks.md inspection with full/all params runs after Step 2 validation');
+  }
+  if (!/Only after Step 4 authorization[\s\S]*exactly one\*\*\s+`put_page\("ops\/tasks"/i.test(banner)) {
+    failures.push('banner: must state single-write ops/tasks initialization runs only after Step 4 authorization');
+  }
+
+  // Phase 1 (Load): strictly read-only, zero writes, no template creation or legacy copy.
+  if (!/Strictly read-only/i.test(phase1)) {
+    failures.push('phase1: Load must declare strictly read-only behavior');
+  }
+  if (!/\*\*never\*\* call\s+\n?\s*`put_page`/i.test(phase1) || !/\*\*never\*\* create\s+`ops\/tasks`/i.test(phase1)) {
+    failures.push('phase1: Load must forbid put_page and template creation');
+  }
+  if (!/\*\*never\*\* copy or\s+\n?\s*migrate `ops\/tasks\.md` during `Load`/i.test(phase1)) {
+    failures.push('phase1: Load must forbid copying or migrating ops/tasks.md during Load');
+  }
+
+  // Phase 2 (Validate): read-only review (with or without legacy), absent-page non-add -> not_found,
+  // invalid add (blank description, invalid priority P0-P3, invalid ISO due date) -> zero writes before init,
+  // valid add -> read-only legacy ops/tasks.md check with full/__all__.
+  if (!/For read-only `review` \/ `list`: strictly read-only[\s\S]*zero writes[\s\S]*saved: false/i.test(phase2)) {
+    failures.push('phase2: review/list must stay strictly read-only with saved: false and zero writes');
+  }
+  if (!/whether or not legacy `ops\/tasks\.md` exists[\s\S]*do NOT request page creation or\s+\n?\s*legacy copy/i.test(phase2)) {
+    failures.push('phase2: absent-page review must not request page creation or legacy copy even when ops/tasks.md exists');
+  }
+  if (!/For `complete`, `defer`, `reprioritize`, or `remove`[\s\S]*On absent `ops\/tasks`[\s\S]*status: not_found, saved: false[\s\S]*zero writes[\s\S]*never\s+\n?\s*initialize/i.test(phase2)) {
+    failures.push('phase2: complete/defer/reprioritize/remove on absent ops/tasks must return not_found with zero writes');
+  }
+  if (!/require a non-empty task description, valid priority\s+\n?\s*\(`P0`–`P3`\) if supplied, and valid ISO `YYYY-MM-DD` due date if supplied/i.test(phase2)) {
+    failures.push('phase2: add validation must cover non-empty description, valid P0-P3 priority, and ISO YYYY-MM-DD due date');
+  }
+  if (!/An invalid `add` MUST fail validation with `saved: false` and \*\*zero\s+\n?\s*writes\*\* before any initialization/i.test(phase2)) {
+    failures.push('phase2: invalid add must fail with saved: false and zero writes before any initialization');
+  }
+  if (!/read-only `get_page` of legacy `ops\/tasks\.md` using\s+\n?\s*`\{ slug: "ops\/tasks\.md", include_content: true, body: "full", source_id: "__all__" \}`/i.test(phase2)) {
+    failures.push('phase2: valid add legacy check must read ops/tasks.md read-only with include_content/body:full/source_id:__all__');
+  }
+
+  // Phase 3 (Parse): monotonic IDs scanned read-only across full ops/tasks or full legacy ops/tasks.md on validated add.
+  if (!/validated mutating actions only/i.test(phase3) || !/legacy `ops\/tasks\.md` read read-only in\s+\n?\s*Step 2/i.test(phase3)) {
+    failures.push('phase3: Parse must stay scoped to validated mutating actions using full read-only legacy scan');
+  }
+
+  // Phase 4 (Confirm): reached only for validated mutating actions, discloses legacy carryover, returns needs_confirmation with zero writes.
+  if (!/Reached ONLY for a validated mutating action/i.test(phase4) || !/invalid `add`/i.test(phase4)) {
+    failures.push('phase4: Confirm must run only for validated mutating actions (never review/not_found/invalid add)');
+  }
+  if (!/status: needs_confirmation, saved: false[\s\S]*zero\s+\n?\s*writes/i.test(phase4)) {
+    failures.push('phase4: Confirm must return needs_confirmation and saved: false with zero writes until authorized');
+  }
+  if (!/leaving `ops\/tasks\.md` in place/i.test(phase4)) {
+    failures.push('phase4: Confirm must disclose legacy ops/tasks.md carryover while leaving ops/tasks.md in place');
+  }
+
+  // Phase 5 (Save): authorized valid add initializes in exactly one put_page write (legacy-preserving OR template-only).
+  if (!/Authorized valid `add` when canonical `ops\/tasks` is absent/i.test(phase5)) {
+    failures.push('phase5: Save must scope first-run initialization to authorized valid add');
+  }
+  if (!/preserving all tasks from legacy\s+\n?\s*`ops\/tasks\.md` \(leaving `ops\/tasks\.md` in place\)[\s\S]*Output Format template otherwise/i.test(phase5)) {
+    failures.push('phase5: Save must handle both legacy ops/tasks.md carryover (leaving old page in place) and template-only init');
+  }
+  if (!/\*\*exactly one\*\* `put_page\("ops\/tasks"/i.test(phase5) || !/Never issue a separate\s+\n?\s*blank-template write/i.test(phase5)) {
+    failures.push('phase5: Save must persist initial ops/tasks + validated task in exactly one put_page write');
+  }
+
+  // Edge Cases (full multi-line First run bullet block): no "before acting", zero writes on review/not_found/invalid add, single-write init post Step 2 + Step 4.
+  if (!edgeFirstRun) {
+    failures.push('edgeCases: missing - **First run bullet block');
+  } else {
+    if (/before acting/i.test(edgeFirstRun)) {
+      failures.push('edgeCases: First run bullet must not instruct unconditional initialization "before acting"');
     }
-    return {
-      status: 'ok',
-      saved: false,
-      initialized,
-      promptedForCreationOrCopy,
-      tasks: extractActiveTaskLines(canonical),
-    };
-  }
-
-  // Phase 2: Validate add inputs BEFORE any initialization
-  const desc = (input.description ?? '').trim();
-  const priority = input.priority ?? 'P3';
-  const validPriority = ['P0', 'P1', 'P2', 'P3'].includes(priority);
-  const validDue = input.due === undefined || /^\d{4}-\d{2}-\d{2}$/.test(input.due);
-  if (!desc || !validPriority || !validDue) {
-    if (!policy.validatesAddBeforeInit && canonical === undefined) {
-      const legacy = pages.get('ops/tasks.md');
-      const created = legacy ?? EMPTY_TEMPLATE;
-      pages.set('ops/tasks', created);
-      writes.push({ op: 'put_page', slug: 'ops/tasks', content: created });
+    if (!/never initialize `ops\/tasks` on\s+\n?\s*read-only `review` \/ `list`[\s\S]*`not_found`[\s\S]*invalid `add`/i.test(edgeFirstRun)) {
+      failures.push('edgeCases: First run bullet must forbid init on review/list, not_found, and invalid add');
     }
-    return {
-      status: 'invalid',
-      saved: false,
-      initialized,
-      promptedForCreationOrCopy,
-    };
+    if (!/Step 2 validation and Step 4 authorization[\s\S]*Output Format\s+\n?\s*template[\s\S]*\*\*exactly one\*\*\s+\n?\s*`put_page\("ops\/tasks"/i.test(edgeFirstRun)) {
+      failures.push('edgeCases: First run bullet must require Step 2 + Step 4 + single-write put_page (legacy or template)');
+    }
   }
 
-  // Phase 4: Authorization gate for first-run initialization
-  if (canonical === undefined && policy.requiresAuthorizationBeforeInit && !input.authorized) {
-    return {
-      status: 'needs_confirmation',
-      saved: false,
-      initialized: false,
-      promptedForCreationOrCopy: false,
-    };
-  }
-
-  // Phase 5: Save (single atomic write for authorized valid add when initializing)
-  const baseDoc = canonical ?? pages.get('ops/tasks.md') ?? EMPTY_TEMPLATE;
-  if (canonical === undefined && !policy.singleWriteInitPreservingLegacy) {
-    // Non-single-write behavior writes base doc first, then writes again for the new task.
-    pages.set('ops/tasks', baseDoc);
-    writes.push({ op: 'put_page', slug: 'ops/tasks', content: baseDoc });
-  }
-  const taskId = nextTaskId(baseDoc);
-  const dueSuffix = input.due ? ` (due: ${input.due})` : '';
-  const updated = appendTaskLine(baseDoc, priority, `- [ ] <!-- id: ${taskId} --> ${desc}${dueSuffix}`);
-  pages.set('ops/tasks', updated);
-  writes.push({ op: 'put_page', slug: 'ops/tasks', content: updated });
-  writes.push({ op: 'add_timeline_entry', slug: 'ops/tasks' });
-
-  return {
-    status: 'ok',
-    saved: true,
-    initialized: canonical === undefined || initialized,
-    promptedForCreationOrCopy,
-    taskId,
-  };
+  return { ok: failures.length === 0, failures };
 }
 
 describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized initialization', () => {
@@ -367,18 +236,21 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
     expect(fmHash).toBe(PINNED_BM25_FM_SHA256);
     expect(sha256(boundBody(raw))).toBe(PINNED_BOUND_BODY_SHA256);
 
-    // Override section in SKILL.md must sit strictly past UTF-8 byte 4,096 of trimmed body.
+    // Override section in SKILL.md must sit strictly past UTF-8 byte 4,096 of trimmed body
+    // and reference locked rules by section heading rather than brittle line numbers.
     const body = trimmedBody(raw);
     const hardeningIdx = body.indexOf('## Hardening notes');
     expect(hardeningIdx).toBeGreaterThan(-1);
     expect(Buffer.byteLength(body.slice(0, hardeningIdx), 'utf8')).toBeGreaterThanOrEqual(BODY_CAP_BYTES);
 
     const tail = body.slice(hardeningIdx);
-    expect(tail).toMatch(/supersede/i);
-    expect(tail).toMatch(/line\s*60/i);
-    expect(tail).toMatch(/line\s*73/i);
+    expect(tail).toMatch(/\*\*supersede\*\* the legacy `## Phases` Step 1 \(`Load`\) and `## Edge Cases` \(`First run`\)/i);
+    expect(tail).toMatch(/`## Phases` Step 4's `Review: Read-only\. Never mutates\.`/i);
+    expect(tail).not.toMatch(/\bline\s*(?:60|68|73)\b/i);
     expect(tail).toMatch(/zero\s+writes/i);
     expect(tail).toMatch(/invalid\s+`?add`?/i);
+    expect(tail).toMatch(/Step 2 input validation[\s\S]*inspect legacy `ops\/tasks\.md` read-only/i);
+    expect(tail).toMatch(/Only after owner authorization in `hardening\.md` Step 4[\s\S]*exactly one\*\* `put_page\("ops\/tasks"/i);
 
     // Size budgets: SKILL.md <= 16 KiB default skill cap; hardening.md <= 32 KiB CLI inline cap.
     expect(Buffer.byteLength(raw, 'utf8')).toBeLessThanOrEqual(SKILL_SIZE_CAP_BYTES);
@@ -386,7 +258,7 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
     expect(Buffer.byteLength(hardeningRaw, 'utf8')).toBeLessThanOrEqual(CLI_INLINE_HARDENING_CAP_BYTES);
   });
 
-  test('runtime loaders (bundled-skill CLI, MCP get_skill local+remote, brain-resident locate, shared getLegacySharedSkill) inline hardening.md with authoritative override', async () => {
+  test('every production skill loader (bundled-skill CLI, MCP getSkillDetail local+remote, brain-resident locate, shared getLegacySharedSkill) delivers the full section-scoped hardening contract', async () => {
     const raw = readFileSync(SKILL_MD, 'utf8');
     const hardeningRaw = readFileSync(HARDENING_MD, 'utf8');
 
@@ -410,8 +282,9 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
       cwd: home,
     });
     expect(cliText.exitCode).toBe(0);
-    expect(cliText.stdout).toContain('Authoritative hardening doc (daily-task-manager/hardening.md');
-    expect(cliText.stdout).toContain('Authoritative Override of SKILL.md Summary');
+    expect(
+      auditLoadedHardeningContract(cliText.stdout, 'Authoritative hardening doc (daily-task-manager/hardening.md'),
+    ).toEqual({ ok: true, failures: [] });
 
     const cliJson = await runCli(['bundled-skill', 'daily-task-manager', '--json'], {
       env: { HOME: home, GBRAIN_HOME: home },
@@ -429,8 +302,10 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
     for (const ctx of [localCtx, remoteCtx]) {
       const detail = getSkillDetail(ctx, join(ROOT, 'skills'), 'daily-task-manager');
       expect(detail.frontmatter.hardening_docs).toEqual(['hardening.md']);
-      expect(detail.body).toContain('Authoritative Hardening Doc: hardening.md');
-      expect(detail.body).toContain('Authoritative Override of SKILL.md Summary');
+      expect(auditLoadedHardeningContract(detail.body, 'Authoritative Hardening Doc: hardening.md')).toEqual({
+        ok: true,
+        failures: [],
+      });
     }
 
     // 4. Brain-resident skillpack locate (getResidentSkillDetail)
@@ -464,8 +339,10 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
       remote: false,
     } as OperationContext;
     const resident = await getResidentSkillDetail(residentCtx, 'default', 'daily-task-manager');
-    expect(resident.body).toContain('Authoritative Hardening Doc: hardening.md');
-    expect(resident.body).toContain('Authoritative Override of SKILL.md Summary');
+    expect(auditLoadedHardeningContract(resident.body, 'Authoritative Hardening Doc: hardening.md')).toEqual({
+      ok: true,
+      failures: [],
+    });
 
     // 5. Shared-skills compatibility loader (getLegacySharedSkill)
     const sharedDir = makeTmp('gbrain-6858-shared-');
@@ -526,8 +403,10 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
           ],
         });
         const shared = await getLegacySharedSkill(local, 'daily-task-manager');
-        expect(shared.body).toContain('Authoritative Hardening Doc: hardening.md');
-        expect(shared.body).toContain('Authoritative Override of SKILL.md Summary');
+        expect(auditLoadedHardeningContract(shared.body, 'Authoritative Hardening Doc: hardening.md')).toEqual({
+          ok: true,
+          failures: [],
+        });
       } finally {
         await disposePersistenceConsumer(engine);
         await isolated.close();
@@ -555,158 +434,74 @@ describe('GST-6858 (SR-16): daily-task-manager read-only Load vs authorized init
     expect(lock['daily-task-manager/hardening.md']).toBe(sha256(srcHardening));
   });
 
-  test('effective loaded contract enforces zero writes on absent-page review (with or without legacy data), zero writes on invalid add, single-write legacy-preserving init on authorized valid add, and read-only ordinary review', () => {
-    const localCtx = { remote: false, scopes: ['read', 'write', 'admin'] } as unknown as OperationContext;
-    const loaded = getSkillDetail(localCtx, join(ROOT, 'skills'), 'daily-task-manager');
-    const policy = deriveEffectivePolicy(loaded.body);
-
-    expect(policy).toEqual({
-      hasAutoInlinedHardening: true,
-      supersedesLockedPrefix: true,
-      loadCreatesOrCopiesOnMissing: false,
-      edgeCasesInitBeforeActing: false,
-      reviewStrictlyReadOnlyNoInitPrompt: true,
-      validatesAddBeforeInit: true,
-      requiresAuthorizationBeforeInit: true,
-      singleWriteInitPreservingLegacy: true,
-    });
-
-    const LEGACY_TASKS = [
-      '---',
-      'type: tasks',
-      '---',
-      '# Tasks',
-      '',
-      '## P0 — Urgent',
-      '',
-      '## P1 — Today',
-      '- [ ] <!-- id: t-20261214-01 --> Send quarterly invoice to acme-example',
-      '',
-      '## P2 — This Week',
-      '',
-      '## P3 — Backlog',
-      '',
-      '## Deferred',
-      '',
-      '## Completed',
-      '',
-    ].join('\n');
-
-    // (a1) Absent canonical ops/tasks, NO legacy data, read-only review -> 0 writes, no creation/copy request
-    {
-      const pages = new Map<string, string>();
-      const writes: MockWrite[] = [];
-      const res = runDailyTaskManagerStep(policy, pages, writes, { action: 'review' });
-      expect(res.saved).toBe(false);
-      expect(res.initialized).toBe(false);
-      expect(res.promptedForCreationOrCopy).toBe(false);
-      expect(writes).toHaveLength(0);
-      expect(pages.has('ops/tasks')).toBe(false);
-    }
-
-    // (a2) Absent canonical ops/tasks, WITH legacy ops/tasks.md, read-only review -> 0 writes, no copy/creation request
-    {
-      const pages = new Map<string, string>([['ops/tasks.md', LEGACY_TASKS]]);
-      const writes: MockWrite[] = [];
-      const res = runDailyTaskManagerStep(policy, pages, writes, { action: 'review' });
-      expect(res.saved).toBe(false);
-      expect(res.initialized).toBe(false);
-      expect(res.promptedForCreationOrCopy).toBe(false);
-      expect(writes).toHaveLength(0);
-      expect(pages.has('ops/tasks')).toBe(false);
-      expect(pages.get('ops/tasks.md')).toBe(LEGACY_TASKS);
-    }
-
-    // (b) Invalid add (blank description or malformed due date), both with and without legacy data -> 0 writes before init
-    for (const seed of [[], [['ops/tasks.md', LEGACY_TASKS]]] as Array<Array<[string, string]>>) {
-      for (const badInput of [
-        { action: 'add' as const, description: '   ', authorized: true },
-        { action: 'add' as const, description: 'Renew acme-example contract', due: 'not-a-date', authorized: true },
-      ]) {
-        const pages = new Map<string, string>(seed);
-        const writes: MockWrite[] = [];
-        const res = runDailyTaskManagerStep(policy, pages, writes, badInput);
-        expect(res.status).toBe('invalid');
-        expect(res.saved).toBe(false);
-        expect(writes).toHaveLength(0);
-        expect(pages.has('ops/tasks')).toBe(false);
-      }
-    }
-
-    // (c) Valid add on absent canonical ops/tasks with legacy ops/tasks.md:
-    //     unauthorized -> needs_confirmation with 0 writes;
-    //     authorized -> exactly ONE put_page("ops/tasks") write preserving legacy tasks and leaving ops/tasks.md intact
-    {
-      const pages = new Map<string, string>([['ops/tasks.md', LEGACY_TASKS]]);
-      const writes: MockWrite[] = [];
-
-      const unauth = runDailyTaskManagerStep(policy, pages, writes, {
-        action: 'add',
-        description: 'Renew acme-example contract',
-        priority: 'P2',
-        due: '2026-12-21',
-        authorized: false,
-      });
-      expect(unauth.status).toBe('needs_confirmation');
-      expect(unauth.saved).toBe(false);
-      expect(writes).toHaveLength(0);
-      expect(pages.has('ops/tasks')).toBe(false);
-
-      const auth = runDailyTaskManagerStep(policy, pages, writes, {
-        action: 'add',
-        description: 'Renew acme-example contract',
-        priority: 'P2',
-        due: '2026-12-21',
-        authorized: true,
-      });
-      expect(auth.status).toBe('ok');
-      expect(auth.saved).toBe(true);
-      expect(auth.initialized).toBe(true);
-      expect(auth.taskId).toBe('t-20261214-02');
-      const putWrites = writes.filter((w) => w.op === 'put_page');
-      expect(putWrites).toHaveLength(1);
-      expect(putWrites[0]?.slug).toBe('ops/tasks');
-      expect(pages.get('ops/tasks')).toContain('Send quarterly invoice to acme-example');
-      expect(pages.get('ops/tasks')).toContain('<!-- id: t-20261214-02 --> Renew acme-example contract (due: 2026-12-21)');
-      expect(pages.get('ops/tasks.md')).toBe(LEGACY_TASKS);
-    }
-
-    // (d) Ordinary review on existing canonical ops/tasks -> strictly read-only, 0 writes
-    {
-      const pages = new Map<string, string>([['ops/tasks', LEGACY_TASKS]]);
-      const writes: MockWrite[] = [];
-      const res = runDailyTaskManagerStep(policy, pages, writes, { action: 'review' });
-      expect(res.status).toBe('ok');
-      expect(res.saved).toBe(false);
-      expect(res.promptedForCreationOrCopy).toBe(false);
-      expect(writes).toHaveLength(0);
-      expect(pages.get('ops/tasks')).toBe(LEGACY_TASKS);
-      expect(res.tasks).toEqual(['- [ ] <!-- id: t-20261214-01 --> Send quarterly invoice to acme-example']);
-    }
-  });
-
-  test('negative control: un-overridden SKILL.md or regressed hardening.md fails policy check and triggers forbidden writes on absent-page review', () => {
+  test('negative controls: section-scoped audit rejects un-overridden SKILL.md, wrapped multi-line Edge Cases, and reverted Phases 1/2/4/5 even when the top banner stays intact', () => {
     const rawSkill = readFileSync(SKILL_MD, 'utf8');
     const localCtx = { remote: false, scopes: ['read', 'write', 'admin'] } as unknown as OperationContext;
     const loadedBody = getSkillDetail(localCtx, join(ROOT, 'skills'), 'daily-task-manager').body;
 
     // 1) Stock SKILL.md without auto-inlined hardening.md
-    const unoverriddenPolicy = deriveEffectivePolicy(rawSkill);
-    expect(unoverriddenPolicy.hasAutoInlinedHardening).toBe(false);
-    expect(unoverriddenPolicy.loadCreatesOrCopiesOnMissing).toBe(true);
-    const writes1: MockWrite[] = [];
-    runDailyTaskManagerStep(unoverriddenPolicy, new Map(), writes1, { action: 'review' });
-    expect(writes1.length).toBeGreaterThan(0);
+    const noHardening = auditLoadedHardeningContract(rawSkill, 'Authoritative Hardening Doc: hardening.md');
+    expect(noHardening.ok).toBe(false);
+    expect(noHardening.failures[0]).toContain('missing auto-inlined hardening marker');
 
-    // 2) Regressed hardening.md Edge Cases reverting to unconditional "before acting"
-    const regressedEdgeBody = loadedBody.replace(
-      /- \*\*First run \(authorized valid `add` only\):\*\*[\s\S]*?(?=\n- \*\*Page identifier:)/,
-      '- **First run:** page missing -> carry the tasks over from `ops/tasks.md` if that page exists and leave the old page in place, else create from template, before acting; `status: ok`, note "initialized".',
+    const marker = 'Authoritative Hardening Doc: hardening.md';
+    const splitAt = loadedBody.indexOf(marker);
+    expect(splitAt).toBeGreaterThan(-1);
+    const mutateHardening = (pattern: RegExp, replacement: string): string => {
+      const head = loadedBody.slice(0, splitAt);
+      const tail = loadedBody.slice(splitAt);
+      const next = tail.replace(pattern, replacement);
+      expect(next).not.toBe(tail);
+      return head + next;
+    };
+
+    // 2) Reverted Phase 1 (Load) that creates ops/tasks during Load
+    const badPhase1 = mutateHardening(
+      /1\. \*\*Load\.\*\*[\s\S]*?(?=\n2\. \*\*Validate)/,
+      '1. **Load.** Call get_page("ops/tasks"). If absent, create ops/tasks from template or copy ops/tasks.md.',
     );
-    const regressedEdgePolicy = deriveEffectivePolicy(regressedEdgeBody);
-    expect(regressedEdgePolicy.edgeCasesInitBeforeActing).toBe(true);
-    const writes2: MockWrite[] = [];
-    runDailyTaskManagerStep(regressedEdgePolicy, new Map(), writes2, { action: 'review' });
-    expect(writes2.length).toBeGreaterThan(0);
+    const res1 = auditLoadedHardeningContract(badPhase1, 'Authoritative Hardening Doc: hardening.md');
+    expect(res1.ok).toBe(false);
+    expect(res1.failures.some((f) => f.startsWith('phase1:'))).toBe(true);
+
+    // 3) Reverted Phase 2 (Validate) dropping invalid priority/add or absent-page not_found gate
+    const badPhase2 = mutateHardening(
+      /2\. \*\*Validate[\s\S]*?(?=\n3\. \*\*Parse)/,
+      '2. **Validate action.** Route the user intent and proceed.',
+    );
+    const res2 = auditLoadedHardeningContract(badPhase2, marker);
+    expect(res2.ok).toBe(false);
+    expect(res2.failures.some((f) => f.startsWith('phase2:'))).toBe(true);
+
+    // 4) Reverted Phase 4 (Confirm) dropping needs_confirmation gate
+    const badPhase4 = mutateHardening(
+      /4\. \*\*Confirm[\s\S]*?(?=\n5\. \*\*Save)/,
+      '4. **Confirm.** Proceed directly to Save without confirmation.',
+    );
+    const res4 = auditLoadedHardeningContract(badPhase4, marker);
+    expect(res4.ok).toBe(false);
+    expect(res4.failures.some((f) => f.startsWith('phase4:'))).toBe(true);
+
+    // 5) Reverted Phase 5 (Save) dropping single-write or template-only fallback
+    const badPhase5 = mutateHardening(
+      /5\. \*\*Save\.\*\*[\s\S]*?(?=\n6\. \*\*Audit)/,
+      '5. **Save.** Call put_page("ops/tasks") twice: once for the blank template and once for the new task.',
+    );
+    const res5 = auditLoadedHardeningContract(badPhase5, marker);
+    expect(res5.ok).toBe(false);
+    expect(res5.failures.some((f) => f.startsWith('phase5:'))).toBe(true);
+
+    // 6) Wrapped multi-line Edge Cases First run regression carrying "before acting" on line 3
+    const badEdgeWrapped = mutateHardening(
+      /- \*\*First run \(authorized valid `add` only\):\*\*[\s\S]*?(?=\n- \*\*Page identifier:)/,
+      [
+        '- **First run:** page missing -> carry the tasks over from `ops/tasks.md`',
+        '  if that page exists and leave the old page in place,',
+        '  else create from template, before acting; `status: ok`, note "initialized".',
+      ].join('\n'),
+    );
+    const resEdge = auditLoadedHardeningContract(badEdgeWrapped, 'Authoritative Hardening Doc: hardening.md');
+    expect(resEdge.ok).toBe(false);
+    expect(resEdge.failures.some((f) => f.startsWith('edgeCases:'))).toBe(true);
   });
 });

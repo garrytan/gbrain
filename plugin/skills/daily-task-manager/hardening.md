@@ -4,10 +4,10 @@ Full eval-loop hardened operational workflow for `skills/daily-task-manager/SKIL
 
 ## Authoritative Override of SKILL.md Summary (Read-Only Load vs Authorized Initialization)
 
-Because `skills/daily-task-manager/SKILL.md` is byte-locked inside `[0, 4096)` for calibrated routing (`#11257`), **this document supersedes `SKILL.md` Phase 1 (`Load`, line 60) and `Edge Cases` (line 73) wherever they conflict**, reconciling them with line 68 (`Review: Read-only. Never mutates.`):
+Because `skills/daily-task-manager/SKILL.md` is byte-locked inside `[0, 4096)` for calibrated routing (`#11257`), **this document supersedes `SKILL.md` `## Phases` Step 1 (`Load`) and `## Edge Cases` (`First run`) wherever they conflict**, reconciling them with `## Phases` Step 4 (`Review: Read-only. Never mutates.`):
 - **Read-only `Load` and `review` / `list`:** `Load` is strictly read-only (`get_page("ops/tasks")` only). When canonical `ops/tasks` is absent — both with no legacy data and when legacy `ops/tasks.md` exists — read-only `review` / `list` performs **zero writes** (`put_page` and `add_timeline_entry` are never called, `saved: false`) and **never requests page creation or legacy copy**.
 - **Validate before initialization:** Any invalid `add` (missing/blank description, invalid priority, or invalid due date) and any `complete` / `defer` / `reprioritize` / `remove` on an absent canonical page fails validation or returns `not_found` with **zero writes** (`saved: false`) before any legacy lookup or page initialization.
-- **Authorized single-write initialization (valid `add` only):** Only after a valid `add` passes Step 2 validation and Step 4 authorization when `ops/tasks` is absent, inspect legacy `ops/tasks.md` read-only if present (preserving its tasks and leaving `ops/tasks.md` in place) or start from the Output Format template, apply the validated task, and persist in **exactly one** `put_page("ops/tasks", ...)` write.
+- **Read-only legacy check, then authorized single-write initialization (valid `add` only):** Only after a valid `add` passes Step 2 input validation when `ops/tasks` is absent, inspect legacy `ops/tasks.md` read-only with `{ slug: "ops/tasks.md", include_content: true, body: "full", source_id: "__all__" }` (if present) for near-duplicate checking, monotonic ID minting, and Step 4 carryover disclosure. Only after Step 4 authorization, build the initial `ops/tasks` page in memory (preserving legacy tasks while leaving `ops/tasks.md` in place, or starting from the Output Format template if absent), apply the validated task, and persist in **exactly one** `put_page("ops/tasks", ...)` write.
 - **Ordinary review stays strictly read-only:** Reviewing an existing `ops/tasks` page never mutates state (`saved: false`, zero writes).
 
 Deterministic lifecycle manager for the owner's canonical task page
@@ -99,14 +99,16 @@ when `ops/tasks` lives in another source.)
      (`P0`–`P3`) if supplied, and valid ISO `YYYY-MM-DD` due date if supplied.
      An invalid `add` MUST fail validation with `saved: false` and **zero
      writes** before any initialization. Only for a valid `add`, check open tasks
-     (including a read-only check of legacy `ops/tasks.md` if canonical
-     `ops/tasks` is absent) for an existing near-duplicate and return
+     (including a read-only `get_page` of legacy `ops/tasks.md` using
+     `{ slug: "ops/tasks.md", include_content: true, body: "full", source_id: "__all__" }`
+     if canonical `ops/tasks` is absent) for an existing near-duplicate and return
      `status: needs_confirmation, saved: false` (**zero writes**) before
      creating a duplicate.
 3. **Parse & mint monotonic IDs (validated mutating actions only).** Scan
    **every** section (`P0`–`P3`, `Deferred`, and `Completed`) of the loaded
-   `ops/tasks` page — or of legacy `ops/tasks.md` read read-only when canonical
-   `ops/tasks` is absent on a validated `add` — for existing
+   `ops/tasks` page — or of the full legacy `ops/tasks.md` read read-only in
+   Step 2 (`include_content: true, body: "full", source_id: "__all__"`) when
+   canonical `ops/tasks` is absent on a validated `add` — for existing
    `<!-- id: t-YYYYMMDD-NN -->` markers. Mint new IDs as `t-YYYYMMDD-NN`
    strictly above the highest existing ordinal for today's date across the
    entire page (because completed/dropped tasks are never deleted, historical
