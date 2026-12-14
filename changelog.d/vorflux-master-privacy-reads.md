@@ -15,10 +15,16 @@ important: security
 - Remote keyword searches through a second-process brain owner keep working: the owner applies the caller's hidden-citation filter itself.
 - A large page cut into segments in the middle of a paragraph, where a code mark opens before the cut and closes after it, now hides a citation after the cut from remote readers. Their partial reads are refused and the page's tail digest is withheld.
 - A remote edit_page on a large, segmented page is refused with `segmented_page_owner_only` before it matches, shows a diff or writes, unless the writer is the brain owner. The answer is the same whether old_text names hidden text or text that does not exist.
-- A local read run as another member (`--as`) now hides citations that member cannot read in search, query, recall, get_versions recorded-time diffs, and segmented partial and as_of reads, as a remote read does.
+- A local read run as another member (`--as`) now reads through the same checks as a remote read: one shared check decides it for every surface. It hides citations that member cannot read in search, query, recall, search_exact, assemble_evidence, get_versions recorded-time diffs and keyword counts, withholds the body:'none' tail digest over hidden text, and is refused on segmented pages.
+- Query's low-confidence re-run (CRAG) and recall's hybrid page arm grade a word only a hidden citation holds the same as a word that does not exist.
+- A keyword search page for a remote or `--as` reader keeps a readable match on page one when the top raw match matched only through hidden text, and a page named by its slug handle keeps its handle score after its text is redacted.
+- A remote or `--as` keyword page reads matches only until the page is settled, and its count stops past 10,000, instead of reading every match.
 - A remote edit_page section edit no longer finds, matches or lists a heading that sits inside a citation block the writer cannot read; before, the error told the writer whether such a heading existed.
 
 ### What to watch for after you upgrade
 - find_conflicts, context_pack entity cards, the volunteer_context synopsis, core memory always_load pages and the proactive brief's open threads do not hide citations of pages the caller cannot read yet. This is unchanged from before this release.
 - A citation or timeline source written as a URL or as text with a slash that is not a page name is treated as hidden from remote readers. Nothing leaks, but a remote reader can get fewer search and recall results.
 - Large pages stored in segments can no longer be read or changed by a remote credential that is not the brain owner's, and a member preview (`--as`) cannot read them. Read them with the owner credential or the local CLI. A minion job's brain_get_page on such a page is refused too.
+- Segmented pages (>1 MiB) refuse partial reads, chunks, edits and appends for remote and `--as` callers; follow-up GST-6882.
+- The citation-aware context packs and briefs listed above are tracked as follow-up GST-6867.
+- Integrations that call the search engines directly can pass two new hooks: `SearchOpts.visibleKeyword` (from `visibleKeywordFor(ctx)`, the keyword view of a caller who cannot read every page) and `confirmedCites` on `withoutHiddenCitationHits` (the segment citations a window read already confirmed in this request).
