@@ -1,0 +1,118 @@
+TOOLS 198 all-present
+== search isError=false
+[{"slug":"search-notes","title":"Search notes","type":"concept","chunk_text":"# Search notes\n\nHybrid search mixes keyword and vector ranking.","chunk_id":1,"score":0.3894,"source_id":"default","effective_date":"2026-12-14","effective_date_source":"fallback","evidence":"weak_semantic","create_safety":"unknown","id":"gbrain-page:v1:WyJkZWZhdWx0Iiwic2VhcmNoLW5vdGVzIl0","trust_tier":"operator_curated","origin":"import"}]
+[gbrain search] Rows are a ranked top-K, not proof of coverage. Keyword matches: 1 page (pages matching the query's keywords, not a count of these rows). List every keyword match with match: "keyword".
+[gbrain dates] effective_date by effective_date_source: fallback = fallback (page created/imported, not from its text). Never a contract's effective or validity date (read the text).
+== query isError=false
+[{"slug":"concepts/widget-co","title":"Widget Co","type":"concept","chunk_text":"# Widget Co\n\nWidget Co builds memory tools. See [[people/alice-example]].","chunk_id":3,"score":1.552,"source_id":"default","effective_date":"2026-12-14","effective_date_source":"fallback","evidence":"keyword_exact","create_safety":"probable","id":"gbrain-page:v1:WyJkZWZhdWx0IiwiY29uY2VwdHMvd2lkZ2V0LWNvIl0","trust_tier":"operator_curated","origin":"import"}]
+[gbrain search] Rows are a ranked top-K, not proof of coverage. Keyword matches: 1 page (pages matching the query's keywords, not a count of these rows). List every keyword match with the search tool and match: "keyword".
+[gbrain dates] effective_date by effective_date_source: fallback = fallback (page created/imported, not from its text). Never a contract's effective or validity date (read the text).
+== get_page isError=false
+{"id":2,"slug":"people/alice-example","type":"person","title":"Alice Example","compiled_truth":"# Alice Example\n\nAlice works at [[concepts/widget-co]] on search quality.","timeline":"","frontmatter":{},"content_hash":"340143d2e5761f5d753b10854d3abbc2d49305158c0ce12f5495a9d0ff2d1050","source_path":"people/alice-example.md","knowledge_revision":"53443129-f115-44b3-810c-a4cbd9b017ea","text_projection_revision":"53443129-f115-44b3-810c-a4cbd9b017ea","emotional_weight":0,"created_at":"2026-12-14T19:18:21.664Z","updated_at":"2026-12-14T19:18:21.664Z","deleted_at":null,"effective_date":"2026-12-14T19:18:20.528Z","effective_date_source":"fallback","import_filename":"alice-example","salience_touched_at":null,"source_kind":null,"source_uri":null,"withheld_source_path":null,"ingested_via":null,"ingested_at":"2026-12-14T19:18:21.664Z","contextual_retrieval_mode":"none","source_id":"default","revision":"53443129-f115-44b3-810c-a4cbd9b017ea","tags":[],"chars":73,"trust_tier":"operator_curated","origin":"import","precedence":"curated"}
+== remember isError=true
+{
+  "error": "unavailable",
+  "code": "unavailable",
+  "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it. Next: run_doctor {}",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable",
+  "protocol_version": 1,
+  "reason": "raw_sql",
+  "fix": {
+    "argv": [
+      "gbrain",
+      "doctor",
+      "--json",
+      "--brain",
+      "host"
+    ],
+    "command": "gbrain doctor --json --brain host",
+    "mcp": {
+      "tool": "run_doctor",
+      "arguments": {}
+    },
+    "consent": [],
+    "actor": "agent",
+    "next": "run",
+    "why": "Doctor reports what is missing or failing on the brain host.",
+    "requires_exclusive": false
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "unavailable"
+  ],
+  "class": "unavailable",
+  "retryable": false,
+  "contract_version": 1
+}
+== recall isError=false
+{"facts":[],"total":0,"facts_order":"newest","protocol_version":1}
+== recall isError=true
+{
+  "error": "unavailable",
+  "code": "unavailable",
+  "message": "recall could not rank facts for this question: the facts read failed.",
+  "suggestion": "Retry the same call in a few seconds; if it keeps failing, run `gbrain doctor --json`. Next: recall {\"question\":\"what does alice like\"}",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#unavailable",
+  "protocol_version": 1,
+  "reason": "facts_read_failed",
+  "why": "Reading the fact candidates failed (This brain's engine does not support listFactsForRelevance (the caller-dependent world-only widening not yet ported to this slice) yet (it needs the facts capab); an empty list here would read as \"no saved facts\".",
+  "fix": {
+    "argv": [
+      "gbrain",
+      "recall",
+      "--question",
+      "what does alice like",
+      "--brain",
+      "host",
+      "--source",
+      "default"
+    ],
+    "command": "gbrain recall --question 'what does alice like' --brain host --source default",
+    "mcp": {
+      "tool": "recall",
+      "arguments": {
+        "question": "what does alice like"
+      }
+    },
+    "consent": [],
+    "actor": "provider",
+    "next": "wait",
+    "why": "Retry the same recall after a few seconds.",
+    "verify": {
+      "argv": [
+        "gbrain",
+        "doctor",
+        "--json",
+        "--brain",
+        "host"
+      ]
+    },
+    "requires_exclusive": false
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "unavailable"
+  ],
+  "class": "unavailable",
+  "r
+== put_page isError=true
+{
+  "error": "engine_capability_missing",
+  "code": "engine_capability_missing",
+  "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+  "detail": "member=executeRaw capability=raw_sql outcome=none written=nothing",
+  "reason": "raw_sql",
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "engine_capability_missing"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}

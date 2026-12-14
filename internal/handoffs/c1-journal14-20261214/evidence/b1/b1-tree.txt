@@ -1,0 +1,15 @@
+== total-vs-master (1e6fb5f1df..ef8e1f9fa3)
+ src(no tests/fixtures/generated): files=683 +21596 -6208 net=+15388
+ src generated: files=2 +183 -71 net=+112
+ rust src: files=104 +8940 -706 net=+8234
+ scripts: files=15 +198 -491 net=-293
+== part8-inherited (1e6fb5f1df..dfa5fca286)
+ src(no tests/fixtures/generated): files=506 +16573 -5188 net=+11385
+ src generated: files=3 +131 -51 net=+80
+ rust src: files=90 +8461 -656 net=+7805
+ scripts: files=12 +125 -383 net=-258
+== c1-beyond-part8 (dfa5fca286..ef8e1f9fa3)
+ src(no tests/fixtures/generated): files=249 +5574 -1571 net=+4003
+ src generated: files=2 +76 -44 net=+32
+ rust src: files=15 +479 -50 net=+429
+ scripts: files=11 +91 -126 net=-35

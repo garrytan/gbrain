@@ -1,0 +1,259 @@
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record)
+
+TL;DR: `vorflux/c1-journal` is at `ef8e1f9fa370ca8a09f35bacb6663ab5b3058768` (tree 1692a41567). The brief's step list is
+done (steps 4-8 accepted, -42 to -55). Step 9 changed no source. This file is the merge-readiness record: the part 8 and
+carry merge-tree results with a resolution per conflict, the B1 line count, the Rust stops still on the C1 path, and every
+named limit, owed item, merge rule and mutant record of the lane.
+
+We learned that journal merges with part 8 (15 conflicts) and carry (21 conflicts) with no semantic clash: every conflict is
+a union, a one-side take or a regenerated file, plus 3 hidden auto-merged hunks that must be fixed by hand. We also learned
+that one journal-family read pair (readHeldPageRows, readHeldHitRows) is still raw SQL on every line. You should apply the
+resolutions below at combine time, and build the held-read pair only if the lead approves the step 9 DECISION.
+
+## Rules (unchanged)
+
+- Lead: parent session `c4b7c015-a748-406a-89a1-292a3dbc69b9`. Report only READY, BLOCKED, DECISION or CHECKPOINT; open
+  with a TL;DR and "We learned X. You should do X."; the last line is the branch link.
+- Brief: `/code/.uploaded_artifacts/14344.md`. Standing rules: `/memory/knowledge/garry-tan/when-working-for-garry-tan.md`.
+- No PR, merge, Slack, force-push, rebase, squash, amend, hook bypass or git stash. Push fast-forward only, after
+  `git ls-remote` shows the expected head.
+- This clone has no pre-push hook and the repo has no hook setup script. Run by hand before each push and list them:
+  typecheck, check:silent-read-catches, check:regen-all, check:engine-raw-sql-ratchet, check:module-size,
+  check:function-size, check:engine-sql-ratchet, verify, `bash scripts/check-jsonb-pattern.sh`,
+  `node scripts/check-jsonb-params.mjs`, the guards.
+- Do not edit test/migrate-embeddings-status-identity.test.ts:62-63, chronicle/ledger.ts:197, or the 3 init-race files
+  (init-rust.ts, init-rust-race-child.ts, rust-init-concurrent.test.ts).
+- No change under rust/, no SQL text change, no write-map change, no carry-side work. Do not touch PR 11589,
+  vorflux/reservation-sweep-order or fix/typed-read-lock-timeout.
+- Bun 1.4.4 only. Name every generated file and its generator in each CHECKPOINT.
+
+## Commits in this lane (fast-forward on vorflux/c1-journal, no force)
+
+| Commit | What | Ruling |
+|---|---|---|
+| e64cdced14 | Page embedding lease (take, renew, release) on Rust | accepted -42 |
+| 2215ef5835, c24f5e7967 | Step 4a: backup/coverage page+fact count, session-state reads | accepted -44 |
+| 70eaae81bc | Step 4b: session-state writes, ageOut and cap | accepted -45 |
+| c39253433c | Step 5: effect path (renewEffectClaim, 6 upkeep exemptions, recordFailure, recordSkippedTarget) | accepted -48 |
+| 3ba168943e | Step 6: readOwnerOnlySourcesPresent (trunk body plus fail-closed held clause) | accepted -51 |
+| 0aec56e600 | Step 7: ownerActivity call site through the topology store (option A) | accepted -53 |
+| ef8e1f9fa3 | Step 8: doctor owner_host_stale trunk shape | accepted -55 |
+
+## Gate
+
+206 files at ef8e1f9fa3 (gate.sh 14 inline + gate-files.json 150 + guard extras + extras.txt 37 lines). Both
+part5-rule409 tests are in the extras. Step 8 receipt: 3048 pass / 0 fail / 10 skip / 1 todo, every file rc 0, tree
+start = end 1692a41567. List: `evidence/gate-files-206.txt`. Runners: `evidence/runners/`. Targeted tests carry 5 known
+pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
+
+## PRIVACY FLAG list and digest chain
+
+All moves sit inside the single evidence-epoch reset of -24.
+
+- Earlier lanes: readWriterSlugFence, trueUpReservations, brainServes, memory-proposals, writer status, listResumableRefreshes,
+  listHostConsumerRows (see ../c1-journal13-20261214/HANDOFF.md).
+- Lease: 3 WRITE members, e545d646 -> 499a7a93.
+- 4a: -> 3b0e40a3. 4b: 3 READ + 4 WRITE members, 3b0e40a3 -> 78a9a192.
+- Step 5: renewEffectClaim WRITE plus the upkeep exemptions, 78a9a192 -> b74f01b5 (privacy row unchanged).
+- Step 6: readOwnerOnlySourcesPresent READ, b74f01b5 -> 65a72d64. Same-day named-person review line (verbatim): "On a Rust
+  brain where the remote-private-pages setting is on and no owner-only source ever existed, remote reads now show private
+  pages as PGLite does; before, Rust hid them. A brain that ever held an owner-only source keeps hiding them, as on PGLite."
+- Steps 7, 8: no digest change.
+- Current: generated = runtime = 65a72d64d81343770dffaf73e81b1518f9b3ff2e743ca0a45100f8f0ca7d9f30, version
+  -65a72d64d8134377.rules-7cf5ff9c.
+
+## PR body items (from changelog.d/vorflux-c1-journal.md)
+
+- On PGLite and Postgres, when two session rows of one client have the same updated_at, the cap keeps rows by session_id
+  byte order, not heap order (all three engines now keep the same rows).
+- On a Postgres brain with a non-C sort order, the source scan visits slugs in byte order; the order never reaches output.
+- On a Rust brain without managed mode, the effect pass runs the source-scan cursor, the recovery check and the
+  skipped-target write, so a source_changed failure settles instead of refusing.
+- The PRIVACY FLAG owner-only line above, verbatim.
+- Doctor owner_host_stale: on Rust the check says it is skipped and why, instead of warning check_errored.
+
+## Named limits and output differences (-42 to -55; lanes 12 and 13 carry forward)
+
+Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/HANDOFF.md.
+
+1. Lease TTL out of int4 or non-integer: SQL arms refuse (1e12 22003, 1.5 22P02); Rust minutes_us rounds 1.5 to 90 s and
+   wraps 1e12 into an expired row. NaN TTL refuses on every arm with different errors. Callers pass 2. Filed for the rust/
+   owner (audit F) and the edge-input PR (audit C).
+2. No embed finishes on Rust. Embed stops after the lease: readSegmentedEmbedPage (carry serves it at e2ead419d9; cleared
+   in the trial run), readPageIndexingState (carry 3c), readPageEmbeddingBudget (carry 3d).
+3. withDates(null) answers {}.
+4. ageOut with 1.5 past the caller clamp: SQL accepts a 36 h interval, Rust refuses INVALID_ARGUMENT. Callers clamp.
+5. DST: SQL ages by calendar days in the session TimeZone, Rust by 86,400 s days (up to 1 h difference; none in UTC).
+6. M10 (gc rethrow removed) is killed only by the c1 source check. M1 survives trunk's session-state.test.ts alone; the
+   c1 tally pin kills it.
+7. postgres-engine-sql-cases has no SQL_CASES for the 3 session-state reads (EO8 rule). delta-cursor-integrity keeps its
+   refusing fault. The hook-budget proxy also delays readSessionCursor.
+8. Limit D, paid cost: a provider zero-norm answer refuses at effects.ts:703/705 inside the install transaction, so the
+   effect calls the provider again on each retry up to MAX_RATE_LIMIT_RETRIES (5). Empty or whitespace chunks never reach
+   the provider; zero norm needs a provider fault. Fix needs a crate native (rust/ owner).
+9. `gbrain sources remove` refuses on Rust at source-delete.ts:58 deleteSourceRow (carry 0d9).
+10. facts.extraction_enabled=false in the links cases is a test seam and a Rust limit (engine-sql/jobs.ts:109
+    coalesceOnIdempotencyKey; carry 0d10).
+11. A real Rust brain on journal cannot hold a worktree: claimWorktree refuses (worktreeClaimStore held) and put_page
+    refuses raw_sql at journal.ts:580/585/586 assertWorktreeAdmission. Managed mode owns it.
+12. Output difference (step 8): Rust prints the skip-by-name message (status ok, outcome skipped, reason raw_sql, count
+    unknown); PGLite and Postgres print "No managed write is waiting on an owner host."; before, Rust warned check_errored.
+13. Step 7: ownerActivity on Rust ends on the managed_persistence hold (typed) instead of raw_sql; writer status
+    `requires` is managed_persistence.
+
+## OWED
+
+- M3, M4, M6 (scan, skipped-target and recovery-retry sites) die only by the source pin. Behavioral kills owed in the
+  carry+journal trial run, on the current origin journal head (not a45f72ae46): a Rust end-to-end source scan and a
+  skipped target through effects.ts.
+- Trunk landing: journal exempts 6 upkeep statements (lockRearmableEffects, rearmEffect, floorPreparationAttempts,
+  nextScanSlug, effectRecovering, recordSkippedTarget) and 0 topology reads from the managed hold; rust-engine/main lifts
+  the hold for single-host Rust in slice 2.
+- Owner-only check: journal's B version wins. TRUNK FINDING: rust-engine/main 31dafce26a cli-sources.ts:27-31 reads source
+  rows only and loosens privacy after an owner-only source is removed.
+- ageOut/cap WRITE_MAP (trunk write-map.ts:162-163).
+- owner_host_stale: trunk reads open writes through topologyStore().openWrites (adds COLLATE "C" to the source_ids
+  array_agg) and sorts stale rows by worktree_id; journal keeps the raw text and order.
+
+## Mutant record
+
+- Step 6 M2 (family label): "M2 killed by required verify check (status.md drift), no runtime effect" (-51).
+- Step 7 M2: equivalent (-53).
+- Step 8 Mb (`&&` -> `||`): TEST-SEAM kill through the Proxy view of the real PGLite engine with one capability hidden;
+  equivalent on all 3 production engines (-55). Ma and Mc killed by c1-owner-host-stale.test.ts.
+
+## Merge rules
+
+- Keep both rethrowInterruptedLinkRead and rethrowEngineRefusal in link-extraction.ts.
+- Part 8 init race d3fe63bece applies clean; journal does not edit the 3 init-race files. Part 8 fixes 92ae9966ba (Rust
+  init exit-1) and 9265512f39 (Q2): journal builds neither and takes them from part 8.
+
+### Part 8 (PR 11810 head 59b4707af9): `git merge-tree --write-tree ef8e1f9fa3 59b4707af9`
+
+Merge base dfa5fca286, tree ac3241d896, rc 1, 15 conflicts (`evidence/merge-tree/mt-59b4707af9.txt`).
+
+| File | Origin | Resolution |
+|---|---|---|
+| .github/workflows/rust-addon-required.yml | part 8 | Hand merge: keep journal's migration-v0-14/v0-28/extract-takes-fs-refused-write lanes and part 8's rust-embedding-install-column and rust-link-refresh-context lanes. |
+| .gstack/pregate.json | master 713f10f739 | Take master's census entry (matches part 8 9bb2672004 golden); keep journal's keyword-visibility env.kv and migrate-embeddings db.url_with_password entries. |
+| plugins/gbrain-context-engine/index.js | generated | `bun run build:openclaw-plugin` |
+| scripts/engine-raw-sql-baseline.tsv | both | Journal's withdrawal row (13), master's writeback-audience row (2, #11372); rerun check:engine-raw-sql-ratchet. |
+| scripts/structural-suites.tsv | generated | `bun scripts/classify-tests.ts` |
+| src/commands/migrations/v0_28_0.ts | part 8 (H1-25) | Take C1's side; drop the RUST_FRESH_STEP_REASONS/rustFreshStepHeldHere import. HIDDEN: remove the auto-merged skip block at merged lines 113-117. |
+| src/core/link-extraction.ts | master f61acb4125 | Hunk 1: master's structure, drop journal's duplicate `.catch(rethrowEngineRefusal)`. Hunk 2: keep both rethrow calls. |
+| src/core/ops/get-page-projection.ts | part 8 | Keep nullUnlessCapabilityRefusal, drop rederiveHiddenSql, keep master's isUnfencedFrontmatterScalar import. |
+| store-members/facts-trust-reads.ts | part 8 | Keep refuseMember and storeFloorPolicy plus part 8's checkPgIntegerList; drop checkPgIntegers. |
+| store-members/part8-83.ts | part 8 | Import union with refuseUnmodelledLineage; keep journal's `matched` (4th arg `() => privatePagesFilterFragment('p')`) and policy override; add `await refuseUnmodelledLineage(brain, 'readSourcesNotReadable', policy);`. |
+| src/shadow/adapter-digests.generated.ts | generated | `bun scripts/build-adapter-digests.ts` |
+| src/shadow/evidence.ts | both | Keep journal's longer reports, add `resolveAliases (alias_norm, source_id, rank, slug)`. HIDDEN: test/swap-report-known-order-lines.test.ts BYTE_ORDER_LINE gains resolveAliases. |
+| test/engine-parity/coverage.tsv | generated | `bun test/engine-parity/coverage.ts --write` |
+| test/part7-exact21-caller-output-capture.test.ts | master | Take master's body (expireSuperseded returns boolean, blob c7f741d). HIDDEN: remove journal's auto-merged tail asserts on replacementReads and factReads. |
+| test/pregate-allowlist-cache-keys.test.ts | both | Master's census describe at ORIGINAL+29+1+9+8; journal's describe becomes 2 pins with FIRST shifted by 1; total ORIGINAL+29+1+9+8+3. |
+
+H1-25 holds: v0_14_0.ts merges clean; delete `'0.28.0:backfill': 'no_pages_to_backfill'` from rust-fresh-skip.ts:33 and
+its doc lines 15-17; test/rust-init-fresh-migrations.test.ts:98 drops the key and asserts backfill `complete` with
+"extract-takes scanned 0 pages; 0 had fenced takes; upserted 0 rows".
+H1-27 holds for the merge itself: setup-migrations.ts and apply-migrations.ts are part-8-only (92ae9966ba, 9265512f39) and
+take clean. NOT VERIFIED: journal's apply-migrations-orchestration-lock-rust and apply-migrations-rust-smoke-stop tests
+against part 8's 0.53.0 deferral. Journal against master alone: 21 conflicts.
+
+### Carry (vorflux/c1-carry 77f3f54510): `git merge-tree --write-tree ef8e1f9fa3 77f3f54510`
+
+Base 2cebffe002, tree d2f6ee34ef, rc 1, 21 conflicts (`evidence/merge-tree/mt-77f3f54510.txt`). All come from carry's own
+commits (only LW-1 merges since the base).
+
+- Regenerate: internal/docs/designs/rust-engine/status.md (`bun scripts/build-rust-engine-status.ts`), index.js
+  (`bun run build:openclaw-plugin`), adapter-digests (`bun scripts/build-adapter-digests.ts`), coverage.tsv
+  (`bun test/engine-parity/coverage.ts --write`), test/fixtures/goldens/sql-text/_classification.json (union the labels,
+  then `bun run regen:all --goldens`).
+- Union: rust/docs/store/journal.md, engine-members/persistence.ts, persistence/administration.ts, both facade-members.ts,
+  rust-engine/member-access.ts, store-members/index.ts, store-members/housekeeping.ts, test/engine-parity/coverage.ts,
+  test/engine-surface-coverage.test.ts, test/postgres-unit-arms.txt (byte-sorted).
+- scripts/engine-raw-sql-baseline.tsv: counts from the merged tree
+  (`GBRAIN_GUARD_ROOT=<merged tree> bun scripts/check-engine-raw-sql-ratchet.ts --print`,
+  `evidence/merge-tree/carry-rawsql-print.txt`): withdrawal.ts 11, administration.ts 5; drop the rows for
+  housekeeping-turn.ts, identity.ts, fence-append.ts and fence-guard.ts (merged count 0). Other rows match.
+- src/shadow/write-map.ts: keep journal's 4 session-state UNMAPPED entries and comment (upsertSessionState,
+  writeCheckpointManifest, ageOutSessionState, capSessionStatePerClient). Carry's side of the hunk is empty.
+- owner-ipc/confirming-reads.ts: OWNER_IPC_LOCAL_ONLY_READS = journal's localWriterReceiptGrant, listLinkEndpointPages,
+  readLiveSlugAliases plus carry's Cut 8.1 list. The 339/341 hunks: union (journal's 9 reads, carry's
+  listPendingSegmentedProjections and selectProjectionWindowJobs).
+- test/rust-owner-ipc-confirming-reads.test.ts: OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED union is 56; expect `toBe(56)`.
+- src/core/ops/persistence.ts: `const stored = await ctx.engine.localWriterReceiptGrant(principal.id, { lock }); const row =
+  stored ?? pendingWriterRow(ctx.engine, principal.id);` with LW-1's comment and the pendingWriterRow import from
+  '../persistence/identity.ts'; drop carry's raw executeRaw (localWriterReceiptGrant answers undefined with no row).
+
+## Carry items and journal test changes
+
+- 0d9 (deleteSourceRow): when it lands, the 'vault' row pin in c1-owner-only-links.test.ts changes (removal succeeds on
+  Rust) and the owner-only check still answers yes.
+- 0d10 (coalesceOnIdempotencyKey, jobs.ts:276-277 fallback): if it works on Rust, facts.extraction_enabled=false can leave
+  the links cases.
+- Carry's 3 embed reads: readSegmentedEmbedPage, readPageIndexingState, readPageEmbeddingBudget.
+
+## B1 source-line count (step 9 item 3)
+
+Command: `git diff --numstat A B -- src ':(exclude,glob)src/**/*.test.ts' ':(exclude,glob)src/**/fixtures/**'
+':(exclude,glob)src/**/*.generated.ts'` (generated counted apart; rust: `':(glob)rust/crates/*/src/**'`). Bases:
+merge-base(journal, origin/master a7a35448b5) = 1e6fb5f1df; chain 1e6fb5f1df -> dfa5fca286 (part 8 base) -> 2cebffe002
+(carry base) -> journal. Detail: `evidence/b1/`.
+
+| Range | src (no tests, fixtures, generated) | generated | rust src | scripts |
+|---|---|---|---|---|
+| journal vs master (1e6fb5f1df..ef8e1f9fa3) | 683 files, +21596 -6208, net +15388 | +112 | 104 files, net +8234 | net -293 |
+| inherited part 8 (1e6fb5f1df..dfa5fca286) | 506 files, net +11385 | +80 | net +7805 | net -258 |
+| C1 beyond part 8 (dfa5fca286..ef8e1f9fa3) | 249 files, +5574 -1571, net +4003 | +32 | 15 files, net +429 | net -35 |
+
+Inside the last row: journal-own commits (131) net +2132 src, +429 rust (earlier lanes; lane 14 changed no rust); carry
+commits merged into journal (138) net +1924 src. Caveats: rust counts include inline `#[cfg(test)]` modules; per-commit
+sums (4056) differ from the tree net (4003) by merge resolutions; the total vs master is above the ~15K B1 bound before
+rust, and part 8 accounts for +11385 of it.
+
+## Rust stops on the C1 path (step 9 item 5)
+
+Probe: `O=<dir> [W=<worktree>] [ADDON=<addon>] bash evidence/runners/c1-probe.sh` (fresh HOME, `init --rust
+--no-embedding`, import 3 placeholder notes, CLI search/query/get/remember/recall/recall --question, MCP stdio search,
+query, get_page, remember, recall entity, recall question, put_page). The probe worktree patched opError to log each
+engine_capability_missing; that patch was scratch only.
+
+Journal ef8e1f9fa3 (addon d938fc48): init 0, import 0, search 1, query 1, get 1, remember 1, recall 0, recall-question 1.
+
+| Stop | Reached from | Owner |
+|---|---|---|
+| readPageTrustRows (members/pages.ts:91, refuse rust-engine.ts:913) | eligibility/stamp.ts:47 <- ops/search.ts:236, get-page-projection.ts:230, ops/facts.ts:570; kills search, query, get, recall --question | carry (15be033add, c46a8b625a) |
+| withdrawal.ts:222 executeRaw | import-file.ts:471; remember fails in preparation | carry (listFactWithdrawalDates) |
+| page-body/projection.ts:235 executeRaw | persistence/consumer.ts:122 (background, swallowed) | carry D-3 |
+| mcp-usage.ts:138 executeRaw | writeback-audience.ts:79 <- init-first-run.ts:324 (swallowed) | carry (readClientOpUsageRows) |
+| getUnverifiedExtractionPageIds, getContentFlagsByPageIds refuse (private-provenance.ts:562) | MCP search; swallowed at hybrid.ts:148/187, so content_flag and unverified marks silently drop | master-origin (#9730), UNASSIGNED |
+| listFactsForRelevance refuses (facts-trust.ts:18) | MCP recall --question fails | master-origin (#11311), UNASSIGNED |
+| listPoolUnbackedKeys refuses (pool-pairs.ts:19) | MCP put_page (swallowed; put_page succeeds) | master-origin (#11311), UNASSIGNED |
+| held-reads.ts:82 readHeldPages and :201 stampHeldHits executeRaw | ops/pages.ts:218 get/get_page (`.catch(() => null)`) and search stamps (caught, couldAffect null); reachable once carry's readPageTrustRows lands | JOURNAL family (trunk 'persistence_journal'); step 9 DECISION |
+
+Carry 77f3f54510 (carry addon built from it): init, import, search, query, get, recall, recall-question 0; remember 1;
+MCP remember, put_page, recall-question isError. Its journal.ts:249/257, page-state/transactions.ts:475,
+session-state.ts:389, backup/coverage.ts:158 and notifier store.ts:187 / resident.ts:70 stops are all cleared on journal
+(e22559f382, 1ee430f7c5, step 4, 7768bb004f), so the trial merge clears them. held-reads.ts:82 shows on carry because get
+gets past readPageTrustRows there.
+
+Held-read pair detail: trunk 31dafce26a serves readHeldPageRows and readHeldHitRows (engine-sql/persistence-journal.ts:155
+and the HELD_HIT_ROWS_SQL block; store-members/sync-hold-store.ts:177 over listOpCheckpointRows + readPageRevisions, and
+the native readHeldHitRows). Journal, carry, part 8 and origin/master have neither member; journal's bounded-reads.ts:102
+already names readHeldPageRows. The journal addon d938fc48 exposes Brain.readHeldHitRows, readPageRevisions and
+listOpCheckpointRows, so the port is TS only. Trunk's SQL adds COLLATE "C" to ORDER BY h.fingerprint; journal's current
+text has none.
+
+## Losses
+
+- No test ran on a merged tree (part 8+journal or carry+journal). Conflict resolutions are from merge-tree reading only.
+- Hidden auto-merged hunks (v0_28_0.ts 113-117, BYTE_ORDER_LINE, part7-exact21 tail asserts) were found by reading; a
+  trial run must confirm there are no others.
+- Probes ran on single trees only; the two probes bracket the merged result.
+- H1-27 test interaction with part 8's 0.53.0 deferral is not verified.
+- The step 8 first typecheck failed and was fixed before the commit.
+
+## Machine notes
+
+- Postgres docker at 127.0.0.1:55432 (trust auth): gbrain_test, gbrain_test_g0..g3, gbrain_test_mut.
+- Addons: journal /var/tmp/addons/gbrain_engine.d938fc48.node; carry /var/tmp/addons/gbrain_engine.carry77f3.node
+  (`bun rust/scripts/build.ts` at 77f3f54510).
+- Lane 14 compaction count at handoff: 14. No subagents used.

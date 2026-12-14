@@ -1,0 +1,108 @@
+ac3241d896c57c21efebeabfa97c2a41866e0179
+100644 bf1f3ae90cdd5b2eff073bcf3bfcb6d753d6c81f 1	.github/workflows/rust-addon-required.yml
+100644 a8057dce312c325548199f074946a73c43e3a3cb 2	.github/workflows/rust-addon-required.yml
+100644 8df1f18fa2644c5374d53b6c7971d0f7d75fc526 3	.github/workflows/rust-addon-required.yml
+100644 ad961ac2ff0c4d33d8bd07319ed62b2f9cd31abb 1	.gstack/pregate.json
+100644 f481233117ea9c3a85fe7a0db9f0362c8e119c12 2	.gstack/pregate.json
+100644 511de81122b34ab8e8985d1e2a9e7f946ae06d41 3	.gstack/pregate.json
+100644 673af49e17c21e683d965908e28270181c1974e1 1	plugins/gbrain-context-engine/index.js
+100644 a0138b0fa61971122d04804583f369a5bf1bb5b5 2	plugins/gbrain-context-engine/index.js
+100644 8a33c96b021316f81f7d81ef219261a4da3e3247 3	plugins/gbrain-context-engine/index.js
+100644 e826211196a2228d50a3c025646c809e97775c8a 1	scripts/engine-raw-sql-baseline.tsv
+100644 d91a45adbec202e4f1878cfe2dbd3152ff519780 2	scripts/engine-raw-sql-baseline.tsv
+100644 192505b2e931d5e0b5a2781b52a205c2f93625d7 3	scripts/engine-raw-sql-baseline.tsv
+100644 24c744950d95efc16ee352d37cea3194462a3afe 1	scripts/structural-suites.tsv
+100644 979055d2b77e73cd03d096cb19c4e50d55ba8fc9 2	scripts/structural-suites.tsv
+100644 2d5c18184a64c6e2b255534818708e3d3ac907e4 3	scripts/structural-suites.tsv
+100644 685639ab7a6429574f00503da38f947da7c1e207 1	src/commands/migrations/v0_28_0.ts
+100644 5b39567db216af90b9e81a416aea23e40ad1ea31 2	src/commands/migrations/v0_28_0.ts
+100644 9b0b7aa17dff12cc8bce49ea18c0beee66a515ae 3	src/commands/migrations/v0_28_0.ts
+100644 87725fa7074ecd50cc7b6d49dacd7028d527857e 1	src/core/link-extraction.ts
+100644 6cfe9e13fef7278ef918d5e5ad21324d95b353fc 2	src/core/link-extraction.ts
+100644 af02bedd2a13c05d42b55b370afa19c007e30b54 3	src/core/link-extraction.ts
+100644 dfec9f980fa8d1a9bcd3fd06ac5a53f0ce890d55 1	src/core/ops/get-page-projection.ts
+100644 cbe8c4cde67213eb04fbf1848b53784c8e8e80b1 2	src/core/ops/get-page-projection.ts
+100644 442c4378c40dfe85a72a1665faae458ff7bd67d4 3	src/core/ops/get-page-projection.ts
+100644 ae5c8c0767835df7375f17e2786e222242c43452 1	src/core/rust-engine/store-members/facts-trust-reads.ts
+100644 3f264931bc48f41339507be5a8910c9c997b3321 2	src/core/rust-engine/store-members/facts-trust-reads.ts
+100644 73737cf45eb2d2950bb78639b270b62309aef5fe 3	src/core/rust-engine/store-members/facts-trust-reads.ts
+100644 0a5e779e6d5b473179348cc2ab74105e5c6af490 1	src/core/rust-engine/store-members/part8-83.ts
+100644 d77a0755b3121f7222b6f30e6754261263469020 2	src/core/rust-engine/store-members/part8-83.ts
+100644 93ae920401a236474e3ca986bc62de21cd93965b 3	src/core/rust-engine/store-members/part8-83.ts
+100644 3adf990bc605efdcf49934ee9756269dfb34f476 1	src/shadow/adapter-digests.generated.ts
+100644 d9f228d5c77024a9603b9518e7363cf249a0ba09 2	src/shadow/adapter-digests.generated.ts
+100644 dbee03e9553e5381fa06c49377041af13fa86bdb 3	src/shadow/adapter-digests.generated.ts
+100644 c82710b1484652fca444be8ce012731eacab55af 1	src/shadow/evidence.ts
+100644 f651515121c9090da720d35c6e19c10043fb40d3 2	src/shadow/evidence.ts
+100644 f45a322aafa8541067ce700d37bbc92cc520e23f 3	src/shadow/evidence.ts
+100644 249effb09dd3b0e8cc17cad9d2d968e59ee2f6f6 1	test/engine-parity/coverage.tsv
+100644 6c6bb1873c9305ecc4f5062578f8e04c25df388a 2	test/engine-parity/coverage.tsv
+100644 b8684c6bb97b782f476b039fad9cd7b831545242 3	test/engine-parity/coverage.tsv
+100644 fbd886c890b5f1c64c9d0c91531ca46309e54dc5 1	test/part7-exact21-caller-output-capture.test.ts
+100644 27468ad854e0daf276e9dae48e1153fa704d9a7a 2	test/part7-exact21-caller-output-capture.test.ts
+100644 67492562cec273512f17093e20f96a7bf289b9d9 3	test/part7-exact21-caller-output-capture.test.ts
+100644 f5d5674c7270eeb4721054bca869dcf5252017c7 1	test/pregate-allowlist-cache-keys.test.ts
+100644 692f243f22c52b4e4f0e1e7f9f4b25962ea077fa 2	test/pregate-allowlist-cache-keys.test.ts
+100644 96c6b1ff720be337c03757cb5536b49429f64f33 3	test/pregate-allowlist-cache-keys.test.ts
+
+Auto-merging .github/workflows/rust-addon-required.yml
+CONFLICT (content): Merge conflict in .github/workflows/rust-addon-required.yml
+Auto-merging .gstack/pregate.json
+CONFLICT (content): Merge conflict in .gstack/pregate.json
+Auto-merging docs/architecture/canonical-writers.tsv
+warning: Cannot merge binary files: plugins/gbrain-context-engine/index.js (ef8e1f9fa3 vs. 59b4707af9)
+Auto-merging plugins/gbrain-context-engine/index.js
+CONFLICT (content): Merge conflict in plugins/gbrain-context-engine/index.js
+Auto-merging rust/crates/gbrain-store/src/page_body.rs
+Auto-merging scripts/engine-raw-sql-baseline.tsv
+CONFLICT (content): Merge conflict in scripts/engine-raw-sql-baseline.tsv
+Auto-merging scripts/module-size-limits.tsv
+Auto-merging scripts/page-body-readers-baseline.tsv
+Auto-merging scripts/serial-files.tsv
+Auto-merging scripts/silent-read-catches-baseline.tsv
+Auto-merging scripts/structural-suites.tsv
+CONFLICT (content): Merge conflict in scripts/structural-suites.tsv
+Auto-merging src/commands/doctor/registry.ts
+Auto-merging src/commands/migrations/v0_28_0.ts
+CONFLICT (content): Merge conflict in src/commands/migrations/v0_28_0.ts
+Auto-merging src/core/doctor-categories.ts
+Auto-merging src/core/doctor-priority.ts
+Auto-merging src/core/engine-sql/takes.ts
+Auto-merging src/core/facts/withdrawal.ts
+Auto-merging src/core/import-file.ts
+Auto-merging src/core/link-extraction.ts
+CONFLICT (content): Merge conflict in src/core/link-extraction.ts
+Auto-merging src/core/ops/get-page-projection.ts
+CONFLICT (content): Merge conflict in src/core/ops/get-page-projection.ts
+Auto-merging src/core/ops/links.ts
+Auto-merging src/core/persistence/bounded-reads.ts
+Auto-merging src/core/persistence/memory-mutations.ts
+Auto-merging src/core/postgres-engine.ts
+Auto-merging src/core/rust-engine/store-members/access-identity.ts
+Auto-merging src/core/rust-engine/store-members/facts-trust-reads.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/store-members/facts-trust-reads.ts
+Auto-merging src/core/rust-engine/store-members/part8-83.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/store-members/part8-83.ts
+Auto-merging src/core/rust-engine/store-members/pg-integer.ts
+Auto-merging src/core/rust-engine/store-members/takes.ts
+Auto-merging src/core/search/transcript-quote.ts
+Auto-merging src/core/statement-deadline.ts
+Auto-merging src/shadow/adapter-digests.generated.ts
+CONFLICT (content): Merge conflict in src/shadow/adapter-digests.generated.ts
+Auto-merging src/shadow/evidence.ts
+CONFLICT (content): Merge conflict in src/shadow/evidence.ts
+Auto-merging test/engine-parity/coverage.tsv
+CONFLICT (content): Merge conflict in test/engine-parity/coverage.tsv
+Auto-merging test/engine-parity/persistence.test.ts
+Auto-merging test/fixtures/goldens/doctor/registry-build-checks.json
+Auto-merging test/fixtures/goldens/exports/types.json
+Auto-merging test/fixtures/goldens/sql-text/_classification.json
+Auto-merging test/helpers/postgres-engine-sql-cases.ts
+Auto-merging test/part7-exact21-caller-output-capture.test.ts
+CONFLICT (content): Merge conflict in test/part7-exact21-caller-output-capture.test.ts
+Auto-merging test/part7b-74-b-callers.test.ts
+Auto-merging test/postgres-unit-arms.txt
+Auto-merging test/pregate-allowlist-cache-keys.test.ts
+CONFLICT (content): Merge conflict in test/pregate-allowlist-cache-keys.test.ts
+Auto-merging test/rust-owner-ipc-confirming-reads.test.ts
+Auto-merging test/typed-preparation-read-members.test.ts

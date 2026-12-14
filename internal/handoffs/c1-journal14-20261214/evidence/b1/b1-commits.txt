@@ -1,0 +1,7 @@
+journal-own commits (P..J ^carry, no merges): 131
+ src gross: +3278 -1146 net=+2132
+ rust gross: +474 -45 net=+429
+carry-own commits reachable from J (P..J, on carry): 131
+carry commits in journal: 138
+ carry src gross: +2637 -713 net=+1924
+ carry rust gross: +9 -9 net=+0

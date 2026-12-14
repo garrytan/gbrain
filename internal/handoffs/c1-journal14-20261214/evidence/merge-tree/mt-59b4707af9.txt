@@ -1,0 +1,78 @@
+ac3241d896c57c21efebeabfa97c2a41866e0179
+.github/workflows/rust-addon-required.yml
+.gstack/pregate.json
+plugins/gbrain-context-engine/index.js
+scripts/engine-raw-sql-baseline.tsv
+scripts/structural-suites.tsv
+src/commands/migrations/v0_28_0.ts
+src/core/link-extraction.ts
+src/core/ops/get-page-projection.ts
+src/core/rust-engine/store-members/facts-trust-reads.ts
+src/core/rust-engine/store-members/part8-83.ts
+src/shadow/adapter-digests.generated.ts
+src/shadow/evidence.ts
+test/engine-parity/coverage.tsv
+test/part7-exact21-caller-output-capture.test.ts
+test/pregate-allowlist-cache-keys.test.ts
+
+Auto-merging .github/workflows/rust-addon-required.yml
+CONFLICT (content): Merge conflict in .github/workflows/rust-addon-required.yml
+Auto-merging .gstack/pregate.json
+CONFLICT (content): Merge conflict in .gstack/pregate.json
+Auto-merging docs/architecture/canonical-writers.tsv
+warning: Cannot merge binary files: plugins/gbrain-context-engine/index.js (ef8e1f9fa3 vs. 59b4707af9)
+Auto-merging plugins/gbrain-context-engine/index.js
+CONFLICT (content): Merge conflict in plugins/gbrain-context-engine/index.js
+Auto-merging rust/crates/gbrain-store/src/page_body.rs
+Auto-merging scripts/engine-raw-sql-baseline.tsv
+CONFLICT (content): Merge conflict in scripts/engine-raw-sql-baseline.tsv
+Auto-merging scripts/module-size-limits.tsv
+Auto-merging scripts/page-body-readers-baseline.tsv
+Auto-merging scripts/serial-files.tsv
+Auto-merging scripts/silent-read-catches-baseline.tsv
+Auto-merging scripts/structural-suites.tsv
+CONFLICT (content): Merge conflict in scripts/structural-suites.tsv
+Auto-merging src/commands/doctor/registry.ts
+Auto-merging src/commands/migrations/v0_28_0.ts
+CONFLICT (content): Merge conflict in src/commands/migrations/v0_28_0.ts
+Auto-merging src/core/doctor-categories.ts
+Auto-merging src/core/doctor-priority.ts
+Auto-merging src/core/engine-sql/takes.ts
+Auto-merging src/core/facts/withdrawal.ts
+Auto-merging src/core/import-file.ts
+Auto-merging src/core/link-extraction.ts
+CONFLICT (content): Merge conflict in src/core/link-extraction.ts
+Auto-merging src/core/ops/get-page-projection.ts
+CONFLICT (content): Merge conflict in src/core/ops/get-page-projection.ts
+Auto-merging src/core/ops/links.ts
+Auto-merging src/core/persistence/bounded-reads.ts
+Auto-merging src/core/persistence/memory-mutations.ts
+Auto-merging src/core/postgres-engine.ts
+Auto-merging src/core/rust-engine/store-members/access-identity.ts
+Auto-merging src/core/rust-engine/store-members/facts-trust-reads.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/store-members/facts-trust-reads.ts
+Auto-merging src/core/rust-engine/store-members/part8-83.ts
+CONFLICT (content): Merge conflict in src/core/rust-engine/store-members/part8-83.ts
+Auto-merging src/core/rust-engine/store-members/pg-integer.ts
+Auto-merging src/core/rust-engine/store-members/takes.ts
+Auto-merging src/core/search/transcript-quote.ts
+Auto-merging src/core/statement-deadline.ts
+Auto-merging src/shadow/adapter-digests.generated.ts
+CONFLICT (content): Merge conflict in src/shadow/adapter-digests.generated.ts
+Auto-merging src/shadow/evidence.ts
+CONFLICT (content): Merge conflict in src/shadow/evidence.ts
+Auto-merging test/engine-parity/coverage.tsv
+CONFLICT (content): Merge conflict in test/engine-parity/coverage.tsv
+Auto-merging test/engine-parity/persistence.test.ts
+Auto-merging test/fixtures/goldens/doctor/registry-build-checks.json
+Auto-merging test/fixtures/goldens/exports/types.json
+Auto-merging test/fixtures/goldens/sql-text/_classification.json
+Auto-merging test/helpers/postgres-engine-sql-cases.ts
+Auto-merging test/part7-exact21-caller-output-capture.test.ts
+CONFLICT (content): Merge conflict in test/part7-exact21-caller-output-capture.test.ts
+Auto-merging test/part7b-74-b-callers.test.ts
+Auto-merging test/postgres-unit-arms.txt
+Auto-merging test/pregate-allowlist-cache-keys.test.ts
+CONFLICT (content): Merge conflict in test/pregate-allowlist-cache-keys.test.ts
+Auto-merging test/rust-owner-ipc-confirming-reads.test.ts
+Auto-merging test/typed-preparation-read-members.test.ts

@@ -1,0 +1,10 @@
+init rc=0
+import rc=0
+search rc=0
+query rc=0
+get rc=0
+remember rc=1
+recall rc=0
+recall-question rc=0
+mcp rc=0
+HOME=<fresh scratch dir>
