@@ -117,10 +117,13 @@ const EXPIRY_TOKEN_SQL = (alias: string) => `to_char(${alias}.expired_at AT TIME
  * Under the page lock, before a supersession or retirement strikes its row: whether this call's expiry still stands.
  * A row a reconcile reactivated is expired again (and linked to `linkTo`). A row still carrying this call's expiry whose
  * link a reconcile cleared is linked again unless its claim is withdrawn. A row another forget expired after a reconcile
- * reactivated it belongs to that forget: false, and the caller strikes nothing. A deleted row keeps the earlier behavior.
+ * reactivated it belongs to that forget: `already_expired`, and the caller strikes nothing. A reactivated row the expiry
+ * cannot take again (a world-only call whose row is now private) is `not_found`, and the caller strikes nothing. A
+ * deleted row keeps the earlier behavior.
  */
+type ReassertOutcome = true | 'already_expired' | 'not_found';
 async function reassertOwnExpiry(tx: BrainEngine, factId: number, sourceId: string, claim: { until: string | null; token: string },
-  expire: (tx: BrainEngine, validUntil: string | null) => Promise<Array<{ token: string }>>, linkTo: number | undefined): Promise<boolean> {
+  expire: (tx: BrainEngine, validUntil: string | null) => Promise<Array<{ token: string }>>, linkTo: number | undefined): Promise<ReassertOutcome> {
   const [current] = await tx.executeRaw<{ open: boolean; token: string | null; superseded_by: number | string | null; withdrawn: boolean }>(
     `SELECT f.expired_at IS NULL AS open, ${EXPIRY_TOKEN_SQL('f')} AS token, f.superseded_by,
             ${isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f') })} AS withdrawn
@@ -128,12 +131,12 @@ async function reassertOwnExpiry(tx: BrainEngine, factId: number, sourceId: stri
   if (!current) return true;
   if (current.open) {
     const [restored] = await expire(tx, claim.until);
-    if (!restored) return true;
+    if (!restored) return 'not_found';
     claim.token = restored.token;
     if (linkTo !== undefined) await tx.linkSupersededFact(factId, linkTo);
     return true;
   }
-  if (current.token !== claim.token) return false;
+  if (current.token !== claim.token) return 'already_expired';
   if (linkTo !== undefined && current.superseded_by == null && !current.withdrawn) await tx.linkSupersededFact(factId, linkTo);
   return true;
 }
@@ -213,9 +216,10 @@ export async function forgetFactInFence(
   // A supersession or a retirement only expires the row; a supersession with a date ends it there (supersede-interval.ts).
   // The row is expired (and linked to its replacement) here, before the page lock. A fence reconcile that takes the
   // page lock before the strike still reads the row as active and reactivates it, so `reassertExpiry` runs first under
-  // that lock: it restores this call's expiry, or reports false when another forget expired the reactivated row first.
+  // that lock: it restores this call's expiry, or reports the lost race (another forget expired the reactivated row
+  // first, or the row left a world-only call's scope) and the strike does not run.
   const expiresOnly = supersession !== undefined || opts.retired !== undefined;
-  let reassertExpiry = async (): Promise<boolean> => true;
+  let reassertExpiry = async (): Promise<ReassertOutcome> => true;
   if (expiresOnly) {
     const expire = (tx: BrainEngine, validUntil: string | null) => tx.executeRaw<{ valid_until: Date | string; token: string }>(
       `UPDATE facts SET valid_until = COALESCE($2::timestamptz, GREATEST(valid_from, LEAST(COALESCE(valid_until, now()), now()))), expired_at = now()
@@ -291,13 +295,14 @@ export async function forgetFactInFence(
   // The DB-body strike is a read-modify-write on pages.compiled_truth, so it
   // holds the same per-page lock the fence writers do (`locked` = the fence
   // tier is calling from inside its own withPageLock).
-  const lostRace: ForgetFactResult = { ok: false, path: 'already_expired', reason };
   const legacyExpire = async (locked = false): Promise<ForgetFactResult> => {
     if (row.source_markdown_slug !== null) {
       const slug = row.source_markdown_slug;
       let reasserted = false;
+      let lost: Exclude<ReassertOutcome, true> = 'already_expired';
       const stands = await (locked ? strikeDbBody().then(() => true) : withPageLock(slug, async () => {
-        if (!await reassertExpiry()) return false;
+        const held = await reassertExpiry();
+        if (held !== true) { lost = held; return false; }
         reasserted = true;
         await strikeDbBody();
         return true;
@@ -309,7 +314,7 @@ export async function forgetFactInFence(
         console.warn(`[facts.forget] ${mirrorWarning}`);
         return true;
       });
-      if (!stands) return lostRace;
+      if (!stands) return { ok: false, path: lost, reason };
     }
     return { ok: true, path: 'legacy_db', reason, ...(mirrorWarning ? { warning: mirrorWarning } : {}) };
   };
@@ -351,7 +356,8 @@ export async function forgetFactInFence(
     }
 
     return withPageLock(slug, async () => {
-      if (!await reassertExpiry()) return lostRace;
+      const reasserted = await reassertExpiry();
+      if (reasserted !== true) return { ok: false, path: reasserted, reason };
       const body = readFileSync(filePath, 'utf-8');
       const page = await engine.getPage(slug, { sourceId: row.source_id });
       const segmented = page && isSegmentedPage(page);
