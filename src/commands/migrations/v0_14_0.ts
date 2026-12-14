@@ -28,7 +28,7 @@ import { join } from 'path';
 import type { Migration, OrchestratorOpts, OrchestratorResult, OrchestratorPhaseResult } from './types.ts';
 import { loadConfig, gbrainPath } from '../../core/config.ts';
 import { connectMigrationEngine, type MigrationEngine } from './run-engine.ts';
-import { RUST_FRESH_STEP_REASONS, rustFreshStepHeldHere } from './rust-fresh-skip.ts';
+import { hasCapability } from '../../core/engine-capabilities.ts';
 
 // gbrainPath() honors GBRAIN_HOME at call time (not module-load) and routes
 // through the centralized config dir, so the prior resolveHome()/HOME-env
@@ -52,12 +52,21 @@ async function phaseASchema(opts: OrchestratorOpts): Promise<{ result: Orchestra
         engine: null,
       };
     }
-    if (rustFreshStepHeldHere('0.14.0:schema')) {
-      return { result: { name: 'schema', status: 'skipped', reason: RUST_FRESH_STEP_REASONS['0.14.0:schema'],
-        detail: 'The Rust store keeps no SQL column default; a job without max_stalled gets 5, already at least 3.' }, engine: null };
-    }
     const opened = await connectMigrationEngine(config);
     const { engine } = opened;
+    if (!hasCapability(engine, 'raw_sql')) {
+      // The Rust engine has no SQL catalog to read: its store keeps jobs in a keyspace, and a job submitted without
+      // max_stalled gets 5 (rust/crates/gbrain-store/src/jobs.rs), so the default this phase raises is already met.
+      const catalog = await engine.listCatalogRelations();
+      if (catalog.store === 'keyspaces') {
+        // The jobs records themselves: the jobs family also owns other keyspaces (dream synthesis completions).
+        if (!catalog.keyspaces.some(k => k.family === 'jobs' && k.records === 'jobs')) {
+          return { result: { name: 'schema', status: 'failed', detail: 'the store\'s catalog lists no jobs keyspace' }, engine: opened };
+        }
+        // The SQL arm's exact detail, so every engine reports one result.
+        return { result: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5' }, engine: opened };
+      }
+    }
     // Only a default below 3 is raised: schema migration v15 later set 5,
     // which a fresh brain already has, and lowering it would undo that fix.
     const [column] = await engine.executeRaw<{ column_default: string | null }>(

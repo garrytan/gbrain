@@ -9,20 +9,19 @@
  * - 0.11.0 smoke: the TypeScript Minions worker reads the job tables with raw
  *   SQL, which the Rust engine does not serve, so `gbrain jobs smoke` cannot
  *   run on a Rust brain yet. This is a real gap, not a no-op.
- * - 0.14.0 schema: the Rust store keeps no SQL column default; a job without
- *   `max_stalled` gets 5 (gbrain-store jobs.rs), already above the 3 the step
- *   raises a lower default to.
  * - 0.22.4 audit: the audit walks each source's `local_path`; the caller reads
  *   the sources through the Rust store's typed list and skips only when none
  *   has one, the same `no_sources_registered` result PGLite gives.
- * - 0.28.0 schema: the Rust store keeps takes and synthesis evidence in its own
- *   keyspace (gbrain-store takes.rs), so there are no `pg_tables` rows to check.
  * - 0.28.0 backfill: the takes extractor reads the persistence journal, which
  *   the Rust engine does not serve yet; the caller reads the page count through
  *   the store and skips only when the new brain has no pages to backfill.
  * - 0.53.0 inventory: real work the Rust store cannot do yet. It is never
- *   recorded: setup leaves 0.53.0 pending, so `gbrain apply-migrations --yes`
- *   runs it once the Rust store can.
+ *   recorded: init and apply-migrations both leave 0.53.0 pending with no ledger
+ *   row (so it never goes partial or wedged), and the first `gbrain upgrade` to
+ *   a release whose Rust store can run the step runs it.
+ *
+ * The 0.14.0 and 0.28.0 schema phases run on every engine and report the SQL
+ * arm's exact result, so they need no entry here.
  */
 import { loadConfig } from '../../core/config.ts';
 import { migrationLedgerSummary } from '../../core/migration-ledger.ts';
@@ -30,15 +29,17 @@ import { VERSION } from '../../version.ts';
 
 export const RUST_FRESH_STEP_REASONS = {
   '0.11.0:smoke': 'rust_engine_runs_no_minion_worker',
-  '0.14.0:schema': 'rust_store_max_stalled_default_is_5',
   '0.22.4:audit': 'no_sources_registered',
-  '0.28.0:schema': 'rust_store_keeps_takes_in_its_own_keyspace',
   '0.28.0:backfill': 'no_pages_to_backfill',
   '0.53.0:inventory': 'rust_store_defers_shared_skills_inventory',
 } as const;
 
 /** The one setup migration left pending, never recorded, on a new Rust brain (shared-content.ts's version; pinned by its test). */
 export const RUST_DEFERRED_MIGRATION = '0.53.0';
+
+/** What init and apply-migrations print, word for word, while the deferred migration is held. It names no command that cannot finish on Rust. */
+export const RUST_DEFERRED_NOTICE = `${RUST_DEFERRED_MIGRATION} left pending because the Rust store cannot run the shared-skills inventory yet`
+  + ` (${RUST_FRESH_STEP_REASONS['0.53.0:inventory']}). Nothing to run now: it runs on the first \`gbrain upgrade\` to a release whose Rust store can run that step.`;
 
 export type RustFreshStep = keyof typeof RUST_FRESH_STEP_REASONS;
 
@@ -51,4 +52,11 @@ export function rustFreshStepHeld(step: RustFreshStep, engine: string | undefine
 export function rustFreshStepHeldHere(step: RustFreshStep): boolean {
   const engine = loadConfig()?.engine;
   return engine === 'rust' && rustFreshStepHeld(step, engine, migrationLedgerSummary(VERSION).pending_fresh_install);
+}
+
+/** apply-migrations on a new Rust brain: the run's pending list without the deferred migration while it is held here (no ledger row, so no partial and no wedge), with the notice printed. Any other brain gets its list back unchanged. */
+export function withoutRustDeferred<T extends { version: string }>(pending: T[]): T[] {
+  if (!pending.some(m => m.version === RUST_DEFERRED_MIGRATION) || !rustFreshStepHeldHere('0.53.0:inventory')) return pending;
+  console.error(RUST_DEFERRED_NOTICE);
+  return pending.filter(m => m.version !== RUST_DEFERRED_MIGRATION);
 }

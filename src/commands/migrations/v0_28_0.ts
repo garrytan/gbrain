@@ -34,6 +34,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 import { loadConfig, gbrainPath } from '../../core/config.ts';
 import { connectMigrationEngine } from './run-engine.ts';
+import { hasCapability } from '../../core/engine-capabilities.ts';
 import { RUST_FRESH_STEP_REASONS, rustFreshStepHeldHere } from './rust-fresh-skip.ts';
 
 let testEngineOverride: BrainEngine | null = null;
@@ -72,9 +73,15 @@ async function phaseASchema(
         detail: `expected schema version >= 38 (takes + access_tokens.permissions); got ${v}. Run \`gbrain apply-migrations --yes\` to apply.`,
       };
     }
-    if (rustFreshStepHeldHere('0.28.0:schema')) {
-      return { name: 'schema', status: 'skipped', reason: RUST_FRESH_STEP_REASONS['0.28.0:schema'],
-        detail: `schema version ${v}; the Rust store keeps takes and synthesis evidence in its own keyspace, not in pg_tables` };
+    if (!hasCapability(engine, 'raw_sql')) {
+      // The Rust engine has no SQL catalog to read: its takes keyspace holds the takes and synthesis_evidence records.
+      const catalog = await engine.listCatalogRelations();
+      const kinds = new Set(catalog.store === 'keyspaces' ? catalog.keyspaces.filter(k => k.family === 'takes').flatMap(k => k.kinds.map(kind => kind.name)) : []);
+      if (!kinds.has('take') || !kinds.has('take_evidence')) {
+        return { name: 'schema', status: 'failed', detail: `expected the takes keyspace with take + take_evidence records; found ${[...kinds].join(', ') || 'none'}` };
+      }
+      // The SQL arm's exact detail, so every engine reports one result.
+      return { name: 'schema', status: 'complete', detail: 'schema v38 applied; takes + synthesis_evidence present' };
     }
     // Quick post-condition: takes + synthesis_evidence tables exist
     const rows = await engine.executeRaw<{ tablename: string }>(

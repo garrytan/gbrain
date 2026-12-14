@@ -20,7 +20,7 @@ import { bunSpawnSync } from '../core/spawn.ts';
 import { VERSION } from '../version.ts';
 import { hostRewriteTargets } from './migrations/v0_11_0.ts';
 import { FINISH_SETUP_COMMAND as FINISH, setupMigrationsArgv } from './migrations/fresh-install.ts';
-import { RUST_DEFERRED_MIGRATION as RUST_DEFERRED, RUST_FRESH_STEP_REASONS, rustFreshStepHeldHere } from './migrations/rust-fresh-skip.ts';
+import { RUST_DEFERRED_MIGRATION as RUST_DEFERRED, RUST_DEFERRED_NOTICE, rustFreshStepHeldHere } from './migrations/rust-fresh-skip.ts';
 const HOST_MIGRATION = '0.11.0';
 const CHILD_TIMEOUT_MS = 60_000;
 
@@ -79,7 +79,7 @@ export function setupMigrationsLine(who: 'init' | 'setup', stamped: number | nul
       : o.hostFiles.length && left.includes(HOST_MIGRATION)
         ? `${HOST_MIGRATION} left pending because it edits ${o.hostFiles.join(', ')}, which ${who} does not own. Finish it: ${FINISH}`
         : `${left.length} still pending ${list(left)}. Finish setup: ${FINISH}`)
-    + (deferred.length ? `${left.length ? ' ' : ''}${deferred.join(', ')} left pending because the Rust store cannot run the shared-skills inventory yet (${RUST_FRESH_STEP_REASONS['0.53.0:inventory']}). Finish it later: ${FINISH}` : '');
+    + (deferred.length ? `${left.length ? ' ' : ''}${RUST_DEFERRED_NOTICE}` : '');
 }
 
 /**

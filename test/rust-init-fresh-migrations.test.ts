@@ -13,6 +13,8 @@ const HAVE_ADDON = existsSync(addon);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`Required Rust test addon ${addon} is unavailable`);
 
 const SETUP = ['0.11.0', '0.14.0', '0.22.4', '0.28.0', '0.53.0'];
+/** The deferred-migration notice init and apply-migrations both print, word for word. It names no command that cannot finish on Rust. */
+const NOTICE = '0.53.0 left pending because the Rust store cannot run the shared-skills inventory yet (rust_store_defers_shared_skills_inventory). Nothing to run now: it runs on the first `gbrain upgrade` to a release whose Rust store can run that step.';
 const STEPS = Object.keys(RUST_FRESH_STEP_REASONS) as RustFreshStep[];
 
 describe('the Rust fresh-install step predicate', () => {
@@ -40,10 +42,11 @@ describe('the Rust fresh-install step predicate', () => {
 describe('the init migrations line', () => {
   const base: SetupMigrationsOutcome = { pending: SETUP, applied: SETUP.slice(0, 4), failed: null, left: ['0.53.0'], hostFiles: [], deferred: ['0.53.0'] };
 
-  test('names the deferred migration, its reason and the finishing command', () => {
-    expect(setupMigrationsLine('init', 14, SETUP, base)).toBe('[init] Migrations: 14 recorded as not needed on a new brain; 4 setup migration(s) applied by init'
-      + ' without installing services (0.11.0, 0.14.0, 0.22.4, 0.28.0); 0.53.0 left pending because the Rust store cannot run the shared-skills inventory yet'
-      + ' (rust_store_defers_shared_skills_inventory). Finish it later: gbrain apply-migrations --yes --no-autopilot-install');
+  test('names the deferred migration, its reason and when it runs, not a command that cannot finish', () => {
+    const line = setupMigrationsLine('init', 14, SETUP, base);
+    expect(line).toBe('[init] Migrations: 14 recorded as not needed on a new brain; 4 setup migration(s) applied by init'
+      + ` without installing services (0.11.0, 0.14.0, 0.22.4, 0.28.0); ${NOTICE}`);
+    expect(line).not.toContain('apply-migrations');
   });
 
   test('keeps the PGLite and Postgres wording when nothing is deferred', () => {
@@ -71,8 +74,12 @@ async function gbrain(home: string, args: string[]): Promise<{ code: number; out
   return { code, out, err };
 }
 
-type LedgerRow = { version: string; status: string; fresh_install?: boolean; phases: Array<{ name: string; status: string; reason?: string }> };
-const ledger = (home: string): LedgerRow[] => readFileSync(join(home, '.gbrain/migrations/completed.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+type LedgerRow = { ts?: string; version: string; status: string; fresh_install?: boolean; phases: Array<{ name: string; status: string; reason?: string; detail?: string }> };
+const ledgerText = (home: string): string => readFileSync(join(home, '.gbrain/migrations/completed.jsonl'), 'utf8');
+const ledger = (home: string): LedgerRow[] => ledgerText(home).trim().split('\n').map(l => JSON.parse(l));
+/** One ledger row as bytes, without its timestamp and with the brain's home replaced, so two brains' rows compare byte for byte. */
+const rowBytes = (home: string, row: LedgerRow | object): string => JSON.stringify({ ...row, ts: undefined }).replaceAll(home, '<home>');
+const setupRow = (home: string, version: string): LedgerRow => ledger(home).find(row => row.version === version && !row.fresh_install)!;
 
 describe.skipIf(!HAVE_ADDON)('gbrain init --rust and the setup migrations', () => {
   test('exits 0, records each skipped step with its reason, and leaves 0.53.0 pending with no ledger entry', async () => {
@@ -87,15 +94,46 @@ describe.skipIf(!HAVE_ADDON)('gbrain init --rust and the setup migrations', () =
       const reasons = Object.fromEntries(rows.flatMap(row => row.phases.filter(p => p.reason).map(p => [`${row.version}:${p.name}`, `${p.status} ${p.reason}`])));
       expect(reasons).toEqual({
         '0.11.0:smoke': 'skipped rust_engine_runs_no_minion_worker',
-        '0.14.0:schema': 'skipped rust_store_max_stalled_default_is_5',
         '0.22.4:audit': 'skipped no_sources_registered',
-        '0.28.0:schema': 'skipped rust_store_keeps_takes_in_its_own_keyspace',
         '0.28.0:backfill': 'skipped no_pages_to_backfill',
       });
       expect(rows.map(row => `${row.version} ${row.status}`)).toEqual(['0.11.0 complete', '0.14.0 complete', '0.22.4 complete', '0.28.0 complete']);
       expect(ledger(home).some(row => row.version === '0.53.0')).toBe(false);
     } finally { rmSync(home, { recursive: true, force: true }); }
   }, 300_000);
+
+  test('the 0.14.0 row and the 0.28.0 schema phase are byte-identical to a new PGLite brain', async () => {
+    const rust = mkdtempSync('/var/tmp/gbrain-rust-init-same-');
+    const pglite = mkdtempSync('/var/tmp/gbrain-pglite-init-same-');
+    try {
+      expect((await gbrain(rust, ['init', '--rust', '--non-interactive', '--json'])).code).toBe(0);
+      expect((await gbrain(pglite, ['init', '--pglite', '--non-interactive', '--json'])).code).toBe(0);
+      expect(rowBytes(rust, setupRow(rust, '0.14.0'))).toBe(rowBytes(pglite, setupRow(pglite, '0.14.0')));
+      const schema = (home: string) => setupRow(home, '0.28.0').phases.find(p => p.name === 'schema')!;
+      expect(rowBytes(rust, schema(rust))).toBe(rowBytes(pglite, schema(pglite)));
+    } finally {
+      rmSync(rust, { recursive: true, force: true });
+      rmSync(pglite, { recursive: true, force: true });
+    }
+  }, 300_000);
+
+  test('apply-migrations after init defers 0.53.0 every run: exit 0, the same notice, no ledger row and no wedge', async () => {
+    const home = mkdtempSync('/var/tmp/gbrain-rust-init-defer-');
+    try {
+      const init = await gbrain(home, ['init', '--rust', '--non-interactive', '--json']);
+      expect(init.code).toBe(0);
+      expect(init.err).toContain(NOTICE);
+      const before = ledgerText(home);
+      for (let run = 1; run <= 4; run++) {
+        const r = await gbrain(home, ['apply-migrations', '--yes', '--no-autopilot-install']);
+        expect({ run, code: r.code, err: r.err }).toMatchObject({ run, code: 0 });
+        expect(r.err).toContain(NOTICE);
+        expect(`${r.out}${r.err}`).not.toContain('Applying migration v0.53.0');
+        expect(ledgerText(home)).toBe(before);
+      }
+      expect(ledger(home).some(row => row.version === '0.53.0')).toBe(false);
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  }, 600_000);
 
   test('any other failing setup migration still makes init exit 1', async () => {
     const home = mkdtempSync('/var/tmp/gbrain-rust-init-fresh-fail-');
