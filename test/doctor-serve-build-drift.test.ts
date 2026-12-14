@@ -13,6 +13,7 @@ import type { Check } from '../src/commands/doctor.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 import { DOCTOR_CHECK_REGISTRY } from '../src/commands/doctor/registry.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { LIST_HOST_CONSUMERS_SQL } from '../src/core/engine-sql/persistence-claims.ts';
 import { VERSION } from '../src/version.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -26,7 +27,9 @@ const row = (over: { kind?: string; pid?: number; version?: string; renewedAgoMs
   version: over.version ?? VERSION, boot_id: null, process_start: null, renewed_age_ms: String(over.renewedAgoMs ?? 2_000), age_ms: '25200000' });
 function stub(rows: unknown[], kind: 'postgres' | 'pglite' = 'postgres') {
   const sql: string[] = [];
-  const engine = { kind, executeRaw: async (statement: string) => { sql.push(statement); return rows; } } as unknown as BrainEngine;
+  // The host consumer list reads through its typed member (consumer-heartbeat.ts listHostConsumers).
+  const engine = { kind, executeRaw: async (statement: string) => { sql.push(statement); return rows; },
+    listHostConsumerRows: async () => { sql.push(LIST_HOST_CONSUMERS_SQL); return rows; } } as unknown as BrainEngine;
   return { engine, sql };
 }
 async function runEntry(engine: BrainEngine): Promise<Check> {

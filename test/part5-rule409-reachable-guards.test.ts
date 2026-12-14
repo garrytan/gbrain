@@ -96,11 +96,13 @@ describe.skipIf(!requested)('Rule409 reachable historical boundaries', () => {
     await expectRefusal(() => readHeldConcepts(rust.engine, true), 'readHeldConceptRows');
     expect((await probedReadiness(rust.engine, { cache: createReadinessCache() })).filter(e => e.capability !== 'facts_drain')).toEqual((await probedReadiness(pglite, { cache: createReadinessCache() })).filter(e => e.capability !== 'facts_drain'));
     // Writer status reads its versions through the typed listWriterVersions now (EMBER-journal-11). With no host identity
-    // (an empty home, so no earlier test's host.json answers) an empty brain lists none; with one, the status stops first
-    // at the host consumer list (listHostConsumers' raw read, another lane's member). Last: the host id stays on the engine.
+    // (an empty home, so no earlier test's host.json answers) an empty brain lists none; with one, the host consumer list
+    // answers [] (listHostConsumerRows: the Rust store keeps no consumer rows) and the whole report resolves: an empty brain
+    // has no worktree, so the owner-activity read (owner-activity.ts, still raw SQL) never runs. Last: the host id stays.
     await withEnv({ GBRAIN_HOME: mkdtempSync(join(tmpdir(), 'rule409-writer-status-')) }, async () =>
       expect(((await runPersistenceAdministration(rust.engine, 'writer_status', {})) as { writer_versions: unknown }).writer_versions).toEqual([]));
     setEngineHostId(rust.engine, HOST);
-    await expectRefusal(() => runPersistenceAdministration(rust.engine, 'writer_status', {}), 'executeRaw');
+    const status = await runPersistenceAdministration(rust.engine, 'writer_status', {}) as { host: { consumers: unknown }; worktrees: unknown; writer_versions: unknown };
+    expect({ consumers: status.host.consumers, worktrees: status.worktrees, versions: status.writer_versions }).toEqual({ consumers: [], worktrees: [], versions: [] });
   }, 60_000);
 });

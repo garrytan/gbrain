@@ -32,6 +32,7 @@ import { readStalledCatchups } from '../../src/core/persistence/effect-catchup.t
 import { readParkedGroups } from '../../src/core/persistence/parked-groups.ts';
 import { listBlockingEffects } from '../../src/core/persistence/blocking-effects.ts';
 import { listWriterVersions } from '../../src/core/persistence/writer-versions.ts';
+import { ownerActivity } from '../../src/core/persistence/owner-activity.ts';
 import { runPersistenceAdministration } from '../../src/core/persistence/administration.ts';
 import { setEngineHostId } from '../../src/core/persistence/identity.ts';
 import { parityArms, rustArmTally } from './harness.ts';
@@ -294,8 +295,11 @@ describe('engine parity: C1 writer status reads', () => {
 
   // The command's whole report: the SQL arms read the same seeded brain and report it the same way, with its keys in the same order.
   // Its Rust arm stops on a typed refusal: reads outside this lane are not typed on the journal yet. The host consumers
-  // (consumer-heartbeat.ts listHostConsumers) refuse uncaught; the owner activity, the source movement and the retired-marker
-  // cleanup refuse inside catches. When they are typed, drop the `requires` line and the case is equal there too.
+  // are served (listHostConsumerRows answers [] there: the store keeps no consumer rows), so the report now returns, but
+  // the owner activity of each worktree (owner-activity.ts ownerActivity, raw SQL) refuses inside readWriterDiagnostics'
+  // catch and reports owner_live null ("unread"); PGLite and Postgres report false. The case then reads the owner
+  // activity on its own, which ends on that typed refusal uncaught. When it is typed, drop the `requires` line and the
+  // extra read, and the case is equal there too.
   parityTest('writer status reports the same bindings, queue, effects, versions and onboarding on every arm', {
     methods: ['readWriterDiagnosticRows', 'readWriterStatusRows', 'listOnboardingSources', 'listBlockingEffectRows', 'listActiveWorktreeRefreshRows',
       'listStalledCatchupRows', 'listParkedGroupRows', 'listWriterVersions', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest',
@@ -310,6 +314,9 @@ describe('engine parity: C1 writer status reads', () => {
     await seedHostBinding(engine, worktree, HOST, '/var/tmp/c1ws-status-root');
     await admitWithEffects(engine, 'c1000000-0000-4000-8000-00000000d0d1', [{ kind: 'git', data: { relative_path: 'notes/a.md', head_pin: 'abc' } }], 'c1000000-0000-4000-8000-00000000d0e5');
     const report = await runPersistenceAdministration(engine, 'writer_status', { source_id: 'default' }) as Record<string, unknown>;
+    const worktrees = report.worktrees as Array<{ id: string; owner_live: unknown }>;
+    expect(worktrees.map(w => w.id)).toEqual([worktree]);
+    if (worktrees.some(w => w.owner_live === null)) await ownerActivity(engine, worktrees.map(w => w.id));
     const brain = String(report.brain_id);
     const names = new Map([[worktree, 'W'], [HOST, 'HOST'], [WRITER, 'WRITER'], [incarnation, 'INC'], [brain, 'BRAIN']]);
     const { admin_state: adminState, sampled_at: _sampled, ...rest } = report;

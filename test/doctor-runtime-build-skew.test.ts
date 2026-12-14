@@ -16,6 +16,7 @@ import { jobChildBuildVerdict, CHILD_READINESS_PROTOCOL_VERSION } from '../src/c
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { LIST_HOST_CONSUMERS_SQL } from '../src/core/engine-sql/persistence-claims.ts';
 import { VERSION } from '../src/version.ts';
 import { consumerIdentity } from '../src/core/persistence/consumer-heartbeat.ts';
 
@@ -40,7 +41,9 @@ function stub(heartbeats: unknown[], children: Array<{ id: number; line: string 
   const engine = { kind: 'postgres', executeRaw: async (statement: string) => {
     sql.push(statement);
     return statement.includes('persistence_consumers') ? heartbeats : statement.includes('minion_jobs') ? children : [];
-  } } as unknown as BrainEngine;
+  },
+  // The host consumer list reads through its typed member (consumer-heartbeat.ts listHostConsumers).
+  listHostConsumerRows: async () => { sql.push(LIST_HOST_CONSUMERS_SQL); return heartbeats; } } as unknown as BrainEngine;
   return { engine, sql };
 }
 function sources(over: Partial<{ workers: Array<{ pid: number; version?: string; install_root?: string | null }>; supervisor: { pid: number; version: string | null; install_root: string | null } | null; installed: string | null }> = {}): RuntimeBuildSources {

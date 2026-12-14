@@ -155,10 +155,10 @@ function listed(row: RawRow, self: ConsumerProcessIdentity): ListedConsumer {
     self: row.pid === self.pid && row.nonce === self.nonce };
 }
 
-/** Every consumer row of `hostId`, oldest first, with liveness on the database clock. Empty on PGLite. */
-export async function listHostConsumers(engine: SqlEngine & Partial<Pick<BrainEngine, 'kind'>>, hostId: string, opts: { signal?: AbortSignal } = {}): Promise<ListedConsumer[]> {
+/** Every consumer row of `hostId`, oldest first, with liveness on the database clock. Empty on PGLite and on Rust (the store keeps no consumer rows). */
+export async function listHostConsumers(engine: Pick<BrainEngine, 'listHostConsumerRows'> & Partial<Pick<BrainEngine, 'kind'>>, hostId: string, opts: { signal?: AbortSignal } = {}): Promise<ListedConsumer[]> {
   if (engine.kind === 'pglite') return [];
-  const rows = await engine.executeRaw<RawRow>(`SELECT ${ROW_COLUMNS} FROM persistence_consumers WHERE host_id=$1::uuid ORDER BY started_at,pid`, [hostId], { signal: opts.signal });
+  const rows = await engine.listHostConsumerRows(hostId, { signal: opts.signal }) as RawRow[];
   const self = consumerIdentity();
   return rows.map(row => listed(row, self));
 }

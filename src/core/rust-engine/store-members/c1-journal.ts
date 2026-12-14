@@ -2,7 +2,7 @@
  * The Rust store adapters for the persistence journal a local `remember` reaches before it admits a request (the
  * journal's limit config rows and its counter rows), a `put_pages` batch reads (its child requests), the release of a claim that never began to publish, and the checks
  * and locks a publication takes before it writes. Each native store member is in gbrain-store; these adapters
- * expose them.
+ * expose them. listHostConsumerRows is the one adapter here with no native member (see its comment).
  *
  * Export only BrainEngine members from this file, each named after the member it serves: index.ts spreads the whole
  * module into STORE_MEMBERS, so every export is served. Helpers stay unexported.
@@ -106,3 +106,10 @@ export const startWriteRequestPublication: Member<'startWriteRequestPublication'
   return requestRow<WriteRequest>(await storeCall({ member: 'startWriteRequestPublication' },
     () => brain.publicationJournalWrite({ kind: 'publication_started', id: key })));
 };
+
+/**
+ * `[]` with no store or native call: the Rust store never writes a `persistence_consumers` row. `renewConsumerRow`
+ * writes nothing there (rust/crates/gbrain-store/src/persistence/housekeeping.rs:6) and the table stays empty
+ * (rust/crates/gbrain-store/src/persistence/worktree_admission.rs:12), so no host has a consumer row to list.
+ */
+export const listHostConsumerRows: Member<'listHostConsumerRows'> = () => Promise.resolve([]);

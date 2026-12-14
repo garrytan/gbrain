@@ -1074,7 +1074,7 @@ chargeTransientInterruption	lane_claim_direct	yes	2	no	yes	yes	serves
 readWriteWatermarkRow	source_watermarks_direct	yes	3	no	yes	yes	serves
 readSourceCheckoutRoot	source_watermarks_direct	yes	5	no	yes	yes	serves
 readUnembeddedPageSummary	source_watermarks_direct	yes	4	no	yes	yes	serves
-listHostConsumerRows	source_watermarks_direct	yes	3	no	yes	yes	refuses:persistence_journal
+listHostConsumerRows	source_watermarks_direct	yes	3	no	yes	yes	serves
 insertWriteRequestGroup	source_watermarks_direct	yes	27	no	yes	yes	serves
 expireStaleWriteClaims	claim_lifecycle_direct	yes	4	no	yes	yes	serves
 hasClaimableWrite	claim_lifecycle_direct	yes	4	no	yes	yes	serves
