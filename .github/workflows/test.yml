@@ -849,14 +849,15 @@ jobs:
   # operation, command, flag, error code, doctor check, caller or route without its
   # reviewed entry, or changes a golden (scripts/ci-census-tests.sh prints them; the
   # crew runs the same command by hand). No aggregate, merge rule or reuse check
-  # reads it. Two shards of about 175 s of mined weight each on 2 vCPUs, like one
-  # of the two unit shards a 4-vCPU test runner packs.
+  # reads it. Six timing-balanced shards (~112 s of mined weight each on 2 vCPUs
+  # across ~203 files / ~674 s total mined weight, above the ~83 s single-file
+  # floor) keep PR census off the cheap-tier critical path.
   # Event parity (docs/ci-event-parity.md#enumeration-and-census-tests): pull
   # requests only, and not on a doc-only diff. Every full run (the full-ci
   # dispatch, every push to master, the nightly schedule) runs these files in the
   # unit shards.
   enumeration-census-tests:
-    name: enumeration and census tests (${{ matrix.shard }}/2)
+    name: enumeration and census tests (${{ matrix.shard }}/6)
     needs: [changes, dynamic-ci]
     if: ${{ !cancelled() && needs.dynamic-ci.outputs.enumeration-census-tests != 'false' && needs.changes.result == 'success' && (github.event_name == 'pull_request' && needs.changes.outputs.census != 'skip') }}
     runs-on: ubicloud-standard-2-ubuntu-2404
@@ -864,7 +865,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -896,11 +897,11 @@ jobs:
         with:
           name: shard-weights
           path: ${{ runner.temp }}/shard-weights
-      - name: Run shard ${{ matrix.shard }} of 2
+      - name: Run shard ${{ matrix.shard }} of 6
         timeout-minutes: 10
         env:
           GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
-        run: bash scripts/ci-census-tests.sh --run ${{ matrix.shard }} 2
+        run: bash scripts/ci-census-tests.sh --run ${{ matrix.shard }} 6
 
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): full profile only. A
   # pull request runs the cheap tier; this job runs in the full-ci dispatch on its
@@ -1456,12 +1457,14 @@ jobs:
         continue-on-error: true
         with:
           fetch-depth: 0  # diff gate needs origin/master; baseline gate reads git show origin/master:
+          filter: tree:0
       - name: Check out again after a stalled first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         timeout-minutes: 6
         with:
           fetch-depth: 0  # diff gate needs origin/master; baseline gate reads git show origin/master:
+          filter: tree:0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
