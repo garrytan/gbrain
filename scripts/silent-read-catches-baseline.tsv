@@ -645,7 +645,6 @@ src/core/backfill-effective-date.ts#setCheckpoint	capability_refusal_swallowed	1
 src/core/backfill-effective-date.ts#setCheckpoint	catch_empty	1
 src/core/backfill-registry.ts#emotionalWeightBackfill>compute	promise_catch_empty	1
 src/core/backoff.ts#getMemoryUsage	catch_empty	1
-src/core/backup/coverage.ts#brainMaturity	capability_refusal_swallowed	1
 src/core/backup/coverage.ts#computeBackupCoverage	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
 src/core/backup/coverage.ts#computeBackupCoverage	promise_catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
 src/core/backup/coverage.ts#countLivePages	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
