@@ -49,6 +49,7 @@ import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
+import { RUST_EMBEDDING_UPGRADE_UNAVAILABLE } from '../src/core/readiness.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
@@ -143,9 +144,15 @@ function normalizeStdout(stdout: string, paths: Array<[string, string]>): Normal
 
 const pathsOf = (brain: Brain): Array<[string, string]> => [[brain.db, '<db>'], [brain.home, '<home>'], [root, '<root>']];
 
-/** Clock-decayed fractions may differ by one part in a million; the count must match. */
+/**
+ * Clock-decayed fractions may differ by one part in a thousand; the count must match. Each fraction decays with the age
+ * of a page stamp, and the two brains import in two processes side by side: an import that also runs link and timeline
+ * extraction writes its page stamps up to a few seconds after the other brain's, and over the seconds between import and
+ * command that skew moves a fraction by a few parts in a hundred thousand. The rank order and every other byte still
+ * compare exactly.
+ */
 function decayedAgree(a: number[], b: number[]): boolean {
-  return a.length === b.length && a.every((x, i) => Math.abs(x - b[i]!) <= 1e-6 * Math.max(Math.abs(x), Math.abs(b[i]!)));
+  return a.length === b.length && a.every((x, i) => Math.abs(x - b[i]!) <= 1e-3 * Math.max(Math.abs(x), Math.abs(b[i]!)));
 }
 
 /** A report of the first differing byte offset with both snippets, or '' when the two texts are identical. */
@@ -160,6 +167,33 @@ function firstByteDifference(want: string, got: string): string {
 /** stdout parsed as JSON, or undefined when it is not JSON. */
 function parseJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
+}
+
+/** What the embeddings readiness fix becomes in a compared whoami stdout: each engine words that fix on purpose (src/core/readiness.ts rustEnablement). */
+const ENGINE_EMBEDDING_FIX = '<engine-specific embedding fix>';
+
+/**
+ * `whoami --json` stdout with the embeddings readiness `fix` set aside. The two engines name different fixes on
+ * purpose: PGLite's names `gbrain init --force --embedding-model …` for its database file, which would not change a Rust
+ * brain, so the Rust brain names no command and says the upgrade is not available yet. The rest of the stdout must stay
+ * byte-identical, so the text is re-serialised only after checking that the CLI's own bytes are the standard two-space
+ * JSON form that re-serialising reproduces.
+ */
+function setAsideEmbeddingFix(stdout: string): { text: string; fix: Record<string, unknown> | null } {
+  const body = parseJson(stdout) as { readiness?: Array<{ capability?: string; fix?: Record<string, unknown> }> } | undefined;
+  if (!body || `${JSON.stringify(body, null, 2)}\n` !== stdout) return { text: stdout, fix: null };
+  const entry = body.readiness?.find((r) => r.capability === 'embeddings' && r.fix);
+  if (!entry) return { text: stdout, fix: null };
+  const fix = entry.fix!;
+  (entry as { fix: unknown }).fix = ENGINE_EMBEDDING_FIX;
+  return { text: `${JSON.stringify(body, null, 2)}\n`, fix };
+}
+
+/** The Rust brain's embeddings fix is the named "not available yet" refusal, with no command to run. */
+function expectRustEmbeddingFix(fix: Record<string, unknown> | null): void {
+  expect(fix).not.toBeNull();
+  expect({ argv: fix!.argv, consent: fix!.consent, requires_exclusive: fix!.requires_exclusive }).toEqual({ argv: undefined, consent: [], requires_exclusive: false });
+  expect(String(fix!.why)).toStartWith(RUST_EMBEDDING_UPGRADE_UNAVAILABLE);
 }
 
 /** The member a typed `engine_capability_missing` refusal names, or null when the output is not that refusal. */
@@ -303,8 +337,12 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       }
       const ref = useMirror ? await cli(brains.mirror, args) : pg;
       const refBrain = useMirror ? brains.mirror : brains.pglite;
-      const want = normalizeStdout(ref.stdout, pathsOf(refBrain));
-      const got = normalizeStdout(rust.stdout, pathsOf(brains.rust));
+      const whoami = args[0] === 'whoami';
+      const refOut = whoami ? setAsideEmbeddingFix(ref.stdout) : { text: ref.stdout, fix: null };
+      const rustOut = whoami ? setAsideEmbeddingFix(rust.stdout) : { text: rust.stdout, fix: null };
+      if (whoami && rustOut.fix) expectRustEmbeddingFix(rustOut.fix);
+      const want = normalizeStdout(refOut.text, pathsOf(refBrain));
+      const got = normalizeStdout(rustOut.text, pathsOf(brains.rust));
       const difference = firstByteDifference(want.text, got.text);
       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
@@ -410,7 +448,8 @@ async function seedRust(db: string, seed: SharedSeed): Promise<void> {
 
 /**
  * `whoami --json` on a Rust brain prints the same bytes as on a PGLite brain holding the same members, tokens and
- * sign-in apps, for `shared` false and true. Each brain's own temp path is the only text replaced.
+ * sign-in apps, for `shared` false and true. Each brain's own temp path is replaced, and the embeddings readiness fix is
+ * set aside (`setAsideEmbeddingFix`) and checked to be the Rust brain's named refusal.
  */
 describe.skipIf(!HAVE_ADDON)('whoami on a Rust brain reports shared exactly as PGLite does', () => {
   let sharedRoot = '';
@@ -432,8 +471,10 @@ describe.skipIf(!HAVE_ADDON)('whoami on a Rust brain reports shared exactly as P
         const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
         expect(pgRun.exitCode).toBe(0);
         expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
-        const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
-        expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
+        const rustOut = setAsideEmbeddingFix(rustRun.stdout);
+        expectRustEmbeddingFix(rustOut.fix);
+        const bytes = (stdout: string, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), stdout);
+        expect({ exitCode: rustRun.exitCode, stdout: bytes(rustOut.text, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(setAsideEmbeddingFix(pgRun.stdout).text, pg) });
       } finally {
         root = prev;
       }
