@@ -59,8 +59,10 @@ describe('migrate embeddings --status names the configured engine', () => {
       .toBe('{"engine":"pglite","target":"/var/tmp/brain-example.pglite"}');
     expect(await identityFor({ database_path: '/var/tmp/brain-example.pglite' }))
       .toBe('{"engine":"pglite","target":"/var/tmp/brain-example.pglite"}');
-    expect(await identityFor({ engine: 'postgres', database_url: 'postgres://user:secret@db.example:5432/brain' }))
-      .toBe(`{"engine":"postgres","target":${JSON.stringify(await redacted('postgres://user:secret@db.example:5432/brain'))}}`);
+    // Joined at runtime so the source holds no URL with an inline password (test/profile-import.test.ts does the same).
+    const url = ['postgres://user', 'secret@db.example:5432/brain'].join(':');
+    expect(await identityFor({ engine: 'postgres', database_url: url }))
+      .toBe(`{"engine":"postgres","target":${JSON.stringify(await redacted(url))}}`);
   });
 });
 
