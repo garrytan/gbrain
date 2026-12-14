@@ -3,31 +3,17 @@
 //! `~*` and `ILIKE`, as PGLite (PostgreSQL 18.6, libc provider, ctype `C.UTF-8`, TimeZone UTC)
 //! evaluates them (rust/docs/store/cli-reads-ops.md, "Text semantics").
 
-use super::pg_case::CASE_MAP;
 use crate::env::iso;
+use crate::pg_case::case_entry;
+#[cfg(test)]
+pub(crate) use crate::pg_case::lower_char;
+pub(crate) use crate::pg_case::pg_lower;
 use serde_json::{Map, Value};
-
-fn case_entry(c: char) -> Option<(char, char)> {
-    let cp = c as u32;
-    let i = CASE_MAP.binary_search_by_key(&cp, |e| e.0).ok()?;
-    let (_, lower, upper) = CASE_MAP[i];
-    Some((char::from_u32(lower)?, char::from_u32(upper)?))
-}
-
-/// `lower(chr(c))`: one character, from PGLite's table.
-pub(crate) fn lower_char(c: char) -> char {
-    case_entry(c).map_or(c, |e| e.0)
-}
 
 /// `upper(chr(c))`: one character, from PGLite's table.
 #[cfg(test)]
 pub(crate) fn upper_char(c: char) -> char {
     case_entry(c).map_or(c, |e| e.1)
-}
-
-/// `lower(text)`: every character mapped on its own (the libc provider has no multi-character mappings).
-pub(crate) fn pg_lower(text: &str) -> String {
-    text.chars().map(lower_char).collect()
 }
 
 /// `btrim(text)`: strips the space character (U+0020) only, never other whitespace.

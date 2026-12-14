@@ -48,7 +48,7 @@ module needs a row there; the check fails until it has one.
 
 | Domain | Owns | Modules |
 |---|---|---|
-| core | The storage substrate: the `Kv` trait and its redb, fjall and OCC backends, key layout and keyspace catalog, errors, time and ids (`Env`), store format, jsonb helpers, transactions, the write journal, config, snapshots, verify, and the three page hooks. After the split it also holds `StoreCore` (below). | `(root)`, `commit_profile`, `config`, `env`, `error`, `fingerprint_fixture`, `fjall_kv`, `format`, `journal`, `jsonb_exact`, `jsonb`, `keyed_index`, `keys`, `keyspaces`, `kv`, `occ_kv`, `page_columns`, `page_index`, `page_projection`, `pg_input`, `redb_kv`, `relations`, `snapshot`, `swap_fence`, `test_support`, `transactions`, `verify`, `write_watch` |
+| core | The storage substrate: the `Kv` trait and its redb, fjall and OCC backends, key layout and keyspace catalog, errors, time and ids (`Env`), store format, jsonb helpers, transactions, the write journal, config, snapshots, verify, and the three page hooks. After the split it also holds `StoreCore` (below). | `(root)`, `commit_profile`, `config`, `env`, `error`, `fingerprint_fixture`, `fjall_kv`, `format`, `journal`, `jsonb_exact`, `jsonb`, `keyed_index`, `keys`, `keyspaces`, `kv`, `occ_kv`, `page_columns`, `page_index`, `page_projection`, `pg_case`, `pg_input`, `redb_kv`, `relations`, `snapshot`, `swap_fence`, `test_support`, `transactions`, `verify`, `write_watch` |
 | pages | Pages and the sources they live in: page records, segmented bodies, aliases and renames, versions and withdrawals, raw files, derived generations, extraction state, salience, the page write guards, list reads, and the delete cascade lists. | `alias_fanout_reads`, `aliases`, `cascade`, `cycle_window`, `derivation_walks`, `extract_bookkeeping`, `extraction`, `field_usage`, `generations`, `label_door`, `large_page`, `list_reads`, `meeting_pages`, `moved_page_reads`, `page_body`, `page_extraction_state`, `page_mutation_reads`, `page_ops`, `page_withdrawals`, `pages`, `purge_version_bodies`, `raw_files`, `reason_tombstones`, `salience`, `schema_detect`, `slug_spelling_repair`, `slug_spellings`, `source_cr_mode`, `sources`, `version_prune`, `write_guards`, `write_misc` |
 | access | Who may read and write: trust tiers and write provenance, the write gate, access rules, policies and members, owner-only sources and marks, guest data, the secret store, shared skills, and write receipts and attribution. | `access_flag`, `access_key_split`, `access_member_links`, `access_members`, `access_migrations`, `access_policy`, `access_read_log`, `access_rules`, `federation_exposure`, `guest_marks`, `guest_promotions`, `guest_sources`, `owner_only_marks`, `owner_only`, `page_visibility`, `read_shared`, `secret_store`, `shared_skill_catalog`, `shared_skill_members`, `shared_skill_publication`, `trust`, `write_attribution`, `write_receipt`, `write_scope`, `write_trust` |
 | links | The graph: links and graph reads, derived links, edge proposals, code edges, mentions, entity identities and identity reviews, wanted links. | `code_edges`, `edge_proposals`, `entity_identities`, `file_claims`, `identity_auto`, `identity_reviews`, `link_queries`, `link_slug_reads`, `links`, `mention_state`, `remote_links`, `wanted_links` |
@@ -86,15 +86,15 @@ graph TD
 ## 4. Today's cross-domain imports
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
-allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **682 module pairs** with
-**8,972 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **681 module pairs** with
+**8,909 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
 | From \ to | pages | access | links | search | facts | sync | ops |
 |---|---|---|---|---|---|---|---|
 | core | **21** | **9** | **2** | **10** | **1** | **2** | **5** |
-| pages | · | **33** | **21** | **20** | **30** | **2** | **20** |
+| pages | · | **33** | **21** | **20** | **30** | **2** | **19** |
 | access | 35 | · | **7** | **3** | **22** | **2** | **16** |
 | links | 27 | 1 | · | **5** | **13** | **1** | **6** |
 | search | 29 | 6 | **3** | · | **10** | **1** | **1** |
@@ -105,17 +105,17 @@ import-site totals differ from the old lexical count without a runtime dependenc
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
 | Allowed direction | 384 | 6,487 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
-| Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
+| Against the order, the importer is in `core` | 50 | 323 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
-| Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 189 | 1,882 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, only pure Postgres-semantics helpers (and types) imported | 25 | 90 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
+| Against the order, other functions imported | 189 | 1,842 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
 
 ### 4.1 The patterns behind the back edges
 
-Most of the 298 pairs against the order follow four patterns. The split step for a domain
+Most of the 297 pairs against the order follow four patterns. The split step for a domain
 fixes the pattern once rather than pair by pair.
 
 - **Delete cascade.** `cascade` names every family a page or source delete removes, so it
@@ -372,7 +372,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `(root)` | `persistence` | 1 | `persistence::projection_queue::compact_format_2_jobs` | facade (wiring) |
-| `fingerprint_fixture` | `cli_reads` | 4 (test) | `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::lower_char` | facade tests |
+| `fingerprint_fixture` | `cli_reads` | 2 (test) | `cli_reads::pg_text::is_pg_space` | facade tests |
 | `journal` | `persistence` | 2 | `persistence::fill_request_columns`, `persistence::guard_deferred_transition` | facade (wiring) |
 | `jsonb_exact` | `cli_reads` | 61 |  | facade (wiring) |
 | `page_projection` | `persistence` | 1 | `persistence::queue_page_projection` | facade (wiring) |
@@ -508,24 +508,23 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `generations` | `seed` | 1 | `seed::raise_counter` | facade (call moves up) |
 | `list_reads` | `import_members` | 2 (test) | `import_members::PageOriginRefresh` | facade tests |
 
-### pages → ops (20 module pairs, against the target order)
+### pages → ops (19 module pairs, against the target order)
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
 | `cascade` | `eval_capture` | 1 | `eval_capture::calibration_profiles::remove_source_rows` | facade (call moves up) |
 | `cascade` | `persistence` | 1 | `persistence::remove_notifier_source_rows` | facade (call moves up) |
 | `cascade` | `volunteer_events` | 3 | `volunteer_events::VolunteerEventInput`, `volunteer_events::remove_source_rows` | facade (call moves up) |
-| `generations` | `cli_reads` | 26 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_jsonb`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower`, +1 | facade (call moves up) |
+| `generations` | `cli_reads` | 24 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_jsonb`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::timestamptz_text` | facade (call moves up) |
 | `generations` | `telemetry` | 1 | `telemetry::pg_timestamptz_text` | facade (call moves up) |
-| `list_reads` | `cli_reads` | 16 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
-| `meeting_pages` | `cli_reads` | 13 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
-| `page_body` | `cli_reads` | 11 | `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
+| `list_reads` | `cli_reads` | 13 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::timestamptz_text` | facade (call moves up) |
+| `meeting_pages` | `cli_reads` | 6 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
+| `page_body` | `cli_reads` | 3 | `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
 | `page_body` | `persistence` | 1 (test) | `persistence::WriteRequestInsert` | facade tests |
-| `page_ops` | `cli_reads` | 6 | `cli_reads::pg_text::pg_lower`, `cli_reads::reads::retired` | facade (call moves up) |
+| `page_ops` | `cli_reads` | 3 | `cli_reads::reads::retired` | facade (call moves up) |
 | `page_ops` | `eval_capture` | 1 | `eval_capture::remove_retrieved_slugs` | facade (call moves up) |
 | `page_ops` | `persistence` | 4 | `persistence::identity_downgrade_open`, `persistence::list_op_checkpoint_records_in`, `persistence::origin_parked` | facade (call moves up) |
 | `page_ops` | `volunteer_events` | 1 | `volunteer_events::scrub_purged_slugs` | facade (call moves up) |
-| `purge_version_bodies` | `cli_reads` | 2 | `cli_reads::pg_text::pg_lower` | core (helper moves down) |
 | `sources` | `cli_reads` | 1 | `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
 | `sources` | `eval_capture` | 2 | `eval_capture::remove_source_retrieved_slugs` | facade (call moves up) |
 | `sources` | `jobs` | 1 | `jobs::remove_oauth_source_rows` | facade (call moves up) |
@@ -640,7 +639,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `shared_skill_publication` | `cli_reads` | 3 | `cli_reads::pg_text::jsonb_text` | core (helper moves down) |
 | `shared_skill_publication` | `jobs` | 1 | `jobs::cycle_lock_ids` | facade (call moves up) |
 | `shared_skill_publication` | `persistence` | 2 | `persistence::activation_blocker`, `persistence::pending_skill_revisions` | facade (call moves up) |
-| `trust` | `cli_reads` | 9 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
+| `trust` | `cli_reads` | 8 | `cli_reads::doctor_facts_trust::timeline_entries`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value` | facade (call moves up) |
 | `trust` | `eval_capture` | 2 | `eval_capture::decide_proposals::ReviewQueueOp` | core (type moves down) |
 | `trust` | `persistence` | 3 | `persistence::all_requests`, `persistence::parse_timestamptz` | facade (call moves up) |
 | `write_attribution` | `persistence` | 3 | `persistence::uuid_param` | facade (call moves up) |
@@ -726,10 +725,10 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 |---|---|---:|---|---|
 | `identity_reviews` | `cli_reads` | 5 | `cli_reads::entities::is_collapsed`, `cli_reads::pg_text::timestamptz_text` | facade (call moves up) |
 | `identity_reviews` | `persistence` | 1 | `persistence::projection_queue::parse_timestamptz` | facade (call moves up) |
-| `link_queries` | `cli_reads` | 10 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::pg_lower`, `cli_reads::pg_text::timestamptz_text` | core (helper moves down) |
+| `link_queries` | `cli_reads` | 7 | `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::timestamptz_text` | core (helper moves down) |
 | `link_queries` | `persistence` | 5 | `persistence::activation_started_us`, `persistence::queued_jobs` | facade (call moves up) |
 | `link_queries` | `stats` | 4 | `stats::EntityTypeFilter` | core (type moves down) |
-| `mention_state` | `cli_reads` | 2 | `cli_reads::pg_text::fm_value`, `cli_reads::pg_text::pg_lower` | core (helper moves down) |
+| `mention_state` | `cli_reads` | 1 | `cli_reads::pg_text::fm_value` | core (helper moves down) |
 
 ### search → pages (29 module pairs, allowed direction)
 
@@ -808,7 +807,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 
 | From module | To module | Sites | Imported items (first 4) | Lands in |
 |---|---|---:|---|---|
-| `keyword` | `cli_reads` | 14 | `cli_reads::pg_text::is_pg_space`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
+| `keyword` | `cli_reads` | 2 | `cli_reads::pg_text::is_pg_space` | facade (call moves up) |
 
 ### facts → pages (46 module pairs, allowed direction)
 
@@ -948,7 +947,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `dream_reads` | `persistence` | 3 | `persistence::parse_timestamptz` | facade (call moves up) |
 | `drift_conflicts` | `cli_reads` | 2 | `cli_reads::pg_text::fm_text` | core (helper moves down) |
 | `drift_conflicts` | `persistence` | 6 | `persistence::all_requests`, `persistence::extra_bool` | facade (call moves up) |
-| `facts` | `cli_reads` | 49 | `cli_reads::export::jsonb_timestamptz`, `cli_reads::pg_text::btrim`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
+| `facts` | `cli_reads` | 33 | `cli_reads::export::jsonb_timestamptz`, `cli_reads::pg_text::btrim`, `cli_reads::pg_text::jsonb_text`, `cli_reads::pg_text::timestamptz_text`, +1 | facade (call moves up) |
 | `facts` | `eval_capture` | 17 | `eval_capture::calibration_profiles::purge_probe_rows`, `eval_capture::count_retrieved_slug`, `eval_capture::decide_proposals::all_proposals` | facade (call moves up) |
 | `facts` | `jobs` | 13 | `jobs::AdmitSpec`, `jobs::CancelOpts`, `jobs::purge_probe_attachment_rows`, `jobs::purge_probe_inbox_rows` | facade (call moves up) |
 | `facts` | `persistence` | 45 |  | facade (call moves up) |
@@ -957,7 +956,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `facts` | `volunteer_events` | 2 | `volunteer_events::count_for_slug`, `volunteer_events::purge_probe_rows` | facade (call moves up) |
 | `memory_mutation_reads` | `cli_reads` | 4 | `cli_reads::pg_text::fm_text` | core (helper moves down) |
 | `session_state` | `persistence` | 3 | `persistence::parse_timestamptz` | facade (call moves up) |
-| `takes` | `cli_reads` | 12 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value`, `cli_reads::pg_text::pg_lower` | facade (call moves up) |
+| `takes` | `cli_reads` | 9 | `cli_reads::pg_text::btrim`, `cli_reads::pg_text::fm_text`, `cli_reads::pg_text::jsonb_value` | facade (call moves up) |
 | `takes` | `persistence` | 5 | `persistence::all_requests`, `persistence::projection_queue::parse_timestamptz`, `persistence::uuid_param` | facade (call moves up) |
 | `takes` | `telemetry` | 11 | `telemetry::parse_timestamp`, `telemetry::pg_timestamptz_text` | facade (call moves up) |
 
