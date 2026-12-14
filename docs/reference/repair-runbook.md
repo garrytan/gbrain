@@ -3299,9 +3299,12 @@ gbrain repair duplicate-facts --include-cross-entity            # also retire co
 gbrain repair duplicate-facts --apply --expect <hash> --yes
 ```
 
-A group is the active facts of one source, visibility and speaker whose text
-normalizes to the same fingerprint (the rule `forget` uses: case, punctuation
-and runs of whitespace do not matter). The row in a page's Facts table is kept (the
+A group is the active facts of one source, visibility, speaker and typed-claim
+observation key (canonical metric, value, unit, period and UTC date bucket, or
+per-row identity when undated) whose text normalizes to the same fingerprint
+(the rule `forget` uses: case, punctuation and runs of whitespace do not
+matter), so distinct typed observations that share normalized text are not
+grouped or retired as duplicates. The row in a page's Facts table is kept (the
 oldest one if several are), else the oldest row; every other copy gets
 `expired_at` and `superseded_by` pointing at it, so it leaves recall but is not
 deleted or withdrawn, and the claim can be saved again. Groups whose copies all

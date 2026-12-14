@@ -16,7 +16,7 @@ import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { ownedPageWithdrawalSubject, onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
-import { sameClaimSlot } from './typed-claim.ts';
+import { claimBucket, matchingClaimOrUntypedSql, sameClaimSlot, storedClaim } from './typed-claim.ts';
 
 export type FactCandidate = FactRow & { source_markdown_slug: string | null; row_num: number | null };
 export interface FactDecision { status: 'inserted' | 'duplicate' | 'superseded'; candidate: FactCandidate | null; }
@@ -143,13 +143,25 @@ export async function listSupersessionCandidates(engine: BrainEngine, sourceId: 
  * SQL-only, so publication can verify the semantic decision under its guard.
  * `lane` is the writer's `facts.source`: capture lanes never drop by cosine (#5888).
  */
-export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: { excludePrivate?: boolean; dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void } = {}): Promise<FactDecision> {
+export async function decideSingleFact(engine: BrainEngine, sourceId: string, input: SingleFactIntent, embedding: Float32Array | null, embeddingModel?: string | null, lane?: string | null, opts: {
+  excludePrivate?: boolean; excludeId?: number; preferId?: number; exactTrimmedText?: string;
+  dropOnly?: boolean; dedupVetoMode?: DedupVetoMode; onVeto?: (result: DedupVetoResult) => void;
+} = {}): Promise<FactDecision> {
+  const params: unknown[] = [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null];
+  let filters = '';
+  if (input.slot?.claim_metric) {
+    const targetBucket = claimBucket(input.slot.claim_period, input.slot.valid_from ?? new Date());
+    filters += matchingClaimOrUntypedSql(input.slot, targetBucket, params);
+  }
+  if (opts.excludeId !== undefined) filters += ` AND id <> $${params.push(opts.excludeId)}::bigint`;
+  if (opts.exactTrimmedText !== undefined) filters += ` AND btrim(fact) = $${params.push(opts.exactTrimmedText)}::text`;
+  const orderPrefer = opts.preferId !== undefined ? `(id = $${params.push(opts.preferId)}::bigint) DESC, ` : '';
   const [exact] = await engine.executeRaw<FactCandidate>(`SELECT * FROM facts WHERE source_id=$1
-    AND entity_slug IS NOT DISTINCT FROM $2 AND visibility=$3 AND expired_at IS NULL
+    AND entity_slug IS NOT DISTINCT FROM $2::text AND visibility=$3 AND expired_at IS NULL
     AND (valid_until IS NULL OR valid_until>now()) AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($4)
     AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)${opts.excludePrivate && !input.page_slug ? ` AND ${remoteProvenanceFloorSql('facts')}` : ''}
-    AND ${input.page_slug ? 'source_markdown_slug=$6' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}
-    ORDER BY id LIMIT 1`, [sourceId, input.entity_slug, input.visibility, input.fact, input.attributed_to ?? null, input.page_slug ?? null]);
+    AND ${input.page_slug ? 'source_markdown_slug=$6::text' : `($6::text IS NULL AND NOT ${onOwnedMemoryPageSql('facts')})`}${filters}
+    ORDER BY ${input.slot?.claim_metric ? '(claim_metric IS NULL) ASC, ' : ''}${orderPrefer}id ASC LIMIT 1`, params);
   if (exact) return { status: 'duplicate', candidate: { ...exact, id: Number(exact.id) } };
   if (embedding && input.entity_slug) {
     const candidates = await listSupersessionCandidates(engine, sourceId, input.entity_slug, input.fact, embedding, embeddingModel, undefined, input.attributed_to ?? null,
@@ -225,6 +237,11 @@ export async function replacementVisibility(engine: BrainEngine, sourceId: strin
   return target?.visibility === 'private' ? 'private' : defaulted;
 }
 
+export function isCaseOnlyDifference(a: string, b: string): boolean {
+  const x = a.trim().normalize('NFC'), y = b.trim().normalize('NFC');
+  return x !== y && x.toLowerCase() === y.toLowerCase();
+}
+
 /**
  * `remember.replaces`: the caller names the fact the new one replaces. Checked,
  * zero-model: the target must be an active fact in this source with the same
@@ -232,7 +249,8 @@ export async function replacementVisibility(engine: BrainEngine, sourceId: strin
  * duplicate. `lock` takes the target row lock inside the publishing transaction.
  */
 export async function decideReplacement(engine: BrainEngine, sourceId: string, input: SingleFactIntent, targetId: number,
-  opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null }): Promise<FactDecision> {
+  opts: { pageSlug: string; remote: boolean; lock?: boolean; excludePrivate?: boolean; slugPrefixes?: string[] | null;
+    explicitReplaces?: boolean; autoLink?: boolean; explicitValidFrom?: string | null; pageDate?: Date | null }): Promise<FactDecision> {
   // GST-359: a member's write may replace a fact on its own member page (the page this write goes to), private or not.
   const ownPage = input.page_slug && input.page_slug === opts.pageSlug ? input.page_slug : null;
   const notFound = () => verbError('not_found', `No fact with id "${targetId}" to replace.`,
@@ -271,8 +289,18 @@ export async function decideReplacement(engine: BrainEngine, sourceId: string, i
     throw verbError('invalid_params', `replaces_cross_page: fact #${targetId} lives on page ${candidate.source_markdown_slug}${derived ? ', extracted from that conversation page' : ''}.`,
       derived ? replacesDerivedSuggestion(sourceId, candidate.source_markdown_slug) : 'Forget the old fact, then remember the new one.');
   }
-  const exact = await decideSingleFact(engine, sourceId, input, null, undefined, undefined, { excludePrivate: opts.excludePrivate });
+  let destination = input;
+  if (opts.autoLink) {
+    const claim = input.slot ?? storedClaim(candidate);
+    if (claim) destination = { ...input, slot: { ...claim, valid_from: opts.explicitValidFrom ?? candidate.valid_from ?? opts.pageDate ?? null } };
+  }
+  const caseEdit = opts.explicitReplaces === true && isCaseOnlyDifference(candidate.fact, input.fact);
+  const exact = await decideSingleFact(engine, sourceId, destination, null, undefined, undefined, {
+    excludePrivate: opts.excludePrivate,
+    ...(caseEdit ? { excludeId: candidate.id, exactTrimmedText: input.fact.trim() } : !opts.autoLink ? { preferId: candidate.id } : {}),
+  });
   if (exact.status === 'duplicate') {
+    if (opts.autoLink) return exact;
     if (exact.candidate!.id === candidate.id) return { status: 'duplicate', candidate };
     throw verbError('invalid_params', `replaces_duplicate: an active fact (#${exact.candidate!.id}) already states this claim.`,
       `Forget fact #${targetId} if it is no longer true; the existing fact #${exact.candidate!.id} already says the new claim.`);

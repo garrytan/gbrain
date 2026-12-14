@@ -60,6 +60,11 @@ is needed. A call that carries a guest attribution cannot read or resume any rec
 `caller` (the agent), `owner` (you, at your own terminal), or `host_operator` (whoever runs the brain host, when
 a remote connection cannot clear the problem itself).
 
+If the corrected text is a duplicate of the named fact, `effect.fact` is
+`unchanged` and there is no `new_fact_id`. The rule can still become active.
+A change in capitalization alone, such as `8 Mb/s` to `8 MB/s`, counts as a
+replacement and gets a new fact ID.
+
 ## Who may correct what
 
 - **You, at your own terminal** (`gbrain correct` with no agent marker in the environment): you type a short code,

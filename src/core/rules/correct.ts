@@ -58,7 +58,7 @@ const RETRYABLE = new Set(['write_pending', 'commit_lock_busy', 'owner_unavailab
 const REFUSED_AT_START = new Set(['permission_denied', 'scope_denied', 'insufficient_scope', 'writer_registration_required', 'source_changed', 'rule_owner_only', 'rule_exists']);
 
 /** `already`: the fact was withdrawn or superseded by another write before this correction's own withdrawal. */
-interface StepRecord { state: 'started' | 'committed' | 'pending'; request_id: string; revision?: string; fact_id?: string; contested?: boolean; already?: true; principal?: Principal; attempt?: number }
+interface StepRecord { state: 'started' | 'committed' | 'pending'; request_id: string; revision?: string; fact_id?: string; contested?: boolean; already?: true; unchanged?: true; principal?: Principal; attempt?: number }
 /** Write states that ended without committing: a step retried after one submits under a new request id, never replaying it. */
 const ENDED_UNCOMMITTED = new Set(['conflict', 'failed', 'cancelled']);
 
@@ -298,20 +298,34 @@ export function nextFor(r: CorrectReceipt, remote: boolean): CorrectNext | null 
 
 export function receiptView(r: CorrectReceipt, remote: boolean): Record<string, unknown> {
   const done = (s: CorrectStep) => r.steps[s]?.state === 'committed';
+  const fact = r.steps.fact;
+  const factEffect = r.fact.action === 'none' ? 'unchanged'
+    : !done('fact') ? (fact?.state === 'pending' ? 'pending' : 'unchanged')
+    : fact?.already ? 'already_withdrawn' : fact?.contested ? 'contested' : fact?.unchanged ? 'unchanged'
+    : r.fact.action === 'replace' ? 'replaced' : 'withdrawn';
   return {
     receipt_id: r.receipt_id, state: r.state, ...(r.step && r.state !== 'committed' ? { step: r.step } : {}),
     rule_id: ruleIdOf(r.rule.slug), scope: r.rule.scope,
     revision: r.steps.activate?.revision ?? r.steps.rule?.revision ?? null,
     effect: {
       rule: done('activate') ? 'active' : done('rule') ? 'proposed' : 'none',
-      fact: r.fact.action === 'none' ? 'unchanged' : done('fact') ? (r.steps.fact?.already ? 'already_withdrawn' : r.steps.fact?.contested ? 'contested' : r.fact.action === 'replace' ? 'replaced' : 'withdrawn') : r.steps.fact?.state === 'pending' ? 'pending' : 'unchanged',
-      ...(r.steps.fact?.fact_id ? { new_fact_id: r.steps.fact.fact_id } : {}),
+      fact: factEffect,
+      ...(fact?.fact_id && !fact.unchanged ? { new_fact_id: fact.fact_id } : {}),
       standing: done('activate') && r.confirmed,
     },
     confirmed: r.confirmed,
     ...(r.error ? { error: r.error } : {}),
     next: nextFor(r, remote),
   };
+}
+
+function recordFactResult(r: CorrectReceipt, result: Record<string, unknown>): void {
+  const step = r.steps.fact!;
+  if (r.fact.action === 'replace' && result.status === 'duplicate') {
+    step.unchanged = true;
+    delete step.fact_id;
+  } else if (result.id != null) step.fact_id = String(result.id);
+  if (result.contested) step.contested = true;
 }
 
 async function pageRevision(engine: BrainEngine, slug: string, sourceId: string): Promise<string | null> {
@@ -412,9 +426,7 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
         const gone = tried && r.fact.action === 'withdraw' && own?.state !== 'committed' && !!(await readForgetTarget(engine, Number(r.fact.id), r.source_id, false, false))?.expired_at;
         if (gone) r.steps.fact!.already = true;
         if (own?.state === 'committed') {
-          const done = throwIfHeld(writeResponse(own));
-          if (done.id !== undefined && done.id !== null) r.steps.fact!.fact_id = String(done.id);
-          if (done.contested) r.steps.fact!.contested = true;
+          recordFactResult(r, throwIfHeld(writeResponse(own)));
         }
         if (own?.state !== 'committed' && !gone) {
         retryEnded(own);
@@ -426,9 +438,7 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
           ? { fact: r.fact.text, replaces: r.fact.id, provenance: r.fact.provenance, content_origin: 'user_said', source_id: r.source_id, request_id: requestId, ...(entity ? { entity } : { infer_entity: false }) }
           : { id: r.fact.id, reason: `corrected: ${r.rule.text}`.slice(0, 500), source_id: r.source_id, request_id: requestId }) as Record<string, unknown>;
         if (out?.status === 'pending' || out?.state === 'pending') throw new OperationError('write_pending', 'The write is accepted and is still pending.', 'Read the receipt again with correct {receipt_id}; it finishes the step once the write commits.');
-        const newId = out?.id;
-        if (newId !== undefined) r.steps.fact!.fact_id = String(newId);
-        if (out?.contested) r.steps.fact!.contested = true;
+        recordFactResult(r, out);
         }
       } else {
         await __correctFaults.before?.(step, r);

@@ -90,7 +90,9 @@ import { decideFactWrite, recordFlaggedRow } from '../write-gate-store.ts';
 import { sourceWindowKey, type SourceWindow } from '../page-body/derivations.ts';
 import { findCaptureDuplicate } from './capture-dedup.ts';
 import { normalizeSlot } from './slots.ts';
-import { unbackedEntitySql } from './withdrawal-schema.ts';
+import { canonicalMetricLabel, canonicalMetricSql, claimBucketForTimestampSql, claimBucketSql } from './typed-claim.ts';
+import { unbackedEntitySql, withdrawalCoversRowSql } from './withdrawal-schema.ts';
+import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import { CONVERSATION_SLOT_SQL, valueHash } from '../chronicle/ontology.ts';
 
 export const CONVERSATION_FACTS_INTENT = 'managed_maintenance_conversation_facts';
@@ -574,10 +576,17 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
     const { row } = entry;
     const [prior] = row.dimension && row.value && row.entity_slug ? await tx.executeRaw<{ value_hash: string }>(`SELECT value_hash FROM facts
       WHERE source_id=$1 AND entity_slug=$2 AND dimension=$3 AND value_hash IS NOT NULL AND expired_at IS NULL AND superseded_by IS NULL AND ${CONVERSATION_SLOT_SQL}
+        AND ($5::text IS NULL OR attributed_to IS NULL OR attributed_to=$5)
+        AND visibility=ANY($6::text[]) AND NOT ${onOwnedMemoryPageSql('facts')}
         AND COALESCE(valid_from, created_at) <= $4::timestamptz ORDER BY COALESCE(valid_from, created_at) DESC, id DESC LIMIT 1`,
-      [sourceId, row.entity_slug, row.dimension, (row.valid_from ? new Date(row.valid_from) : new Date()).toISOString()]) : [];
-    if (OUTCOME_SOURCES.has(row.source) || (prior && prior.value_hash !== valueHash(row.value!)) || !await findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null,
-      visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null })) published.push(entry);
+      [sourceId, row.entity_slug, row.dimension, (row.valid_from ? new Date(row.valid_from) : new Date()).toISOString(), row.attributed_to ?? null,
+        row.visibility === 'world' ? ['world'] : ['world', 'private']]) : [];
+    const newEvidence = row.valid_from != null || opts.scope === 'window';
+    const slotChanged = newEvidence && prior && prior.value_hash !== valueHash(row.value!);
+    if (OUTCOME_SOURCES.has(row.source) || slotChanged || !await findCaptureDuplicate(scope, { fact: row.fact, entitySlug: row.entity_slug ?? null,
+      visibility: row.visibility ?? 'private', attributedTo: row.attributed_to ?? null,
+      claimMetric: row.claim_metric ?? null, claimValue: row.claim_value ?? null, claimUnit: row.claim_unit ?? null,
+      claimPeriod: row.claim_period ?? null, validFrom: row.valid_from ?? null })) published.push(entry);
     else duplicates++;
   }
   const { deleted, ids, purged, superseded } = await withWriteTrust(tx, derivation.trust, async () => {
@@ -635,20 +644,141 @@ async function insertConversationFacts(tx: BrainEngine, sourceId: string, slug: 
   const rowEntities = rows.map(row => row.entity_slug ? ensureWellFormed(row.entity_slug) : null);
   const rowSources = rows.map(row => row.source ?? null);
   const rowValidFrom = rows.map(row => row.valid_from ? new Date(row.valid_from).toISOString() : null);
+  const rowAttributedTo = rows.map(row => row.attributed_to ?? null);
+  const rowClaimMetric = rows.map(row => canonicalMetricLabel(row.claim_metric));
+  const rowClaimValue = rows.map(row => row.claim_value ?? null);
+  const rowClaimUnit = rows.map(row => row.claim_unit ?? null);
+  const rowClaimPeriod = rows.map(row => row.claim_period ?? null);
   // #7438 / #10895: in one pass, skip facts tombstoned by fact_purges or already superseded in DB on this page
   // (matching occurrence valid_from across world <-> private visibility replays; undo clears superseded_by).
-  const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`SELECT n.ord,
-      EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
-        AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
-      EXISTS (SELECT 1 FROM facts f
-        WHERE f.source_id=$1 AND f.source_markdown_slug=$6
-          AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
-          AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
-          AND f.valid_from IS NOT DISTINCT FROM n.valid_from
-          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS is_superseded
-    FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, ord)
-    WHERE NOT ${outcomeMarkerSql('n')}`,
-  [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug, rowValidFrom]);
+  const blocked = await tx.executeRaw<{ ord: number | string; is_purged: boolean; is_superseded: boolean }>(`
+    WITH incoming AS (
+      SELECT n.*, gbrain_fact_fingerprint(n.fact) AS fact_hash
+      FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[], $8::text[],
+        $9::text[], $10::float8[], $11::text[], $12::text[])
+        WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, attributed_to,
+          claim_metric, claim_value, claim_unit, claim_period, ord)
+      WHERE NOT ${outcomeMarkerSql('n')}
+    ), terminals AS (
+      SELECT n.ord, t.entity_slug, t.valid_from, t.attributed_to, gbrain_fact_fingerprint(t.fact) AS fact_hash,
+        ${canonicalMetricSql('t.claim_metric')} AS claim_metric, t.claim_value, t.claim_unit, t.claim_period,
+        (t.expired_at IS NOT NULL AND t.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND t.source_markdown_slug=$6) AS on_replaced_page,
+        ((t.expired_at IS NULL AND (t.valid_until IS NULL OR t.valid_until > now())
+            AND (gbrain_fact_fingerprint(t.fact) <> n.fact_hash
+              OR ((n.claim_metric IS NOT NULL OR t.claim_metric IS NOT NULL) AND (
+                ${canonicalMetricSql('t.claim_metric')} IS DISTINCT FROM n.claim_metric
+                OR t.claim_value IS DISTINCT FROM n.claim_value
+                OR t.claim_unit IS DISTINCT FROM n.claim_unit
+                OR t.claim_period IS DISTINCT FROM n.claim_period
+                OR (n.valid_from IS NOT NULL AND t.claim_metric IS NOT NULL
+                  AND ${claimBucketSql('t')} <> ${claimBucketForTimestampSql('t', 'n.valid_from')})
+                OR (n.valid_from IS NOT NULL AND n.claim_metric IS NOT NULL
+                  AND ${claimBucketForTimestampSql('n', 'COALESCE(t.valid_from, t.created_at)')} <> ${claimBucketForTimestampSql('n', 'n.valid_from')})))))
+          OR (t.expired_at IS NOT NULL AND EXISTS (
+            SELECT 1 FROM fact_withdrawals w WHERE w.source_id=t.source_id AND w.visibility=t.visibility
+              AND w.fact_hash IN (gbrain_fact_fingerprint(t.fact), gbrain_fact_fingerprint_v1(t.fact))
+              AND ${withdrawalCoversRowSql('w', 't')}))) AS blocks_replay
+      FROM incoming n CROSS JOIN LATERAL (
+        WITH RECURSIVE chain AS (
+          SELECT f.id, f.valid_from AS root_valid_from, ARRAY[f.id] AS path
+          FROM facts f
+          WHERE f.source_id=$1 AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
+            AND gbrain_fact_fingerprint(f.fact)=n.fact_hash
+            AND f.superseded_by IS NOT NULL AND NOT ${onOwnedMemoryPageSql('f')}
+            AND (n.visibility='private' OR f.visibility='world')
+            AND (n.attributed_to IS NULL OR f.attributed_to IS NULL OR f.attributed_to=n.attributed_to)
+            AND (n.claim_metric IS NULL OR f.claim_metric IS NULL OR (
+              ${canonicalMetricSql('f.claim_metric')} = n.claim_metric
+              AND f.claim_unit IS NOT DISTINCT FROM n.claim_unit AND f.claim_period IS NOT DISTINCT FROM n.claim_period))
+            AND (n.valid_from IS NULL OR f.claim_metric IS NULL OR
+              ${claimBucketSql('f')} = ${claimBucketForTimestampSql('f', 'n.valid_from')})
+            AND (n.valid_from IS NULL OR n.claim_metric IS NULL OR
+              ${claimBucketForTimestampSql('n', 'COALESCE(f.valid_from, f.created_at)')} = ${claimBucketForTimestampSql('n', 'n.valid_from')})
+          UNION ALL
+          SELECT nxt.id, chain.root_valid_from, chain.path || nxt.id
+          FROM chain JOIN facts cur ON cur.id=chain.id JOIN facts nxt ON (
+            nxt.id=cur.superseded_by
+            OR (cur.superseded_by IS NULL AND cur.expired_at IS NOT NULL
+              AND cur.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND cur.source_markdown_slug IS NOT NULL
+              AND nxt.source_id=cur.source_id AND nxt.source_markdown_slug=cur.source_markdown_slug
+              AND nxt.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'
+              AND nxt.entity_slug IS NOT DISTINCT FROM cur.entity_slug
+              AND gbrain_fact_fingerprint(nxt.fact)=gbrain_fact_fingerprint(cur.fact)
+              AND nxt.valid_from IS NOT DISTINCT FROM cur.valid_from
+              AND nxt.attributed_to IS NOT DISTINCT FROM cur.attributed_to
+              AND ${canonicalMetricSql('nxt.claim_metric')} IS NOT DISTINCT FROM ${canonicalMetricSql('cur.claim_metric')}
+              AND nxt.claim_value IS NOT DISTINCT FROM cur.claim_value
+              AND nxt.claim_unit IS NOT DISTINCT FROM cur.claim_unit
+              AND nxt.claim_period IS NOT DISTINCT FROM cur.claim_period
+              AND nxt.id > cur.id
+              AND (nxt.expired_at IS NULL OR nxt.superseded_by IS NOT NULL)
+              AND NOT EXISTS (
+                SELECT 1 FROM facts r
+                WHERE r.source_id=cur.source_id AND r.source_markdown_slug=cur.source_markdown_slug
+                  AND r.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'
+                  AND r.entity_slug IS NOT DISTINCT FROM cur.entity_slug
+                  AND gbrain_fact_fingerprint(r.fact)=gbrain_fact_fingerprint(cur.fact)
+                  AND r.valid_from IS NOT DISTINCT FROM cur.valid_from
+                  AND r.attributed_to IS NOT DISTINCT FROM cur.attributed_to
+                  AND ${canonicalMetricSql('r.claim_metric')} IS NOT DISTINCT FROM ${canonicalMetricSql('cur.claim_metric')}
+                  AND r.claim_value IS NOT DISTINCT FROM cur.claim_value
+                  AND r.claim_unit IS NOT DISTINCT FROM cur.claim_unit
+                  AND r.claim_period IS NOT DISTINCT FROM cur.claim_period
+                  AND NOT ${onOwnedMemoryPageSql('r')}
+                  AND (n.visibility='private' OR r.visibility='world')
+                  AND (r.expired_at IS NULL OR r.superseded_by IS NOT NULL)
+                  AND r.id > nxt.id))
+          )
+          WHERE nxt.source_id=$1 AND NOT ${onOwnedMemoryPageSql('nxt')}
+            AND (n.visibility='private' OR nxt.visibility='world')
+            AND NOT (nxt.id = ANY(chain.path))
+        )
+        SELECT id, root_valid_from FROM chain
+      ) c JOIN facts t ON t.id=c.id
+      WHERE t.superseded_by IS NULL
+        AND (n.valid_from IS NULL OR n.valid_from <= COALESCE(t.valid_from, t.created_at)
+          OR (c.root_valid_from IS NOT NULL AND n.valid_from <= c.root_valid_from))
+    ), db_status AS (
+      SELECT n.*,
+        EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
+          AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=n.fact_hash) AS is_purged,
+        EXISTS (SELECT 1 FROM facts f
+          WHERE f.source_id=$1 AND f.source_markdown_slug=$6
+            AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
+            AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
+            AND f.valid_from IS NOT DISTINCT FROM n.valid_from
+            AND gbrain_fact_fingerprint(f.fact)=n.fact_hash)
+        OR EXISTS (SELECT 1 FROM terminals t WHERE t.ord=n.ord AND t.blocks_replay) AS is_superseded_db
+      FROM incoming n
+    ), republishable AS (
+      SELECT * FROM db_status WHERE NOT is_purged AND NOT is_superseded_db
+    )
+    SELECT n.ord, n.is_purged,
+      n.is_superseded_db OR EXISTS (
+        SELECT 1 FROM terminals t JOIN republishable inc
+          ON inc.entity_slug IS NOT DISTINCT FROM t.entity_slug AND inc.fact_hash=t.fact_hash
+          AND inc.valid_from IS NOT DISTINCT FROM t.valid_from
+          AND inc.attributed_to IS NOT DISTINCT FROM t.attributed_to
+          AND inc.claim_metric IS NOT DISTINCT FROM t.claim_metric
+          AND inc.claim_value IS NOT DISTINCT FROM t.claim_value
+          AND inc.claim_unit IS NOT DISTINCT FROM t.claim_unit
+          AND inc.claim_period IS NOT DISTINCT FROM t.claim_period
+        WHERE t.ord=n.ord AND t.on_replaced_page
+          AND (n.visibility='private' OR inc.visibility='world')
+          AND (inc.fact_hash <> n.fact_hash
+            OR ((n.claim_metric IS NOT NULL OR inc.claim_metric IS NOT NULL) AND (
+              inc.claim_metric IS DISTINCT FROM n.claim_metric
+              OR inc.claim_value IS DISTINCT FROM n.claim_value
+              OR inc.claim_unit IS DISTINCT FROM n.claim_unit
+              OR inc.claim_period IS DISTINCT FROM n.claim_period
+              OR (n.valid_from IS NOT NULL AND inc.claim_metric IS NOT NULL
+                AND ${claimBucketForTimestampSql('inc', 'COALESCE(inc.valid_from, now())')} <> ${claimBucketForTimestampSql('inc', 'n.valid_from')})
+              OR (n.valid_from IS NOT NULL AND n.claim_metric IS NOT NULL
+                AND ${claimBucketForTimestampSql('n', 'COALESCE(inc.valid_from, now())')} <> ${claimBucketForTimestampSql('n', 'n.valid_from')}))))
+      ) AS is_superseded
+    FROM db_status n`,
+  [sourceId, rowFacts, rowVis, rowEntities, rowSources, slug, rowValidFrom, rowAttributedTo,
+    rowClaimMetric, rowClaimValue, rowClaimUnit, rowClaimPeriod]);
   const purged = new Set<number>();
   const superseded = new Set<number>();
   for (const match of blocked) {

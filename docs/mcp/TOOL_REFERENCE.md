@@ -518,7 +518,7 @@ MEMORY VERB (v1): save one fact to durable agent memory — the protocol write v
 | `fact` | string | starter | The fact to remember, one claim per call. |
 | `items` | object[] | starter | ≤20 of {fact,entity,provenance,kind,ttl,visibility} |
 | `provenance` | string | starter | Where this fact came from (REQUIRED, free text, max 500 chars). Examples: "conversation 2026-06-12", "user said in chat", "import: meeting-notes.md". |
-| `ttl` | string | starter | Optional expiry: duration shorthand ("30d", "12h", "45m") or absolute ISO 8601 timestamp ("2026-07-12T00:00:00Z"). NOT ISO-8601 durations ("P30D" is rejected). Omit = never expires. |
+| `ttl` | string | starter | Optional expiry: duration shorthand ("30d", "12h", "45m") or absolute ISO 8601 timestamp ("2026-07-12T00:00:00Z"). NOT ISO-8601 durations ("P30D" is rejected). Omit = never expires unless an automatic link keeps an existing deadline. |
 | `valid_from` | string | starter (callable) | When true (ISO). |
 | `entity` | string | starter | Person/company/project this fact is about (name or slug; canonicalized server-side). Set it whenever the fact has a subject — entity-scoped recall misses unattributed facts. |
 | `infer_entity` | boolean | starter (callable) | Default true. When `entity` is omitted, link the fact to the one entity page the text names exactly (response `entity_inferred: "mention"`); pass false to save it unattributed. |

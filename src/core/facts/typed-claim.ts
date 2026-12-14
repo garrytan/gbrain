@@ -17,6 +17,93 @@
 import type { NewFact } from '../engine.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { parseFactsFence, parseNumericCell, renderFactsTable, type ParsedFact } from '../facts-fence.ts';
+import { facetOfMetric, PROFILE_METRIC_PREFIX, PROFILE_METRIC_SQL_PATTERN } from '../profile/facets.ts';
+
+/**
+ * v0.35.4 (D-ENG-4) — normalized metric vocabulary.
+ *
+ * Seed map for common founder/company metrics. Free-text labels normalize
+ * to lowercase snake_case so trajectory queries don't fragment across
+ * capitalization variants. Unknown labels still pass through (lowercased
+ * + spaces → underscores) so the user can author arbitrary metrics
+ * without a code change. Exported so tests can pin the map.
+ */
+export const METRIC_NORMALIZATION_MAP: ReadonlyMap<string, string> = new Map([
+  // Revenue / financial
+  ['mrr', 'mrr'],
+  ['monthly recurring revenue', 'mrr'],
+  ['arr', 'arr'],
+  ['annual recurring revenue', 'arr'],
+  ['revenue', 'revenue'],
+  ['burn', 'burn_rate'],
+  ['burn rate', 'burn_rate'],
+  ['runway', 'runway'],
+  ['cash', 'cash'],
+  ['gross margin', 'gross_margin'],
+  // Funding
+  ['fundraise', 'fundraise'],
+  ['raise', 'fundraise'],
+  // People
+  ['headcount', 'headcount'],
+  ['team size', 'team_size'],
+  ['team', 'team_size'],
+  // Users / engagement
+  ['users', 'users'],
+  ['mau', 'mau'],
+  ['monthly active users', 'mau'],
+  ['dau', 'dau'],
+  ['daily active users', 'dau'],
+  ['churn', 'churn_rate'],
+  ['churn rate', 'churn_rate'],
+  // Unit economics
+  ['cac', 'cac'],
+  ['ltv', 'ltv'],
+]);
+
+/**
+ * Normalize a free-text metric label to lowercase snake_case. Known
+ * labels (seed map above) map to canonical names; unknown labels are
+ * lowercased + whitespace-collapsed → underscores. Returns undefined for
+ * empty / whitespace-only input so the caller can treat it as "no
+ * metric set" without an extra null check.
+ */
+const SNAKE_METRIC_ALIASES: ReadonlyMap<string, string> = new Map(
+  [...METRIC_NORMALIZATION_MAP]
+    .map(([label, metric]) => [label.replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, ''), metric] as const)
+    .filter(([snake, metric]) => snake !== metric),
+);
+
+export function normalizeMetricLabel(raw: string | undefined | null): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  // Lane 3 P1: a profile.<facet> metric with a valid facet (profile/facets.ts) is kept as written; any other profile.* label normalizes as before.
+  const facet = facetOfMetric(trimmed);
+  if (facet) return PROFILE_METRIC_PREFIX + facet;
+  const seed = METRIC_NORMALIZATION_MAP.get(trimmed);
+  if (seed) return seed;
+  // Collapse runs of whitespace to single underscore, strip non-alphanumeric
+  // edges, then re-check the alias table so normalization is idempotent.
+  const cleaned = trimmed.replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+  return SNAKE_METRIC_ALIASES.get(cleaned) ?? cleaned;
+}
+
+export function canonicalMetricLabel(raw: string | undefined | null): string | null {
+  return normalizeMetricLabel(raw) || raw?.trim().toLowerCase() || null;
+}
+
+const METRIC_ALIASES_SQL = [...SNAKE_METRIC_ALIASES]
+  .map(([label, metric]) => `WHEN '${label}' THEN '${metric}'`).join(' ');
+const UNICODE_WS_SQL = "E'[\\t\\n\\r\\f\\013\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]'";
+
+export function canonicalMetricSql(col: string): string {
+  const label = `lower(btrim(regexp_replace(${col}, ${UNICODE_WS_SQL}, ' ', 'g')))`;
+  const cleaned = `regexp_replace(regexp_replace(${label}, ' +', '_', 'g'), '[^a-z0-9_]', '', 'g')`;
+  return `(CASE WHEN ${col} IS NULL THEN NULL
+    WHEN ${label} ~ '${PROFILE_METRIC_SQL_PATTERN}' THEN regexp_replace(${label}, ' +', '', 'g')
+    ELSE COALESCE(NULLIF(CASE ${cleaned} ${METRIC_ALIASES_SQL} ELSE ${cleaned} END, ''), NULLIF(${label}, ''))
+  END)`;
+}
 
 export const CLAIM_PARAM_KEYS = ['claim_metric', 'claim_value', 'claim_unit', 'claim_period'] as const;
 export type ClaimParamKey = typeof CLAIM_PARAM_KEYS[number];
@@ -109,35 +196,61 @@ const CADENCE: Record<string, 'week' | 'month' | 'quarter' | 'year'> = {
 };
 const SQL_FORMAT = { year: 'YYYY', quarter: 'YYYY-"Q"Q', month: 'YYYY-MM', week: 'IYYY-"W"IW' } as const;
 const pad = (n: number): string => String(n).padStart(2, '0');
+const pad4 = (n: number): string => String(n).padStart(4, '0');
+const utcDay = (y: number, m: number, d: number): Date => {
+  const out = new Date(0);
+  out.setUTCFullYear(y, m, d);
+  out.setUTCHours(0, 0, 0, 0);
+  return out;
+};
 
 /** The as-of bucket of a claim: its valid_from UTC day, or the ISO week, month, quarter or year its period names. */
 export function claimBucket(period: string | null | undefined, validFrom: Date | string): string {
   const at = validFrom instanceof Date ? validFrom : new Date(validFrom);
   const y = at.getUTCFullYear(), m = at.getUTCMonth();
   switch (CADENCE[(period ?? '').trim().toLowerCase()]) {
-    case 'year': return String(y);
-    case 'quarter': return y + '-Q' + (Math.floor(m / 3) + 1);
-    case 'month': return y + '-' + pad(m + 1);
+    case 'year': return pad4(y);
+    case 'quarter': return pad4(y) + '-Q' + (Math.floor(m / 3) + 1);
+    case 'month': return pad4(y) + '-' + pad(m + 1);
     case 'week': {
-      const day = new Date(Date.UTC(y, m, at.getUTCDate()));
+      const day = utcDay(y, m, at.getUTCDate());
       day.setUTCDate(day.getUTCDate() + 4 - (day.getUTCDay() || 7));
       const isoYear = day.getUTCFullYear();
-      return isoYear + '-W' + pad(Math.ceil(((day.getTime() - Date.UTC(isoYear, 0, 1)) / 86_400_000 + 1) / 7));
+      return pad4(isoYear) + '-W' + pad(Math.ceil(((day.getTime() - utcDay(isoYear, 0, 1).getTime()) / 86_400_000 + 1) / 7));
     }
-    default: return y + '-' + pad(m + 1) + '-' + pad(at.getUTCDate());
+    default: return pad4(y) + '-' + pad(m + 1) + '-' + pad(at.getUTCDate());
   }
 }
 
 /** claimBucket in SQL over a facts alias (both engines). */
 export function claimBucketSql(alias: string): string {
+  return claimBucketForTimestampSql(alias, `COALESCE(${alias}.valid_from, ${alias}.created_at)`);
+}
+
+export function claimBucketForPeriodSql(period: string | null | undefined, tsExpr: string): string {
+  const cadence = CADENCE[(period ?? '').trim().toLowerCase()];
+  const fmt = cadence ? SQL_FORMAT[cadence] : 'YYYY-MM-DD';
+  return `to_char((${tsExpr} AT TIME ZONE 'UTC'), '${fmt}')`;
+}
+
+export function claimBucketForTimestampSql(alias: string, tsExpr: string): string {
   const period = "lower(btrim(COALESCE(" + alias + ".claim_period, '')))";
-  const at = "(COALESCE(" + alias + ".valid_from, " + alias + ".created_at) AT TIME ZONE 'UTC')";
+  const at = `(${tsExpr} AT TIME ZONE 'UTC')`;
   const whens = (Object.keys(SQL_FORMAT) as Array<keyof typeof SQL_FORMAT>).map(c =>
     "WHEN " + period + " IN (" + Object.keys(CADENCE).filter(k => CADENCE[k] === c).map(k => "'" + k + "'").join(', ') + ") THEN to_char(" + at + ", '" + SQL_FORMAT[c] + "')");
   return "(CASE " + whens.join(' ') + " ELSE to_char(" + at + ", 'YYYY-MM-DD') END)";
 }
 
 interface SlotRow { claim_metric?: string | null; claim_unit?: string | null; claim_period?: string | null; valid_from: Date | string | null; created_at?: Date | string | null }
+
+export function matchingClaimOrUntypedSql(slot: SlotRow, bucket: string | null, params: unknown[]): string {
+  const metric = params.push(canonicalMetricLabel(slot.claim_metric));
+  const unit = params.push(slot.claim_unit ?? null);
+  const period = params.push(slot.claim_period ?? null);
+  const date = bucket === null ? '' : ` AND ${claimBucketSql('facts')} = $${params.push(bucket)}::text`;
+  return ` AND (claim_metric IS NULL OR (${canonicalMetricSql('claim_metric')} = $${metric}::text
+    AND claim_unit IS NOT DISTINCT FROM $${unit}::text AND claim_period IS NOT DISTINCT FROM $${period}::text${date}))`;
+}
 
 /**
  * Whether two facts state a claim for the same slot: both untyped, or the same
@@ -147,8 +260,32 @@ interface SlotRow { claim_metric?: string | null; claim_unit?: string | null; cl
  * (#10288) is as of its save time, as in claimBucketSql; one not yet saved is as of now.
  */
 export function sameClaimSlot(a: SlotRow, b: SlotRow): boolean {
-  if (!a.claim_metric && !b.claim_metric) return true;
+  const metricA = canonicalMetricLabel(a.claim_metric);
+  const metricB = canonicalMetricLabel(b.claim_metric);
+  if (!metricA && !metricB) return true;
   const asOf = (r: SlotRow) => r.valid_from ?? r.created_at ?? new Date();
-  return a.claim_metric === b.claim_metric && (a.claim_unit ?? null) === (b.claim_unit ?? null)
+  return metricA === metricB && (a.claim_unit ?? null) === (b.claim_unit ?? null)
     && (a.claim_period ?? null) === (b.claim_period ?? null) && claimBucket(a.claim_period, asOf(a)) === claimBucket(b.claim_period, asOf(b));
+}
+
+export function typedClaimObservationKey(row: {
+  id?: number | string | null;
+  row_num?: number | string | null;
+  claim_metric?: string | null;
+  claim_value?: number | string | null;
+  claim_unit?: string | null;
+  claim_period?: string | null;
+  valid_from?: Date | string | null;
+  created_at?: Date | string | null;
+}): string {
+  const metric = canonicalMetricLabel(row.claim_metric);
+  if (!metric) return '';
+  const val = row.claim_value === undefined || row.claim_value === null ? null : Number(row.claim_value);
+  if (row.valid_from == null) {
+    const undatedTag = row.id != null ? `undated:id:${row.id}`
+      : row.row_num != null ? `undated:row:${row.row_num}`
+        : claimBucket(row.claim_period, row.created_at ?? new Date());
+    return JSON.stringify([metric, val, row.claim_unit ?? null, row.claim_period ?? null, undatedTag]);
+  }
+  return JSON.stringify([metric, val, row.claim_unit ?? null, row.claim_period ?? null, claimBucket(row.claim_period, row.valid_from)]);
 }

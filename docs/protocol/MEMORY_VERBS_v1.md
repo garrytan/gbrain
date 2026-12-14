@@ -289,18 +289,21 @@ Save ONE fact with mandatory attribution.
   Empty ⇒ `provenance_required` error with a fix.
 - `entity`: set whenever the fact is about a specific person/company/project —
   entity-scoped recall will not find unattributed facts.
-- `valid_from` (ISO 8601): when the fact became true. Omitted ⇒ unknown: stored as
-  null, returned by `recall` as `valid_from: null` and left out of `since` windows.
+- `valid_from` (ISO 8601): when the fact became true. If omitted, an automatic
+  link keeps the original date; otherwise the page's fact date applies when
+  available. Unknown dates are stored as null, returned by `recall` as
+  `valid_from: null` and left out of `since` windows.
 - `infer_entity` (additive, boolean, default `true`): when `entity` is omitted,
   the server may link the fact to the one entity page its text names exactly
   (zero LLM; a second competing name, a bare first name or an ambiguous match
   leaves it unattributed). Pass `false` to save it unattributed. An inferred
   link that any write check would refuse falls back to the unattributed save;
-  it never errors. Inferred links dedup exact text only and never supersede.
+  it never errors. Inferred links dedup exact text only and can supersede
+  only the matching unlinked copy.
   Operators disable inference with `facts.entity_inference=off`.
 - `ttl`: duration shorthand (`"30d"`, `"12h"`, `"45m"`) or an absolute ISO 8601
   timestamp. ISO-8601 DURATIONS (`P30D`) are rejected with a self-correcting
-  suggestion. Omitted ⇒ never expires.
+  suggestion. Omitted ⇒ never expires unless an automatic link keeps an existing deadline.
 - `kind`: `event` \| `preference` \| `commitment` \| `belief` \| `fact`
   (default).
 - `visibility`: `world` (DEFAULT — readable by every agent connected to this
@@ -398,7 +401,9 @@ that replaced it), `target_expired`, `replaces_entity_mismatch`,
 `replaces_visibility_mismatch` (an explicit `visibility` that differs from the
 target's; pass the target's visibility), and
 `replaces_duplicate` (another active fact already states the new claim). New
-text equal to the target is `status: duplicate` and changes nothing. On success
+text equal to the target is `status: duplicate` and changes nothing. A named
+replacement that changes only capitalization (for example `8 Mb/s` to `8 MB/s`)
+creates a new fact. Automatic duplicate checks remain case-insensitive. On success
 `status` is `superseded`, `superseded_fact_id` names the replaced fact and
 `replaced_by_caller` is `true`; the replaced fact is expired with
 `superseded_by` and its `## Facts` row is struck with `superseded by #N` in
@@ -412,8 +417,14 @@ Remembering a claim with an entity (given or inferred) when the same claim is
 an active fact saved without an entity, in the same source and visibility,
 links that copy as if `replaces` named it: `status: superseded`,
 `superseded_fact_id` names the unlinked copy, `replaced_by_caller` is absent,
-and `status_text` says there is nothing to forget. When `replaces` would refuse
-(for example `replaces_cross_page`), the fact is saved as a new one instead.
+and `status_text` says there is nothing to forget. Only this automatic link
+keeps the original `valid_from`, typed claim fields and expiry deadline when
+omitted. A supplied date, typed claim (as a whole) or `ttl` takes precedence.
+The original TTL does not restart; `status_text` names the inherited deadline.
+For typed claims, the metric, unit, period and UTC date bucket distinguish
+history points. Omit the date to link the latest matching unlinked copy.
+When `replaces` would refuse (for example `replaces_cross_page`), the normal
+duplicate checks run instead.
 
 #### remember content_origin (additive)
 

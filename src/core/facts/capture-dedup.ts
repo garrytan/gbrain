@@ -35,6 +35,7 @@ import { corpusFileSessionId } from '../context/corpus-segments.ts';
 import { writeHeartbeat } from '../context/hook-heartbeat.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { cosineSimilarity } from './classify.ts';
+import { canonicalMetricLabel, canonicalMetricSql, claimBucket, claimBucketForPeriodSql, claimBucketForTimestampSql, claimBucketSql, typedClaimObservationKey } from './typed-claim.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import {
   evaluateDedupVeto, readDedupVetoMode,
@@ -212,6 +213,11 @@ export interface CaptureCandidate {
   entityInferred?: unknown;
   /** Speaker of the candidate; a fact another known speaker asserted never matches. */
   attributedTo?: FactAttribution | null;
+  claimMetric?: string | null;
+  claimValue?: number | null;
+  claimUnit?: string | null;
+  claimPeriod?: string | null;
+  validFrom?: Date | string | null;
 }
 export interface CaptureScope {
   engine: BrainEngine;
@@ -225,20 +231,65 @@ export interface CaptureScope {
 }
 export interface CaptureMatch { id: number; rule: 'same_entity' | 'named_entity'; }
 
+function typedClaimCompatibleForCaptureDedup(
+  row: { claim_metric: string | null; claim_value: number | string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null; created_at: Date | string },
+  candidate: CaptureCandidate,
+): boolean {
+  const candMetric = canonicalMetricLabel(candidate.claimMetric);
+  const rowMetric = canonicalMetricLabel(row.claim_metric);
+  if (!candMetric && !rowMetric) return true;
+  if (candMetric && rowMetric) {
+    const rowVal = row.claim_value === null || row.claim_value === undefined ? null : Number(row.claim_value);
+    const candVal = candidate.claimValue === null || candidate.claimValue === undefined ? null : Number(candidate.claimValue);
+    if (candMetric !== rowMetric || rowVal !== candVal
+      || (row.claim_unit ?? null) !== (candidate.claimUnit ?? null)
+      || (row.claim_period ?? null) !== (candidate.claimPeriod ?? null)) return false;
+    if (candidate.validFrom == null) return true;
+    return claimBucket(candidate.claimPeriod, candidate.validFrom) === claimBucket(row.claim_period, row.valid_from ?? row.created_at);
+  }
+  if (candidate.validFrom == null) return true;
+  const period = candMetric ? candidate.claimPeriod : row.claim_period;
+  return claimBucket(period, candidate.validFrom) === claimBucket(period, row.valid_from ?? row.created_at);
+}
+
 /** The exact-fingerprint drop rule (one bounded indexed read). */
 export async function findCaptureDuplicate(scope: CaptureScope, candidate: CaptureCandidate): Promise<CaptureMatch | null> {
   const visibilities = candidate.visibility === 'world' ? ['world'] : ['world', 'private'];
-  const rows = await scope.engine.executeRaw<{ id: number; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string }>(
-    `SELECT id,entity_slug,source,source_session,created_at FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
+  const params: unknown[] = [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null];
+  const candMetric = canonicalMetricLabel(candidate.claimMetric);
+  let typedFilter = '';
+  if (candMetric) {
+    const mIdx = params.push(candMetric);
+    const vIdx = params.push(candidate.claimValue === undefined || candidate.claimValue === null ? null : Number(candidate.claimValue));
+    const uIdx = params.push(candidate.claimUnit ?? null);
+    const pIdx = params.push(candidate.claimPeriod ?? null);
+    let typedBucket = '';
+    let untypedBucket = '';
+    if (candidate.validFrom != null) {
+      const bIdx = params.push(claimBucket(candidate.claimPeriod, candidate.validFrom));
+      typedBucket = ` AND ${claimBucketSql('facts')} = $${bIdx}::text`;
+      untypedBucket = ` AND ${claimBucketForPeriodSql(candidate.claimPeriod, 'COALESCE(valid_from, created_at)')} = $${bIdx}::text`;
+    }
+    typedFilter = ` AND ((claim_metric IS NOT NULL AND ${canonicalMetricSql('claim_metric')} = $${mIdx}::text
+      AND claim_value IS NOT DISTINCT FROM $${vIdx}::float8 AND claim_unit IS NOT DISTINCT FROM $${uIdx}::text
+      AND claim_period IS NOT DISTINCT FROM $${pIdx}::text${typedBucket}) OR (claim_metric IS NULL${untypedBucket}))`;
+  } else if (candidate.validFrom != null) {
+    const dIdx = params.push(new Date(candidate.validFrom).toISOString());
+    typedFilter = ` AND (claim_metric IS NULL OR ${claimBucketSql('facts')} = ${claimBucketForTimestampSql('facts', `$${dIdx}::timestamptz`)} )`;
+  }
+  const rows = await scope.engine.executeRaw<{ id: number; entity_slug: string | null; source: string; source_session: string | null; created_at: Date | string;
+    claim_metric: string | null; claim_value: number | string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null }>(
+    `SELECT id,entity_slug,source,source_session,created_at,claim_metric,claim_value,claim_unit,claim_period,valid_from FROM facts WHERE source_id=$1 AND visibility=ANY($2::text[])
       AND gbrain_fact_fingerprint(fact)=gbrain_fact_fingerprint($3) AND expired_at IS NULL AND (valid_until IS NULL OR valid_until>now())
       AND ($4::text IS NULL OR attributed_to IS NULL OR attributed_to=$4)
       AND ($5::text IS NULL OR source_markdown_slug IS DISTINCT FROM $5 OR source NOT LIKE 'cli:extract-conversation-facts%')
-      AND NOT ${onOwnedMemoryPageSql('facts')}
+      AND NOT ${onOwnedMemoryPageSql('facts')}${typedFilter}
       ORDER BY created_at DESC, id DESC LIMIT ${CAPTURE_DEDUP_SCAN_LIMIT}`,
-    [scope.sourceId, visibilities, candidate.fact, candidate.attributedTo ?? null, scope.replacingPage ?? null]);
+    params);
+  const compatible = rows.filter(row => typedClaimCompatibleForCaptureDedup(row, candidate));
   const conversation = canonicalConversationKey(scope.sessionId);
   const anchor = scope.anchor;
-  const recent = anchor === null ? rows : rows.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
+  const recent = anchor === null ? compatible : compatible.filter(row => Math.abs(new Date(row.created_at).getTime() - anchor.getTime()) <= CAPTURE_DEDUP_WINDOW_MS
     || conversation !== null && isCaptureLane(row.source) && canonicalConversationKey(row.source_session) === conversation);
   const same = recent.find(row => (row.entity_slug ?? null) === candidate.entitySlug);
   if (same) return { id: Number(same.id), rule: 'same_entity' };
@@ -338,7 +389,14 @@ export function withCaptureDrops<R extends { inserted: number; duplicate: number
 
 export type HotFactRow = FactRow & { fact_fingerprint?: string | null };
 /** What the collapse reads of a row. */
-export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & { fact_fingerprint?: string | null };
+export type CollapsibleFact = Pick<FactRow, 'id' | 'fact' | 'entity_slug' | 'attributed_to' | 'created_at'> & {
+  fact_fingerprint?: string | null;
+  claim_metric?: string | null;
+  claim_value?: number | string | null;
+  claim_unit?: string | null;
+  claim_period?: string | null;
+  valid_from?: Date | string | null;
+};
 export type CollapsedHotFact<R extends CollapsibleFact> = R & { entity_slugs?: string[] };
 
 /**
@@ -366,7 +424,9 @@ export async function collapseHotFacts<R extends CollapsibleFact>(engine: BrainE
     const clusters = new Map<string, R[]>();
     for (const row of group) {
       const entityKey = named ? '*' : row.entity_slug ?? '';
-      const key = speakers.size > 1 ? `${entityKey}\u0000${row.attributed_to ?? ''}` : entityKey;
+      const slotKey = typedClaimObservationKey(row);
+      const scopedEntity = slotKey ? `${entityKey}\u0000slot:${slotKey}` : entityKey;
+      const key = speakers.size > 1 ? `${scopedEntity}\u0000${row.attributed_to ?? ''}` : scopedEntity;
       clusters.set(key, [...(clusters.get(key) ?? []), row]);
     }
     for (const cluster of clusters.values()) for (const row of cluster) clusterOf.set(row, cluster);
@@ -420,7 +480,8 @@ export async function collapseFactReads<R extends FactReadRow>(engine: BrainEngi
   for (const r of active) {
     const key = `${r.source_id}\u0000${r.visibility}`;
     partitions.set(key, [...(partitions.get(key) ?? []), { id: r.id, fact: r.fact, entity_slug: r.entity_slug, attributed_to: r.attributed_to,
-      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null }]);
+      created_at: new Date(r.created_at), fact_fingerprint: r.fact_fingerprint ?? fingerprints.get(r.id) ?? null,
+      claim_metric: r.claim_metric, claim_value: r.claim_value, claim_unit: r.claim_unit, claim_period: r.claim_period, valid_from: r.valid_from }]);
   }
   const members = new Map<number, number>();
   for (const [key, part] of partitions) await collapseHotFacts(engine, key.slice(0, key.indexOf('\u0000')), part, members);
