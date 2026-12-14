@@ -15,6 +15,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -98,8 +99,8 @@ describe('file_upload engine ownership', () => {
     expect(url.isError).toBeFalsy();
     const parsed = JSON.parse(url.content[0].text) as { storage_path: string; url: string };
     expect(parsed.storage_path).toBe('concepts/example-board/capture.json');
-    // LocalStorage canonicalizes its base (macOS /var → /private/var).
-    expect(parsed.url).toBe(`file://${join(realpathSync(storageDir), 'concepts/example-board/capture.json')}`);
+    // LocalStorage canonicalizes its base (macOS /var → /private/var) and encodes the path as a file URL.
+    expect(parsed.url).toBe(pathToFileURL(join(realpathSync(storageDir), 'concepts/example-board/capture.json')).href);
     });
   });
 });
