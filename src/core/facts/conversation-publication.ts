@@ -584,7 +584,8 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   const scope = { engine: tx, sourceId, lane: CONVERSATION_FACTS_SOURCE_PREFIX, sessionId: null, anchor: null, ...(retire || segments ? { replacingPage: slug } : {}) };
   const published: typeof kept = [];
   let duplicates = 0;
-  for (const entry of retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source))) {
+  const candidates = retire || opts.scope === 'window' || segments ? kept : kept.filter(({ row }) => OUTCOME_SOURCES.has(row.source));
+  for (const entry of candidates) {
     const { row } = entry;
     const [prior] = row.dimension && row.value && row.entity_slug ? await tx.executeRaw<{ value_hash: string }>(`SELECT value_hash FROM facts
       WHERE source_id=$1 AND entity_slug=$2 AND dimension=$3 AND value_hash IS NOT NULL AND expired_at IS NULL AND superseded_by IS NULL AND ${CONVERSATION_SLOT_SQL}
@@ -613,13 +614,15 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   const narrowed = kept.flatMap(({ row }) => row.visibility === 'private' && !OUTCOME_SOURCES.has(row.source) ? [row.fact] : []);
   if (narrowed.length) {
     await tx.narrowConversationExpiredCopies(sourceId, slug, narrowed);
-    // A partial run on a page with other active facts stores no fact row, so a claim it marks private with no copy on the
-    // page changed no row: an older entry frozen at the same generation still matched and published it world. Each such
-    // claim keeps an expired private history row, which moves the page's base state (readConversationBaseState).
-    const uncopied = new Set((await tx.executeRaw<{ fact: string }>(`SELECT n AS fact FROM unnest($3::text[]) AS n WHERE NOT EXISTS (
+    // A partial run on a page with other active facts never offers its claims for storage, so a claim it marks private
+    // with no copy on the page changed no row: an older entry frozen at the same generation still matched and published
+    // it world. Each such claim keeps an expired private history row, which moves the page's base state
+    // (readConversationBaseState). A claim offered for storage and skipped as a duplicate is not one of them.
+    const unoffered = kept.flatMap(entry => !candidates.includes(entry) && entry.row.visibility === 'private' && !OUTCOME_SOURCES.has(entry.row.source) ? [entry.row] : []);
+    const uncopied = new Set(unoffered.length ? (await tx.executeRaw<{ fact: string }>(`SELECT n AS fact FROM unnest($3::text[]) AS n WHERE NOT EXISTS (
         SELECT 1 FROM facts f WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%'
-          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n))`, [sourceId, slug, narrowed])).map(r => r.fact));
-    const markers = kept.flatMap(({ row }) => uncopied.delete(row.fact) && row.visibility === 'private' ? [row] : []);
+          AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n))`, [sourceId, slug, unoffered.map(r => r.fact)])).map(r => r.fact) : []);
+    const markers = unoffered.filter(row => uncopied.delete(row.fact));
     const marked = await withWriteTrust(tx, derivation.trust, () => insertConversationFacts(tx, sourceId, slug, markers, { skipRelinkCarry: true }));
     if (marked.ids.length) await tx.expireFactsByIds(sourceId, marked.ids);
   }
