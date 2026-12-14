@@ -195,8 +195,10 @@ same entry it would use for a local one.
 - **Lifecycle.** Same as local stdio serve: signals, the parent watchdog,
   `MCP_STDIO=1` (stdin EOF is not a disconnect), and a stdin-EOF drain whose
   bound is the call timeout (`gbrain --timeout=Ns serve`, default 180 s). A
-  write still in flight when the drain expires is logged with its
-  `request_id` and the exit code is 1.
+  write still in flight when the drain expires is logged as
+  `write_outcome_unknown` with its `request_id` (when set; blank ledger IDs
+  are omitted) and recovery advice (`get_action` or `ledger_entries` for
+  `log_action` and `policy_reserve`), and the exit code is 1.
 
 Code: `src/mcp/remote-bridge.ts`, `src/mcp/remote-bridge-errors.ts`,
 `src/mcp/remote-bridge-args.ts`, `src/mcp/stdio-lifecycle.ts`, and
