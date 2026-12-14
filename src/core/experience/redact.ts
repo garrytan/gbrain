@@ -29,7 +29,8 @@ import {
 
 export const EXPERIENCE_REDACTOR_VERSION = 'v1';
 export const PRE_REDACTION_FIELD_CAP_BYTES = 1024 * 1024; // 1 MiB
-export const POST_REDACTION_OUTPUT_CAP_BYTES = 256 * 1024; // 256 KiB
+export const POST_REDACTION_OUTPUT_CAP_BYTES = 256 * 1024;
+export const PROMPT_SUMMARY_MAX_BYTES = 512; // 256 KiB
 export const REDACT_MAX_DEPTH = 128;
 export const REDACT_MAX_NODES = 25_000;
 
@@ -317,6 +318,8 @@ export interface RedactBatchInput {
   deriveEventId: (opts: { harness: ExperienceHarness; sessionIdHash: string; stream: string; anchor: string; dedupKey: string }) => string;
   echoValues?: EchoDictionary;
   startSeq?: number;
+  /** Default false: user_message records are dropped unless explicitly enabled; when true, bounded to 512 bytes after redaction. */
+  capturePromptSummary?: boolean;
 }
 
 export interface RedactBatchResult {
@@ -348,9 +351,12 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
 
   const staged: Array<StagedEvent | { quarantineEvent: ObservableExperienceEventV1; quarantine: QuarantineRecord }> = [];
 
+  const allowPromptSummary = input.capturePromptSummary === true;
+
   // Pass 1: Plan leaf redactions across every event, populating the shared session EchoDictionary.
   for (let i = 0; i < input.records.length; i++) {
     const rec = input.records[i]!;
+    if (rec.kind === 'user_message' && !allowPromptSummary) continue;
     const seq = startSeq + i;
     const sessionIdHash = input.hashSession(rec.raw_session_id || 'unknown');
     const parentHash = rec.raw_parent_session_id ? input.hashSession(rec.raw_parent_session_id) : undefined;
@@ -387,19 +393,14 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
         event_id: eventId,
         source_id: input.sourceId,
         harness: input.harness,
-        ...(rec.harness_version ? { harness_version: rec.harness_version } : {}),
         session_id_hash: sessionIdHash,
         ...(parentHash ? { parent_session_id_hash: parentHash } : {}),
         ...(captainHash ? { captain_id_hash: captainHash } : {}),
-        ...(rec.subagent_path ? { subagent_path: rec.subagent_path } : {}),
-        ...(rec.sender_relation ? { sender_relation: rec.sender_relation } : {}),
-        ...(rec.run_id ? { run_id: rec.run_id } : {}),
         seq,
         timestamp: rec.timestamp || new Date(0).toISOString(),
         rotation_generation: rec.rotation_generation ?? 0,
         dedup_key: dedupKey,
         kind: rec.kind,
-        ...(rec.model ? { model: rec.model } : {}),
         ...(rec.usage ? { usage: rec.usage } : {}),
         missing_markers: [...(rec.missing_markers ?? [])],
         redaction: { version: EXPERIENCE_REDACTOR_VERSION, rules_applied: [], count: 0 },
@@ -413,15 +414,33 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
       };
       if (rec.truncated) {
         event.truncated = true;
-        if (rec.truncation_reason) event.truncation_reason = rec.truncation_reason;
+        if (rec.truncation_reason) {
+          planLeafString(rec.truncation_reason, 'truncation_reason', state, (v) => { event.truncation_reason = v; });
+        }
         if (rec.original_bytes !== undefined) event.original_bytes = rec.original_bytes;
       }
 
+      // Route ALL persisted free-form metadata strings through shared leaf redaction + EchoDictionary.
+      if (rec.harness_version) planLeafString(rec.harness_version, 'harness_version', state, (v) => { event.harness_version = v; });
+      if (rec.subagent_path) planLeafString(rec.subagent_path, 'subagent_path', state, (v) => { event.subagent_path = v; });
+      if (rec.sender_relation) planLeafString(rec.sender_relation, 'sender_relation', state, (v) => { event.sender_relation = v; });
+      if (rec.run_id) planLeafString(rec.run_id, 'run_id', state, (v) => { event.run_id = v; });
+      if (rec.model) planLeafString(rec.model, 'model', state, (v) => { event.model = v; });
+      if (rec.tool_call_id) planLeafString(rec.tool_call_id, 'tool_call_id', state, (v) => { event.tool_call_id = v; });
+      if (rec.tool_name) planLeafString(rec.tool_name, 'tool_name', state, (v) => { event.tool_name = v; });
+
       if (rec.text !== undefined) {
-        planLeafString(rec.text, 'text', state, (v) => { event.text = v; }, POST_REDACTION_OUTPUT_CAP_BYTES, markTruncated);
+        const textCap = rec.kind === 'user_message' ? PROMPT_SUMMARY_MAX_BYTES : POST_REDACTION_OUTPUT_CAP_BYTES;
+        const textTruncReason = rec.kind === 'user_message' ? 'prompt_summary_cap' : 'post_redaction_cap';
+        planLeafString(
+          rec.text,
+          'text',
+          state,
+          (v) => { event.text = v; },
+          textCap,
+          (origBytes) => markTruncated(origBytes, textTruncReason),
+        );
       }
-      if (rec.tool_call_id) event.tool_call_id = rec.tool_call_id;
-      if (rec.tool_name) event.tool_name = rec.tool_name;
 
       let pendingInputRef: { __pendingRef: () => string } | undefined;
       if (rec.raw_input !== undefined) {
@@ -462,11 +481,37 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
       }
 
       if (rec.artifact_ref) {
-        event.artifact_ref = { ...rec.artifact_ref };
+        const art: NonNullable<ObservableExperienceEventV1['artifact_ref']> = {
+          path_rel: '',
+          sha256: '',
+          bytes: rec.artifact_ref.bytes,
+        };
+        planLeafString(rec.artifact_ref.path_rel, 'artifact_ref.path_rel', state, (v) => { art.path_rel = v; });
+        planLeafString(rec.artifact_ref.sha256, 'artifact_ref.sha256', state, (v) => { art.sha256 = v; });
+        if (rec.artifact_ref.commit_sha !== undefined) {
+          planLeafString(rec.artifact_ref.commit_sha, 'artifact_ref.commit_sha', state, (v) => { art.commit_sha = v; });
+        }
+        if (rec.artifact_ref.pr_ref !== undefined) {
+          planLeafString(rec.artifact_ref.pr_ref, 'artifact_ref.pr_ref', state, (v) => { art.pr_ref = v; });
+        }
+        if (rec.artifact_ref.check_verdict !== undefined) {
+          planLeafString(rec.artifact_ref.check_verdict, 'artifact_ref.check_verdict', state, (v) => { art.check_verdict = v; });
+        }
+        event.artifact_ref = art;
       }
       if (rec.gap_reason) {
         event.gap_reason = rec.gap_reason;
-        if (rec.gap_meta) event.gap_meta = { ...rec.gap_meta };
+        if (rec.gap_meta) {
+          const gm: Record<string, string | number | boolean> = {};
+          for (const [gk, gv] of Object.entries(rec.gap_meta)) {
+            if (typeof gv === 'string') {
+              planLeafString(gv, 'gap_meta.' + gk, state, (v) => { gm[gk] = v; });
+            } else {
+              gm[gk] = gv;
+            }
+          }
+          event.gap_meta = gm;
+        }
       }
 
       staged.push({ event, state, rawRecord: rec, pendingInputRef });

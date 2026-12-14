@@ -1657,7 +1657,7 @@ async function hookStop(io: HookIo): Promise<number> {
     });
   }
 
-  await runStopExperienceWakeup(j, io);
+  await runStopExperienceWakeup(j, { ...io, resolveSource: () => contextSource(io, loadConfig(), j?.session_id, io.cwd ?? (typeof j?.cwd === 'string' ? j.cwd : hookSessionCwd())) });
 
   // Per-turn durability push [D3/D17/D20] — its own try/deadline so the
   // buffer append above and the heartbeat below are never at risk.
@@ -1953,7 +1953,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             /* best effort */
           }
         }
-        await runSessionEndExperienceWakeup(cfg, io.harness, conf.path, source);
+        await runSessionEndExperienceWakeup(cfg, io.harness, conf.path, source, io.transcriptRoot);
         const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
         for (const gcDir of [dir, root]) { // the spool and the legacy top level
           gcCorpusTurnFiles(gcDir, retentionMs); // [G15]; un-ingested turns kept longer (E-N1)

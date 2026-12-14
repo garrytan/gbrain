@@ -28,7 +28,7 @@
  * ~/.claude/projects, `.jsonl` extension, lstat-rejected symlinks, byte cap.
  */
 
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { isHiddenReasoningBlock, isInternalPromptEntry } from '../experience/redact.ts';
 import type { RawObservableRecord } from '../experience/schema.ts';
@@ -1015,9 +1015,28 @@ export function parseClaudeObservableLines(
   };
 }
 
+function readConfinedFileNoFollow(filePath: string, cap: number): string | null {
+  const flags = fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
+  const fd = openSync(filePath, flags);
+  try {
+    const st = statSync(filePath);
+    if (!st.isFile() || st.size > cap) return null;
+    const buf = Buffer.alloc(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const n = readSync(fd, buf, offset, st.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return buf.subarray(0, offset).toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function parseClaudeObservableSessionFile(
   path: string,
-  opts: { maxBytes?: number; repo?: string; includeSubagents?: boolean } = {},
+  opts: { maxBytes?: number; repo?: string; includeSubagents?: boolean; transcriptRoot?: string } = {},
 ): ParsedClaudeObservableSession {
   const cap = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_HARD_CAP_BYTES));
   const size = statSync(path).size;
@@ -1026,22 +1045,43 @@ export function parseClaudeObservableSessionFile(
   }
   const main = parseClaudeObservableLines(readFileSync(path, 'utf8'), { filePath: path, repo: opts.repo });
   if (opts.includeSubagents && !main.subagent) {
-    const stem = basename(path, '.jsonl');
-    const parentDir = dirname(path);
-    const candidateDirs = [join(parentDir, stem, 'subagents'), join(parentDir, 'subagents')];
+    const realMain = realpathSync(path);
+    const realParent = dirname(realMain);
+    const realRoot = opts.transcriptRoot && existsSync(opts.transcriptRoot) ? realpathSync(opts.transcriptRoot) : realParent;
+    if (!isPathContained(realMain, realRoot)) return main;
+    const stem = basename(realMain, '.jsonl');
+    const candidateDirs = [join(realParent, stem, 'subagents'), join(realParent, 'subagents')];
     const seen = new Set<string>();
     for (const subDir of candidateDirs) {
       if (!existsSync(subDir)) continue;
+      // Reject symlinked stem or subagents directory and verify realpath containment inside realRoot.
+      const stemDir = dirname(subDir);
+      if (stemDir !== realParent) {
+        try {
+          const stemStat = lstatSync(stemDir);
+          if (stemStat.isSymbolicLink() || !stemStat.isDirectory() || !isPathContained(realpathSync(stemDir), realRoot)) continue;
+        } catch { continue; }
+      }
+      let realSubDir: string;
+      try {
+        const subStat = lstatSync(subDir);
+        if (subStat.isSymbolicLink() || !subStat.isDirectory()) continue;
+        realSubDir = realpathSync(subDir);
+        if (!isPathContained(realSubDir, realRoot)) continue;
+      } catch { continue; }
       let entries: string[];
-      try { entries = readdirSync(subDir); } catch { continue; }
+      try { entries = readdirSync(realSubDir); } catch { continue; }
       for (const name of entries.sort()) {
         if (!/^agent-[^/\\]+\.jsonl$/.test(name)) continue;
-        const full = join(subDir, name);
+        const full = join(realSubDir, name);
         if (seen.has(full)) continue;
         seen.add(full);
         try {
-          if (statSync(full).size > cap) continue;
-          const child = parseClaudeObservableLines(readFileSync(full, 'utf8'), { filePath: full, repo: opts.repo ?? main.cwd });
+          const conf = confineTranscriptPath(full, { root: realRoot, maxBytes: cap });
+          if (!conf.ok || conf.absent) continue;
+          const childRaw = readConfinedFileNoFollow(conf.path, cap);
+          if (childRaw === null) continue;
+          const child = parseClaudeObservableLines(childRaw, { filePath: conf.path, repo: opts.repo ?? main.cwd });
           main.records.push(...child.records);
           main.droppedHiddenReasoning += child.droppedHiddenReasoning;
           main.droppedInternalPrompts += child.droppedInternalPrompts;

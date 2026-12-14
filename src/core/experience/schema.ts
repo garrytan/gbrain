@@ -248,22 +248,158 @@ export function wrapUntrustedExperienceResult<T extends Record<string, unknown>>
 
 const BRAIN_READ_TOOL_NAMES: ReadonlySet<string> = new Set([
   'get_page',
+  'fetch',
   'query',
   'search',
   'search_exact',
+  'assemble_evidence',
   'recall',
   'entity',
   'find_pages',
+  'get_links',
   'get_backlinks',
+  'traverse_graph',
   'get_timeline',
   'entity_timeline',
   'find_conflicts',
   'context_pack',
   'delta',
   'list_pages',
+  'get_chunks',
+  'get_versions',
+  'get_raw_data',
+  'whois',
+  'known_names',
+  'takes_list',
+  'takes_search',
+  'get_recent_transcripts',
+  'storage_find',
+  'storage_get',
+  'storage_list',
+  'get_skill',
+  'list_skills',
 ]);
 
-const BRAIN_CLI_READ_RE = /\bgbrain\s+(?:get|query|search|recall|entity|find|backlinks|timeline|entity-timeline|conflicts|list)\b/i;
+const BRAIN_CLI_READ_SUBCOMMANDS: ReadonlySet<string> = new Set([
+  'get', 'get-page', 'get_page', 'fetch',
+  'query', 'search', 'search-exact', 'search_exact', 'assemble-evidence', 'assemble_evidence',
+  'recall', 'entity', 'find', 'find-pages', 'find_pages',
+  'links', 'get-links', 'get_links', 'backlinks', 'get-backlinks', 'get_backlinks',
+  'traverse-graph', 'traverse_graph', 'timeline', 'get-timeline', 'get_timeline',
+  'entity-timeline', 'entity_timeline', 'conflicts', 'find-conflicts', 'find_conflicts',
+  'list', 'list-pages', 'list_pages', 'context-pack', 'context_pack', 'delta',
+  'chunks', 'get-chunks', 'get_chunks', 'versions', 'get-versions', 'get_versions',
+  'raw-data', 'get-raw-data', 'get_raw_data',
+  'whois', 'known-names', 'known_names',
+  'takes', 'takes-list', 'takes_list', 'takes-search', 'takes_search', 'beliefs',
+  'transcripts', 'get-recent-transcripts', 'get_recent_transcripts',
+  'storage-find', 'storage_find', 'storage-get', 'storage_get', 'storage-list', 'storage_list',
+  'skills', 'get-skill', 'get_skill', 'list-skills', 'list_skills',
+]);
+
+const GBRAIN_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '--source', '--source-id', '--profile', '--home', '--config', '--db', '--url', '--token',
+  '--timeout', '--format', '--as', '--seat', '--output', '-o', '-s', '-c',
+]);
+
+function tokenizeShellSegment(seg: string): string[] {
+  const tokens: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < seg.length; i++) {
+    const ch = seg[i]!;
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < seg.length) {
+        cur += seg[++i]!;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        cur += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) { tokens.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) tokens.push(cur);
+  return tokens;
+}
+
+function isGbrainExecutableToken(tok: string): boolean {
+  const norm = tok.replace(/\\/g, '/').toLowerCase();
+  const base = norm.slice(norm.lastIndexOf('/') + 1);
+  return base === 'gbrain' || base === 'gbrain.exe' || norm.endsWith('/src/cli.ts') || norm === 'src/cli.ts';
+}
+
+function segmentInvokesGbrainRead(tokens: string[]): boolean {
+  let i = 0;
+  // Skip leading env assignments (KEY=VAL) and wrapper commands (env, bun, bun run, npx, timeout <d>).
+  while (i < tokens.length) {
+    const t = tokens[i]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) { i++; continue; }
+    if (t === 'env' || t === 'npx' || t === 'command') { i++; continue; }
+    if (t === 'bun' || t === 'node') {
+      i++;
+      if (tokens[i] === 'run') i++;
+      continue;
+    }
+    if (t === 'timeout' && i + 1 < tokens.length) { i += 2; continue; }
+    break;
+  }
+  if (i >= tokens.length || !isGbrainExecutableToken(tokens[i]!)) return false;
+  i++;
+  // Skip any leading global flags before the subcommand.
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    if (tok === '--') { i++; break; }
+    if (tok.startsWith('-')) {
+      if (tok.includes('=')) { i++; continue; }
+      if (GBRAIN_GLOBAL_VALUE_FLAGS.has(tok.toLowerCase())) { i += 2; continue; }
+      i++;
+      continue;
+    }
+    break;
+  }
+  const sub = tokens[i]?.toLowerCase();
+  return sub !== undefined && BRAIN_CLI_READ_SUBCOMMANDS.has(sub);
+}
+
+export function commandInvokesGbrainRead(cmd: string): boolean {
+  // Split compound shell pipelines/chains while preserving quoted substrings loosely by splitting outside quotes.
+  const segments: string[] = [];
+  let cur = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i]!;
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < cmd.length) { cur += ch + cmd[++i]!; continue; }
+      if (ch === quote) quote = null;
+      cur += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === ';' || ch === '\n' || ch === '|') {
+      if (cur.trim()) segments.push(cur);
+      cur = '';
+      if (ch === '|' && cmd[i + 1] === '|') i++;
+      continue;
+    }
+    if (ch === '&' && cmd[i + 1] === '&') {
+      if (cur.trim()) segments.push(cur);
+      cur = '';
+      i++;
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur);
+  return segments.some((seg) => segmentInvokesGbrainRead(tokenizeShellSegment(seg)));
+}
 
 export function normalizeToolLeafName(toolName: string): string {
   const trimmed = toolName.trim();
@@ -283,12 +419,14 @@ export function isGbrainReadTool(toolName: string | undefined, rawInput?: unknow
     const rec = rawInput as Record<string, unknown>;
     for (const field of ['command', 'cmd', 'args']) {
       const val = rec[field];
-      if (typeof val === 'string' && BRAIN_CLI_READ_RE.test(val)) return true;
-      if (Array.isArray(val) && val.every((x) => typeof x === 'string') && BRAIN_CLI_READ_RE.test(val.join(' '))) {
-        return true;
+      if (typeof val === 'string' && commandInvokesGbrainRead(val)) return true;
+      if (Array.isArray(val) && val.every((x) => typeof x === 'string')) {
+        if (segmentInvokesGbrainRead(val as string[]) || commandInvokesGbrainRead((val as string[]).join(' '))) {
+          return true;
+        }
       }
     }
-  } else if (typeof rawInput === 'string' && BRAIN_CLI_READ_RE.test(rawInput)) {
+  } else if (typeof rawInput === 'string' && commandInvokesGbrainRead(rawInput)) {
     return true;
   }
   return false;

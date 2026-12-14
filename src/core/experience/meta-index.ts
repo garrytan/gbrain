@@ -20,6 +20,14 @@ import {
   type UntrustedExperienceEnvelope,
 } from './schema.ts';
 import {
+  drainPendingExperiencePurges,
+  eventMatchesPurge,
+  experiencePendingPurgesPath,
+  isCitationOnlyPurgeMatch,
+  loadActiveExperienceTombstonesSync,
+  type ExperiencePurgeMatch,
+} from './purge.ts';
+import {
   listExperienceShards,
   openExperienceVaultStorage,
   parseShardKey,
@@ -212,7 +220,10 @@ export function summarizeShardForMeta(
     ...(first.subagent_path ? { subagent_path: first.subagent_path } : {}),
     day,
     month,
-    ...(repo ? { repo: basename(repo) } : {}),
+    ...(repo ? (() => {
+      const cleanRepo = sanitizeNormalizedSignature(basename(repo));
+      return cleanRepo ? { repo: cleanRepo } : {};
+    })() : {}),
     tool_names: [...toolNames].sort().slice(0, 64),
     error_signatures_norm: [...errorSigs].sort().slice(0, 32),
     file_paths_rel: [...filePaths].sort().slice(0, 64),
@@ -360,10 +371,39 @@ export interface FindExperiencePayload {
   items: ExperienceMetaEntryV1[];
 }
 
+function metaEntryCoveredByTombstone(entry: ExperienceMetaEntryV1, match: ExperiencePurgeMatch): boolean {
+  if (!isCitationOnlyPurgeMatch(match) && entry.source_id !== match.source_id) return false;
+  if (match.session_id_hash && entry.session_id_hash !== match.session_id_hash && !entry.session_id_hash.startsWith(match.session_id_hash)) {
+    return false;
+  }
+  if (match.before_ts && !(entry.last_ts < match.before_ts)) return false;
+  if (match.event_ids && match.event_ids.length > 0) {
+    if (entry.event_ids.length === 0 || !entry.event_ids.every((id) => match.event_ids!.includes(id))) return false;
+  }
+  if (match.citation_slug || (match.citation_content_hashes && match.citation_content_hashes.length > 0)) {
+    const hit = entry.citation_refs.some((ref) => {
+      if (ref.source_id !== match.source_id) return false;
+      if (match.citation_slug && ref.slug === match.citation_slug) return true;
+      if (match.citation_content_hashes?.length && ref.content_hash && match.citation_content_hashes.includes(ref.content_hash)) return true;
+      return false;
+    });
+    if (!hit) return false;
+  }
+  return Boolean(
+    match.session_id_hash ||
+    match.before_ts ||
+    (match.event_ids && match.event_ids.length > 0) ||
+    match.citation_slug ||
+    (match.citation_content_hashes && match.citation_content_hashes.length > 0),
+  );
+}
+
 export function findExperienceMeta(
   vaultRoot: string,
   query: FindExperienceQuery = {},
 ): UntrustedExperienceEnvelope<FindExperiencePayload> {
+  // Fail closed if purge ledger or pending-purges.jsonl is corrupt, and filter tombstoned entries.
+  const { tombstones } = loadActiveExperienceTombstonesSync(vaultRoot);
   const limit = Math.max(1, Math.min(200, query.limit ?? 20));
   const allowedSet = query.allowedSources ? new Set(query.allowedSources) : null;
   const sources = query.sourceId
@@ -383,6 +423,7 @@ export function findExperienceMeta(
       if (!MONTH_RE.test(month)) continue;
       const doc = readMonthlyMetaRaw(join(metaDir, file), sourceId, month);
       for (const entry of doc.entries) {
+        if (tombstones.length > 0 && tombstones.some((m) => metaEntryCoveredByTombstone(entry, m))) continue;
         if (query.harness && entry.harness !== query.harness) continue;
         if (query.sessionIdHash && entry.session_id_hash !== query.sessionIdHash && !entry.session_id_hash.startsWith(query.sessionIdHash)) continue;
         if (query.verifiedOnly && (!entry.fail_to_pass_transition || entry.has_truncated_or_incomplete)) continue;
@@ -431,6 +472,10 @@ export async function inspectExperienceVault(
   vaultRoot: string,
   query: InspectExperienceQuery = {},
 ): Promise<UntrustedExperienceEnvelope<InspectExperiencePayload>> {
+  if (existsSync(experiencePendingPurgesPath(vaultRoot))) {
+    await drainPendingExperiencePurges(vaultRoot);
+  }
+  const { tombstones } = loadActiveExperienceTombstonesSync(vaultRoot);
   const limit = Math.max(1, Math.min(500, query.limit ?? 50));
   const allowedSet = query.allowedSources ? new Set(query.allowedSources) : null;
   if (query.sourceId && allowedSet && !allowedSet.has(query.sourceId)) {
@@ -446,6 +491,7 @@ export async function inspectExperienceVault(
   });
 
   const collected: ObservableExperienceEventV1[] = [];
+  const seenEventIds = new Set<string>();
   let shardsRead = 0;
   for (const shard of shards) {
     const events = await readExperienceShard(vaultRoot, shard.key);
@@ -453,6 +499,9 @@ export async function inspectExperienceVault(
     for (const ev of events) {
       if (query.sessionIdHash && ev.session_id_hash !== query.sessionIdHash && !ev.session_id_hash.startsWith(query.sessionIdHash)) continue;
       if (query.refusedOnly && ev.gap_reason !== 'redaction_quarantined') continue;
+      if (tombstones.length > 0 && tombstones.some((m) => eventMatchesPurge(ev, m))) continue;
+      if (seenEventIds.has(ev.event_id)) continue;
+      seenEventIds.add(ev.event_id);
       collected.push(ev);
     }
   }

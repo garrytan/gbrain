@@ -1,5 +1,5 @@
 /**
- * Capy Path B offline portable bundle exporter & parser (Amendment #279630),
+ * Capy Path B offline portable bundle exporter & parser,
  * plus Wave 2 contract-conformance fixture parsing (Hermes, OpenCode, Muse Code, GrokBot).
  *
  * Converts `tools.thread.get({ transcript: { tools: true } })` JSON into a redacted
@@ -268,6 +268,7 @@ export interface ExportCapyBundleOpts {
   hmacKey: Buffer;
   repo?: string;
   now?: Date;
+  capturePromptSummary?: boolean;
 }
 
 export interface ExportCapyBundleResult {
@@ -288,6 +289,7 @@ export function exportCapyThreadToBundle(
     harness: 'capy',
     sourceId: opts.sourceId,
     records: extracted.records,
+    capturePromptSummary: opts.capturePromptSummary === true,
     hashSession: (rawId) => hashExperienceSessionId(opts.hmacKey, 'capy', rawId),
     deriveEventId: (d) => deriveExperienceEventId(opts.hmacKey, d),
   });

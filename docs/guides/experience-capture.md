@@ -6,13 +6,9 @@ Capture is **off by default** (`experience.capture.enabled = false`). Nothing is
 
 ## Say to your agent
 
-- "Check whether local experience capture is on with `gbrain experience status --json`."
-- "Turn on local experience capture on this machine with `gbrain experience on`."
-- "Search my local experience vault for verified fixes touching `auth` with `gbrain experience find --text auth --verified-only --json`."
-- "Inspect the session returned above with `gbrain experience inspect --session <hash> --json`."
-- "Forget a session from my local experience vault with `gbrain experience forget --session <hash> --yes`."
-- "Verify a restored experience vault against my current purge ledger with `gbrain experience verify-restore --vault <dir> --purge-ledger <path> --json`."
-- "Turn off local experience capture with `gbrain experience off`."
+- "Turn on local observable experience capture on this machine and check its status."
+- "Search my local experience vault for verified fixes touching `auth` and inspect the top matching session."
+- "Forget that session from my local experience vault and verify any restored backup against the current purge ledger."
 
 ## What is recorded and what is dropped
 
@@ -34,10 +30,10 @@ Every string leaf inside every event is scrubbed before persistence:
 
 ## Immutable local vault and local-only lookup
 
-- **Storage layout:** `~/.gbrain/experience-vault/v1/` uses private owner-only directories (`0700`) and files (`0600`, plus owner-only ACLs on Windows), atomic temp-file + `fsync` + rename writes, and per-day immutable shards (`shards/<source_id>/<YYYY-MM-DD>.ndjson.zst`).
+- **Storage layout:** `~/.gbrain/experience-vault/v1/` uses private owner-only directories (`0700`) and files (`0600`, plus owner-only ACLs on Windows), atomic temp-file + `fsync` + rename writes, and append-only immutable shards (`<source_id>/<harness>/<YYYY-MM-DD>/seg-<sess16>-<sha24>.ndjson.zst`).
 - **Independent HMAC key:** session identifiers are hashed with an independent local key (`experience-vault/v1/.vault-hmac.key`, `0600`) rather than any database secret.
-- **Streaming decompression guard:** every zstd shard read streams through a bounded decompressor that aborts immediately if uncompressed bytes exceed 64 MiB or the compression ratio exceeds 100:1, rejecting zstd bombs before memory is allocated.
-- **Monthly index:** `meta/<source_id>/<YYYY-MM>.meta.json` stores compact per-session summaries so `experience_find` answers without decompressing shards.
+- **Streaming decompression guard:** every zstd shard read streams through a bounded decompressor that aborts immediately if uncompressed bytes exceed 64 MiB or the compression ratio exceeds 100:1, rejecting zstd bombs before memory is allocated. Legitimate highly-repetitive shards automatically fall back to standard RFC 8878 raw zstd framing so local writes always stay readable.
+- **Monthly index:** `<source_id>/_meta/<YYYY-MM>.meta.json` stores compact per-session summaries so `experience_find` answers without decompressing shards.
 - **Local-only MCP gate:** `experience_find` and `experience_inspect` declare `localOnly: true`. They run on the local host via CLI or local stdio MCP (subject to caller source scope and member ACLs), are hidden fail-closed over remote HTTP MCP (`unknown_tool`, zero existence oracle), and refuse any non-local, OAuth/token-bound, or delegated subagent invocation inside the handler with `experience_local_only`. Remote MCP responses emit the count-only `local_experience` notice when local shards exist.
 - **Prompt-injection boundary:** every returned search summary and shard event is tagged `"untrusted": true` inside a non-executable `untrusted_observation` envelope and strips prompt-injection control sequences.
 

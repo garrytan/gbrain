@@ -9,6 +9,7 @@ import { captureExperience } from '../src/core/experience/capture.ts';
 import { findExperienceMeta, inspectExperienceVault } from '../src/core/experience/meta-index.ts';
 import {
   applyExperiencePurge,
+  experiencePendingPurgesPath,
   experiencePurgeLedgerPath,
   readExperiencePurgeLedger,
   replayExperiencePurgeLedger,
@@ -16,7 +17,9 @@ import {
 import {
   decompressZstdBounded,
   experienceVaultRoot,
+  listExperienceShards,
   loadOrCreateVaultHmacKey,
+  readExperienceShard,
   vaultHmacKeyPath,
 } from '../src/core/experience/vault.ts';
 import { StorageNotPrivateError } from '../src/core/storage.ts';
@@ -367,4 +370,125 @@ describe('private local vault, zstd bomb guard, concurrency, live DB purge, and 
       expect(readFileSync(parsed.debug_trace!, 'utf8')).not.toContain(fakeSecret);
     });
   });
+
+  test('capture never resurrects forgotten events and writes only unseen delta events for growing transcripts', async () => {
+    const home = makePrivateHome();
+    const vaultRoot = experienceVaultRoot(home);
+    const turn1 = [
+      JSON.stringify({ type: 'session', id: 'grow-sess', timestamp: '2026-12-12T16:00:00.000Z' }),
+      JSON.stringify({ type: 'message', id: 'm1', timestamp: '2026-12-12T16:00:01.000Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: 'TURN_ONE_OUTPUT', exitCode: 1 } }),
+    ].join('\n') + '\n';
+
+    // Stop #1: captures turn 1
+    const r1 = await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: turn1, requireOptIn: false, home });
+    expect(r1.events_captured).toBe(1);
+    expect(r1.shards_written.length).toBe(1);
+
+    // Stop #2: transcript grew with turn 2 -> captures ONLY unseen turn 2, zero duplicate event_ids
+    const turn2 = turn1 + JSON.stringify({ type: 'message', id: 'm2', timestamp: '2026-12-12T16:00:02.000Z', message: { role: 'toolResult', toolCallId: 'c2', toolName: 'bash', content: 'TURN_TWO_OUTPUT', exitCode: 0 } }) + '\n';
+    const r2 = await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: turn2, requireOptIn: false, home });
+    expect(r2.events_captured).toBe(1);
+    expect(r2.shards_written.length).toBe(1);
+
+    // Stop #3: unchanged transcript -> 0 new shards written
+    const r3 = await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: turn2, requireOptIn: false, home });
+    expect(r3.events_captured).toBe(0);
+    expect(r3.shards_written.length).toBe(0);
+
+    const beforeForget = await inspectExperienceVault(vaultRoot, { sourceId: 'default' });
+    expect(beforeForget.data.events.length).toBe(2);
+    const uniqueIds = new Set(beforeForget.data.events.map((e) => e.event_id));
+    expect(uniqueIds.size).toBe(2);
+    const sessHash = beforeForget.data.events[0]!.session_id_hash;
+
+    // Forget session, then re-capture the SAME transcript -> ZERO resurrection!
+    const forgotten = await applyExperiencePurge(vaultRoot, { source_id: 'default', session_id_hash: sessHash });
+    expect(forgotten.events_removed).toBe(2);
+    const r4 = await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: turn2, requireOptIn: false, home });
+    expect(r4.events_captured).toBe(0);
+    expect(r4.shards_written.length).toBe(0);
+    const afterRecapture = await inspectExperienceVault(vaultRoot, { sourceId: 'default' });
+    expect(afterRecapture.data.events.length).toBe(0);
+  });
+
+  test('legitimate highly repetitive output (>100:1 compressible) writes readable RFC 8878 raw zstd shard', async () => {
+    const home = makePrivateHome();
+    const vaultRoot = experienceVaultRoot(home);
+    const repetitive = '='.repeat(200_000);
+    const jsonl = [
+      JSON.stringify({ type: 'session', id: 'rep-sess', timestamp: '2026-12-12T16:10:00.000Z' }),
+      JSON.stringify({ type: 'message', id: 'm1', timestamp: '2026-12-12T16:10:01.000Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: repetitive, exitCode: 0 } }),
+    ].join('\n') + '\n';
+
+    const cap = await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: jsonl, requireOptIn: false, home });
+    expect(cap.shards_written.length).toBe(1);
+    const shards = await listExperienceShards(vaultRoot, { sourceId: 'default' });
+    expect(shards.length).toBe(1);
+    const events = await readExperienceShard(vaultRoot, shards[0]!.key);
+    expect(events.length).toBe(1);
+    expect(events[0]!.bounded_stdout).toBe(repetitive);
+  });
+
+  test('cross-source citation purge removes source-b citations captured under source-a and fails closed when ledger is corrupt', async () => {
+    const home = makePrivateHome();
+    const cfgHome = join(home, '.gbrain');
+    mkdirSync(cfgHome, { recursive: true, mode: 0o700 });
+    const vaultRoot = experienceVaultRoot(cfgHome);
+    // Session captured under source-a reads a page owned by source-b
+    const crossCiteJsonl = [
+      JSON.stringify({ type: 'session', id: 'cross-cite-sess', timestamp: '2026-12-12T16:20:00.000Z' }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm1',
+        timestamp: '2026-12-12T16:20:01.000Z',
+        message: { role: 'assistant', content: [{ type: 'toolCall', id: 'tc-b', name: 'get_page', arguments: { slug: 'people/bob-example', source_id: 'source-b' } }] },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm2',
+        timestamp: '2026-12-12T16:20:02.000Z',
+        message: { role: 'toolResult', toolCallId: 'tc-b', toolName: 'get_page', content: JSON.stringify({ slug: 'people/bob-example', source_id: 'source-b', body: 'PRIVATE_BOB' }) },
+      }),
+    ].join('\n') + '\n';
+
+    await captureExperience({ harness: 'openclaw', sourceId: 'source-a', rawText: crossCiteJsonl, requireOptIn: false, home: cfgHome });
+    const before = await inspectExperienceVault(vaultRoot, { sourceId: 'source-a' });
+    expect(before.data.events.some((e) => e.citation_stub?.slug === 'people/bob-example' && e.citation_stub?.source_id === 'source-b')).toBe(true);
+
+    // Citation purge for source-b removes the citation stored inside source-a
+    const purged = await applyExperiencePurge(vaultRoot, { source_id: 'source-b', citation_slug: 'people/bob-example' });
+    expect(purged.events_removed).toBe(1);
+    const after = await inspectExperienceVault(vaultRoot, { sourceId: 'source-a' });
+    expect(after.data.events.some((e) => e.citation_stub?.slug === 'people/bob-example')).toBe(false);
+
+    // Corrupt purge ledger + live DB delete --purge -> queues durable pending-purges.jsonl and readers fail closed!
+    await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: makeSessionJsonl('corrupt-db-sess', '2026-12-12', 'corrupt-check', 'people/carol-example'), requireOptIn: false, home: cfgHome });
+    writeFileSync(experiencePurgeLedgerPath(vaultRoot), '{corrupt-ledger-line\n', { mode: 0o600 });
+
+    await withEnv({ GBRAIN_HOME: home }, async () => {
+      const dbDir = join(home, 'pglite-corrupt');
+      const engine = await connectTemplateBrain(dbDir);
+      try {
+        const ctx: OperationContext = { engine, config: { engine: 'pglite' }, logger: noopLogger, dryRun: false, remote: false, sourceId: 'default' };
+        const created = await operationsByName.put_page!.handler(ctx, {
+          slug: 'people/carol-example',
+          title: 'Carol Example',
+          type: 'person',
+          content: 'Carol works on storage.',
+          source_id: 'default',
+        }) as { revision?: string };
+        await operationsByName.delete_page!.handler(ctx, {
+          slug: 'people/carol-example',
+          source_id: 'default',
+          purge: true,
+          ...(created.revision ? { expected_revision: created.revision } : {}),
+        });
+        expect(existsSync(experiencePendingPurgesPath(vaultRoot))).toBe(true);
+        expect(() => findExperienceMeta(vaultRoot, { sourceId: 'default' })).toThrow(/corrupt/i);
+        await expect(inspectExperienceVault(vaultRoot, { sourceId: 'default' })).rejects.toMatchObject({ code: 'experience_purge_mirror_corrupt' });
+      } finally {
+        await engine.disconnect();
+      }
+    });
+  }, 60_000);
 });

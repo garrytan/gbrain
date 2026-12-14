@@ -16,6 +16,12 @@ import { isRepeatedCodexUserTurn, mapCodexLine } from '../transcripts/codex.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { extractCapyThreadRecords, parseExperienceBundleNdjson } from './capy-bundle.ts';
 import { appendMonthlyMetaEntries, summarizeShardForMeta, type ExperienceMetaEntryV1 } from './meta-index.ts';
+import {
+  drainPendingExperiencePurgesUnlocked,
+  eventMatchesPurge,
+  experienceVaultMutationLockPath,
+  loadActiveExperienceTombstonesSync,
+} from './purge.ts';
 import { redactObservableBatch, type QuarantineRecord } from './redact.ts';
 import {
   EXPERIENCE_BUNDLE_VERSION,
@@ -29,7 +35,11 @@ import {
   deriveExperienceEventId,
   experienceVaultRoot,
   hashExperienceSessionId,
+  listExperienceShards,
   loadOrCreateVaultHmacKey,
+  readExperienceShard,
+  splitEventsForShardCap,
+  withExperienceLock,
   writeExperienceShard,
 } from './vault.ts';
 
@@ -139,6 +149,10 @@ export interface CaptureExperienceInput {
   dryRun?: boolean;
   /** Bypass config opt-in check only for explicit synthetic tests or already-verified opt-in callers. */
   requireOptIn?: boolean;
+  /** Override experience.capture.capture_prompt_summary (defaults to config value, false by default). */
+  capturePromptSummary?: boolean;
+  /** Pinned transcript root for confining sibling subagent file discovery. */
+  transcriptRoot?: string;
   home?: string;
 }
 
@@ -172,27 +186,28 @@ async function readInputText(input: CaptureExperienceInput): Promise<{ text: str
   return { text: rawBuf.toString('utf8'), byteLength: size };
 }
 
+function loadCaptureConfig(homeOverride?: string): GBrainConfig | null {
+  if (homeOverride) {
+    const cfgPath = join(homeOverride, 'config.json');
+    if (!existsSync(cfgPath)) return null;
+    try {
+      return JSON.parse(readFileSync(cfgPath, 'utf8')) as GBrainConfig;
+    } catch { // silent-read-ok: missing or malformed config.json fails closed to opt-in capture disabled
+      return null;
+    }
+  }
+  return loadConfig();
+}
+
 export async function captureExperience(input: CaptureExperienceInput): Promise<CaptureExperienceResult> {
   validateSourceId(input.sourceId);
   const home = input.home ?? configDir();
-  if (input.requireOptIn !== false) {
-    let cfg: GBrainConfig | null = null;
-    if (input.home) {
-      const cfgPath = join(input.home, 'config.json');
-      if (existsSync(cfgPath)) {
-        try {
-          cfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as GBrainConfig;
-        } catch { // silent-read-ok: missing or malformed config.json fails closed to opt-in capture disabled
-          cfg = null;
-        }
-      }
-    } else {
-      cfg = loadConfig();
-    }
-    if (!isExperienceCaptureEnabled(cfg)) {
-      throw opError('experience_disabled', 'Local observable experience capture is off by default; nothing was captured.', 'Enable opt-in capture with `gbrain experience on` first.');
-    }
+  const cfg = loadCaptureConfig(input.home);
+  if (input.requireOptIn !== false && !isExperienceCaptureEnabled(cfg)) {
+    throw opError('experience_disabled', 'Local observable experience capture is off by default; nothing was captured.', 'Enable opt-in capture with `gbrain experience on` first.');
   }
+  const allowPromptSummary = input.capturePromptSummary ?? (cfg?.experience?.capture?.capture_prompt_summary === true);
+
   const vaultRoot = experienceVaultRoot(home);
   const hmacKey = await loadOrCreateVaultHmacKey(vaultRoot);
   const { text, byteLength } = await readInputText(input);
@@ -208,8 +223,10 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
   if (isPrebuiltBundle) {
     const bundle = parseExperienceBundleNdjson(text);
     effectiveHarness = bundle.header.harness;
-    // Re-key source_id to caller's target source scope so imported bundles stay strictly isolated.
-    events = bundle.events.map((ev) => ({ ...ev, source_id: input.sourceId }));
+    // Re-key source_id to caller's target source scope and enforce capture_prompt_summary on imported bundles too.
+    events = bundle.events
+      .filter((ev) => allowPromptSummary || ev.kind !== 'user_message')
+      .map((ev) => ({ ...ev, source_id: input.sourceId }));
   } else {
     let rawRecords: RawObservableRecord[];
     if (input.harness === 'openclaw') {
@@ -218,7 +235,11 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
       rawRecords = parseCodexObservableLines(text, input.inputPath, input.repo);
     } else if (input.harness === 'claude-code') {
       rawRecords = input.inputPath && !input.rawText && !input.inputPath.endsWith('.zst')
-        ? parseClaudeObservableSessionFile(input.inputPath, { repo: input.repo, includeSubagents: true }).records
+        ? parseClaudeObservableSessionFile(input.inputPath, {
+            repo: input.repo,
+            includeSubagents: true,
+            ...(input.transcriptRoot ? { transcriptRoot: input.transcriptRoot } : {}),
+          }).records
         : parseClaudeObservableLines(text, { filePath: input.inputPath, repo: input.repo }).records;
     } else if (input.harness === 'capy') {
       let parsedJson: unknown;
@@ -233,6 +254,7 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
       harness: effectiveHarness,
       sourceId: input.sourceId,
       records: rawRecords,
+      capturePromptSummary: allowPromptSummary,
       hashSession: (rawId) => hashExperienceSessionId(hmacKey, effectiveHarness, rawId),
       deriveEventId: (d) => deriveExperienceEventId(hmacKey, d),
     });
@@ -243,35 +265,66 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
 
   linkRetries(events);
 
-  // Group events by (session_id_hash, day) so every shard is immutable and session-scoped.
-  const groups = new Map<string, ObservableExperienceEventV1[]>();
-  for (const ev of events) {
-    const day = /^\d{4}-\d{2}-\d{2}/.test(ev.timestamp) ? ev.timestamp.slice(0, 10) : '1970-01-01';
-    const key = ev.session_id_hash + '\0' + day;
-    const list = groups.get(key) ?? [];
-    list.push(ev);
-    groups.set(key, list);
-  }
-
   const shardsWritten: string[] = [];
   let shardsDeduplicated = 0;
   const metaEntries: ExperienceMetaEntryV1[] = [];
+  let capturedCount = events.length;
 
   if (!input.dryRun) {
-    for (const [groupKey, groupEvents] of groups) {
-      const [sessionIdHash, day] = groupKey.split('\0') as [string, string];
-      const written = await writeExperienceShard(vaultRoot, {
-        sourceId: input.sourceId,
-        harness: effectiveHarness,
-        day,
-        sessionIdHash,
-        events: groupEvents,
-      });
-      shardsWritten.push(written.key);
-      if (written.deduplicated) shardsDeduplicated++;
-      metaEntries.push(summarizeShardForMeta(written.key, groupEvents, input.repo));
-    }
-    await appendMonthlyMetaEntries(vaultRoot, metaEntries);
+    // Coordinate capture publication with live purge under the shared vault mutation lock
+    // so forgotten/pruned events can never be resurrected and growing transcripts write only unseen delta events.
+    await withExperienceLock(experienceVaultMutationLockPath(vaultRoot), async () => {
+      await drainPendingExperiencePurgesUnlocked(vaultRoot);
+      const { tombstones } = loadActiveExperienceTombstonesSync(vaultRoot);
+      const liveEvents = tombstones.length > 0
+        ? events.filter((ev) => !tombstones.some((m) => eventMatchesPurge(ev, m)))
+        : events;
+
+      const groups = new Map<string, ObservableExperienceEventV1[]>();
+      for (const ev of liveEvents) {
+        const day = /^\d{4}-\d{2}-\d{2}/.test(ev.timestamp) ? ev.timestamp.slice(0, 10) : '1970-01-01';
+        const key = ev.session_id_hash + '\0' + day;
+        const list = groups.get(key) ?? [];
+        list.push(ev);
+        groups.set(key, list);
+      }
+
+      const existingShards = await listExperienceShards(vaultRoot, { sourceId: input.sourceId });
+      let newlyWrittenEvents = 0;
+
+      for (const [groupKey, groupEvents] of groups) {
+        const [sessionIdHash, day] = groupKey.split('\0') as [string, string];
+        const sess16 = sessionIdHash.slice(0, 16);
+        const priorShards = existingShards.filter(
+          (s) => s.harness === effectiveHarness && s.day === day && s.sess16 === sess16,
+        );
+        const seenIds = new Set<string>();
+        for (const ps of priorShards) {
+          const priorEvents = await readExperienceShard(vaultRoot, ps.key);
+          for (const pe of priorEvents) seenIds.add(pe.event_id);
+        }
+        const unseen = groupEvents.filter((ev) => !seenIds.has(ev.event_id));
+        if (unseen.length === 0) {
+          shardsDeduplicated++;
+          continue;
+        }
+        for (const chunk of splitEventsForShardCap(unseen)) {
+          const written = await writeExperienceShard(vaultRoot, {
+            sourceId: input.sourceId,
+            harness: effectiveHarness,
+            day,
+            sessionIdHash,
+            events: chunk,
+          });
+          shardsWritten.push(written.key);
+          if (written.deduplicated) shardsDeduplicated++;
+          metaEntries.push(summarizeShardForMeta(written.key, chunk, input.repo));
+          newlyWrittenEvents += chunk.length;
+        }
+      }
+      await appendMonthlyMetaEntries(vaultRoot, metaEntries);
+      capturedCount = newlyWrittenEvents;
+    }, 15_000);
   }
 
   let cursorAdvanced = false;
@@ -287,7 +340,7 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
     dry_run: input.dryRun === true,
     source_id: input.sourceId,
     harness: effectiveHarness,
-    events_captured: events.length,
+    events_captured: capturedCount,
     shards_written: shardsWritten,
     shards_deduplicated: shardsDeduplicated,
     total_redactions: totalRedactions,

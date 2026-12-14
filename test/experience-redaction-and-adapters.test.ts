@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { isSensitiveConfigKey } from '../src/commands/config.ts';
@@ -318,9 +318,16 @@ recovery=${fakeRecoveryKey}`,
       expect(findExperienceMeta(experienceVaultRoot(hookConfigDir)).data.total).toBe(0);
 
       writeFileSync(join(hookConfigDir, 'config.json'), JSON.stringify({ version: 1, engine: 'pglite', experience: { capture: { enabled: true } } }), { mode: 0o600 });
-      const rcOn = await runHook(['stop'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome } });
-      expect(rcOn).toBe(0);
-      expect(findExperienceMeta(experienceVaultRoot(hookConfigDir)).data.total).toBeGreaterThanOrEqual(1);
+      // Unresolved workspace (no GBRAIN_SOURCE / .gbrain-source) fails closed and never leaks into 'default'.
+      const rcUnresolved = await runHook(['stop'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: undefined } });
+      expect(rcUnresolved).toBe(0);
+      expect(findExperienceMeta(experienceVaultRoot(hookConfigDir), { sourceId: 'default' }).data.total).toBe(0);
+
+      // Pinned non-default source writes strictly to that source, never 'default'.
+      const rcPinned = await runHook(['stop'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: 'workspace-b' } });
+      expect(rcPinned).toBe(0);
+      expect(findExperienceMeta(experienceVaultRoot(hookConfigDir), { sourceId: 'default' }).data.total).toBe(0);
+      expect(findExperienceMeta(experienceVaultRoot(hookConfigDir), { sourceId: 'workspace-b' }).data.total).toBeGreaterThanOrEqual(1);
     });
   });
 
@@ -513,5 +520,145 @@ recovery=${fakeRecoveryKey}`,
     expect(refused.data.events.length).toBe(1);
     expect(refused.data.events[0]!.kind).toBe('gap_marker');
     expect(refused.data.events[0]!.gap_reason).toBe('redaction_quarantined');
+  });
+
+  test('capture_prompt_summary stays off by default and bounds user_message to 512 bytes when opted in', async () => {
+    const home = makePrivateHome();
+    const privatePrompt = 'PRIVATE_USER_PROMPT_NEVER_DEFAULT ' + 'x'.repeat(800);
+    const jsonl = [
+      JSON.stringify({ type: 'session', id: 'prompt-gate-1', timestamp: '2026-12-12T15:00:00.000Z' }),
+      JSON.stringify({ type: 'message', id: 'u1', timestamp: '2026-12-12T15:00:01.000Z', message: { role: 'user', content: privatePrompt } }),
+      JSON.stringify({ type: 'message', id: 'a1', timestamp: '2026-12-12T15:00:02.000Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: 'ok', exitCode: 0 } }),
+    ].join('\n') + '\n';
+
+    // Default (capture_prompt_summary false): user_message is dropped completely
+    await captureExperience({ harness: 'openclaw', sourceId: 'src-off', rawText: jsonl, requireOptIn: false, home });
+    const offInsp = await inspectExperienceVault(experienceVaultRoot(home), { sourceId: 'src-off' });
+    expect(offInsp.data.events.some((e) => e.kind === 'user_message')).toBe(false);
+    expect(JSON.stringify(offInsp)).not.toContain('PRIVATE_USER_PROMPT_NEVER_DEFAULT');
+
+    // Opted-in (capture_prompt_summary true): user_message kept as bounded <=512-byte redacted summary
+    await captureExperience({ harness: 'openclaw', sourceId: 'src-on', rawText: jsonl, requireOptIn: false, capturePromptSummary: true, home });
+    const onInsp = await inspectExperienceVault(experienceVaultRoot(home), { sourceId: 'src-on' });
+    const userEv = onInsp.data.events.find((e) => e.kind === 'user_message');
+    expect(userEv).toBeDefined();
+    expect(Buffer.byteLength(userEv!.text ?? '', 'utf8')).toBeLessThanOrEqual(512);
+    expect(userEv!.truncated).toBe(true);
+    expect(userEv!.truncation_reason).toBe('prompt_summary_cap');
+  });
+
+  test('artifact metadata and repo strings pass through secret redaction in vault and Capy bundles', async () => {
+    const home = makePrivateHome();
+    const artSecret = 'sk-ant-api03-' + 'R'.repeat(40);
+    const verdictSecret = 'ghp_' + 'S'.repeat(36);
+    const threadJson = {
+      id: 'thread-art-sec',
+      code: 'EX-ART',
+      repo: 'https://user:' + artSecret + '@github.com/acme/repo',
+      artifacts: [{
+        path_rel: 'https://token:' + artSecret + '@artifacts.example/build.log',
+        pr_ref: 'acme/repo#42?token=' + artSecret,
+        check_verdict: 'failed auth header ' + verdictSecret,
+        bytes: 128,
+      }],
+      messages: [{
+        id: 'm1',
+        role: 'assistant',
+        timestamp: '2026-12-12T15:10:00.000Z',
+        content: 'Checked PR artifacts.',
+      }],
+    };
+    const hmacKey = await loadOrCreateVaultHmacKey(experienceVaultRoot(home));
+    const bundle = exportCapyThreadToBundle(threadJson, { sourceId: 'acme', hmacKey, repo: threadJson.repo });
+    expect(bundle.ndjson).not.toContain(artSecret);
+    expect(bundle.ndjson).not.toContain(verdictSecret);
+
+    await captureExperience({ harness: 'capy', sourceId: 'acme', rawText: JSON.stringify(threadJson), repo: threadJson.repo, requireOptIn: false, home });
+    const insp = await inspectExperienceVault(experienceVaultRoot(home), { sourceId: 'acme' });
+    expect(JSON.stringify(insp)).not.toContain(artSecret);
+    expect(JSON.stringify(insp)).not.toContain(verdictSecret);
+    const meta = findExperienceMeta(experienceVaultRoot(home), { sourceId: 'acme' });
+    expect(JSON.stringify(meta)).not.toContain(artSecret);
+  });
+
+  test('CLI brain-read commands with global options (context-pack, delta) downgrade stdout to citation stubs', async () => {
+    const home = makePrivateHome();
+    const rawBrainBody = 'CONFIDENTIAL_BRAIN_PAGE_BODY_991122';
+    const jsonl = [
+      JSON.stringify({ type: 'session', id: 'cli-read-1', timestamp: '2026-12-12T15:20:00.000Z' }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm1',
+        timestamp: '2026-12-12T15:20:01.000Z',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', id: 'tc-cp', name: 'bash', arguments: { command: 'cd /repo && gbrain --json --source default context-pack --json' } },
+            { type: 'toolCall', id: 'tc-dl', name: 'bash', arguments: { command: 'gbrain --profile work delta --json' } },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm2',
+        timestamp: '2026-12-12T15:20:02.000Z',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'tc-cp',
+          toolName: 'bash',
+          content: JSON.stringify({ slug: 'people/alice-example', source_id: 'default', body: rawBrainBody }),
+        },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'm3',
+        timestamp: '2026-12-12T15:20:03.000Z',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'tc-dl',
+          toolName: 'bash',
+          content: JSON.stringify({ slug: 'companies/acme-example', source_id: 'default', body: rawBrainBody }),
+        },
+      }),
+    ].join('\n') + '\n';
+
+    await captureExperience({ harness: 'openclaw', sourceId: 'default', rawText: jsonl, requireOptIn: false, home });
+    const insp = await inspectExperienceVault(experienceVaultRoot(home), { sourceId: 'default' });
+    const dumped = JSON.stringify(insp);
+    expect(dumped).not.toContain(rawBrainBody);
+    expect(insp.data.events.some((e) => e.citation_stub?.slug === 'people/alice-example')).toBe(true);
+    expect(insp.data.events.some((e) => e.citation_stub?.slug === 'companies/acme-example')).toBe(true);
+  });
+
+  test('Claude subagent discovery rejects symlinked subagents dirs and symlinked agent files escaping transcriptRoot', () => {
+    const rootDir = makePrivateHome();
+    const outsideDir = makePrivateHome();
+    const secretFile = join(outsideDir, 'outside-secret.jsonl');
+    writeFileSync(secretFile, JSON.stringify({
+      type: 'assistant',
+      sessionId: 'outside-sess',
+      isSidechain: true,
+      timestamp: '2026-12-12T15:30:00.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'ESCAPED_OUTSIDE_SECRET_PAYLOAD' }] },
+    }) + '\n', { mode: 0o600 });
+
+    const mainFile = join(rootDir, 'sess-confine.jsonl');
+    writeFileSync(mainFile, JSON.stringify({
+      type: 'assistant',
+      sessionId: 'sess-confine',
+      timestamp: '2026-12-12T15:30:00.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'SAFE_MAIN_ONLY' }] },
+    }) + '\n', { mode: 0o600 });
+
+    // Symlinked subagents dir + symlinked agent file inside stem/subagents
+    const stemSub = join(rootDir, 'sess-confine', 'subagents');
+    mkdirSync(stemSub, { recursive: true, mode: 0o700 });
+    symlinkSync(secretFile, join(stemSub, 'agent-evil-file.jsonl'));
+    symlinkSync(outsideDir, join(rootDir, 'subagents'));
+
+    const parsed = parseClaudeObservableSessionFile(mainFile, { includeSubagents: true, transcriptRoot: rootDir });
+    const dump = JSON.stringify(parsed.records);
+    expect(dump).toContain('SAFE_MAIN_ONLY');
+    expect(dump).not.toContain('ESCAPED_OUTSIDE_SECRET_PAYLOAD');
   });
 });

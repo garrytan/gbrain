@@ -7,7 +7,7 @@
  * so older PGLite replayOne/replayDraft and Rust restoreCensus are never affected.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { configDir } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
@@ -24,6 +24,7 @@ import {
   listExperienceShards,
   openExperienceVaultStorage,
   readExperienceShard,
+  splitEventsForShardCap,
   writeExperienceShard,
 } from './vault.ts';
 
@@ -74,6 +75,14 @@ export type ExperiencePurgeLedgerRead =
 
 export function experiencePurgeLedgerPath(vaultRoot: string): string {
   return join(vaultRoot, EXPERIENCE_PURGE_LEDGER_FILE);
+}
+
+export function experiencePendingPurgesPath(vaultRoot: string): string {
+  return join(vaultRoot, 'pending-purges.jsonl');
+}
+
+export function experienceVaultMutationLockPath(vaultRoot: string): string {
+  return join(vaultRoot, '.vault-mutation.lock');
 }
 
 function isValidLedgerLine(val: unknown): val is ExperiencePurgeLedgerLine {
@@ -146,8 +155,17 @@ function appendLedgerLine(vaultRoot: string, line: ExperiencePurgeLedgerLine): v
   flushDirectory(dirname(ledgerPath));
 }
 
-function eventMatchesPurge(ev: ObservableExperienceEventV1, match: ExperiencePurgeMatch): boolean {
-  if (ev.source_id !== match.source_id) return false;
+export function isCitationOnlyPurgeMatch(match: ExperiencePurgeMatch): boolean {
+  const hasCitation = Boolean(match.citation_slug || (match.citation_content_hashes && match.citation_content_hashes.length > 0));
+  const hasCaptureScoped = Boolean(match.session_id_hash || match.before_ts || (match.event_ids && match.event_ids.length > 0));
+  return hasCitation && !hasCaptureScoped;
+}
+
+export function eventMatchesPurge(ev: ObservableExperienceEventV1, match: ExperiencePurgeMatch): boolean {
+  // Citation-only purges target pages owned by match.source_id across EVERY capture source
+  // (a session in source A reading a page from source B holds a citation_stub with source_id B).
+  // Session/event/retention purges stay strictly scoped to the capture source ev.source_id.
+  if (!isCitationOnlyPurgeMatch(match) && ev.source_id !== match.source_id) return false;
   if (match.session_id_hash) {
     if (ev.session_id_hash !== match.session_id_hash && !ev.session_id_hash.startsWith(match.session_id_hash)) {
       return false;
@@ -195,7 +213,9 @@ export interface ExperiencePurgePlan {
 
 export async function planExperiencePurge(vaultRoot: string, match: ExperiencePurgeMatch): Promise<ExperiencePurgePlan> {
   validateSourceId(match.source_id);
-  const shards = await listExperienceShards(vaultRoot, { sourceId: match.source_id });
+  const shards = isCitationOnlyPurgeMatch(match)
+    ? await listExperienceShards(vaultRoot)
+    : await listExperienceShards(vaultRoot, { sourceId: match.source_id });
   let matchedShards = 0;
   let matchedEvents = 0;
   const months = new Set<string>();
@@ -241,11 +261,13 @@ async function executeShardPurgePass(
   match: ExperiencePurgeMatch,
 ): Promise<{ eventsRemoved: number; shardsDeleted: number; shardsRewritten: number; rebuiltMonths: string[] }> {
   const storage = openExperienceVaultStorage(vaultRoot);
-  const shards = await listExperienceShards(vaultRoot, { sourceId: match.source_id });
+  const shards = isCitationOnlyPurgeMatch(match)
+    ? await listExperienceShards(vaultRoot)
+    : await listExperienceShards(vaultRoot, { sourceId: match.source_id });
   let eventsRemoved = 0;
   let shardsDeleted = 0;
   let shardsRewritten = 0;
-  const affectedMonths = new Set<string>();
+  const affectedMonthsBySource = new Map<string, Set<string>>();
 
   for (const shard of shards) {
     const events = await readExperienceShard(vaultRoot, shard.key);
@@ -253,28 +275,177 @@ async function executeShardPurgePass(
     const removed = events.length - kept.length;
     if (removed === 0) continue;
     eventsRemoved += removed;
-    affectedMonths.add(shard.month);
+    const months = affectedMonthsBySource.get(shard.sourceId) ?? new Set<string>();
+    months.add(shard.month);
+    affectedMonthsBySource.set(shard.sourceId, months);
     if (kept.length === 0) {
       await storage.delete(shard.key);
       flushDirectory(dirname(join(vaultRoot, shard.key)), { bestEffort: true });
       shardsDeleted++;
     } else {
-      await writeExperienceShard(vaultRoot, {
-        sourceId: shard.sourceId,
-        harness: shard.harness,
-        day: shard.day,
-        sessionIdHash: kept[0]!.session_id_hash,
-        events: kept,
-      });
+      for (const chunk of splitEventsForShardCap(kept)) {
+        await writeExperienceShard(vaultRoot, {
+          sourceId: shard.sourceId,
+          harness: shard.harness,
+          day: shard.day,
+          sessionIdHash: chunk[0]!.session_id_hash,
+          events: chunk,
+        });
+      }
       await storage.delete(shard.key);
       flushDirectory(dirname(join(vaultRoot, shard.key)), { bestEffort: true });
       shardsRewritten++;
     }
   }
-  const rebuilt = affectedMonths.size > 0
-    ? await rebuildMonthlyMeta(vaultRoot, match.source_id, affectedMonths)
-    : { rebuiltMonths: [], entryCount: 0 };
-  return { eventsRemoved, shardsDeleted, shardsRewritten, rebuiltMonths: rebuilt.rebuiltMonths };
+  const rebuiltMonths: string[] = [];
+  for (const [srcId, months] of affectedMonthsBySource) {
+    const rebuilt = await rebuildMonthlyMeta(vaultRoot, srcId, months);
+    rebuiltMonths.push(...rebuilt.rebuiltMonths);
+  }
+  return { eventsRemoved, shardsDeleted, shardsRewritten, rebuiltMonths: [...new Set(rebuiltMonths)].sort() };
+}
+
+interface PendingExperiencePurgeRow {
+  recorded_at: string;
+  reason: string;
+  match: ExperiencePurgeMatch;
+}
+
+function readPendingExperiencePurges(vaultRoot: string): PendingExperiencePurgeRow[] {
+  const pendingPath = experiencePendingPurgesPath(vaultRoot);
+  if (!existsSync(pendingPath)) return [];
+  const raw = readFileSync(pendingPath, 'utf8');
+  const rows: PendingExperiencePurgeRow[] = [];
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as PendingExperiencePurgeRow;
+      if (!parsed || typeof parsed !== 'object' || !parsed.match || typeof parsed.match.source_id !== 'string') {
+        throw new Error('malformed pending purge row');
+      }
+      rows.push(parsed);
+    } catch (err) {
+      throw opError(
+        'experience_purge_mirror_corrupt',
+        'Experience pending-purges.jsonl is corrupt: ' + (err as Error).message,
+        'Repair or inspect experience-vault/v1/pending-purges.jsonl before reading or capturing.',
+      );
+    }
+  }
+  return rows;
+}
+
+function appendPendingExperiencePurge(vaultRoot: string, match: ExperiencePurgeMatch, reason: string): string {
+  const pendingPath = experiencePendingPurgesPath(vaultRoot);
+  mkdirSync(dirname(pendingPath), { recursive: true, mode: 0o700 });
+  const row: PendingExperiencePurgeRow = { recorded_at: new Date().toISOString(), reason, match };
+  const fd = openSync(pendingPath, 'a', 0o600);
+  try {
+    writeSync(fd, JSON.stringify(row) + '\n', undefined, 'utf8');
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  if (process.platform !== 'win32') chmodSync(pendingPath, 0o600);
+  flushDirectory(dirname(pendingPath));
+  return pendingPath;
+}
+
+async function applyExperiencePurgeUnlocked(
+  vaultRoot: string,
+  match: ExperiencePurgeMatch,
+  opts: { requestId?: string; now?: Date } = {},
+): Promise<ExperiencePurgeReceipt> {
+  validateSourceId(match.source_id);
+  openExperienceVaultStorage(vaultRoot);
+  const ledgerPath = experiencePurgeLedgerPath(vaultRoot);
+  const current = readExperiencePurgeLedger(ledgerPath);
+  if (current.state === 'corrupt') {
+    throw opError('experience_purge_mirror_corrupt', 'Cannot append purge: ' + current.error, 'Repair or replace experience-vault/v1/purge-events.jsonl before purging.');
+  }
+  const nextEpoch = (current.state === 'ok' ? current.watermark.purge_epoch : 0) + 1;
+  const requestId = opts.requestId ?? randomUUID();
+  const nowIso = (opts.now ?? new Date()).toISOString();
+  try {
+    appendLedgerLine(vaultRoot, {
+      kind: 'intent',
+      schema_version: EXPERIENCE_PURGE_LEDGER_VERSION,
+      request_id: requestId,
+      source_id: match.source_id,
+      recorded_at: nowIso,
+      purge_epoch: nextEpoch,
+      match,
+    });
+  } catch (err) {
+    throw opError('purge_mirror_unwritable', 'Could not record experience purge intent; nothing was purged.', 'Ensure experience-vault/v1/purge-events.jsonl is writable (mode 0600): ' + (err as Error).message);
+  }
+  const pass = await executeShardPurgePass(vaultRoot, match);
+  appendLedgerLine(vaultRoot, {
+    kind: 'committed',
+    schema_version: EXPERIENCE_PURGE_LEDGER_VERSION,
+    request_id: requestId,
+    recorded_at: (opts.now ?? new Date()).toISOString(),
+    shards_rewritten: pass.shardsRewritten,
+    shards_deleted: pass.shardsDeleted,
+    events_removed: pass.eventsRemoved,
+  });
+  return {
+    request_id: requestId,
+    source_id: match.source_id,
+    purge_epoch: nextEpoch,
+    events_removed: pass.eventsRemoved,
+    shards_deleted: pass.shardsDeleted,
+    shards_rewritten: pass.shardsRewritten,
+    rebuilt_months: pass.rebuiltMonths,
+    note: 'Removed matching local shards and appended text-free tombstone to experience-vault/v1/purge-events.jsonl. Older encrypted backup snapshots retain historical encrypted bytes until pruned; physical erasure is not promised.',
+  };
+}
+
+/** Drain any durable pending DB citation purges under the caller's held mutation lock. */
+export async function drainPendingExperiencePurgesUnlocked(vaultRoot: string): Promise<number> {
+  const pendingPath = experiencePendingPurgesPath(vaultRoot);
+  if (!existsSync(pendingPath)) return 0;
+  const rows = readPendingExperiencePurges(vaultRoot);
+  for (const row of rows) {
+    await applyExperiencePurgeUnlocked(vaultRoot, row.match);
+  }
+  rmSync(pendingPath, { force: true });
+  flushDirectory(dirname(pendingPath), { bestEffort: true });
+  return rows.length;
+}
+
+export async function drainPendingExperiencePurges(vaultRoot: string): Promise<number> {
+  const pendingPath = experiencePendingPurgesPath(vaultRoot);
+  if (!existsSync(pendingPath)) return 0;
+  openExperienceVaultStorage(vaultRoot);
+  return withExperienceLock(experienceVaultMutationLockPath(vaultRoot), () => drainPendingExperiencePurgesUnlocked(vaultRoot), 15_000);
+}
+
+/**
+ * Load all active purge tombstones (committed/intent ledger rows plus any pending DB purges).
+ * Fails closed with `experience_purge_mirror_corrupt` if either ledger file is corrupt.
+ */
+export function loadActiveExperienceTombstonesSync(vaultRoot: string): { tombstones: ExperiencePurgeMatch[]; pendingCount: number } {
+  if (!existsSync(vaultRoot)) return { tombstones: [], pendingCount: 0 };
+  const pendingRows = readPendingExperiencePurges(vaultRoot);
+  const ledgerPath = experiencePurgeLedgerPath(vaultRoot);
+  const ledger = readExperiencePurgeLedger(ledgerPath);
+  if (ledger.state === 'corrupt') {
+    throw opError(
+      'experience_purge_mirror_corrupt',
+      'Local experience purge ledger is corrupt: ' + ledger.error,
+      'Repair or replace experience-vault/v1/purge-events.jsonl before reading or capturing.',
+    );
+  }
+  const tombstones: ExperiencePurgeMatch[] = [];
+  if (ledger.state === 'ok') {
+    for (const line of ledger.lines) {
+      if (line.kind === 'intent') tombstones.push(line.match);
+    }
+  }
+  for (const pending of pendingRows) tombstones.push(pending.match);
+  return { tombstones, pendingCount: pendingRows.length };
 }
 
 export async function applyExperiencePurge(
@@ -284,49 +455,9 @@ export async function applyExperiencePurge(
 ): Promise<ExperiencePurgeReceipt> {
   validateSourceId(match.source_id);
   openExperienceVaultStorage(vaultRoot);
-  const lockPath = join(vaultRoot, '.purge-' + match.source_id + '.lock');
-  return withExperienceLock(lockPath, async () => {
-    const ledgerPath = experiencePurgeLedgerPath(vaultRoot);
-    const current = readExperiencePurgeLedger(ledgerPath);
-    if (current.state === 'corrupt') {
-      throw opError('experience_purge_mirror_corrupt', 'Cannot append purge: ' + current.error, 'Repair or replace experience-vault/v1/purge-events.jsonl before purging.');
-    }
-    const nextEpoch = (current.state === 'ok' ? current.watermark.purge_epoch : 0) + 1;
-    const requestId = opts.requestId ?? randomUUID();
-    const nowIso = (opts.now ?? new Date()).toISOString();
-    try {
-      appendLedgerLine(vaultRoot, {
-        kind: 'intent',
-        schema_version: EXPERIENCE_PURGE_LEDGER_VERSION,
-        request_id: requestId,
-        source_id: match.source_id,
-        recorded_at: nowIso,
-        purge_epoch: nextEpoch,
-        match,
-      });
-    } catch (err) {
-      throw opError('purge_mirror_unwritable', 'Could not record experience purge intent; nothing was purged.', 'Ensure experience-vault/v1/purge-events.jsonl is writable (mode 0600): ' + (err as Error).message);
-    }
-    const pass = await executeShardPurgePass(vaultRoot, match);
-    appendLedgerLine(vaultRoot, {
-      kind: 'committed',
-      schema_version: EXPERIENCE_PURGE_LEDGER_VERSION,
-      request_id: requestId,
-      recorded_at: (opts.now ?? new Date()).toISOString(),
-      shards_rewritten: pass.shardsRewritten,
-      shards_deleted: pass.shardsDeleted,
-      events_removed: pass.eventsRemoved,
-    });
-    return {
-      request_id: requestId,
-      source_id: match.source_id,
-      purge_epoch: nextEpoch,
-      events_removed: pass.eventsRemoved,
-      shards_deleted: pass.shardsDeleted,
-      shards_rewritten: pass.shardsRewritten,
-      rebuilt_months: pass.rebuiltMonths,
-      note: 'Removed matching local shards and appended text-free tombstone to experience-vault/v1/purge-events.jsonl. Older encrypted backup snapshots retain historical encrypted bytes until pruned; physical erasure is not promised.',
-    };
+  return withExperienceLock(experienceVaultMutationLockPath(vaultRoot), async () => {
+    await drainPendingExperiencePurgesUnlocked(vaultRoot);
+    return applyExperiencePurgeUnlocked(vaultRoot, match, opts);
   }, 15_000);
 }
 
@@ -334,7 +465,9 @@ export async function applyExperiencePurge(
  * Wired into live `gbrain forget` and `gbrain delete --purge`: removes matching
  * citation-stub events from the local experience vault immediately (BEFORE any backup)
  * and appends a tombstone to experience-vault/v1/purge-events.jsonl. No-op when no
- * local experience vault exists.
+ * local experience vault exists. When the vault exists and purge fails (e.g., corrupt
+ * ledger or lock timeout), durably queues a pending retry and logs a visible warning
+ * rather than silently discarding the failure.
  */
 export async function purgeExperienceCitationsForDbMutation(
   match: { sourceId: string; slug?: string; contentHashes?: string[] },
@@ -348,9 +481,18 @@ export async function purgeExperienceCitationsForDbMutation(
     ...(match.slug ? { citation_slug: match.slug } : {}),
     ...(match.contentHashes?.length ? { citation_content_hashes: match.contentHashes } : {}),
   };
-  const plan = await planExperiencePurge(vaultRoot, purgeMatch);
-  if (plan.matched_events === 0) return null;
-  return applyExperiencePurge(vaultRoot, purgeMatch);
+  try {
+    return await applyExperiencePurge(vaultRoot, purgeMatch);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const pendingPath = appendPendingExperiencePurge(vaultRoot, purgeMatch, msg);
+    process.stderr.write(
+      '[gbrain] experience_purge_incomplete: local experience citation purge failed for '
+        + match.sourceId + '/' + (match.slug ?? 'content_hash')
+        + ' (' + msg + '); queued fail-closed retry in ' + pendingPath + '\n',
+    );
+    return null;
+  }
 }
 
 export interface ReplayExperiencePurgeOpts {

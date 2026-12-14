@@ -202,6 +202,54 @@ export function deriveExperienceEventId(
   return opts.harness + ':' + sess16 + ':' + safeStream + ':' + safeAnchor + ':' + mac16;
 }
 
+export const SHARD_WRITE_MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Standard RFC 8878 Zstandard Raw_Block frame (compression ratio ~1.00:1).
+ * Used ONLY when legitimate local shard content is so repetitive that zstd
+ * compresses it past 85:1 (which would otherwise trip our own 100:1 reader bomb
+ * guard). Every standard zstd decoder reads it natively without weakening the
+ * strict 100:1 decompression bomb guard on untrusted files.
+ */
+function encodeZstdRawFrame(data: Buffer): Buffer {
+  const parts: Buffer[] = [Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x40])];
+  const MAX_BLOCK = 128 * 1024;
+  let offset = 0;
+  do {
+    const end = Math.min(offset + MAX_BLOCK, data.byteLength);
+    const chunk = data.subarray(offset, end);
+    const isLast = end >= data.byteLength ? 1 : 0;
+    const hdr = (chunk.byteLength << 3) | isLast;
+    parts.push(Buffer.from([hdr & 0xff, (hdr >> 8) & 0xff, (hdr >> 16) & 0xff]));
+    if (chunk.byteLength > 0) parts.push(chunk);
+    offset = end;
+  } while (offset < data.byteLength);
+  return Buffer.concat(parts);
+}
+
+export function splitEventsForShardCap(
+  events: readonly ObservableExperienceEventV1[],
+  maxBytes = SHARD_WRITE_MAX_UNCOMPRESSED_BYTES,
+): ObservableExperienceEventV1[][] {
+  if (events.length === 0) return [];
+  const chunks: ObservableExperienceEventV1[][] = [];
+  let cur: ObservableExperienceEventV1[] = [];
+  let curBytes = 0;
+  for (const ev of events) {
+    assertNonExecutableEnvelope(ev as unknown as Record<string, unknown>);
+    const evBytes = Buffer.byteLength(JSON.stringify(ev), 'utf8') + 1;
+    if (cur.length > 0 && curBytes + evBytes > maxBytes) {
+      chunks.push(cur);
+      cur = [];
+      curBytes = 0;
+    }
+    cur.push(ev);
+    curBytes += evBytes;
+  }
+  if (cur.length > 0) chunks.push(cur);
+  return chunks;
+}
+
 export function compressShardEvents(events: readonly ObservableExperienceEventV1[]): { ndjson: Buffer; compressed: Buffer; sha256: string } {
   const lines: string[] = [];
   for (const event of events) {
@@ -209,8 +257,21 @@ export function compressShardEvents(events: readonly ObservableExperienceEventV1
     lines.push(JSON.stringify(event));
   }
   const ndjson = Buffer.from(lines.join('\n') + (lines.length ? '\n' : ''), 'utf8');
+  if (ndjson.byteLength > ZSTD_MAX_DECOMPRESSED_BYTES) {
+    throw opError(
+      'experience_shard_corrupt',
+      'Experience shard uncompressed payload (' + ndjson.byteLength + ' bytes) exceeds reader limit (' + ZSTD_MAX_DECOMPRESSED_BYTES + ' bytes).',
+      'Split large sessions across smaller shards before writing.',
+      { reason: 'oversized_shard_write' },
+    );
+  }
   const sha256 = createHash('sha256').update(ndjson).digest('hex');
-  const compressed = Buffer.from(zstdCompressSync(ndjson));
+  let compressed: Buffer = Buffer.from(zstdCompressSync(ndjson));
+  // Guarantee every locally written shard passes our own 100:1 bomb-guard reader.
+  const safeMaxRatio = ZSTD_MAX_COMPRESSION_RATIO * 0.85;
+  if (ndjson.byteLength >= ZSTD_MIN_RATIO_CHECK_BYTES && ndjson.byteLength / Math.max(1, compressed.byteLength) > safeMaxRatio) {
+    compressed = encodeZstdRawFrame(ndjson);
+  }
   return { ndjson, compressed, sha256 };
 }
 
