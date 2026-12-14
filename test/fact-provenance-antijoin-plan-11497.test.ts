@@ -19,7 +19,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { quarantinedProvenanceFilterFragment, buildQuarantineMarker, QUARANTINE_KEY } from '../src/core/quarantine.ts';
-import { deletedPageProjectionHiddenSql } from '../src/core/eligibility/sql.ts';
+import { deletedPageProjectionHiddenSql, rederiveHiddenSql } from '../src/core/eligibility/sql.ts';
 import { poolWhere } from '../src/core/engine-sql/facts-trust.ts';
 import { renderFragment } from '../src/core/engine-sql/fragment.ts';
 import { engineScopeStore } from '../src/core/engine-scope-store.ts';
@@ -40,6 +40,8 @@ const PRE_11497_QP = (alias: string) =>
   `NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = ${alias}.source_id AND qp.slug = ${alias}.source_markdown_slug AND NOT NOT (COALESCE(qp.frontmatter, '{}'::jsonb) ? 'quarantine'))`;
 const PRE_11497_DP = (alias: string) =>
   `NOT EXISTS (SELECT 1 FROM pages elig_dp WHERE elig_dp.source_id = ${alias}.source_id AND elig_dp.slug = ANY(ARRAY[${alias}.source_markdown_slug, ${alias}.entity_slug]) AND elig_dp.deleted_at IS NOT NULL)`;
+const PRE_11497_NR = (alias: string) =>
+  `(NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'facts' AND elig_nr.derived_id = ${alias}.id::text) AND NOT EXISTS (SELECT 1 FROM pages elig_nrp WHERE elig_nrp.source_id = ${alias}.source_id AND elig_nrp.slug = ANY(ARRAY[${alias}.source_markdown_slug, ${alias}.entity_slug]) AND EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text)))`;
 
 const NON_OWNER_ACCESS = {
   identity: ['member:alice-example'],
@@ -98,6 +100,7 @@ function assertCleanProvenanceAndDeletedPlans(root: PlanNode, context: string): 
   const nodes = collectNodes(root);
   const qpNodes = nodes.filter(n => n['Relation Name'] === 'pages' && (n['Alias'] ?? '').startsWith('qp'));
   const dpNodes = nodes.filter(n => n['Relation Name'] === 'pages' && (n['Alias'] ?? '').startsWith('elig_dp'));
+  const nrpNodes = nodes.filter(n => n['Relation Name'] === 'pages' && (n['Alias'] ?? '').startsWith('elig_nrp'));
 
   expect(qpNodes.length, `${context}: expected pages qp node in EXPLAIN`).toBeGreaterThan(0);
   expect(dpNodes.length, `${context}: expected pages elig_dp node in EXPLAIN`).toBeGreaterThan(0);
@@ -128,6 +131,12 @@ function assertCleanProvenanceAndDeletedPlans(root: PlanNode, context: string): 
       // Scanning pages_deleted_at_purge_idx is only safe as a single-pass hashed SubPlan (loops <= 1),
       // never looped per outer fact (which happens under pulled-up anti-joins or OFFSET 0 / ANY).
       expect(n['Actual Loops'] ?? 0, `${context}: elig_dp looped over pages_deleted_at_purge_idx`).toBeLessThanOrEqual(1);
+    }
+  }
+
+  for (const n of nrpNodes) {
+    if (n['Node Type'] === 'Seq Scan' && (n['Actual Loops'] ?? 0) > 1) {
+      throw new Error(`${context}: elig_nrp repeated Seq Scan (loops=${n['Actual Loops']})`);
     }
   }
 }
@@ -514,20 +523,114 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
         assertCleanProvenanceAndDeletedPlans(genericPlan, `${backend}:nonowner-cosine-generic`);
       });
 
-      // 4. Negative control: 0 deleted pages + bulk local count (catches OFFSET 0 / unhashable ANY ~100x regression!)
+      // 5. Negative control: 0 deleted pages across all sources + bulk local count
+      //    (catches OFFSET 0 / unhashable ANY loops on qp, elig_dp, and elig_nrp regardless of index!)
       const pwLoc = renderFragment(poolWhere({ sourceIds: [SRC_MAIN], worldOnly: false, excludePrivate: false }, undefined));
       const bulkSql = `SELECT count(*)::int AS cnt FROM facts f WHERE ${pwLoc.text}`;
       await engine.transaction(async (tx) => {
         if (backend === 'postgres') await tx.executeRaw('SET LOCAL jit = off');
-        await tx.executeRaw('UPDATE pages SET deleted_at = NULL WHERE source_id = $1 AND deleted_at IS NOT NULL', [SRC_MAIN]);
+        await tx.executeRaw('UPDATE pages SET deleted_at = NULL WHERE deleted_at IS NOT NULL');
         await tx.executeRaw('ANALYZE pages');
         const rows = await tx.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${bulkSql}`, pwLoc.params);
         const zeroDelPlan = parseExplainRoot(rows);
         assertCleanProvenanceAndDeletedPlans(zeroDelPlan, `${backend}:zero-deleted-bulk-negative-control`);
+        for (const n of collectNodes(zeroDelPlan).filter(
+          node => node['Relation Name'] === 'pages' && /^(qp|elig_dp|elig_nrp)/.test(node['Alias'] ?? ''),
+        )) {
+          expect(
+            n['Actual Loops'] ?? 0,
+            `${backend}:zero-deleted-bulk-negative-control: ${n['Alias']} (${n['Node Type']} ${n['Index Name'] ?? ''}) must execute at most once`,
+          ).toBeLessThanOrEqual(1);
+        }
         throw new Error('__ROLLBACK_ZERO_DEL__');
       }).catch((err: unknown) => {
         if (!(err instanceof Error) || err.message !== '__ROLLBACK_ZERO_DEL__') throw err;
       });
+
+      // 6. findOntologyConflicts-shaped query (deletedPageProjectionHiddenSql + rederiveHiddenSql without qp):
+      //    must never fall into repeated Seq Scans on elig_nrp when needs_rederive is empty.
+      const ontoSql = `SELECT f.id FROM facts f WHERE f.source_id = $1 AND ${deletedPageProjectionHiddenSql('facts', 'f')} AND ${rederiveHiddenSql('facts', 'f')}`;
+      const ontoPlan = await explainPlan(ontoSql, [SRC_MAIN]);
+      for (const n of collectNodes(ontoPlan).filter(
+        node => node['Relation Name'] === 'pages' && (node['Alias'] ?? '').startsWith('elig_nrp'),
+      )) {
+        if (n['Node Type'] === 'Seq Scan' && (n['Actual Loops'] ?? 0) > 1) {
+          throw new Error(`${backend}:ontology-empty-rederive: elig_nrp repeated Seq Scan (loops=${n['Actual Loops']})`);
+        }
+        expect(n['Actual Loops'] ?? 0, `${backend}:ontology-empty-rederive: elig_nrp should short-circuit when needs_rederive is empty`).toBe(0);
+      }
+    });
+  }, 60_000);
+
+  test('rederiveHiddenSql(facts) preserves exact semantics and avoids repeated Seq Scans with non-empty needs_rederive (including non-numeric and >int4 derived_ids)', async () => {
+    const ids = Object.values(semFactIds);
+    await engine.transaction(async (tx) => {
+      if (backend === 'postgres') await tx.executeRaw('SET LOCAL jit = off');
+      const pageRows = await tx.executeRaw<{ id: number | string; slug: string }>(
+        `SELECT id, slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])`,
+        [SRC_MAIN, ['people/alice-live', 'notes/prov-live']],
+      );
+      const pageBySlug = new Map(pageRows.map(r => [r.slug, String(r.id)]));
+      const aliceId = pageBySlug.get('people/alice-live')!;
+      const provId = pageBySlug.get('notes/prov-live')!;
+
+      const nrEntries: Array<[string, string, string]> = [
+        ['pages', aliceId, SRC_MAIN],
+        ['pages', provId, SRC_MAIN],
+        ['pages', `0${aliceId}`, SRC_MAIN],
+        ['pages', 'not-a-numeric-page-id', SRC_MAIN],
+        ['pages', '9999999999', SRC_MAIN],
+        ['pages', '99999999999999999999', SRC_MAIN],
+        ['pages', '-42', SRC_MAIN],
+        ['facts', String(semFactIds.null_null), SRC_MAIN],
+      ];
+      for (const [tbl, did, sid] of nrEntries) {
+        await tx.executeRaw(
+          `INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ($1, $2, $3, 'test-11497') ON CONFLICT (derived_table, derived_id) DO NOTHING`,
+          [tbl, did, sid],
+        );
+      }
+      await tx.executeRaw('ANALYZE needs_rederive');
+
+      const semRows = await tx.executeRaw<{ id: number | string; new_ok: boolean; old_ok: boolean }>(`
+        SELECT f.id,
+          ${rederiveHiddenSql('facts', 'f')} AS new_ok,
+          ${PRE_11497_NR('f')} AS old_ok
+        FROM facts f
+        WHERE f.id = ANY($1::bigint[])
+        ORDER BY f.id
+      `, [ids]);
+
+      expect(semRows.length).toBe(ids.length);
+      const byId = new Map(semRows.map(r => [Number(r.id), r]));
+      for (const r of semRows) {
+        expect(typeof r.new_ok).toBe('boolean');
+        expect(r.new_ok).toBe(r.old_ok);
+      }
+      // Marked provenance page (notes/prov-live) hides facts with that source_markdown_slug
+      expect(byId.get(semFactIds.live_live_distinct)!.new_ok).toBe(false);
+      // Marked entity page (people/alice-live) hides facts with that entity_slug even when source_markdown_slug is NULL
+      expect(byId.get(semFactIds.null_live_ent)!.new_ok).toBe(false);
+      expect(byId.get(semFactIds.same_live)!.new_ok).toBe(false);
+      // Direct fact mark hides null_null
+      expect(byId.get(semFactIds.null_null)!.new_ok).toBe(false);
+      // Unmarked pages in SRC_MAIN and SRC_OTHER stay visible
+      expect(byId.get(semFactIds.other_src_del_ent)!.new_ok).toBe(true);
+
+      // Non-empty needs_rederive plan check under non-owner poolWhere bulk + cosine arm
+      await engineScopeStore.run(engine, async () => {
+        await withCallerAccess(NON_OWNER_ACCESS as never, async () => {
+          const pwBulk = renderFragment(poolWhere({ sourceIds: [SRC_MAIN, ...EXTRA_SOURCES], worldOnly: true, excludePrivate: true }, undefined));
+          const bulkPlan = parseExplainRoot(
+            await tx.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT count(*)::int FROM facts f WHERE ${pwBulk.text}`, pwBulk.params),
+          );
+          assertCleanProvenanceAndDeletedPlans(bulkPlan, `${backend}:nonempty-rederive-bulk`);
+        });
+      });
+
+      throw new Error('__ROLLBACK_NR__');
+    }).catch((err: unknown) => {
+      if (!(err instanceof Error) || err.message !== '__ROLLBACK_NR__') throw err;
     });
   }, 60_000);
 
