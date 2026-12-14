@@ -250,10 +250,10 @@ const comparable = (model: string, dims: string | null) =>
  * statements) cannot see the source arrays, estimates one matching fact and
  * nests the policy anti-joins over every match: about 9x slower at 100k facts.
  */
-function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[]): Promise<T[]> {
+function customPlan<T>(engine: BrainEngine, sql: string, params: unknown[], jitOff = false): Promise<T[]> {
   return engine.transaction(async tx => {
     await tx.executeRaw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return tx.executeRaw<T>(sql, params);
+    return tx.executeRaw<T>(sql, params, jitOff ? { jitOff: true } : undefined);
   });
 }
 
@@ -309,7 +309,7 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     return customPlan<Row>(engine,
       `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${where} AND ${doc} @@ ${tsq}
        ORDER BY (${doc} @@ plainto_tsquery('${getFtsLanguage()}'::regconfig, $${p.length + 1})) DESC, ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT $${p.length + 2}`,
-      [...p, searched.join(' '), opts.depth.keyword]);
+      [...p, searched.join(' '), opts.depth.keyword], Boolean(scope.excludePrivate || opts.filters?.includeExpired));
   };
   const nearest = async (): Promise<Row[]> => {
     if (!vec) return [];
@@ -346,14 +346,14 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
     const active = await engine.executeRaw<Row>(
       `SELECT * FROM (${arm('f.valid_from', 'f.valid_from <= now()')} UNION ALL ${arm('f.created_at', '(f.valid_from > now() OR f.valid_from IS NULL)')}) f
        ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${p.length + 3}`,
-      [...p, named.source_id, named.slug, opts.depth.entity]);
+      [...p, named.source_id, named.slug, opts.depth.entity], scope.excludePrivate || opts.filters?.includeExpired ? { jitOff: true } : undefined);
     if (!opts.history) return active;
     const ended = poolPredicate(scope, { ...opts.filters, includeExpired: true });
     const e = [...ended.params, ...(allSim ? simParams : [])];
     return [...active, ...await engine.executeRaw<Row>(
       `SELECT ${COLS}, ${allSim ? simSql : 'NULL::float8 AS similarity'} FROM facts f WHERE ${ended.where} AND ${ENDED_FACT_SQL} AND f.source_id = $${e.length + 1} AND f.entity_slug = $${e.length + 2}
        ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC LIMIT $${e.length + 3}`,
-      [...e, named.source_id, named.slug, opts.depth.entity])];
+      [...e, named.source_id, named.slug, opts.depth.entity], { jitOff: true })];
   };
   // Independent arms run concurrently (separate connections on Postgres); merged in a fixed order.
   const [byKeyword, byCosine, byEntity] = await Promise.all([keyword(), nearest(), entityFacts()]);
@@ -395,7 +395,7 @@ export async function countUncomparableFacts(engine: BrainEngine, scope: FactPoo
   const rows = await customPlan<{ source_id: string; n: number | string }>(engine,
     `WITH u AS MATERIALIZED (${uncomparable})
      SELECT f.source_id, count(*) AS n FROM facts f WHERE f.id IN (SELECT id FROM u) AND ${where}
-     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id`, [...params, getEmbeddingModel(), ...(declared ? [] : [dims])]);
+     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id`, [...params, getEmbeddingModel(), ...(declared ? [] : [dims])], Boolean(scope.excludePrivate || filters?.includeExpired));
   return rows.map(r => ({ source_id: r.source_id, n: Number(r.n) }));
 }
 
@@ -602,8 +602,8 @@ export async function readMentionedEntityDatedFacts(
   };
   const a = build(active, '', true);
   const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`, false);
-  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
-  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
+  const runBranch = (q: { sql: string; params: unknown[] }, jitOff: boolean) => engine.executeRaw<FactCandidate>(q.sql, q.params, jitOff ? { jitOff: true } : undefined);
+  const [activeRows, endedRows] = await Promise.all([runBranch(a, Boolean(scope.excludePrivate)), runBranch(e, true)]);
   const byId = new Map<number, FactCandidate>();
   for (const r of activeRows) {
     const id = Number(r.id);
@@ -693,8 +693,8 @@ export async function readEntityDatedFacts(
   };
   const a = build(active, '');
   const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
-  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
-  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
+  const runBranch = (q: { sql: string; params: unknown[] }, jitOff: boolean) => engine.executeRaw<FactCandidate>(q.sql, q.params, jitOff ? { jitOff: true } : undefined);
+  const [activeRows, endedRows] = await Promise.all([runBranch(a, Boolean(scope.excludePrivate)), runBranch(e, true)]);
   const byId = new Map<number, FactCandidate>();
   for (const r of activeRows) {
     const id = Number(r.id);
@@ -722,7 +722,7 @@ export async function poolUnbackedKeys(engine: BrainEngine, scope: FactPoolScope
   return engine.executeRaw<{ source_id: string; entity_slug: string }>(
     `SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${where}${endedClause} AND f.entity_slug = ANY($${n + 1}::text[])
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
-     ORDER BY f.source_id, f.entity_slug LIMIT $${n + 2}`, [...params, [...keys], limit]);
+     ORDER BY f.source_id, f.entity_slug LIMIT $${n + 2}`, [...params, [...keys], limit], scope.excludePrivate || includeEnded ? { jitOff: true } : undefined);
 }
 
 const MAX_KEY_WORDS = 5;
@@ -790,7 +790,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
      SELECT ${COLS} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
        FROM cand f WHERE ${where}) f
      WHERE f.call_off_rank <= $${n + 6}`,
-    [...params, CALL_OFF_SQL, pairs.map(f => f.source_id), pairs.map(f => f.entity_slug), uniqSources, uniqSlugs, CALL_OFF_DEPTH]);
+    [...params, CALL_OFF_SQL, pairs.map(f => f.source_id), pairs.map(f => f.entity_slug), uniqSources, uniqSlugs, CALL_OFF_DEPTH], scope.excludePrivate ? { jitOff: true } : undefined);
   const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
   const terms = (slug: string, text: string) => {

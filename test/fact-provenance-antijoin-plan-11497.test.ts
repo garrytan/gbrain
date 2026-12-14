@@ -28,6 +28,8 @@ import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { noteSchemaVersion } from '../src/core/migrate-pending.ts';
 import { LATEST_VERSION } from '../src/core/migrate.ts';
 import { readFactsEmbeddingDim } from '../src/core/embedding-dim-check.ts';
+import { entityConflicts, entityTimeline } from '../src/core/entity-views.ts';
+import { readMentionedEntityDatedFacts } from '../src/core/search/fact-relevance.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const SRC_MAIN = 'plan11497-src-01';
@@ -757,6 +759,10 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
           }),
         }) as PostgresEngine;
 
+        const nonOwnerScope = { sourceIds: [SRC_MAIN], excludePrivate: true, worldOnly: true };
+        const ownerViewOpts = { sourceIds: [SRC_MAIN], worldOnlyFacts: false, excludePrivate: false };
+        const nonOwnerViewOpts = { sourceIds: [SRC_MAIN], worldOnlyFacts: true, excludePrivate: true };
+
         await engineScopeStore.run(spy, async () => {
           await withCallerAccess(OWNER_ACCESS as never, async () => {
             activeLabel = 'listNearestFacts';
@@ -767,49 +773,125 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
             await spy.listPoolEntityPairs(ownerScope, {});
             activeLabel = 'matchSavedFacts:cjk';
             await spy.matchSavedFacts({ sources: [SRC_MAIN], terms: ['日本語', 'roadmap'], pats: ['%日本語%', null], cue: 'correction', supersede: true, excludePrivate: false, worldOnly: false });
+            activeLabel = 'listFactsForRelevance:ended';
+            await spy.listFactsForRelevance({ arm: 'entity_ended', scope: ownerScope, vector: null, entity: { sourceId: SRC_MAIN, slug: 'people/alice-live' }, limit: 20 });
+            activeLabel = 'listFactsForRelevance:keyword:expired';
+            await spy.listFactsForRelevance({ arm: 'keyword', scope: ownerScope, filters: { includeExpired: true }, vector: null, terms: 'roadmap', limit: 20 });
             activeLabel = 'matchSavedFacts:ascii';
             await spy.matchSavedFacts({ sources: [SRC_MAIN], terms: ['roadmap'], pats: [null], cue: 'correction', supersede: true, excludePrivate: false, worldOnly: false });
             activeLabel = 'listFactsForRelevance:keyword';
             await spy.listFactsForRelevance({ arm: 'keyword', scope: ownerScope, vector: null, terms: 'roadmap', limit: 20 });
             activeLabel = 'listFactsForRelevance:entity';
             await spy.listFactsForRelevance({ arm: 'entity', scope: ownerScope, vector: null, entity: { sourceId: SRC_MAIN, slug: 'people/alice-live' }, limit: 20 });
+            activeLabel = 'listPoolUnbackedKeys';
+            await spy.listPoolUnbackedKeys(ownerScope, ['people/unbacked-1'], 10);
+            activeLabel = 'listCallOffCueFacts';
+            await spy.listCallOffCueFacts(ownerScope, [{ source_id: SRC_MAIN, entity_slug: 'people/alice-live' }]);
+            activeLabel = 'entityConflicts:owner';
+            await entityConflicts(spy, 'people/alice-live', ownerViewOpts);
+            activeLabel = 'entityTimeline:owner';
+            await entityTimeline(spy, 'people/alice-live', ownerViewOpts);
+          });
+          await withCallerAccess(NON_OWNER_ACCESS as never, async () => {
+            activeLabel = 'matchSavedFacts:ascii:nonowner';
+            await spy.matchSavedFacts({ sources: [SRC_MAIN], terms: ['roadmap'], pats: [null], cue: 'correction', supersede: true, excludePrivate: true, worldOnly: true });
+            activeLabel = 'listFactsForRelevance:keyword:nonowner';
+            await spy.listFactsForRelevance({ arm: 'keyword', scope: nonOwnerScope, vector: null, terms: 'roadmap', limit: 20 });
+            activeLabel = 'listFactsForRelevance:entity:nonowner';
+            await spy.listFactsForRelevance({ arm: 'entity', scope: nonOwnerScope, vector: null, entity: { sourceId: SRC_MAIN, slug: 'people/alice-live' }, limit: 20 });
+            activeLabel = 'listPoolUnbackedKeys:nonowner';
+            await spy.listPoolUnbackedKeys(nonOwnerScope, ['people/unbacked-1'], 10);
+            activeLabel = 'listCallOffCueFacts:nonowner';
+            await spy.listCallOffCueFacts(nonOwnerScope, [{ source_id: SRC_MAIN, entity_slug: 'people/alice-live' }]);
+            activeLabel = 'readMentionedEntityDatedFacts:nonowner';
+            await readMentionedEntityDatedFacts(spy, nonOwnerScope, SRC_MAIN, [], ['alice']);
+            activeLabel = 'entityConflicts:nonowner';
+            await entityConflicts(spy, 'people/alice-live', nonOwnerViewOpts);
+            activeLabel = 'entityTimeline:nonowner';
+            await entityTimeline(spy, 'people/alice-live', nonOwnerViewOpts);
           });
         });
 
-        expect(captured.map(c => c.label)).toEqual([
+        const plainLocalLabels = new Set([
+          'matchSavedFacts:ascii',
+          'listFactsForRelevance:keyword',
+          'listFactsForRelevance:entity',
+          'listPoolUnbackedKeys',
+          'listCallOffCueFacts',
+          'entityConflicts:owner',
+          'entityTimeline:owner',
+        ]);
+        expect(new Set(captured.map(c => c.label))).toEqual(new Set([
           'listNearestFacts',
           'listNearestFacts:iterative',
           'listPoolEntityPairs',
           'matchSavedFacts:cjk',
-          'matchSavedFacts:ascii',
-          'listFactsForRelevance:keyword',
-          'listFactsForRelevance:entity',
-        ]);
+          'listFactsForRelevance:ended',
+          'listFactsForRelevance:keyword:expired',
+          'matchSavedFacts:ascii:nonowner',
+          'listFactsForRelevance:keyword:nonowner',
+          'listFactsForRelevance:entity:nonowner',
+          'listPoolUnbackedKeys:nonowner',
+          'listCallOffCueFacts:nonowner',
+          'readMentionedEntityDatedFacts:nonowner',
+          'entityConflicts:nonowner',
+          'entityTimeline:nonowner',
+          ...plainLocalLabels,
+        ]));
 
-        const jitOffLabels = new Set(['listNearestFacts', 'listNearestFacts:iterative', 'listPoolEntityPairs', 'matchSavedFacts:cjk']);
+        const verifiedJitLabels = new Set<string>();
         for (const stmt of captured) {
-          if (jitOffLabels.has(stmt.label)) {
-            expect(stmt.opts?.jitOff, `${stmt.label}: must pass { jitOff: true }`).toBe(true);
-            const [offRow] = await jitReader.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.sql}`, stmt.params, { jitOff: true });
-            expect(JSON.stringify(offRow!['QUERY PLAN']).includes('"JIT"'), `${stmt.label}: jitOff must suppress JIT`).toBe(false);
-            const [onRow] = await jitReader.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.sql}`, stmt.params);
-            expect(JSON.stringify(onRow!['QUERY PLAN']).includes('"JIT"'), `${stmt.label}: negative control must trigger JIT when jitOff omitted`).toBe(true);
+          if (plainLocalLabels.has(stmt.label)) {
+            expect(stmt.opts?.jitOff, `${stmt.label}: local active indexed read must not add per-query jitOff round trips`).toBeUndefined();
           } else {
-            expect(stmt.opts?.jitOff, `${stmt.label}: indexed read must not add per-query jitOff round trips`).toBeUndefined();
+            expect(stmt.opts?.jitOff, `${stmt.label}: must pass { jitOff: true }`).toBe(true);
+            if (!verifiedJitLabels.has(stmt.label)) {
+              verifiedJitLabels.add(stmt.label);
+              const [offRow] = await jitReader.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.sql}`, stmt.params, { jitOff: true });
+              expect(JSON.stringify(offRow!['QUERY PLAN']).includes('"JIT"'), `${stmt.label}: jitOff must suppress JIT`).toBe(false);
+              const [onRow] = await jitReader.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${stmt.sql}`, stmt.params);
+              expect(JSON.stringify(onRow!['QUERY PLAN']).includes('"JIT"'), `${stmt.label}: negative control must trigger JIT when jitOff omitted`).toBe(true);
+            }
           }
         }
 
-        // Verify both plain indexed/local reads and jitOffRead-backed wide/remote reads execute cleanly under jit=on, jit_above_cost=0 and leave session jit='on'.
-        await jitReader.listFactsByEntity(SRC_MAIN, 'people/alice-live', { limit: 10, excludePrivate: true });
-        await jitReader.listFactsSince(SRC_MAIN, since7d, { limit: 10 });
-        await jitReader.listFactsSince(SRC_MAIN, since7d, { limit: 10, excludePrivate: true });
-        await jitReader.listFactsKeyset(SRC_MAIN, null, { limit: 10 });
-        await jitReader.listFactsKeyset(SRC_MAIN, null, { limit: 10, excludePrivate: true });
-        await jitReader.listFactsBySession(SRC_MAIN, 'sess-1', { limit: 10, excludePrivate: true });
-        await jitReader.listSupersessions(SRC_MAIN, { limit: 10, excludePrivate: true });
-        await jitReader.getOntology('people/alice-live', { sourceId: SRC_MAIN, excludePrivate: true });
-        await jitReader.discoverOntologyDimensions({ sourceId: SRC_MAIN });
-        await jitReader.findOntologyConflicts({ sourceId: SRC_MAIN, excludePrivate: true });
+        // Verify jitOffRead gating on PostgresEngine fact/ontology methods:
+        // local active reads stay on the plain pool (0 transactions); remote (excludePrivate) and expired (activeOnly: false) reads enter jitOffRead (1 transaction each).
+        let txOpens = 0;
+        const origReaderTx = jitReader.transaction.bind(jitReader);
+        (jitReader as unknown as { transaction: PostgresEngine['transaction'] }).transaction = ((fn: Parameters<PostgresEngine['transaction']>[0], opts?: Parameters<PostgresEngine['transaction']>[1]) => {
+          txOpens++;
+          return origReaderTx(fn, opts);
+        }) as PostgresEngine['transaction'];
+        try {
+          const expectTxDelta = async (label: string, expectedDelta: number, fn: () => Promise<unknown>) => {
+            const before = txOpens;
+            await fn();
+            expect(txOpens - before, `${label}: expected ${expectedDelta} jitOffRead transaction(s)`).toBe(expectedDelta);
+          };
+          await expectTxDelta('listFactsByEntity:local', 0, () => jitReader.listFactsByEntity(SRC_MAIN, 'people/alice-live', { limit: 10 }));
+          await expectTxDelta('listFactsSince:local', 0, () => jitReader.listFactsSince(SRC_MAIN, since7d, { limit: 10 }));
+          await expectTxDelta('listFactsKeyset:local', 0, () => jitReader.listFactsKeyset(SRC_MAIN, null, { limit: 10 }));
+          await expectTxDelta('listFactsBySession:local', 0, () => jitReader.listFactsBySession(SRC_MAIN, 'sess-1', { limit: 10 }));
+          await expectTxDelta('getOntology:local', 0, () => jitReader.getOntology('people/alice-live', { sourceId: SRC_MAIN }));
+          await expectTxDelta('findTrajectory:local', 0, () => jitReader.findTrajectory({ entitySlug: 'people/alice-live', sourceId: SRC_MAIN, remote: false }));
+
+          await expectTxDelta('listFactsByEntity:nonowner', 1, () => jitReader.listFactsByEntity(SRC_MAIN, 'people/alice-live', { limit: 10, excludePrivate: true }));
+          await expectTxDelta('listFactsByEntity:expired', 1, () => jitReader.listFactsByEntity(SRC_MAIN, 'people/alice-live', { limit: 10, activeOnly: false }));
+          await expectTxDelta('listFactsSince:nonowner', 1, () => jitReader.listFactsSince(SRC_MAIN, since7d, { limit: 10, excludePrivate: true }));
+          await expectTxDelta('listFactsSince:expired', 1, () => jitReader.listFactsSince(SRC_MAIN, since7d, { limit: 10, activeOnly: false }));
+          await expectTxDelta('listFactsKeyset:nonowner', 1, () => jitReader.listFactsKeyset(SRC_MAIN, null, { limit: 10, excludePrivate: true }));
+          await expectTxDelta('listFactsKeyset:expired', 1, () => jitReader.listFactsKeyset(SRC_MAIN, null, { limit: 10, activeOnly: false }));
+          await expectTxDelta('listFactsBySession:nonowner', 1, () => jitReader.listFactsBySession(SRC_MAIN, 'sess-1', { limit: 10, excludePrivate: true }));
+          await expectTxDelta('listFactsBySession:expired', 1, () => jitReader.listFactsBySession(SRC_MAIN, 'sess-1', { limit: 10, activeOnly: false }));
+          await expectTxDelta('getOntology:nonowner', 1, () => jitReader.getOntology('people/alice-live', { sourceId: SRC_MAIN, excludePrivate: true }));
+          await expectTxDelta('findTrajectory:nonowner', 1, () => jitReader.findTrajectory({ entitySlug: 'people/alice-live', sourceId: SRC_MAIN, excludePrivate: true }));
+          await expectTxDelta('listSupersessions', 1, () => jitReader.listSupersessions(SRC_MAIN, { limit: 10, excludePrivate: true }));
+          await expectTxDelta('discoverOntologyDimensions', 1, () => jitReader.discoverOntologyDimensions({ sourceId: SRC_MAIN }));
+          await expectTxDelta('findOntologyConflicts', 1, () => jitReader.findOntologyConflicts({ sourceId: SRC_MAIN, excludePrivate: true }));
+        } finally {
+          (jitReader as unknown as { transaction: PostgresEngine['transaction'] }).transaction = origReaderTx;
+        }
         expect(await jitReader.executeRaw<{ jit: string }>(`SELECT current_setting('jit') AS jit`)).toEqual([{ jit: 'on' }]);
       } finally {
         await jitReader.disconnect();

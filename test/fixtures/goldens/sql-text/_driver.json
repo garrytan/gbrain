@@ -2102,6 +2102,14 @@
         ],
         "sourceIds+excludePrivate": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 6,
             "via": "tagged"
           }
@@ -2261,6 +2269,14 @@
       "listFactsByEntity": {
         "allFilters": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 20,
             "unsafeOptions": {
               "cancelFence": false,
@@ -2284,6 +2300,14 @@
       },
       "listFactsBySession": {
         "allFilters": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
           {
             "paramCount": 7,
             "unsafeOptions": {
@@ -2320,6 +2344,14 @@
         ],
         "keyset": [
           {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
+          {
             "paramCount": 5,
             "unsafeOptions": {
               "cancelFence": false,
@@ -2343,6 +2375,14 @@
       },
       "listFactsSince": {
         "allFilters": [
+          {
+            "paramCount": 1,
+            "unsafeOptions": {
+              "prepare": false,
+              "simple": false
+            },
+            "via": "unsafe"
+          },
           {
             "paramCount": 9,
             "unsafeOptions": {

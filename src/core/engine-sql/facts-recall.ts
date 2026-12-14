@@ -54,7 +54,7 @@ export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolSc
   const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.entity_slug = ANY(${[...keys]}::text[])
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
      ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C" LIMIT ${limit}`);
-  return raw<{ source_id: string; entity_slug: string }>(text, params);
+  return raw<{ source_id: string; entity_slug: string }>(text, params, scope.excludePrivate ? { jitOff: true } : undefined);
 }
 
 export async function listPoolEntityPairs(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
@@ -80,7 +80,7 @@ export async function listCallOffCueFacts(raw: EngineRawRead, scope: FactPoolSco
        FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.valid_from IS NOT NULL AND f.fact ~* ${CALL_OFF_SQL}
          AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${pairs.map(p => p.source_id)}::text[], ${pairs.map(p => p.entity_slug)}::text[]))) f
      WHERE f.call_off_rank <= ${CALL_OFF_DEPTH}`);
-  return raw<FactCandidate>(text, params);
+  return raw<FactCandidate>(text, params, scope.excludePrivate ? { jitOff: true } : undefined);
 }
 
 export type PoolFactRow = FactCandidate & { similarity?: number | null };

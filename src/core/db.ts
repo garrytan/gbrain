@@ -13,7 +13,6 @@ import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { isConnectTimeoutError, isRetryableConnError } from './retry-matcher.ts';
 import { classifyPgAccessError } from './pg-access-classify.ts';
 import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type SharedArrayTypes, type SharedParameterTypes } from './pg-type-cache.ts';
-import { primeServerJit } from './postgres-engine/jit-off-statement.ts';
 
 let sql: ReturnType<typeof postgres> | null = null;
 let connectedUrl: string | null = null;
@@ -216,17 +215,15 @@ export function clearSharedTypes(...pools: unknown[]): void {
  */
 /** `persisted: false` (an engine opened from settings) keeps the shared descriptions in this process and reads no file under the home. */
 export async function checkPoolAndLoadSharedTypes(pool: ReturnType<typeof postgres>, url: string, opts: { persisted?: boolean } = {}): Promise<void> {
-  let rows: Array<{ server: string; schema: string | null; database: string | null; jit?: string | null }>;
+  let rows: Array<{ server: string; schema: string | null; database: string | null }>;
   try {
     rows = await pool.unsafe(`SELECT current_setting('server_version_num') AS server, (SELECT value FROM config WHERE key='version') AS schema,
-      current_database() || '@' || coalesce(host(inet_server_addr()), '') || ':' || coalesce(inet_server_port()::text, '') || '?' || current_user AS database,
-      current_setting('jit', true) AS jit`) as unknown as typeof rows;
+      current_database() || '@' || coalesce(host(inet_server_addr()), '') || ':' || coalesce(inet_server_port()::text, '') || '?' || current_user AS database`) as unknown as typeof rows;
   } catch (err) {
     if ((err as { code?: string }).code !== '42P01') throw err;
     await pool`SELECT 1`;
     return;
   }
-  primeServerJit(pool, rows[0]?.jit);
   if (opts.persisted !== false) loadSharedParameterTypes(url, String(rows[0]?.server ?? ''), rows[0]?.schema ?? null, rows[0]?.database ?? null);
 }
 

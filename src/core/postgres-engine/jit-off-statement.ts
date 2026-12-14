@@ -28,13 +28,6 @@ type Sql = ReturnType<typeof postgres>;
 
 const serverJit = new WeakMap<object, Promise<boolean>>();
 
-/** Seed the per-pool JIT flag from the startup connection check so the first `jitOff` read skips a second probe round trip. */
-export function primeServerJit(pool: Sql, jit: string | null | undefined): void {
-  if (typeof jit === 'string' && jit.length > 0 && !serverJit.has(pool)) {
-    serverJit.set(pool, Promise.resolve(jit !== 'off'));
-  }
-}
-
 /** Whether a statement on this pool needs the JIT-off envelope; a failed read counts as on, since the envelope is always correct. */
 // engine-sql-ok: jit is a Postgres server setting; PGLite has no JIT provider
 export function needsJitOff(pool: Sql, nested: boolean): Promise<boolean> {

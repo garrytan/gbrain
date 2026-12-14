@@ -157,11 +157,11 @@ export function relevanceSimilarity(vector: RelevanceVector | null): SqlFragment
  * statements) cannot see the source arrays, estimates one matching fact and
  * nests the policy anti-joins over every match: about 9x slower at 100k facts.
  */
-function customPlan<T>(transaction: EngineRawTransaction, fragment: SqlFragment): Promise<T[]> {
+function customPlan<T>(transaction: EngineRawTransaction, fragment: SqlFragment, jitOff = false): Promise<T[]> {
   const { text, params } = renderFragment(fragment);
   return transaction(async raw => {
     await raw('SET LOCAL plan_cache_mode = force_custom_plan');
-    return raw<T>(text, params);
+    return raw<T>(text, params, jitOff ? { jitOff: true } : undefined);
   });
 }
 
@@ -174,11 +174,12 @@ function customPlan<T>(transaction: EngineRawTransaction, fragment: SqlFragment)
  */
 export async function listFactsForRelevance(raw: EngineRawRead, transaction: EngineRawTransaction, q: FactRelevanceQuery): Promise<FactRelevanceRow[]> {
   const sim = relevanceSimilarity(q.vector);
+  const jitOff = Boolean(q.scope.excludePrivate || q.filters?.includeExpired);
   if (q.arm === 'keyword') {
     const doc = trustedSql(factsFtsDocument('f'));
     const tsq = sqlFragment`NULLIF(replace(plainto_tsquery('${trustedSql(getFtsLanguage())}'::regconfig, ${q.terms ?? ''})::text, ' & ', ' | '), '')::tsquery`;
     return customPlan<FactRelevanceRow>(transaction, sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${sim} FROM facts f WHERE ${poolWhere(q.scope, q.filters)} AND ${doc} @@ ${tsq}
-       ORDER BY ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT ${q.limit}`);
+       ORDER BY ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT ${q.limit}`, jitOff);
   }
   const named = q.entity!;
   // GST-3170: a future-dated fact ranks as of when it was written, and #10288 an undated one as of when it was saved;
@@ -191,7 +192,7 @@ export async function listFactsForRelevance(raw: EngineRawRead, transaction: Eng
        ORDER BY ${ranked} LIMIT ${q.limit}`
     : sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${sim} FROM facts f WHERE ${poolWhere(q.scope, { ...q.filters, includeExpired: true })} AND ${endedFactSql()} AND f.source_id = ${named.sourceId} AND f.entity_slug = ${named.slug}
        ORDER BY ${ranked} LIMIT ${q.limit}`);
-  return raw<FactRelevanceRow>(text, params);
+  return raw<FactRelevanceRow>(text, params, jitOff || q.arm !== 'entity' ? { jitOff: true } : undefined);
 }
 
 export interface UncomparableFactsQuery {
@@ -219,7 +220,7 @@ export async function countUncomparableFacts(raw: EngineRawRead, transaction: En
   const rows = await customPlan<{ source_id: string; n: number | string }>(transaction,
     sqlFragment`WITH u AS MATERIALIZED (${uncomparable})
      SELECT f.source_id, count(*) AS n FROM facts f WHERE f.id IN (SELECT id FROM u) AND ${poolWhere(q.scope, q.filters)}
-     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id COLLATE "C"`);
+     GROUP BY f.source_id ORDER BY count(*) DESC, f.source_id COLLATE "C"`, Boolean(q.scope.excludePrivate || q.filters?.includeExpired));
   return rows.map(r => ({ source_id: r.source_id, n: Number(r.n) }));
 }
 
@@ -283,7 +284,7 @@ export async function matchSavedFacts(raw: EngineRawRead, q: SavedFactsMatchQuer
        WHERE cardinality(m.matched) >= CASE WHEN m.cue THEN LEAST(2, m.need) ELSE m.need END) p
        WHERE p.pool_rank <= 200
        ORDER BY cardinality(p.matched) DESC, p.at DESC, p.id DESC`);
-  return raw<SavedFactMatchRow>(text, params, q.pats.some(Boolean) ? { jitOff: true } : undefined);
+  return raw<SavedFactMatchRow>(text, params, q.pats.some(Boolean) || q.excludePrivate ? { jitOff: true } : undefined);
 }
 
 /** Rows `readEntityNewestFacts` reads, so copies of one claim collapse before the caller's cap (#7043). */

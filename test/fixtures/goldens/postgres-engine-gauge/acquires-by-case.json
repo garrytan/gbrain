@@ -164,7 +164,9 @@
     "getOnThisDay#date+sourceIds": {},
     "getOnThisDay#default": {},
     "getOntology#default": {},
-    "getOntology#sourceIds+excludePrivate": {},
+    "getOntology#sourceIds+excludePrivate": {
+      "tx": 1
+    },
     "getPage#default": {},
     "getPage#includeDeleted": {},
     "getPage#sourceId": {},
@@ -246,14 +248,22 @@
     "listEnrichCandidates#sourceIds+reenrich": {},
     "listEntityKeyRows#after": {},
     "listEntityKeyRows#default": {},
-    "listFactsByEntity#allFilters": {},
+    "listFactsByEntity#allFilters": {
+      "tx": 1
+    },
     "listFactsByEntity#default": {},
-    "listFactsBySession#allFilters": {},
+    "listFactsBySession#allFilters": {
+      "tx": 1
+    },
     "listFactsBySession#default": {},
     "listFactsKeyset#default": {},
-    "listFactsKeyset#keyset": {},
+    "listFactsKeyset#keyset": {
+      "tx": 1
+    },
     "listFactsKeyset#strictTime": {},
-    "listFactsSince#allFilters": {},
+    "listFactsSince#allFilters": {
+      "tx": 1
+    },
     "listFactsSince#default": {},
     "listFiles#default": {},
     "listFiles#page_slug": {},

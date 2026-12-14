@@ -168,7 +168,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
        WHERE p.pool_rank <= 200
        ORDER BY cardinality(p.matched) DESC, p.at DESC, p.id DESC`,
       [sources, [...AUDIT_ROW_SOURCES], terms, pats, CORRECTION_CUE, supersede],
-      pats.some(Boolean) ? { jitOff: true } : undefined,
+      pats.some(Boolean) || excludePrivate ? { jitOff: true } : undefined,
     );
     // GST-3170: a slot value a later one ended at read time is no longer current, like a lapsed valid_until (slot-ends.ts).
     const { applySlotEnds } = await import('./slot-ends.ts');
