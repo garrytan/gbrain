@@ -43,6 +43,7 @@ import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
 import { resolveSearchDateBounds } from './date-bounds.ts';
 import { requestSignal, withRequestSignal } from '../request-signal.ts';
 import { readsAsRemote } from '../access/read-audience.ts';
+import { countVisibleFrom, firstVisibleBatch, readVisiblePrefix, type VisibleBatch, type VisiblePrefix } from './visible-keyword-prefix.ts';
 
 export type SearchMatch = 'hybrid' | 'keyword';
 
@@ -547,40 +548,76 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
   };
 }
 
-/** Enumerate the strict population before counting or paging; hidden witnesses never consume a position. */
+/** The visible count's cap (KEYWORD_COUNT_CAP); tests lower it to see a capped count without 10,000 matches. */
+let visibleCountCap = KEYWORD_COUNT_CAP;
+export function __setVisibleKeywordCountCapForTests(cap?: number): void { visibleCountCap = cap ?? KEYWORD_COUNT_CAP; }
+
+/** One raw batch of the strict statement and the rows the caller can see of it, scored over their readable text. */
+function visibleBatch(engine: BrainEngine, query: string, opts: SearchOpts, visible: (rows: SearchResult[]) => Promise<SearchResult[]>): VisibleBatch {
+  return async (after, size) => {
+    const raw = await engine.searchKeywordPages(query, opts, { limit: size, ...(after ? { after } : {}) });
+    return { raw, shown: await rescoreReadable(engine, query, opts, raw, await visible(raw)) };
+  };
+}
+
+/**
+ * The caller's visible keyword rows, read only as deep as `enough` needs (search/visible-keyword-prefix.ts). An
+ * exclusion query (its recovery pass reads a second statement) or a batch the settled rule cannot take reads the
+ * whole population instead.
+ */
+export async function visibleKeywordPrefix(engine: BrainEngine, query: string, opts: SearchOpts,
+  visible: (rows: SearchResult[], candidateSuperset?: boolean) => Promise<SearchResult[]>, enough: (settled: SearchResult[]) => boolean, need: number): Promise<VisiblePrefix> {
+  if (!parseQueryOperators(query).hasExclusions) {
+    const prefix = await readVisiblePrefix(visibleBatch(engine, query, opts, rows => visible(rows)), enough, firstVisibleBatch(need));
+    if (prefix) return prefix;
+  }
+  const rows = await visibleKeywordRows(engine, query, opts, visible);
+  return { rows, complete: true, seen: rows.length };
+}
+
+/** Page the visible population; hidden witnesses never consume a position, and the read stops once the page is settled. */
 async function readVisibleKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number,
   names: string[] | null, visible: (rows: SearchResult[]) => Promise<SearchResult[]>): Promise<KeywordPage> {
   const start = paging.cursor ? paging.cursor.shown : paging.offset;
+  const query = String(p.query);
   let bound: DegradedStageEntry | undefined;
-  const enumerated = visibleKeywordRows(engine, String(p.query), opts,
-    (rows, candidateSuperset) => candidateSuperset
-      ? visible(rows.map(row => ({ ...row, __keywordCandidateSuperset: true })))
-      : visible(rows))
-    .catch((e: unknown): SearchResult[] => {
+  const see = (rows: SearchResult[], candidateSuperset?: boolean) => candidateSuperset
+    ? visible(rows.map(row => ({ ...row, __keywordCandidateSuperset: true })))
+    : visible(rows);
+  const remainingOf = (rows: SearchResult[]) => paging.cursor
+    ? rows.filter(r => r.score < paging.cursor!.score || (r.score === paging.cursor!.score && r.page_id > paging.cursor!.page_id))
+    : rows.slice(paging.offset);
+  const read = visibleKeywordPrefix(engine, query, opts, see, settled => remainingOf(settled).length > limit, start + limit + 1)
+    .catch((e: unknown): VisiblePrefix => {
       // #9936: a CJK candidate statement timeout is a degraded, empty page here as on the local path, never an error.
-      if (!hasCJK(String(p.query)) || !isTimeout(e)) throw e;
+      if (!hasCJK(query) || !isTimeout(e)) throw e;
       bound = { stage: 'keyword_candidates_incomplete', reason: 'timeout' };
-      return [];
+      return { rows: [], complete: true, seen: 0 };
     });
   // The strict count still bounds the reply: a count past its deadline reports unavailable, never the enumerated number.
-  const [all, counted] = await Promise.all([enumerated, countKeywordMatches(engine, String(p.query), opts, KEYWORD_COUNT_TIMEOUT_MS, enumerated)]);
-  // A strict count includes pages this caller cannot read, so a cut enumeration reports no count rather than that one.
-  const strict: KeywordCount = bound ? { unavailable: 'timeout' } : counted;
-  const remaining = paging.cursor ? all.filter(r => r.score < paging.cursor!.score || (r.score === paging.cursor!.score && r.page_id > paging.cursor!.page_id)) : all.slice(paging.offset);
+  const [prefix, counted] = await Promise.all([read, countKeywordMatches(engine, query, opts, KEYWORD_COUNT_TIMEOUT_MS, read)]);
+  // A strict count includes pages this caller cannot read, so a cut enumeration reports no count rather than that one. A read
+  // that stopped at the page counts the visible rows past it, kept nowhere, to the cap and under the count deadline.
+  let total: KeywordCount = bound ? { unavailable: 'timeout' } : 'unavailable' in counted ? counted : { total: prefix.rows.length, capped: false };
+  if (!bound && !prefix.complete) {
+    total = await countKeywordMatches(engine, query, opts, KEYWORD_COUNT_TIMEOUT_MS, undefined, () => countVisibleFrom(visibleBatch(engine, query, opts, visible), prefix, visibleCountCap));
+  }
+  if (!('unavailable' in total)) total = { total: Math.min(total.total, visibleCountCap), capped: total.capped || total.total > visibleCountCap };
+  const remaining = remainingOf(prefix.rows);
   const rows = remaining.slice(0, limit);
   const truncated = remaining.length > limit;
   const last = rows.at(-1);
   let next: Record<string, unknown> | undefined;
   if (truncated && last) {
-    next = { query: String(p.query), match: 'keyword' };
+    next = { query, match: 'keyword' };
     for (const key of CARRIED_PARAMS) {
       const value = carriedParamValue(key, p[key]);
       if (value !== undefined) next[key] = value;
     }
     next.cursor = encodeCursor({ score: last.score, page_id: last.page_id }, start + rows.length, p, names);
   }
-  const degraded = 'unavailable' in strict ? keywordCountMeta(strict, 0).degraded : undefined;
-  return { rows, meta: { match: 'keyword', total: degraded ? null : Math.min(all.length, KEYWORD_COUNT_CAP), ...(!degraded && all.length > KEYWORD_COUNT_CAP ? { total_capped: true } : {}),
+  const degraded = 'unavailable' in total ? keywordCountMeta(total, 0).degraded : undefined;
+  return { rows, meta: { match: 'keyword', total: 'unavailable' in total ? null : total.total, ...(!('unavailable' in total) && total.capped ? { total_capped: true } : {}),
     truncated, shown_from: start + 1, shown_to: start + rows.length, ...(next ? { next } : {}) }, ...(degraded ? { degraded } : {}), ...(bound ? { bound } : {}) };
 }
 
@@ -641,13 +678,17 @@ export async function visibleKeywordCount(ctx: OperationContext, query: string, 
     return await countKeywordMatches(ctx.engine, query, countOpts, waitMs, searchDone, async () => {
       // The strict count runs beside the visible enumeration, so its deadline reports as it does locally. Without
       // an exclusion, no strict match means no visible match; an exclusion can hide a match the strict count dropped.
-      const [strict, rows] = await Promise.allSettled([Promise.resolve().then(() => ctx.engine.countKeywordPages(query, countOpts)),
-        visibleKeywordRows(ctx.engine, query, countOpts,
-          (rows, candidateSuperset) => withoutHiddenCitationHits(ctx, { query, match: 'keyword', __keywordOpts: countOpts, ...(candidateSuperset ? { __keywordCandidateSuperset: true } : {}) }, rows))]);
+      const see = (rows: SearchResult[], candidateSuperset?: boolean) =>
+        withoutHiddenCitationHits(ctx, { query, match: 'keyword', __keywordOpts: countOpts, ...(candidateSuperset ? { __keywordCandidateSuperset: true } : {}) }, rows);
+      // Counted, not kept, and only until the count passes its cap; an exclusion's recovery pass still reads the whole population.
+      const visibleTotal = parseQueryOperators(query).hasExclusions
+        ? visibleKeywordRows(ctx.engine, query, countOpts, see).then(rows => rows.length)
+        : countVisibleFrom(visibleBatch(ctx.engine, query, countOpts, rows => see(rows)), { seen: 0 }, visibleCountCap);
+      const [strict, rows] = await Promise.allSettled([Promise.resolve().then(() => ctx.engine.countKeywordPages(query, countOpts)), visibleTotal]);
       if (strict.status === 'fulfilled' && strict.value === 0 && !parseQueryOperators(query).hasExclusions) return 0;
       const failures = [strict, rows].flatMap(r => r.status === 'rejected' ? [r.reason] : []);
       if (failures.length) throw failures.find(isTimeout) ?? failures[0];
-      return (rows as PromiseFulfilledResult<SearchResult[]>).value.length;
+      return (rows as PromiseFulfilledResult<number>).value;
     });
   } catch (error) {
     return { unavailable: requestSignal()?.aborted || isTimeout(error) ? 'timeout' : 'error' };
