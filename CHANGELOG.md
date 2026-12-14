@@ -10,6 +10,45 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.850.0] - 2026-12-14
+
+**Code graph and backlink lookups now reject blank source and referrer filters instead of widening results.**
+
+**Fresh init now stops on a failed setup migration, and fact dates no longer default to 2001.**
+
+**Enrichment leaves existing pages intact when the model stops early and lets the next run retry them.**
+
+**Personal skill revocation leaves team catalogs alone, and direct share previews name the pack the proposal will use.**
+
+**Adding an owner-only source no longer makes ordinary pages disappear from compiled context or Claude Code prompts.**
+
+**An empty image no longer replaces a saved image or reaches an embedding provider.**
+
+**Simplify the Rust fact-purge planning bindings with one typed local macro.**
+
+### Fixed
+- `code_callers`, `code_callees`, `code_blast` and `code_flow` now return an invalid-parameter error on an explicit blank `source_id` in direct handler calls and whitespace-only tool calls instead of widening to all sources. `get_backlinks` now returns an invalid-parameter error on an explicit blank `--type` flag on the CLI, direct handler calls and whitespace-only tool calls in both link-row and grouped-page modes instead of dropping the filter, while keeping standard MCP empty-string optional-parameter normalization for read operations. Omit the argument to keep the usual default. Contributed by @Masashi-Ono0611 ([#11635](https://github.com/garrytan/gbrain/issues/11635), [#11643](https://github.com/garrytan/gbrain/pull/11643), [#11665](https://github.com/garrytan/gbrain/issues/11665)).
+
+<!-- behavior-change: blank_read_selectors -->
+
+- `gbrain init` exits with code 1 when it reports a failed setup migration. A migration deferred to protect an existing file still allows setup to continue. Contributed by @Masashi-Ono0611 (#11697).
+- `remember --ttl 7` and `--ttl "Dec 31"` now fail without saving a hidden, expired fact. Use `7d` for seven days or a full date such as `2030-12-31`. `recall --since 12/31` also asks for a complete date instead of silently widening the search. Existing facts are unchanged. Reported by @ArashNasrEsfahani (#11734).
+
+- `gbrain enrich` and the `enrich_thin` cycle phase now reject replies that stop due to output limits, refusals, content filters, or other non-final stop reasons instead of overwriting the page or marking it complete. Reported by @DaCal90 in #11574 with a proposed fix by @Masashi-Ono0611 in #11605.
+- `gbrain enrich` now preserves per-page failure counts and the first failure reason when a later page hits the run budget cap, and `enrich_thin` reports a warning status whenever any page fails.
+
+- `gbrain skills personal-source --disable --revoke-source` refuses a team catalog without turning off local follow. Reported by @Masashi-Ono0611 in #11664.
+- On a direct brain connection, `gbrain skills share` shows the selected pack in the dry run and confirmation. It uses `--pack` when supplied, the destination's current pack otherwise, and `shared-skills` for a new catalog. Reported by @Masashi-Ono0611 in #11667.
+
+- `gbrain compile-context` and the Claude Code prompt hook can again include eligible pages even after an owner-only source has been removed. Private pages and pages derived from owner-only data stay out. Reported by @thebergerking91 in #11633, with a proposed fix from @Masashi-Ono0611 in #11641.
+
+- Image imports report a zero-byte file as an error, even with `--no-embed`. Other images in the batch can still import. Restore the original file before retrying.
+
+<!-- behavior-change: reject_empty_image_imports -->
+
+### Changed
+- Replace eighteen identical hand-written N-API wrappers in `rust/crates/gbrain-napi/src/families/purge_plan.rs` with one local `brain_required_args_methods!` macro in `rust/crates/gbrain-napi/src/store_binding.rs`, removing 150 net lines while preserving every exported symbol, argument label, and runtime behavior.
+
 ## [0.60.849.0] - 2026-12-14
 
 **Reviewing tasks with `daily-task-manager` now stays strictly read-only when `ops/tasks` does not exist yet.**
