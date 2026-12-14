@@ -116,14 +116,16 @@ export async function segmentedTailDigest(engine: BrainEngine, body: SegmentedBo
 /**
  * The tail guard's starting state from the tail's first segment's stored cut state, or null when the guard must
  * replay the region's prefix instead: any row of the generation unjudged (`cite` absent or null — an older build or
- * a long line's piece), a cut inside a line, or a still-open timeline entry (a citation block could be open).
+ * a long line's piece), a cut inside a line, a still-open timeline entry (a citation block could be open), or a cut
+ * inside a code block (the seed carries no code-block state, so the guard would read the block's close as an opener).
  */
 async function tailCitationSeed(engine: Pick<BrainEngine, 'executeRaw'>, body: SegmentedBody, first: BodyRow): Promise<{ track: RegionTrack; at: LinePosition } | null> {
   if (body.rows.some(r => !r.citeMarked || r.cite === null)) return null;
-  const [row] = await engine.executeRaw<{ track: unknown; at: string | null; timeline: string | null }>(
-    `SELECT entry_state->'untrusted' AS track, entry_state->>'at' AS at, entry_state->'timeline'->>'entry' AS timeline
+  const [row] = await engine.executeRaw<{ track: unknown; at: string | null; timeline: string | null; fenced: boolean | null }>(
+    `SELECT entry_state->'untrusted' AS track, entry_state->>'at' AS at, entry_state->'timeline'->>'entry' AS timeline,
+            entry_state ? 'citeFence' AS fenced
      FROM page_body_manifest WHERE page_id=$1 AND occurrence_id=$2 AND staging_id IS NULL`, [body.pageId, first.occurrenceId]);
-  if (!row || row.at === 'mid' || row.at === null || row.timeline !== 'none') return null;
+  if (!row || row.at === 'mid' || row.at === null || row.timeline !== 'none' || row.fenced !== false) return null;
   const track = toJson2(row.track);
   if (!track || typeof track !== 'object' || typeof (track as { walk?: unknown }).walk !== 'object') return null;
   return { track: track as RegionTrack, at: row.at === 'cr' ? 'cr' : 'lf' };
