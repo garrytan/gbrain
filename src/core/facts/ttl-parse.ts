@@ -36,7 +36,7 @@ export function parseDurationShorthandMs(raw: string): number | null {
 export function parseFactInstant(text: string): Date | null {
   const day = /^(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i.exec(text)?.[1];
   if (!day || new Date(day).toJSON()?.slice(0, 10) !== day) return null;
-  const date = new Date(text);
+  const date = new Date(text.replace(' ', 'T'));
   const year = date.getUTCFullYear();
   return year >= 1 && year <= 9999 ? date : null;
 }

@@ -1,4 +1,4 @@
-**Setup now stops on a failed migration, and fact dates no longer default to 2001.**
+**Fresh init now stops on a failed setup migration, and fact dates no longer default to 2001.**
 
 ### Fixed
 - `gbrain init` exits with code 1 when it reports a failed setup migration. A migration deferred to protect an existing file still allows setup to continue. Contributed by @Masashi-Ono0611 (#11697).

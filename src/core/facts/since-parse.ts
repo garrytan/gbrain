@@ -71,7 +71,8 @@ export function parseSinceParam(raw: unknown): Date | null {
   if (iso) return iso;
   if (/ GMT$/i.test(s)) {
     const date = new Date(s);
-    if (date.toUTCString().toLowerCase() === s.toLowerCase()) return date;
+    const year = date.getUTCFullYear();
+    if (year >= 1 && year <= 9999 && date.toUTCString().toLowerCase() === s.toLowerCase()) return date;
   }
 
   // "N (minutes|hours|days) ago" or compact forms.
