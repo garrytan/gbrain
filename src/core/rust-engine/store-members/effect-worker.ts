@@ -1,7 +1,7 @@
 import type { IdleProbeRow, IdleProbeSpec } from '../../engine-sql/persistence-idle-probe.ts';
 import type { EffectClaim, EffectClaimRef, MirrorGateRow } from '../../engine-sql/persistence-effect-worker.ts';
 import type { GatedMirrorRequest } from '../../engine-sql/persistence-effect-scans.ts';
-import { withDates } from '../store-codec.ts';
+import { refuseNulText, uuidText, withDates } from '../store-codec.ts';
 import { settleEffect, storeCall, type StoreMember } from './common.ts';
 export const stampEffectClaim: StoreMember<[claim: EffectClaim], Record<string, unknown> | null> = async (brain, claim) => {
   const row = await storeCall({ member: 'stampEffectClaim' }, () => brain.stampEffectClaim({ ...claim, id: String(claim.id) })) as Record<string, unknown> | null;
@@ -33,13 +33,25 @@ export const readMirrorGateRows: StoreMember<[requestIds: readonly string[]], Mi
 export const hasRearmableTargets: StoreMember<[requestIds: readonly string[], code: string], boolean> = (brain, requestIds, code) =>
   storeCall({ member: 'hasRearmableTargets' }, () => brain.hasRearmableTargets([...requestIds], code)) as Promise<boolean>;
 
-/** The requests whose parked mirror waits only on `gateCode`; a non-uuid host refuses as `::uuid` does. */
-export const listGatedMirrorRequests: StoreMember<[hostId: string, gateCode: string, allowedCodes: readonly string[]], GatedMirrorRequest[]> = (brain, hostId, gateCode, allowedCodes) =>
-  storeCall({ member: 'listGatedMirrorRequests' }, () => brain.listGatedMirrorRequests(hostId, gateCode, [...allowedCodes])) as Promise<GatedMirrorRequest[]>;
+/**
+ * The host id as the scans' `$1::uuid` cast reads it: a NUL byte refuses first (22021), then text the cast rejects
+ * (22P02) with the Postgres message; any spelling it accepts (braces, no hyphens, upper case) reads as the same host.
+ */
+function hostUuid(hostId: string): string {
+  refuseNulText(hostId);
+  return uuidText(hostId);
+}
+
+/** The requests whose parked mirror waits only on `gateCode`. */
+export const listGatedMirrorRequests: StoreMember<[hostId: string, gateCode: string, allowedCodes: readonly string[]], GatedMirrorRequest[]> = async (brain, hostId, gateCode, allowedCodes) => {
+  const host = hostUuid(hostId);
+  return await storeCall({ member: 'listGatedMirrorRequests' }, () => brain.listGatedMirrorRequests(host, gateCode, [...allowedCodes])) as GatedMirrorRequest[];
+};
 
 /** The due effects with a recovery record on owned worktrees, as `SELECT e.*` rows with their timestamps as Dates. */
 export const listEffectRecoveries: StoreMember<[hostId: string, after: string | null, limit: number], Record<string, unknown>[]> = async (brain, hostId, after, limit) => {
-  const rows = await storeCall({ member: 'listEffectRecoveries' }, () => brain.listEffectRecoveries(hostId, after ?? undefined, limit)) as Record<string, unknown>[];
+  const host = hostUuid(hostId);
+  const rows = await storeCall({ member: 'listEffectRecoveries' }, () => brain.listEffectRecoveries(host, after ?? undefined, limit)) as Record<string, unknown>[];
   return rows.map(row => withDates(row, ['updated_at', 'claim_expires_at', 'next_attempt_at']));
 };
 

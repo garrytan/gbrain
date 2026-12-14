@@ -189,7 +189,15 @@ parityTest('retry-effects on every arm: no tracked effect returns null, a dry ru
     expect({ none: none.ok && (none as { value: unknown }).value, unknown: unknown.ok && (unknown as { value: unknown }).value, byInternal: byInternal.ok && (byInternal as { value: unknown }).value })
       .toEqual({ none: null, unknown: null, byInternal: null });
     expect({ dry: dry.ok, real: real.ok, code: (real as { code?: string }).code }).toEqual({ dry: true, real: false, code: 'permission_denied' });
-    return unhashed({ none, unknown, byInternal, dry, real, after: sorted(after, r => String(r.kind)) });
+    // PARITY M-c: an effect id is a number on PGLite, a BigInt on Postgres and a string on Rust. The --json output bytes
+    // carry no effect id (nor any value of its type), so they match on every arm; a BigInt anywhere would throw here.
+    // The --expected-state digest is per-engine already (it is masked for every comparison in this file).
+    const dryJson = JSON.stringify(unhashed((dry as { value: unknown }).value));
+    const parsed = JSON.parse(dryJson) as { effects: object[] };
+    expect({ top: 'id' in parsed, effects: parsed.effects.length, effectIds: parsed.effects.filter(effect => 'id' in effect).length })
+      .toEqual({ top: false, effects: parsed.effects.length, effectIds: 0 });
+    expect(parsed.effects.length).toBeGreaterThan(0);
+    return unhashed({ none, unknown, byInternal, dry, dryJson, real, after: sorted(after, r => String(r.kind)) });
   });
 
 parityTest('a real retry under the owner host requeues the parked Git effect; the Rust arm stops at the requeue write, which it does not serve',

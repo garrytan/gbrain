@@ -58,18 +58,27 @@ parityTest('owned links: a producer reads its edges from a page and deletes only
 });
 
 /**
- * A malformed id refuses on every arm, with the Postgres message for the bigint link id cast. The origin page id is an
- * integer parameter on SQL (`links.origin_page_id` is INTEGER) and a bigint parse in the store, so the type word in the
- * origin message differs (named limit: every caller passes a page id it read from a row, so no output carries it).
+ * A malformed or out-of-range id refuses on every arm with the Postgres code and message: the link ids are elements of
+ * a `bigint[]` parameter, and the origin page id is an INTEGER parameter (`links.origin_page_id` is INTEGER), so its
+ * type word and range are integer's on every arm (PARITY M-c).
  */
-parityTest('owned links: a non-bigint link or page id refuses with the Postgres message', { methods: ['readOwnedLinks', 'deleteOwnedLinks'] }, async (e, backend) => {
+parityTest('owned links: a non-bigint link or non-integer page id refuses with the Postgres code and message', { methods: ['readOwnedLinks', 'deleteOwnedLinks'] }, async (e) => {
   const origin = await e.putPage('links/origin', note('Origin'));
-  const badLink = await outcome(() => e.deleteOwnedLinks(origin.id, 'frontmatter', ['x1']));
-  const badOrigin = await outcome(() => e.readOwnedLinks('frontmatter', 'nope'));
-  const message = (v: unknown) => String((v as { message?: string }).message);
-  expect(message(badLink)).toContain('invalid input syntax for type bigint: "x1"');
-  expect(message(badOrigin)).toContain(`invalid input syntax for type ${backend === 'rust' ? 'bigint' : 'integer'}: "nope"`);
-  return { badLink: message(badLink).includes('invalid input syntax for type bigint: "x1"'), badOrigin: /invalid input syntax for type (integer|bigint): "nope"/.test(message(badOrigin)) };
+  const result = {
+    badLink: await outcome(() => e.deleteOwnedLinks(origin.id, 'frontmatter', ['x1'])),
+    badOrigin: await outcome(() => e.readOwnedLinks('frontmatter', 'nope')),
+    wideOrigin: await outcome(() => e.readOwnedLinks('frontmatter', '2147483648')),
+    wideDeleteOrigin: await outcome(() => e.deleteOwnedLinks('2147483648', 'frontmatter', ['1'])),
+    signedOrigin: await outcome(async () => (await e.readOwnedLinks('frontmatter', ` +${origin.id} `)).length),
+  };
+  expect(result).toEqual({
+    badLink: { code: '22P02', message: 'invalid input syntax for type bigint: "x1"' },
+    badOrigin: { code: '22P02', message: 'invalid input syntax for type integer: "nope"' },
+    wideOrigin: { code: '22003', message: 'value "2147483648" is out of range for type integer' },
+    wideDeleteOrigin: { code: '22003', message: 'value "2147483648" is out of range for type integer' },
+    signedOrigin: 0,
+  });
+  return result;
 });
 
 parityTest('link targets: live pages of the source among the slugs, readable and visible as the writer policy and privacy part say', { methods: ['readLinkTargetPages'] }, async (e, backend) => {

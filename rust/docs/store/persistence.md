@@ -467,8 +467,16 @@ for type bigint`), a fractional limit with the same bigint syntax message and a 
 The reads `gbrain sources writer retry-effects` makes before it authorizes one more attempt
 (`engine-sql/effect-retry.ts`; store side `persistence/effect_retry_reads.rs`). Each returns the rows
 `SELECT *` returns (`RequestRecord::to_row`, `EffectRecord::to_row`). A request or row id that is not a
-UUID refuses, as the SQL's `::uuid` casts do; an effect id that is not a bigint refuses likewise. The
-retry's requeue still runs raw SQL, so on this engine only the preview (`--dry-run`) completes.
+UUID refuses with the `::uuid` cast's code and message. The TypeScript member reads the effect id of
+`lockEffectRow` as the SQL's bigint parameter does before any store call (`pgIntegerText`): text that is
+not an optional sign and decimal digits refuses 22P02 and a value past the bigint range refuses 22003.
+Underscore and non-decimal spellings (`1_000`, `0x10`), which Postgres 16 and later read, refuse here.
+
+The requeue itself (`UPDATE persistence_effects ... RETURNING state` in `src/core/persistence/effect-retry.ts`)
+still runs raw SQL, which this engine refuses with `engine_capability_missing`. So on this engine a retry
+completes only when it queues nothing: the preview (`--dry-run`), or a request whose tracked effects are
+all settled or not failed. A retry that would queue an effect stops at the
+requeue with `engine_capability_missing`, and its transaction changes nothing.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |

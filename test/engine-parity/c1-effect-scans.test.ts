@@ -104,10 +104,16 @@ async function recover(engine: BrainEngine, id: string, stage: string): Promise<
   await engine.transaction(async tx => (await tx.publicationJournalStore()).growRecoveryStaging('persistence_effects', id, { stage }, 0));
 }
 
-/** The refusal's message, or 'ok'. The error code is engine-named (22P02 on SQL, invalid_argument on Rust); the text is the cast's. */
+/** The refusal's code and message, or 'ok'. Every arm answers the cast's own error (22P02, or 22021 for a NUL byte). */
 async function refusalOf(run: () => Promise<unknown>): Promise<unknown> {
-  try { await run(); return 'ok'; } catch (error) { return (error as Error).message; }
+  try { await run(); return 'ok'; } catch (error) { return { code: (error as { code?: unknown }).code, message: (error as Error).message }; }
 }
+
+/** HOST as other spellings the `::uuid` cast accepts: braced, and without hyphens. */
+const BRACED_HOST = `{${HOST}}`;
+const BARE_HOST = HOST.replace(/-/g, '');
+const BAD_HOST = { code: '22P02', message: 'invalid input syntax for type uuid: "nope"' };
+const NUL_HOST = { code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' };
 
 describe('engine parity: C1 effect worker scans', () => {
   parityTest('listEffectRecoveries lists due recoveries on owned worktrees in id order, after the cursor, within the limit', {
@@ -145,6 +151,8 @@ describe('engine parity: C1 effect worker scans', () => {
       empty, noRecoveryYet,
       all: shape(all),
       upper: ids(await scan(HOST.toUpperCase(), null, 10)),
+      braced: ids(await scan(BRACED_HOST, null, 10)),
+      bare: ids(await scan(BARE_HOST, null, 10)),
       afterFirst: ids(await scan(HOST, String(all[0]!.id), 10)),
       afterSigned: ids(await scan(HOST, ` +${String(all[0]!.id)} `, 10)),
       afterLast: ids(await scan(HOST, String(all[all.length - 1]!.id), 10)),
@@ -153,10 +161,12 @@ describe('engine parity: C1 effect worker scans', () => {
       otherHost: shape(await scan(OTHER_HOST, null, 10)),
       cursor,
       badHost: await refusalOf(() => engine.listEffectRecoveries('nope', null, 10)),
+      nulHost: await refusalOf(() => engine.listEffectRecoveries(`${HOST}\0`, null, 10)),
     };
     expect(answers).toMatchObject({
-      empty: [], noRecoveryYet: [], upper: ['a.git', 'a.embedding'], afterFirst: ['a.embedding'], afterSigned: ['a.embedding'], afterLast: [],
-      limitOne: ['a.git'], limitZero: [], cursor: [['a.git'], ['a.embedding'], ['a.git']], badHost: 'invalid input syntax for type uuid: "nope"',
+      empty: [], noRecoveryYet: [], upper: ['a.git', 'a.embedding'], braced: ['a.git', 'a.embedding'], bare: ['a.git', 'a.embedding'],
+      afterFirst: ['a.embedding'], afterSigned: ['a.embedding'], afterLast: [],
+      limitOne: ['a.git'], limitZero: [], cursor: [['a.git'], ['a.embedding'], ['a.git']], badHost: BAD_HOST, nulHost: NUL_HOST,
     });
     expect(answers.all.map(row => row.effect)).toEqual(['a.git', 'a.embedding']);
     expect(answers.all[0]).toMatchObject({ kind: 'git', request: 'a', state: 'committed', recovery: { stage: 'git' }, worktree: 'mine', source_id: 'default', dates: [true, true] });
@@ -187,20 +197,26 @@ describe('engine parity: C1 effect worker scans', () => {
       empty,
       host: shape(await scan(HOST)),
       upper: shape(await scan(HOST.toUpperCase())),
+      braced: shape(await scan(BRACED_HOST)),
+      bare: shape(await scan(BARE_HOST)),
       otherHost: shape(await scan(OTHER_HOST)),
       gateOnly: shape(await scan(HOST, SEGMENTED_MIRROR_GATE_CODE, [SEGMENTED_MIRROR_GATE_CODE])),
       busyAllowed: shape(await scan(HOST, SEGMENTED_MIRROR_GATE_CODE, [...ALLOWED, 'git_busy'])),
       otherGate: shape(await scan(HOST, 'git_busy', ['git_busy'])),
       badHost: await refusalOf(() => engine.listGatedMirrorRequests('nope', SEGMENTED_MIRROR_GATE_CODE, ALLOWED)),
+      nulHost: await refusalOf(() => engine.listGatedMirrorRequests(`${HOST}\0`, SEGMENTED_MIRROR_GATE_CODE, ALLOWED)),
     };
     expect(answers).toMatchObject({
       empty: [],
       host: [{ request: 'gated', source_id: 'default', request_id: 'b2000000-0000-4000-8000-0000000000b1' },
         { request: 'withheld', source_id: 'default', request_id: 'b2000000-0000-4000-8000-0000000000b2' }],
       otherHost: [{ request: 'other', source_id: 'default', request_id: 'b2000000-0000-4000-8000-0000000000b5' }],
-      badHost: 'invalid input syntax for type uuid: "nope"',
+      badHost: BAD_HOST,
+      nulHost: NUL_HOST,
     });
     expect(answers.upper).toEqual(answers.host);
+    expect(answers.braced).toEqual(answers.host);
+    expect(answers.bare).toEqual(answers.host);
     expect(answers.gateOnly.map(row => row.request)).toEqual(['gated']);
     expect(answers.busyAllowed.map(row => row.request)).toEqual(['busy', 'gated', 'withheld']);
     expect(answers.otherGate.map(row => row.request)).toEqual(['otherCode']);

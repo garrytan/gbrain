@@ -9,17 +9,7 @@ import type { PersistenceEffect } from '../../persistence/effect-model.ts';
 import type { WriteRequest } from '../../persistence/model.ts';
 import { requestRow, uuidText, withDates } from '../store-codec.ts';
 import { lockingReadCheck, storeCall, type StoreMember } from './common.ts';
-
-const INT8_MIN = -(2n ** 63n);
-const INT8_MAX = 2n ** 63n - 1n;
-/** An effect id as the `id=$1` bigint comparison reads it: optional sign and decimal digits, blanks around them ignored. */
-function effectIdText(id: string | number): string {
-  const text = String(id);
-  if (!/^\s*[+-]?\d+\s*$/.test(text)) throw Object.assign(new Error(`invalid input syntax for type bigint: "${text}"`), { code: '22P02' });
-  const value = BigInt(text.trim());
-  if (value < INT8_MIN || value > INT8_MAX) throw Object.assign(new Error(`value "${text}" is out of range for type bigint`), { code: '22003' });
-  return value.toString();
-}
+import { pgIntegerText } from './pg-integer.ts';
 
 const EFFECT_DATES = ['claim_expires_at', 'created_at', 'updated_at', 'completed_at', 'next_attempt_at'];
 const effectRow = (row: unknown): PersistenceEffect | null =>
@@ -44,7 +34,7 @@ export const listRetryTrackedEffects: StoreMember<[requestRowId: string, parkedO
 
 /** A read-only transaction refuses it, as Postgres refuses SELECT FOR UPDATE there (lockingReadCheck). */
 export const lockEffectRow: StoreMember<[id: string | number], PersistenceEffect | null> = async (brain, id) => {
-  const effect = effectIdText(id);
+  const effect = pgIntegerText('int8', id);
   await lockingReadCheck(brain, 'lockEffectRow', [], 'SELECT FOR UPDATE');
   return effectRow(await storeCall({ member: 'lockEffectRow' }, () => brain.lockEffectRow(effect)));
 };

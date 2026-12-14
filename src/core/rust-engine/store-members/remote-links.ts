@@ -19,6 +19,7 @@ import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
 import { mapStoreError } from '../store-errors.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
+import { pgIntegerText } from './pg-integer.ts';
 import { normalizeConceptInputs, pagePolicyFlags, refuseUnmodelledLineage, storeNativeCached, type StorePrivacyPolicy } from './private-provenance.ts';
 
 const MEMBER = 'readLinkTargetPages';
@@ -28,15 +29,21 @@ export const setEffectTransactionLimits = async function setEffectTransactionLim
   if (this._txScope?.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'setEffectTransactionLimits' });
 };
 
-/** A link or page id as the store's bigint parse reads it; the store refuses a non-bigint with the Postgres message. */
-const idText = (id: number | string): string => String(id);
-
-export const readOwnedLinks: StoreMember<[linkSource: string, originPageId: number | string], OwnedLink[]> = (brain, linkSource, originPageId) =>
-  storeCall({ member: 'readOwnedLinks' }, () => brain.readOwnedLinks(linkSource, idText(originPageId))) as Promise<OwnedLink[]>;
+/**
+ * The ids as the SQL's parameters read them, in bind order: each link id as an element of `$1::bigint[]` (int8), the
+ * origin page id as `origin_page_id=$2`, an INTEGER column (int4). A malformed id fails 22P02 and an id past the
+ * column's range fails 22003, with the Postgres message, before any store call (pgIntegerText).
+ */
+export const readOwnedLinks: StoreMember<[linkSource: string, originPageId: number | string], OwnedLink[]> = (brain, linkSource, originPageId) => {
+  const origin = pgIntegerText('int4', originPageId);
+  return storeCall({ member: 'readOwnedLinks' }, () => brain.readOwnedLinks(linkSource, origin)) as Promise<OwnedLink[]>;
+};
 
 export const deleteOwnedLinks: StoreMember<[originPageId: number | string, linkSource: string, ids: readonly (number | string)[]], number> = async (brain, originPageId, linkSource, ids) => {
   if (!ids.length) return 0;
-  const count: unknown = await storeCall({ member: 'deleteOwnedLinks' }, () => brain.deleteOwnedLinks(idText(originPageId), linkSource, ids.map(idText)));
+  const links = ids.map(id => pgIntegerText('int8', id));
+  const origin = pgIntegerText('int4', originPageId);
+  const count: unknown = await storeCall({ member: 'deleteOwnedLinks' }, () => brain.deleteOwnedLinks(origin, linkSource, links));
   if (typeof count !== 'number' || !Number.isSafeInteger(count)) {
     throw Object.assign(new Error('deleteOwnedLinks expected a safe integer native count'), { code: 'store_corrupt' });
   }
