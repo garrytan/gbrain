@@ -1205,8 +1205,6 @@ src/core/onboard/checks.ts#checkTakesCount	catch_empty	1
 src/core/onboard/mcp-onboarding.ts#cachePath	catch_empty	1
 src/core/onboard/mcp-onboarding.ts#readPersisted	catch_empty	1
 src/core/onboard/writeback-nudge.ts#writebackAskApplies	catch_empty	2
-src/core/op-checkpoint.ts#appendCompletedOnce	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/core/op-checkpoint.ts#loadOpCheckpoint	capability_refusal_swallowed	1
 src/core/op-checkpoint.ts#purgeStaleCheckpoints	capability_refusal_swallowed	1
 src/core/ops/backlinks-paged.ts#withLinkPageStatus	promise_catch_empty	1
 src/core/ops/chronicle.ts#chronicle_backfill.handler	catch_empty	1

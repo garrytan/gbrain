@@ -1120,7 +1120,7 @@ listGenerationOrphanCandidates	generation_ledger_members	yes	2	no	yes	yes	serves
 listGenerationSourceIncarnations	generation_ledger_members	yes	1	no	yes	yes	serves
 lockSourceForUpdate	source_creation_holds_direct	yes	1	no	yes	yes	serves
 insertSource	source_creation_holds_direct	yes	5	no	yes	yes	serves
-readPageSizeRows	source_creation_holds_direct	yes	7	no	yes	yes	serves
+readPageSizeRows	source_creation_holds_direct	yes	8	no	yes	yes	serves
 holdPageEmbedding	source_creation_holds_direct	yes	5	no	yes	yes	serves
 listOverdueHeldWrites	owner_scans_direct	yes	1	no	yes	yes	refuses:persistence_journal
 listOwnerRecoveryHeads	owner_scans_direct	yes	1	no	yes	yes	refuses:persistence_journal
@@ -1309,9 +1309,9 @@ readBeliefFactsById	belief_ledger	no	0	no	-	-	-
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	yes	1	no	yes	yes	serves
 recordHeldGenerationRow	persistence_journal	yes	8	no	yes	yes	serves
-writeOpCheckpointKeys	persistence_journal	yes	2	no	yes	yes	serves
-appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
-deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
+writeOpCheckpointKeys	persistence_journal	yes	4	no	yes	yes	serves
+appendOpCheckpointPaths	persistence_journal	yes	3	no	yes	yes	serves
+deleteOpCheckpointPaths	persistence_journal	yes	3	no	yes	yes	serves
 readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
 writeOpCheckpointRecords	persistence_journal	yes	8	no	yes	yes	serves
 readOpCheckpointRecord	persistence_journal	yes	10	no	yes	yes	serves
@@ -1441,7 +1441,7 @@ transaction	lifecycle	yes	122	no	yes	yes	serves
 transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	134	yes	yes	yes	serves
+getPage	pages	yes	135	yes	yes	yes	serves
 readPageSnapshot	pages	yes	40	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
@@ -1750,9 +1750,9 @@ hasWithdrawnFenceClaim	withdrawal_fence	yes	1	no	yes	yes	serves
 listFactWithdrawalDates	withdrawal_fence	yes	1	no	yes	yes	serves
 readPageTrustForFenceAppend	fence_append_trust	yes	2	no	yes	yes	serves
 restorePageTrust	fence_append_trust	yes	2	no	yes	yes	serves
-readSourceIdAndPath	source_add	yes	15	no	yes	yes	serves
+readSourceIdAndPath	source_add	yes	16	no	yes	yes	serves
 listOtherSourcePaths	source_add	yes	15	no	yes	yes	serves
-insertPathSource	source_add	yes	15	no	yes	yes	serves
+insertPathSource	source_add	yes	16	no	yes	yes	serves
 attachSourceLocalPath	source_add	yes	3	no	yes	yes	serves
 readAddedSourceRow	source_add	yes	6	no	yes	yes	serves
 readClientOpUsageRows	source_add	yes	1	no	yes	yes	serves
@@ -1932,8 +1932,8 @@ listActiveAccessMembers	write_misc	no	0	no	-	-	-
 hasLabelledOnlyMember	write_misc	yes	1	no	yes	yes	serves
 hasNonOwnerAccessHolder	write_misc	no	0	no	-	-	-
 listAccessTokens	write_misc	no	0	no	-	-	-
-readOpCheckpointKeys	write_misc	yes	2	no	yes	yes	serves
-deleteOpCheckpoint	write_misc	yes	1	no	yes	yes	serves
+readOpCheckpointKeys	write_misc	yes	4	no	yes	yes	serves
+deleteOpCheckpoint	write_misc	yes	3	no	yes	yes	serves
 readHealthMemoClock	write_misc	no	0	no	-	-	-
 listSynopsisSourceIds	write_misc	no	0	no	-	-	-
 expireMemoryProposals	write_misc	no	0	no	-	-	-
