@@ -704,7 +704,7 @@ impl Store {
         Ok(newest.map_or(Value::Null, |f| {
             json!({
                 "id": f.id,
-                "source_session": f.source_session,
+                "source_session": f.source_session.as_deref(),
                 "hash": page.content_hash.unwrap_or_default(),
                 "effective_date": page.effective_date_us.map(iso),
             })
