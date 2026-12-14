@@ -384,7 +384,11 @@ impl Brain {
             origin.insert(origin_key, inner);
             row.insert("write_origin".to_owned(), Value::Object(origin));
             let row = Value::Object(row);
-            Ok(if as_list { Value::Array(vec![row]) } else { row })
+            Ok(if as_list {
+                Value::Array(vec![row])
+            } else {
+                row
+            })
         })
     }
 }
