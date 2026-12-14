@@ -3,6 +3,7 @@ import { opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
 import { scrubCapturedSource } from './persistence/capture-scrub.ts';
 import { rehomeNeedsRederiveSql } from './facts/purge-schema.ts';
+import { isRustEngineKind } from './sql-engine-kind.ts';
 
 /**
  * An archived source is purge-eligible only when both archive timestamps are real
@@ -46,12 +47,21 @@ const PAGES_CASCADE_SQL = `EXISTS (
  * `needs_rederive` mark filed under this source for a row another source owns to that source
  * (rehomeNeedsRederiveSql), so the delete's cascade never removes another source's mark. Returns whether a row
  * was deleted.
+ *
+ * A Rust brain has no SQL dialect: it deletes through the typed member deleteSourceRecord (in the caller's transaction
+ * when given one), which removes the source's pages and dependent rows in one store write. PGLite and Postgres keep
+ * the statements above, byte for byte.
  */
 export async function deleteSourceRow(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'kind' | 'deleteSourceRecord'>>,
   id: string,
   opts: { expiredArchiveOnly?: boolean } = {},
 ): Promise<boolean> {
+  if (isRustEngineKind(engine.kind) && engine.deleteSourceRecord) {
+    const result = await engine.deleteSourceRecord(id, opts);
+    if (result.stranded > 0) throw sourcePagesRemain(id, result.stranded);
+    return result.deleted;
+  }
   const expired = opts.expiredArchiveOnly
     ? `AND ${EXPIRED_ARCHIVE_SQL}`
     : '';

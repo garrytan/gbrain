@@ -949,7 +949,7 @@ readRetainedSources	retained_sources_direct	yes	7	no	yes	yes	serves
 listAccessGroupMemberships	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listAccessMemberStatuses	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
-archiveSource	source_archive_direct	yes	4	no	yes	yes	serves
+archiveSource	source_archive_direct	yes	6	no	yes	yes	serves
 countSourcePages	source_page_count_direct	yes	6	no	yes	yes	serves
 listFactsForRelevance	fact_relevance_direct	yes	6	no	yes	yes	serves
 readPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
@@ -978,7 +978,7 @@ readPrefixDirs	entity_resolver_reads	yes	2	no	yes	yes	serves
 readPrefixTitleMatches	entity_resolver_reads	yes	2	no	yes	yes	serves
 findFuzzyEntityCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
 listPagesTitledIn	entity_anchor_reads	yes	6	no	yes	yes	serves
-readFeedbackStatus	access_diagnostics_direct	yes	1	no	yes	yes	serves
+readFeedbackStatus	access_diagnostics_direct	yes	2	no	yes	yes	serves
 listAccessMemberRows	access_diagnostics_direct	yes	1	no	yes	yes	serves
 isAccessStateUnreadable	access_diagnostics_direct	yes	1	no	yes	yes	serves
 readSearchStats	search_telemetry_direct	yes	3	no	yes	yes	serves
@@ -989,9 +989,9 @@ countMentionDueSince	retrieval_state	yes	1	no	yes	yes	serves
 countIndexDuePagesTyped	retrieval_state	yes	1	no	yes	yes	serves
 insertAccessReadLogRows	retrieval_state	yes	2	no	yes	yes	serves
 pruneAccessReadLogRows	retrieval_state	yes	2	no	yes	yes	serves
-applyRetrievalRatings	retrieval_feedback_direct	yes	2	no	yes	yes	serves
+applyRetrievalRatings	retrieval_feedback_direct	yes	3	no	yes	yes	serves
 readRetrievalEvent	retrieval_feedback_direct	yes	1	no	yes	yes	serves
-insertRetrievalEvents	retrieval_feedback_direct	yes	3	no	yes	yes	serves
+insertRetrievalEvents	retrieval_feedback_direct	yes	4	no	yes	yes	serves
 countOauthAccessTokens	oauth_token_count_direct	yes	2	no	yes	yes	serves
 readFactWithdrawalClaim	withdrawal_claim_direct	yes	2	no	yes	yes	serves
 moveFactWithdrawalSubject	withdrawal_move_direct	yes	2	no	yes	yes	serves
@@ -1208,7 +1208,7 @@ hasDeferralRoom	worktree_admission	yes	2	no	yes	yes	refuses:managed_persistence
 readRefreshTiming	worktree_admission	yes	3	no	yes	yes	serves
 countHeldBehindImport	worktree_admission	yes	3	no	yes	yes	serves
 listSourceCheckpointRecords	fence_checkpoint_writes	yes	1	no	yes	yes	serves
-insertOpCheckpointIfAbsent	fence_checkpoint_writes	yes	3	no	yes	yes	serves
+insertOpCheckpointIfAbsent	fence_checkpoint_writes	yes	4	no	yes	yes	serves
 upsertFenceTrendRunRecord	fence_checkpoint_writes	yes	1	no	yes	yes	serves
 listFenceCandidateRecords	fence_census	yes	2	no	yes	yes	serves
 listDerivedOriginParks	fence_census	yes	1	no	yes	yes	serves
@@ -1437,11 +1437,11 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	122	no	yes	yes	serves
+transaction	lifecycle	yes	123	no	yes	yes	serves
 transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	136	yes	yes	yes	serves
+getPage	pages	yes	143	yes	yes	yes	serves
 readPageSnapshot	pages	yes	43	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
@@ -1466,7 +1466,7 @@ listIdentityDecisions	pages	yes	3	no	yes	yes	serves
 listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	refuses:pages
 applyIdentityDecisions	pages	yes	3	no	yes	yes	serves
 listAllPageRefs	pages	yes	2	yes	yes	yes	serves
-listAllSources	pages	yes	6	no	yes	yes	serves
+listAllSources	pages	yes	13	no	yes	yes	serves
 updateSourceConfig	pages	yes	21	no	yes	yes	serves
 getSource	pages	yes	27	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
@@ -1801,8 +1801,8 @@ getEdgesByChunk	code_edges	yes	2	no	yes	yes	serves
 getCodeTraversalCache	code_edges	yes	4	no	yes	yes	refuses:code_edges
 putCodeTraversalCache	code_edges	yes	4	no	yes	yes	refuses:code_edges
 clearCodeTraversalCache	code_edges	yes	2	no	yes	yes	refuses:code_edges
-logEvalCandidate	eval_capture	yes	4	no	yes	yes	serves
-listEvalCandidates	eval_capture	yes	3	no	yes	yes	serves
+logEvalCandidate	eval_capture	yes	5	no	yes	yes	serves
+listEvalCandidates	eval_capture	yes	4	no	yes	yes	serves
 deleteEvalCandidatesBefore	eval_capture	yes	1	no	yes	yes	serves
 logEvalCaptureFailure	eval_capture	yes	1	no	yes	yes	serves
 listEvalCaptureFailures	eval_capture	yes	1	no	yes	yes	serves
@@ -1932,7 +1932,7 @@ listActiveAccessMembers	write_misc	no	0	no	-	-	-
 hasLabelledOnlyMember	write_misc	yes	1	no	yes	yes	serves
 hasNonOwnerAccessHolder	write_misc	no	0	no	-	-	-
 listAccessTokens	write_misc	no	0	no	-	-	-
-readOpCheckpointKeys	write_misc	yes	4	no	yes	yes	serves
+readOpCheckpointKeys	write_misc	yes	5	no	yes	yes	serves
 deleteOpCheckpoint	write_misc	yes	3	no	yes	yes	serves
 readHealthMemoClock	write_misc	no	0	no	-	-	-
 listSynopsisSourceIds	write_misc	no	0	no	-	-	-
