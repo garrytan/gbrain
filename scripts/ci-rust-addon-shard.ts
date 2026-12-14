@@ -313,7 +313,7 @@ if (import.meta.main) {
     const shard = Number(flags.shard);
     const total = Number(flags.total);
     const outPath = flags.out;
-    if (!pool || !outPath || !Number.isInteger(shard) || !Number.isInteger(total)) {
+    if (!pool || !outPath || !flags.assigned || !flags.passed || !flags.failed || !Number.isInteger(shard) || !Number.isInteger(total) || total < 1 || shard < 1 || shard > total) {
       console.error('usage: ci-rust-addon-shard.ts write-manifest --pool <dir> --shard <1..K> --total <K> --assigned <file> --passed <file> --failed <file> --wall-s <n> --out <json>');
       process.exit(2);
     }

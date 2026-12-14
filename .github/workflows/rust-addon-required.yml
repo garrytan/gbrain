@@ -3,12 +3,14 @@ name: Rust addon required
 # A required check for the optional Rust engine: every pull request and every push to master builds the Linux x64
 # addon once in rust-addon-prepare (or reuses one built from the same rust/ tree), distributes the compiled .node
 # binary via a run-scoped artifact with SHA-256 verification to K=4 parallel LPT-balanced shards on
-# ubicloud-standard-4-ubuntu-2404, and verifies 100% lane completeness in the required rust-addon-required aggregator (ubuntu-latest):
+# ubicloud-standard-4-ubuntu-2404, and verifies 100% lane completeness in the required rust-addon-required aggregator
+# (ubicloud-standard-2-ubuntu-2404, co-located with Ubicloud's cache backend so rust-addon-prepare hits own/weights caches):
 #   - the files that load the addon and that no other workflow runs (listed in the shard test step), with the
 #     PostgreSQL files run against each shard's service container;
 #   - every test/engine-parity/*.test.ts file with the Rust arm added (GBRAIN_TEST_RUST_ARM=1).
 # A missing or mismatched addon fails before any test runs: GBRAIN_TEST_RUST_ADDON_REQUIRED and
-# GBRAIN_TEST_REQUIRE_RUST_ADDON are set, and both prepare and every shard verify the .node file and its SHA-256.
+# GBRAIN_TEST_REQUIRE_RUST_ADDON are set; prepare checks non-empty presence and emits the .node SHA-256, and every
+# shard plus the aggregator's pre-cache step verify the downloaded binary against that digest.
 # A file passes only when its own run exits 0 and leaves a complete JUnit report whose counts match its tests, with no
 # failure, at least one test run, and proof that its addon or Rust-arm tests ran (scripts/ci-rust-addon-lane-verdict.ts).
 # The rust-addon-required aggregator mathematically verifies that all 4 shards saw the identical canonical lane order
@@ -112,7 +114,7 @@ jobs:
         with:
           name: rust-addon-binary-${{ github.run_id }}
           path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          retention-days: 1
+          retention-days: 3
           if-no-files-found: error
           overwrite: true
       - name: Restore shard timing weights (best effort; deterministic cold fallback when absent)
@@ -141,7 +143,7 @@ jobs:
         with:
           name: rust-addon-weights-${{ github.run_id }}
           path: .context/shard-weights/rust-addon-weights.json
-          retention-days: 1
+          retention-days: 3
           if-no-files-found: error
           overwrite: true
 
@@ -327,7 +329,7 @@ jobs:
             [ "$(basename "$file")" = lifecycle.test.ts ] && cold='GBRAIN_NO_SNAPSHOT=1'
             [ "$(basename "$file")" = coverage.test.ts ] && proof=none
             lane "parity-$(basename "$file" .test.ts)" "$proof" "$file" "env $cold GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
-          done < <(ls -S test/engine-parity/*.test.ts)
+          done < <(LC_ALL=C ls -S test/engine-parity/*.test.ts)
           if [ "$parity" -eq 0 ]; then
             echo "::error::No test/engine-parity/*.test.ts file was found, so the parity suite's Rust arm would not run."
             exit 1
@@ -412,7 +414,7 @@ jobs:
           name: rust-addon-shard-manifest-${{ github.run_id }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/rust-addon-shard-${{ matrix.shard }}.json
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 3
           overwrite: true
       # A lane that hangs until the step's or the job's timeout never reaches the printout above, so keep every
       # lane's log (<id>.name names the lane of <id>.log). A job timeout cancels the job, hence cancelled().
@@ -430,7 +432,9 @@ jobs:
     name: rust-addon-required
     needs: [rust-addon-prepare, rust-addon-shard]
     if: always()
-    runs-on: ubuntu-latest
+    # Must stay on a Ubicloud runner: Ubicloud uses its own transparent Actions cache backend, so caches saved on
+    # ubuntu-latest are invisible to Ubicloud rust-addon-prepare runs.
+    runs-on: ubicloud-standard-2-ubuntu-2404
     timeout-minutes: 10
     steps:
       - id: checkout
@@ -489,6 +493,17 @@ jobs:
         with:
           name: rust-addon-weights-${{ github.run_id }}
           path: .context/shard-weights
+      - name: Verify frozen shard timing weights sha256
+        env:
+          EXPECTED_WEIGHTS_SHA256: ${{ needs.rust-addon-prepare.outputs.weights-sha256 }}
+        run: |
+          set -euo pipefail
+          weights=.context/shard-weights/rust-addon-weights.json
+          actual="$(sha256sum "$weights" | cut -d' ' -f1)"
+          if [ -z "$EXPECTED_WEIGHTS_SHA256" ] || [ "$actual" != "$EXPECTED_WEIGHTS_SHA256" ]; then
+            echo "::error::$weights sha256 mismatch: got $actual, expected ${EXPECTED_WEIGHTS_SHA256:-<none>}."
+            exit 1
+          fi
       - name: Verify complete 4-shard disjoint lane coverage
         id: verify
         run: |
@@ -524,6 +539,7 @@ jobs:
         with:
           path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
           key: ${{ needs.rust-addon-prepare.outputs.own }}
+      # Event parity (docs/ci-event-parity.md#classification): PRs restore weights read-only; master pushes save updates.
       - name: Save updated shard timing weights (master pushes only)
         if: steps.verify.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master'
         timeout-minutes: 2
@@ -531,4 +547,4 @@ jobs:
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: .context/shard-weights/rust-addon-weights.json
-          key: ${{ format('shard-weights-v1-rust-addon-{0}', github.sha) }}
+          key: ${{ format('shard-weights-v1-rust-addon-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}

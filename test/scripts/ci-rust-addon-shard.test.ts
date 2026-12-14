@@ -225,6 +225,10 @@ describe('scripts/ci-rust-addon-shard.ts', () => {
       expect(badVer.status).toBe(1);
       expect(badVer.stderr).toContain('::error::');
 
+      // Invalid write-manifest shard bounds or missing required paths exit 2.
+      const badShard = spawnSync(process.execPath, [SCRIPT, 'write-manifest', '--pool', pool, '--shard', '5', '--total', '4', '--assigned', join(dir, 'assigned-1.txt'), '--passed', join(dir, 'assigned-1.txt'), '--failed', join(dir, 'failed-1.txt'), '--out', join(dir, 'x.json')], { encoding: 'utf8' });
+      expect(badShard.status).toBe(2);
+
       // Unknown subcommand exits 2.
       const badCmd = spawnSync(process.execPath, [SCRIPT, 'bogus'], { encoding: 'utf8' });
       expect(badCmd.status).toBe(2);

@@ -32,7 +32,7 @@ const evaluate = (expression: string, context: object): unknown =>
 describe('rust-addon-required tests the commit under review across prepare, shards, and aggregator', () => {
   const expectedJobs = ['rust-addon-prepare', 'rust-addon-shard', 'rust-addon-required'] as const;
 
-  test('workflow splits into shared prepare, K=4 shard matrix on standard-4, and required rust-addon-required aggregator on ubuntu-latest', () => {
+  test('workflow splits into shared prepare, K=4 shard matrix on standard-4, and required rust-addon-required aggregator on ubicloud-standard-2 for cache co-location', () => {
     for (const jobId of expectedJobs) expect(workflow.jobs[jobId], jobId).toBeDefined();
     expect(workflow.jobs['rust-addon-prepare']!['runs-on']).toBe('ubicloud-standard-4-ubuntu-2404');
     expect(workflow.jobs['rust-addon-prepare']!.services).toBeUndefined();
@@ -41,7 +41,7 @@ describe('rust-addon-required tests the commit under review across prepare, shar
     expect(workflow.jobs['rust-addon-shard']!.strategy?.matrix?.shard).toEqual([1, 2, 3, 4]);
     expect(workflow.jobs['rust-addon-shard']!.strategy?.['fail-fast']).toBe(false);
     expect(workflow.jobs['rust-addon-required']!.name).toBe('rust-addon-required');
-    expect(workflow.jobs['rust-addon-required']!['runs-on']).toBe('ubuntu-latest');
+    expect(workflow.jobs['rust-addon-required']!['runs-on']).toBe('ubicloud-standard-2-ubuntu-2404');
     expect(workflow.jobs['rust-addon-required']!.needs).toEqual(['rust-addon-prepare', 'rust-addon-shard']);
     expect(workflow.jobs['rust-addon-required']!.if).toBe('always()');
   });
@@ -183,6 +183,27 @@ describe('rust-addon-required tests the commit under review across prepare, shar
       expect(run('success', 'cancelled').status).not.toBe(0);
     });
 
+    test('aggregator weights sha256 gate passes on match and refuses mismatch or empty expected digest', () => {
+      const aggWeightsVerifyStep = workflow.jobs['rust-addon-required']!.steps.find(
+        s => /EXPECTED_WEIGHTS_SHA256/.test(s.run ?? ''),
+      )!;
+      expect(aggWeightsVerifyStep).toBeDefined();
+      const dir = mkdtempSync(join(tmpdir(), 'addon-agg-weights-'));
+      try {
+        mkdirSync(join(dir, '.context/shard-weights'), { recursive: true });
+        const body = '{"shadow-seed-pieces":270000}\n';
+        writeFileSync(join(dir, '.context/shard-weights/rust-addon-weights.json'), body);
+        const good = sha256(body);
+        const run = (EXPECTED_WEIGHTS_SHA256: string) =>
+          spawnSync('bash', ['-e', '-c', aggWeightsVerifyStep.run!], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH!, EXPECTED_WEIGHTS_SHA256 } });
+        expect(run(good).status).toBe(0);
+        expect(run('').status).not.toBe(0);
+        expect(run('2'.repeat(64)).status).not.toBe(0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     test('aggregator pre-cache sha256 gate passes on match and refuses mismatch or empty expected digest', () => {
       const dir = mkdtempSync(join(tmpdir(), 'addon-cache-verify-'));
       try {
@@ -208,7 +229,7 @@ describe('rust-addon-required tests the commit under review across prepare, shar
 
     test('sits after the lane list and before shard selection and pool start', () => {
       expect(check).not.toBe('');
-      expect(body.indexOf(check)).toBeGreaterThan(body.indexOf('done < <(ls -S test/engine-parity/*.test.ts)'));
+      expect(body.indexOf(check)).toBeGreaterThan(body.indexOf('done < <(LC_ALL=C ls -S test/engine-parity/*.test.ts)'));
       expect(body.indexOf(check)).toBeLessThan(body.indexOf('scripts/ci-rust-addon-shard.ts select'));
       expect(body.indexOf('scripts/ci-rust-addon-shard.ts select')).toBeLessThan(body.indexOf('xargs -P'));
     });
