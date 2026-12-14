@@ -681,7 +681,8 @@ for (const backend of testBackends()) {
     retirement: () => ({ retired: 'removed' }),
     withdrawal: () => ({ reason: 'removed' }),
   };
-  const markers = { supersession: 'superseded by #3', retirement: 'retired: removed', withdrawal: 'forgotten: removed' };
+  // On the database-only tier the withdrawal's own body strike writes the generic withdrawal marker, not its reason.
+  const markers = { supersession: 'superseded by #3', retirement: 'retired: removed', withdrawal: 'forgotten: ' };
 
   for (const writeThrough of [true, false]) {
     for (const name of ['supersession', 'retirement', 'withdrawal'] as const) {
@@ -713,7 +714,7 @@ for (const backend of testBackends()) {
     const outcome = name === 'withdrawal' ? 'still expires the row and says so' : 'fails closed';
     test(`${backend}: a database-only ${name} that cannot take the page lock after a reconcile in its gap ${outcome}`, async () => {
       await withFence(async (db, peer, file, [id, second]) => {
-        let held: Awaited<ReturnType<typeof acquirePageLock>> = null;
+        let held = null as Awaited<ReturnType<typeof acquirePageLock>>;
         const gap = inGap(db, false, async () => {
           await runExtractFacts(peer, { slugs: [PERSON] });
           held = await acquirePageLock(PERSON, { timeoutMs: 5_000 });
