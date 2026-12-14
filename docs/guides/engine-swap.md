@@ -159,8 +159,8 @@ never a pass: a count below zero or not a whole number, a read minimum of 0, a n
    the 10,000 reads and the 100 per operation of criterion 2 start again from zero in the new epoch. Restart every
    gbrain process after upgrading, or shadow counts restart. `get_links` and `get_backlinks` from the tool surface pass
    a page and temporal policy the Rust store does not serve yet, so their remote rows stay `capability_missing`.
-   Some private reads still refuse by name: `getTimeline` with `suppressFlagged` (`suppress_flagged_unseeded`), or on
-   a brain that holds owner-only data (`owner_only_lineage`), and `getPage` on a page with a withdrawal or a source `*`
+   Some private reads still refuse by name: `getTimeline` with `suppressFlagged`, and `readPageTrustRows` on a seeded
+   copy (both `suppress_flagged_unseeded`), `getTimeline` on a brain that holds owner-only data (`owner_only_lineage`), and `getPage` on a page with a withdrawal or a source `*`
    purge (`withdrawal_overlay`). On a brain with an owner-only source, `get_timeline` stays `capability_missing` until
    the lineage port. A caller record on a restricted brain (one with members, a folder rule or pending folder coverage, or a page that names readers) refuses
    every one of these reads (`folder_rules_unseeded`), as the shadow seed copies no folder rules, so MCP reads on such

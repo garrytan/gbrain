@@ -22,7 +22,8 @@
  *    get_page cases run `resolvePreferredPageSnapshot` (the operation's twin step) on a snapshot read without that option.
  *    A Rust twin switch then meets later refusals the pages and trust lanes own (a snapshot read with `resolveAlias: false`,
  *    the trust check's raw SQL); those end the case on their typed refusal, but a refusal of the TWIN read itself is a failure
- *    (`twinReadsAreTyped`).
+ *    (`twinReadsAreTyped`). The search operation refuses up front on a Rust brain (raw SQL for its coverage reads), before
+ *    any twin read, so its case ends there on the Rust arm.
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -32,6 +33,7 @@ import { federatedSearchScope } from '../../src/core/ops/context.ts';
 import { resolvePreferredPageSnapshot } from '../../src/core/ops/get-page-twin.ts';
 import { recallKeylessKeywordRows } from '../../src/core/ops/recall-collapse.ts';
 import { isCapabilityRefusal } from './arm-capabilities.ts';
+import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
 import { archiveSource, createSource, parityArms, stampUpdatedAt, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -72,12 +74,14 @@ async function importedTwin(engine: BrainEngine, slug: string, file: string, sta
  * A twin read the engine cannot answer must not surface as a raw-SQL refusal. On an engine without raw SQL the twin steps
  * stopped on `engine_capability_missing` (raw_sql); that is the failure this file proves fixed, so it fails the case.
  * `answered` says the twin read itself already returned: a raw-SQL refusal after that comes from a later step this file does
- * not own (get_page's trust check, `pageTrustForRead`), and ends the Rust arm on its typed refusal.
+ * not own (get_page's trust check, `pageTrustForRead`), and ends the Rust arm on its typed refusal. `op` names an operation
+ * whose own up-front raw-SQL refusal (ops/search.ts, before any read) is not a twin read and ends the Rust arm the same way.
  */
-async function twinReadsAreTyped<T>(run: () => Promise<T>, answered: () => boolean = () => false): Promise<T> {
+async function twinReadsAreTyped<T>(run: () => Promise<T>, answered: () => boolean = () => false, op?: 'search'): Promise<T> {
   try {
     return await run();
   } catch (error) {
+    if (op && (error as Error).message === capabilityMissing('raw_sql', op).message) throw error;
     if (!answered() && isCapabilityRefusal(error, 'raw_sql')) {
       throw new Error(`a twin read still runs as raw SQL: engine_capability_missing (raw_sql): ${(error as Error).message}`);
     }
@@ -283,10 +287,10 @@ describe('engine parity: page twin reads', () => {
 
   parityTest(
     'the search operation collapses a proven copy pair the same way on every arm',
-    { methods: ['putPage', 'sealChunks', 'markSourceSynced', 'searchKeyword', 'readPageTwinMeta', 'pageCollapseFacts'] },
+    { methods: ['putPage', 'sealChunks', 'markSourceSynced', 'searchKeyword', 'readPageTwinMeta', 'pageCollapseFacts'], requires: 'raw_sql' },
     async (engine, backend) => {
       await seedTwins(engine, backend);
-      const searched = rows(await twinReadsAreTyped(() => operationsByName.search!.handler(ctx(engine), { query: 'zorbleword', limit: 10 })) as Row[]);
+      const searched = rows(await twinReadsAreTyped(() => operationsByName.search!.handler(ctx(engine), { query: 'zorbleword', limit: 10 }), undefined, 'search') as Row[]);
       expectCollapsed(searched);
       return { searched };
     },

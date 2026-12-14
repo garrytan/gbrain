@@ -40,6 +40,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listMalformedReaderPages',
   'listPageAccessKeys',
   'listPageStatusByRef',
+  'readPageTrustRows',
   'listPendingRoster',
   'listRecentReaderNarrowings',
   'listStaleSyncSourceIds',
