@@ -157,7 +157,7 @@ export function defineConversationFactsIncrementalCases(opts: { getBrain: () => 
     const appended = `${turns(99, 50, 20, 1)}
 
 ${chatDays(100, 3, 1)}`;
-    expect(await brain.call('append_page', { slug, text: appended, request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+    expect(await brain.call('append_page', { slug, text: appended, request_id: randomUUID() }, { remote: true, owner: true })).toMatchObject({ isError: false });
     const { calls } = await extract(brain.engine, slug);
     const after = await derivations(brain.engine, slug);
     const facts = await factsOf(brain.engine, slug);
@@ -287,7 +287,7 @@ export function defineSegmentedBackstopCases(opts: { getBrain: () => AppendBrain
   test('an append by a remote writer extracts only the new text\'s windows', async () => {
     const brain = opts.getBrain();
     const appended = chatDays(500, 3, 5);
-    expect(await brain.call('append_page', { slug, text: appended, request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+    expect(await brain.call('append_page', { slug, text: appended, request_id: randomUUID() }, { remote: true, owner: true })).toMatchObject({ isError: false });
     install();
     try {
       await backstop(brain.engine, slug);

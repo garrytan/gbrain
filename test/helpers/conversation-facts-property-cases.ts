@@ -293,12 +293,12 @@ export function defineConversationFactsPropertyCases(opts: { getBrain: () => App
             'title', 'title', 'visibility', 'model', 'version'] as const);
           if (change === 'append') {
             const count = 1 + Math.floor(next() * 20);
-            expect(await brain.call('append_page', { slug, text: turns(lastDay, nextTurn, count, seed * 100 + step), request_id: randomUUID() }, { remote: true })).toMatchObject({ isError: false });
+            expect(await brain.call('append_page', { slug, text: turns(lastDay, nextTurn, count, seed * 100 + step), request_id: randomUUID() }, { remote: true, owner: true })).toMatchObject({ isError: false });
             nextTurn += count;
           } else if (change === 'new-day') {
             lastDay++;
             nextTurn = 1 + Math.floor(next() * 30);
-            expect(await brain.call('append_page', { slug, text: `## ${dateOf(lastDay)}\n\n${turns(lastDay, 0, nextTurn, seed * 100 + step)}`, request_id: randomUUID() }, { remote: true }))
+            expect(await brain.call('append_page', { slug, text: `## ${dateOf(lastDay)}\n\n${turns(lastDay, 0, nextTurn, seed * 100 + step)}`, request_id: randomUUID() }, { remote: true, owner: true }))
               .toMatchObject({ isError: false });
           } else if (change === 'edit' || change === 'oversized') {
             await reseed((lines, mid) => { const i = pick(mid); lines[i] = lines[i]!.replace(/\): .*$/, `): ${words(change === 'oversized' ? 1800 : 5 + Math.floor(next() * 40))} (step ${step}).`); });
