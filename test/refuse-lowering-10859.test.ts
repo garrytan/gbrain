@@ -176,6 +176,9 @@ for (const backend of testBackends()) describe(`[${backend}] #10859 refuse_lower
 
   test('edit_page and append_page honor refuse_lowering: true on both inline and segmented pages', async () => {
     for (const large of [false, true]) {
+      // A page stored in segments is changed only by the brain owner, so this remote agent is refused it whatever the trust
+      // tiers say; an inline page still reaches the trust check.
+      const refusedCode = large ? 'segmented_page_owner_only' : 'trust_lowering_refused';
       const base = large ? `Target line.\n\n${LARGE}` : 'Target line.';
       const editSlug = `notes/edit-${large ? 'seg' : 'in'}-${randomUUID().slice(0, 8)}`;
       const editSnap = await seedPage(editSlug, 'user_confirmed', base);
@@ -186,7 +189,7 @@ for (const backend of testBackends()) describe(`[${backend}] #10859 refuse_lower
         edits: [{ old_text: 'Target line.', new_text: 'Agent changed line.' }],
       });
       expect(editRes.isError).toBe(true);
-      expect(editRes.body.code ?? editRes.body.error).toBe('trust_lowering_refused');
+      expect(editRes.body.code ?? editRes.body.error).toBe(refusedCode);
       expect(await pageState(editSlug)).toEqual(editBefore);
 
       const appSlug = `notes/append-${large ? 'seg' : 'in'}-${randomUUID().slice(0, 8)}`;
@@ -198,7 +201,7 @@ for (const backend of testBackends()) describe(`[${backend}] #10859 refuse_lower
         request_id: randomUUID(), refuse_lowering: true,
       });
       expect(appRes.isError).toBe(true);
-      expect(appRes.body.code ?? appRes.body.error).toBe('trust_lowering_refused');
+      expect(appRes.body.code ?? appRes.body.error).toBe(refusedCode);
       expect(await pageState(appSlug)).toEqual(appBefore);
 
       // Same ops succeed on agent_written page
@@ -208,11 +211,13 @@ for (const backend of testBackends()) describe(`[${backend}] #10859 refuse_lower
         slug: okSlug, expected_revision: okSnap.revision, request_id: randomUUID(), refuse_lowering: true,
         edits: [{ old_text: 'Target line.', new_text: 'Updated target line.' }],
       });
-      expect(okEdit.isError).toBe(false);
+      expect(okEdit.isError).toBe(large);
+      if (large) expect(okEdit.body.code ?? okEdit.body.error).toBe('segmented_page_owner_only');
       const okApp = await callOp('append_page', {
         slug: okSlug, text: 'Appended safely.', request_id: randomUUID(), refuse_lowering: true,
       });
-      expect(okApp.isError).toBe(false);
+      expect(okApp.isError).toBe(large);
+      if (large) expect(okApp.body.code ?? okApp.body.error).toBe('segmented_page_owner_only');
     }
   });
 
