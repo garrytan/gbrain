@@ -172,7 +172,7 @@ fn visible_names(b: &Brain, hide_private: bool) -> gbrain_store::Result<Vec<Stri
         .collect())
 }
 
-// Astra 6.3 P8-G5-11. The SQL hides a head with `COALESCE((metadata->>'private')::boolean, false)`: text and numbers
+// Audit P8-G5-11. The SQL hides a head with `COALESCE((metadata->>'private')::boolean, false)`: text and numbers
 // read as Postgres reads a boolean, a missing or null value is false, and any other text is 22P02.
 #[test]
 fn private_flag_follows_the_postgres_boolean_cast() {
@@ -255,7 +255,7 @@ fn an_invalid_private_text_is_a_boolean_syntax_error_under_hide_private_only() {
     }
 }
 
-// Astra 6.3 P8-G5-12. `SELECT * FROM shared_skill_revisions` returns all twelve columns.
+// Audit P8-G5-12. `SELECT * FROM shared_skill_revisions` returns all twelve columns.
 #[test]
 fn read_revision_returns_every_column_of_the_row() {
     let b = brain("ssc-revision-row");

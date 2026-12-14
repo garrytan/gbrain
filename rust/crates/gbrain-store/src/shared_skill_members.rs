@@ -734,7 +734,7 @@ mod tests {
     use serde_json::json;
     use std::sync::Arc;
 
-    // Astra 6.3 P8-G5-18. `join_count` is an int4 column: a re-enrol past `i32::MAX` is 22003, not a wider value.
+    // Audit P8-G5-18. `join_count` is an int4 column: a re-enrol past `i32::MAX` is 22003, not a wider value.
     #[test]
     fn a_re_enrol_past_the_int4_join_count_refuses_and_changes_nothing() {
         let store = Store::open_kv(

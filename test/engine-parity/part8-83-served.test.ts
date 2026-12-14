@@ -215,7 +215,7 @@ describe('engine parity: 8.3 members are served', () => {
     return out;
   });
 
-  // Astra 6.3 P8-G1-1. The source-wide census statements (fence page missing, link groups) carry no rederive filter, so a
+  // Audit P8-G1-1. The source-wide census statements (fence page missing, link groups) carry no rederive filter, so a
   // live page awaiting re-derivation still counts as a page and its links still count; only the newest/unread/batch reads
   // hide it. The Rust arm counted such a page as missing and dropped its links.
   parityTest('the git-gap source-wide rows keep a live page that awaits re-derivation', { methods: [
@@ -245,7 +245,7 @@ describe('engine parity: 8.3 members are served', () => {
     return out;
   });
 
-  // Astra 6.3 P8-G1-2. `ORDER BY updated_at DESC, id DESC` binds to the OUTPUT columns: the timestamp text cut to the second,
+  // Audit P8-G1-2. `ORDER BY updated_at DESC, id DESC` binds to the OUTPUT columns: the timestamp text cut to the second,
   // then `id::text`. A page updated later in the same second with a lower id does not win, and "9" sorts above "10".
   parityTest('the git-gap newest pages order by the output columns before the limit', { methods: [
     'listGitGapNewestPages', 'readGitGapPageBatch', 'putPage',

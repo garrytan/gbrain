@@ -1,5 +1,5 @@
 /**
- * part8-193 verifier (Astra audit 2): `listExactIdentityCandidates` refuses a NUL byte in a probe with the same error on
+ * part8-193 verifier (audit 2): `listExactIdentityCandidates` refuses a NUL byte in a probe with the same error on
  * every engine: Postgres's own SQLSTATE 22021 and its unprefixed message, as the TypeScript reference raises it on PGLite
  * and Postgres (src/core/engine-sql/exact-identity.ts). The Rust store must not return a member-prefixed
  * invalid_argument error instead (rust/crates/gbrain-store/src/alias_fanout_reads.rs reject_nul).

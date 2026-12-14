@@ -16,7 +16,7 @@ async function run(mode: 'success' | 'primary'): Promise<{ result: string; confi
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
-// INIT-ERRORS (Astra 6.3 p9): the unconditional finally-disconnect used to replace the init outcome.
+// INIT-ERRORS (audit p9): the unconditional finally-disconnect used to replace the init outcome.
 test('a failing disconnect does not turn a successful Rust init into a failure', async () => {
   expect(await run('success')).toEqual({ result: 'RESULT ok', configSaved: true });
 }, 60_000);

@@ -23,7 +23,7 @@ async function gbrain(home: string, args: string[]): Promise<{ code: number; out
 const DEFERRED = /^  --no-embedding: deferred setup — .*$/m;
 const NO_EMBEDDING = ['--no-embedding', '--non-interactive'];
 
-// NO-EMBED-HINT (Astra 6.3 p9): `init --rust --no-embedding` printed no deferred-setup line at all.
+// NO-EMBED-HINT (audit p9): `init --rust --no-embedding` printed no deferred-setup line at all.
 test('TS reference: init --pglite --no-embedding prints the deferred-setup line', async () => {
   const home = mkdtempSync('/var/tmp/gbrain-init-no-embed-hint-pg-');
   try {

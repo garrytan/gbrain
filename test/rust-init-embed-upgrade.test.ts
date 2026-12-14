@@ -41,7 +41,7 @@ async function rustBrain(home: string) {
 const UPGRADE = ['--embedding-model', 'openai:text-embedding-3-small', '--skip-embed-check', '--non-interactive'];
 const UNAVAILABLE = /embedding upgrade on a rust brain is not available yet/i;
 
-// EMBED-UPGRADE (Astra 6.3 p9): `init --force --embedding-model` on a Rust brain exited 0 and changed nothing; `init --force --rust` was internal_error.
+// EMBED-UPGRADE (audit p9): `init --force --embedding-model` on a Rust brain exited 0 and changed nothing; `init --force --rust` was internal_error.
 test.skipIf(!HAVE_ADDON)('init --force --embedding-model on a Rust brain refuses with one structured error and changes nothing', async () => {
   const home = mkdtempSync('/var/tmp/gbrain-init-embed-upgrade-a-');
   try {

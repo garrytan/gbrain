@@ -1,5 +1,5 @@
 /**
- * P8-G2-3 verifier (Astra audit 2): `listLatestTakeGrades` (`gbrain takes grades`) picks one deterministic newest grade
+ * P8-G2-3 verifier (audit 2): `listLatestTakeGrades` (`gbrain takes grades`) picks one deterministic newest grade
  * per take when two or more cached grades of that take share the same `graded_at`.
  *
  * The rule pinned here: among a take's rows with the newest `graded_at`, the winner is the first in primary-key order,
