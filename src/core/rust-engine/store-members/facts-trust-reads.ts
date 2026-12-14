@@ -6,7 +6,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { storeCall, type StoreMember } from './common.ts';
-import { checkPgIntegers } from './pg-integer.ts';
+import { checkPgIntegerList } from './pg-integer.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -19,7 +19,7 @@ export const listRestatedPrivateCopies: Member<'listRestatedPrivateCopies'> = (b
  * ANY($2::bigint[])`, each fact of the source once, whatever the ids repeat or miss. An empty id list reads nothing.
  */
 export const listFactProvenance: Member<'listFactProvenance'> = async (brain, sourceId, ids) => {
-  checkPgIntegers('int8', ...ids); // `facts.id` is a bigint: the whole error the cast gives, past 2^53 too
+  checkPgIntegerList('int8', ids); // `facts.id` is a bigint: the whole error the cast gives, past 2^53 too
   if (ids.length === 0) return [];
   const rows: Array<Record<string, unknown>> = await storeCall({ member: 'listFactProvenance', sourceId },
     () => brain.listFactRowsByIds({ sourceIds: [sourceId], ids: [...ids] }));

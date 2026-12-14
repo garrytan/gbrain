@@ -23,5 +23,13 @@ export function checkPgInteger(type: PgIntegerType, value: number): void {
 
 /** Each value in order, as Postgres reads the bound parameters (the first failing one answers). */
 export function checkPgIntegers(type: PgIntegerType, ...values: readonly number[]): void {
+  checkPgIntegerList(type, values);
+}
+
+/**
+ * Each element of one bound array in order. Takes the list itself: a spread of a list past about half a million
+ * entries overflows the call stack before any element is checked.
+ */
+export function checkPgIntegerList(type: PgIntegerType, values: readonly number[]): void {
   for (const value of values) checkPgInteger(type, value);
 }

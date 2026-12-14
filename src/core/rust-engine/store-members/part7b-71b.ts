@@ -5,7 +5,7 @@ import { privateFactFilterForCaller, privatePagesFilterFragment, remoteReadFloor
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { withDates } from '../store-codec.ts';
 import { FACTS_FENCE_BEGIN } from '../../facts-fence.ts';
-import { checkPgIntegers } from './pg-integer.ts';
+import { checkPgIntegerList } from './pg-integer.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { refuseSeededFolderRules, refuseUnmodelledLineage, storePageTextPolicy, storePagePolicy, storePrivacyPolicy } from './private-provenance.ts';
 
@@ -128,7 +128,7 @@ export const listExistingPageFacts: Member<'listExistingPageFacts'> = async (bra
   dated(await call('listExistingPageFacts', sourceId, () => brain.listFactsForPage({ sourceId, slug })), EXISTING_FACT_DATES);
 /** `id = ANY($1::int[])`: an element that is not an int4 is the cast's 22P02 or 22003 with its message, before any read. */
 export const listPageDateFields: Member<'listPageDateFields'> = async (brain, ids) => {
-  checkPgIntegers('int4', ...ids);
+  checkPgIntegerList('int4', ids);
   return call('listPageDateFields', undefined, () => brain.readPageDateFieldsByIds([...ids]));
 };
 /** The page read scope the store applies for `pageReadFilter(.., live = true)`: its sources (the list wins over the single id), the privacy policy, the trust floor and flag suppression. */
