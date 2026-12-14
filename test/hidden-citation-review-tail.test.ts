@@ -147,7 +147,7 @@ for (const kind of testBackends()) {
     await expect(prepareAppendMutation(engine, row as never, { engine: kind, embedding_disabled: true } as never)).resolves.toBeDefined();
     const unlisted = { ...row, id: randomUUID(), request_id: randomUUID(), principal_id: `unlisted-${writer.id}`,
       authority: { ...authority, principal: { kind: 'legacy_token' as const, id: `unlisted-${writer.id}` }, ownerWrite: undefined } };
-    await expect(prepareAppendMutation(engine, unlisted as never, { engine: kind, embedding_disabled: true } as never)).rejects.toMatchObject({ code: 'tail_changed' });
+    await expect(prepareAppendMutation(engine, unlisted as never, { engine: kind, embedding_disabled: true } as never)).rejects.toMatchObject({ code: 'segmented_page_owner_only' });
   }, 180_000);
 
   test(`ignores a hidden-looking citation inside a multiline protected region (${kind})`, async () => {
@@ -224,7 +224,7 @@ for (const kind of testBackends()) {
       source_id: 'default', source_incarnation: source!.incarnation, page_id: page.id, slug: INLINE_SEGMENTED, worktree_id: null,
       topology_generation: null, digest: 'tail-inline-test', intent: { kind: 'append_page', text: 'unlisted continuation', region: 'truth', separator: 'auto',
         preconditions: { expected_tail_sha256: (local as { tail_sha256: string }).tail_sha256 } }, authority, sequence: 1, state: 'preparing', execution_token: null };
-    await expect(prepareAppendMutation(engine, row as never, { engine: kind, embedding_disabled: true } as never)).rejects.toMatchObject({ code: 'tail_changed' });
+    await expect(prepareAppendMutation(engine, row as never, { engine: kind, embedding_disabled: true } as never)).rejects.toMatchObject({ code: 'segmented_page_owner_only' });
   }, 180_000);
 }
 
