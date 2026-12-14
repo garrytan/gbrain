@@ -42,7 +42,7 @@ function checkBatch(member: string, n: number): void {
  * option bag: they also accept and ignore the bag's own keys (any other key still refuses) and serve `excludePrivate`
  * as the page policy `pageReadFilter` adds (private-provenance.ts `storePagePolicy`, with `callerReaders` as on trunk:
  * a remote caller's reader identity and private-readable grant are served, and a caller whose folder rules or lineage
- * widen the policy still refuses by name; hybridSearch's stamps fail open, so a refusal drops the marks). The three marker reads (getContentFlagsByPageIds, getUnverifiedExtractionPageIds, getEffectiveDates) pass it.
+ * widen the policy still refuses by name; hybridSearch's stamps let that refusal through, so the search refuses). The three marker reads (getContentFlagsByPageIds, getUnverifiedExtractionPageIds, getEffectiveDates) pass it.
  */
 async function readScope(brain: StoreBrain, member: string, opts: PageReadScope | undefined, markerRead = false): Promise<Record<string, unknown>> {
   if (opts === undefined || opts === null) return {};

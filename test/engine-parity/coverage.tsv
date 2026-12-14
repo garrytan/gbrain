@@ -1509,7 +1509,7 @@ listAttendanceMatches	pages	yes	2	no	yes	yes	serves
 getPageSealState	pages	yes	4	no	yes	yes	serves
 refreshPageOrigin	pages	yes	2	no	yes	yes	serves
 readLivePageIdBySlug	pages	yes	1	no	yes	yes	serves
-searchKeyword	search	yes	53	yes	yes	yes	serves
+searchKeyword	search	yes	55	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	17	no	yes	yes	serves
 searchTitles	search	yes	22	yes	yes	yes	serves
@@ -1592,8 +1592,8 @@ relationalFanout	links	yes	3	yes	yes	yes	serves
 relationalChainHop	links	yes	2	no	yes	yes	serves
 getBacklinkCounts	links	yes	8	no	yes	yes	serves
 getAdjacencyBoosts	links	yes	6	no	yes	yes	serves
-getContentFlagsByPageIds	links	yes	11	no	yes	yes	serves
-getUnverifiedExtractionPageIds	links	yes	11	no	yes	yes	serves
+getContentFlagsByPageIds	links	yes	14	no	yes	yes	serves
+getUnverifiedExtractionPageIds	links	yes	14	no	yes	yes	serves
 getPageTimestamps	links	yes	1	no	yes	yes	serves
 getEffectiveDates	links	yes	9	no	yes	yes	serves
 getSalienceScores	links	yes	9	yes	yes	yes	serves
