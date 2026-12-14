@@ -14,6 +14,11 @@ import { parseBoolKnob } from './mode.ts';
 /** A `search.*` boolean the mode reader parses with parseBoolKnob (true/false, on/off, 1/0). */
 const booleanValueProblem = (key: string) => (value: string): string | null =>
   parseBoolKnob(value) === undefined ? `${key} must be true or false (got '${value}'). Nothing was written.` : null;
+/** A `search.*` switch loadOverridesFromConfig reads as `v === '1' || v.toLowerCase() === 'true'`: anything else, `yes` or `on` included, reads as false. */
+const trueOneValueProblem = (key: string) => (value: string): string | null =>
+  /^(true|false|1|0)$/i.test(value) ? null : `${key} must be true or false (got '${value}'). Nothing was written.`;
+const TRUE_ONE_SEARCH_SWITCHES = ['search.cache.enabled', 'search.intentWeighting', 'search.keywordOrFallback', 'search.expansion', 'search.reranker.enabled', 'search.unified_multimodal',
+  'search.unified_multimodal_only', 'search.cross_modal.llm_intent', 'search.contextual_retrieval_disabled', 'search.graph_signals', 'search.autocut'];
 
 interface SearchValueRule {
   problem: (value: string) => string | null;
@@ -31,6 +36,7 @@ export const SEARCH_VALUE_RULES: Readonly<Record<string, SearchValueRule>> = {
   'search.qualified_aliases': { problem: booleanValueProblem('search.qualified_aliases'), example: 'true' },
   'search.title_qualified': { problem: booleanValueProblem('search.title_qualified'), example: 'true' },
   [SUBQUERY_FUSION_KEY]: { problem: subqueryFusionValueProblem, example: 'max_rrf' },
+  ...Object.fromEntries(TRUE_ONE_SEARCH_SWITCHES.map(key => [key, { problem: trueOneValueProblem(key), example: 'true' }])),
 };
 
 /** The refusal for an invalid value of a validated `search.*` key, or null. */
