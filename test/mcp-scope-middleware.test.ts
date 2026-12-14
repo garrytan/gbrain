@@ -208,6 +208,7 @@ describe('scoped capability middleware — 5-step zero-oracle check order', () =
 
     // Timeout
     const rTimeout = await enforceScopedToolCall('get_page', { slug: 'a' }, { tokenSha256: grant.token_sha256, grantStore: store, budget, attemptId: 'att-timeout' }, async () => {
+      // gstack-timing-ok: verifies enforceScopedToolCall read_timeout_ms bound (50ms grant timeout vs 200ms stalled inner handler)
       await new Promise(r => setTimeout(r, 200));
       return { content: [{ type: 'text', text: '{}' }] };
     });
