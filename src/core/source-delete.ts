@@ -62,7 +62,8 @@ export async function deleteSourceRow(
        unbound AS (DELETE FROM persistence_source_bindings b USING gone
                     WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation),
        cursors AS (DELETE FROM op_checkpoints c USING gone
-                    WHERE c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id),
+                    WHERE (c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id)
+                       OR (c.op = 'embed-image-bad-bytes-hold' AND c.completed_keys->0->>'source_id' = gone.id)),
        ${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')}
      SELECT id, 0 AS stranded FROM gone
      UNION ALL SELECT NULL, n FROM stranded WHERE n > 0 AND EXISTS (SELECT 1 FROM sources WHERE id = $1 ${expired})`,

@@ -12,7 +12,7 @@ import { SCREENING_SHARED_READS, batchSharedReads, emitFenceNotice, initializeLo
   withLiveSearchable } from './page-mutations.ts';
 import { admitBatch } from './page-batch.ts';
 import { writeOutcomeUnknown } from './admission-retry.ts';
-import { assertPersistenceAccepting, waitForWrites } from './service.ts';
+import { assertPersistenceAccepting, bindManagedImportSignal, waitForWrites } from './service.ts';
 import type { WriteAdmission } from './journal.ts';
 import type { WriteRequest } from './model.ts';
 import { digest, sha256 } from './digest.ts';
@@ -160,7 +160,7 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
 
 async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
   planned: Array<{ i: number; slug: string; content?: string; frontmatter_recovery?: ImportResult['frontmatter_recovery']; bodyRef?: ManagedImportBodyRef; sourcePath: string; path: string; inputPath: string; inputHash: string; target: string }>,
-  opts: { noEmbed?: boolean; activePack?: ImportPack; plainDirectorySync?: boolean },
+  opts: { noEmbed?: boolean; activePack?: ImportPack; plainDirectorySync?: boolean; signal?: AbortSignal },
   fail: (i: number, reason: unknown) => void, done: (i: number, value: ImportResult) => void): Promise<void> {
   const { engine } = ctx;
   const sourceId = binding.source_id;
@@ -222,7 +222,10 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
   } catch (error) { for (const member of [...open]) refuse(member, error); return; }
   const submitted = members.filter(member => open.has(member));
   if (!submitted.length) return;
-  const outcomes = await submitManagedImports(ctx, batch, submitted.map(member => member.params!));
+  const unregs = opts.signal ? submitted.map(member => bindManagedImportSignal(ctx.engine, ctx.config, member.params!.request_id, opts.signal)) : [];
+  let outcomes: PromiseSettledResult<Record<string, unknown>>[];
+  try { outcomes = await submitManagedImports(ctx, batch, submitted.map(member => member.params!), opts.signal); }
+  finally { for (const unreg of unregs) unreg(); }
   const cleared: typeof submitted = [];
   submitted.forEach((member, position) => {
     const outcome = outcomes[position]!;
@@ -257,7 +260,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
  * would settle it alone; a request still pending after its share of the
  * wait settles as `write_pending`.
  */
-async function submitManagedImports(ctx: OperationContext, batch: string, params: readonly PendingImport[]): Promise<PromiseSettledResult<Record<string, unknown>>[]> {
+async function submitManagedImports(ctx: OperationContext, batch: string, params: readonly PendingImport[], signal?: AbortSignal): Promise<PromiseSettledResult<Record<string, unknown>>[]> {
   const settled: PromiseSettledResult<Record<string, unknown>>[] = new Array(params.length);
   const rows: Array<{ index: number; row: WriteRequest; admitted: boolean; typeWarning?: unknown; slugAdvisory?: unknown }> = [];
   try {
@@ -287,7 +290,7 @@ async function submitManagedImports(ctx: OperationContext, batch: string, params
     return settled;
   }
   rows.sort((a, b) => a.index - b.index);
-  const done = await waitForWrites(ctx.engine, rows.map(entry => entry.row), ctx.config, IMPORT_WAIT_MS * rows.length);
+  const done = await waitForWrites(ctx.engine, rows.map(entry => entry.row), ctx.config, IMPORT_WAIT_MS * rows.length, signal);
   await Promise.all(rows.map(async (entry, position) => {
     try {
       // #7106: a new segmented page over 4 MiB replies at commit with `searchable: 'pending'`, read live here.

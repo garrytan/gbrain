@@ -1,4 +1,5 @@
 import { OperationError } from '../ops/contract.ts';
+import { isImageHoldReason, type ImageHoldReason } from '../ai/errors.ts';
 import { writerStamp } from './writer-versions.ts';
 import { cursorFenceCause } from './sync-knock-on.ts';
 import type { FenceFailureDetail } from '../fence-repair/refusal.ts';
@@ -102,7 +103,12 @@ export function sharedFileAudienceReason(detail: unknown): SharedFileAudienceRea
   const origin = (detail as { origin?: unknown } | null | undefined)?.origin;
   return (SHARED_FILE_AUDIENCE_REASONS as readonly unknown[]).includes(origin) ? origin as SharedFileAudienceReason : undefined;
 }
-export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail }
+export interface InvalidImageRefusalDetail { origin: 'invalid_image'; reason: ImageHoldReason; stage?: PublicationStage; attempt?: { consumer_version: string; consumer_host_id: string | null } }
+export function invalidImageRefusalReason(detail: unknown): ImageHoldReason | undefined {
+  const d = detail as { origin?: unknown; reason?: unknown } | null | undefined;
+  return d?.origin === 'invalid_image' && isImageHoldReason(d.reason) ? d.reason : undefined;
+}
+export interface PublicationFailure { code: string; message: string; detail?: PublicationFailureDetail | FenceRefusalDetail | WithdrawalRefusalDetail | OwnerExceptionDetail | CanonicalFileDetail | CheckoutRefusalDetail | PendingImportDetail | SourceChangedDetail | StagingRefusalDetail | SharedFileAudienceDetail | InvalidImageRefusalDetail }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STAGING_STATES: readonly unknown[] = ['open', 'sealed', 'prepared', 'committed', 'aborted', 'expired'];

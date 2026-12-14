@@ -71,7 +71,7 @@ import { dimsProviderOptions } from './dims.ts';
 import { hasAnthropicKey, stashGatewayAnthropicKeyFromEnv } from './anthropic-key.ts';
 import { unscopedInEmbeddedProcess, withEngineScope } from '../engine-scope.ts';
 import { engineScopeMissing, freshGatewayState, refuseUnscoped, releasedKeyEnv, scopedGatewayState, type GatewayState } from './engine-gateway.ts';
-import { AIConfigError, AITransientError, buildMultimodalHttpError, isInvalidImageRejectionError, isStructuredOutputRejection, isUnbilledEmbeddingRejection, normalizeAIError } from './errors.ts';
+import { AIConfigError, AITransientError, buildMultimodalHttpError, isMultimodalBatchSplittableConfigError, isStructuredOutputRejection, isUnbilledEmbeddingRejection, normalizeAIError } from './errors.ts';
 import { embeddingModelNotFoundHint, gatewayModelNotFoundHint } from './model-not-found-hint.ts';
 import { fitMatryoshkaPrefix, isEmbeddingZeroNormError, screenAlignedEmbeddings, screenEmbeddings, sendableEmbeddingInputs } from './embedding-guard.ts';
 import { getProviderCapabilities } from './capabilities.ts';
@@ -1924,16 +1924,17 @@ export async function embedMultimodal(
   const mmModelId = `${recipe.id}:${parsed.modelId}`;
   const charsPerToken = Math.max(recipe.touchpoints.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN, 1);
   const estimatedInputTokens = inputs.reduce((n, input) => n + (input.kind === 'text' ? Math.ceil(input.text.length / charsPerToken) : MULTIMODAL_IMAGE_TOKEN_CEILING), 0);
+  opts.abortSignal?.throwIfAborted();
   const reservation = await admitSingleEmbedReservation(tracker, { modelId: mmModelId, estimatedInputTokens, maxOutputTokens: 0, kind: 'embed', label: 'gateway.multimodal' }, opts.abortSignal);
-  const usage: { tokens: number | null } = { tokens: 0 };
+  const usage: { tokens: number | null; sent?: boolean } = { tokens: 0, sent: false };
   try {
     const out = await embedMultimodalUnmetered(inputs, opts, usage);
     recordOnTracker(tracker, { modelId: mmModelId, reservation, requestedModelId: modelStr, kind: 'embed', label: 'gateway.multimodal',
       inputTokens: usage.tokens || estimatedInputTokens, outputTokens: 0, estimated: !usage.tokens });
     return out;
   } catch (err) {
-    const releasable = err instanceof AIConfigError
-      && (typeof err.status !== 'number' || err.status === 401 || err.status === 403 || isUnbilledEmbeddingRejection(recipe.id, err));
+    const releasable = !usage.sent || (err instanceof AIConfigError
+      && (typeof err.status !== 'number' || err.status === 401 || err.status === 403 || isUnbilledEmbeddingRejection(recipe.id, err)));
     if (releasable) tracker.release(reservation);
     else recordOnTracker(tracker, { modelId: mmModelId, reservation, requestedModelId: modelStr, kind: 'embed', label: 'gateway.multimodal.failed',
       inputTokens: estimatedInputTokens, outputTokens: 0, failed: true, estimated: true });
@@ -1951,7 +1952,7 @@ function throwMultimodalHttpError(providerLabel: string, recipe: Recipe, status:
 async function embedMultimodalUnmetered(
   inputs: MultimodalInput[],
   opts: EmbedMultimodalOpts,
-  usage: { tokens: number | null } = { tokens: null },
+  usage: { tokens: number | null; sent?: boolean } = { tokens: null },
 ): Promise<Float32Array[]> {
 
   const cfg = requireConfig();
@@ -1988,7 +1989,7 @@ async function embedMultimodalUnmetered(
   // path, so we still branch on recipe.id for that one.
   if (recipe.id !== 'voyage' && recipe.implementation === 'openai-compatible') {
     usage.tokens = null;
-    return embedMultimodalOpenAICompat(inputs, recipe, parsed.modelId, cfg, opts);
+    return embedMultimodalOpenAICompat(inputs, recipe, parsed.modelId, cfg, opts, usage);
   }
   if (recipe.id !== 'voyage') {
     throw new AIConfigError(
@@ -2048,6 +2049,7 @@ async function embedMultimodalUnmetered(
     };
 
     opts.abortSignal?.throwIfAborted();
+    usage.sent = true;
     let res: Response;
     try {
       res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${parsed.modelId}` }, () => fetch(`${baseUrl}/multimodalembeddings`, {
@@ -2129,6 +2131,7 @@ async function embedMultimodalOpenAICompat(
   modelId: string,
   cfg: AIGatewayConfig,
   opts: EmbedMultimodalOpts = {},
+  usage?: { sent?: boolean },
 ): Promise<Float32Array[]> {
   // Auth resolution via the gateway's canonical helper so LiteLLM-style
   // optional-auth recipes (Authorization: Bearer LITELLM_API_KEY) and
@@ -2187,6 +2190,7 @@ async function embedMultimodalOpenAICompat(
     };
 
     opts.abortSignal?.throwIfAborted();
+    if (usage) usage.sent = true;
     let res: Response;
     try {
       res = await invokeAI({ operation: 'gateway.multimodal', kind: 'multimodal', model: `${recipe.id}:${modelId}` }, () => fetch(`${baseUrl}/embeddings`, {
@@ -2330,11 +2334,10 @@ export async function embedMultimodalSafe(
 
   async function attempt(startIdx: number, items: MultimodalInput[]): Promise<void> {
     if (items.length === 0) return;
+    if (opts.abortSignal?.aborted) { for (let i = 0; i < items.length; i++) failedIndices.push(startIdx + i); return; }
     try {
       const vecs = await embedMultimodal(items, opts);
-      for (let i = 0; i < vecs.length; i++) {
-        embeddings[startIdx + i] = vecs[i];
-      }
+      for (let i = 0; i < vecs.length; i++) embeddings[startIdx + i] = vecs[i];
       return;
     } catch (err) {
       if (isAIInvocationPolicyError(err)) throw err;
@@ -2344,25 +2347,11 @@ export async function embedMultimodalSafe(
         err.vectors.forEach((v, i) => { if (v) embeddings[startIdx + i] = v; else failedIndices.push(startIdx + i); });
         return;
       }
-      // AIConfigError = permanent failure. Generic/config errors stop immediately
-      // with zero retries; a confirmed content-specific bad-image rejection in a
-      // multi-input batch isolates the bad item(s) without ever retrying a solo item.
-      if (lastError instanceof AIConfigError) {
-        if (!isInvalidImageRejectionError(lastError) || items.length === 1) {
-          for (let i = 0; i < items.length; i++) failedIndices.push(startIdx + i);
-          return;
-        }
-        const mid = Math.floor(items.length / 2);
-        await attempt(startIdx, items.slice(0, mid));
-        await attempt(startIdx + mid, items.slice(mid));
+      if (lastError instanceof AIConfigError && (items.length === 1 || !isMultimodalBatchSplittableConfigError(lastError))) {
+        for (let i = 0; i < items.length; i++) failedIndices.push(startIdx + i);
         return;
       }
-      // Single input that failed — record and move on.
-      if (items.length === 1) {
-        failedIndices.push(startIdx);
-        return;
-      }
-      // Binary-search split. Each half gets its own retry.
+      if (items.length === 1) { failedIndices.push(startIdx); return; }
       const mid = Math.floor(items.length / 2);
       await attempt(startIdx, items.slice(0, mid));
       await attempt(startIdx + mid, items.slice(mid));

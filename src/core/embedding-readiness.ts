@@ -4,6 +4,7 @@ import { quoteIdentifier, resolveActiveEmbeddingColumnFromEngine } from './searc
 import { QUARANTINE_FILTER_FRAGMENT } from './quarantine.ts';
 import { isMultimodalEnabled } from './sync.ts';
 import { buildSegmentedProjection } from './page-body/projection.ts';
+import { projectionClassSql } from './page-state/projection-class.ts';
 
 /** A segmented page with a body: its projection (`buildSegmentedProjection`) owes chunk rows even when it has none yet. */
 const SEGMENTED_BODY = `(p.body_storage = 'segmented' AND p.body_bytes > 0)`;
@@ -26,7 +27,7 @@ export async function countArchivedEmbeddingWork(engine: BrainEngine, opts: { so
   return row.n;
 }
 
-type ProjectionScope = { sourceId?: string; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean } };
+type ProjectionScope = { sourceId?: string; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean }; deferReimportImages?: boolean };
 
 /** The pages still waiting for a text projection under `opts`, as one WHERE clause over `pages p JOIN sources s`. */
 async function pendingProjectionWhere(engine: BrainEngine, opts: ProjectionScope): Promise<{ where: string; params: unknown[] }> {
@@ -44,6 +45,7 @@ async function pendingProjectionWhere(engine: BrainEngine, opts: ProjectionScope
     AND p.text_projection_revision IS DISTINCT FROM p.knowledge_revision
     AND ($1::text IS NULL OR p.source_id=$1)
     ${opts.activeSourcesOnly ? 'AND NOT s.archived' : ''}
+    ${opts.deferReimportImages ? `AND NOT (p.page_kind = 'image' AND (${projectionClassSql('p', 's')}) = 'reimport')` : ''}
     AND (NOT $2::boolean OR ${SEGMENTED_BODY} OR EXISTS(SELECT 1 FROM content_chunks c WHERE c.page_id=p.id)) ${eligible}`;
   return { where, params };
 }
@@ -80,7 +82,15 @@ export async function reportBlockedProjections(engine: BrainEngine, opts: Projec
   return new Set(pages.map(page => `${page.source_id}::${page.slug}`));
 }
 
-export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { sourceId?: string; limit?: number; repair?: boolean; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean }; signal?: AbortSignal; deadline?: number; assertOwned?: (tx?: BrainEngine) => Promise<void> } = {}) {
+export async function isDeferredReimportImage(engine: BrainEngine, sourceId: string, slug: string): Promise<boolean> {
+  const [row] = await engine.executeRaw<{ deferred: boolean }>(
+    `SELECT (p.page_kind = 'image' AND (${projectionClassSql('p', 's')}) = 'reimport') AS deferred FROM pages p JOIN sources s ON s.id = p.source_id WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL`,
+    [sourceId, slug],
+  );
+  return Boolean(row?.deferred);
+}
+
+export async function prepareEmbeddingProjections(engine: BrainEngine, opts: { sourceId?: string; limit?: number; repair?: boolean; existingChunksOnly?: boolean; activeSourcesOnly?: boolean; stale?: { signature?: string; includeNullSignature?: boolean }; deferReimportImages?: boolean; signal?: AbortSignal; deadline?: number; assertOwned?: (tx?: BrainEngine) => Promise<void> } = {}) {
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 100));
   const { where, params } = await pendingProjectionWhere(engine, opts);
   const countBlocked = async () => {

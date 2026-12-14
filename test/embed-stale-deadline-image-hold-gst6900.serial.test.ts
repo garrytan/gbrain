@@ -10,15 +10,28 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { embedStaleImages } from '../src/core/embed-stale-images.ts';
-import { importFromContent, importImageFile } from '../src/core/import-file.ts';
+import { embedStaleImages, runAndFoldStaleImageSweep, runEmbedStaleImagesCli, type FoldableEmbedResult } from '../src/core/embed-stale-images.ts';
+import { buildEmbedResumeCommand, resolveEmbedTimeBudgetMs } from '../src/core/embed-budget-stop.ts';
+import { planEmbedBackfill } from '../src/core/embed-consent.ts';
+import {
+  IMAGE_BAD_BYTES_HOLD_OP,
+  imageHoldFingerprint,
+  readImageBadBytesHolds,
+  recordImageBadBytesHold,
+  shouldTouchHold,
+  touchImageBadBytesHolds,
+} from '../src/core/embed-image-holds.ts';
+import { hashImageFileBytes } from '../src/core/image-asset-resolver.ts';
+import { importFromContent, importImageFile, MAX_IMAGE_BYTES } from '../src/core/import-file.ts';
+import { purgeStaleCheckpoints } from '../src/core/op-checkpoint.ts';
+import { deleteSourceRow } from '../src/core/source-delete.ts';
 import { runEmbed } from '../src/commands/embed.ts';
 import {
   __setEmbedTransportForTests,
@@ -27,7 +40,15 @@ import {
   embedMultimodalSafe,
   resetGateway,
 } from '../src/core/ai/gateway.ts';
-import { AIConfigError, AITransientError } from '../src/core/ai/errors.ts';
+import {
+  AIConfigError,
+  AITransientError,
+  buildMultimodalHttpError,
+  classifyInvalidImageHttpRejection,
+  invalidImageReasonFromError,
+  sanitizeProviderErrorText,
+  type ImageHoldReason,
+} from '../src/core/ai/errors.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -83,7 +104,7 @@ async function seedUnmanagedSource(
     mkdirSync(join(abs, '..'), { recursive: true });
     writeFileSync(abs, body);
     const slug = relPath.replace(/\\/g, '/').toLowerCase();
-    if (body.byteLength === 0) {
+    if (body.byteLength === 0 || relPath.toLowerCase().endsWith('.heic')) {
       await engine.putPage(slug, {
         type: 'image', page_kind: 'image', title: slug, compiled_truth: '', timeline: '',
         frontmatter: { mime_type: 'image/png', bytes: 0 }, source_path: relPath, content_hash: sha256(body),
@@ -418,7 +439,7 @@ describe('GST-6900 gateway multimodal HTTP 400 classification and non-retry', ()
 
 describe('GST-6900 embed --stale shared deadline, text priority, content-hash hold & privacy (PGLite + PG16)', () => {
   test('text priority + shared deadline: text runs first, image phase obeys shared deadline without starving text', async () => {
-    await withEnv({ ...baseEnv, GBRAIN_EMBED_TIME_BUDGET_MS: '600' }, async () => {
+    await withEnv({ ...baseEnv, GBRAIN_EMBED_TIME_BUDGET_MS: '2500' }, async () => {
       for (const { engine } of backends) {
         const order: string[] = [];
         let imageCalls = 0;
@@ -438,13 +459,13 @@ describe('GST-6900 embed --stale shared deadline, text priority, content-hash ho
         setupGateway({
           onText: async () => {
             order.push('text');
-            await new Promise(r => setTimeout(r, 10));
           },
           onImageFetch: async (_url, init) => {
             order.push('image');
             imageCalls++;
-            // First image succeeds quickly; second image stalls past the shared deadline and must be aborted.
-            const delayMs = imageCalls === 1 ? 40 : 5_000;
+            // First image returns immediately; second image stalls past the shared deadline and must be aborted.
+            if (imageCalls === 1) return okMultimodalResponse(1);
+            const delayMs = 15_000;
             await new Promise<void>((resolve, reject) => {
               const timer = setTimeout(resolve, delayMs);
               init?.signal?.addEventListener('abort', () => {
@@ -709,7 +730,7 @@ describe('GST-6900 embed --stale shared deadline, text priority, content-hash ho
         );
         setupGateway({
           onImageFetch: async () => new Response(
-            `Invalid image at /${sentinelDir}/${sentinelSlug}: data:image/png;base64,${SENTINEL_PAYLOAD_B64}`,
+            `Invalid image data at /${sentinelDir}/${sentinelSlug}: data:image/png;base64,${SENTINEL_PAYLOAD_B64}`,
             { status: 400 },
           ),
         });
@@ -740,4 +761,304 @@ describe('GST-6900 embed --stale shared deadline, text priority, content-hash ho
       }
     });
   }, 180_000);
+
+  test('classifier hardening: generic 415, invalid image URL/model wording, and >180-char truncated non-content cues never hold', () => {
+    expect(classifyInvalidImageHttpRejection(415, 'Unsupported Media Type')).toBeNull();
+    expect(classifyInvalidImageHttpRejection(415, JSON.stringify({ detail: 'Unsupported Media Type' }))).toBeNull();
+    expect(classifyInvalidImageHttpRejection(415, 'Unsupported Content-Type: application/json')).toBeNull();
+    expect(classifyInvalidImageHttpRejection(400, 'Invalid image URL: data URIs are not allowed')).toBeNull();
+    expect(classifyInvalidImageHttpRejection(400, 'Unsupported image input for this model')).toBeNull();
+    expect(classifyInvalidImageHttpRejection(415, 'Unsupported image/bmp payload')).toBe('unsupported_image_format');
+    const longNonContent = `Unable to process image: ${'a'.repeat(210)} model does not support multimodal`;
+    const built = buildMultimodalHttpError({ providerLabel: 'Voyage', status: 400, rawText: longNonContent, redactedText: longNonContent });
+    expect(built.invalidImageReason).toBeUndefined();
+    expect(invalidImageReasonFromError(built)).toBeNull();
+    const scrubbed = sanitizeProviderErrorText('Invalid image at "/Users/alice/My Vault/secret receipt.png" token=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_');
+    expect(scrubbed).not.toContain('My Vault');
+    expect(scrubbed).not.toContain('secret receipt.png');
+    expect(scrubbed).not.toContain('AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_');
+    expect(buildEmbedResumeCommand({ sourceId: "a'b;id" })).toContain("'a'\\''b;id'");
+    expect(resolveEmbedTimeBudgetMs(false, '10s')).toBe(30 * 60 * 1000);
+    expect(resolveEmbedTimeBudgetMs(false, '999999999999999')).toBe(2_147_483_647);
+  });
+
+  test('embedMultimodalSafe binary-splits multi-item text token-limit 400 and bad-image 400, and stops on abortSignal', async () => {
+    let calls = 0;
+    setupGateway({
+      onImageFetch: async (_url, init) => {
+        calls++;
+        const body = JSON.parse(String(init?.body ?? '{}')) as { inputs?: Array<{ content?: Array<{ text?: string; image_base64?: string }> }> };
+        const inputs = body.inputs ?? [];
+        const hasOverlong = inputs.some(i => i.content?.some(c => c.text === 'OVERLONG_TEXT'));
+        if (hasOverlong) return new Response(JSON.stringify({ detail: 'Request exceeds maximum token limit' }), { status: 400 });
+        const hasCorrupt = inputs.some(i => i.content?.some(c => c.image_base64?.includes(CORRUPT_BYTES.toString('base64'))));
+        if (hasCorrupt) return new Response(JSON.stringify({ detail: 'Invalid image data: cannot identify image file' }), { status: 400 });
+        return okMultimodalResponse(inputs.length);
+      },
+    });
+    const textSplit = await embedMultimodalSafe([{ kind: 'text', text: 'good' }, { kind: 'text', text: 'OVERLONG_TEXT' }]);
+    expect(textSplit.embeddings[0]).toBeInstanceOf(Float32Array);
+    expect(textSplit.failedIndices).toEqual([1]);
+    const imgSplit = await embedMultimodalSafe([
+      { kind: 'image_base64', data: VALID_PNG.toString('base64'), mime: 'image/png' },
+      { kind: 'image_base64', data: CORRUPT_BYTES.toString('base64'), mime: 'image/png' },
+    ]);
+    expect(imgSplit.embeddings[0]).toBeInstanceOf(Float32Array);
+    expect(imgSplit.failedIndices).toEqual([1]);
+    const beforeAbortCalls = calls;
+    const aborted = AbortSignal.abort(new Error('deadline'));
+    const stopped = await embedMultimodalSafe([{ kind: 'text', text: 'a' }, { kind: 'text', text: 'b' }], { abortSignal: aborted });
+    expect(stopped.failedIndices).toEqual([0, 1]);
+    expect(calls).toBe(beforeAbortCalls);
+  });
+
+  test('plain embed --stale with unsealed reimport image succeeds with 0 failures and no false blocked-projection sample', async () => {
+    await withEnv(baseEnv, async () => {
+      for (const { engine } of backends) {
+        const { sourceId } = await seedUnmanagedSource(engine, { 'img/reimport-unsealed.png': VALID_PNG }, { 'notes/ok': 'Valid text note.' });
+        await engine.executeRaw(
+          "UPDATE pages SET chunker_version = 3, text_projection_revision = NULL WHERE source_id = $1 AND slug = 'img/reimport-unsealed.png'",
+          [sourceId],
+        );
+        setupGateway({ onImageFetch: async () => okMultimodalResponse(1) });
+        const { result } = await captureOutput(() => runEmbed(engine, ['--stale', '--source', sourceId, '--json']));
+        expect(result?.failures).toBe(0);
+        expect((result as { images?: Record<string, unknown> } | undefined)?.images).toMatchObject({ rebuilt: 1, failures: 0 });
+      }
+    });
+  }, 180_000);
+
+  test('budget=0 skips stale takes and avoids false time_budget when only already-held corrupt images exist (and does not inflate consent est_usd)', async () => {
+    await withEnv(baseEnv, async () => {
+      for (const { engine } of backends) {
+        const { sourceId } = await seedUnmanagedSource(engine, { 'img/held-only.png': CORRUPT_BYTES }, {});
+        const [takePage] = await engine.executeRaw<{ id: string }>('SELECT id FROM pages WHERE source_id = $1 LIMIT 1', [sourceId]);
+        await engine.executeRaw(
+          `INSERT INTO takes (page_id, row_num, claim, kind, holder, weight) VALUES ($1, 1, 'Synthetic stale take for budget=0 guard', 'take', 'owner', 0.5)`,
+          [takePage!.id],
+        );
+        let textEmbedCalls = 0;
+        setupGateway({
+          onText: () => { textEmbedCalls++; },
+          onImageFetch: async () => new Response(JSON.stringify({ detail: 'Invalid image data: cannot identify image file' }), { status: 400 }),
+        });
+        // Hold the corrupt image first.
+        const c1 = await embedStaleImages(engine, { sourceId, dryRun: false });
+        expect(c1).toMatchObject({ held: 1, held_new: 1, failures: 1 });
+        // Held image must not inflate planEmbedBackfill actionable image counts.
+        const plan = await planEmbedBackfill(engine, { sourceId, all: false, images: true });
+        expect(plan.imagePlan?.candidates).toBe(1);
+        expect(plan.imagePlan?.imageEmbedCount).toBe(0);
+        expect(plan.est_usd).toBe(0);
+        // With budget=0, text takes must make 0 embed calls and already-held image must NOT trigger time_budget.
+        await withEnv({ ...baseEnv, GBRAIN_EMBED_TIME_BUDGET_MS: '0' }, async () => {
+          const sweep = await embedStaleImages(engine, { sourceId, dryRun: false, deadline: Date.now() - 1 });
+          expect(sweep).toMatchObject({ held: 1, skipped_held: 1, deferred_by_budget: 0, remaining: 0 });
+          expect(sweep.reason).toBeUndefined();
+          const before = textEmbedCalls;
+          await captureOutput(() => runEmbed(engine, ['--stale', '--source', sourceId, '--json']));
+          expect(textEmbedCalls).toBe(before);
+        });
+      }
+    });
+  }, 180_000);
+
+  test('managed brain enforces shared deadline abort AND preserves invalidImageReason for >180-char JSON envelopes', async () => {
+    await withEnv(baseEnv, async () => {
+      for (const { engine } of backends) {
+        // 1) Shared deadline aborts slow in-flight managed image fetch.
+        const s1 = await seedManagedSource(engine, { 'img/slow-managed.png': VALID_PNG });
+        let sawAbort = false;
+        setupGateway({
+          onImageFetch: async (_url, init) => {
+            await new Promise<void>((resolve, reject) => {
+              const t = setTimeout(resolve, 10_000);
+              init?.signal?.addEventListener('abort', () => { sawAbort = true; clearTimeout(t); reject(init.signal?.reason ?? new Error('aborted')); }, { once: true });
+            });
+            return okMultimodalResponse(1);
+          },
+        });
+        const deadlined = await embedStaleImages(engine, { sourceId: s1.sourceId, dryRun: false, deadline: Date.now() + 250 });
+        expect(sawAbort).toBe(true);
+        expect(deadlined.reason).toBe('time_budget');
+        expect(deadlined.deferred_by_budget).toBe(1);
+        expect(deadlined.rebuilt).toBe(0);
+
+        // 2) >180-char JSON prefix before defect phrase still enters hold on managed brain.
+        const s2 = await seedManagedSource(engine, { 'img/long-err-managed.png': CORRUPT_BYTES });
+        let longErrCalls = 0;
+        setupGateway({
+          onImageFetch: async () => {
+            longErrCalls++;
+            return new Response(JSON.stringify({ request_id: 'r'.repeat(220), detail: 'Invalid image data: cannot identify image file' }), { status: 400 });
+          },
+        });
+        const m1 = await embedStaleImages(engine, { sourceId: s2.sourceId, dryRun: false });
+        expect(m1).toMatchObject({ held: 1, held_new: 1, failures: 1, hold_reasons: { invalid_image_bytes: 1 } });
+        const m2 = await embedStaleImages(engine, { sourceId: s2.sourceId, dryRun: false });
+        expect(m2).toMatchObject({ held: 1, skipped_held: 1, held_new: 0, failures: 0 });
+        expect(longErrCalls).toBe(1);
+      }
+    });
+  }, 240_000);
+
+  test('oversized (>20 MiB) image enters image_too_large hold on unmanaged and managed brains, and hashImageFileBytes refuses symlinks', async () => {
+    await withEnv(baseEnv, async () => {
+      const hugeBuf = Buffer.alloc(MAX_IMAGE_BYTES + 32, 0x41);
+      for (const { engine } of backends) {
+        const u = await seedUnmanagedSource(engine, { 'img/huge-u.png': VALID_PNG }, {});
+        writeFileSync(join(u.root, 'img/huge-u.png'), hugeBuf);
+        const symPath = join(u.root, 'img/sym.png');
+        symlinkSync(join(u.root, 'img/huge-u.png'), symPath);
+        expect(() => hashImageFileBytes(symPath)).toThrow(/non-regular/i);
+        expect(hashImageFileBytes(join(u.root, 'img/huge-u.png'))).toMatch(/^oversized:/);
+        setupGateway({ onImageFetch: async () => okMultimodalResponse(1) });
+        const u1 = await embedStaleImages(engine, { sourceId: u.sourceId, dryRun: false });
+        expect(u1).toMatchObject({ held: 1, held_new: 1, hold_reasons: { image_too_large: 1 } });
+        const u2 = await embedStaleImages(engine, { sourceId: u.sourceId, dryRun: false });
+        expect(u2).toMatchObject({ held: 1, skipped_held: 1, failures: 0 });
+
+        const m = await seedManagedSource(engine, { 'img/huge-m.png': VALID_PNG });
+        writeFileSync(join(m.root, 'img/huge-m.png'), hugeBuf);
+        const m1 = await embedStaleImages(engine, { sourceId: m.sourceId, dryRun: false });
+        expect(m1).toMatchObject({ held: 1, held_new: 1, hold_reasons: { image_too_large: 1 } });
+        const m2 = await embedStaleImages(engine, { sourceId: m.sourceId, dryRun: false });
+        expect(m2).toMatchObject({ held: 1, skipped_held: 1, failures: 0 });
+      }
+    });
+  }, 240_000);
+
+  test('purgeStaleCheckpoints preserves live image holds past 7d, prunes deleted pages, and deleteSourceRow scrubs holds', async () => {
+    await withEnv(baseEnv, async () => {
+      for (const { engine } of backends) {
+        const { sourceId } = await seedUnmanagedSource(engine, { 'img/gc-live.png': CORRUPT_BYTES, 'img/gc-del.png': CORRUPT_BYTES }, {});
+        setupGateway({ onImageFetch: async () => new Response('Invalid image data: cannot identify image file', { status: 400 }) });
+        await embedStaleImages(engine, { sourceId, dryRun: false });
+        const fpLive = imageHoldFingerprint(sourceId, 'img/gc-live.png');
+        const fpDel = imageHoldFingerprint(sourceId, 'img/gc-del.png');
+        await engine.executeRaw("UPDATE pages SET deleted_at = now() WHERE source_id = $1 AND slug = 'img/gc-del.png'", [sourceId]);
+        await engine.executeRaw(
+          "UPDATE op_checkpoints SET updated_at = now() - interval '10 days' WHERE op = $1 AND fingerprint = ANY($2::text[])",
+          [IMAGE_BAD_BYTES_HOLD_OP, [fpLive, fpDel]],
+        );
+        await purgeStaleCheckpoints(engine, 7);
+        const remaining = await readImageBadBytesHolds(engine, [{ source_id: sourceId, slug: 'img/gc-live.png' }, { source_id: sourceId, slug: 'img/gc-del.png' }]);
+        expect(remaining.has(fpLive)).toBe(true);
+        expect(remaining.has(fpDel)).toBe(false);
+        // Source delete scrubs remaining holds.
+        await engine.executeRaw('DELETE FROM pages WHERE source_id = $1', [sourceId]);
+        expect(await deleteSourceRow(engine, sourceId)).toBe(true);
+        const afterDel = await readImageBadBytesHolds(engine, [{ source_id: sourceId, slug: 'img/gc-live.png' }]);
+        expect(afterDel.size).toBe(0);
+      }
+    });
+  }, 180_000);
+
+  test('hold write failures never falsely report held_new, propagate capability refusal, and lock_lost skips image sweep', async () => {
+    await withEnv(baseEnv, async () => {
+      const engine = backends[0]!.engine;
+      const { sourceId } = await seedUnmanagedSource(engine, { 'img/write-fail.png': CORRUPT_BYTES }, {});
+      setupGateway({ onImageFetch: async () => new Response('Invalid image data: cannot identify image file', { status: 400 }) });
+      const origWrite = engine.writeOpCheckpointRecords.bind(engine);
+      try {
+        engine.writeOpCheckpointRecords = async () => { throw new Error('synthetic db write failure'); };
+        const res = await captureOutput(() => embedStaleImages(engine, { sourceId, dryRun: false }));
+        expect(res.result).toMatchObject({ held_new: 0, held: 0, failures: 1, remaining: 1 });
+        expect(res.stderr).toContain('could not persist content-hash hold');
+        engine.writeOpCheckpointRecords = async () => { throw Object.assign(new Error('missing capability'), { code: 'engine_capability_missing' }); };
+        await expect(embedStaleImages(engine, { sourceId, dryRun: false })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+      } finally {
+        engine.writeOpCheckpointRecords = origWrite;
+      }
+      // lock_lost must skip image sweep completely.
+      const skipped = await runAndFoldStaleImageSweep<FoldableEmbedResult>(engine, { failures: 0, failure_samples: [], lock_lost: true }, { sourceId, dryRun: false });
+      expect(skipped.images).toBeUndefined();
+    });
+  }, 120_000);
+
+  test('state-machine matrix: all 6 ImageHoldReason kinds cover hold, skip_unchanged, release_on_repair, release_on_non_held_error, CLI all-held & touch refresh', async () => {
+    await withEnv(baseEnv, async () => {
+      const engine = backends[0]!.engine;
+      const cases: Array<{ reason: ImageHoldReason; ext: string; seedBytes: Buffer; response?: () => Response }> = [
+        { reason: 'empty_image', ext: 'png', seedBytes: Buffer.alloc(0) },
+        { reason: 'image_too_large', ext: 'png', seedBytes: CORRUPT_BYTES, response: () => new Response('Image is too large: exceeds maximum image size', { status: 413 }) },
+        { reason: 'image_decode_failed', ext: 'heic', seedBytes: Buffer.from('not-a-valid-isobmff-heic-file-bytes') },
+        { reason: 'invalid_image_bytes', ext: 'png', seedBytes: CORRUPT_BYTES, response: () => new Response('Invalid image data: cannot identify image file', { status: 400 }) },
+        { reason: 'unsupported_image_format', ext: 'png', seedBytes: CORRUPT_BYTES, response: () => new Response('Unsupported image format: image/bmp', { status: 415 }) },
+        { reason: 'image_dimensions_invalid', ext: 'png', seedBytes: CORRUPT_BYTES, response: () => new Response('Invalid image dimensions: 0x0 image', { status: 422 }) },
+      ];
+      for (const tc of cases) {
+        const slug = `img/matrix-${tc.reason}.${tc.ext}`;
+        const { sourceId, root } = await seedUnmanagedSource(engine, { [slug]: VALID_PNG }, {});
+        const abs = join(root, slug);
+        writeFileSync(abs, tc.seedBytes);
+        let fetchCalls = 0;
+        let mode: 'reject' | 'generic400' | 'ok' = 'reject';
+        setupGateway({
+          onImageFetch: async () => {
+            fetchCalls++;
+            if (mode === 'reject' && tc.response) return tc.response();
+            if (mode === 'generic400') return new Response(JSON.stringify({ detail: 'Unknown parameter: foo' }), { status: 400 });
+            return okMultimodalResponse(1);
+          },
+        });
+        // 1. hold
+        const r1 = await embedStaleImages(engine, { sourceId, dryRun: false });
+        expect(r1).toMatchObject({ held: 1, held_new: 1, hold_reasons: { [tc.reason]: 1 } });
+        expect(Buffer.compare(readFileSync(abs), tc.seedBytes)).toBe(0);
+        // 2. skip_unchanged + 24h touch refresh + CLI all-held exit clean
+        const oldStamp = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+        const holdsMap = await readImageBadBytesHolds(engine, [{ source_id: sourceId, slug }]);
+        const rec = holdsMap.get(imageHoldFingerprint(sourceId, slug))!;
+        expect(shouldTouchHold({ ...rec, last_seen_at: oldStamp })).toBe(true);
+        await touchImageBadBytesHolds(engine, [rec]);
+        const callsBeforeSkip = fetchCalls;
+        const r2 = await embedStaleImages(engine, { sourceId, dryRun: false });
+        expect(r2).toMatchObject({ held: 1, skipped_held: 1, held_new: 0, failures: 0, remaining: 0 });
+        expect(fetchCalls).toBe(callsBeforeSkip);
+        const cliOut = await captureOutput(() => runEmbedStaleImagesCli(engine, ['--stale', '--images', '--source', sourceId, '--json']));
+        expect(cliOut.result).toMatchObject({ held: 1, skipped_held: 1, failures: 0 });
+        expect(cliOut.result.status).toBeUndefined();
+        // 3. release_on_non_held_error (change bytes to PNG-safe & trigger generic 400)
+        if (tc.ext === 'png') {
+          writeFileSync(abs, REPAIRED_PNG);
+          mode = 'generic400';
+          const r3 = await embedStaleImages(engine, { sourceId, dryRun: false });
+          expect(r3).toMatchObject({ held: 0, held_new: 0, failures: 1 });
+          expect((await readImageBadBytesHolds(engine, [{ source_id: sourceId, slug }])).size).toBe(0);
+          // Re-hold with original bad bytes before testing release_on_repair
+          writeFileSync(abs, tc.seedBytes);
+          mode = 'reject';
+          await embedStaleImages(engine, { sourceId, dryRun: false });
+        }
+        // 4. release_on_repair (note: for heic, record synthetic hold directly on a png sibling to test repair + clear)
+        if (tc.ext === 'png') {
+          writeFileSync(abs, VALID_PNG);
+          mode = 'ok';
+          const r4 = await embedStaleImages(engine, { sourceId, dryRun: false });
+          expect(r4).toMatchObject({ rebuilt: 1, held: 0, failures: 0 });
+          expect((await readImageBadBytesHolds(engine, [{ source_id: sourceId, slug }])).size).toBe(0);
+        } else {
+          // Also cover release_on_non_held_error + release_on_repair for image_decode_failed
+          const pngSlug = 'img/matrix-decode-repair.png';
+          const s2 = await seedUnmanagedSource(engine, { [pngSlug]: VALID_PNG }, {});
+          await recordImageBadBytesHold(engine, { source_id: s2.sourceId, slug: pngSlug, content_hash: 'stale-old-hash', reason: 'image_decode_failed' });
+          mode = 'generic400';
+          const rn = await embedStaleImages(engine, { sourceId: s2.sourceId, dryRun: false });
+          expect(rn).toMatchObject({ held: 0, failures: 1 });
+          expect((await readImageBadBytesHolds(engine, [{ source_id: s2.sourceId, slug: pngSlug }])).size).toBe(0);
+          await recordImageBadBytesHold(engine, { source_id: s2.sourceId, slug: pngSlug, content_hash: 'stale-old-hash', reason: 'image_decode_failed' });
+          mode = 'ok';
+          const rr = await embedStaleImages(engine, { sourceId: s2.sourceId, dryRun: false });
+          expect(rr).toMatchObject({ rebuilt: 1, held: 0, failures: 0 });
+          expect((await readImageBadBytesHolds(engine, [{ source_id: s2.sourceId, slug: pngSlug }])).size).toBe(0);
+        }
+      }
+      // CLI --images --json includes resume_command when time_budget fires.
+      const sBud = await seedUnmanagedSource(engine, { 'img/cli-budget.png': VALID_PNG }, {});
+      const cliBud = await captureOutput(() => runEmbedStaleImagesCli(engine, ['--stale', '--images', '--source', sBud.sourceId, '--json'], null, undefined, Date.now() - 1));
+      expect(cliBud.result.reason).toBe('time_budget');
+      expect((cliBud.result as { resume_command?: string }).resume_command).toContain('gbrain embed --stale --images --catch-up');
+    });
+  }, 240_000);
 });

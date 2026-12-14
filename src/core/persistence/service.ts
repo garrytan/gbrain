@@ -37,10 +37,10 @@ import { withdrawnFromDetail } from '../facts/withdrawal.ts';
 import { heldFileDiagnostic, storedCheckoutRefusal } from './verb-errors.ts';
 import { isMissingPageMessage } from './page-identity.ts';
 import { registerPersistenceConsumerConfig } from '../embedding-disabled.ts';
-import { sharedFileAudienceReason } from './publication-failure.ts';
+import { sharedFileAudienceReason, invalidImageRefusalReason } from './publication-failure.ts';
 import { storedEditRefusal } from './page-edit.ts';
 
-interface Service { consumer: PersistenceConsumerLike; heartbeat?: ConsumerHeartbeat; stopping: boolean; unregisterStop?: () => void; unregisterReopen?: () => void; }
+interface Service { consumer: PersistenceConsumerLike; heartbeat?: ConsumerHeartbeat; stopping: boolean; unregisterStop?: () => void; unregisterReopen?: () => void; importSignals?: Map<string, AbortSignal>; }
 const services = new WeakMap<BrainEngine, Service>();
 type ProgressRead = { row: WriteRequestProgress | null } | { error: unknown } | { cancelled: true };
 const receiptReads = new WeakMap<BrainEngine, Map<string, { read: Promise<ProgressRead>; abort: AbortController }>>();
@@ -114,7 +114,7 @@ async function prepareByOperation(e: BrainEngine, row: WriteRequest, cfg: GBrain
   if (row.operation === 'submit_job' && row.intent?.kind === 'code_projection_reindex') return (await import('./projection-reindex.ts')).prepareCodeReindex(e, row);
   if (row.operation === 'submit_job' && String(row.intent?.kind).startsWith('managed_sync_')) return (await import('./sync-prepare.ts')).prepareManagedSyncMutation(e, row, cfg, clock);
   if (row.operation === 'submit_job' && String(row.intent?.kind).startsWith('managed_maintenance_')) return (await import('./prepared-maintenance.ts')).prepareMaintenanceMutation(e, row, cfg, clock);
-  if (row.operation === 'put_page' && row.intent?.kind === 'managed_file_import') return (await import('./import-prepare.ts')).prepareManagedImportMutation(e, row, cfg);
+  if (row.operation === 'put_page' && row.intent?.kind === 'managed_file_import') return (await import('./import-prepare.ts')).prepareManagedImportMutation(e, row, cfg, undefined, signal, services.get(e)?.importSignals?.get(row.request_id));
   if (row.operation === FAST_IMPORT_OPERATION) return prepareFastImportHeadMutation(e, row, cfg, signal, clock);
   if (row.operation === 'put_page' && row.intent?.kind === 'managed_file_repair') return (await import('./file-repair.ts')).prepareManagedFileRepairMutation(e, row, cfg);
   if (row.operation === 'remember') return (await import('./memory-mutations.ts')).prepareMemoryMutation(e, row, cfg, signal, clock);
@@ -395,8 +395,18 @@ export async function waitForWrite(engine: BrainEngine, row: WriteRequest, confi
  * before a grouped publication settles them together; waiting one after
  * another left all but the first to the progress polls.
  */
-export async function waitForWrites(engine: BrainEngine, rows: readonly WriteRequest[], config: GBrainConfig, waitMs = 5000): Promise<WriteRequest[]> {
-  return Promise.all(rows.map(row => waitForWrite(engine, row, config, waitMs)));
+export function bindManagedImportSignal(engine: BrainEngine, config: GBrainConfig, requestId: string, signal: AbortSignal | undefined): () => void {
+  if (!signal) return () => {};
+  startPersistenceConsumer(engine, config);
+  const svc = services.get(engine);
+  if (!svc) return () => {};
+  let map = svc.importSignals;
+  if (!map) { map = new Map(); svc.importSignals = map; }
+  map.set(requestId, signal);
+  return () => { if (map.get(requestId) === signal) map.delete(requestId); };
+}
+export async function waitForWrites(engine: BrainEngine, rows: readonly WriteRequest[], config: GBrainConfig, waitMs = 5000, signal?: AbortSignal): Promise<WriteRequest[]> {
+  return Promise.all(rows.map(row => waitForWrite(engine, row, config, waitMs, signal)));
 }
 /** B4: what a terminal receipt means for the caller, without guessing a mutation. */
 function terminalReceiptHint(row: WriteRequest, reason: string): string {
@@ -459,6 +469,8 @@ export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number 
   // A shared-file audience refusal (shared-skills/publication.ts) answers with the closed reason it was stored with.
   const audience = isTerminal(row) && reason === 'local_conflict' ? sharedFileAudienceReason(row.error_detail) : undefined;
   if (audience) error.reason = audience;
+  const imgReason = isTerminal(row) && reason === 'invalid_params' ? invalidImageRefusalReason(row.error_detail) : undefined;
+  if (imgReason) error.reason = imgReason;
   const checkout = isTerminal(row) ? storedCheckoutRefusal((row.error_detail as { origin?: unknown } | null | undefined)?.origin, row.source_id, row.slug || null) : undefined;
   if (checkout) Object.assign(error, { suggestion: checkout.suggestion, fix: checkout.fix, detail: checkout.detail, docs: checkout.docs });
   const editRef = isTerminal(row) ? storedEditRefusal(row.error_detail) : undefined;

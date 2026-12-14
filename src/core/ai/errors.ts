@@ -610,23 +610,25 @@ export function isImageHoldReason(value: unknown): value is ImageHoldReason {
 export function sanitizeProviderErrorText(text: string, maxLen = 180): string {
   const cleaned = text
     .replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=_-]*/gi, '[redacted-image-payload]')
+    .replace(/(["'])(?:[A-Za-z]:\\|\/)[^"'\r\n]+\1/g, '$1[redacted-path]$1')
     .replace(/(?:^|[\s("':,=])(?:[A-Za-z]:\\|\/)[\w./\\-]+/g, (m) => {
       const lead = /^\s|[("':,=]/.test(m[0] ?? '') ? m[0] : '';
       return `${lead}[redacted-path]`;
     })
+    .replace(/(?=[A-Za-z0-9+/_-]*\d)(?=[A-Za-z0-9+/_-]*[A-Za-z])[A-Za-z0-9+/_-]{32,}={0,2}/g, '[redacted-payload]')
     .replace(/[A-Za-z0-9+/]{32,}={0,2}/g, '[redacted-payload]')
     .replace(/\s+/g, ' ')
     .trim();
   return cleaned.length > maxLen ? `${cleaned.slice(0, Math.max(0, maxLen - 3))}...` : cleaned;
 }
 
-const NON_CONTENT_IMAGE_4XX_RE = /\b(?:unknown\s+(?:parameter|field|argument|option)|unexpected\s+(?:field|parameter|property|token)|unrecognized\s+(?:request\s+argument|parameter|field)|missing\s+required|required\s+(?:field|parameter)|invalid\s+(?:model|api|key|token|parameter|argument|option|json|request\s+(?:body|format|payload|schema)|input_type|header|endpoint|url|route)|malformed\s+json|schema\s+validation|model\s+not\s+found|does\s+not\s+support\s+(?:multimodal|image|images|vision)|not\s+(?:a\s+)?multimodal|rate\s+limit|quota|billing|insufficient\s+quota|unauthorized|forbidden|authentication|permission\s+denied|context\s+length|token\s+limit)\b/i;
+const NON_CONTENT_IMAGE_4XX_RE = /\b(?:unknown\s+(?:parameter|field|argument|option)|unexpected\s+(?:field|parameter|property|token)|unrecognized\s+(?:request\s+argument|parameter|field)|missing\s+required|required\s+(?:field|parameter)|invalid\s+(?:model|api|key|token|parameter|argument|option|json|request\s+(?:body|format|payload|schema)|input_type|header|endpoint|url|route)|invalid\s+image\s+(?:url|uri|input|field|param(?:eter)?|option|config|schema)|unsupported\s+image\s+(?:input|modality|feature|capability)|unsupported\s+image[^.\n]{0,40}\b(?:for|by)\s+(?:this\s+)?model\b|application\/json|content[- ]type|malformed\s+json|schema\s+validation|model\s+not\s+found|does\s+not\s+support\s+(?:multimodal|image|images|vision)|not\s+(?:a\s+)?multimodal|rate\s+limit|quota|billing|insufficient\s+quota|unauthorized|forbidden|authentication|permission\s+denied|context\s+length|token\s+limit)\b/i;
 
 const IMAGE_EMPTY_RE = /\b(?:empty\s+image|zero[- ]byte\s+image|image\s+(?:file\s+)?is\s+empty|cannot\s+import\s+empty\s+image)\b/i;
 const IMAGE_TOO_LARGE_RE = /\b(?:image\s+(?:is\s+)?too\s+large|image\s+(?:file\s+)?size\s+exceeds?|image\s+exceeds?\s+(?:the\s+)?max(?:imum)?|exceeds?\s+(?:the\s+)?max(?:imum)?\s+(?:image|pixel|pixels|resolution|file\s+size|dimensions?)|too\s+many\s+pixels|max(?:imum)?\s+image\s+(?:size|bytes|pixels|dimensions?))\b/i;
 const IMAGE_DIMENSIONS_RE = /\b(?:invalid\s+image\s+dimensions?|image\s+(?:dimensions?|width|height|aspect\s+ratio|resolution)\s+(?:is\s+|are\s+)?(?:invalid|unsupported|too\s+(?:small|large)|out\s+of\s+range|exceeds?|must\s+be|cannot\s+be\s+zero)|image\s+(?:is\s+)?too\s+small|0\s*x\s*0\s+image)\b/i;
-const IMAGE_UNSUPPORTED_FORMAT_RE = /\b(?:unsupported\s+image(?:\s+(?:format|type|media\s+type|mime(?:\s+type)?|codec|encoding))?|invalid\s+image\s+(?:format|type|mime(?:\s+type)?|media\s+type)|image\s+(?:format|type|mime(?:\s+type)?)\s+(?:is\s+)?(?:not\s+supported|unsupported|invalid))\b/i;
-const IMAGE_INVALID_BYTES_RE = /\b(?:invalid\s+image(?:\s+(?:data|bytes|file|content|encoding|base64|payload))?|cannot\s+identify\s+image\s+file|unidentified\s+image|corrupt(?:ed)?\s+image|malformed\s+image|damaged\s+image|truncated\s+image|image\s+file\s+is\s+truncated|(?:failed|unable|could\s+not|cannot)\s+(?:to\s+)?(?:decode|open|read|parse|load|process)\s+(?:the\s+)?image|image\s+(?:decode|decoding)\s+failed|not\s+a\s+valid\s+(?:image|png|jpe?g|webp|gif|bmp|tiff|heic|avif)|invalid\s+(?:png|jpe?g|webp|gif|heic|avif)\s+(?:data|file|header|image|bytes)|bad\s+image\s+(?:data|file|bytes|format))\b/i;
+const IMAGE_UNSUPPORTED_FORMAT_RE = /\b(?:unsupported\s+image\s+(?:format|type|media\s+type|mime(?:\s+type)?|codec|encoding)|invalid\s+image\s+(?:format|type|mime(?:\s+type)?|media\s+type)|image\s+(?:format|type|mime(?:\s+type)?)\s+(?:is\s+)?(?:not\s+supported|unsupported|invalid))\b/i;
+const IMAGE_INVALID_BYTES_RE = /\b(?:invalid\s+image\s+(?:data|bytes|file|content|encoding|base64|payload|binary|stream|header)|invalid\s+image(?=\s*(?:[:.,;!?]|$))|cannot\s+identify\s+image\s+file|unidentified\s+image|corrupt(?:ed)?\s+image|malformed\s+image|damaged\s+image|truncated\s+image|image\s+file\s+is\s+truncated|(?:failed|unable|could\s+not|cannot)\s+(?:to\s+)?(?:decode|open|read|parse|load|process)\s+(?:the\s+)?image|image\s+(?:decode|decoding)\s+failed|not\s+a\s+valid\s+(?:image|png|jpe?g|webp|gif|bmp|tiff|heic|avif)|invalid\s+(?:png|jpe?g|webp|gif|heic|avif)\s+(?:data|file|header|image|bytes)|bad\s+image\s+(?:data|file|bytes|format))\b/i;
 
 /**
  * Classify a deterministic HTTP 400/413/415/422 multimodal rejection as a
@@ -643,7 +645,7 @@ export function classifyInvalidImageHttpRejection(
   if (IMAGE_DIMENSIONS_RE.test(bodyText)) return 'image_dimensions_invalid';
   if (
     IMAGE_UNSUPPORTED_FORMAT_RE.test(bodyText)
-    || (status === 415 && /\b(?:image|png|jpe?g|webp|gif|heic|avif|bmp|tiff|media\s+type)\b/i.test(bodyText))
+    || (status === 415 && /\b(?:image\/[a-z0-9.+-]+|png|jpe?g|webp|gif|heic|avif|bmp|tiff)\b/i.test(bodyText))
   ) {
     return 'unsupported_image_format';
   }
@@ -657,6 +659,22 @@ export function isInvalidImageRejectionError(
   return err instanceof AIServiceError && isImageHoldReason(err.invalidImageReason);
 }
 
+const PERMANENT_MULTIMODAL_CONFIG_RE = /\b(?:unknown\s+(?:parameter|field|argument|option)|unexpected\s+(?:field|parameter|property)|unrecognized\s+(?:request\s+argument|parameter|field)|missing\s+required|invalid\s+(?:model|api|key|token|parameter|argument|option|json|request\s+(?:body|format|schema)|input_type|header|endpoint|url|route)|malformed\s+json|schema\s+validation|model\s+not\s+found|does\s+not\s+support\s+(?:multimodal|image|images|vision)|not\s+(?:a\s+)?multimodal|unauthorized|forbidden|authentication|permission\s+denied|quota|billing)\b/i;
+
+/**
+ * Multi-item batches (e.g. `reindex --multimodal` 32-chunk text batches) may
+ * binary-split on input- or batch-size-specific 400/413/422 rejections while
+ * failing fast with zero retries on auth (401/403), model/parameter/schema
+ * misconfiguration, and single-item rejections.
+ */
+export function isMultimodalBatchSplittableConfigError(err: unknown): boolean {
+  if (!(err instanceof AIConfigError)) return false;
+  if (isInvalidImageRejectionError(err)) return true;
+  if (err.status !== 400 && err.status !== 413 && err.status !== 422) return false;
+  if (err.status === 413) return true;
+  return !PERMANENT_MULTIMODAL_CONFIG_RE.test(err.message);
+}
+
 /**
  * Extract a confirmed content-specific ImageHoldReason from a thrown error or
  * managed OperationError receipt. Returns null for generic 400s, transient
@@ -668,6 +686,9 @@ export function invalidImageReasonFromError(err: unknown): ImageHoldReason | nul
   if (isImageHoldReason(typed)) return typed;
   const opReason = (err as { reason?: unknown }).reason;
   if (isImageHoldReason(opReason)) return opReason;
+  // buildMultimodalHttpError already classified the full raw response before
+  // truncating err.message to 180 chars — never re-parse truncated text.
+  if (err instanceof AIServiceError && typeof err.status === 'number') return null;
   const status = (err as { status?: unknown; statusCode?: unknown }).status
     ?? (err as { statusCode?: unknown }).statusCode;
   const msg = err instanceof Error ? err.message : String(err);

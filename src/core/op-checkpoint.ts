@@ -8,6 +8,7 @@ import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
+import { IMAGE_BAD_BYTES_HOLD_OP } from './embed-image-holds.ts';
 
 /** Max paths per append-INSERT round-trip; bounds the param-array size. */
 const APPEND_CHUNK = 1000;
@@ -532,6 +533,9 @@ export async function purgeStaleCheckpoints(
            AND op<>'owed-page-purge'
            AND NOT (op='sync-identity-downgrade' AND completed_keys->0->>'disposition' IS NULL AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'old_deleted_at')::timestamptz))
+           AND NOT (op='${IMAGE_BAD_BYTES_HOLD_OP}' AND EXISTS (
+             SELECT 1 FROM pages p WHERE p.source_id=op_checkpoints.completed_keys->0->>'source_id'
+               AND p.slug=op_checkpoints.completed_keys->0->>'slug' AND p.deleted_at IS NULL))
            AND NOT (op='${OWNER_ENTITY_RECORD_OP}' AND EXISTS (
              SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint
                AND s.incarnation::text=op_checkpoints.completed_keys->0->>'source_incarnation'

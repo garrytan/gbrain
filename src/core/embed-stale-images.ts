@@ -42,6 +42,8 @@ import { gitChildEnv } from './git-env.ts';
 import { isMultimodalEnabled } from './sync.ts';
 import { embedCostStopVerdict, noteEmbedCostStop, type EmbedCostCap, type EmbedCostStopFields } from './embed-cost-cap.ts';
 import { buildEmbedResumeCommand, embedBudgetStopVerdict } from './embed-budget-stop.ts';
+import { shellQuote } from './shell-quote.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { invalidImageReasonFromError, type ImageHoldReason } from './ai/errors.ts';
 import {
   clearImageBadBytesHold,
@@ -113,8 +115,8 @@ export async function planStaleImageWork(engine: BrainEngine, opts: { sourceId?:
   const incompleteSealed = `(NOT (${safeChunksFilter('p')})
           OR NOT EXISTS (SELECT 1 FROM content_chunks c WHERE c.page_id = p.id AND c.embedding_image IS NOT NULL)
           OR ($1 AND COALESCE(p.frontmatter->>'ocr_status', '') <> 'done' AND btrim(p.compiled_truth) = ''))`;
-  const rows = await engine.executeRaw<{ slug: string; source_id: string; source_path: string | null; local_path: string | null; content_hash: string | null }>(
-    `SELECT p.slug, p.source_id, p.source_path, s.local_path, p.content_hash ${scope}
+  const rows = await engine.executeRaw<{ slug: string; source_id: string; source_path: string | null; local_path: string | null }>(
+    `SELECT p.slug, p.source_id, p.source_path, s.local_path ${scope}
         AND CASE WHEN ${unsealed} THEN k.cls = 'reimport' ELSE ${incompleteSealed} END
       ORDER BY p.id`, params);
   const [counts] = await engine.executeRaw<Record<'reimport' | 'incomplete_sealed' | 'ocr_required' | 'sealable' | 'protected' | 'archived', number>>(
@@ -125,8 +127,31 @@ export async function planStaleImageWork(engine: BrainEngine, opts: { sourceId?:
         COUNT(*) FILTER (WHERE ${unsealed} AND k.cls = 'protected')::int AS protected,
         COUNT(*) FILTER (WHERE ${unsealed} AND k.cls = 'archived')::int AS archived ${scope}`, params);
   const candidates = rows.map(row => ({ ...row, needsVector: true, needsOcr: ocrWanted }));
-  return { rows: candidates, candidates: candidates.length, imageEmbedCount: candidates.length,
-    ocrCount: ocrWanted ? candidates.length : 0, counts };
+  const holds = candidates.length ? await readImageBadBytesHolds(engine, candidates) : new Map<string, ImageBadBytesHoldRecord>();
+  let heldCount = 0;
+  if (holds.size > 0) {
+    // silent-read-ok: optional default-source repo_path fallback when sources.local_path is absent
+    const repoPath = await engine.getConfig('sync.repo_path').catch((err) => {
+      rethrowCapabilityRefusal(err);
+      return null;
+    });
+    const gitRoots = new Map<string, string | null>();
+    const listings: DirectoryListings = new Map();
+    for (const row of candidates) {
+      const hold = holds.get(imageHoldFingerprint(row.source_id, row.slug));
+      if (!hold) continue;
+      const root = row.local_path ?? (row.source_id === 'default' ? repoPath : null);
+      const located = root ? locateSourceFile(root, [row.source_path, row.slug], gitRoots, listings) : null;
+      if (located?.status === 'found') {
+        try {
+          if (hashImageFileBytes(located.abs) === hold.content_hash) heldCount++;
+        } catch { /* unreadable file stays actionable so sweep reports it */ }
+      }
+    }
+  }
+  const actionable = Math.max(0, candidates.length - heldCount);
+  return { rows: candidates, candidates: candidates.length, heldCount, imageEmbedCount: actionable,
+    ocrCount: ocrWanted ? actionable : 0, counts };
 }
 
 export type StaleImagePlan = Awaited<ReturnType<typeof planStaleImageWork>>;
@@ -144,11 +169,14 @@ export interface SweepOptions {
   catchUp?: boolean;
   /** Forwarded to resume_command when folded into a text --stale run. */
   includeNullSignature?: boolean;
+  /** Invoked when each image item completes or is skipped as held (feeds stall watchdog). */
+  onProgress?: () => void;
 }
 
-function buildImageCallSignal(opts: { deadline?: number; signal?: AbortSignal }): AbortSignal | undefined {
+function buildImageCallSignal(opts: { deadline?: number; signal?: AbortSignal; costCap?: EmbedCostCap | null }): AbortSignal | undefined {
   const signals: AbortSignal[] = [];
   if (opts.signal) signals.push(opts.signal);
+  if (opts.costCap?.signal && opts.costCap.signal !== opts.signal) signals.push(opts.costCap.signal);
   if (opts.deadline !== undefined) {
     const remainingMs = opts.deadline - Date.now();
     signals.push(remainingMs <= 0
@@ -224,9 +252,36 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
   let budgetStopped = false;
   let nonHeldFailures = 0;
 
+  const safeClearHold = async (sourceId: string, slug: string): Promise<void> => {
+    try {
+      await clearImageBadBytesHold(engine, sourceId, slug);
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      serr('[embed] images: warning — could not clear stale content-hash hold row.');
+    }
+  };
+
   const countRemainingAfterStop = (startIndex: number, isBudgetStop: boolean) => {
     if (isBudgetStop) budgetStopped = true;
-    result.deferred_by_budget += Math.max(0, rows.length - startIndex);
+    for (let j = startIndex; j < rows.length; j++) {
+      const rem = rows[j]!;
+      const hold = holds.get(imageHoldFingerprint(rem.source_id, rem.slug));
+      let unchangedHeld = false;
+      if (hold) {
+        const remRoot = rem.local_path ?? (rem.source_id === 'default' ? repoPath : null);
+        const remLocated = remRoot ? locateSourceFile(remRoot, [rem.source_path, rem.slug], gitRoots, listings) : null;
+        if (remLocated?.status === 'found') {
+          try { unchangedHeld = hashImageFileBytes(remLocated.abs) === hold.content_hash; } catch { unchangedHeld = false; }
+        }
+      }
+      if (unchangedHeld && hold) {
+        result.skipped_held++;
+        result.held++;
+        bumpHoldReason(hold.reason);
+      } else {
+        result.deferred_by_budget++;
+      }
+    }
   };
 
   const handleImageFailure = async (
@@ -241,26 +296,32 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
     rawError: string,
   ) => {
     result.failures++;
+    let recordedHold = false;
     if (holdReason) {
-      await recordImageBadBytesHold(engine, {
-        source_id: row.source_id,
-        slug: row.slug,
-        content_hash: contentHash,
-        reason: holdReason,
-        ...(status !== undefined ? { status } : {}),
-      }).catch(() => {});
-      result.held_new++;
-      result.held++;
-      bumpHoldReason(holdReason);
+      try {
+        await recordImageBadBytesHold(engine, {
+          source_id: row.source_id,
+          slug: row.slug,
+          content_hash: contentHash,
+          reason: holdReason,
+          ...(status !== undefined ? { status } : {}),
+        });
+        recordedHold = true;
+        result.held_new++;
+        result.held++;
+        bumpHoldReason(holdReason);
+      } catch (err) {
+        rethrowCapabilityRefusal(err);
+        nonHeldFailures++;
+        serr('[embed] images: warning — could not persist content-hash hold; image remains unheld.');
+      }
     } else {
       nonHeldFailures++;
-      if (existingHold) {
-        await clearImageBadBytesHold(engine, row.source_id, row.slug).catch(() => {});
-      }
+      if (existingHold) await safeClearHold(row.source_id, row.slug);
     }
     if (result.failure_samples.length < SAMPLE_CAP) {
       result.failure_samples.push(formatSafeImageFailureSample({
-        holdReason,
+        holdReason: recordedHold ? holdReason : null,
         status,
         rawError,
         redactTokens: [root ?? '', file, sourcePath, row.slug, row.source_id, basename(sourcePath)],
@@ -320,6 +381,7 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
       result.held++;
       bumpHoldReason(existingHold.reason);
       if (shouldTouchHold(existingHold)) toTouch.push(existingHold);
+      opts.onProgress?.();
       continue;
     }
 
@@ -328,39 +390,20 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
       break;
     }
     const callSignal = buildImageCallSignal(opts);
+    let imported: Awaited<ReturnType<typeof importImageFile>> | undefined;
+    let importErr: unknown = null;
+    let failed = false;
     try {
       const run = () => managed
         ? importManagedFile(engine, file, sourcePath, { sourceId: row.source_id, ...(callSignal ? { signal: callSignal } : {}) })
         : importImageFile(engine, file, sourcePath, { sourceId: row.source_id, ...(callSignal ? { signal: callSignal } : {}) });
-      const imported = cap ? await cap.metered(run) : await run();
-      if (imported.status === 'imported') {
-        result.rebuilt++;
-        if (existingHold) await clearImageBadBytesHold(engine, row.source_id, row.slug).catch(() => {});
-      } else if (cap?.hit() || opts.signal?.aborted) {
-        countRemainingAfterStop(i, false);
-        break;
-      } else if (callSignal?.aborted) {
-        countRemainingAfterStop(i, true);
-        break;
-      } else if (imported.status === 'error') {
-        await handleImageFailure(
-          row,
-          root,
-          file,
-          sourcePath,
-          contentHash,
-          existingHold,
-          imported.invalidImageReason ?? null,
-          imported.httpStatus,
-          imported.error ?? 'import failed',
-        );
-      } else if (imported.error === OCR_REQUIRED_ERROR) {
-        result.ocr_required++;
-      } else {
-        result.skipped++;
-        if (existingHold) await clearImageBadBytesHold(engine, row.source_id, row.slug).catch(() => {});
-      }
+      imported = cap ? await cap.metered(run) : await run();
     } catch (e) {
+      rethrowCapabilityRefusal(e);
+      importErr = e;
+      failed = true;
+    }
+    if (failed) {
       if (cap?.hit() || opts.signal?.aborted) {
         countRemainingAfterStop(i, false);
         break;
@@ -369,9 +412,9 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
         countRemainingAfterStop(i, true);
         break;
       }
-      const holdReason = invalidImageReasonFromError(e);
-      const status = typeof (e as { status?: unknown })?.status === 'number'
-        ? (e as { status: number }).status
+      const holdReason = invalidImageReasonFromError(importErr);
+      const status = typeof (importErr as { status?: unknown })?.status === 'number'
+        ? (importErr as { status: number }).status
         : undefined;
       await handleImageFailure(
         row,
@@ -382,12 +425,47 @@ export async function embedStaleImages(engine: BrainEngine, opts: SweepOptions):
         existingHold,
         holdReason,
         status,
-        e instanceof Error ? e.message : String(e),
+        importErr instanceof Error ? importErr.message : String(importErr),
       );
+      continue;
+    }
+    if (imported!.status === 'imported') {
+      result.rebuilt++;
+      opts.onProgress?.();
+      if (existingHold) await safeClearHold(row.source_id, row.slug);
+    } else if (!imported!.invalidImageReason && (cap?.hit() || opts.signal?.aborted)) {
+      countRemainingAfterStop(i, false);
+      break;
+    } else if (!imported!.invalidImageReason && callSignal?.aborted) {
+      countRemainingAfterStop(i, true);
+      break;
+    } else if (imported!.status === 'error' || imported!.invalidImageReason) {
+      await handleImageFailure(
+        row,
+        root,
+        file,
+        sourcePath,
+        imported!.contentHash ?? contentHash,
+        existingHold,
+        imported!.invalidImageReason ?? null,
+        imported!.httpStatus,
+        imported!.error ?? 'import failed',
+      );
+      if (cap?.hit() || opts.signal?.aborted) { countRemainingAfterStop(i + 1, false); break; }
+      if (callSignal?.aborted) { countRemainingAfterStop(i + 1, true); break; }
+    } else if (imported!.error === OCR_REQUIRED_ERROR) {
+      result.ocr_required++;
+    } else {
+      result.skipped++;
+      opts.onProgress?.();
+      if (existingHold) await safeClearHold(row.source_id, row.slug);
     }
   }
 
-  if (toTouch.length > 0) await touchImageBadBytesHolds(engine, toTouch).catch(() => {});
+  if (toTouch.length > 0) {
+    try { await touchImageBadBytesHolds(engine, toTouch); }
+    catch (err) { rethrowCapabilityRefusal(err); serr('[embed] images: warning — could not refresh content-hash hold timestamps.'); }
+  }
   result.remaining = result.deferred_by_budget + nonHeldFailures;
   if (Object.keys(holdReasons).length > 0) result.hold_reasons = holdReasons;
   if (budgetStopped && result.deferred_by_budget > 0 && !cap?.hit()) {
@@ -430,6 +508,7 @@ export type FoldableEmbedResult = {
   failures: number;
   failure_samples: string[];
   lock_skipped?: boolean;
+  lock_lost?: boolean;
   reason?: 'stall_timeout' | 'time_budget' | 'cost_cap';
   remaining_stale?: number;
   remaining_images?: number;
@@ -449,7 +528,7 @@ export async function runAndFoldStaleImageSweep<T extends FoldableEmbedResult>(
   opts: SweepOptions,
 ): Promise<T> {
   if (!isMultimodalEnabled()) return textResult;
-  if (textResult.lock_skipped || textResult.reason === 'stall_timeout' || opts.costCap?.hit()) return textResult;
+  if (textResult.lock_skipped || textResult.lock_lost || textResult.reason === 'stall_timeout' || opts.costCap?.hit()) return textResult;
   const sweep = await embedStaleImages(engine, opts);
   return foldImageSweep(textResult, sweep, opts);
 }
@@ -516,6 +595,8 @@ export async function runEmbedStaleImagesCli(engine: BrainEngine, args: string[]
   const capped = costCap?.hit();
   if (!dryRun && !capped) markNothingRebuilt(result);
   if (capped) noteEmbedCostStop(result, capped, args);
+  const resumeCmd = ['gbrain embed --stale --images --catch-up', sourceId && `--source ${shellQuote(sourceId)}`].filter(Boolean).join(' ');
+  if (result.reason === 'time_budget' && !capped) (result as StaleImageSweepResult & { resume_command?: string }).resume_command = resumeCmd;
   if (args.includes('--json')) console.log(JSON.stringify(result));
   else {
     console.log(`[embed] images: ${result.candidates} incomplete (${result.reimport} to reimport, ${result.incomplete_sealed} sealed but incomplete)${result.missingSourcePath ? ` (${result.missingSourcePath} with no recorded source_path, located by slug)` : ''}, ${dryRun ? '(dry run) nothing rebuilt'
@@ -525,7 +606,7 @@ export async function runEmbedStaleImagesCli(engine: BrainEngine, args: string[]
   }
   if (result.missingFile > 0) serr(`[embed] images: ${result.missingFile} candidate image(s) have no source file in the checkout.`);
   if (result.held > 0) serr(`[embed] images: ${result.held} invalid image(s) held by content hash (${result.skipped_held} skipped unchanged, ${result.held_new} newly held${formatHoldReasonsSummary(result.hold_reasons)}).`);
-  if (result.deferred_by_budget > 0) serr(`[embed] images: ${result.deferred_by_budget} image(s) deferred by time budget.`);
+  if (result.deferred_by_budget > 0) serr(`[embed] images: ${result.deferred_by_budget} image(s) deferred by ${capped ? 'cost cap' : 'time budget'}.`);
   if (result.failures > 0) serr(`[embed] images: ${result.failures} image failure(s) recorded.`);
   if (result.status === 'nothing_rebuilt' && result.reason) serr(`[embed] images: nothing rebuilt; ${result.reason}.`);
   if (result.reason === 'time_budget' && !capped) {
@@ -535,7 +616,7 @@ export async function runEmbedStaleImagesCli(engine: BrainEngine, args: string[]
       remaining_stale: 0,
       remaining_images: result.deferred_by_budget,
       held_images: result.held,
-      resume_command: ['gbrain embed --stale --images --catch-up', sourceId && `--source ${sourceId}`].filter(Boolean).join(' '),
+      resume_command: resumeCmd,
     }));
   }
   if (capped) (args.includes('--json') ? serr : console.log)(embedCostStopVerdict(result, capped));

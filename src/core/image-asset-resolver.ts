@@ -10,7 +10,7 @@
  *   absolute or `..` candidate is never joined. Only the given root is read, so one source never resolves another's file.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, sep } from 'node:path';
 
 export type RecordedImageFile =
@@ -63,22 +63,16 @@ export function resolveRecordedImageFile(root: string, candidates: Array<string 
 }
 
 
-const STREAM_HASH_THRESHOLD_BYTES = 20 * 1024 * 1024;
+const MAX_HASHABLE_IMAGE_BYTES = 20 * 1024 * 1024;
 
-/** Read-only sha256 of an image file on disk (streams >20 MiB in 64 KiB chunks; never mutates the file). */
+/** Read-only fingerprint of an image file on disk (refuses symlinks/non-files, bounds >20 MiB without multi-GB reads; never mutates). */
 export function hashImageFileBytes(filePath: string): string {
-  const size = statSync(filePath).size;
-  if (size <= STREAM_HASH_THRESHOLD_BYTES) return createHash('sha256').update(readFileSync(filePath)).digest('hex');
-  const hash = createHash('sha256');
-  const buf = Buffer.allocUnsafe(64 * 1024);
-  const fd = openSync(filePath, 'r');
-  try {
-    let bytesRead = 0;
-    while ((bytesRead = readSync(fd, buf, 0, buf.length, null)) > 0) {
-      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
-    }
-  } finally {
-    closeSync(fd);
+  const st = lstatSync(filePath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error('Refusing to hash non-regular image file.');
   }
-  return hash.digest('hex');
+  if (st.size > MAX_HASHABLE_IMAGE_BYTES) {
+    return `oversized:${st.size}:${Math.trunc(st.mtimeMs)}`;
+  }
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }

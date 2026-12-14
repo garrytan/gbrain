@@ -3,7 +3,7 @@ import { type EmbedBackfillPlan } from '../core/embed-consent.ts';
 import { jsonRequested } from '../core/cli-force-exit.ts';
 import { prepareProseChunks } from '../core/markdown-chunks.ts';
 import type { FenceChunkOverlay } from '../core/eligibility/fence-overlay.ts';
-import { prepareEmbeddingProjections, countArchivedEmbeddingWork, reportBlockedProjections } from '../core/embedding-readiness.ts';
+import { prepareEmbeddingProjections, countArchivedEmbeddingWork, reportBlockedProjections, isDeferredReimportImage } from '../core/embedding-readiness.ts';
 import { embedStaleFacts, refusedFactsLine, type EmbedFactsResult } from '../core/embed-facts.ts';
 import { embedTakesForStaleDrain, type EmbedTakesResult } from '../core/embed-takes.ts';
 import { parseFactEmbedArgs } from './embed-facts-delegate.ts';
@@ -265,7 +265,7 @@ export interface EmbedOpts {
    * function refreshes them (heartbeat) but never releases them.
    */
   heldLocks?: DbLockHandle[];
-  assertOwned?: (tx?: BrainEngine) => Promise<void>; startedAt?: number;
+  assertOwned?: (tx?: BrainEngine) => Promise<void>; startedAt?: number; deferReimportImages?: boolean; afterTextDrain?: (res: EmbedResult, signal: AbortSignal, tick: () => void, sleptMs: number) => Promise<void>;
   /**
    * #5885: a `stale` drain also embeds stale takes (missing, claim-drifted or
    * other-model vectors). Unset follows `takes.auto_embed` / GBRAIN_EMBED_TAKES
@@ -748,12 +748,15 @@ export async function runEmbedCore(engine: BrainEngine, opts: EmbedOpts): Promis
           paceMaxConcurrency,
           quiet: opts.quiet,
           includeNullSignature: opts.includeNullSignature,
-          assertOwned: opts.assertOwned, startedAt: opts.startedAt,
+          assertOwned: opts.assertOwned, startedAt: opts.startedAt, deferReimportImages: opts.deferReimportImages,
         }, drainSignal));
-        if (opts.stale && !isAborted(drainSignal)) await embedTakesForStaleDrain(engine, {
-          dryRun: !!opts.dryRun, signal: drainSignal, sourceId: opts.sourceId, assertOwned: opts.assertOwned, quiet: opts.quiet,
+        const staleBudgetMs = opts.stale ? resolveEmbedTimeBudgetMs(opts.catchUp, process.env.GBRAIN_EMBED_TIME_BUDGET_MS) : null, sleptMs = pacer.snapshot().totalSleptMs;
+        const takesLeft = staleBudgetMs === null ? null : (opts.startedAt ?? Date.now()) + staleBudgetMs + sleptMs - Date.now();
+        if (opts.stale && !isAborted(drainSignal) && result.reason !== 'time_budget' && (takesLeft === null || takesLeft > 0)) await embedTakesForStaleDrain(engine, {
+          dryRun: !!opts.dryRun, signal: takesLeft === null ? drainSignal : anySignal(drainSignal, AbortSignal.timeout(takesLeft)), sourceId: opts.sourceId, assertOwned: opts.assertOwned, quiet: opts.quiet,
           takes: opts.takes, onProgress: (_done, _total, embedded) => { takesEmbedded = embedded; },
         }, result);
+        if (opts.afterTextDrain && !result.lock_skipped && !result.lock_lost && result.reason !== 'stall_timeout' && !isAborted(drainSignal)) await opts.afterTextDrain(result, drainSignal, () => { takesEmbedded += 1; }, pacer.snapshot().totalSleptMs);
       } catch (e) {
         // A heartbeat-triggered abort is a clean, resumable stop (lock_lost is
         // already set + explained on stderr) — not an error to propagate.
@@ -1017,10 +1020,10 @@ export async function runEmbed(engine: BrainEngine, args: string[], selectedConf
 
   if (costCap) opts.signal = costCap.signal;
   try {
-    // GST-6900: text runs first under one shared cycle deadline; images receive the remaining budget (lazy: keeps import-file out of embed's graph).
-    const startedAt = Date.now(), budgetMs = resolveEmbedTimeBudgetMs(catchUp, process.env.GBRAIN_EMBED_TIME_BUDGET_MS), deadline = budgetMs === null ? undefined : startedAt + budgetMs;
-    const textResult = costCap ? await costCap.metered(() => runEmbedCore(engine, stale ? { ...opts, startedAt } : opts)) : await runEmbedCore(engine, stale ? { ...opts, startedAt } : opts);
-    const result = stale && !all && slugsIdx < 0 && !args.includes('--no-images') && (!consent?.plan || consent.plan.imagePlan) ? await (await import('../core/embed-stale-images.ts')).runAndFoldStaleImageSweep(engine, textResult, { sourceId, dryRun, costCap, frozenPlan: consent?.plan?.imagePlan, deadline, signal: opts.signal, catchUp, includeNullSignature }) : textResult;
+    // GST-6900: text runs first under one shared cycle deadline and single-flight lock; images receive the remaining budget (lazy: keeps import-file out of embed's graph).
+    const startedAt = Date.now(), budgetMs = resolveEmbedTimeBudgetMs(catchUp, process.env.GBRAIN_EMBED_TIME_BUDGET_MS), willSweepImages = stale && !all && slugsIdx < 0 && !args.includes('--no-images') && (!consent?.plan || Boolean(consent.plan.imagePlan));
+    const coreOpts: EmbedOpts = stale ? { ...opts, startedAt, deferReimportImages: willSweepImages, ...(willSweepImages ? { afterTextDrain: async (res, sig, tick, sleptMs) => { await (await import('../core/embed-stale-images.ts')).runAndFoldStaleImageSweep(engine, res, { sourceId, dryRun, costCap, frozenPlan: consent?.plan?.imagePlan, deadline: budgetMs === null ? undefined : startedAt + budgetMs + sleptMs, signal: sig, catchUp, includeNullSignature, onProgress: tick }); } } : {}) } : opts;
+    const result = costCap ? await costCap.metered(() => runEmbedCore(engine, coreOpts)) : await runEmbedCore(engine, coreOpts);
     if (progressDone !== null) progress.finish();
     const capped = costCap?.hit();
     if (capped) {
@@ -1313,7 +1316,7 @@ async function embedAll(
     quiet?: boolean;
     /** #3391: lift the NULL-signature grandfather clause (see EmbedOpts). */
     includeNullSignature?: boolean;
-    assertOwned?: (tx?: BrainEngine) => Promise<void>; startedAt?: number;
+    assertOwned?: (tx?: BrainEngine) => Promise<void>; startedAt?: number; deferReimportImages?: boolean;
   },
   signal?: AbortSignal,
 ) {
@@ -1576,9 +1579,7 @@ async function healChunklessPages(
   assertOwned?: (tx?: BrainEngine) => Promise<void>,
 ): Promise<void> {
   const BATCH_SIZE = 50;
-  const BUDGET_MS: number | null = catchUp
-    ? null
-    : parseInt(process.env.GBRAIN_EMBED_TIME_BUDGET_MS || `${30 * 60 * 1000}`, 10);
+  const BUDGET_MS = resolveEmbedTimeBudgetMs(catchUp, process.env.GBRAIN_EMBED_TIME_BUDGET_MS);
   const activePacer = pacer ?? createNoopPacer();
   let afterPageId: number | undefined;
   let pagesHealed = 0;
@@ -1698,7 +1699,7 @@ async function embedAllStale(
     quiet?: boolean;
     /** #3391: lift the NULL-signature grandfather clause (see EmbedOpts). */
     includeNullSignature?: boolean;
-    assertOwned?: (tx?: BrainEngine) => Promise<void>; startedAt?: number;
+    assertOwned?: (tx?: BrainEngine) => Promise<void>; startedAt?: number; deferReimportImages?: boolean;
   },
   signature?: string,
   externalSignal?: AbortSignal,
@@ -1723,7 +1724,7 @@ async function embedAllStale(
     result.failure_samples.push(`${blocked} archived page(s) have blocked embedding work; active pages can progress, but this run is incomplete. Use gbrain sources restore <id> deliberately before retrying archived work.`);
   };
   await reportArchived();
-  const readinessOptions = { sourceId, existingChunksOnly: true, activeSourcesOnly: true, stale: { signature, includeNullSignature: includeNullSig }, signal: externalSignal,
+  const readinessOptions = { sourceId, existingChunksOnly: true, activeSourcesOnly: true, stale: { signature, includeNullSignature: includeNullSig }, deferReimportImages: staleOpts?.deferReimportImages, signal: externalSignal,
     deadline: BUDGET_MS === null ? undefined : overallStartedAt + BUDGET_MS };
   let readiness = await prepareEmbeddingProjections(engine, readinessOptions);
   if (isAborted(externalSignal) || Date.now() >= (readinessOptions.deadline ?? Infinity)) return await noteBudgetStop();
@@ -1760,6 +1761,7 @@ async function embedAllStale(
   // externalSignal). Without this, a caller-cancelled run could still NULL
   // out signature-drifted embeddings and exit, leaving retrieval degraded.
   if (isAborted(externalSignal)) return;
+  if (BUDGET_MS !== null && Date.now() >= overallStartedAt + BUDGET_MS) return await noteBudgetStop();
 
   // v0.41.31: re-embed pages whose embedding_signature drifted (model/dims
   // swap). dry-run must NOT mutate, so it counts signature-stale via the
@@ -1938,10 +1940,9 @@ async function embedAllStale(
   // Shares overallStartedAt with the chunkless-page healing sweep above
   // (review catch) so the two phases draw from ONE combined budget window
   // instead of each getting a fresh 30 minutes.
-  const budgetStart = overallStartedAt;
-  let budgetTimer = BUDGET_MS != null
-    ? setTimeout(() => budgetController.abort(), Math.max(0, budgetStart + BUDGET_MS - Date.now()))
-    : undefined;
+  const budgetStart = overallStartedAt, initialLeft = BUDGET_MS != null ? budgetStart + BUDGET_MS - Date.now() : null;
+  if (initialLeft !== null && initialLeft <= 0) budgetController.abort();
+  let budgetTimer = initialLeft !== null && initialLeft > 0 ? setTimeout(() => budgetController.abort(), initialLeft) : undefined;
   // E-4 (paced-backfill): the budget measures WORK, not waiting. After each
   // batch, re-arm the timer to fire at start + BUDGET + total-paced-sleep, so a
   // contended DB that spends time in pace() sleeps converges instead of exiting
@@ -2117,7 +2118,7 @@ async function embedAllStale(
             // #5804: a page edited, deleted or unsealed mid-run is a counted failure, not a silent
             // skip. An archived source is left to reportArchived, which already counts its pages.
             const [source] = await observed(pacer, () => engine.executeRaw<{ archived: boolean }>('SELECT archived FROM sources WHERE id = $1', [keySourceId]));
-            if (!source?.archived) { result.failures += stale.length; if (!blockedProjections.has(key)) unavailablePages.set(key, slug); }
+            if (!source?.archived && !(staleOpts?.deferReimportImages && await observed(pacer, () => isDeferredReimportImage(engine, keySourceId, slug)))) { result.failures += stale.length; if (!blockedProjections.has(key)) unavailablePages.set(key, slug); }
             return;
           }
           const selected = new Map(stale.map(c => [c.chunk_index, c]));

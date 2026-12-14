@@ -93,7 +93,7 @@ export async function embedWouldSpend(engine: BrainEngine, opts: {
     if (isAvailable('embedding') && effectiveEmbeddingRatePerMTok(engine, getEmbeddingModel(), overrides) !== 0) return true;
     if (!opts.images && !opts.implicitImages) return false;
     const plan = opts.imagePlan ?? (opts.images ? undefined : await planStaleImageWork(engine, opts));
-    if (!opts.images && !plan?.candidates) return false;
+    if (!opts.images && !plan?.imageEmbedCount) return false;
     const model = multimodalEmbeddingModel();
     if (model && effectiveEmbeddingRatePerMTok(engine, model, overrides) !== 0) return true;
     const ocr = activeOcr();

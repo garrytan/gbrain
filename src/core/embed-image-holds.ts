@@ -97,10 +97,15 @@ export async function recordImageBadBytesHold(
     last_seen_at: nowIso,
     ...(typeof entry.status === 'number' ? { status: entry.status } : {}),
   };
-  await engine.writeOpCheckpointRecords(IMAGE_BAD_BYTES_HOLD_OP, [{
-    fingerprint: imageHoldFingerprint(entry.source_id, entry.slug),
-    record,
-  }]);
+  try {
+    await engine.writeOpCheckpointRecords(IMAGE_BAD_BYTES_HOLD_OP, [{
+      fingerprint: imageHoldFingerprint(entry.source_id, entry.slug),
+      record,
+    }]);
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    throw err;
+  }
   return record;
 }
 
@@ -115,13 +120,18 @@ export async function touchImageBadBytesHolds(
 ): Promise<void> {
   if (!records.length) return;
   const nowIso = new Date().toISOString();
-  await engine.writeOpCheckpointRecords(
-    IMAGE_BAD_BYTES_HOLD_OP,
-    records.map(record => ({
-      fingerprint: imageHoldFingerprint(record.source_id, record.slug),
-      record: { ...record, last_seen_at: nowIso },
-    })),
-  );
+  try {
+    await engine.writeOpCheckpointRecords(
+      IMAGE_BAD_BYTES_HOLD_OP,
+      records.map(record => ({
+        fingerprint: imageHoldFingerprint(record.source_id, record.slug),
+        record: { ...record, last_seen_at: nowIso },
+      })),
+    );
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    throw err;
+  }
 }
 
 export async function clearImageBadBytesHold(
@@ -129,7 +139,12 @@ export async function clearImageBadBytesHold(
   sourceId: string,
   slug: string,
 ): Promise<void> {
-  await engine.deleteOpCheckpoint(IMAGE_BAD_BYTES_HOLD_OP, imageHoldFingerprint(sourceId, slug));
+  try {
+    await engine.deleteOpCheckpoint(IMAGE_BAD_BYTES_HOLD_OP, imageHoldFingerprint(sourceId, slug));
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    throw err;
+  }
 }
 
 export function formatHoldReasonsSummary(
@@ -147,7 +162,9 @@ function replaceAllCaseInsensitive(text: string, needle: string, replacement: st
   const lowerNeedle = needle.toLowerCase();
   if (!lowerNeedle) return text;
   const lowerText = text.toLowerCase();
-  if (lowerText.length !== text.length) return text.split(needle).join(replacement);
+  if (lowerText.length !== text.length || lowerNeedle.length !== needle.length) {
+    return text.split(needle).join(replacement);
+  }
   let idx = lowerText.indexOf(lowerNeedle);
   if (idx === -1) return text;
   let out = '';
@@ -160,9 +177,11 @@ function replaceAllCaseInsensitive(text: string, needle: string, replacement: st
   return out + text.slice(last);
 }
 
+const GENERIC_ERROR_WORDS = new Set(['image', 'images', 'file', 'data', 'error', 'invalid', 'format', 'bytes', 'default', 'media', 'photo', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'heic', 'avif']);
+
 function stripKnownTokens(text: string, tokens: readonly string[]): string {
   let out = text;
-  const ordered = [...new Set(tokens.filter(Boolean))].sort((a, b) => b.length - a.length);
+  const ordered = [...new Set(tokens.filter(t => t && t.length >= 3 && !GENERIC_ERROR_WORDS.has(t.toLowerCase())))].sort((a, b) => b.length - a.length);
   for (const token of ordered) {
     out = replaceAllCaseInsensitive(out, token, '[redacted]');
   }

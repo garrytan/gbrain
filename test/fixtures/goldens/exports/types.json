@@ -8481,6 +8481,7 @@
         "kind": "interface",
         "members": [
           "chunks: number",
+          "contentHash?: string | undefined",
           "embedding_deferred?: boolean | undefined",
           "error?: string | undefined",
           "fence_issues?: FenceIssueWire[] | undefined",

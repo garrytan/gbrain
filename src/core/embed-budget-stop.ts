@@ -7,8 +7,10 @@
  * instead of reading as a clean finish.
  */
 import type { BrainEngine } from './engine.ts';
+import { shellQuote } from './shell-quote.ts';
 
 export const DEFAULT_EMBED_TIME_BUDGET_MS = 30 * 60 * 1000;
+const MAX_EMBED_TIME_BUDGET_MS = 2_147_483_647;
 
 /**
  * Shared wall-clock budget for `gbrain embed --stale` (text + image phases).
@@ -16,15 +18,18 @@ export const DEFAULT_EMBED_TIME_BUDGET_MS = 30 * 60 * 1000;
  */
 export function resolveEmbedTimeBudgetMs(catchUp?: boolean, rawBudget?: string): number | null {
   if (catchUp) return null;
-  if (rawBudget === undefined || rawBudget === '') return DEFAULT_EMBED_TIME_BUDGET_MS;
-  const parsed = parseInt(rawBudget, 10);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_EMBED_TIME_BUDGET_MS;
+  const trimmed = rawBudget?.trim();
+  if (!trimmed) return DEFAULT_EMBED_TIME_BUDGET_MS;
+  if (!/^\d+$/.test(trimmed)) return DEFAULT_EMBED_TIME_BUDGET_MS;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) return DEFAULT_EMBED_TIME_BUDGET_MS;
+  return Math.min(parsed, MAX_EMBED_TIME_BUDGET_MS);
 }
 
 export function buildEmbedResumeCommand(opts: { sourceId?: string; includeNullSignature?: boolean }): string {
   return [
     'gbrain embed --stale --catch-up',
-    opts.sourceId && `--source ${opts.sourceId}`,
+    opts.sourceId && `--source ${shellQuote(opts.sourceId)}`,
     opts.includeNullSignature && '--include-null-signature',
   ].filter(Boolean).join(' ');
 }

@@ -106,7 +106,7 @@ export interface ImportResult {
   status: 'imported' | 'skipped' | 'error';
   chunks: number;
   error?: string;
-  invalidImageReason?: ImageHoldReason; httpStatus?: number;
+  invalidImageReason?: ImageHoldReason; httpStatus?: number; contentHash?: string;
   /**
    * Parsed page content. Present for status='imported' AND status='skipped'
    * (skip happens when content is identical to existing page; auto-link still
@@ -1795,7 +1795,7 @@ async function maybeOcrGated(
     onSuccess?.();
     return text;
   } catch (err) {
-    if (signal?.aborted) throw err;
+    if (signal?.aborted || (err instanceof Error && err.name === 'BudgetExhausted')) throw err;
     if (!_ocrWarnedThisSession) {
       console.warn(`[gbrain] OCR call failed (continuing without OCR text): ${err instanceof Error ? err.message : String(err)}`);
       _ocrWarnedThisSession = true;
@@ -1852,6 +1852,7 @@ export async function importImageFile(
       slug: slugifyPath(relativePath),
       status: 'skipped',
       chunks: 0,
+      invalidImageReason: 'image_too_large',
       error: `Image too large (${stat.size} bytes, max ${MAX_IMAGE_BYTES}). Voyage multimodal caps at 20MB per input.`,
     };
   }
@@ -1868,7 +1869,7 @@ export async function importImageFile(
     : undefined;
   opts.signal?.throwIfAborted();
   const buf = opts.prepare && opts.bytes ? opts.bytes : readSourceFileSync(filePath);
-  if (buf.byteLength === 0) return { slug: imageSlug, status: 'error', chunks: 0, invalidImageReason: 'empty_image', error: `Cannot import empty image: ${relativePath}. Restore the original file and retry.` };
+  if (buf.byteLength === 0) return { slug: imageSlug, status: 'error', chunks: 0, invalidImageReason: 'empty_image', contentHash: createHash('sha256').update(buf).digest('hex'), error: `Cannot import empty image: ${relativePath}. Restore the original file and retry.` };
   if (buf.byteLength > MAX_IMAGE_BYTES) return { slug: imageSlug, status: 'error', chunks: 0, invalidImageReason: 'image_too_large', error: `Image too large (max ${MAX_IMAGE_BYTES} bytes).` };
   const hash = createHash('sha256').update(buf).digest('hex');
 
@@ -1909,7 +1910,8 @@ export async function importImageFile(
     const maxPixels = parseMaxImagePixelsConfig(await readOptionalEngineConfig(engine, 'ingestion.max_image_pixels'));
     decoded = await decodeIfNeeded(ext, buf, maxPixels);
   } catch (err) {
-    return { slug: imageSlug, status: 'error', chunks: 0, invalidImageReason: 'image_decode_failed', error: `Decode failed for ${relativePath}: ${err instanceof Error ? err.message : String(err)}` };
+    const unreadable = (err as { code?: unknown; reason?: unknown })?.code === 'document_unreadable' && (err as { reason?: unknown })?.reason !== 'image_worker_error';
+    return { slug: imageSlug, status: 'error', chunks: 0, ...(unreadable ? { invalidImageReason: 'image_decode_failed' as const } : {}), contentHash: hash, error: `Decode failed for ${relativePath}: ${err instanceof Error ? err.message : String(err)}` };
   }
 
   // EXIF metadata (cherry-2). Pure JS, sub-ms; no concurrency knob needed.
@@ -1939,7 +1941,7 @@ export async function importImageFile(
     } catch (err) {
       if (opts.signal?.aborted) throw err;
       const invalidImageReason = invalidImageReasonFromError(err), httpStatus = typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : undefined;
-      return { slug: imageSlug, status: 'error', chunks: 0, ...(invalidImageReason ? { invalidImageReason } : {}), ...(httpStatus !== undefined ? { httpStatus } : {}), error: `embedMultimodal failed for ${relativePath}: ${err instanceof Error ? err.message : String(err)}` };
+      return { slug: imageSlug, status: 'error', chunks: 0, contentHash: hash, ...(invalidImageReason ? { invalidImageReason } : {}), ...(httpStatus !== undefined ? { httpStatus } : {}), error: `embedMultimodal failed for ${relativePath}: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
 
