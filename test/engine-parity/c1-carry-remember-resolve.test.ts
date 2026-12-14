@@ -7,8 +7,9 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: the resolver gives the same answer on every arm for an open entity page by slug and by name, a private
  *    entity page by slug and by name, a page kept to one named reader, an organization by name, a bare name of an open and of a
- *    private page (a prefix guess) and a name no page carries. Privacy cases: with no privacy filter, under the remote read floor, and under the caller's page policy
- *    for a member with no grant, the same member with a private-readable grant and a stranger. A private page is
+ *    private page (a prefix guess) and a name no page carries. Privacy cases: with no privacy filter, under the remote read floor (with no caller record, and inside the
+ *    record MCP dispatch installs for a member with and without a grant), and under the caller's page policy for a
+ *    member with no grant, the same member with a private-readable grant and a stranger. A private page is
  *    hidden from every caller without a grant and reads for the caller with one.
  *  - Regression: the resolver's live-page check (`live` in resolveStrictEntityReference) read pages through
  *    `executeRaw`, which the Rust engine refuses, so `remember` stopped on a typed `engine_capability_missing` before
@@ -101,11 +102,18 @@ describe('C1 carry: the strict resolver remember infers a subject with', () => {
       memberNoGrant: await asCaller({ identity: ALICE, hidePrivate: true }, { excludePrivate: true, forCaller: true }),
       memberGranted: await asCaller({ identity: ALICE, privateReadableSources: ['default'], hidePrivate: true }, { excludePrivate: true, forCaller: true }),
       stranger: await asCaller({ identity: BOB, hidePrivate: true }, { excludePrivate: true, forCaller: true }),
+      // MCP dispatch installs the member's record for a remote write, and remember infers under the floor inside it.
+      floorAsMember: await asCaller({ identity: ALICE, hidePrivate: true }, { excludePrivate: true }),
+      floorAsGrantedMember: await asCaller({ identity: ALICE, privateReadableSources: ['default'], hidePrivate: true }, { excludePrivate: true }),
       // remember's own path: a remote write infers the subject under the floor.
       inferred: {
         open: await inferFactSubject(e, 'default', { fact: 'Alice Example joined the team.', mode: 'write', excludePrivate: true }),
         privateRemote: await inferFactSubject(e, 'default', { fact: 'Secret Example moved to a new city.', mode: 'write', excludePrivate: true }),
         privateLocal: await inferFactSubject(e, 'default', { fact: 'Secret Example moved to a new city.', mode: 'write', excludePrivate: false }),
+        openAsMember: await withCallerAccess({ identity: ALICE, hidePrivate: true },
+          () => inferFactSubject(e, 'default', { fact: 'Alice Example joined the team.', mode: 'write', excludePrivate: true })),
+        privateAsMember: await withCallerAccess({ identity: ALICE, hidePrivate: true },
+          () => inferFactSubject(e, 'default', { fact: 'Secret Example moved to a new city.', mode: 'write', excludePrivate: true })),
       },
     };
     const hit = (slug: string, arm: string) => ({ slug, arm });
@@ -129,10 +137,14 @@ describe('C1 carry: the strict resolver remember infers a subject with', () => {
       memberNoGrant: hidden,
       memberGranted: visible,
       stranger: keptHidden,
+      floorAsMember: keptHidden,
+      floorAsGrantedMember: keptHidden,
       inferred: {
         open: { slug: 'people/alice-example', via: 'mention' },
         privateRemote: { slug: null, reason: 'no_page', resolved: [], vetoed_by: ['Secret Example'] },
         privateLocal: { slug: 'people/secret-example', via: 'mention' },
+        openAsMember: { slug: 'people/alice-example', via: 'mention' },
+        privateAsMember: { slug: null, reason: 'no_page', resolved: [], vetoed_by: ['Secret Example'] },
       },
     });
     return answers;
