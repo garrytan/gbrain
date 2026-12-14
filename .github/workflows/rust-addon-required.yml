@@ -159,6 +159,7 @@ jobs:
           lane init-rust "test:1:init --rust creates an unmanaged Rust brain without edited config" test/init-rust.test.ts "$t"
           lane setup-migration-rust all:1 test/c1-carry-fresh-rust-setup.test.ts "$t"
           lane chronicle-activation-config all:3 test/c1-chronicle-activation-config.test.ts "$pg $t"
+          lane segmented-list-columns all:2 test/large-pages/segmented-list-columns.test.ts "$t"
           # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
           # without it).
           r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
