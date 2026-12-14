@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "note": "Hand-kept inputs for internal/docs/designs/rust-engine/status.md. Everything else on that page is computed from src/core/rust-engine/. Edit this file, then run: bun run build:rust-engine-status",
-  "as_of": "2026-12-12",
+  "as_of": "2026-12-14",
   "watched": [
     {
       "member": "executeRaw",
@@ -113,7 +113,7 @@
     "build": "v0.60.777.0 (d8eb3576)",
     "generated_at": "2026-11-27",
     "verdicts": "E1 FAIL, E2 FAIL, E3 FAIL; swap criterion 8 (speed) not_run",
-    "headline": "Rust answered 0 of 470 scored LongMemEval questions (every call refused readManagedModeRows) and passed 0 of 24 memory-verb cases; PGLite and Postgres passed 24 of 24; still the newest gate file in garrytan/gbrain-evals on 2026-12-12"
+    "headline": "Rust answered 0 of 470 scored LongMemEval questions (every call refused readManagedModeRows) and passed 0 of 24 memory-verb cases; PGLite and Postgres passed 24 of 24; still the newest on 2026-12-14"
   },
   "must_fix": [
     {

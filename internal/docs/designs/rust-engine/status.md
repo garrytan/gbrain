@@ -6,7 +6,7 @@ Generated page. Run `bun run build:rust-engine-status` after changing `src/core/
 [status-inputs.json](status-inputs.json); `bun run verify` fails when this page is stale. Why the port
 exists and when it stops: [thesis.md](thesis.md).
 
-Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-12. The member counts come from the tree this page was generated from.
+Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-14. The member counts come from the tree this page was generated from.
 
 ## BrainEngine members served
 
@@ -86,7 +86,7 @@ Capabilities with no member in the table, so never reported: `entity_identities`
 
 - File: `garrytan/gbrain-evals` `eval/results/engine-bench/eval-gates/v0.60.777.0/8e36959c52cf4f327d1a20f634cde2e20b9069ae.json` (FINAL, generated 2026-11-27, build v0.60.777.0 (d8eb3576))
 - Verdicts: E1 FAIL, E2 FAIL, E3 FAIL; swap criterion 8 (speed) not_run
-- Headline: Rust answered 0 of 470 scored LongMemEval questions (every call refused readManagedModeRows) and passed 0 of 24 memory-verb cases; PGLite and Postgres passed 24 of 24; still the newest gate file in garrytan/gbrain-evals on 2026-12-12
+- Headline: Rust answered 0 of 470 scored LongMemEval questions (every call refused readManagedModeRows) and passed 0 of 24 memory-verb cases; PGLite and Postgres passed 24 of 24; still the newest on 2026-12-14
 
 ## Open must-fix items
 
