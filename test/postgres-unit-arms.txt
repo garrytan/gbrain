@@ -586,6 +586,7 @@ test/hidden-citation-forced-cut.test.ts
 test/hidden-citation-hybrid-search.test.ts
 test/hidden-citation-image-op.serial.test.ts
 test/hidden-citation-inline-and-markers.test.ts
+test/hidden-citation-keyword-handle-rank.test.ts
 test/hidden-citation-keyword-handle-score.test.ts
 test/hidden-citation-keyword-recall.test.ts
 test/hidden-citation-known-as-of.test.ts

@@ -21,12 +21,13 @@ const keyOf = (row: SearchResult) => `${row.page_id}:${row.chunk_id}`;
 /**
  * `shown` with the score of every row re-read over its readable text: those whose text differs from `before`'s, or
  * every row with `all`. `handles`: the rows are those of the pages statement, so a page a slug handle of the query names
- * keeps its handle score (`1 + rank`) over the readable text (keyword-statement.ts). `rankQuery` is the query the statement ranked by (the caller's own `opts.rankQuery` wins, for
+ * keeps its handle score (`1 + rank`) over the readable text (keyword-statement.ts); a list names the handles a
+ * handle-pages read used instead of those the pages statement reads from the query. `rankQuery` is the query the statement ranked by (the caller's own `opts.rankQuery` wins, for
  * the CJK rule and the read alike). A re-read row with no finite replacement score (its chunk is gone) is dropped,
  * never shown with the score its hidden text earned. Rows keep their order unless a score changed, then they are
  * stably ordered by score.
  */
-export async function rescoreReadable(engine: BrainEngine, rankQuery: string, opts: SearchOpts, before: SearchResult[], shown: SearchResult[], all = false, handles = false): Promise<SearchResult[]> {
+export async function rescoreReadable(engine: BrainEngine, rankQuery: string, opts: SearchOpts, before: SearchResult[], shown: SearchResult[], all = false, handles: boolean | readonly string[] = false): Promise<SearchResult[]> {
   if (shown.length === 0) return shown;
   const was = new Map(before.map(row => [keyOf(row), row.chunk_text] as const));
   const query = opts.rankQuery ?? rankQuery;

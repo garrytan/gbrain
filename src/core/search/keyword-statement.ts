@@ -36,7 +36,7 @@ import type { KeywordWitness } from './keyword-witness-statement.ts';
 export { KEYWORD_COUNT_CAP };
 
 /** The chunks a `readable` window scores, and the text each is scored over (`handles`: see KeywordPageWindow). */
-export interface KeywordReadable { chunkIds: number[]; texts: string[]; handles?: boolean }
+export interface KeywordReadable { chunkIds: number[]; texts: string[]; handles?: boolean | readonly string[] }
 
 /** Where the keyword-mode page query resumes: after this (score, page_id). */
 export interface KeywordPageAfter { score: number; page_id: number }
@@ -45,7 +45,9 @@ export interface KeywordPageAfter { score: number; page_id: number }
  * `readable`: instead of the matching pages, score these chunks (`chunkIds[i]`) by the statement's own score expression
  * over `texts[i]` as their text, returning `{ chunk_id, score }` rows (search/keyword-rescore.ts: the text a remote caller can read).
  * With `handles`, a chunk of a page the query's slug handles name takes the handle score `(1 + rank) * factor` the pages
- * statement gives it (the chunk statements have no handle arm, so their rows are scored without it).
+ * statement gives it (the chunk statements have no handle arm, so their rows are scored without it). `true` takes the
+ * handles the pages statement reads from the query (slugHandles standalone); a list names the handles a handle-pages
+ * read used (search/keyword-identifier-probe.ts), so its rows are scored for the same pages.
  * `witness` and `matchTexts`: the hidden citation witness's reads instead (search/keyword-witness-statement.ts).
  */
 export interface KeywordPageWindow {
@@ -62,7 +64,7 @@ export function buildKeywordReadableScoreStatement(query: string, opts: SearchOp
   const vector = `(${lex(`COALESCE(cc.doc_comment, '')`, 'A')} || ${lex(`COALESCE(cc.symbol_name_qualified, '')`, 'A')} || ${lex('v.t', 'B')})`;
   const over = (expr: string) => expr.replaceAll('cc.search_vector', vector);
   const params: unknown[] = [m.params[0], readable.chunkIds, readable.texts];
-  const handles = readable.handles ? slugHandles(query, true) : null;
+  const handles = Array.isArray(readable.handles) ? readable.handles : readable.handles ? slugHandles(query, true) : null;
   // A page a slug handle names scores 1 + its rank, ahead of every text match (the handle arm of the pages statement), so the score over the readable text keeps that form.
   const score = handles
     ? `CASE WHEN ${handleMatchSql('p', `$${params.push(handles)}`)} THEN ((1 + ${over(m.rawRank)}) * ${m.factor})::float8 ELSE ${over(m.score)} END`

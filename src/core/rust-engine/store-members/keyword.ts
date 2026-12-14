@@ -262,7 +262,7 @@ export const searchKeywordPages: StoreMember<[query: string, opts: SearchOpts | 
 
 /**
  * `buildKeywordReadableScoreStatement`: the score of each given chunk id over its given text. The statement reads the
- * query, the phrase factor and the source factor (`source_boosts`, `detail`), and with `handles` the query's slug handles, and applies no filter, so every other
+ * query, the phrase factor and the source factor (`source_boosts`, `detail`), and with `handles` the query's slug handles (or the given list), and applies no filter, so every other
  * option, the page policy included, has no effect on it there and none here.
  */
 async function readableScores(brain: StoreBrain, query: string, opts: SearchOpts | undefined,
@@ -271,13 +271,16 @@ async function readableScores(brain: StoreBrain, query: string, opts: SearchOpts
   if (!Array.isArray(chunkIds) || !Array.isArray(texts) || chunkIds.length !== texts.length) refuseMember('searchKeywordPages', 'a readable whose chunk ids and texts are not lists of one length');
   if (chunkIds.some(id => typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0)) refuseMember('searchKeywordPages', 'a readable chunk id that is not a whole number');
   if (texts.some(text => typeof text !== 'string')) refuseMember('searchKeywordPages', 'a readable text that is not a string');
-  if (handles !== undefined && typeof handles !== 'boolean') refuseMember('searchKeywordPages', 'a readable handles flag that is not a boolean');
+  if (handles !== undefined && typeof handles !== 'boolean' && !(Array.isArray(handles) && handles.every(h => typeof h === 'string'))) {
+    refuseMember('searchKeywordPages', 'a readable handles value that is neither a boolean nor a list of strings');
+  }
   if (typeof query === 'string' && hasCJK(query)) return [];
   const options = await keywordOptions(brain, 'searchKeywordPages', query, { keywordPhrase: opts?.keywordPhrase, source_boosts: opts?.source_boosts, detail: opts?.detail });
   if (query.trim() === '') return [];
   options.readable = { chunkIds, texts };
-  // The pages statement's handle score (GBRA-108) over the readable text, for a page a slug handle of the query names.
-  options.handles = handles ? slugHandles(query, true) ?? [] : [];
+  // The pages statement's handle score (GBRA-108) over the readable text, for a page a slug handle of the query names
+  // (`true`) or of the given list (the handles a handle-pages read used).
+  options.handles = Array.isArray(handles) ? [...handles] : handles ? slugHandles(query, true) ?? [] : [];
   const rows: Record<string, unknown>[] = await storeCall({ member: 'searchKeywordPages' }, () => brain.searchKeywordPages(query, options));
   return rows.map(row => ({ chunk_id: Number(row.chunk_id), score: Number(row.score) }) as SearchResult);
 }

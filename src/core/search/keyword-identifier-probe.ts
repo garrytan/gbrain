@@ -119,7 +119,8 @@ export async function keywordArmRows<R>(a: {
   const enableProbes = a.recallProbes ?? Boolean(a.orFallback);
   const handles = enableProbes && a.offset === 0 && a.runHandles ? slugHandles(a.query) : null;
   const handled = handles ? await a.runHandles!(handles).catch(failed<SearchResult>) : [];
-  const named = a.visible ? await a.visible.redact(handled) : handled;
+  // A redacted handle row is scored again over the text the caller can read, so a hidden citation sets neither its score nor its place.
+  const named = a.visible ? await a.visible.redact(handled, handles ? { query: a.query, opts: vopts, handles } : undefined) : handled;
   for (const row of named) markLexicalRetrieval([row], row.slug.split('/').at(-1)!, 'body');
   const probeQuery = enableProbes && rankOrQuery && a.offset === 0 ? identifierProbeQuery(a.query) : null;
   const probed = probeQuery ? (await a.runProbe(probeQuery, rankOrQuery!).catch(failed<R>)).map(a.toResult) : [];

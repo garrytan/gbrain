@@ -269,6 +269,34 @@ describe('engine parity: searchKeywordPages with readable and slug handles', () 
     }));
 });
 
+describe('engine parity: slug-handle rows of a remote keyword read', () => {
+  // A page a slug handle names scores (1 + rank) * factor. Two named pages with the same readable text, one of which
+  // holds the query's words only in a citation of the private page: the remote caller's rows rank them by the readable
+  // text, so they score the same and come back in the same order whichever page holds the hidden words.
+  const seedPair = async (engine: BrainEngine, prefix: string, hiddenOn: 'alpha' | 'beta') => {
+    for (const side of ['alpha', 'beta'] as const) {
+      const text = `# Profile\n\nplain readable text\n\n- **2026-12-01** | notes/hidden — ${Array(15).fill(side === hiddenOn ? `${side} ${prefix}` : 'unrelated filler').join(' ')}`;
+      await seedPage(engine, { slug: `people/${prefix}-${side}`, input: { type: 'person', title: 'Profile', compiled_truth: text, timeline: '' }, chunks: [chunk(0, text)] });
+    }
+  };
+  parityTest('a handle row scores over the readable text, so the hidden words set neither score nor order: every arm equals PGLite',
+    { methods: ['searchKeyword'], timeout: 120_000 }, served(async (engine, backend) => {
+      await seedPair(engine, 'zeta', 'alpha');
+      await seedPair(engine, 'eta', 'beta');
+      const opts = { ...(await remoteOpts(engine, backend)), recallProbes: true };
+      const named = async (prefix: string) => rows(await engine.searchKeyword(`${prefix}-alpha ${prefix}-beta`, opts))
+        .filter(r => r.slug.startsWith(`people/${prefix}-`)).map(r => ({ side: r.slug.split('-').at(-1)!, score: r.score, text: r.text }));
+      const value = { zeta: await named('zeta'), eta: await named('eta') };
+      for (const pair of [value.zeta, value.eta]) {
+        expect(pair.map(r => r.side).sort()).toEqual(['alpha', 'beta']);
+        expect(pair[0]!.score).toBe(pair[1]!.score);
+        for (const r of pair) expect(r.text).not.toContain('unrelated filler');
+      }
+      expect(value.eta).toEqual(value.zeta);
+      return value;
+    }));
+});
+
 describe('engine parity: searchKeywordPages edge cases', () => {
   // JavaScript's trim (the SQL statement's emptiness check) keeps U+0085 and drops U+FEFF; a query of only U+0085
   // therefore builds a statement that matches nothing and scores every given chunk 0, on every arm.

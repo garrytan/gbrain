@@ -28,8 +28,12 @@ export interface VisibleKeyword {
   strict(query: string, rows: SearchResult[], opts: SearchOpts, window: { limit: number; offset: number }): Promise<SearchResult[]>;
   /** Rows of a retry, probe or fill statement that matched `matchQuery`: those the caller can see matching it, redacted. */
   rows(matchQuery: string, rows: SearchResult[], opts: SearchOpts, rankQuery?: string): Promise<SearchResult[]>;
-  /** Rows of an arm with no keyword statement behind them (vector, slug handle): redacted, none dropped. */
-  redact(rows: SearchResult[]): Promise<SearchResult[]>;
+  /**
+   * Rows of an arm with no keyword statement to witness them (vector, slug handle): redacted, none dropped. `handles`: the
+   * rows are a handle-pages read for `query` under `opts` naming these handles, so each redacted row's handle score
+   * (`1 + rank`) is read again over its readable text (keyword-rescore.ts), never kept from the hidden text.
+   */
+  redact(rows: SearchResult[], handles?: { query: string; opts: SearchOpts; handles: readonly string[] }): Promise<SearchResult[]>;
 }
 
 export function visibleKeywordFor(ctx: OperationContext): { visibleKeyword?: VisibleKeyword } {
@@ -61,7 +65,15 @@ export function visibleKeywordFor(ctx: OperationContext): { visibleKeyword?: Vis
         const plain = plainKeywordOpts(opts);
         return rescoreReadable(ctx.engine, rankQuery, plain, rows, await witness(matchQuery, plain, rows));
       },
-      redact: rows => withoutHiddenCitationHits(ctx, undefined, rows),
+      async redact(rows, handles) {
+        const shown = await withoutHiddenCitationHits(ctx, undefined, rows);
+        if (!handles) return shown;
+        // The handle-pages statement ranks by the query itself, never by the caller's rankQuery, and orders by score, then page id:
+        // the rows are put in that order again, so a tie the readable scores make is not broken by the order the hidden text gave.
+        const { rankQuery: _rank, ...plain } = plainKeywordOpts(handles.opts);
+        const rescored = await rescoreReadable(ctx.engine, handles.query, plain, rows, shown, false, handles.handles);
+        return [...rescored].sort((x, y) => y.score - x.score || Number(x.page_id) - Number(y.page_id));
+      },
     },
   };
 }
