@@ -350,6 +350,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'hasSharedSkillPack',
   'resolveChainAnchorRows',
   'hasCoveringFactWithdrawal',
+  'listFactWithdrawalDates',
+  'hasWithdrawnFenceClaim',
   'readSourceWriteRow',
   'listUnattributedFacts',
   'listFenceRetireCandidates',

@@ -380,8 +380,9 @@ export const FAMILIES: Record<string, readonly string[]> = {
   config: ['readStoredConfigValue', 'getConfig', 'setConfig', 'unsetConfig', 'listConfigKeys', 'getAllConfig', 'getConfigValues'],
   // withdrawal_pages: the page statements a fact withdrawal runs on the pages that carry the claim
   withdrawal_pages: ['listSegmentedPages', 'invalidateWithdrawnPages'],
-  // withdrawal_fence: the withdrawal check a prepared import runs on a malformed facts fence
-  withdrawal_fence: ['hasWithdrawnFenceClaim'],
+  // withdrawal_fence: the withdrawal check a prepared import runs on a malformed facts fence, and the dates it strikes
+  // withdrawn rows with
+  withdrawal_fence: ['hasWithdrawnFenceClaim', 'listFactWithdrawalDates'],
   import_guards: ['setWriteContext', 'beginSnapshotRead', 'ownsSchemaTables', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'readLocalWriterRow', 'insertLocalWriterRow',
     'readTransactionSettings', 'applyTransactionSettings', 'readLedgerSource', 'isFolderRestricted'],
   cycle_locks: ['releasePageEmbeddingLease', 'renewPageEmbeddingLease', 'takePageEmbeddingLease', 'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale'],

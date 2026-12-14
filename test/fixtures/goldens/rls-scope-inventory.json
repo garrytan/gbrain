@@ -4501,6 +4501,7 @@
         "listFactIdsBySourcePrefix": "none",
         "listFactProvenance": "none",
         "listFactQuotedPageMatches": "none",
+        "listFactWithdrawalDates": "none",
         "listFactsAboveWriter": "none",
         "listFactsByEntity": "none",
         "listFactsBySession": "none",

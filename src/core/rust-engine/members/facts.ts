@@ -127,6 +127,8 @@ export const FACTS_MEMBERS = {
   continueDerivationSweep: 'pages',
   relationExists: 'pages',
   hasCoveringFactWithdrawal: 'facts',
+  listFactWithdrawalDates: 'facts',
+  hasWithdrawnFenceClaim: 'facts',
   listUnattributedFacts: 'facts',
   listFenceRetireCandidates: 'facts',
   listDerivationClaimForms: 'facts',
