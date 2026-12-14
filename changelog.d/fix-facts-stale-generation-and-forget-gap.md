@@ -7,6 +7,7 @@
 - A supersession or retirement that loses to another forget of the same fact while a reconcile runs now returns `already_expired` and leaves the winner's strike alone. Both calls used to report success, and the page's facts table showed the row struck twice with two different markers.
 - When a database-only supersession or retirement cannot take the page lock to confirm its expiry, it now fails with the lock error instead of reporting success. A reconcile in that window could have reactivated the fact. A database-only withdrawal still succeeds, because the withdrawal record keeps the fact expired, and its result now warns that the page's stored body was not struck.
 - A superseded fact whose replacement link a reconcile cleared while the forget was still writing the page is linked to its replacement again.
+- A fact superseded by a fact on another page keeps its link to the replacement when the page's facts are reconciled again. The reconcile used to read forget's bare `superseded` marker as no link and clear it. Removing the marker or the strike still clears the link.
 - A conversation claim that a partial extraction marked private, on a page where no copy of the claim was stored yet, can no longer be published as public by an older extraction that finishes after it. The partial run now keeps an expired private history row for the claim.
 
 <!-- behavior-change: facts_race_fixes_11568 -->
