@@ -2,6 +2,7 @@
 import type { PageKind } from '../types.ts';
 import type * as FactsPurgeSql from '../engine-sql/facts-purge.ts';
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
+import type * as CrossEntitySql from '../engine-sql/cross-entity-duplicate.ts';
 import type * as Sql72 from '../engine-sql/part7b-72.ts';
 import type { OrphanedFenceHoldFilter, OrphanedFenceHoldRow } from '../engine-sql/fence-holds.ts';
 import type { GenerationRowKey } from '../engine-sql/derived-generations.ts';
@@ -16,6 +17,8 @@ export interface Part7b72Members {
   hasBodylessPageVersion(sourceId: string, slug: string): Promise<boolean>;
   hasTakeClaim(pageId: number, claim: string): Promise<boolean>;
   listCaptureDuplicateCandidates(opts: { sourceId: string; visibilities: string[]; fact: string; attributedTo: string | null; replacingPage: string | null; scanLimit: number }): Promise<FactsTrustSql.CaptureDuplicateCandidateRow[]>;
+  /** The exact candidates of remember's cross-entity duplicate notice: active same-fingerprint facts of another entity, newest id first, at most 50 (facts/cross-entity-duplicate.ts). */
+  findCrossEntityExactCandidates(q: CrossEntitySql.CrossEntityExactQuery): Promise<CrossEntitySql.CrossEntityCandidateRow[]>;
   listFactsFromQuotedPages(opts: Parameters<typeof FactsTrustSql.listFactsFromQuotedPages>[1]): Promise<number[]>;
   listFenceFactRowNums(sourceId: string, slug: string): Promise<number[]>;
   listFenceRowClaims(sourceId: string, slug: string): Promise<Sql72.FenceRowClaim[]>;

@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1517/1699
+# covered: 1518/1700
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -293,6 +293,7 @@
 # withdrawal_pages: 0/2
 # withdrawal_fence: 2/2
 # fence_append_trust: 2/2
+# cross_entity_duplicate: 1/1
 # import_guards: 10/12
 # cycle_locks: 6/9
 # catalog: 3/3
@@ -1433,7 +1434,7 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	121	no	yes	yes	serves
+transaction	lifecycle	yes	122	no	yes	yes	serves
 transactionDirect	lifecycle	yes	3	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -1683,10 +1684,10 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	80	yes	yes	yes	serves
-insertFacts	facts	yes	98	no	yes	yes	serves
+insertFact	facts	yes	82	yes	yes	yes	serves
+insertFacts	facts	yes	99	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
-expireFact	facts	yes	31	no	yes	yes	serves
+expireFact	facts	yes	32	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	5	no	yes	yes	serves
@@ -1746,6 +1747,7 @@ hasWithdrawnFenceClaim	withdrawal_fence	yes	1	no	yes	yes	serves
 listFactWithdrawalDates	withdrawal_fence	yes	1	no	yes	yes	serves
 readPageTrustForFenceAppend	fence_append_trust	yes	2	no	yes	yes	serves
 restorePageTrust	fence_append_trust	yes	2	no	yes	yes	serves
+findCrossEntityExactCandidates	cross_entity_duplicate	yes	2	no	yes	yes	serves
 ownsSchemaTables	import_guards	no	0	no	-	-	-
 readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
@@ -1753,7 +1755,7 @@ readPersistenceBrainId	import_guards	yes	6	no	yes	yes	serves
 readLocalWriterRow	import_guards	yes	4	no	yes	yes	serves
 insertLocalWriterRow	import_guards	yes	5	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	8	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	37	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	38	no	yes	yes	serves
 readLedgerSource	import_guards	yes	15	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-

@@ -52,7 +52,7 @@ fn reached(read: &dyn KvRead, row: &FactRecord, subject: &str) -> Result<bool> {
 }
 
 /// `factWithdrawalSubjectSql`: the ledger subject of a withdrawal of `row`.
-fn withdrawal_subject(read: &dyn KvRead, row: &FactRecord) -> Result<String> {
+pub(crate) fn withdrawal_subject(read: &dyn KvRead, row: &FactRecord) -> Result<String> {
     Ok(if row.on_owned_memory_page() {
         row.source_markdown_slug.clone().unwrap_or_default()
     } else if unbacked(read, row)? {

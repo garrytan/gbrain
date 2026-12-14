@@ -19,17 +19,16 @@
  *   recommends a `forget(id)` that would expire both copies.
  */
 import type { BrainEngine } from '../engine.ts';
-import { factWithdrawalSubjectSql, memberFactAdmitSql, onOwnedMemoryPageSql, withdrawalCoversFactSql } from '../access/member-facts.ts';
+import { factWithdrawalSubjectSql } from '../access/member-facts.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { normalizeSlugPrefix, slugUnderBoundPrefixes } from '../ops/context.ts';
 import {
-  privateEntityFilterForCaller,
-  privateFactFilterForReader,
-  remoteProvenanceFloorSql,
-  resolveExcludePrivatePages,
-  worldOnlyFacts,
-} from '../search/private-visibility.ts';
+  buildVisibilityClause,
+  type CrossEntityCandidateRow as CandidateRow,
+  NOT_WITHDRAWN_SQL,
+  SAVED_ROW_ACTIVE_SQL,
+} from '../engine-sql/cross-entity-duplicate.ts';
+import { slugUnderBoundPrefixes } from '../ops/context.ts';
+import { resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { parseEmbedding } from '../utils.ts';
 import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
@@ -58,19 +57,7 @@ export interface CrossEntityDuplicateLookupOpts {
   eligibility?: ReadEligibility;
 }
 
-interface CandidateRow {
-  id: number | string;
-  entity_slug: string | null;
-  source_markdown_slug: string | null;
-  fact: string;
-  dimension: string | null;
-  valid_until: Date | string | null;
-  withdrawal_covers_survivor?: boolean;
-  embedding?: unknown;
-}
-
 const MAX_MATCHES = 5;
-const EXACT_CANDIDATE_LIMIT = 50;
 const SEMANTIC_CANDIDATE_LIMIT = 20;
 
 function meaningfulOperators(text: string): string {
@@ -85,74 +72,6 @@ function allowedByPrefixes(row: { entity_slug: string | null; source_markdown_sl
   return true;
 }
 
-function buildSlugPrefixClause(prefixes: readonly string[] | null | undefined, nextParam: number): { sql: string; params: unknown[] } {
-  if (!prefixes) return { sql: '', params: [] };
-  const normalized = prefixes.map(normalizeSlugPrefix).filter(p => p !== '');
-  if (normalized.length === 0) return { sql: 'AND FALSE', params: [] };
-  const p = `$${nextParam}::text[]`;
-  const matchCol = (col: string) =>
-    `(${col} IS NULL OR EXISTS (SELECT 1 FROM unnest(${p}) pfx WHERE (right(pfx, 1) = '/' AND starts_with(lower(${col}), pfx)) OR (right(pfx, 1) != '/' AND (lower(${col}) = pfx OR starts_with(lower(${col}), pfx || '/')))))`;
-  return { sql: `AND ${matchCol('f.entity_slug')} AND ${matchCol('f.source_markdown_slug')}`, params: [normalized] };
-}
-
-function buildVisibilityClause(opts: {
-  remote: boolean;
-  visibility: 'world' | 'private';
-  memberPageSlug: string | null;
-  excludePrivate: boolean;
-  slugPrefixes: readonly string[] | null | undefined;
-  eligibility: ReadEligibility | undefined;
-  nextParam: number;
-}): { sql: string; params: unknown[] } {
-  const parts: string[] = [`AND ${projectionEligibleSql('facts', 'f', opts.eligibility)}`];
-  const params: unknown[] = [];
-  let paramIdx = opts.nextParam;
-
-  if (opts.memberPageSlug) {
-    // Member-page saves enforce live page readers/folder policy (memberFactAdmitSql) plus entity-page restrictions.
-    parts.push(`AND f.source_markdown_slug = $${paramIdx++}`);
-    params.push(opts.memberPageSlug);
-    if (opts.remote) {
-      parts.push(`AND ${memberFactAdmitSql('f')}`);
-      parts.push(`AND ${privateEntityFilterForCaller('f', true)}`);
-    }
-  } else {
-    parts.push(`AND NOT ${onOwnedMemoryPageSql('f')}`);
-    if (opts.remote) {
-      parts.push("AND f.visibility = 'world'");
-      parts.push(`AND ${privateFactFilterForReader('f', true)}`);
-      if (opts.excludePrivate) parts.push(`AND ${remoteProvenanceFloorSql('f')}`);
-    } else if (opts.visibility === 'world') {
-      parts.push("AND f.visibility = 'world'");
-    } else {
-      parts.push("AND f.visibility IN ('world', 'private')");
-    }
-  }
-
-  const pfx = buildSlugPrefixClause(opts.slugPrefixes, paramIdx);
-  if (pfx.sql) {
-    parts.push(pfx.sql);
-    params.push(...pfx.params);
-  }
-  return { sql: parts.join(' '), params };
-}
-
-const NOT_WITHDRAWN_SQL = `NOT EXISTS (
-  SELECT 1 FROM fact_withdrawals w
-  WHERE w.source_id = f.source_id AND w.visibility = f.visibility
-    AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v1(f.fact))
-    AND ${withdrawalCoversFactSql('w', 'f')}
-)`;
-
-const SAVED_ROW_ACTIVE_SQL = `EXISTS (
-  SELECT 1 FROM facts sf
-  WHERE sf.id = $2
-    AND sf.source_id = $1
-    AND sf.expired_at IS NULL
-    AND sf.superseded_by IS NULL
-    AND (sf.valid_until IS NULL OR sf.valid_until > now())
-)`;
-
 export async function findCrossEntityDuplicates(
   engine: BrainEngine,
   opts: CrossEntityDuplicateLookupOpts,
@@ -163,16 +82,6 @@ export async function findCrossEntityDuplicates(
   try {
     const excludePrivate = opts.remote ? await resolveExcludePrivatePages(engine, true) : false;
     const memberPageSlug = opts.memberPageSlug ?? null;
-    const visExact = buildVisibilityClause({
-      remote: opts.remote,
-      visibility: opts.visibility,
-      memberPageSlug,
-      excludePrivate,
-      slugPrefixes: opts.slugPrefixes,
-      eligibility: opts.eligibility,
-      nextParam: 6,
-    });
-
     const slotScope = {
       sourceId: opts.sourceId,
       worldOnly: opts.remote ? worldOnlyFacts(true) : opts.visibility === 'world',
@@ -181,29 +90,19 @@ export async function findCrossEntityDuplicates(
       suppressFlagged: opts.eligibility?.suppressFlagged,
     };
 
-    const exactRows = await engine.executeRaw<CandidateRow>(
-      `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until,
-              ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
-                SELECT 1 FROM facts sf
-                WHERE sf.id = $2 AND sf.source_id = $1
-                  AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
-              )) AS withdrawal_covers_survivor
-       FROM facts f
-       WHERE f.source_id = $1
-         AND f.id != $2
-         AND ${SAVED_ROW_ACTIVE_SQL}
-         AND f.entity_slug IS DISTINCT FROM $3
-         AND f.expired_at IS NULL
-         AND f.superseded_by IS NULL
-         AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND gbrain_fact_fingerprint(f.fact) = gbrain_fact_fingerprint($4)
-         AND f.source != ALL($5::text[])
-         AND ${NOT_WITHDRAWN_SQL}
-         ${visExact.sql}
-       ORDER BY f.id DESC
-       LIMIT ${EXACT_CANDIDATE_LIMIT}`,
-      [opts.sourceId, opts.savedId, opts.entitySlug, trimmed, [...AUDIT_ROW_SOURCES], ...visExact.params],
-    );
+    // The exact candidates: a typed member (engine-sql/cross-entity-duplicate.ts), so a Rust brain answers too.
+    const exactRows = await engine.findCrossEntityExactCandidates({
+      sourceId: opts.sourceId,
+      savedId: opts.savedId,
+      fact: trimmed,
+      entitySlug: opts.entitySlug,
+      visibility: opts.visibility,
+      remote: opts.remote,
+      excludePrivate,
+      memberPageSlug,
+      slugPrefixes: opts.slugPrefixes,
+      eligibility: opts.eligibility,
+    });
 
     const matches: CrossEntityDuplicateMatch[] = [];
     const seen = new Set<number>();

@@ -87,6 +87,7 @@ export const LEDGER_MEMBERS = {
   listPageTrustTiersByKey: 'pages',
   lockLivePagesByKey: 'pages',
   readPageTrustForFenceAppend: 'pages',
+  findCrossEntityExactCandidates: 'facts',
   restorePageTrust: 'pages',
   listValidTimeIdentities: 'pages',
   pickValidTimeEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'

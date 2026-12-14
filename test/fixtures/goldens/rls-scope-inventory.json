@@ -4283,6 +4283,7 @@
         "findAnomalies": "none",
         "findByTitleFuzzy": "none",
         "findCandidateDuplicates": "none",
+        "findCrossEntityExactCandidates": "none",
         "findDuplicatePage": "direct",
         "findDuplicatePages": "direct",
         "findExactBasenameCandidates": "none",

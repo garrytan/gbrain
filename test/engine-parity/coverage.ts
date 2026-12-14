@@ -387,6 +387,8 @@ export const FAMILIES: Record<string, readonly string[]> = {
   withdrawal_fence: ['hasWithdrawnFenceClaim', 'listFactWithdrawalDates'],
   // fence_append_trust: the page tier read and restore a fence append keeps the page tier with (trust/fence-append.ts)
   fence_append_trust: ['readPageTrustForFenceAppend', 'restorePageTrust'],
+  // cross_entity_duplicate: the exact candidates remember's cross-entity duplicate notice names (facts/cross-entity-duplicate.ts)
+  cross_entity_duplicate: ['findCrossEntityExactCandidates'],
   import_guards: ['setWriteContext', 'beginSnapshotRead', 'ownsSchemaTables', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'readLocalWriterRow', 'insertLocalWriterRow',
     'readTransactionSettings', 'applyTransactionSettings', 'readLedgerSource', 'isFolderRestricted'],
   cycle_locks: ['releasePageEmbeddingLease', 'renewPageEmbeddingLease', 'takePageEmbeddingLease', 'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale'],

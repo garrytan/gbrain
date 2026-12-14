@@ -353,6 +353,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listFactWithdrawalDates',
   'hasWithdrawnFenceClaim',
   'readPageTrustForFenceAppend',
+  'findCrossEntityExactCandidates',
   'readSourceWriteRow',
   'listUnattributedFacts',
   'listFenceRetireCandidates',

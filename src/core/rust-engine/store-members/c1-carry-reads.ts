@@ -14,10 +14,13 @@ import type { UnsealedPageScope } from '../../engine-sql/chunk-reads.ts';
 import type { HeldFenceCellKey, HeldFenceCellRow } from '../../engine-sql/cli-reads-ops.ts';
 import type { ImportedPageSeal } from '../../engine-sql/write-guards.ts';
 import type { OwnerOnlyTriggerState } from '../../access/owner-only-marks.ts';
+import type { CrossEntityCandidateRow, CrossEntityExactQuery } from '../../engine-sql/cross-entity-duplicate.ts';
 import { TrustFloorError } from '../../engine-errors.ts';
+import { normalizeSlugPrefix } from '../../ops/context.ts';
+import { isTrustTier } from '../../trust/tier.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
-import { storeCall, takeOptions, type StoreMember } from './common.ts';
+import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { heldCaller } from './c1-carry-common.ts';
 
 /** The case-sensitive alias rows of the aliases in the sources, by source, slug, alias. */
@@ -95,4 +98,25 @@ export const listHeldFenceCells: StoreMember<[keys: readonly HeldFenceCellKey[]]
   const input = { keys, ...(await heldCaller(brain, 'listHeldFenceCells')) };
   const rows = await storeCall({ member: 'listHeldFenceCells' }, () => brain.listHeldFenceCells(input)) as HeldFenceCellRow[];
   return rows.map((row) => ({ ...row, row_num: Number(row.row_num) }));
+};
+
+/**
+ * The exact candidates of `remember`'s cross-entity duplicate notice (engine-sql/cross-entity-duplicate.ts), from the
+ * store's facts (rust/crates/gbrain-store/src/facts/cross_entity.rs `list_cross_entity_exact_candidates`), newest id
+ * first, at most 50. The store serves a local caller's shapes: world or private visibility, a member page, slug
+ * prefixes and the read eligibility. A remote caller's shape (member admission, private-entity filter, remote floor)
+ * refuses here by name: no C1 path reaches it (owner-ipc/client.ts refuses a remote write before it is sent).
+ */
+export const findCrossEntityExactCandidates: StoreMember<[q: CrossEntityExactQuery], CrossEntityCandidateRow[]> = async (brain, q) => {
+  if (q.remote) refuseMember('findCrossEntityExactCandidates', 'a remote caller');
+  const floor = q.eligibility?.floor;
+  if (floor && !isTrustTier(floor)) throw new TrustFloorError(floor);
+  const prefixes = q.slugPrefixes ? q.slugPrefixes.map(normalizeSlugPrefix).filter(p => p !== '') : null;
+  const rows: Array<CrossEntityCandidateRow & { id: number; valid_until: string | null }> = await storeCall(
+    { member: 'findCrossEntityExactCandidates' }, () => brain.listCrossEntityExactCandidates({
+      sourceId: q.sourceId, savedId: q.savedId, entitySlug: q.entitySlug, fact: q.fact, visibility: q.visibility,
+      memberPageSlug: q.memberPageSlug || null, slugPrefixes: prefixes, minTrust: floor ?? null,
+      suppressFlagged: q.eligibility?.suppressFlagged === true,
+    }));
+  return rows.map(r => ({ ...r, id: Number(r.id), valid_until: r.valid_until === null ? null : new Date(r.valid_until) }));
 };
