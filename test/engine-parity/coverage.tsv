@@ -683,7 +683,7 @@ probeTargetRows	c1a_page_delivery	yes	2	no	yes	yes	serves
 readWindowChunk	c1a_page_delivery	yes	1	no	yes	yes	serves
 countPageChunks	c1a_page_delivery	yes	1	no	yes	yes	serves
 readStoredSlugSpellings	c1a_page_delivery	yes	2	no	yes	yes	serves
-readRetirementHop	c1a_page_delivery	yes	5	no	yes	yes	serves
+readRetirementHop	c1a_page_delivery	yes	6	no	yes	yes	serves
 countEmbeddingHeldPages	c1a_readiness	yes	4	no	yes	yes	serves
 countPendingProjectionPages	c1a_readiness	yes	2	no	yes	yes	serves
 projectionRebuildProgress	c1a_readiness	yes	1	no	yes	yes	serves
@@ -968,7 +968,7 @@ readIdentitySiblingCandidates	sibling_reads_direct	yes	2	no	yes	yes	serves
 findExactSlug	sibling_reads_direct	yes	5	no	yes	yes	serves
 findExactBasenameCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
 readLiveSlugs	entity_resolver_reads	yes	2	no	yes	yes	serves
-readPrefixCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
+readPrefixCandidates	entity_resolver_reads	yes	3	no	yes	yes	serves
 readPrefixDirs	entity_resolver_reads	yes	2	no	yes	yes	serves
 readPrefixTitleMatches	entity_resolver_reads	yes	2	no	yes	yes	serves
 findFuzzyEntityCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
@@ -1440,7 +1440,7 @@ getPage	pages	yes	130	yes	yes	yes	serves
 readPageSnapshot	pages	yes	40	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	592	yes	yes	yes	serves
+putPage	pages	yes	593	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1726,7 +1726,7 @@ updateSlug	sync_aliases	yes	26	no	yes	yes	serves
 rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
-resolveAliases	sync_aliases	yes	16	no	yes	yes	serves
+resolveAliases	sync_aliases	yes	17	no	yes	yes	serves
 setPageAliases	sync_aliases	yes	22	no	yes	yes	serves
 replaceDerivedAliases	sync_aliases	yes	11	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves

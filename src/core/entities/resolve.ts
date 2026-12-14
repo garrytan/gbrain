@@ -33,6 +33,7 @@ const siblingCanonical: typeof import('../mentions/siblings.ts').siblingCanonica
 import { isMissingSchemaObject, normalizeSlug } from '../utils.ts';
 import { privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
+import { isRustEngineKind } from '../sql-engine-kind.ts';
 import { BASENAME_DIRS, PREFIX_EXPANSION_DIRS } from './basename-dirs.ts';
 
 /**
@@ -485,6 +486,16 @@ function fallbackResult(trimmed: string): ResolveResult | null {
   return slug ? { slug, source: 'fallback_slugify' } : null;
 }
 
+/** The live pages of the source at `slugs` that `privacy` lets the reader see, retired or not, each once, in no set order. */
+async function livePagesByHop(engine: BrainEngine, source_id: string, slugs: string[], privacy: RetirementPrivacy): Promise<Array<{ slug: string; type: string | null }>> {
+  const out: Array<{ slug: string; type: string | null }> = [];
+  for (const slug of new Set(slugs)) {
+    const row = await engine.readRetirementHop(source_id, slug, privacy);
+    if (row) out.push({ slug: row.slug, type: row.type });
+  }
+  return out;
+}
+
 /**
  * How a strict reference resolution found its page. `basename` is the
  * unique-slug-basename arm and `same_name` the trigram arm restricted to
@@ -523,11 +534,15 @@ export async function resolveStrictEntityReference(
   if (!trimmed) return { slug: null, miss: 'no_page' };
   const retirementPrivacy: RetirementPrivacy = opts.excludePrivate ? (opts.forCaller ? 'caller' : 'floor') : 'none';
   const privacy = opts.excludePrivate ? `AND ${opts.forCaller ? privatePagesFilterForCaller('p') : remoteReadFloorSql('p')}` : '';
-  const live = async (slugs: string[]) => slugs.length === 0 ? [] : engine.executeRaw<{ slug: string; type: string | null }>(
-    `SELECT p.slug, p.type FROM pages p
+  // A Rust brain has no raw SQL, so it reads each slug through the typed retirement hop, which applies the same page
+  // policy (none, the caller's page policy or the remote read floor). PGLite and Postgres keep their one statement.
+  const live = async (slugs: string[]) => slugs.length === 0 ? [] : isRustEngineKind(engine.kind)
+    ? livePagesByHop(engine, source_id, slugs, retirementPrivacy)
+    : engine.executeRaw<{ slug: string; type: string | null }>(
+      `SELECT p.slug, p.type FROM pages p
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) ${privacy}`,
-    [source_id, [...new Set(slugs)]],
-  );
+      [source_id, [...new Set(slugs)]],
+    );
   // The source pack's linkable entity types (accounts, CRM records, ...) are fact entities too.
   let linkable: Set<string> | null = null;
   const isEntity = async (r: { slug: string; type: string | null }) => {
