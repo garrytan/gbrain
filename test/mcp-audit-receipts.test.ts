@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -251,10 +251,14 @@ describe('async-batched relay_audit sink and MCP non-exposure', () => {
           latency_ms: i + 1,
         });
       }
-      await sqliteSink.close();
+      await sqliteSink.flush();
       if (process.platform !== 'win32') {
         expect(statSync(sqlitePath).mode & 0o777).toBe(0o600);
+        for (const sidecar of [`${sqlitePath}-wal`, `${sqlitePath}-shm`]) {
+          if (existsSync(sidecar)) expect(statSync(sidecar).mode & 0o777).toBe(0o600);
+        }
       }
+      await sqliteSink.close();
       const db = new Database(sqlitePath, { readonly: true });
       try {
         const mode = db.query('PRAGMA journal_mode').get() as { journal_mode: string };
@@ -278,5 +282,66 @@ describe('async-batched relay_audit sink and MCP non-exposure', () => {
     expect(isRelayAuditToolName('get_relay_audit')).toBe(true);
     expect(isRelayAuditToolName('query_relay_audit')).toBe(true);
     expect(isRelayAuditToolName('get_page')).toBe(false);
+  });
+
+  test('concurrent close() calls await full drain, post-close record increments dropped, and throwing onError never crashes drain', async () => {
+    let writerClosed = false;
+    let writtenCount = 0;
+    let firstBatch = true;
+    const sink = createRelayAuditSink({
+      maxBatchSize: 2,
+      flushIntervalMs: 5000,
+      writer: {
+        async writeBatch(records) {
+          await Bun.sleep(20);
+          if (firstBatch) {
+            firstBatch = false;
+            throw new Error('transient writer failure');
+          }
+          writtenCount += records.length;
+        },
+        async close() {
+          await Bun.sleep(10);
+          writerClosed = true;
+        },
+      },
+      onError() {
+        throw new Error('observer boom');
+      },
+    });
+    for (let i = 0; i < 4; i++) {
+      sink.record({
+        namespace_id: 'a'.repeat(32),
+        agent_id: 'worker-drain',
+        grant_id: 'b'.repeat(32),
+        token_sha256: 'c'.repeat(64),
+        tool: 'get_page',
+        outcome: 'allow',
+        code: 'OK',
+        latency_ms: i,
+      });
+    }
+    const [c1, c2] = [sink.close(), sink.close()];
+    let c2ResolvedEarly = false;
+    void c2.then(() => {
+      if (!writerClosed) c2ResolvedEarly = true;
+    });
+    await Promise.all([c1, c2]);
+    expect(writerClosed).toBe(true);
+    expect(c2ResolvedEarly).toBe(false);
+    expect(writtenCount).toBe(2);
+    expect(sink.stats().errors).toBe(1);
+    const beforeDrop = sink.stats().dropped;
+    expect(sink.record({
+      namespace_id: 'a'.repeat(32),
+      agent_id: 'worker-drain',
+      grant_id: 'b'.repeat(32),
+      token_sha256: 'c'.repeat(64),
+      tool: 'get_page',
+      outcome: 'allow',
+      code: 'OK',
+      latency_ms: 1,
+    })).toBe(false);
+    expect(sink.stats().dropped).toBe(beforeDrop + 1);
   });
 });

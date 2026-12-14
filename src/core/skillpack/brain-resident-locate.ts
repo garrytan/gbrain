@@ -23,6 +23,7 @@ import { loadSkillpackManifest } from './manifest-v1.ts';
 import { loadState, findEntry } from './state.ts';
 import { MAX_SKILL_MD_BYTES, loadConfinedHardeningDocs } from '../skill-catalog.ts';
 import { parseSkillFrontmatter } from '../skill-frontmatter.ts';
+import { currentScopedGrant, matchesScopedSkillId } from '../../mcp/scope-middleware.ts';
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
 import { opError, type OperationContext } from '../operations.ts';
@@ -145,6 +146,11 @@ export async function loadResidentPacksForServer(ctx: OperationContext): Promise
       const stateEntry = findEntry(state, manifest.name);
       const remoteUrl = (src.config as Record<string, unknown>)?.remote_url as string | undefined;
 
+      const scopedSkills = currentScopedGrant()?.allowed_skill_ids;
+      const filteredSkills = manifest.skills
+        .map((s) => ({ name: s.replace(/^skills\//, ''), description: readSkillDescription(localPath, s) }))
+        .filter((sk) => scopedSkills === undefined || matchesScopedSkillId({ source_id: src.id, pack_id: manifest.name, name: sk.name }, scopedSkills));
+      if (scopedSkills !== undefined && filteredSkills.length === 0) continue;
       packs.push({
         source_id: src.id,
         name: manifest.name,
@@ -152,10 +158,7 @@ export async function loadResidentPacksForServer(ctx: OperationContext): Promise
         schema_pack: wantSchema,
         active_schema_pack: active,
         schema_pack_match: wantSchema === null ? null : wantSchema === active,
-        skills: manifest.skills.map((s) => ({
-          name: s.replace(/^skills\//, ''),
-          description: readSkillDescription(localPath, s),
-        })),
+        skills: filteredSkills,
         scaffold_spec: remoteUrl && remoteUrl.length > 0 ? remoteUrl : null,
         installed: !!stateEntry && stateEntry.version === manifest.version,
       });
@@ -201,6 +204,10 @@ export async function getResidentSkillDetail(
   }
   // Respect source scoping: a scoped caller can only reach its own sources.
   const scope = sourceScopeOpts(ctx);
+  const scopedSkills = currentScopedGrant()?.allowed_skill_ids;
+  if (scopedSkills !== undefined && !matchesScopedSkillId({ source_id: sourceId, name }, scopedSkills)) {
+    throw opError('permission_denied', `Skill ${name} is outside the active capability grant.`, 'Request only skills permitted by the active grant.');
+  }
   if ((scope.sourceIds && !scope.sourceIds.includes(sourceId)) || (scope.sourceId && scope.sourceId !== sourceId)) {
     throw opError('not_found', `Source not in scope: ${sourceId}`,
       `This connection cannot read source ${sourceId}. List the packs it can see and use one of their source ids.`,

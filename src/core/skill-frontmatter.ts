@@ -54,6 +54,8 @@ export interface ParsedFrontmatter {
   hardening_docs?: string[];
   /** `deprecated: true`: the skill loads when named and is left out of the trigger index. */
   deprecated?: boolean;
+  /** `private: true`: excluded from remote/scoped MCP skill catalogs and resolve_skills. */
+  private?: boolean;
   /**
    * Machine-checkable preconditions this skill needs before it can run;
    * each is a `kind:arg` token — see skillpack/preconditions.ts.
@@ -113,6 +115,13 @@ export function parseSkillFrontmatter(content: string): ParsedFrontmatter | null
   if (mutMatch) out.mutating = mutMatch[1] === 'true';
 
   if (/^\s*["']?deprecated["']?\s*:/m.test(raw)) out.deprecated = isDeprecated(yamlFields(raw), raw);
+  if (/^\s*["']?private["']?\s*:/m.test(raw)) {
+    const yf = yamlFields(raw);
+    const pv = yf && Object.hasOwn(yf, 'private') ? yf.private : undefined;
+    if (pv === true || (typeof pv === 'string' && pv.trim().toLowerCase() === 'true')) out.private = true;
+    else if (pv === false || (typeof pv === 'string' && pv.trim().toLowerCase() === 'false')) out.private = false;
+    else if (/^\s*["']?private["']?\s*:\s*["']?true["']?\s*(?:#.*)?$/im.test(raw)) out.private = true;
+  }
 
   // --- writes_to / tools / triggers (arrays, inline or block) ---
   out.writes_to = parseArrayField(raw, 'writes_to');

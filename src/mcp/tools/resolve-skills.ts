@@ -6,20 +6,22 @@
  * and computes DF / IDF / avgdl dynamically strictly over the caller's authorized
  * `allowed_skill_ids[]` (zero cross-tenant IDF leakage or existence oracle).
  */
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import type { OperationContext } from '../../core/ops/contract.ts';
-import { opError, OperationError } from '../../core/ops/contract.ts';
+import { opError } from '../../core/ops/contract.ts';
+
 import { hostFix, invalidParam } from '../../core/ops/op-fix.ts';
 import { lexTerms, queryTerms, TOKENIZER_ID } from '../../core/skills/resolver/tokenize.ts';
 import { MAX_TERMS_PER_SKILL, RANKER_ID, VARIANT_PARAMS } from '../../core/skills/resolver/index-format.ts';
-import { computeExcerptSha256, normalizeLf } from '../audit-receipts.ts';
-import { currentScopedGrant, grantAllowedSources } from '../scope-middleware.ts';
+import { computeExcerptSha256, computeSkillLockSha256 } from '../audit-receipts.ts';
+import { currentScopedGrant, grantAllowedSources, matchesScopedSkillId } from '../scope-middleware.ts';
 
 const CORE_B_SCALE = [1.0, 0.75, 0.85, 0.85] as const;
 const DEFAULT_LIMIT = 5;
 const MAX_LIMIT = 50;
 const DEFAULT_LRU_CAPACITY = 1024;
+export const RESOLVE_SKILLS_MAX_QUERY_CHARS = 4_096;
+export const RESOLVE_SKILLS_MAX_QUERY_TERMS = 256;
 
 export interface SkillResolveDocument {
   qualified_id: string;
@@ -75,25 +77,7 @@ export interface ResolveSkillsScopeOverrides {
   cache?: SkillTfLruCache;
 }
 
-/** Compute deterministic lock_sha256 over canonical LF-normalized skill content & metadata. */
-export function computeSkillLockSha256(input: {
-  qualified_id?: string;
-  name: string;
-  revision?: string;
-  description: string;
-  triggers: readonly string[];
-  body: string;
-}): string {
-  const payload = JSON.stringify([
-    input.qualified_id ?? '',
-    input.name,
-    input.revision ?? '',
-    normalizeLf(input.description),
-    input.triggers.map(normalizeLf),
-    normalizeLf(input.body),
-  ]);
-  return createHash('sha256').update(payload, 'utf8').digest('hex');
-}
+export { computeSkillLockSha256 };
 
 function tokenizeSkillToTfVector(
   doc: Pick<SkillResolveDocument, 'lock_sha256' | 'name' | 'description' | 'triggers' | 'body'>,
@@ -189,7 +173,7 @@ export function scoreAuthorizedSkills(
   const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(opts.limit ?? DEFAULT_LIMIT)));
   const cache = opts.cache ?? defaultSkillTfCache;
   const n = authorizedDocs.length;
-  const qTerms = queryTerms(query);
+  const qTerms = queryTerms(query).slice(0, RESOLVE_SKILLS_MAX_QUERY_TERMS);
   if (n === 0 || qTerms.length === 0) {
     return { ranker: RANKER_ID, tokenizer: TOKENIZER_ID, query, corpus_size: n, results: [] };
   }
@@ -289,19 +273,13 @@ async function loadSharedCatalogSkills(
       { detail: 'config_key=mcp.publish_skills', fix: hostFix(ctx, ['gbrain', 'config', 'set', 'mcp.publish_skills', 'true'], 'Publishes owner-approved shared skills to authenticated MCP connections.', { consent: ['egress'] }) });
   }
 
-  let details;
-  try {
-    details = await listAuthorizedSkillsForResolve(ctx, { source_id: opts.sourceFilter });
-  } catch (err) {
-    if (err instanceof OperationError && err.code === 'catalog_unavailable') return [];
-    throw err;
-  }
+  const details = await listAuthorizedSkillsForResolve(ctx, { source_id: opts.sourceFilter });
 
   const docs: SkillResolveDocument[] = [];
   for (const row of details) {
     if (opts.allowedSources && !opts.allowedSources.has(row.source_id)) continue;
-    if (opts.audience === 'others' && !row.audience.some(a => a === 'readers' || a === 'others')) continue;
-    if (!matchesAllowedSkills({ qualified_id: row.qualified_id, name: row.name, pack_id: row.pack_id }, opts.allowedSkillIds)) continue;
+    if ((opts.audience === 'others' || opts.audience === 'readers') && !row.audience.some(a => a === 'readers' || a === 'others')) continue;
+    if (opts.allowedSkillIds !== null && !matchesScopedSkillId({ qualified_id: row.qualified_id, source_id: row.source_id, pack_id: row.pack_id, name: row.name }, opts.allowedSkillIds)) continue;
     const lock_sha256 = computeSkillLockSha256({
       qualified_id: row.qualified_id,
       name: row.name,
@@ -330,11 +308,18 @@ async function loadSharedCatalogSkills(
 
 async function loadHostCatalogSkills(
   ctx: OperationContext,
-  opts: { allowedSkillIds: ReadonlySet<string> | null },
+  opts: { sourceFilter?: string; allowedSources: ReadonlySet<string> | null; allowedSkillIds: ReadonlySet<string> | null },
 ): Promise<SkillResolveDocument[]> {
   const sc = await import('../../core/skill-catalog.ts');
   const publish = await sc.readMcpPublishSkills(ctx);
   sc.assertPublishEnabled(ctx, publish);
+  const hostSource = 'default';
+  if (opts.allowedSources !== null && (opts.allowedSources.size === 0 || !opts.allowedSources.has(hostSource))) {
+    return [];
+  }
+  if (opts.sourceFilter && opts.sourceFilter !== hostSource) {
+    return [];
+  }
   const override = await sc.readMcpSkillsDir(ctx);
   const { dir } = sc.resolveSkillsDir(ctx, override);
   const { loadOrDeriveManifest } = await import('../../core/skill-manifest.ts');
@@ -345,28 +330,30 @@ async function loadHostCatalogSkills(
   const docs: SkillResolveDocument[] = [];
   for (const entry of skills) {
     const qualified_id = `host:${entry.name}`;
-    if (!matchesAllowedSkills({ qualified_id, name: entry.name }, opts.allowedSkillIds)) continue;
-    let filePath: string;
+    if (opts.allowedSkillIds !== null && !matchesScopedSkillId({ qualified_id, source_id: hostSource, name: entry.name }, opts.allowedSkillIds)) continue;
+    let raw: string;
     try {
-      filePath = sc.confineManifestPath(dir, entry);
+      const filePath = sc.confineManifestPath(dir, entry);
+      if (statSync(filePath).size > sc.MAX_SKILL_MD_BYTES) continue;
+      raw = readFileSync(filePath, 'utf8');
     } catch {
       continue;
     }
-    const raw = readFileSync(filePath, 'utf8');
     if (Buffer.byteLength(raw, 'utf8') > sc.MAX_SKILL_MD_BYTES) continue;
     const fm = parseSkillFrontmatter(raw);
-    if (ctx.remote !== false && (fm as { private?: unknown })?.private === true) continue;
-    const description = oneLineDescription(fm?.raw ?? '', raw);
+    if (ctx.remote !== false && fm?.private === true) continue;
+    const body = sc.stripFrontmatterFence(raw);
+    const description = oneLineDescription(fm?.raw ?? '', body);
     const triggers = Array.isArray(fm?.triggers) ? fm.triggers.filter((t): t is string => typeof t === 'string') : [];
-    const lock_sha256 = computeSkillLockSha256({ qualified_id, name: entry.name, description, triggers, body: raw });
+    const lock_sha256 = computeSkillLockSha256({ qualified_id, name: entry.name, description, triggers, body });
     docs.push({
       qualified_id,
       name: entry.name,
-      source_id: ctx.sourceId ?? 'default',
+      source_id: hostSource,
       lock_sha256,
       description,
       triggers,
-      body: raw,
+      body,
     });
   }
   return docs;
@@ -382,6 +369,9 @@ export async function resolveSkillsToolHandler(
     throw invalidParam(ctx, 'resolve_skills', 'query', 'query must be a non-empty string describing the task.', { example: 'observatory dome calibration' });
   }
   const query = params.query.trim();
+  if (query.length > RESOLVE_SKILLS_MAX_QUERY_CHARS) {
+    throw invalidParam(ctx, 'resolve_skills', 'query', `query must be at most ${RESOLVE_SKILLS_MAX_QUERY_CHARS} characters.`, { example: 'observatory dome calibration' });
+  }
   const limitRaw = params.limit === undefined ? DEFAULT_LIMIT : params.limit;
   if (typeof limitRaw !== 'number' || !Number.isSafeInteger(limitRaw) || limitRaw < 1 || limitRaw > MAX_LIMIT) {
     throw invalidParam(ctx, 'resolve_skills', 'limit', `limit must be an integer between 1 and ${MAX_LIMIT}.`, { example: 5 });
@@ -394,13 +384,17 @@ export async function resolveSkillsToolHandler(
   const allowedSkillIds = overrides.allowedSkillIds ?? (grant?.allowed_skill_ids !== undefined ? new Set(grant.allowed_skill_ids) : null);
   const allowOwnerOnly = overrides.allowOwnerOnly ?? (grant ? grant.allow_owner_only === true : ctx.remote === false);
   const requestedAudience = params.audience === 'others' || params.audience === 'readers' || params.audience === 'all' ? params.audience : undefined;
-  const audience: 'others' | 'readers' | 'all' = overrides.audience ?? (grant ? (grant.skill_audience ?? 'others') : requestedAudience ?? 'readers');
+  const grantAudience = grant ? (grant.skill_audience ?? 'others') : undefined;
+  const audience: 'others' | 'readers' | 'all' = overrides.audience
+    ?? (grantAudience !== undefined
+      ? (requestedAudience === 'others' ? 'others' : grantAudience)
+      : requestedAudience ?? 'readers');
 
   const compatibility = await import('../../core/shared-skills/compatibility.ts');
   const sharedActive = await compatibility.sharedCatalogActive(ctx);
   const authorizedDocs = sharedActive
     ? await loadSharedCatalogSkills(ctx, { sourceFilter, allowedSources, allowedSkillIds, audience, allowOwnerOnly })
-    : await loadHostCatalogSkills(ctx, { allowedSkillIds });
+    : await loadHostCatalogSkills(ctx, { sourceFilter, allowedSources, allowedSkillIds });
 
   return scoreAuthorizedSkills(query, authorizedDocs, { limit: limitRaw, includeExplain, cache: overrides.cache });
 }

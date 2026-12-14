@@ -117,6 +117,26 @@ export function computeExcerptSha256(text: string): string {
   return createHash('sha256').update(normalizeLf(text), 'utf8').digest('hex');
 }
 
+/** Compute deterministic lock_sha256 over canonical LF-normalized skill content & metadata. */
+export function computeSkillLockSha256(input: {
+  qualified_id?: string;
+  name: string;
+  revision?: string;
+  description: string;
+  triggers: readonly string[];
+  body: string;
+}): string {
+  const payload = JSON.stringify([
+    input.qualified_id ?? '',
+    input.name,
+    input.revision ?? '',
+    normalizeLf(input.description),
+    input.triggers.map(normalizeLf),
+    normalizeLf(input.body),
+  ]);
+  return createHash('sha256').update(payload, 'utf8').digest('hex');
+}
+
 /** True when a tool name attempts to access or mutate `relay_audit`. */
 export function isRelayAuditToolName(name: string): boolean {
   return RELAY_AUDIT_TOOL_RE.test(name.trim());
@@ -306,9 +326,13 @@ export function createNdjsonAuditWriter(filePath: string): RelayAuditWriter {
 export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
   mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   const db = new Database(dbPath, { create: true });
-  if (process.platform !== 'win32') {
-    try { chmodSync(dbPath, 0o600); } catch { /* best effort */ }
-  }
+  const tightenPerms = () => {
+    if (process.platform === 'win32') return;
+    for (const p of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+      try { chmodSync(p, 0o600); } catch { /* sidecar may not exist yet */ }
+    }
+  };
+  tightenPerms();
   const initStatements = [
     'PRAGMA journal_mode = WAL',
     'PRAGMA synchronous = NORMAL',
@@ -331,6 +355,7 @@ export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
     `CREATE INDEX IF NOT EXISTS idx_relay_audit_ns_ts ON ${RELAY_AUDIT_TABLE}(namespace_id, ts_ms)`,
   ];
   for (const stmt of initStatements) db.run(stmt);
+  tightenPerms();
   const insertStmt = db.prepare(`
     INSERT OR IGNORE INTO ${RELAY_AUDIT_TABLE}
       (event_id, ts_ms, namespace_id, agent_id, grant_id, token_sha256, tool, outcome, code, latency_ms, result_bytes, citations_json)
@@ -359,11 +384,12 @@ export function createSqliteAuditWriter(dbPath: string): RelayAuditWriter {
     writeBatch(records) {
       if (closed || records.length === 0) return;
       insertTx(records);
+      tightenPerms();
     },
     close() {
       if (closed) return;
       closed = true;
-      db.close();
+      try { tightenPerms(); } finally { db.close(); }
     },
   };
 }
@@ -419,7 +445,7 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
         batches++;
       } catch (err) {
         errors++;
-        opts.onError?.(err);
+        try { opts.onError?.(err); } catch { /* never let observer error crash drain */ }
       }
     }
   };
@@ -443,9 +469,14 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
     timer.unref?.();
   };
 
+  let closingPromise: Promise<void> | null = null;
+
   return {
     record(entry) {
-      if (closed) return false;
+      if (closed) {
+        dropped++;
+        return false;
+      }
       if (queue.length >= maxQueueSize) {
         dropped++;
         return false;
@@ -464,14 +495,20 @@ export function createRelayAuditSink(opts: RelayAuditSinkOptions): RelayAuditSin
         await startDrain();
       }
     },
-    async close() {
-      if (closed) return;
+    close() {
+      if (closingPromise) return closingPromise;
       closed = true;
       clearTimer();
-      while (queue.length > 0 || draining !== null) {
-        await startDrain();
-      }
-      await opts.writer.close?.();
+      closingPromise = (async () => {
+        try {
+          while (queue.length > 0 || draining !== null) {
+            await startDrain();
+          }
+        } finally {
+          await opts.writer.close?.();
+        }
+      })();
+      return closingPromise;
     },
     stats() {
       return { queued: queue.length, written, batches, dropped, errors, closed };

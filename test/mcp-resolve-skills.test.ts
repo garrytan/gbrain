@@ -343,13 +343,18 @@ describe('resolve_skills on v1 host filesystem skill catalog', () => {
     v1SkillsDir = join(v1Dir, 'skills');
     mkdirSync(join(v1SkillsDir, 'library-shelf'), { recursive: true });
     mkdirSync(join(v1SkillsDir, 'train-signals'), { recursive: true });
+    mkdirSync(join(v1SkillsDir, 'secret-vault'), { recursive: true });
     writeFileSync(
       join(v1SkillsDir, 'library-shelf', 'SKILL.md'),
-      '---\nname: library-shelf\ndescription: Catalog archival library books by call number\ntriggers: [library catalog shelf]\n---\n\nPlace volumes on shelf B4.\n',
+      '---\nname: library-shelf\ndescription: Catalog archival library books by call number\ntriggers: [library catalog shelf]\nwrites_to: /var/private/internal-host-path-token\n---\n\nPlace volumes on shelf B4.\n',
     );
     writeFileSync(
       join(v1SkillsDir, 'train-signals', 'SKILL.md'),
       '---\nname: train-signals\ndescription: Railway semaphore aspect verification\ntriggers: [railway signal aspect]\n---\n\nConfirm aspect before dispatch.\n',
+    );
+    writeFileSync(
+      join(v1SkillsDir, 'secret-vault', 'SKILL.md'),
+      '---\nname: secret-vault\nprivate: true\ndescription: Secret archival vault keys\ntriggers: [secret vault keys]\n---\n\nVault secrets.\n',
     );
     const { PGLiteEngine } = await import('../src/core/pglite-engine.ts');
     v1Engine = new PGLiteEngine();
@@ -364,16 +369,114 @@ describe('resolve_skills on v1 host filesystem skill catalog', () => {
     if (v1Dir) rmSync(v1Dir, { recursive: true, force: true });
   });
 
-  test('ranks host filesystem skills when mcp.publish_skills is enabled', async () => {
+  test('ranks host filesystem skills, excludes private:true remotely, strips YAML frontmatter, enforces source/query caps, and blocks smuggling on v1 get_skill', async () => {
+    // 1. Remote resolve excludes private:true and never scores private frontmatter keys (writes_to).
     const res = await dispatchToolCall(v1Engine, 'resolve_skills', { query: 'catalog archival library shelf' }, {
       remote: true,
       transport: 'stdio',
       sourceId: 'default',
     });
     expect(res.isError ?? false).toBe(false);
-    const parsed = JSON.parse(res.content[0]!.text) as { corpus_size: number; results: Array<{ name: string; lock_sha256: string }> };
+    const parsed = JSON.parse(res.content[0]!.text) as { corpus_size: number; results: Array<{ name: string; lock_sha256: string; excerpt_sha256: string }> };
     expect(parsed.corpus_size).toBe(2);
     expect(parsed.results[0]?.name).toBe('library-shelf');
     expect(parsed.results[0]?.lock_sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(parsed.results[0]?.excerpt_sha256).toBe(computeExcerptSha256('\nPlace volumes on shelf B4.\n'));
+
+    // Private frontmatter writes_to token must NOT match BM25F body!
+    const fmLeak = await dispatchToolCall(v1Engine, 'resolve_skills', { query: 'internal-host-path-token' }, {
+      remote: true,
+      transport: 'stdio',
+      sourceId: 'default',
+    });
+    expect(fmLeak.isError ?? false).toBe(false);
+    expect((JSON.parse(fmLeak.content[0]!.text) as { results: unknown[] }).results).toHaveLength(0);
+
+    // private:true skill is excluded remotely.
+    const privRes = await dispatchToolCall(v1Engine, 'resolve_skills', { query: 'secret vault keys' }, {
+      remote: true,
+      transport: 'stdio',
+      sourceId: 'default',
+    });
+    expect(privRes.isError ?? false).toBe(false);
+    expect((JSON.parse(privRes.content[0]!.text) as { results: unknown[] }).results).toHaveLength(0);
+
+    // Oversized query (>4096 chars) fails with invalid_params.
+    const bigQuery = await dispatchToolCall(v1Engine, 'resolve_skills', { query: 'a'.repeat(5000) }, {
+      remote: true,
+      transport: 'stdio',
+      sourceId: 'default',
+    });
+    expect(bigQuery.isError).toBe(true);
+    expect(JSON.parse(bigQuery.content[0]!.text).code).toBe('invalid_params');
+
+    // Scoped grant on v1 catalog: allowed_skill_ids restricts list_skills + get_skill + denies qualified_id+name smuggling!
+    const v1Token = 'tok_v1_scope_1';
+    const v1Grant: ScopedCapabilityGrant = {
+      grant_id: generateOpaqueId128(),
+      token_sha256: hashBearerToken(v1Token),
+      namespace_id: generateOpaqueId128(),
+      agent_id: 'worker-v1',
+      allowed_tools: ['resolve_skills', 'list_skills', 'get_skill'],
+      allowed_source_ids: ['default'],
+      allowed_skill_ids: ['host:library-shelf'],
+      read_only: true,
+      expires_at_ms: Date.now() + 60_000,
+    };
+    const v1Store = createInMemoryScopedGrantStore([v1Grant]);
+    const v1ScopedOpts = {
+      remote: true,
+      transport: 'http' as const,
+      sourceId: 'default',
+      scopedGrant: { request: { headers: { authorization: 'Bearer ' + v1Token }, url: '/mcp' }, grantStore: v1Store },
+    };
+    const scopedList = await dispatchToolCall(v1Engine, 'list_skills', {}, v1ScopedOpts);
+    expect(scopedList.isError ?? false).toBe(false);
+    const listedNames = (JSON.parse(scopedList.content[0]!.text) as { skills: Array<{ name: string }> }).skills.map(s => s.name);
+    expect(listedNames).toEqual(['library-shelf']);
+
+    // Smuggling unauthorized name='train-signals' alongside allowed qualified_id='host:library-shelf' -> 403 DENIED!
+    const smuggle = await dispatchToolCall(v1Engine, 'get_skill', { qualified_id: 'host:library-shelf', name: 'train-signals' }, v1ScopedOpts);
+    expect(smuggle.isError).toBe(true);
+    expect(JSON.parse(smuggle.content[0]!.text)).toMatchObject({ code: 'DENIED', http_status: 403, side_effects: 'none' });
+
+    // Direct v1 get_skill on private:true skill even if allowed -> DENIED.
+    const privGet = await dispatchToolCall(v1Engine, 'get_skill', { name: 'secret-vault' }, {
+      remote: true,
+      transport: 'http',
+      sourceId: 'default',
+    });
+    expect(privGet.isError).toBe(true);
+
+    // Step 5 expected_lock_sha256 on v1 get_skill: matching passes, mismatched returns 409 DRIFT!
+    const lock = parsed.results[0]!.lock_sha256;
+    const matchLock = await dispatchToolCall(v1Engine, 'get_skill', { name: 'library-shelf', expected_lock_sha256: lock }, v1ScopedOpts);
+    expect(matchLock.isError ?? false).toBe(false);
+    const driftLock = await dispatchToolCall(v1Engine, 'get_skill', { name: 'library-shelf', expected_lock_sha256: '0'.repeat(64) }, v1ScopedOpts);
+    expect(driftLock.isError).toBe(true);
+    expect(JSON.parse(driftLock.content[0]!.text)).toMatchObject({ code: 'DRIFT', http_status: 409, side_effects: 'none' });
+
+    // Non-matching allowed_source_ids excludes host catalog cleanly.
+    const otherSrcToken = 'tok_v1_other_src';
+    const otherSrcGrant: ScopedCapabilityGrant = {
+      grant_id: generateOpaqueId128(),
+      token_sha256: hashBearerToken(otherSrcToken),
+      namespace_id: generateOpaqueId128(),
+      agent_id: 'worker-other',
+      allowed_tools: ['resolve_skills'],
+      allowed_source_ids: ['other-src'],
+      read_only: true,
+      expires_at_ms: Date.now() + 60_000,
+    };
+    const otherStore = createInMemoryScopedGrantStore([otherSrcGrant]);
+    await v1Engine.executeRaw("INSERT INTO sources(id, name) VALUES('other-src', 'Other') ON CONFLICT (id) DO NOTHING");
+    const emptyOther = await dispatchToolCall(v1Engine, 'resolve_skills', { query: 'library shelf' }, {
+      remote: true,
+      transport: 'http',
+      sourceId: 'other-src',
+      scopedGrant: { request: { headers: { authorization: 'Bearer ' + otherSrcToken }, url: '/mcp' }, grantStore: otherStore },
+    });
+    expect(emptyOther.isError ?? false).toBe(false);
+    expect((JSON.parse(emptyOther.content[0]!.text) as { corpus_size: number }).corpus_size).toBe(0);
   });
 });

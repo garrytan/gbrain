@@ -64,7 +64,7 @@ import { withRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { withBearerScopeHint } from './serve-http-oauth.ts';
 import { mcpForegroundMiddleware } from '../core/foreground-activity.ts';
 import type { ServeHttpContext } from './serve-http.ts';
-import { createScopedHttpPreAuthMiddleware, filterToolsForScopedGrant, SCOPED_MAX_HTTP_BODY_BYTES, type ScopedGrantContext, type ScopedGrantStore } from '../mcp/scope-middleware.ts';
+import { clampScopedBodyBytes, createScopedHttpPreAuthMiddleware, filterToolsForScopedGrant, recordScopedAuditEvent, sanitizedScopeError, SCOPED_MAX_HTTP_BODY_BYTES, type ScopedGrantContext, type ScopedGrantStore } from '../mcp/scope-middleware.ts';
 import type { RelayAuditSink } from '../mcp/audit-receipts.ts';
 export type { ScopedGrantStore, RelayAuditSink };
 
@@ -218,20 +218,22 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     // selects a row shape only; it never gates anything security-relevant.
     const resultRows = resultRowsForRequest(req.get(GBRAIN_CLIENT_HEADER), hostResultRows);
     const grantedCompat = grantedCompatOpsForAuth(authInfo, surface, surfaceCeiling);
-    const mcpOperations = filterOpsForSurface(mcpOperationsBase, surface, undefined, grantedCompat)
-      .filter(op => authInfo.allowedOperations == null || authInfo.allowedOperations.includes(op.name));
+    const scopedGrant = (req as unknown as { scopedGrantContext?: ScopedGrantContext }).scopedGrantContext;
+    const mcpOperations = scopedGrant?.grant
+      ? filterToolsForScopedGrant(mcpOperationsBase, scopedGrant.grant)
+      : filterOpsForSurface(mcpOperationsBase, surface, undefined, grantedCompat)
+          .filter(op => authInfo.allowedOperations == null || authInfo.allowedOperations.includes(op.name));
     authInfo.effectiveSurface = surface;
     const surfaceAllowedOps: ReadonlySet<string> | undefined =
       surface === 'full' && authInfo.allowedOperations == null ? undefined : new Set(mcpOperations.map(o => o.name));
     const clientHeader = req.get(GBRAIN_CLIENT_HEADER);
     const thinClient = isGbrainThinClient(clientHeader);
     const legacyBridgeCatalog = isLegacyBridgeCatalogClient(clientHeader);
-    const scopedGrant = (req as unknown as { scopedGrantContext?: ScopedGrantContext }).scopedGrantContext;
     const state: McpRequestState = { authInfo, agentName, startTime, mcpOperations, surface, surfaceCeiling, surfaceAllowedOps, resultRows, thinClient, legacyBridgeCatalog,
       onBehalfOfHeader: req.get(ON_BEHALF_OF_HEADER), roomHeader: req.get(ROOM_HEADER), guestHeader: req.get(GUEST_HEADER), actorHeader: req.get(ACTOR_HEADER), audienceHeader: req.get(QM_AUDIENCE_HEADER),
       userAgent: req.get('user-agent'), agentLabel: parseAgentLabel(req.get(AGENT_LABEL_HEADER)), ...(scopedGrant ? { scopedGrant } : {}) };
     const server = createMcpRequestServer(ctx, state, writeback, writeback?.enabled ? await engine.getConfig(OWNER_MEMBER_KEY).catch(() => null) : null);
-    await serveMcpRequest(server, req, res, scopedGrant ? Math.min(SCOPED_MAX_HTTP_BODY_BYTES, scopedGrant.grant?.max_body_bytes ?? SCOPED_MAX_HTTP_BODY_BYTES) : undefined);
+    await serveMcpRequest(server, req, res, scopedGrant);
   }
 }
 
@@ -257,6 +259,31 @@ function createMcpRequestServer(
       extractFacts: extractFactsOp !== undefined && opAllowedForBoundClient(authInfo, extractFactsOp),
       ...writebackCaller(authInfo, ownerMember),
     });
+  }
+  if (state.scopedGrant) {
+    const scopedServer = new Server(
+      { name: 'gbrain', version: VERSION, description: 'Scoped GBrain MCP server' },
+      { capabilities: { tools: {} }, instructions: 'Scoped GBrain MCP capability session.' },
+    );
+    const denyScopedMethod = (method: string) => {
+      const err = sanitizedScopeError('DENIED');
+      recordScopedAuditEvent(state.scopedGrant, method, 'deny', err.code);
+      return new McpError(ErrorCode.InvalidRequest, JSON.stringify(err), err);
+    };
+    scopedServer.fallbackRequestHandler = async (request) => { throw denyScopedMethod(request.method); };
+    if (state.actorHeader != null || state.audienceHeader !== undefined) {
+      scopedServer.setRequestHandler(ListToolsRequestSchema, async () => { throw denyScopedMethod('tools/list'); });
+      scopedServer.setRequestHandler(CallToolRequestSchema, async (request) => {
+        const err = sanitizedScopeError('DENIED');
+        recordScopedAuditEvent(state.scopedGrant, request.params.name, 'deny', err.code);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(err) }], isError: true };
+      });
+      return scopedServer;
+    }
+    scopedServer.setRequestHandler(ListToolsRequestSchema, async () => listMcpTools(ctx, state));
+    scopedServer.setRequestHandler(CallToolRequestSchema, async (request, extra) => callMcpTool(ctx, state, request,
+      () => extra.sendNotification({ method: 'notifications/tools/list_changed' })));
+    return scopedServer;
   }
   const server = new Server(
     { name: 'gbrain', version: VERSION, description: MCP_SERVER_DESCRIPTION },
@@ -333,8 +360,10 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   // GST-359 C1: under a valid x-qm-actor header from an attest credential, only the operations it may run as the person.
   const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
   if (state.scopedGrant?.grant) {
-    const scopedVisible = filterToolsForScopedGrant(mcpOperations, state.scopedGrant.grant);
-    return { tools: buildVisibleToolDefs(scopedVisible, scopedVisible, { strictParams: strictParamsMode === 'reject' }) };
+    const scopedVisible = mcpOperations.filter((op) => !gateDisabled.has(op.name));
+    const defs = buildVisibleToolDefs(scopedVisible, scopedVisible, { strictParams: strictParamsMode === 'reject' });
+    recordScopedAuditEvent(state.scopedGrant, 'tools/list', 'allow', 'OK');
+    return { tools: defs };
   }
   const visibleOps = filterCallableOperations(mcpOperations, {
     transport: 'http',
@@ -754,7 +783,7 @@ function rateLimitStep(envName: string, limiter: RateLimiter, key: (req: Request
   };
 }
 
-async function serveMcpRequest(server: Server, req: Request, res: Response, bodyCapOverride?: number): Promise<void> {
+async function serveMcpRequest(server: Server, req: Request, res: Response, scopedGrant?: ScopedGrantContext): Promise<void> {
   // F14: wrap transport setup + handleRequest in try/catch. Without this,
   // an SDK-level throw (e.g., schema parse failure on a malformed request)
   // propagates to express's default error handler, which renders an HTML
@@ -762,7 +791,8 @@ async function serveMcpRequest(server: Server, req: Request, res: Response, body
   // !res.headersSent we emit a minimal JSON 500 so the client at least
   // gets parseable JSON back.
   try {
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as any, maxRequestBodySize: bodyCapOverride ?? mcpBodyCap() });
+    const bodyCap = scopedGrant ? clampScopedBodyBytes(scopedGrant.grant?.max_body_bytes, SCOPED_MAX_HTTP_BODY_BYTES) : mcpBodyCap();
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined as any, maxRequestBodySize: bodyCap });
     // #2844: per-request teardown (SDK stateless pattern) — without it every POST /mcp leaks the transport+Server pair (~3GB/day RSS). Registered BEFORE connect/handleRequest so early disconnects and handleRequest throws still clean up; best-effort catches so cleanup never surfaces an unhandledRejection.
     res.on('close', () => { transport.close().catch(() => {}); server.close().catch(() => {}); });
     await server.connect(transport);
@@ -770,6 +800,14 @@ async function serveMcpRequest(server: Server, req: Request, res: Response, body
   } catch (e) {
     console.error('MCP request handler error:', e instanceof Error ? e.message : e);
     if (!res.headersSent) {
+      if (scopedGrant) {
+        const msg = e instanceof Error ? e.message : String(e);
+        const isTooLarge = /too large|413|exceeds maximum/i.test(msg);
+        const err = sanitizedScopeError(isTooLarge ? 'PAYLOAD_TOO_LARGE' : 'DENIED');
+        recordScopedAuditEvent(scopedGrant, 'mcp/transport', 'deny', err.code);
+        res.status(err.http_status).json(err);
+        return;
+      }
       res.status(500).json(toAgentError(e, { transport: 'http', render: dispatchRenderContext({ remote: true, transport: 'http' }) }));
     }
   }

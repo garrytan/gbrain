@@ -1,3 +1,5 @@
+<!-- public-surface: no-behavior-change: additive read-only resolve_skills MCP tool and opt-in scoped capability middleware with no changes to existing commands, flags, tools, or defaults -->
+
 **Added deny-by-default scoped MCP capability middleware, read-only BM25F `resolve_skills`, and LF-normalized citation receipts.**
 
 ### Added

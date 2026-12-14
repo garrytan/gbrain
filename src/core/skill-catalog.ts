@@ -52,6 +52,7 @@ import { relativeEscapesRoot } from './path-confine.ts';
 import { loadSkillTriggerIndex, FRONTMATTER_SECTION } from './skill-trigger-index.ts';
 import { parseSkillFrontmatter } from './skill-frontmatter.ts';
 import { oneLineDescription } from './skill-description.ts';
+import { currentScopedGrant, matchesScopedSkillId } from '../mcp/scope-middleware.ts';
 import { findBundledSkill, bundledSkillAsset } from './skills/bundled.ts';
 import { splitWords } from './skills/resolver/tokenize.ts';
 import { operationScopesAllowed } from './scope.ts';
@@ -384,8 +385,8 @@ function resolveSkillTools(
 // ---------------------------------------------------------------------------
 
 /** Strip the leading `---\n...\n---` fence; return the prose body. */
-function stripFrontmatterFence(content: string): string {
-  const m = content.match(/^---\n[\s\S]*?\n---\n?/);
+export function stripFrontmatterFence(content: string): string {
+  const m = content.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/);
   return m ? content.slice(m[0].length) : content;
 }
 
@@ -498,6 +499,9 @@ export function buildSkillCatalog(
       continue;
     }
     const parsed = parseSkillFrontmatter(content);
+    if (ctx.remote !== false && parsed?.private === true) continue;
+    const scopedSkills = currentScopedGrant()?.allowed_skill_ids;
+    if (scopedSkills !== undefined && !matchesScopedSkillId({ qualified_id: `host:${entry.name}`, source_id: ctx.sourceId ?? 'default', name: entry.name }, scopedSkills)) continue;
     const raw = parsed?.raw ?? '';
     const body = stripFrontmatterFence(content);
     const dir = dirNameOf(entry);
@@ -709,6 +713,13 @@ export function getSkillDetail(
   }
 
   const parsed = parseSkillFrontmatter(content);
+  const scopedSkills = currentScopedGrant()?.allowed_skill_ids;
+  if (scopedSkills !== undefined && !matchesScopedSkillId({ qualified_id: `host:${name}`, source_id: ctx.sourceId ?? 'default', name }, scopedSkills)) {
+    throw new OperationError('permission_denied', `Skill ${name} is outside the active capability grant.`, 'Request only skills permitted by the active grant.');
+  }
+  if (ctx.remote !== false && parsed?.private === true) {
+    throw new OperationError('permission_denied', `Skill ${name} is private and not available remotely.`, 'Private skills are readable only on the local host.');
+  }
   const raw = parsed?.raw ?? '';
   const baseBody = stripFrontmatterFence(content);
   const { safeDocs, appendedBody } = loadConfinedHardeningDocs(ctx, name, path, parsed?.hardening_docs, capBytes - contentBytes, capBytes);

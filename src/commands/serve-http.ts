@@ -935,7 +935,7 @@ ${bootstrapFromEnv
       movementWatch.stop();
       await factsDrain.stop();
       await stopDelegatedSync(1_000);
-      await engine.disconnect();
+      await options.relayAudit?.close().catch(() => {}); await engine.disconnect();
     });
     try {
       await waitForHttpServerLifecycle(httpServer);
@@ -943,7 +943,7 @@ ${bootstrapFromEnv
       await headWatcher.stop();
       movementWatch.stop();
       await factsDrain.stop();
-      await stopDelegatedSync();
+      await stopDelegatedSync(); await options.relayAudit?.close().catch(() => {});
       // Close the IPC listener + reap the socket file on orderly shutdown
       // (abnormal termination goes through the registered cleanup above).
       ipcBinding.close();

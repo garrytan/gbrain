@@ -5,7 +5,8 @@ import { catalogFix, skillHeadFix } from './fixes.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { approvedFiles, authorizeSkillRead, legacySharedSkillPolicy, normalizePolicy, publicationEnabled, readSharedSkillPolicy, skillPrincipal } from './policy.ts';
-import { currentScopedGrant } from '../../mcp/scope-middleware.ts';
+import { currentScopedGrant, matchesScopedSkillId } from '../../mcp/scope-middleware.ts';
+import { readSharedSkillsForResolve } from '../engine-sql/shared-skills-resolve.ts';
 import { skillName, skillPath, skillToolsDeclared } from './manifest.ts';
 import { SHARED_SKILL_LIMITS, type SharedSkillDetail, type SharedSkillKey, type SharedSkillList, type SharedSkillSelector,
   type SharedSkillSourceStatus, type SharedSkillSummary, type SharedSkillPolicy, type StoredSkillRevision } from './model.ts';
@@ -82,7 +83,7 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
       !row.metadata.audience.some(a => (a === 'readers' || a === principal) && policy!.policy.audiences.includes(a))) continue;
     const skillKey = { brain_id: brain.brain_id, source_id: row.source_id, source_incarnation: row.source_incarnation, pack_id: row.pack_id, name: row.name };
     const scopedAllowedSkills = currentScopedGrant()?.allowed_skill_ids;
-    if (scopedAllowedSkills !== undefined && !scopedAllowedSkills.includes(qualifiedSkillId(skillKey)) && !scopedAllowedSkills.includes(row.name)) continue;
+    if (scopedAllowedSkills !== undefined && !matchesScopedSkillId({ qualified_id: qualifiedSkillId(skillKey), source_id: row.source_id, pack_id: row.pack_id, name: row.name }, scopedAllowedSkills)) continue;
     const { file_policy, tools_declared: _toolsDeclared, ...metadata } = row.metadata;
     const inherits = !skillToolsDeclared(row.metadata, null);
     const complete = file_policy.every(f => policy!.policy.classes.includes(f.file_class) && f.audience.some(a => (a === 'readers' || a === principal) && policy!.policy.audiences.includes(a)));
@@ -189,9 +190,9 @@ function selectSkill(skills: SharedSkillSummary[], params: SharedSkillSelector):
   if (matches.length > 1) throw new OperationError('ambiguous_skill', 'This name belongs to multiple authorized sources.', 'Use a qualified_id from list_skills schema_version=2.');
   return matches[0];
 }
-async function detail(active: OperationContext, params: SharedSkillSelector, prefetchedSnapshot?: Awaited<ReturnType<typeof readSnapshot>>, optionalMain = false) {
+async function detail(active: OperationContext, params: SharedSkillSelector) {
   const selector = params.qualified_id ? parseQualifiedSkillId(params.qualified_id) : params;
-  const snapshot = prefetchedSnapshot ?? await readSnapshot(active, selector);
+  const snapshot = await readSnapshot(active, selector);
   const selected = selectSkill(snapshot.skills, params);
   const revision = params.revision ?? selected.revision;
   if (typeof revision !== 'string' || !/^[0-9a-f-]{36}$/i.test(revision)) {
@@ -210,7 +211,6 @@ async function detail(active: OperationContext, params: SharedSkillSelector, pre
   const files = approvedFiles(row.files, policy, snapshot.principal);
   const main = files.find(f => f.path === `skills/${selected.name}/SKILL.md`);
   if (!main) {
-    if (optionalMain) return null;
     throw opError('skill_not_found', 'This skill is not published to the current audience.',
       `${selected.pack_id}/${selected.name}'s SKILL.md is not approved for this connection's audience under source ${selected.source_id}'s policy; only the publisher can change that.`,
       { fix: catalogFix(selected.source_id) });
@@ -234,17 +234,67 @@ async function detail(active: OperationContext, params: SharedSkillSelector, pre
   return { result, files };
 }
 export async function getSharedSkill(ctx: OperationContext, params: SharedSkillSelector): Promise<SharedSkillDetail> {
-  return catalogRead(ctx, 'get_skill', async active => (await detail(active, params))!.result);
+  return catalogRead(ctx, 'get_skill', async active => (await detail(active, params)).result);
 }
-export async function listAuthorizedSkillsForResolve(ctx: OperationContext, params: { source_id?: string } = {}): Promise<SharedSkillDetail[]> {
+export interface AuthorizedResolveSkill {
+  qualified_id: string;
+  name: string;
+  source_id: string;
+  pack_id: string;
+  revision: string;
+  description: string;
+  triggers: string[];
+  body: string;
+  audience: string[];
+}
+export async function listAuthorizedSkillsForResolve(ctx: OperationContext, params: { source_id?: string } = {}): Promise<AuthorizedResolveSkill[]> {
   return catalogRead(ctx, 'resolve_skills', async active => {
-    const snapshot = await readSnapshot(active, { source_id: params.source_id });
-    const details: SharedSkillDetail[] = [];
-    for (const s of snapshot.skills) {
-      const loaded = await detail(active, { qualified_id: s.qualified_id, revision: s.revision }, snapshot, true);
-      if (loaded) details.push(loaded.result);
+    const enabled = await publicationEnabled(active);
+    if (active.remote !== false && !enabled) {
+      throw opError('permission_denied', 'Shared skills are not published by this brain.',
+        'The brain owner has not enabled mcp.publish_skills, so connections like this one see no shared skills. Ask the user whether the owner wants to publish them; only the brain host can turn it on.',
+        { detail: 'config_key=mcp.publish_skills', fix: hostFix(active, ['gbrain', 'config', 'set', 'mcp.publish_skills', 'true'], 'Publishes the owner-approved shared skills to authenticated MCP connections; each source\'s publication policy still limits what they see.', { consent: ['egress'] }) });
     }
-    return details;
+    const brain = await identity(active);
+    const ids = sourceScopeOpts(active);
+    const sourceIds = ids.sourceIds ?? (ids.sourceId ? [ids.sourceId] : null);
+    const rows = await readSharedSkillsForResolve(active.engine, {
+      sourceIds,
+      sourceFilter: params.source_id ?? null,
+      remote: active.remote !== false,
+      limit: SHARED_SKILL_LIMITS.catalogSkills + 1,
+    });
+    if (rows.length > SHARED_SKILL_LIMITS.catalogSkills) {
+      throw opError('catalog_unavailable', 'The authorized catalog exceeds its bounded snapshot limit.',
+        `More than ${SHARED_SKILL_LIMITS.catalogSkills} skills match; narrow the request to one source with source_id.`);
+    }
+    const principal = skillPrincipal(active);
+    const scopedAllowedSkills = currentScopedGrant()?.allowed_skill_ids;
+    const out: AuthorizedResolveSkill[] = [];
+    for (const row of rows) {
+      const policy = row.current_policy ? normalizePolicy(row.current_policy) : legacySharedSkillPolicy(enabled).policy;
+      if (!policy.enabled || (active.remote !== false && row.metadata.private)) continue;
+      if (!row.metadata.audience.some(a => (a === 'readers' || a === 'others' || a === principal) && policy.audiences.includes(a))) continue;
+      const skillKey = { brain_id: brain.brain_id, source_id: row.source_id, source_incarnation: row.source_incarnation, pack_id: row.pack_id, name: row.name };
+      const qid = qualifiedSkillId(skillKey);
+      if (scopedAllowedSkills !== undefined && !matchesScopedSkillId({ qualified_id: qid, source_id: row.source_id, pack_id: row.pack_id, name: row.name }, scopedAllowedSkills)) continue;
+      if (!row.main_file) continue;
+      const approved = approvedFiles([row.main_file], policy, principal);
+      if (approved.length === 0) continue;
+      const body = Buffer.from(approved[0]!.content, 'base64').toString('utf8');
+      out.push({
+        qualified_id: qid,
+        name: row.name,
+        source_id: row.source_id,
+        pack_id: row.pack_id,
+        revision: row.revision,
+        description: row.metadata.description ?? '',
+        triggers: row.metadata.triggers ?? [],
+        body,
+        audience: row.metadata.audience.filter(a => a === 'readers' || a === 'others' || a === principal),
+      });
+    }
+    return out;
   });
 }
 export async function getSharedSkillAsset(ctx: OperationContext, params: SharedSkillSelector & { path: string }) {
@@ -255,7 +305,7 @@ export async function getSharedSkillAsset(ctx: OperationContext, params: SharedS
         params.source_id && params.pack_id && params.name ? { fix: skillHeadFix(params.source_id, params.pack_id, params.name) } : {});
     }
     skillPath(params.path);
-    const { result, files } = (await detail(active, params))!;
+    const { result, files } = await detail(active, params);
     const file = files.find(f => f.path === params.path);
     if (!file) {
       throw opError('skill_asset_not_found', 'The requested file is not in the approved revision manifest.',
