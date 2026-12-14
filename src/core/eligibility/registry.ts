@@ -65,6 +65,8 @@ export const OP_READ_TRUST: Readonly<Record<string, ReadTrustHandling>> = {
   // Held at the unlisted default (refused under a token floor) pending a trust-posture call: it returns config-derived
   // settings and rule text, no stored memory text, so text_free would describe it but would admit floored connections.
   get_memory_settings: 'labeled',
+  experience_find: 'labeled',
+  experience_inspect: 'labeled',
 };
 
 /** The class an op resolves to; an unlisted read op is held to the strictest (`labeled`) rule. */

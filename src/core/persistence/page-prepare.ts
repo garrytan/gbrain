@@ -899,7 +899,7 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     // the derived rows' and cascaded links' streams are locked with the page.
     ...(purge && !preparedPurge?.retention ? { sourceExclusive: true } : {}),
     // The purge mirror's `committed` line comes from the coordinator after the commit, whoever waits for the reply (#23).
-    ...(preparedPurge && !preparedPurge.retention ? { afterCommit: async () => { appendPurgeCommitted(row.id); if (preparedPurge.crossDerivedKeys?.length) await markBeliefCommits(engine, [row.id]).catch(() => undefined); } } : {}),
+    ...(preparedPurge ? { afterCommit: async () => { if (!preparedPurge.retention) appendPurgeCommitted(row.id); await import('../experience/purge.ts').then(m => m.purgeExperienceCitationsForPageTargets([{ sourceId: row.source_id, slug: row.slug, contentHashes: snapshot.page.content_hash ? [snapshot.page.content_hash] : undefined }, ...preparedPurge.derivedSlugs.map(slug => ({ sourceId: row.source_id, slug })), ...(preparedPurge.crossDerivedKeys ?? [])])).catch(() => undefined); if (!preparedPurge.retention && preparedPurge.crossDerivedKeys?.length) await markBeliefCommits(engine, [row.id]).catch(() => undefined); } } : {}),
     ...(preparedPurge?.derivedSlugs.length || preparedPurge?.crossDerivedKeys?.length
       ? { additionalPageKeys: [...(preparedPurge.derivedSlugs.map(slug => ({ sourceId: row.source_id, slug }))), ...(preparedPurge.crossDerivedKeys ?? [])] } : {}),
     ...(excludedPath !== null ? { databaseOnlyReason: 'sync_excluded' as const } : {}), ...(shared ? { databaseOnlyReason: 'shared_origin' as const } : {}),

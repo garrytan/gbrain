@@ -702,6 +702,12 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       for (const [sourceId, slugs] of bySource) await redactExpiredPageJournal(tx, sourceId, slugs);
       return purged;
     });
+    if (result.pages?.length) {
+      const { purgeExperienceCitationsForDbMutation } = await import('../experience/purge.ts');
+      for (const page of result.pages) {
+        await purgeExperienceCitationsForDbMutation({ sourceId: page.source_id, slug: page.slug }).catch(() => undefined);
+      }
+    }
     const owner = await purgeOwedPages(engine, config, olderThanHours, owed, deleteOnly);
     reparked.push(...owner.reparked);
     const held = kept.filter(row => row.expired);

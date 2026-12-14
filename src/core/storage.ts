@@ -91,14 +91,23 @@ export function isStorageObjectTooLargeError(err: unknown): err is StorageObject
     || (typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'storage_object_too_large');
 }
 
+export type StorageNotPrivateReason =
+  | 'world_writable'
+  | 'tmp_root'
+  | 'symlink'
+  | 'not_owner'
+  | 'chmod_unsupported';
+
 export class StorageNotPrivateError extends Error {
   readonly code = 'storage_not_private' as const;
   readonly path: string;
+  readonly reason: StorageNotPrivateReason;
 
-  constructor(path: string, reason: string) {
-    super(`Storage path is not private (${path}): ${reason}`);
+  constructor(path: string, detail: string, reason: StorageNotPrivateReason = 'world_writable') {
+    super(`Storage path is not private (${path}): ${detail}`);
     this.name = 'StorageNotPrivateError';
     this.path = path;
+    this.reason = reason;
   }
 }
 
