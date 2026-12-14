@@ -1,0 +1,77 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-effect-pass-served.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the writer slug fence > readWriterSlugFence answers a local writer, an unknown id, other spellings and a malformed id alike [230.31ms]
+(pass) engine parity: the writer slug fence > an OAuth client fence reads no row on PGLite and Postgres and refuses by name on Rust (OAUTH-PUT-1) [94.39ms]
+(pass) engine parity: a served effect pass > a fresh stdio put_page commits the same links effect, links and wanted rows on every arm [574.10ms]
+DEBUGFM {"trust_tier":"agent_written"}
+DEBUGCALL gates ok
+DEBUGCALL seg This brain's engine does not support readSegmentedEmbedPage yet (it needs the page_body capability), so nothing ran.
+DEBUGEFF [{"k":"embedding","s":"queued","c":"engine_capability_missing"},{"k":"links","s":"committed","c":null}]
+199 |       const answers = { before, first, second, after, effects: await effectsOf(engine, id),
+200 |         clamped: await engine.getConfig(TRUE_UP_CLAMPED_KEY) };
+201 |       // Both effects settle in the first pass (the embedding is skipped before any page read), the pass refuses nothing,
+202 |       // and the true-up gives back what the receipt does not keep, from the request and from both counters alike.
+203 |       expect({ first, second, unfinished: [before.request.unfinished, after.request.unfinished] })
+204 |         .toEqual({ first: { n: 2 }, second: { n: 0 }, unfinished: [true, false] });
+               ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "first": {
+      "n": 2,
+    },
+    "second": {
+      "n": 0,
+    },
+    "unfinished": [
+      true,
+-     false,
++     true,
+    ],
+  }
+
+- Expected  - 1
++ Received  + 1
+ (the case had caught 3 typed refusal(s) before this)
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-pass-served.test.ts:204:10)
+      at async withEnv (/code/wt-c1-journal/test/helpers/with-env.ts:73:18)
+      at async withHome (/code/wt-c1-journal/test/engine-parity/c1-effect-pass-served.test.ts:58:22)
+(fail) engine parity: a served effect pass > a pass that settles every effect of a request trues it up: same reservation and counter release on every arm [404.37ms]
+(pass) engine parity: Rust-only failure branches leave PGLite and Postgres unchanged > recordFailure: a refused links effect is requeued on PGLite and Postgres and fails at once on Rust [305.71ms]
+(pass) engine parity: Rust-only failure branches leave PGLite and Postgres unchanged > claimAndRecoverEffect: a refused claim is swallowed on PGLite and Postgres and thrown on Rust [86.60ms]
+(pass) engine parity: Rust-only failure branches leave PGLite and Postgres unchanged > EFFECT-SWALLOW-2: a refused cleanup is swallowed on PGLite and Postgres and thrown after the pass on Rust [406.83ms]
+(pass) engine parity: the pass's own failure wins over a kept cleanup refusal (EFFECT-SWALLOW-2) > a claim that fails after the first effect ran throws that failure on every arm, not a kept cleanup refusal [332.30ms]
+(pass) engine parity: an OAuth client put_page on Rust (OAUTH-PUT-1) > authorizeWrite denies an unknown OAuth client on PGLite and Postgres and refuses by name on Rust [87.43ms]
+356 | });
+357 | 
+358 | test('the Rust arm compares the writer slug fence case and the true-up pass case', () => {
+359 |   if (!rustArmRequested()) return;
+360 |   const tally = rustArmTally('test/engine-parity/c1-effect-pass-served.test.ts');
+361 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 2,
++   "compared": 1,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/c1-effect-pass-served.test.ts:361:90)
+(fail) the Rust arm compares the writer slug fence case and the true-up pass case [0.24ms]
+[pglite arm] test/engine-parity/c1-effect-pass-served.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-effect-pass-served.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-effect-pass-served.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 8 pass
+ 2 fail
+ 52 expect() calls
+Ran 10 tests across 1 file. [6.67s]

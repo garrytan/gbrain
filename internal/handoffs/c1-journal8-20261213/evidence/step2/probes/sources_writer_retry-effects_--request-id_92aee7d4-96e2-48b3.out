@@ -1,0 +1,32 @@
+{
+  "error": "invalid_params",
+  "code": "invalid_params",
+  "message": "An explicit active source ID is required.",
+  "suggestion": "Name the source explicitly with its id; gbrain sources list --json shows the active sources.",
+  "fix": {
+    "argv": [
+      "gbrain",
+      "sources",
+      "list",
+      "--json",
+      "--brain",
+      "host"
+    ],
+    "command": "gbrain sources list --json --brain host",
+    "consent": [],
+    "actor": "agent",
+    "next": "run",
+    "why": "Lists the active source ids, read-only.",
+    "requires_exclusive": false
+  },
+  "contract_version": 1,
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "invalid_params"
+  ],
+  "class": "caller",
+  "retryable": false
+}
+Error [invalid_params]: An explicit active source ID is required.
+Fix: Name the source explicitly with its id; gbrain sources list --json shows the active sources.

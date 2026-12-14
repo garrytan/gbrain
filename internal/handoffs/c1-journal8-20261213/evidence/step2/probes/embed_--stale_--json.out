@@ -1,0 +1,12 @@
+[embed] Embeddings are disabled on this brain (keyless install), so there are no vectors to compute. Keyword search covers every chunked page; pages an older version skipped for size become keyword-searchable with gbrain reindex --oversized (free). Turn on semantic search (pages and facts are kept): Embedding upgrade on a Rust brain is not available yet: there is no command that turns embeddings on for an existing Rust brain, so search stays keyword-only. Pages, facts and keyword search keep working.
+{
+  "embedded": 0,
+  "skipped": 0,
+  "would_embed": 0,
+  "total_chunks": 0,
+  "pages_processed": 0,
+  "failures": 0,
+  "failure_samples": [],
+  "dryRun": false,
+  "chunkless_pages_healed": 0
+}

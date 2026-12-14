@@ -1,0 +1,150 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-true-up.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: the true-up members > listTrueUpRequests reads the terminal requests; trueUpReservations shrinks only rows still as read, in any order [1057.12ms]
+DEBUGEFF pglite embedding {"slug": "notes/a", "page_id": 2}
+DEBUGEFF pglite links {"slug": "notes/a", "page_id": 2}
+DEBUGROW pglite {"id":"acc7834a-4904-4f5e-8648-1703ea70d95b","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"9b36af37-4151-40e3-9944-c2903342f89e\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"5fffe9d9-d774-4064-980a-dde364f3693b\"}","outcome":"{\"noop\":false,\"slug\":\"notes/a\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"3b7d540b-3d4e-4a57-bee6-bfb0092614ac\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":16384,"principal_kind":"local_stdio","principal_id":"9b36af37-4151-40e3-9944-c2903342f89e","compacted":false,"effect_bytes":"2128","unfinished":false}
+DEBUGROW pglite {"id":"35f23351-a9e9-47db-a2d9-d01ca6945975","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"9b36af37-4151-40e3-9944-c2903342f89e\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"5fffe9d9-d774-4064-980a-dde364f3693b\"}","outcome":"{\"noop\":false,\"slug\":\"notes/b\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"69db0315-8631-4173-a27b-54675b68b1cc\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":16384,"principal_kind":"local_stdio","principal_id":"9b36af37-4151-40e3-9944-c2903342f89e","compacted":false,"effect_bytes":"2128","unfinished":false}
+DEBUGROW pglite {"id":"c5865bbd-3274-4e9c-84d8-9ab4c5e92008","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"9b36af37-4151-40e3-9944-c2903342f89e\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"5fffe9d9-d774-4064-980a-dde364f3693b\"}","outcome":"{\"noop\":false,\"slug\":\"notes/c\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"6eba7010-9500-4c98-ac31-2f08df4e5c07\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":16384,"principal_kind":"local_stdio","principal_id":"9b36af37-4151-40e3-9944-c2903342f89e","compacted":false,"effect_bytes":"2128","unfinished":false}
+DEBUGROW pglite {"id":"a7d58737-8a30-4c49-957b-18a683889e36","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"9b36af37-4151-40e3-9944-c2903342f89e\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"5fffe9d9-d774-4064-980a-dde364f3693b\"}","outcome":"{\"noop\":false,\"slug\":\"notes/d\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"42f5b04d-ca24-45e5-9a80-54d70f632fe2\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":16384,"principal_kind":"local_stdio","principal_id":"9b36af37-4151-40e3-9944-c2903342f89e","compacted":false,"effect_bytes":"2128","unfinished":false}
+DEBUGEFF postgres embedding {"slug": "notes/a", "page_id": 11}
+DEBUGEFF postgres links {"slug": "notes/a", "page_id": 11}
+DEBUGROW postgres {"id":"eff77342-425a-4544-ac0b-4c458d1a7750","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"ca42ffec-e8e7-4cc0-a8c5-4a13dea91d82\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"03aa936e-6625-4c96-aa22-2cc500af9e12\"}","outcome":"{\"noop\":false,\"slug\":\"notes/a\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"34537d16-9eed-4d9e-ad9f-77efd96afed4\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":"big:16384","principal_kind":"local_stdio","principal_id":"ca42ffec-e8e7-4cc0-a8c5-4a13dea91d82","compacted":false,"effect_bytes":"2130","unfinished":false}
+DEBUGROW postgres {"id":"0ff9bf9d-c501-48bc-be41-81e890f111ed","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"ca42ffec-e8e7-4cc0-a8c5-4a13dea91d82\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"03aa936e-6625-4c96-aa22-2cc500af9e12\"}","outcome":"{\"noop\":false,\"slug\":\"notes/d\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"0a400608-26b6-4fab-b7c5-454b69427808\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":"big:16384","principal_kind":"local_stdio","principal_id":"ca42ffec-e8e7-4cc0-a8c5-4a13dea91d82","compacted":false,"effect_bytes":"2130","unfinished":false}
+DEBUGROW postgres {"id":"91fabef2-a80a-4983-9fc5-44fd94eba248","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"ca42ffec-e8e7-4cc0-a8c5-4a13dea91d82\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"03aa936e-6625-4c96-aa22-2cc500af9e12\"}","outcome":"{\"noop\":false,\"slug\":\"notes/b\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"28d6f9bf-f129-4616-901a-57edb9969b3e\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":"big:16384","principal_kind":"local_stdio","principal_id":"ca42ffec-e8e7-4cc0-a8c5-4a13dea91d82","compacted":false,"effect_bytes":"2130","unfinished":false}
+DEBUGROW postgres {"id":"37bc0bbb-e1d0-4abe-bd1d-7414784e70d5","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"ca42ffec-e8e7-4cc0-a8c5-4a13dea91d82\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"03aa936e-6625-4c96-aa22-2cc500af9e12\"}","outcome":"{\"noop\":false,\"slug\":\"notes/c\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"774428c2-44d0-4574-a494-79e068e6a27f\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":"big:16384","principal_kind":"local_stdio","principal_id":"ca42ffec-e8e7-4cc0-a8c5-4a13dea91d82","compacted":false,"effect_bytes":"2130","unfinished":false}
+DEBUGROW rust {"id":"78dd79a9-c873-4ae3-9f02-429d7725ad69","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"487f9bd3-56ab-4fa3-ab9c-75adc240b772\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"3cfa3dcb-bd06-472b-a2f6-7a60ad29e7d0\"}","outcome":"{\"noop\":false,\"slug\":\"notes/a\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"4d15e5bc-d2a7-49f4-9436-3262e571cac8\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":16384,"principal_kind":"local_stdio","principal_id":"487f9bd3-56ab-4fa3-ab9c-75adc240b772","compacted":false,"effect_bytes":"2128","unfinished":false}
+DEBUGROW rust {"id":"21e94f28-1593-4a58-9368-f9b3db2c61ec","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"487f9bd3-56ab-4fa3-ab9c-75adc240b772\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"3cfa3dcb-bd06-472b-a2f6-7a60ad29e7d0\"}","outcome":"{\"noop\":false,\"slug\":\"notes/b\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"50f52804-ae04-4b80-878e-18bab74da10e\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":16384,"principal_kind":"local_stdio","principal_id":"487f9bd3-56ab-4fa3-ab9c-75adc240b772","compacted":false,"effect_bytes":"2128","unfinished":false}
+DEBUGROW rust {"id":"e363730a-ec8f-419c-b6d2-6c355427ca76","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"487f9bd3-56ab-4fa3-ab9c-75adc240b772\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"3cfa3dcb-bd06-472b-a2f6-7a60ad29e7d0\"}","outcome":"{\"noop\":false,\"slug\":\"notes/c\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"2638deab-29b4-43fe-b0d5-1b5079983532\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":16384,"principal_kind":"local_stdio","principal_id":"487f9bd3-56ab-4fa3-ab9c-75adc240b772","compacted":false,"effect_bytes":"2128","unfinished":false}
+DEBUGROW rust {"id":"e8609c37-ffa3-4bd5-9f31-0d200df5795a","intent":"{\"content\":\"---\\ntype: note\\ntitle: Trued up\\n---\\n\\nMet [[people/alice-example]] today.\\n\"}","authority":"{\"remote\":true,\"scopes\":[\"read\",\"write\"],\"version\":1,\"sourceId\":\"default\",\"principal\":{\"id\":\"487f9bd3-56ab-4fa3-ab9c-75adc240b772\",\"kind\":\"local_stdio\"},\"operations\":null,\"slugPrefixes\":null,\"takesHolders\":[\"world\"],\"excludePrivate\":true,\"autoLinkTrusted\":false,\"sourceIncarnation\":\"3cfa3dcb-bd06-472b-a2f6-7a60ad29e7d0\"}","outcome":"{\"noop\":false,\"slug\":\"notes/d\",\"chunks\":1,\"status\":\"created_or_updated\",\"revision\":\"e10c7a57-3f71-4322-849a-ecd9e36a0251\",\"source_id\":\"default\",\"auto_links\":{\"hint\":\"Body wikilinks are saved as text but NOT reconciled into the graph inline. With mention_links: queued, a post-commit `links` effect (listed by get_write_request) adds plain mention edges to existing pages this connection can read; typed and frontmatter edges are not added. A stdio `gbrain serve` sweeps them at startup + on idle; `gbrain serve --http` does not self-sweep — run `gbrain sweep --once` (delegates to a live serve over IPC), use trusted local capture/put_page for inline link extraction, or add_link for edges needed now.\",\"skipped\":\"remote\",\"mention_links\":\"queued\"},\"persistence\":{\"mode\":\"database\"},\"write_through\":{\"skipped\":\"no_repo_configured\",\"written\":false},\"facts_backstop\":{\"skipped\":\"too_short\"},\"embedding_state\":\"queued\"}","error_message":null,"error_detail":null,"client_request_id":null,"terminal_reservation":16384,"principal_kind":"local_stdio","principal_id":"487f9bd3-56ab-4fa3-ab9c-75adc240b772","compacted":false,"effect_bytes":"2128","unfinished":false}
+453 |         results.push({ backend: arm.backend, value });
+454 |         sqlTally[arm.backend].served++;
+455 |       }
+456 |       const [first, ...rest] = results;
+457 |       for (const other of rest) {
+458 |         expect({ backend: other.backend, value: other.value }).toEqual({ backend: other.backend, value: first!.value });
+                                                                     ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "postgres",
+    "value": {
+      "after": {
+        "counters": {
+-         "brain": 30216,
+-         "principal": 30216,
++         "brain": 30224,
++         "principal": 30224,
+        },
+        "reservations": [
+          {
+            "id": "A",
+-           "reservation": 7554,
++           "reservation": 7556,
+          },
+          {
+            "id": "B",
+-           "reservation": 7554,
++           "reservation": 7556,
+          },
+          {
+            "id": "C",
+-           "reservation": 7554,
++           "reservation": 7556,
+          },
+          {
+            "id": "D",
+-           "reservation": 7554,
++           "reservation": 7556,
+          },
+        ],
+      },
+      "before": {
+        "counters": {
+          "brain": 65536,
+          "principal": 65536,
+        },
+        "reservations": [
+          {
+            "id": "A",
+            "reservation": 16384,
+          },
+          {
+            "id": "B",
+            "reservation": 16384,
+          },
+          {
+            "id": "C",
+            "reservation": 16384,
+          },
+          {
+            "id": "D",
+            "reservation": 16384,
+          },
+        ],
+      },
+      "forward": {
+-       "freed": 17660,
++       "freed": 17656,
+        "locked": [
+          [
+            "brain",
+            "principal",
+            "principal",
+          ],
+        ],
+        "shrunk": [
+          [
+            "A",
+            "B",
+          ],
+        ],
+      },
+      "middle": {
+-       "brain": 47876,
+-       "principal": 47876,
++       "brain": 47880,
++       "principal": 47880,
+      },
+      "reversed": {
+-       "freed": 17660,
++       "freed": 17656,
+        "locked": [
+          [
+            "brain",
+            "principal",
+            "principal",
+          ],
+        ],
+        "shrunk": [
+          [
+            "D",
+            "C",
+          ],
+        ],
+      },
+    },
+  }
+
+- Expected  - 10
++ Received  + 10
+
+      at <anonymous> (/code/wt-c1-journal/test/engine-parity/harness.ts:458:64)
+(fail) engine parity: the true-up members > trueUpRequests gives back the same bytes whichever order its candidate rows come in [799.68ms]
+(pass) engine parity: the true-up members > the shadow follows the members as master's shadow followed its raw statements [103.71ms]
+(pass) the true-up statements are master's > each constant is the literal receipt-true-up.ts sent at c089be6342, with its constants written out [0.09ms]
+(pass) the true-up statements are master's > a sampled write books under master's family, and neither write is a pilot write [0.44ms]
+(pass) the true-up statements are master's > each member sends master's text, with its parameters, on the handle it is called on [63.92ms]
+(pass) the Rust arm compares every true-up case [0.11ms]
+[pglite arm] test/engine-parity/c1-true-up.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-true-up.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-true-up.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 1 fail
+ 106 expect() calls
+Ran 7 tests across 1 file. [6.11s]

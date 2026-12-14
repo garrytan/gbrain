@@ -1,0 +1,50 @@
+{
+  "shape": "dbOnly",
+  "settledAt": null,
+  "polledSecs": 153,
+  "links": [
+    "notes/follow-up->notes/meeting-one:markdown",
+    "notes/follow-up->notes/meeting-one:mcp-remote-mention",
+    "notes/follow-up->notes/project-plan:markdown",
+    "notes/follow-up->notes/project-plan:mcp-remote-mention",
+    "notes/meeting-one->companies/acme-example:markdown",
+    "notes/meeting-one->companies/acme-example:mcp-remote-mention",
+    "notes/meeting-one->people/alice-example:markdown",
+    "notes/meeting-one->people/alice-example:mcp-remote-mention",
+    "notes/meeting-two->people/charlie-example:markdown",
+    "notes/meeting-two->people/charlie-example:mcp-remote-mention",
+    "notes/project-plan->companies/acme-example:markdown",
+    "notes/project-plan->companies/acme-example:mcp-remote-mention",
+    "notes/project-plan->people/alice-example:markdown",
+    "notes/project-plan->people/alice-example:mcp-remote-mention",
+    "notes/project-plan->people/charlie-example:markdown",
+    "notes/project-plan->people/charlie-example:mcp-remote-mention",
+    "people/alice-example->companies/acme-example:markdown"
+  ],
+  "effects_first": {
+    "people/alice-example": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":0,\"removed\":0}]",
+    "people/charlie-example": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":0,\"removed\":0}]",
+    "companies/acme-example": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":0,\"removed\":0}]",
+    "notes/meeting-one": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":2,\"removed\":0}]",
+    "notes/meeting-two": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":1,\"removed\":0}]",
+    "notes/project-plan": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"facts-backstop\",\"state\":\"dispatched\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":3,\"removed\":0}]",
+    "notes/follow-up": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":2,\"removed\":0}]"
+  },
+  "effects_last": {
+    "people/alice-example": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":0,\"removed\":0}]",
+    "people/charlie-example": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":0,\"removed\":0}]",
+    "companies/acme-example": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":0,\"removed\":0}]",
+    "notes/meeting-one": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":2,\"removed\":0}]",
+    "notes/meeting-two": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":1,\"removed\":0}]",
+    "notes/project-plan": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"facts-backstop\",\"state\":\"dispatched\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":3,\"removed\":0}]",
+    "notes/follow-up": "[{\"kind\":\"embedding\",\"state\":\"skipped\",\"reason\":\"embedding_unconfigured\"},{\"kind\":\"links\",\"state\":\"committed\",\"added\":2,\"removed\":0}]"
+  },
+  "writerStatus": {
+    "code": 0,
+    "out": "{\n  \"selected_brain\": \"host\",\n  \"enabled\": false,\n  \"brain_id\": \"37b54712-9df5-443c-a8ee-b2b2d85f08c6\",\n  \"sampled_at\": \"2026-12-14T03:04:26.003Z\",\n  \"publication_concurrency\": 1,\n  \"local_process_ingress\": {\n    \"state\": \"not_running\",\n    \"accepting\": false,\n    \"active_preparations\": 0,\n    \"active_worktrees\": 0,\n    \"scope\": \"The process that answered has no resident consumer (a one-shot CLI, for example); another process may own writes. See worktrees and bindings for ownership.\"\n  },\n  \"worktrees\": [],\n  \"counters\": [\n    {\n      \"key\": \"brain\",\n      \"outstanding_count\": \"0\",\n      \"intent_bytes\": \"0\",\n      \"lifetime_ids\": \"7\",\n      \"terminal_bytes\": \"57515\",\n      \"recovery_bytes\": \"0\"\n    },\n    {\n      \"key\": \"principal:local_stdio:1cd6a9fa-d636-4112-821e-c5b38342ce57\",\n      \"outstanding_count\": \"0\",\n      \"intent_bytes\": \"0\",\n      \"lifetime_ids\": \"7\",\n      \"terminal_bytes\": \"57515\",\n      \"recovery_bytes\": \"0\"\n    }\n  ],\n  \"queue\": [],\n  \"effects\": [],\n  \"fast_import_active_count\": 0,\n  \"pinned_git_effects_active_count\": 0,\n  \"limits\": {\n    \"principalOutstanding\": 100,\n    \"brainOutstanding\": 1000,\n    \"principalIntentBytes\": 67108864,\n    \"brainIntentBytes\": 268435456,\n    \"brainRecoveryBytes\": 1073741824,\n    \"worktreeRecoveryBytes\": 270532608\n  },\n  \"capacity\": [\n    {\n      \"scope\": \"brain\",\n      \"resource\": \"outstanding_count\",\n      \"used\": 0,\n      \"limit\": 1000,\n      \"remaining\": 1000,\n      \"approaching_capacity\": false,\n      \"config_key\": \"persistence.limits.brain_outstanding\"\n    },\n    {\n      \"scope\": \"brain\",\n      \"resource\": \"intent_bytes\",\n      \"used\": 0,\n      \"limit\": 268435456,\n      \"remaining\": 268435456,\n      \"approaching_capacity\": false,\n      \"config_key\": \"persistence.limits.brain_intent_bytes\"\n    },\n    {\n      \"scope\": \"brain\",\n      \"resource\": \"recovery_bytes\",\n      \"used\": 0,\n      \"limit\": 1073741824,\n      \"remaining\": 1073741824,\n      \"approaching_capacity\": false,\n      \"config_key\": \"persistence.limits.brain_recovery_bytes\"\n    },\n    {\n      \"scope\": \"principal:local_stdio:1cd6a9fa-d636-4112-821e-c5b38342ce57\",\n      \"resource\": \"outstanding_count\",\n      \"used\": 0,\n      \"limit\": 100,\n      \"remaining\": 100,\n      \"approaching_capacity\": false,\n      \"config_key\": \"persistence.limits.principal_outstanding\"\n    },\n    {\n      \"scope\": \"principal:local_stdio:1cd6a9fa-d636-4112-821e-c5b38342ce57\",\n      \"resource\": \"intent_bytes\",\n      \"used\": 0,\n      \"limit\": 67108864,\n      \"remaining\": 67108864,\n      \"approaching_capacity\": false,\n      \"config_key\": \"persistence.limits.principal_intent_bytes\"\n    }\n  ],\n  \"preparation_policy\": {\n    \"deadlines\": true,\n    \"sync_preparation_ms\": 120000,\n    \"maintenance_preparation_ms\": 120000,\n    \"preparation_ceiling_ms\": 600000,\n    \"max_preparation_attempts\": 2,\n    \"max_transient_retries\": 5\n  },\n  \"recent_failures\": [],\n  \"backend_visibility\": \"unavailable\",\n  \"blockers\": [],\n  \"mode\": \"classic\",\n  \"mode_epoch\": 1,\n  \"local_markers\": {\n    \"state\": \"cleared\",\n    \"removed\": [],\n    \"pending\": []\n  },\n  \"host_id\": \"22542eaf-f597-41ff-8bf3-9397fdace721\",\n  \"local_host_id\": \"22542eaf-f597-41ff-8bf3-9397fdace721\",\n  \"bindings\": [],\n  \"admin_state\": \"1f66abd9c1564b749498e0f972e097d8ce375a56929272aa439fa45e39e11f28\",\n  \"admin_lock\": {\n    \"locked\": false,\n    \"set_at\": null,\n    \"host_id\": null\n  },\n  \"blocking_effects\": [],\n  \"stalled_catchups\": [],\n  \"parked_groups\": [],\n  \"writer_versions\": [\n    {\n      \"role\": \"consumer\",\n      \"host_id\": \"22542eaf-f597-41ff-8bf3-9397fdace721\",\n      \"principal\": \"local_stdio:1cd6a9fa-d636-4112-821e-c5b38342ce57\",\n      \"version\": \"0.60.840.0\",\n      \"version_label\": \"0.60.840.0\",\n      \"last_seen\": \"2026-12-14T03:01:54.071Z\"\n    },\n    {\n      \"role\": \"admitter\",\n      \"host_id\": \"22542eaf-f597-41ff-8bf3-9397fdace721\",\n      \"principal\": \"local_stdio:1cd6a9fa-d636-4112-821e-c5b38342ce57\",\n      \"version\": \"0.60.840.0\",\n      \"version_label\": \"0.60.840.0\",\n      \"last_seen\": \"2026-12-14T03:01:54.058Z\"\n    }\n  ],\n  \"onboarding\": {\n    \"sources\": [\n      {\n        \"source_id\": \"default\",\n        \"state\": \"database_only\",\n        \"write_through\": true\n      }\n    ],\n    \"legacy_locks\": [],\n    \"unsupported_maintenance\": [],\n    \"procedure\": \"For deliberate onboarding, stop and upgrade older writers on every host, review all sources and durable paths, explicitly claim each filesystem source using its fresh admin_state, inspect status again, then explicitly activate with --confirm-quiesced and a fresh admin_state. A claim alone fences legacy sync; finish activation before ordinary writes or sync. This inspection never claims, activates, repairs or switches to database-only storage.\"\n  },\n  \"shared_skills\": {\n    \"writer_protocol_floor\": 1,\n    \"skill_bundles_enabled\": false\n  },\n  \"host\": {\n    \"host_id\": \"22542eaf-f597-41ff-8bf3-9397fdace721\",\n    \"consumers\": [],\n    \"overlap\": [],\n    \"lapsed_after_ms\": 60000,\n    \"scope\": \"PGLite admits one process; no heartbeat rows are kept.\"\n  },\n  \"worktree_refreshes\": [],\n  \"topology_requests\": [],\n  \"checkouts\": [],\n  \"movement\": []\n}\n"
+  },
+  "embedStale": {
+    "code": 0,
+    "out": "{\n  \"embedded\": 0,\n  \"skipped\": 0,\n  \"would_embed\": 7,\n  \"total_chunks\": 7,\n  \"pages_processed\": 0,\n  \"failures\": 0,\n  \"failure_samples\": [],\n  \"dryRun\": true,\n  \"chunkless_pages_healed\": 0,\n  \"would_restamp\": 0\n}\n"
+  }
+}

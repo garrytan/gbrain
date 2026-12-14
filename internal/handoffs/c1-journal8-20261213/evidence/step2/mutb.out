@@ -1,0 +1,5 @@
+B1-links-skipped-targets-dropped	KILLED	arm (1 fail lines)	(fail) engine parity: a served effect pass > the links outcome and the effect rows are byte-identical on every arm [811.92ms]
+B2-links-added-off-by-one	KILLED	arm (1 fail lines)	(fail) engine parity: a served effect pass > the links outcome and the effect rows are byte-identical on every arm [827.49ms]
+B3-links-superseded-key-renamed-107	KILLED	arm (1 fail lines)	(fail) engine parity: a served effect pass > the links outcome and the effect rows are byte-identical on every arm [848.81ms]
+B4-embedding-superseded-reason-603	KILLED	arm (1 fail lines)	(fail) engine parity: a served effect pass > the links outcome and the effect rows are byte-identical on every arm [845.04ms]
+B5-links-committed-as-skipped	KILLED	arm (1 fail lines)	(fail) engine parity: a served effect pass > the links outcome and the effect rows are byte-identical on every arm [866.15ms]
