@@ -231,7 +231,7 @@ const OOS = {
   part5_facade_members: 'out-of-scope:part5 ./postgres-engine/facade-members (typed engine member family; facade extraction preserves the existing call boundary and this census entry)',
   part8_83: 'out-of-scope:part8-83 (typed engine member family of the 8.3 managed sync, sources and topology cut; the SQL lives in the engine-sql modules the members name and is pinned by their parity cases in test/engine-parity/)',
   part8_82: 'out-of-scope:part8-82 (typed engine member family of the 8.2 embedding, eval harness and search cut; the SQL lives in engine-sql/embedding-catalog.ts, embedding-provenance.ts, embed-stale-work.ts, eval-harness-reads.ts, relational-reads.ts and frontmatter-ids.ts)',
-  part8_87: 'out-of-scope:part8-87 (typed engine member family of the 8.7 shared-skill membership cut; the SQL lives in engine-sql/shared-skill-members.ts, access-grants.ts and access-credentials.ts and is pinned by test/engine-parity/shared-skill-members.test.ts and shared-skill-member-grants-direct.test.ts)',
+  part8_87: 'out-of-scope:part8-87 ../engine-sql/shared-skill-members (typed engine member family of the 8.7 shared-skill membership cut)',
   part8_84: 'out-of-scope:part8-84 (typed engine member family of the 8.4 managed sync, sources and topology cut; the SQL lives in the engine-sql modules the members name and is pinned by test/engine-parity/part8-84-served.test.ts and test/engine-parity/fact-withdrawal-subject.test.ts)',
 } as const;
 
