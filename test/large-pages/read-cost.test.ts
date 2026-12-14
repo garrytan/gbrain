@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { importFromFile } from '../../src/core/import-file.ts';
 import { readPageBodyPolicy } from '../../src/core/page-body/limits.ts';
 import { segmentedReadWork } from '../../src/core/page-window/segmented.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 
 const getPage = operations.find(o => o.name === 'get_page')!;
 const WINDOW = 40_000;
@@ -51,7 +52,9 @@ function log(bytes: number): string {
 const remote = (): OperationContext => ({ engine, config: {} as GBrainConfig, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true,
   transport: 'http', sourceId: 'default', auth: { token: 'fixture', clientId: 'read-cost', principal: { kind: 'oauth_client', id: 'read-cost' }, scopes: ['read'],
     sourceId: 'default', allowedSources: ['default'] } } as unknown as OperationContext);
-const get = async (params: Record<string, unknown>) => await getPage.handler(remote(), params) as Record<string, any>;
+// A segmented page is read only by the brain owner (every other caller is refused: segmented-owner-only.test.ts),
+// so a remote read here is the owner credential's.
+const get = async (params: Record<string, unknown>) => await withCallerAccess({ owner: true }, () => getPage.handler(remote(), params)) as Record<string, any>;
 
 /** Segment text a call loads from storage (readSegmentTexts) and the counted work, after one warm-up call fills the view caches. */
 async function measure(call: () => Promise<unknown>): Promise<{ loaded: number; units: number; bytes: number }> {

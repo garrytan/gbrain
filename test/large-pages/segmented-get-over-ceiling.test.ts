@@ -23,6 +23,7 @@ import { importFromFile } from '../../src/core/import-file.ts';
 import { readPageBodyPolicy, SEGMENT_MAX_BYTES } from '../../src/core/page-body/limits.ts';
 import { PAGE_MAX_BYTES } from '../../src/core/page-size-policy.ts';
 import { printPagedPage, REMOTE_PAGE_WINDOW_BYTES, streamSegmentedGet } from '../../src/cli/page-render.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 
 const getPage = operations.find(o => o.name === 'get_page')!;
 const SLUG = 'logs/over-ceiling';
@@ -32,7 +33,9 @@ let dir: string;
 const ctx = (remote: boolean): OperationContext => ({ engine, config: {} as GBrainConfig, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote,
   sourceId: 'default', ...(remote ? { transport: 'http', thinClient: true, auth: { token: 'fixture', clientId: 'ceiling-client', principal: { kind: 'oauth_client', id: 'ceiling-client' },
     scopes: ['read'], sourceId: 'default', allowedSources: ['default'] } } : {}) } as unknown as OperationContext);
-const get = async (params: Record<string, unknown>, remote = false) => await getPage.handler(ctx(remote), params) as Record<string, any>;
+// A segmented page is read only by the brain owner (every other caller is refused: segmented-owner-only.test.ts),
+// so a remote read here is the owner credential's.
+const get = async (params: Record<string, unknown>, remote = false) => await (remote ? withCallerAccess({ owner: true }, () => getPage.handler(ctx(remote), params)) : getPage.handler(ctx(remote), params)) as Record<string, any>;
 async function refusal(p: Promise<unknown>): Promise<OperationError> {
   try { await p; } catch (e) { if (e instanceof OperationError) return e; throw e; }
   throw new Error('expected a refusal');

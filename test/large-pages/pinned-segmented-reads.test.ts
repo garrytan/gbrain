@@ -42,6 +42,7 @@ import { materializeSegmentedBody } from '../../src/core/page-body/ingest.ts';
 import { storedBodyDigests } from '../../src/core/page-body/body-digests.ts';
 import { readBodyLedger } from '../../src/core/page-body/segment-ledger.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 
 const SECRET = ['zz', 'secret', 'pinned', 'token'].join('');
 const NEEDLE = 'zzpinneedle';
@@ -51,7 +52,8 @@ let engine: BrainEngine;
 const ctx = (): OperationContext => ({ engine, config: {} as GBrainConfig, logger: { info() {}, warn() {}, error() {} }, dryRun: false, remote: true,
   sourceId: 'default', emitResponseMeta: () => {}, transport: 'http', auth: { token: 'fixture', clientId: 'pin-client',
     principal: { kind: 'oauth_client', id: 'pin-client' }, scopes: ['read'], sourceId: 'default', allowedSources: ['default'] } } as unknown as OperationContext);
-const call = async (name: string, params: Record<string, unknown>) => await op(name).handler(ctx(), params) as Record<string, any>;
+// A segmented page is read and changed only by the brain owner, so these reads run as the owner credential.
+const call = async (name: string, params: Record<string, unknown>) => await withCallerAccess({ owner: true }, () => op(name).handler(ctx(), params)) as Record<string, any>;
 
 function filler(bytes: number, tag: string): string {
   const parts: string[] = [];
