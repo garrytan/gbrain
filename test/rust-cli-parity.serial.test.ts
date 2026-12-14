@@ -9,8 +9,8 @@
  * the text: each brain's temp path, UUIDs, time stamps (the digits only: the spelling stays), serial row ids, timings
  * and clock-derived values. Key order, whitespace, escapes, number spelling and the final newline are never
  * normalised. See `normalizeStdout` for each replacement and its reason. The few clock-decayed scores (`score`,
- * `recency_decay`, `recency_factor`) keep their spelling but may differ in value by one part in a million (they move
- * between runs milliseconds apart).
+ * `recency_decay`, `recency_factor`) keep their spelling; their values are checked by `decayedAgree`: salience scores
+ * against each brain's own clock, every other one against the reference to two parts in a hundred million.
  *
  * When a setup write is refused on the Rust brain (the typed refusal), the Rust brain does not hold the fixture, and
  * comparing its reads with the full PGLite brain would only report the missing pages. A third brain, the mirror,
@@ -132,7 +132,7 @@ interface Normalized { text: string; decayed: number[] }
  *  - an integer under `id`, `page_id`, `event_page_id` or `chunk_id` becomes `<id>`: serial row ids follow insert order;
  *  - a number under a timing or clock-derived key becomes `<clock>`: it is read off the wall clock;
  *  - a fraction under `score`, `recency_decay` or `recency_factor` keeps only its spelling (digit runs become `d`)
- *    and is returned in `decayed`: the clock decays it, so the caller compares those values to one part in a million.
+ *    and is returned in `decayed`: the clock may decay it, so the caller compares those values in `decayedAgree`.
  */
 function normalizeStdout(stdout: string, paths: Array<[string, string]>): Normalized {
   const decayed: number[] = [];
@@ -147,9 +147,46 @@ function normalizeStdout(stdout: string, paths: Array<[string, string]>): Normal
 
 const pathsOf = (brain: Brain): Array<[string, string]> => [[brain.db, '<db>'], [brain.home, '<home>'], [root, '<root>']];
 
-/** Clock-decayed fractions may differ by one part in a million; the count must match. */
-function decayedAgree(a: number[], b: number[]): boolean {
-  return a.length === b.length && a.every((x, i) => Math.abs(x - b[i]!) <= 1e-6 * Math.max(Math.abs(x), Math.abs(b[i]!)));
+/**
+ * The relative bound for decayed values. A brain prints `updated_at` to the millisecond; the Rust store keeps the
+ * sub-millisecond part, so one implied query time fits its rows to within 1 ms, which is 1/86_400_000 (1.16e-8) of the
+ * day a salience age is counted in. Measured: 8.0e-9 for the Rust brain, 1.1e-16 for PGLite, 0 for every other command.
+ */
+const DECAYED_BOUND = 2e-8;
+const DAY_MS = 86_400_000;
+
+/**
+ * Whether one brain's `salience --json` scores are the score SQL of engine-sql/salience.ts at one query time:
+ * `emotional_weight * 5 + ln(1 + take_count) + 1 / (1 + days since updated_at)` (the flat recency term, halflife 1,
+ * coefficient 1). The query time is implied by each row (its `updated_at` plus the age its recency term encodes); the
+ * median one must give every row's score to DECAYED_BOUND. Each brain runs on its own clock (its pages were imported
+ * and read at other instants than the reference's), so its scores are checked against its own rows, never against
+ * the reference's numbers; the byte comparison already proved the rows, their order and the score spelling equal.
+ */
+function salienceFitsOneClock(stdout: string): boolean {
+  const rows = parseJson(stdout);
+  if (!Array.isArray(rows) || rows.length === 0) return false;
+  const parts = rows.map((row) => {
+    const r = row as { score?: unknown; updated_at?: unknown; emotional_weight?: unknown; take_count?: unknown };
+    const updated = typeof r.updated_at === 'string' ? Date.parse(r.updated_at) : NaN;
+    const base = Number(r.emotional_weight) * 5 + Math.log(1 + Number(r.take_count));
+    return { score: Number(r.score), updated, base };
+  });
+  if (parts.some((p) => !Number.isFinite(p.score) || !Number.isFinite(p.updated) || !Number.isFinite(p.base) || p.score - p.base <= 0)) return false;
+  const implied = parts.map((p) => p.updated + (1 / (p.score - p.base) - 1) * DAY_MS).sort((x, y) => x - y);
+  const now = implied[Math.floor(implied.length / 2)]!;
+  return parts.every((p) => Math.abs(p.score - (p.base + 1 / (1 + (now - p.updated) / DAY_MS))) <= DECAYED_BOUND * Math.abs(p.score));
+}
+
+/**
+ * The decayed values of one command agree: the same count, and for `salience` each brain's scores fit its own clock
+ * (salienceFitsOneClock, the reference's too, so the formula itself is checked); for every other command each value
+ * equals the reference's to DECAYED_BOUND.
+ */
+function decayedAgree(args: string[], refStdout: string, rustStdout: string, a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false;
+  if (args[0] === 'salience') return salienceFitsOneClock(refStdout) && salienceFitsOneClock(rustStdout);
+  return a.every((x, i) => Math.abs(x - b[i]!) <= DECAYED_BOUND * Math.max(Math.abs(x), Math.abs(b[i]!)));
 }
 
 /** A report of the first differing byte offset with both snippets, or '' when the two texts are identical. */
@@ -376,7 +413,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       const want = normalizeStdout(ref.stdout, pathsOf(refBrain));
       const got = normalizeStdout(rust.stdout, pathsOf(brains.rust));
       const difference = firstByteDifference(want.text, got.text);
-      const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
+      const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(args, ref.stdout, rust.stdout, want.decayed, got.decayed);
       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
       table.push({ command: label(args), state: equal ? 'equal' : 'diverged', note: notes.join(', ') });
       // A wrong answer is never acceptable: the Rust brain refuses with a typed refusal or prints exactly the same bytes.
