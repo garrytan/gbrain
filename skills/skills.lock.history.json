@@ -702,6 +702,7 @@
       "fc00a04e2ff9f498bee9b0b636bceba9dcfdc869c35d9a983109f408170f0807"
     ],
     "daily-task-manager/SKILL.md": [
+      "0b984e0fa9b1d3054ac03edba58e6de5be4d89b8dfcbcf0fad6e16acc33c63d2",
       "1395809b238156e639ff5bf6ac0f9875e316df945475a587461bfa4f956f3900",
       "334d66146fffdf6ff0506df781e1bd89bfaf52f8404d6882256b8f245860dddc",
       "7dccd746879f143c7f8554d3b191842ce73658e3ffc1d8c354dc644d4fd80756",
@@ -717,7 +718,8 @@
       "e93264a83b5fd0a19b2f06a322b3a4ad92d418f6a968c1cd51f4bea79cbca4d9"
     ],
     "daily-task-manager/hardening.md": [
-      "e4a11744e93a380d900e7315d64106a7ed30fdfda16d9541b6eb6cfda99c3407"
+      "e4a11744e93a380d900e7315d64106a7ed30fdfda16d9541b6eb6cfda99c3407",
+      "eaedaf596bca3f1278e429e97f672a4abdf3946c87005a47361743684faaa16c"
     ],
     "daily-task-manager/routing-eval.jsonl": [
       "e98b2592e65c26952242436a960d8b2061e375b269004a18c230cbcf1d692ff9"

@@ -1,6 +1,14 @@
 # daily-task-manager — Hardening notes (#11257)
 
-Full eval-loop hardened operational workflow for `skills/daily-task-manager/SKILL.md` (moved to this companion file past the 4,096-byte BM25F routing prefix to stay within the 16 KB SKILL.md size cap while preserving calibrated `v0.60.781.0` routing).
+Full eval-loop hardened operational workflow for `skills/daily-task-manager/SKILL.md` (referenced via `hardening_docs` in frontmatter and surfaced automatically by GBrain's skill loaders so the calibrated `v0.60.781.0` 4,096-byte BM25F routing prefix stays byte-identical).
+
+## Authoritative Override of SKILL.md Summary (Read-Only Load vs Authorized Initialization)
+
+Because `skills/daily-task-manager/SKILL.md` is byte-locked inside `[0, 4096)` for calibrated routing (`#11257`), **this document supersedes `SKILL.md` Phase 1 (`Load`, line 60) and `Edge Cases` (line 73) wherever they conflict**, reconciling them with line 68 (`Review: Read-only. Never mutates.`):
+- **Read-only `Load` and `review` / `list`:** `Load` is strictly read-only (`get_page("ops/tasks")` only). When canonical `ops/tasks` is absent — both with no legacy data and when legacy `ops/tasks.md` exists — read-only `review` / `list` performs **zero writes** (`put_page` and `add_timeline_entry` are never called, `saved: false`) and **never requests page creation or legacy copy**.
+- **Validate before initialization:** Any invalid `add` (missing/blank description, invalid priority, or invalid due date) and any `complete` / `defer` / `reprioritize` / `remove` on an absent canonical page fails validation or returns `not_found` with **zero writes** (`saved: false`) before any legacy lookup or page initialization.
+- **Authorized single-write initialization (valid `add` only):** Only after a valid `add` passes Step 2 validation and Step 4 authorization when `ops/tasks` is absent, inspect legacy `ops/tasks.md` read-only if present (preserving its tasks and leaving `ops/tasks.md` in place) or start from the Output Format template, apply the validated task, and persist in **exactly one** `put_page("ops/tasks", ...)` write.
+- **Ordinary review stays strictly read-only:** Reviewing an existing `ops/tasks` page never mutates state (`saved: false`, zero writes).
 
 Deterministic lifecycle manager for the owner's canonical task page
 (`ops/tasks`). Supports adding, completing, deferring, reprioritizing,
@@ -56,44 +64,77 @@ when `ops/tasks` lives in another source.)
 
 | Intent | Action | Required inputs |
 |---|---|---|
-| Add a new task | `add` | Title (default priority `P2 — This Week` unless specified; check open tasks for near-duplicate first). |
+| Add a new task | `add` | Non-empty title/description (validate first — invalid `add` fails with zero writes before any initialization; default priority `P2 — This Week` unless specified; check open tasks for near-duplicate first). |
 | Complete / mark done | `complete` | Exact ID or unique match (if 0 matches -> `not_found`, no write; if >1 -> `ambiguous`, ask user). |
 | Defer / snooze | `defer` | Target task + explicit `YYYY-MM-DD` resume date and reason (ask as free-text prompt if missing). |
 | Reprioritize / move | `reprioritize` | Target task + destination priority (`P0`–`P3`). |
 | Remove / drop | `remove` | Target task + brief reason (moves to `## Completed` with `dropped:`, never deletes). |
-| View / list (`task list`, `task list json`) | `list` | Read-only; optional filter by priority/status or JSON output. |
+| View / review / list (`what are my tasks`, `task list`, `task list json`) | `review` / `list` | Strictly read-only (zero writes; never creates `ops/tasks` or copies `ops/tasks.md`; optional filter by priority/status or JSON output). |
 
 ## Phases
 
-1. **Load.** `get_page("ops/tasks")` using
+1. **Load.** Strictly read-only: call `get_page("ops/tasks")` using
    `{ slug: "ops/tasks", include_content: true, body: "full", source_id: "__all__" }`
    so the full content and exact `source_id` are returned (never overwrite from
-   an outlined or windowed excerpt!).
-   **First run:** only when a mutating action (such as `add`) needs to initialize storage — never on a read-only `list` or a `not_found` lookup — if `ops/tasks` does not exist, look for `ops/tasks.md` (where earlier versions of this skill saved tasks), carry its tasks into `ops/tasks` and leave the old page in place, or prepare the Output Format template (gated by Step 4 before writing).
-2. **Resolve action & target first (fail-closed).** For `list`, return the
-   formatted list without writing. For `complete`, `defer`, `reprioritize`,
-   or `remove`:
-   - 0 matches (or missing page) -> return `status: not_found, saved: false`
-     (zero mutation).
-   - >1 matches -> return `status: ambiguous, saved: false` and present choices.
-   - For `add`: check open tasks for an existing near-duplicate and return
-     `status: needs_confirmation, saved: false` before creating a duplicate.
-3. **Parse & mint monotonic IDs.** Scan **every** section (`P0`–`P3`,
-   `Deferred`, and `Completed`) for existing `<!-- id: t-YYYYMMDD-NN -->`
-   markers. Mint new IDs as `t-YYYYMMDD-NN` strictly above the highest existing
-   ordinal for today's date across the entire page (because completed/dropped
-   tasks are never deleted, historical IDs are never reused).
-4. **Confirm paid extraction / first-run creation before writing.** On first-run
-   page creation/migration or when fact extraction may run on a write
-   (`gbrain config set facts.extraction_enabled false` disables it globally) and
-   the owner has not already consented in this session, disclose the write +
-   extraction cost, return `status: needs_confirmation, saved: false`, and wait
-   for the owner's yes before calling `put_page`.
-5. **Save.** `put_page("ops/tasks")` after confirmed mutation, passing
-   `expected_revision` (from Step 1), the page's exact `source_id` if
-   non-default, and a **fresh** UUID `request_id`. Diff-mindset: touch only
-   the affected lines; preserve all other content, including sections this
-   skill doesn't recognize.
+   an outlined or windowed excerpt!). If `ops/tasks` does not exist, record
+   canonical-absent state in memory only and proceed to Step 2 — **never** call
+   `put_page`, **never** create `ops/tasks` from template, and **never** copy or
+   migrate `ops/tasks.md` during `Load`.
+2. **Validate action, required inputs & target first (fail-closed).**
+   - For read-only `review` / `list`: strictly read-only (**zero writes**,
+     `saved: false`). If `ops/tasks` exists, return the grouped active-task list
+     (or JSON array for `task list json`) without mutating. If `ops/tasks` is
+     absent — whether or not legacy `ops/tasks.md` exists — report that
+     `ops/tasks` is not initialized yet (or return `[]` for `task list json`)
+     with `saved: false`, **zero writes**, and **do NOT request page creation or
+     legacy copy**.
+   - For `complete`, `defer`, `reprioritize`, or `remove`: validate required
+     inputs first (`defer` requires explicit `YYYY-MM-DD` date and reason;
+     `remove` requires explicit confirmation). On absent `ops/tasks` or 0
+     matches -> return `status: not_found, saved: false` (**zero writes**, never
+     initialize). >1 matches -> return `status: ambiguous, saved: false` and
+     present choices (**zero writes**).
+   - For `add`: validate required inputs FIRST before any legacy lookup or page
+     initialization — require a non-empty task description, valid priority
+     (`P0`–`P3`) if supplied, and valid ISO `YYYY-MM-DD` due date if supplied.
+     An invalid `add` MUST fail validation with `saved: false` and **zero
+     writes** before any initialization. Only for a valid `add`, check open tasks
+     (including a read-only check of legacy `ops/tasks.md` if canonical
+     `ops/tasks` is absent) for an existing near-duplicate and return
+     `status: needs_confirmation, saved: false` (**zero writes**) before
+     creating a duplicate.
+3. **Parse & mint monotonic IDs (validated mutating actions only).** Scan
+   **every** section (`P0`–`P3`, `Deferred`, and `Completed`) of the loaded
+   `ops/tasks` page — or of legacy `ops/tasks.md` read read-only when canonical
+   `ops/tasks` is absent on a validated `add` — for existing
+   `<!-- id: t-YYYYMMDD-NN -->` markers. Mint new IDs as `t-YYYYMMDD-NN`
+   strictly above the highest existing ordinal for today's date across the
+   entire page (because completed/dropped tasks are never deleted, historical
+   IDs are never reused).
+4. **Confirm paid extraction / authorized first-run initialization before writing.**
+   Reached ONLY for a validated mutating action (never on `review` / `list`,
+   `not_found`, `ambiguous`, or invalid `add`). On first-run initialization
+   (canonical `ops/tasks` absent for a validated `add`) or when fact extraction
+   may run on a write (`gbrain config set facts.extraction_enabled false`
+   disables it globally) and the owner has not already consented in this
+   session, disclose the write + initialization (noting if legacy `ops/tasks.md`
+   tasks will be carried over while leaving `ops/tasks.md` in place) +
+   extraction cost, return `status: needs_confirmation, saved: false` (**zero
+   writes**), and wait for the owner's explicit authorization before calling
+   `put_page`.
+5. **Save.** `put_page("ops/tasks")` after validated, authorized mutation:
+   - **Authorized valid `add` when canonical `ops/tasks` is absent:** build the
+     initial `ops/tasks` page in memory — preserving all tasks from legacy
+     `ops/tasks.md` (leaving `ops/tasks.md` in place) if that page exists, or
+     starting from the Output Format template otherwise — insert the validated
+     new task, and persist in **exactly one** `put_page("ops/tasks", ...)` write
+     with a **fresh** UUID `request_id` (omit `expected_revision` on creation;
+     note `"initialized"` once `saved: true`). Never issue a separate
+     blank-template write followed by a second add write.
+   - **Updating an existing `ops/tasks`:** pass `expected_revision` (from Step
+     1), the page's exact `source_id` if non-default, and a **fresh** UUID
+     `request_id`. Diff-mindset: touch only the affected lines; preserve all
+     other content, including sections this skill doesn't recognize.
    - On `revision_conflict` or `revision_required`: re-read complete
      `ops/tasks`, re-apply the single task change, re-derive the next free
      ordinal if adding, and retry **once** with a **NEW** `request_id` UUID
@@ -106,7 +147,16 @@ when `ops/tasks` lives in another source.)
 
 ## Edge Cases
 
-- **First run:** page missing -> carry the tasks over from `ops/tasks.md` if that page exists and leave the old page in place, else create from template, before acting; `status: ok`, note "initialized".
+- **First run (authorized valid `add` only):** never initialize `ops/tasks` on
+  read-only `review` / `list` (with or without legacy `ops/tasks.md`), on
+  `not_found` lookups, or on invalid `add` requests — all return `saved: false`
+  with **zero writes** and never request creation or legacy copy on review. Only
+  after a valid `add` passes Step 2 validation and Step 4 authorization when
+  `ops/tasks` is absent, carry tasks over from `ops/tasks.md` if that page
+  exists (leaving `ops/tasks.md` in place) or start from the Output Format
+  template, apply the validated new task, and persist in **exactly one**
+  `put_page("ops/tasks", ...)` write (`status: ok, saved: true`, note
+  `"initialized"`).
 - **Page identifier:** always the slug `ops/tasks` (no `.md`) in tool calls;
   this is the single canonical location (`ops/tasks.md` is a different slug and
   misses it).
