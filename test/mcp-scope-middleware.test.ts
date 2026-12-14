@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, test, expect } from 'bun:test';
 import { resetPgliteStateNarrow } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
 import type { AddressInfo } from 'node:net';
 import express from 'express';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -743,23 +744,21 @@ describe('Minimal Rescope live PGLite blockers & fail-closed refusals (B1-B12)',
 
     // 1. Host-wide remote_private_pages=visible + GBRAIN_REMOTE_PRIVATE_PAGES=1 NEVER expose private pages to scoped grants (specialist-batched#3 + Capy high)
     await engine.setConfig('search.remote_private_pages', 'visible');
-    const prevHatch = process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
-    process.env.GBRAIN_REMOTE_PRIVATE_PAGES = '1';
     try {
-      const listRes = JSON.parse((await call('list_pages', { source_id: 'default' })).content[0]!.text) as { pages?: { slug: string }[] };
-      expect((listRes.pages ?? []).map(p => p.slug)).not.toContain('private/secret-journal');
-      const findRes = JSON.parse((await call('find_pages', { query: 'secret-journal', source_id: 'default' })).content[0]!.text) as { pages?: { slug: string }[]; matches?: { slug: string }[] };
-      expect(JSON.stringify(findRes)).not.toContain('private/secret-journal');
-      const exactRes = JSON.parse((await call('search_exact', { query: 'Confidential diary', source_id: 'default' })).content[0]!.text);
-      expect(JSON.stringify(exactRes)).not.toContain('Confidential diary');
-      const slugsRes = JSON.parse((await call('resolve_slugs', { query: 'secret-journal', source_id: 'default' })).content[0]!.text);
-      expect(JSON.stringify(slugsRes)).not.toContain('private/secret-journal');
-      const chunksPriv = await call('get_chunks', { slug: 'private/secret-journal' });
-      expect(chunksPriv.isError).toBe(true);
-      expect(JSON.parse(chunksPriv.content[0]!.text).code).toBe('DENIED');
+      await withEnv({ GBRAIN_REMOTE_PRIVATE_PAGES: '1' }, async () => {
+        const listRes = JSON.parse((await call('list_pages', { source_id: 'default' })).content[0]!.text) as { pages?: { slug: string }[] };
+        expect((listRes.pages ?? []).map(p => p.slug)).not.toContain('private/secret-journal');
+        const findRes = JSON.parse((await call('find_pages', { query: 'secret-journal', source_id: 'default' })).content[0]!.text) as { pages?: { slug: string }[]; matches?: { slug: string }[] };
+        expect(JSON.stringify(findRes)).not.toContain('private/secret-journal');
+        const exactRes = JSON.parse((await call('search_exact', { query: 'Confidential diary', source_id: 'default' })).content[0]!.text);
+        expect(JSON.stringify(exactRes)).not.toContain('Confidential diary');
+        const slugsRes = JSON.parse((await call('resolve_slugs', { query: 'secret-journal', source_id: 'default' })).content[0]!.text);
+        expect(JSON.stringify(slugsRes)).not.toContain('private/secret-journal');
+        const chunksPriv = await call('get_chunks', { slug: 'private/secret-journal' });
+        expect(chunksPriv.isError).toBe(true);
+        expect(JSON.parse(chunksPriv.content[0]!.text).code).toBe('DENIED');
+      });
     } finally {
-      if (prevHatch === undefined) delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
-      else process.env.GBRAIN_REMOTE_PRIVATE_PAGES = prevHatch;
       await engine.setConfig('search.remote_private_pages', 'hidden');
     }
 
