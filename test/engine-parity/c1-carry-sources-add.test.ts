@@ -63,8 +63,14 @@ beforeAll(() => {
 });
 afterAll(() => { if (root) rmSync(root, { recursive: true, force: true }); });
 
-/** The engine, with every typed refusal recorded in `refused` (a caller may swallow it), transactions included. */
-function strict(engine: BrainEngine, refused: string[]): BrainEngine {
+/** A typed refusal a caller swallowed: the member, with the start of its statement for raw SQL, and the error. */
+interface Refusal { at: string; error: unknown }
+
+/**
+ * The engine, with every typed refusal recorded in `refused` (a caller may swallow it), transactions included; each
+ * refusal also goes to `errors` when given.
+ */
+function strict(engine: BrainEngine, refused: string[], errors?: Refusal[]): BrainEngine {
   const wrap = (target: BrainEngine): BrainEngine => new Proxy(target, {
     get(next, prop, receiver) {
       const value = Reflect.get(next, prop, receiver);
@@ -75,7 +81,10 @@ function strict(engine: BrainEngine, refused: string[]): BrainEngine {
           args = [(tx: BrainEngine) => run(wrap(tx)), ...args.slice(1)];
         }
         const note = (error: unknown) => {
-          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') refused.push(prop);
+          if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') {
+            refused.push(prop);
+            errors?.push({ at: typeof args[0] === 'string' ? `${prop}: ${args[0].replace(/\s+/g, ' ').trim().slice(0, 48)}` : prop, error });
+          }
           throw error;
         };
         try {
@@ -86,6 +95,24 @@ function strict(engine: BrainEngine, refused: string[]): BrainEngine {
     },
   });
   return wrap(engine);
+}
+
+/** Refusals a sync case checked (the exact list) before it rethrew one; see guarded. */
+const checked = new WeakSet<object>();
+
+/**
+ * A sync case's body. A typed refusal that escapes it before the case checked where the sync stopped (a sync that
+ * itself rejects) fails as an ordinary failure, so the tally pin cannot absorb it.
+ */
+async function guarded<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing' && !checked.has(error as object)) {
+      throw new Error(`a typed refusal escaped before the case checked where the sync stopped: ${(error as Error).message}`);
+    }
+    throw error;
+  }
 }
 
 /** The object on `engine`'s prototype chain that holds `member` (a proxy's target's chain), for a fault spy. */
@@ -208,9 +235,10 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
     return result;
   });
 
-  parityTest('a sync of the added folder imports its page and stamps the source anchors', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'readAddedSourceRow', 'readSourceSyncAnchor', 'readSourceAnchorPath', 'setSourceAnchorPath', 'advanceSourceCommit', 'readSourceChunkerVersion', 'setSourceChunkerVersion', 'getPage', 'getSource'] }, async (raw) => {
+  parityTest('a sync of the added folder imports its page and stamps the source anchors', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'readAddedSourceRow', 'readSourceSyncAnchor', 'readSourceAnchorPath', 'setSourceAnchorPath', 'advanceSourceCommit', 'readSourceChunkerVersion', 'setSourceChunkerVersion', 'getPage', 'getSource'] }, async (raw) => guarded(async () => {
     const refused: string[] = [];
-    const engine = strict(raw, refused);
+    const errors: Refusal[] = [];
+    const engine = strict(raw, refused, errors);
     const add = await cli(engine, ['add', 'notes', '--path', dir, '--federated']);
     expect(add.code).toBe(0);
     const sync = await performSync(engine, { sourceId: 'notes', noPull: true, noEmbed: true, noExtract: true, concurrency: 1 });
@@ -222,11 +250,18 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
       anchor: { path: await readSyncAnchor(engine, 'notes', 'repo_path') === dir, commit: await readSyncAnchor(engine, 'notes', 'last_commit') === head,
         synced: row?.last_sync_at instanceof Date, chunker: await readChunkerVersion(engine, 'notes') === chunkerStamp() },
     };
-    expect(refused).toEqual([]);
     expect(result.title).toBe('Alpha');
     expect(result.anchor).toEqual({ path: true, commit: true, synced: true, chunker: true });
+    // On Rust the sync swallows exactly these refusals after its imports (the upstream observation, then dedupe); the
+    // case ends on the first. Any other, or an earlier one, fails as an ordinary failure.
+    if (errors.length > 0) {
+      expect(errors.map(e => e.at)).toEqual(['executeRaw: SELECT local_path,last_commit FROM sources WHERE', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions']);
+      checked.add(errors[0]!.error as object);
+      throw errors[0]!.error;
+    }
+    expect(refused).toEqual([]);
     return result;
-  });
+  }));
 
   parityTest('the sync anchor helpers stamp the source, and a foreign folder moves neither its path nor its commit', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'readAddedSourceRow', 'readSourceAnchorPath', 'setSourceAnchorPath', 'advanceSourceCommit', 'readSourceSyncAnchor', 'readSourceChunkerVersion', 'setSourceChunkerVersion', 'getSource'] }, async (raw) => {
     const refused: string[] = [];
@@ -281,8 +316,9 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
 });
 
 // Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane), and the sync passes the
-// anchor, hold and folder-rule store reads, imports the page, and stops next at readPageSizeStates
-// (page-embedding-budget.ts:460, from sync/full.ts:261). The partway-attach case, the anchor
+// anchor, hold, folder-rule store and size-state reads, imports the page and stamps its anchors, and stops next on the
+// upstream observation's executeRaw (sync-upstream.ts:75, from sync/perform.ts:151), which the sync swallows; dedupe's
+// listIdentityDecisions refuses after it. The partway-attach case, the anchor
 // helpers case and the anchor path write case are compared, so the attach and the sync anchor members are served. A
 // served case that starts refusing changes this pin.
 test('the Rust arm compares six cases of this file and stops only the sync on a typed refusal', () => {
