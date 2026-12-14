@@ -13,6 +13,7 @@
  *    DATABASE_URL is set (test/postgres-unit-arms.txt). Seeding writes SQL only where the case is history gbrain no
  *    longer writes (an unmarked pre-upgrade page) or volume (500 versions).
  */
+import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -507,10 +508,15 @@ for (const backend of testBackends()) {
       try {
         await importSegmented(engine, slug, ['---', 'title: Session', 'type: conversation', "valid_from: '2026-01-01'", '---', '', turns.join('\n\n'), ''].join('\n'));
       } finally { await engine.setConfig('pages.segmented_storage', 'off'); }
-      const plain = await call('get_page', { slug, body: 'window' }, true);
+      // A page stored in segments is read only by the brain owner: any other remote reader, plain or as_of, is refused.
+      const asOwner = <T>(run: () => Promise<T>) => withCallerAccess({ owner: true }, run);
+      for (const run of [() => call('get_page', { slug, body: 'window' }, true), () => read(slug, '2026-03-01', true)]) {
+        await expect(run()).rejects.toMatchObject({ code: 'segmented_page_owner_only' });
+      }
+      const plain = await asOwner(() => call('get_page', { slug, body: 'window' }, true));
       expect(plain.window.text).toContain('arguments omitted');
       expect(JSON.stringify(plain)).not.toContain('canary-ledger-arguments');
-      const dated = await read(slug, '2026-03-01', true);
+      const dated = await asOwner(() => read(slug, '2026-03-01', true));
       expect(dated.body).toBe('window');
       expect(dated.window.text).toContain('arguments omitted');
       expect(JSON.stringify(dated)).not.toContain('canary-ledger-arguments');
