@@ -9,7 +9,7 @@ import type { SourceStateRow } from '../../engine-sql/write-misc.ts';
 import type { SourceDetailRow } from '../../engine.ts';
 import { refuseMember, requireTextColumn } from './common.ts';
 import type { WriteRequest } from '../../persistence/model.ts';
-import type { LocalWriterListRow } from '../../engine-sql/persistence-state.ts';
+import type { LocalWriterListRow, LocalWriterRotation } from '../../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../../engine-sql/persistence-journal.ts';
 import type { TopologyChange } from '../../engine-sql/persistence-claims.ts';
 import { uuidText, requestRow, topologyRow, withDates } from '../store-codec.ts';
@@ -63,6 +63,16 @@ export const listLocalWriters: StoreMember<[opts: { before: string | null; limit
     return rows.map(row => ({ id: row.id, lane: row.lane, grant_ceiling: row.grant_ceiling,
       revoked_at: row.revoked_at === null ? null : new Date(row.revoked_at), created_at: new Date(row.created_at) }));
   };
+
+/**
+ * Replaces a local writer in one store write (persistence/identity.ts rotateLocalWriter): false, nothing written, when
+ * the old registration holds another lane or credential. Both ids read as `$1::uuid` reads them; a duplicate id or
+ * credential hash throws the 23505 the SQL engines raise.
+ */
+export const rotateLocalWriterRow: StoreMember<[rotation: LocalWriterRotation], boolean> = (brain, rotation) =>
+  refusing('rotateLocalWriterRow', () => brain.rotateLocalWriter(uuidText(rotation.oldId), rotation.oldCredentialHash, {
+    id: uuidText(rotation.next.id), lane: rotation.next.lane, credentialHash: rotation.next.credentialHash, grantCeiling: rotation.next.grant,
+  }));
 
 /** Revokes a local writer without removing its registration. */
 export const revokeLocalWriterRow: StoreMember<[id: string], boolean> = (brain, id) =>

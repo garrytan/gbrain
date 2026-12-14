@@ -649,6 +649,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   updatePageBodyForPurge: 'getPage for the affected source and slug; do not repeat an unknown write',
 
   revokeLocalWriterRow: 'readLocalWriterRow for that writer id',
+  rotateLocalWriterRow: 'readLocalWriterRow for the old and the next writer id',
   lockGitHoldSummary: 'readOpCheckpointRecord for that operation and fingerprint',
   adjustGitHoldSummary: 'readOpCheckpointRecord for that operation and fingerprint',
   writeGitHoldRow: 'readOpCheckpointRecord for that operation and fingerprint',
@@ -737,6 +738,7 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   insertFactWithdrawal: 'listExportWithdrawals for that source',
   upsertWriteGateReceipt: 'listWriteGateReceiptsFor that page',
   upsertPageWriteGateReceipt: 'listWriteGateReceiptsFor that page',
+  clearStalePageGateReceipts: 'listWriteGateReceiptsFor that page; repeating the delete is safe',
   upsertWriteGateHold: 'getWriteGateHoldRow for that hold',
   insertTrustProposal: 'getTrustProposal for that id',
   setWriteContext: 'nothing: the setting lasts only for the call, so running it again repeats no write',

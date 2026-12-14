@@ -19,7 +19,7 @@
  * with no addon fails the run.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -151,13 +151,17 @@ describe('LW-1: a refused CLI write leaves no local writer behind', () => {
 
     // EMBER-c1-085 1a: the refused put above left a credential file and no row. A new process reads that as master reads a
     // restored brain whose row is gone: plain register refuses permission_denied with master's text and stores nothing.
-    // --replace is a precondition, not the claim: it still needs raw SQL on carry (rotateLocalWriter) and refuses.
+    // EMBER-c1-091 D-a: --replace, master's recovery for that state, now runs on Rust (rotateLocalWriterRow): with no old
+    // row to lock or revoke it stores exactly one live writer, the one the credential file now names.
     withAddon('after a refused put, a new process refuses plain register as master refuses a deleted row, and stores nothing', async () => {
       const plain = await cli(['auth', 'local-writer', 'register', 'cli', '--json']);
       expect({ code: plain.code, denied: plain.stderr.includes('Error [permission_denied]: Local writer registration is unavailable or revoked.') }).toEqual({ code: 1, denied: true });
-      const replace = await cli(['auth', 'local-writer', 'register', 'cli', '--replace', '--json']);
-      expect({ code: replace.code, refused: replace.stderr.includes('engine_capability_missing') }).toEqual({ code: 1, refused: true });
       expect(await localWriterIds()).toEqual([]);
+      const replace = await cli(['auth', 'local-writer', 'register', 'cli', '--replace', '--json']);
+      expect({ code: replace.code, err: replace.code === 0 ? '' : replace.stderr }).toEqual({ code: 0, err: '' });
+      const brain = readdirSync(join(home, '.gbrain', 'persistence')).find(f => f.endsWith('.cli.json'))!;
+      const file = JSON.parse(readFileSync(join(home, '.gbrain', 'persistence', brain), 'utf8')) as { id: string };
+      expect(await localWriterIds()).toEqual([file.id]);
     }, 120_000);
 
     // Review round 2: the Rust transaction clone must find the pending registration its engine recorded. join_brain still

@@ -25,6 +25,8 @@ export interface GovernanceMembers {
   upsertWriteGateReceipt(input: TrustWriteGateSql.WriteGateReceiptInput): Promise<number>;
   /** Record a receipt on the live page (sourceId, slug); null when no live page has that slug. */
   upsertPageWriteGateReceipt(sourceId: string, slug: string, receipt: TrustWriteGateSql.WriteGateReceiptFields): Promise<number | null>;
+  /** ENG-11: remove page (sourceId, slug)'s receipts, live or soft-deleted page, for any content hash but `contentHash` (all of them for null). */
+  clearStalePageGateReceipts(sourceId: string, slug: string, contentHash: string | null): Promise<void>;
   /** One row's receipts, newest `last_seen_at` first (ties: higher id first), at most `limit`. */
   listWriteGateReceiptsFor(targetTable: string, targetId: string, limit: number): Promise<TrustWriteGateSql.WriteGateReceiptRow[]>;
   /** Hold a quarantined fact or take; the same source, slug, fingerprint and detector version re-opens the hold. Returns its id. */

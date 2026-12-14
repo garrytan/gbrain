@@ -117,6 +117,7 @@ import * as syncDispatchImpl from '../engine-sql/sync-dispatch.ts';
 import * as fileClaimsImpl from '../engine-sql/file-claims.ts';
 import * as writeMiscImpl from '../engine-sql/write-misc.ts';
 import * as persistenceStateImpl from '../engine-sql/persistence-state.ts';
+import * as trustWriteGateImpl from '../engine-sql/trust-write-gate.ts';
 import * as transactionSettingsImpl from '../engine-sql/transaction-settings.ts';
 import * as beliefImpl from '../engine-sql/belief.ts';
 import * as searchVectorImpl from '../engine-sql/search-vector.ts';
@@ -954,6 +955,8 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     writeSyncPassRow(sourceId: string, incarnation: string, value: { lease_token?: unknown }, opts?: SyncPassRowWrite) { return syncHoldStoreImpl.writeSyncPassRow(this, sourceId, incarnation, value, opts); }
     listLocalWriters(opts: { before: string | null; limit: number }) { return persistenceStateImpl.listLocalWriters(unscopedExecutor(this.engineSql, 'persistence: local writer list ran unscoped through executeRaw'), opts); }
     revokeLocalWriterRow(id: string) { return persistenceStateImpl.revokeLocalWriterRow(this.engineSql, id); }
+    rotateLocalWriterRow(rotation: persistenceStateImpl.LocalWriterRotation) { return persistenceStateImpl.rotateLocalWriterRow(this.engineSql, rotation); }
+    clearStalePageGateReceipts(sourceId: string, slug: string, contentHash: string | null) { return trustWriteGateImpl.clearStalePageGateReceipts(this.engineSql, sourceId, slug, contentHash); }
     listWriteRequestsByRequestIds(requestIds: readonly string[]) { return persistenceJournalImpl.listWriteRequestsByRequestIds(unscopedExecutor(this.engineSql, 'persistence: request read ran unscoped through executeRaw'), requestIds); }
     listWriteRequestRows(principalKind: string, principalId: string, sourceId: string, filter: persistenceJournalImpl.WriteRequestListFilter) { return persistenceJournalImpl.listWriteRequestRows(unscopedExecutor(this.engineSql, 'persistence: receipt list ran unscoped through executeRaw'), principalKind, principalId, sourceId, filter); }
     insertWriteRequestGroup(group: persistenceJournalImpl.WriteRequestGroupInsert) { return persistenceJournalImpl.insertWriteRequestGroup(this.engineSql, group); }

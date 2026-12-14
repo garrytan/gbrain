@@ -75,6 +75,26 @@ export async function revokeLocalWriterRow(exec: SqlExecutor, id: string): Promi
   return rows.length === 1;
 }
 
+/** A local writer replacement: the registration file's old id and credential hash, and the next registration of the same lane. */
+export interface LocalWriterRotation { oldId: string; oldCredentialHash: string; next: LocalWriterInsert }
+
+/**
+ * Replaces a local writer on the caller's transaction (persistence/identity.ts rotateLocalWriter): locks the old row and,
+ * unless it is registered to another lane or credential, inserts the next registration and revokes the old one. False,
+ * with nothing written, on that mismatch; the caller throws, so its transaction rolls back as before. The statements and
+ * parameters are the ones rotateLocalWriter sent through `executeRaw`.
+ */
+export async function rotateLocalWriterRow(exec: SqlExecutor, rotation: LocalWriterRotation): Promise<boolean> {
+  const { oldId, next } = rotation;
+  const [prior] = await exec.executeRaw<{ credential_hash: string; lane: string }>(
+    'SELECT credential_hash,lane FROM persistence_local_writers WHERE id=$1::uuid FOR UPDATE', [oldId]);
+  if (prior && (prior.lane !== next.lane || prior.credential_hash !== rotation.oldCredentialHash)) return false;
+  await exec.executeRaw(`INSERT INTO persistence_local_writers(id,lane,credential_hash,grant_ceiling)
+        VALUES($1::uuid,$2,$3,$4::text::jsonb)`, [next.id, next.lane, next.credentialHash, JSON.stringify(next.grant)]);
+  await exec.executeRaw('UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid', [oldId]);
+  return true;
+}
+
 export interface LocalWriterListRow { id: string; lane: string; grant_ceiling: LocalGrant; revoked_at: Date | null; created_at: Date }
 
 export async function listLocalWriters(exec: LegacyUnscopedRead, opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]> {

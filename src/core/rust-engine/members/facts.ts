@@ -252,6 +252,7 @@ export const FACTS_MEMBERS = {
   // trust: the write gate's receipts and holds (engine-sql/trust-write-gate.ts)
   upsertWriteGateReceipt: 'pages', // held: no Rust store member yet; served later as 'facts'
   upsertPageWriteGateReceipt: 'pages', // held: no Rust store member yet; served later as 'facts'
+  clearStalePageGateReceipts: 'pages',
   listWriteGateReceiptsFor: 'pages', // held: no Rust store member yet; served later as 'facts'
   upsertWriteGateHold: 'pages', // held: no Rust store member yet; served later as 'facts'
   listWriteGateHoldRows: 'pages', // held: no Rust store member yet; served later as 'facts'

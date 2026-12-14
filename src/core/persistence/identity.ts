@@ -333,14 +333,11 @@ async function rotateLocalWriter(engine: BrainEngine, lane: 'cli' | 'stdio', gra
   let durable = false;
   try {
     await engine.transaction(async tx => {
-      const [prior] = await tx.executeRaw<{ credential_hash: string; lane: string }>(
-        'SELECT credential_hash,lane FROM persistence_local_writers WHERE id=$1::uuid FOR UPDATE', [old.id]);
-      if (prior && (prior.lane !== lane || prior.credential_hash !== sha256(old.credential))) {
-        throw credentialMismatch(path, old.id, lane);
-      }
-      await tx.executeRaw(`INSERT INTO persistence_local_writers(id,lane,credential_hash,grant_ceiling)
-        VALUES($1::uuid,$2,$3,$4::text::jsonb)`, [next.id, lane, sha256(next.credential), JSON.stringify(grant)]);
-      await tx.executeRaw('UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid', [old.id]);
+      const rotated = await tx.rotateLocalWriterRow({
+        oldId: old.id, oldCredentialHash: sha256(old.credential),
+        next: { id: next.id, lane, credentialHash: sha256(next.credential), grant },
+      });
+      if (!rotated) throw credentialMismatch(path, old.id, lane);
     });
     forgetRequestIdentity();
     durable = true;

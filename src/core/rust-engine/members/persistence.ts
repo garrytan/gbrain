@@ -79,6 +79,7 @@ export const PERSISTENCE_MEMBERS = {
   persistenceUpkeepStore: 'managed_persistence',
   listLocalWriters: 'persistence_journal',
   revokeLocalWriterRow: 'persistence_journal',
+  rotateLocalWriterRow: 'persistence_journal',
   readWriteRequestProgress: 'persistence_journal',
   countOutstandingBySource: 'persistence_journal',
   readTopologyChange: 'persistence_journal',
