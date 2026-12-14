@@ -574,4 +574,48 @@ mod tests {
         let want: Vec<u64> = all.iter().rev().take(50).copied().collect();
         assert_eq!(got, want);
     }
+
+    #[test]
+    fn the_cap_counts_only_rows_that_pass_the_filters() {
+        let s = store();
+        let kept: Vec<u64> = (0..52)
+            .map(|i| fact(&s, json!({ "entity_slug": format!("people/p{i}-example") })))
+            .collect();
+        let ended: Vec<u64> = (0..10)
+            .map(|i| {
+                fact(
+                    &s,
+                    json!({ "entity_slug": format!("people/q{i}-example"),
+                        "valid_until": "2020-01-01T00:00:00Z" }),
+                )
+            })
+            .collect();
+        assert!(kept.iter().all(|k| ended.iter().all(|e| k < e)));
+        let me = saved(&s);
+        let want: Vec<u64> = kept.iter().rev().take(50).copied().collect();
+        assert_eq!(ids(&ask(&s, me, json!({}))), want);
+    }
+
+    #[test]
+    fn a_row_of_another_source_is_left_out() {
+        use crate::sources::SourceInput;
+        let s = store();
+        let src: SourceInput = args(json!({ "id": "other-example" }));
+        s.upsert_source(&src).unwrap();
+        let bob = fact(&s, json!({}));
+        let input = json!({ "fact": CLAIM, "entity_slug": "people/carol-example", "kind": "fact",
+            "source": "mcp:remember", "visibility": "world" });
+        let elsewhere = s
+            .insert_fact(&args::<InsertFactArgs>(
+                json!({ "input": input, "sourceId": "other-example" }),
+            ))
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let me = saved(&s);
+        assert!(bob < elsewhere);
+        assert_eq!(ids(&ask(&s, me, json!({}))), [bob]);
+        // The saved row lives in the default source, so a lookup scoped to the other source finds nothing.
+        assert!(ask(&s, me, json!({ "sourceId": "other-example" })).is_empty());
+    }
 }
