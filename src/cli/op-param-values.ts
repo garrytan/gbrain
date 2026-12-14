@@ -7,7 +7,7 @@
  * `validateParams` (types + enums) for the CLI parser.
  */
 import { inertText } from '../core/agent-output.ts';
-import { opError, type OperationMeta, type ParamDef } from '../core/ops/contract.ts';
+import { opError, opOwnsSource, type OperationError, type OperationMeta, type ParamDef } from '../core/ops/contract.ts';
 import { usageError } from './cli-error.ts';
 import { isBooleanLiteral } from '../core/op-flag-tokens.ts';
 
@@ -51,7 +51,23 @@ export function opBooleanValue(op: OperationMeta, key: string, raw: string): boo
 /** GST-5715: cap CLI argv `--pages` JSON at 64 KiB (below Linux MAX_ARG_STRLEN 128 KiB E2BIG ceiling); MCP/HTTP keep full 8 MiB. */
 export const CLI_PUT_PAGES_ARG_MAX_BYTES = 64 * 1024;
 
+export function missingOpFlagValue(op: OperationMeta, key: string, flag: string): OperationError {
+  if (key === 'source_id' || (key === 'source' && !opOwnsSource(op))) {
+    return usageError(`${flag} requires a value.`, `Pass a source ID after ${flag}, or omit ${flag} to use the current source.`);
+  }
+  return usageError(`${flag} requires a value.`, `Pass a value after ${flag} (see \`gbrain ${op.cliHints?.name ?? op.name} --help\`).`);
+}
+
 export function opFlagValue(op: OperationMeta, key: string, def: ParamDef | undefined, raw: string, prev: unknown): unknown {
+  if (raw === '' && (key === 'source_id' || (key === 'source' && !opOwnsSource(op)))) {
+    throw missingOpFlagValue(op, key, `--${key.replace(/_/g, '-')}`);
+  }
+  if (op.name === 'get_backlinks' && key === 'type' && raw.trim() === '') {
+    throw usageError(
+      'get_backlinks: --type must not be blank (use --type untyped for untyped pages, or omit --type for all types).',
+      'Pass a page type after --type (e.g. `gbrain backlinks notes/example --type person` or `--type untyped`), or omit `--type`.',
+    );
+  }
   if (op.name === 'put_pages' && key === 'pages' && Buffer.byteLength(raw, 'utf8') > CLI_PUT_PAGES_ARG_MAX_BYTES) {
     throw opError('request_too_large', `CLI --pages argument exceeds ${CLI_PUT_PAGES_ARG_MAX_BYTES} bytes (Linux MAX_ARG_STRLEN safety cap).`,
       'Split the batch into smaller CLI --pages calls (<= 64 KiB each), use gbrain put --file per page, or call put_pages over MCP/HTTP (up to 8 MiB).');

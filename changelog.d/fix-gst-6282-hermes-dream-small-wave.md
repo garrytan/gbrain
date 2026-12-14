@@ -1,6 +1,0 @@
-**Filter synthetic Hermes system notices and heartbeats during transcript import, and restore engine visibility scope on foreground `gbrain dream` runs.**
-
-### Fixed
-- Filtered Hermes `messages.display_kind` system notices (`process_complete`, `model_switch`, `internal_notification`, `async_delegation_complete`, and `heartbeat`) plus untagged legacy background-process, model-switch, internal-reasoning, session-handoff, and repeating-heartbeat notices while keeping ordinary user text, explicitly tagged human turns, clarify answers, skill instructions, compaction-merged turns, and assistant turns intact.
-- Reconciled filtered Hermes notice IDs still present in `state.db` during conversation archiving so later same-day turns and backfill proceed without weakening the lost-history guard for missing human messages, and marked valid synthetic-only Hermes stores as `expectedEmpty` while keeping parser drift active for unexplained or non-string SQLite payloads.
-- Wrapped foreground CLI `gbrain dream` execution in `withEngineScope` so consolidation reads every readable source when an unrelated `owner_only` or empty connector source exists on PGLite or Postgres, while keeping `excludePrivate`, source separation, unreachable-database fallback, and unknown-schema refusal intact.
