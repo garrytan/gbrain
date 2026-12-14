@@ -235,6 +235,7 @@ test/engine-parity/c1-effect-retry.test.ts
 test/engine-parity/c1-effect-scans.test.ts
 test/engine-parity/c1-fact-projection.test.ts
 test/engine-parity/c1-facts-backstop-dispatch.test.ts
+test/engine-parity/c1-facts-backstop-job-page.test.ts
 test/engine-parity/c1-fence-guard.test.ts
 test/engine-parity/c1-forget-target.test.ts
 test/engine-parity/c1-gated-mirror-requeue.test.ts

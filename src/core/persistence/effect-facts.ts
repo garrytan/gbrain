@@ -114,7 +114,7 @@ export async function readFactsBackstopJobPage(engine: BrainEngine, data: Record
   if (!snapshot) return { skipped: 'page_missing' } as const;
   if (data.persistence_request_id !== undefined) {
     if (typeof data.persistence_request_id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(data.persistence_request_id)) return { skipped: 'invalid_write_request' } as const;
-    const [row] = await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid', [data.persistence_request_id]);
+    const row = await engine.readWriteRequestById(data.persistence_request_id);
     if (!row || row.state !== 'committed' || row.slug !== slug || row.source_id !== sourceId
       || row.source_incarnation !== snapshot.sourceIncarnation || snapshot.page.id !== data.page_id
       || snapshot.revision !== data.revision) return { skipped: 'superseded' } as const;
