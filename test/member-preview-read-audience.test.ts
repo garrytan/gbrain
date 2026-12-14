@@ -27,6 +27,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { operationsByName } from '../src/core/operations.ts';
 import { withCallerAccess, __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { installFixtureChunks } from './helpers/page-projection.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const OWNER = 'owner-example';
 const UNLISTED = 'unlisted-example';
@@ -187,30 +188,29 @@ for (const kind of testBackends()) {
   test(`query's CRAG escalation grades a hidden-only word as an absent word, remote and member preview (${kind})`, async () => {
     await engine.setConfig('search.crag_escalation', 'true');
     // A source boost on the page's folder lifts its raw keyword score over the solid-match floor (keyword_exact, moderate).
-    const boost = process.env.GBRAIN_SOURCE_BOOST;
-    process.env.GBRAIN_SOURCE_BOOST = 'people/audience-crag:3';
     try {
-      // The owner's keyword hit on the hidden word is a solid match (moderate): a re-run that reads the raw text grades it so too.
-      const ownerMeta: Record<string, unknown> = {};
-      const ownerCtx = { engine, sourceId: 'default', remote: false, dryRun: false, logger: quiet, config: { engine: engine.kind, embedding_disabled: true },
-        emitResponseMeta: (key: string, value: unknown) => { ownerMeta[key] = value; } } as unknown as OperationContext;
-      expect(text(await operationsByName.query!.handler(ownerCtx, { query: CRAG_WORD, limit: 10 }))).toContain(CRAG_PARENT);
-      expect((ownerMeta.retrieval as { crag?: { confidence?: string } }).crag?.confidence).toBe('moderate');
-      const previewAnswer = async (word: string) => {
-        const meta: Record<string, unknown> = {};
-        const out = await asPreview('query', { query: word, limit: 10 }, meta);
-        return neutral(text({ out, crag: (meta.retrieval as { crag?: unknown } | undefined)?.crag ?? null }), word);
-      };
-      const remoteAnswer = async (word: string) => neutral((await remote('query', { query: word, limit: 10 })).text, word);
-      const hiddenPreview = await previewAnswer(CRAG_WORD);
-      expect(hiddenPreview).toContain('"escalated":true');
-      expect(hiddenPreview).not.toContain(CRAG_PARENT);
-      expect(hiddenPreview).toBe(await previewAnswer(ABSENT_WORD));
-      const hiddenRemote = await remoteAnswer(CRAG_WORD);
-      expect(hiddenRemote).not.toContain(CRAG_PARENT);
-      expect(hiddenRemote).toBe(await remoteAnswer(ABSENT_WORD));
+      await withEnv({ GBRAIN_SOURCE_BOOST: 'people/audience-crag:3' }, async () => {
+        // The owner's keyword hit on the hidden word is a solid match (moderate): a re-run that reads the raw text grades it so too.
+        const ownerMeta: Record<string, unknown> = {};
+        const ownerCtx = { engine, sourceId: 'default', remote: false, dryRun: false, logger: quiet, config: { engine: engine.kind, embedding_disabled: true },
+          emitResponseMeta: (key: string, value: unknown) => { ownerMeta[key] = value; } } as unknown as OperationContext;
+        expect(text(await operationsByName.query!.handler(ownerCtx, { query: CRAG_WORD, limit: 10 }))).toContain(CRAG_PARENT);
+        expect((ownerMeta.retrieval as { crag?: { confidence?: string } }).crag?.confidence).toBe('moderate');
+        const previewAnswer = async (word: string) => {
+          const meta: Record<string, unknown> = {};
+          const out = await asPreview('query', { query: word, limit: 10 }, meta);
+          return neutral(text({ out, crag: (meta.retrieval as { crag?: unknown } | undefined)?.crag ?? null }), word);
+        };
+        const remoteAnswer = async (word: string) => neutral((await remote('query', { query: word, limit: 10 })).text, word);
+        const hiddenPreview = await previewAnswer(CRAG_WORD);
+        expect(hiddenPreview).toContain('"escalated":true');
+        expect(hiddenPreview).not.toContain(CRAG_PARENT);
+        expect(hiddenPreview).toBe(await previewAnswer(ABSENT_WORD));
+        const hiddenRemote = await remoteAnswer(CRAG_WORD);
+        expect(hiddenRemote).not.toContain(CRAG_PARENT);
+        expect(hiddenRemote).toBe(await remoteAnswer(ABSENT_WORD));
+      });
     } finally {
-      if (boost === undefined) delete process.env.GBRAIN_SOURCE_BOOST; else process.env.GBRAIN_SOURCE_BOOST = boost;
       await engine.setConfig('search.crag_escalation', 'false');
     }
   }, 180_000);
@@ -218,24 +218,23 @@ for (const kind of testBackends()) {
   test(`recall's hybrid page arm answers a hidden-only word as an absent word, remote and member preview (${kind})`, async () => {
     // A relational chain question routes keyless recall through the hybrid page arm (facts.ts recallPageRows).
     await engine.setConfig('search.relational_planner', 'true');
-    const boost = process.env.GBRAIN_SOURCE_BOOST;
-    process.env.GBRAIN_SOURCE_BOOST = 'people/audience-crag:3';
     try {
-      const question = (word: string) => `Who founded the companies that ${word} invested in?`;
-      const previewAnswer = async (word: string) => {
-        const meta: Record<string, unknown> = {};
-        const out = await asPreview('recall', { query: question(word), limit: 1 }, meta);
-        return neutral(text({ out, meta }), word);
-      };
-      const remoteAnswer = async (word: string) => neutral((await remote('recall', { query: question(word), limit: 1 })).text, word);
-      const hiddenPreview = await previewAnswer(CRAG_WORD);
-      expect(hiddenPreview).not.toContain(CRAG_PARENT);
-      expect(hiddenPreview).toBe(await previewAnswer(ABSENT_WORD));
-      const hiddenRemote = await remoteAnswer(CRAG_WORD);
-      expect(hiddenRemote).not.toContain(CRAG_PARENT);
-      expect(hiddenRemote).toBe(await remoteAnswer(ABSENT_WORD));
+      await withEnv({ GBRAIN_SOURCE_BOOST: 'people/audience-crag:3' }, async () => {
+        const question = (word: string) => `Who founded the companies that ${word} invested in?`;
+        const previewAnswer = async (word: string) => {
+          const meta: Record<string, unknown> = {};
+          const out = await asPreview('recall', { query: question(word), limit: 1 }, meta);
+          return neutral(text({ out, meta }), word);
+        };
+        const remoteAnswer = async (word: string) => neutral((await remote('recall', { query: question(word), limit: 1 })).text, word);
+        const hiddenPreview = await previewAnswer(CRAG_WORD);
+        expect(hiddenPreview).not.toContain(CRAG_PARENT);
+        expect(hiddenPreview).toBe(await previewAnswer(ABSENT_WORD));
+        const hiddenRemote = await remoteAnswer(CRAG_WORD);
+        expect(hiddenRemote).not.toContain(CRAG_PARENT);
+        expect(hiddenRemote).toBe(await remoteAnswer(ABSENT_WORD));
+      });
     } finally {
-      if (boost === undefined) delete process.env.GBRAIN_SOURCE_BOOST; else process.env.GBRAIN_SOURCE_BOOST = boost;
       await engine.setConfig('search.relational_planner', 'false');
     }
   }, 180_000);
