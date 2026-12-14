@@ -327,7 +327,7 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
   const entry = rows[0]!;
 
   test('exactly one entry for the file, env.kv, one exact path, no glob, anchored at both ends, and the original journal entry position', () => {
-    expect(policy.allowlist).toHaveLength(ORIGINAL + 29 + 1 + 9 + 8);
+    expect(policy.allowlist).toHaveLength(ORIGINAL + 29 + 1 + 9 + 8 + 1);
     expect(policy.allowlist[ORIGINAL + 29]).toBe(entry);
     expect(rows).toHaveLength(1);
     expect(entry.finding).toBe('env.kv');
@@ -479,4 +479,36 @@ describe('pregate allowlist: the persistence journal claim statement (for the RP
     },
   );
 
+});
+
+describe('pregate allowlist: the shared-skill membership census line (Part 8)', () => {
+  // The SQL census in test/fixtures/goldens/sql-text/_classification.json names, for `expireAllOauthCredentials`, the
+  // engine-sql family that holds its SQL. The secrets check reads the secret-named key and its prose value as a
+  // credential. Like the part5 access-credentials and access-tokens entries, this one pins that exact value text.
+  const FILE = 'test/fixtures/goldens/sql-text/_classification.json';
+  const VALUE = 'out-of-scope:part8-87 ../engine-sql/shared-skill-members (typed engine member family of the 8.7 shared-skill membership cut)",';
+  const secret = ['sk-live-', '0123456789abcdef', '0123456789abcdef'].join('');
+  const entry = policy.allowlist[ORIGINAL + 29 + 1 + 9 + 8]!;
+
+  test('one env.kv entry for that exact file, after the continuation entries, anchored at both ends, with no character class or repetition', () => {
+    expect(entry).toBeDefined();
+    expect(entry.finding).toBe('env.kv');
+    expect(entry.paths).toEqual([FILE]);
+    expect(entry.pattern!.startsWith('^out-of-scope:part8-87 ') && entry.pattern!.endsWith('$')).toBe(true);
+    expect(entry.pattern!.length).toBeLessThan(256);
+    expect(entry.pattern!).not.toMatch(/(?<!\\)[[*+?{|]/);
+    expect(entry.reason.startsWith('1 occurrence')).toBe(true);
+  });
+
+  test('covers the census value and nothing a credential could ride on', () => {
+    expect(anchored(entry.pattern, VALUE)).toBe(true);
+    for (const value of [
+      `x${VALUE}`, `${VALUE} x`, `${VALUE}${secret}`, `"${secret}", ${VALUE}`, `"${secret}",`, secret,
+      VALUE.slice(0, -1),
+      VALUE.replace('part8-87', 'part8-88'),
+      VALUE.replace('shared-skill-members (', `${secret} (`),
+      VALUE.replace('8.7', '8x7'),
+      VALUE.replace('cut)', `cut ${secret})`),
+    ]) expect({ value, covered: anchored(entry.pattern, value) }).toEqual({ value, covered: false });
+  });
 });

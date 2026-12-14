@@ -9,8 +9,8 @@ import { load } from 'js-yaml';
 // Full CI on pull requests (docs/ci-event-parity.md#full-ci-on-pull-requests):
 // a pull request runs the cheap tier, the full-ci dispatch runs the full suite
 // on its head, and a master push may reuse a passed full-suite run of its tree.
-type Step = { name?: string; id?: string; if?: string; run?: string; uses?: string; 'continue-on-error'?: boolean; env?: Record<string, string>; with?: Record<string, string> };
-type Job = { if?: string; name?: string; needs?: string[] | string; outputs?: Record<string, string>; permissions?: Record<string, string>; steps?: Step[] };
+type Step = { name?: string; id?: string; if?: string; run?: string; uses?: string; 'continue-on-error'?: boolean; env?: Record<string, string>; with?: Record<string, unknown> };
+type Job = { if?: string; name?: string; needs?: string[] | string; outputs?: Record<string, string>; permissions?: Record<string, string>; strategy?: { matrix?: Record<string, unknown> }; steps?: Step[] };
 type Workflow = { on: Record<string, { types?: string[]; branches?: string[] } | null>; permissions?: unknown; jobs: Record<string, Job> };
 const root = join(import.meta.dir, '../..');
 const workflow = (name: string) => load(readFileSync(join(root, '.github/workflows', name), 'utf8')) as Workflow;
@@ -72,7 +72,18 @@ describe('full CI on pull requests', () => {
     expect(runs(unit, { event: 'pull_request', outputs: { ...smoke, census: 'run' } })).toContain('enumeration-census-tests');
     expect(runs(unit, { event: 'pull_request', outputs: smoke, changes: 'failure' })).not.toContain('enumeration-census-tests');
     for (const [name, job] of Object.entries(unit.jobs)) expect(job.needs ?? [], name).not.toContain('enumeration-census-tests');
-    expect(step(unit.jobs['enumeration-census-tests']!, 'Run shard ${{ matrix.shard }} of 2').run).toBe('bash scripts/ci-census-tests.sh --run ${{ matrix.shard }} 2');
+    const census = unit.jobs['enumeration-census-tests']!;
+    expect(census.name).toBe('enumeration and census tests (${{ matrix.shard }}/6)');
+    expect(census.strategy?.matrix?.shard).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(step(census, 'Run shard ${{ matrix.shard }} of 6').run).toBe('bash scripts/ci-census-tests.sh --run ${{ matrix.shard }} 6');
+  });
+
+  test('coverage-report uses treeless partial clone with fetch-depth 0 on primary and retry checkouts', () => {
+    const checkouts = unit.jobs['coverage-report']!.steps!.filter(s => s.uses?.startsWith('actions/checkout@'));
+    expect(checkouts.length).toBe(2);
+    for (const s of checkouts) {
+      expect(s.with).toEqual({ 'fetch-depth': 0, filter: 'tree:0' });
+    }
   });
 
   // Trunk Dynamic CI (docs/ci-event-parity.md#trunk-dynamic-ci): the filter runs only on pull requests, so every other event
@@ -104,7 +115,7 @@ describe('full CI on pull requests', () => {
     const needs = Array.isArray(filter.needs) ? filter.needs : filter.needs ? [filter.needs] : [];
     expect(needs).toContain('changes');
     const step = filter.steps!.find(s => s.uses?.startsWith('trunk-io/dynamic-ci@'))!;
-    const rawKeys = step.with!['job-keys']!;
+    const rawKeys = String(step.with!['job-keys']!);
     const smokeKeys = template(rawKeys, { event: 'pull_request', outputs: { 'native-scope': 'smoke' } }).split(',');
     expect(smokeKeys).toEqual(['security-regressions', 'stress-changed-tests', 'enumeration-census-tests']);
     for (const scope of ['primary', 'full', '']) {
