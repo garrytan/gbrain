@@ -56,10 +56,10 @@ export function quarantineFilterFragment(pageAlias: string): string {
  *  and for any future stale/orphan-chunk query that needs it. */
 export const QUARANTINE_FILTER_FRAGMENT = quarantineFilterFragment('p');
 
-/** Excludes facts whose same-source provenance page is quarantined, even if soft-deleted. */
+/** Fact-row twin: excludes facts whose source page (same source, `source_markdown_slug`) is quarantined. */
 export function quarantinedProvenanceFilterFragment(factAlias: string): string {
-  return `(${factAlias}.source_markdown_slug IS NULL OR NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = ${factAlias}.source_id `
-    + `AND qp.slug = ${factAlias}.source_markdown_slug AND (qp.frontmatter ? '${QUARANTINE_KEY}')))`;
+  return `NOT EXISTS (SELECT 1 FROM pages qp WHERE qp.source_id = ${factAlias}.source_id `
+    + `AND qp.slug = ${factAlias}.source_markdown_slug AND NOT ${quarantineFilterFragment('qp')})`;
 }
 
 export interface QuarantineMarker {
