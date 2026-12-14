@@ -19,7 +19,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { SearchResult } from '../../src/core/types.ts';
-import { basisEmbedding, createSource, parityArms, sorted } from './harness.ts';
+import { basisEmbedding, createSource, parityArms, pgvectorAtLeast, postgresMajorAtLeast, sorted } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, installChunks, seedPage } from './chunk-fixtures.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -383,6 +383,453 @@ describe('engine parity: search', () => {
         );
       }
       return { wide };
+    },
+  );
+
+  parityTest(
+    'searchVector refuses an offset its statement cannot represent, with the message the SQL engines raise',
+    // The walk refusals name `hnsw.max_scan_tuples`, a setting pgvector has had since 0.8 (CI's images run 0.8 or newer);
+    // an older Postgres arm is skipped with a named reason instead of compared on text it cannot produce.
+    { methods: ['searchVector'], skipArm: pgvectorAtLeast('0.8') },
+    async (engine) => {
+      // The statement is `LIMIT offset + max(limit * 5, 100) OFFSET offset`. An unscoped, unfiltered search takes the
+      // index-walk form, which also sets `hnsw.max_scan_tuples` to max(2000, 2 * that window) as an int4; a search
+      // narrowed by a page type uses bigint parameters. A value neither can hold is refused, never saturated into an
+      // empty page. The refusal is the same on an empty and on a populated store, so the case runs on both.
+      const OFFSETS: Array<[string, number]> = [
+        ['zero', 0], ['one', 1], ['1073741723', 1073741723], ['1073741724', 1073741724], ['2^31-1', 2 ** 31 - 1], ['2^31', 2 ** 31],
+        ['2^53', 2 ** 53], ['2^63-1', 2 ** 63 - 1], ['2^63', 2 ** 63], ['1e19', 1e19], ['1e21', 1e21],
+        ['epsilon', Number.EPSILON], ['1.5', 1.5], ['2813227656015.5312', 2813227656015.5312],
+        ['-1', -1], ['Infinity', Infinity], ['-Infinity', -Infinity],
+      ];
+      const query = basisEmbedding(7);
+      const outcome = async (opts: Record<string, unknown>) => {
+        const out: Record<string, string> = {};
+        for (const [name, offset] of OFFSETS) {
+          try {
+            const rows = await engine.searchVector(query, { limit: 20, offset, ...opts });
+            out[name] = `ok ${rows.map((r) => r.slug).join(',')}`;
+          } catch (e) {
+            out[name] = `refused ${(e as Error).message}`;
+          }
+        }
+        return out;
+      };
+      const probe = async () => ({ walk: await outcome({}), narrowed: await outcome({ type: 'note' }), emptyWhere: await outcome({ where: {} }) });
+      const empty = await probe();
+      await seedPage(engine, {
+        slug: 'notes/probe',
+        input: { type: 'note', title: 'Probe', compiled_truth: 'probe.', timeline: '' },
+        chunks: [chunk(0, 'probe.', { embedding: basisEmbedding(7) })],
+      });
+      const populated = await probe();
+      // The refusals do not depend on what is stored.
+      for (const [name, text] of Object.entries(populated.walk)) {
+        if (text.startsWith('refused')) expect(empty.walk[name]).toBe(text);
+      }
+      for (const [name, text] of Object.entries(populated.narrowed)) {
+        if (text.startsWith('refused')) expect(empty.narrowed[name]).toBe(text);
+      }
+      // A window past int4 is refused by the walk statement but a bigint statement holds it.
+      expect(populated.walk['2^31']).toStartWith('refused');
+      expect(populated.walk['1e21']).toStartWith('refused');
+      expect(populated.narrowed['2^31']).toBe('ok ');
+      expect(populated.narrowed['2^63']).toStartWith('refused');
+      // The SQL builder reads any `where` as a narrowing, an empty object included, so it takes the bigint statement.
+      expect(populated.emptyWhere).toEqual(populated.narrowed);
+      return { empty, populated };
+    },
+  );
+
+  parityTest(
+    'searchVector refuses a fractional offset whose whole part is past the int4 range as out of range',
+    { methods: ['searchVector'], skipArm: async (arm) => (await pgvectorAtLeast('0.8')(arm)) ?? (await postgresMajorAtLeast(16)(arm)) },
+    async (engine) => {
+      // Postgres reads an integer's digits until the value overflows and only then looks for trailing text, so a number with a
+      // fraction is `out of range` when its whole part does not fit the type and `invalid input syntax` when it does.
+      // The index-walk statement binds its window as int4 (`-2147484000.125` is the window of the first offset below);
+      // the type-filtered statement binds bigint, which holds every one of these whole parts and refuses the fraction.
+      const OFFSETS = [-2147484100.125, -3000000000.25, -50000000000.5, -2147483748.5, -2147483747.5, -2147483749.5, -2147483749, -2147483750.5, -1073741924.5, 2147484100.125, 1073741923.5, 1.5];
+      const out: Record<string, string> = {};
+      for (const [form, opts] of [['walk', {}], ['narrowed', { type: 'note' }]] as Array<[string, Record<string, unknown>]>) {
+        for (const offset of OFFSETS) {
+          try {
+            const rows = await engine.searchVector(basisEmbedding(7), { limit: 20, offset, ...opts });
+            out[`${form} ${offset}`] = `ok ${rows.length} rows`;
+          } catch (e) {
+            out[`${form} ${offset}`] = `refused ${(e as Error).message}`;
+          }
+        }
+      }
+      expect(out['walk -2147484100.125']).toBe('refused value "-2147484000.125" is out of range for type integer');
+      expect(out['walk -2147483748.5']).toBe('refused invalid input syntax for type integer: "-2147483648.5"');
+      // Postgres 16 and later check overflow before each digit is added and the type's minimum only after the trailing text, so a
+      // whole part one past the minimum with a fraction is a syntax error, and the same whole part alone is out of range (a 15 says
+      // out of range for both, which is why the case skips a Postgres older than 16).
+      expect(out['walk -2147483749.5']).toBe('refused invalid input syntax for type integer: "-2147483649.5"');
+      expect(out['walk -2147483749']).toBe('refused value "-2147483649" is out of range for type integer');
+      expect(out['walk -2147483750.5']).toBe('refused value "-2147483650.5" is out of range for type integer');
+      expect(out['narrowed -2147484100.125']).toBe('refused invalid input syntax for type bigint: "-2147484000.125"');
+      return out;
+    },
+  );
+
+  parityTest(
+    'searchVector takes its offset statement from the column, not from the length of the query vector',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // A query wider than an HNSW index holds still takes the index-walk statement for the default column, so a
+      // fraction is refused as an integer, not as a bigint.
+      const error = await engine.searchVector(new Float32Array(2001).fill(1), { limit: 20, offset: 1.5 }).then(() => null, (e: unknown) => e);
+      expect((error as Error).message).toBe('invalid input syntax for type integer: "101.5"');
+      return (error as Error).message;
+    },
+  );
+
+  // A source-scoped search runs the index walk or a plain pool statement, chosen by the scope's share of the stored pages
+  // (planner statistics and an asynchronous count the SQL engines keep), so its statement depends on state the Rust store
+  // does not estimate. Up to SCOPED_WINDOW_LIMIT (2^31 / 50) for the offset plus the candidate window
+  // `max(limit * 5, 100)`, the walk setting `(offset + window) * 50` fits an int4 at the largest overfetch, so every
+  // statement holds the offset and all engines agree. Past it the SQL engines refuse in some states and answer [] in
+  // others; the Rust engine refuses all of them with a named capability refusal.
+  const SCOPED_WINDOW_LIMIT = 42_949_672;
+  // The largest offset that fits at each limit tried: limit 20 has a window of 100, limit 100 a window of 500.
+  const SCOPED_FIT: Array<[number, number]> = [[20, SCOPED_WINDOW_LIMIT - 100], [100, SCOPED_WINDOW_LIMIT - 500]];
+  const seedScopes = async (engine: BrainEngine, backend: string): Promise<void> => {
+    await seedPage(engine, {
+      slug: 'notes/probe', input: { type: 'note', title: 'Probe', compiled_truth: 'probe.', timeline: '' },
+      chunks: [chunk(0, 'probe.', { embedding: basisEmbedding(7) })],
+    });
+    for (const id of ['big', 'tiny', 'mid']) await createSource(engine, backend as never, id);
+    const fill = async (source: string, count: number, basis: number) => {
+      for (let i = 0; i < count; i++) {
+        await seedPage(engine, {
+          slug: `notes/${source}-${i}`, input: { type: 'note', title: `${source} ${i}`, compiled_truth: 'probe.', timeline: '' },
+          chunks: [chunk(0, 'probe.', { embedding: basisEmbedding(basis + (i % 3)) })],
+        }, { sourceId: source });
+      }
+    };
+    await fill('big', 30, 0); await fill('tiny', 1, 4); await fill('mid', 12, 2);
+  };
+  const SCOPES: Array<[string, string[]]> = [['all pages', ['big', 'mid', 'tiny', 'default']], ['large', ['big']], ['mid', ['mid']], ['tiny', ['tiny']]];
+
+  parityTest(
+    'searchVector with a source scope answers the same on every engine up to the scoped window limit',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      await seedScopes(engine, backend);
+      const out: Record<string, string> = {};
+      for (const [scopeName, sourceIds] of SCOPES) {
+        for (const [limit, fit] of SCOPED_FIT) {
+          for (const offset of [0, 1, 5, 1_000_000, 42_000_000, fit]) {
+            for (const opts of [{}, { type: 'note' }]) {
+              try {
+                const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts });
+                out[`${scopeName} ${limit} ${offset} ${JSON.stringify(opts)}`] = `ok ${rows.map((r) => r.slug).join(',')}`;
+              } catch (e) {
+                out[`${scopeName} ${limit} ${offset} ${JSON.stringify(opts)}`] = `refused ${(e as Error).message}`;
+              }
+            }
+          }
+        }
+      }
+      expect(out['all pages 20 0 {}']).toStartWith('ok notes/');
+      expect(Object.values(out).filter((v) => v.startsWith('refused'))).toEqual([]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'searchVector with a source scope and the legacy guard holds an offset past the scoped window limit',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      // The legacy guard turns the index walk off, so its statement binds bigint parameters and every engine answers an
+      // empty page. (A type filter or a `where` does not: a scoped search with one still walks for some scopes, and
+      // PGLite refuses it past the limit like an unfiltered one.)
+      await seedScopes(engine, backend);
+      const out: Record<string, string> = {};
+      for (const [scopeName, sourceIds] of SCOPES) {
+        for (const opts of [{ vectorLegacyGuard: true }]) {
+          for (const [limit, offset] of [[20, 42_949_573], [100, 42_949_173], [20, 2 ** 31]] as Array<[number, number]>) {
+            try {
+              const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts });
+              out[`${scopeName} ${JSON.stringify(opts)} ${limit} ${offset}`] = `ok ${rows.length} rows`;
+            } catch (e) {
+              out[`${scopeName} ${JSON.stringify(opts)} ${limit} ${offset}`] = `refused ${(e as Error).message}`;
+            }
+          }
+        }
+      }
+      expect(Object.values(out).filter((v) => v !== 'ok 0 rows')).toEqual([]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'searchVector on a column with no HNSW index holds an offset past int4 and past the scoped window limit',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // A column of more than 2000 dimensions gets no HNSW index, so the SQL builder takes the joined statement, which binds
+      // bigint parameters: every engine answers an empty page on an empty brain, scoped or not.
+      const embeddingColumn = { name: 'embedding', type: 'vector' as const, dimensions: 2001, embeddingModel: '' };
+      const out: Record<string, string> = {};
+      for (const opts of [{ limit: 20, offset: 2 ** 31 }, { limit: 20, offset: 42_949_573, sourceIds: ['default'] }, { limit: 20, offset: 2 ** 31, sourceIds: ['default'] }]) {
+        try {
+          const rows = await engine.searchVector(basisEmbedding(7), { ...opts, embeddingColumn });
+          out[JSON.stringify(opts)] = `ok ${rows.length} rows`;
+        } catch (e) {
+          out[JSON.stringify(opts)] = `refused ${(e as Error).message}`;
+        }
+      }
+      expect(Object.values(out).filter((v) => v !== 'ok 0 rows')).toEqual([]);
+      return out;
+    },
+  );
+
+  parityTest(
+    'searchVector with a source scope refuses an offset plus window the SQL statements may not hold, naming the scoped window limit',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      await seedScopes(engine, backend);
+      // The first offset past each limit's fit, then offsets far past it.
+      const OFFSETS: Array<[number, number]> = [
+        ...SCOPED_FIT.map(([limit, fit]): [number, number] => [limit, fit + 1]),
+        ...[1.5e9, 2 ** 31, 2 ** 53, 1e21, Infinity].map((offset): [number, number] => [20, offset]),
+      ];
+      if (backend === 'rust') {
+        let last: unknown;
+        for (const [, sourceIds] of SCOPES) {
+          for (const [limit, offset] of OFFSETS) {
+            // A type filter or a `where` (even an empty one) still walks for some scopes, so it is refused the same way.
+            for (const opts of [{}, { type: 'note' }, { where: {} }]) {
+              const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
+              expect(error).not.toBeNull();
+              expect((error as { code?: string }).code).toBe('engine_capability_missing');
+              expect((error as Error).message).toContain('42,949,672');
+              last = error;
+            }
+          }
+        }
+        // The case ends on the refusal: the harness counts it as the Rust arm's typed refusal.
+        throw last;
+      }
+      // The SQL engines: each scope, on the first call and again after the asynchronous chunk count has landed. The outcome
+      // is a hnsw.max_scan_tuples refusal (22023), an int4/bigint range refusal (22003), a bigint syntax refusal for a
+      // value such as 1e+21 (22P02, when the scope scan or the joined statement runs), or an empty page; it varies with
+      // the scope's share, the statistics and the call, so it is recorded as evidence, not compared across engines.
+      const evidence: string[] = [];
+      for (const round of ['first call', 'after the count lands']) {
+        if (round !== 'first call') await new Promise((resolve) => setTimeout(resolve, 800));
+        for (const [scopeName, sourceIds] of SCOPES) {
+          for (const [limit, offset] of OFFSETS) {
+            let outcome: string;
+            try {
+              const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds });
+              outcome = `ok ${rows.length} rows`;
+              expect(rows).toEqual([]);
+            } catch (e) {
+              const err = e as { code?: string; message: string };
+              outcome = `refused ${err.code ?? ''} ${err.message}`;
+              expect(['22023', '22003', '22P02']).toContain(err.code as string);
+            }
+            evidence.push(`${backend} | ${scopeName} | ${round} | limit ${limit} offset ${offset}: ${outcome}`);
+          }
+        }
+      }
+      console.log(`SCOPED_OFFSET_EVIDENCE\n${evidence.join('\n')}`);
+      return 'recorded';
+    },
+  );
+
+  // A negative window is the other side of the scoped window limit. The statement is `LIMIT window OFFSET offset`, so a
+  // window below zero is refused by the SQL engines too, but with a text that follows the statement the scope's share of
+  // pages picks: `LIMIT must not be negative` at every scope up to the limit (every statement holds the window as a
+  // number first), then `integer out of range`, `LIMIT must not be negative` or a bigint text, by scope share.
+  const windowOffset = (limit: number, window: number): number => window - Math.max(limit * 5, 100);
+  // Windows from -1 down to the limit, both edges included; the first below the limit follows in BELOW_BAND.
+  const BAND: number[] = [-1, -2, -1000, -1_000_000, -SCOPED_WINDOW_LIMIT + 1, -SCOPED_WINDOW_LIMIT];
+  const BELOW_BAND: number[] = [
+    -SCOPED_WINDOW_LIMIT - 1, -42_949_700, -100_000_000, -500_000_000, -1_073_741_823, -1_073_741_824, -1_073_741_825,
+    -(2 ** 31), -(2 ** 31) - 1, -3_000_000_000, -(2 ** 53), -(2 ** 63), -1e19, -1e21, -Infinity,
+  ];
+
+  parityTest(
+    'searchVector with a negative window answers LIMIT must not be negative on every engine down to the scoped window limit, scoped or not',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      await seedScopes(engine, backend);
+      const scopes: Array<[string, string[] | undefined]> = [['unscoped', undefined], ...SCOPES];
+      const out: Record<string, string> = {};
+      for (const round of ['first call', 'after the count lands']) {
+        if (round !== 'first call') await new Promise((resolve) => setTimeout(resolve, 800));
+        for (const [scopeName, sourceIds] of scopes) {
+          // A window from -1 to the limit, then the offsets whose window is 0 or just above it (the offset is refused alone).
+          const windows: Array<[number, number]> = [];
+          for (const limit of [20, 100]) for (const window of BAND) windows.push([limit, windowOffset(limit, window)]);
+          windows.push([20, -1], [20, -50], [20, -100], [20, -101]);
+          for (const [limit, offset] of windows) {
+            for (const opts of [{}, { type: 'note' }, { where: {} }]) {
+              const key = `${scopeName} | ${round} | limit ${limit} offset ${offset} ${JSON.stringify(opts)}`;
+              try {
+                const rows = await engine.searchVector(basisEmbedding(7), { limit, offset, ...(sourceIds ? { sourceIds } : {}), ...opts });
+                out[key] = `ok ${rows.length}`;
+              } catch (e) {
+                out[key] = `refused ${(e as Error).message}`;
+              }
+            }
+          }
+        }
+      }
+      // Every source-scoped window in the band is refused with one text, whatever the scope, the call or the filter.
+      for (const [key, text] of Object.entries(out)) {
+        const [scopeName, , rest] = key.split(' | ');
+        const offset = Number(/offset (\S+)/.exec(rest ?? '')![1]);
+        const limit = Number(/limit (\d+)/.exec(rest ?? '')![1]);
+        if (scopeName !== 'unscoped' && offset + Math.max(limit * 5, 100) < 0) expect([key, text]).toEqual([key, 'refused LIMIT must not be negative']);
+      }
+      expect(Object.keys(out).filter((key) => key.includes(`offset ${windowOffset(20, -SCOPED_WINDOW_LIMIT)} `)).length).toBeGreaterThan(0);
+      expect(Object.keys(out).filter((key) => key.includes(`offset ${windowOffset(100, -SCOPED_WINDOW_LIMIT)} `)).length).toBeGreaterThan(0);
+      // An unscoped search is not refused by name on any engine: the walk says `integer out of range` below -2^30 and the
+      // narrowed statements keep saying `LIMIT must not be negative`, as every SQL engine does. Pinned here beside the band.
+      const unscoped: Record<string, string> = {};
+      for (const [name, window] of [['-2^30', -1_073_741_824], ['-2^30-1', -1_073_741_825], ['-2^31', -(2 ** 31)]] as Array<[string, number]>) {
+        for (const opts of [{}, { type: 'note' }]) {
+          try {
+            await engine.searchVector(basisEmbedding(7), { limit: 20, offset: windowOffset(20, window), ...opts });
+            unscoped[`${name} ${JSON.stringify(opts)}`] = 'ok';
+          } catch (e) {
+            unscoped[`${name} ${JSON.stringify(opts)}`] = (e as Error).message;
+          }
+        }
+      }
+      expect(unscoped).toEqual({
+        '-2^30 {}': 'LIMIT must not be negative', '-2^30 {"type":"note"}': 'LIMIT must not be negative',
+        '-2^30-1 {}': 'integer out of range', '-2^30-1 {"type":"note"}': 'LIMIT must not be negative',
+        '-2^31 {}': 'integer out of range', '-2^31 {"type":"note"}': 'LIMIT must not be negative',
+      });
+      return { out, unscoped };
+    },
+  );
+
+  parityTest(
+    'searchVector with a source scope refuses a negative window below the scoped window limit by name, in every scope state',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      await seedScopes(engine, backend);
+      const OFFSETS: Array<[number, number]> = [
+        ...BELOW_BAND.map((window): [number, number] => [20, windowOffset(20, window)]),
+        ...BELOW_BAND.map((window): [number, number] => [100, windowOffset(100, window)]),
+        // A fraction whose window is just below the limit.
+        [20, windowOffset(20, -SCOPED_WINDOW_LIMIT - 0.5)],
+      ];
+      if (backend === 'rust') {
+        let last: unknown;
+        for (const [, sourceIds] of SCOPES) {
+          for (const [limit, offset] of OFFSETS) {
+            for (const opts of [{}, { type: 'note' }, { where: {} }]) {
+              const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
+              expect([limit, offset, JSON.stringify(opts), error === null]).toEqual([limit, offset, JSON.stringify(opts), false]);
+              expect((error as { code?: string }).code).toBe('engine_capability_missing');
+              expect((error as Error).message).toContain('below -42,949,672');
+              last = error;
+            }
+          }
+        }
+        // The window one above the limit (and the limit itself) is still the SQL text, so the refusal starts exactly below it.
+        for (const [, sourceIds] of SCOPES) {
+          for (const window of [-SCOPED_WINDOW_LIMIT, -SCOPED_WINDOW_LIMIT + 0.5]) {
+            const error = await engine.searchVector(basisEmbedding(7), { limit: 20, offset: windowOffset(20, window), sourceIds }).then(() => null, (e: unknown) => e);
+            expect(error).not.toBeNull();
+            expect((error as { code?: string }).code).not.toBe('engine_capability_missing');
+          }
+        }
+        // The case ends on the refusal: the harness counts it as the Rust arm's typed refusal.
+        throw last;
+      }
+      // The SQL engines: each scope, on the first call and again after the asynchronous chunk count has landed. The text
+      // varies with the scope's share and the call (that is why this engine refuses by name instead of choosing one), so
+      // it is recorded as evidence, not compared across engines, and every outcome is a refusal of one of these kinds.
+      const texts = new Map<string, number>();
+      for (const round of ['first call', 'after the count lands']) {
+        if (round !== 'first call') await new Promise((resolve) => setTimeout(resolve, 800));
+        for (const [scopeName, sourceIds] of SCOPES) {
+          for (const [limit, offset] of OFFSETS) {
+            const error = await engine.searchVector(basisEmbedding(7), { limit, offset, sourceIds }).then(() => null, (e: unknown) => e);
+            // A negative window is never answered.
+            expect([scopeName, round, limit, offset, error === null]).toEqual([scopeName, round, limit, offset, false]);
+            const err = error as { code?: string; message: string };
+            expect(['2201W', '22003', '22P02']).toContain(err.code as string);
+            const outcome = `${err.code} ${err.message.replace(/"[^"]*"/, '"<value>"')}`;
+            const key = `${scopeName} | ${round} | ${outcome}`;
+            texts.set(key, (texts.get(key) ?? 0) + 1);
+          }
+        }
+      }
+      console.log(`SCOPED_NEGATIVE_WINDOW_EVIDENCE ${backend}\n${[...texts].map(([k, n]) => `${n} x ${k}`).join('\n')}`);
+      return 'recorded';
+    },
+  );
+
+  parityTest(
+    'searchVector with a source scope and a fraction names integer or bigint by the statement the scope picks (a named loss)',
+    { methods: ['searchVector'] },
+    async (engine, backend) => {
+      // SQL reads the offset as text and picks int4 or bigint by the statement: an index walk (integer) or the joined
+      // statement (bigint), by the scope's share of pages. A type filter always takes the joined one. This engine reads a
+      // scoped search with no filter as the walk, so it says integer where a mid or tiny scope says bigint. Both refuse.
+      await seedScopes(engine, backend);
+      const integer = (text: string) => `invalid input syntax for type integer: "${text}"`;
+      const bigint = (text: string) => `invalid input syntax for type bigint: "${text}"`;
+      const out: Record<string, string> = {};
+      for (const round of ['first call', 'after the count lands']) {
+        if (round !== 'first call') await new Promise((resolve) => setTimeout(resolve, 800));
+        for (const [scopeName, sourceIds] of SCOPES) {
+          for (const [offset, shown] of [[1.5, '101.5'], [-1.5, '98.5'], [100.5, '200.5']] as Array<[number, string]>) {
+            for (const opts of [{}, { type: 'note' }]) {
+              const error = await engine.searchVector(basisEmbedding(7), { limit: 20, offset, sourceIds, ...opts }).then(() => null, (e: unknown) => e);
+              expect(error).not.toBeNull();
+              const message = (error as Error).message;
+              const filtered = 'type' in opts;
+              if (filtered) expect(message).toBe(bigint(shown));
+              else if (backend === 'rust') expect(message).toBe(integer(shown)); // today's Rust text, in every scope state
+              else expect([integer(shown), bigint(shown)]).toContain(message); // the SQL engines' two texts, by scope
+              out[`${round} | ${scopeName} | ${offset} ${JSON.stringify(opts)}`] = 'refused';
+            }
+          }
+        }
+      }
+      return out;
+    },
+  );
+
+  parityTest(
+    'searchVector spells an out-of-range query value the way JavaScript prints it',
+    { methods: ['searchVector'] },
+    async (engine) => {
+      // `embedding` is typed Float32Array, whose values are float4 already: an oversized one is an Infinity and every engine
+      // says `infinite value not allowed in vector`. A plain number[] (a caller that skips the type) reaches pgvector with the
+      // number's JavaScript text, and pgvector refuses a value past float4 by that text, e.g. `"1e+39" is out of range`.
+      const VALUES: Array<[string, number]> = [
+        ['1e39', 1e39], ['-1e39', -1e39], ['3.5e38', 3.5e38], ['3.4028236e38', 3.4028236e38], ['1e300', 1e300], ['1.5e-7 is in range', 1.5e-7],
+      ];
+      const out: Record<string, string> = {};
+      for (const [name, value] of VALUES) {
+        for (const kind of ['plain', 'float32'] as const) {
+          const query: unknown = kind === 'plain' ? Array.from(basisEmbedding(7)) : basisEmbedding(7);
+          (query as number[])[1] = value;
+          try {
+            const rows = await engine.searchVector(query as Float32Array, { limit: 5 });
+            out[`${kind} ${name}`] = `ok ${rows.length}`;
+          } catch (e) {
+            out[`${kind} ${name}`] = `refused ${(e as Error).message}`;
+          }
+        }
+      }
+      expect(out['plain 1e39']).toBe('refused "1e+39" is out of range for type vector');
+      expect(out['plain 3.5e38']).toBe('refused "3.5e+38" is out of range for type vector');
+      expect(out['float32 1e39']).toBe('refused infinite value not allowed in vector');
+      expect(out['plain 1.5e-7 is in range']).toBe('ok 0');
+      return out;
     },
   );
 

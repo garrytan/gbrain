@@ -45,9 +45,9 @@ Each line names a place where Rust and JavaScript (or Postgres) usually disagree
 
 Prefer the existing helpers to a new hand copy, and say so when a diff adds a copy.
 
-- JavaScript number printing: two private `js_number` copies, in `rust/crates/gbrain-store/src/vectors.rs` and
-  `facts.rs`, that do not agree: the vector copy prints 1e-7 as `1e-7` but -0 as `-0`, and the fact copy prints
-  1e-7 as `0.0000001`. Before reusing or merging them, test 1e-7, 1e21 and -0 against the TypeScript output.
+- JavaScript number printing: `js_number` in `rust/crates/gbrain-store/src/js_number.rs` (core), the one copy (the
+  facts warnings and the vector refusals import it), pinned by `rust/crates/gbrain-store/tests/fixtures/js_numbers.json`. Reuse it
+  rather than add another. A new copy must be tested against the TypeScript output at 1e-7, 1e21 and -0.
 - Postgres `lower()`: `pg_lower` in `rust/crates/gbrain-store/src/cli_reads/pg_text.rs` and `keyword/stem.rs`, and
   `pg_lower_char` in `facts.rs` and `trust/fingerprint.rs`.
 - Postgres `btrim` and PGLite's `[[:space:]]`: `btrim` and `is_pg_space` in `rust/crates/gbrain-store/src/cli_reads/pg_text.rs`;

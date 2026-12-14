@@ -82,7 +82,54 @@ export interface ParityCaseOpts {
    * `engine_capability_missing` refusal, and an `n/a` capability skips the arm.
    */
   requires?: EngineCapability;
+  /**
+   * Called for each SQL arm before the scenario runs. A returned reason skips that arm: the case is not run on it, the
+   * reason is logged by name, and the skip is counted in the arm's summary line. For a case whose pinned text depends on
+   * a version of something the arm runs on (see `pgvectorAtLeast`); return null to run. The Rust arm is never skipped.
+   */
+  skipArm?: (arm: ParityArm) => Promise<string | null>;
   timeout?: number;
+}
+
+/** True when the dotted version is lower than the minimum; a missing part counts as 0 (`0.8` is `0.8.0`). */
+export function pgvectorBelow(version: string, minimum: string): boolean {
+  const parts = (v: string) => v.split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const [have, need] = [parts(version), parts(minimum)];
+  for (let i = 0; i < Math.max(have.length, need.length); i++) {
+    const [a, b] = [have[i] ?? 0, need[i] ?? 0];
+    if (a !== b) return a < b;
+  }
+  return false;
+}
+
+/**
+ * A `skipArm` for a case whose text needs pgvector `minimum` or newer, as `hnsw.max_scan_tuples` does (pgvector 0.7 has no
+ * such setting, so its Postgres refuses with another text). Only the Postgres arm is asked: PGLite bundles its own pgvector.
+ * An arm that reports no vector extension is not skipped, so the case fails there instead of passing without running.
+ */
+export function pgvectorAtLeast(minimum: string): (arm: ParityArm) => Promise<string | null> {
+  return async (arm) => {
+    if (arm.backend !== 'postgres') return null;
+    const rows = await arm.engine.executeRaw<{ extversion: string }>(`SELECT extversion FROM pg_extension WHERE extname = 'vector'`);
+    const version = rows[0]?.extversion;
+    if (version === undefined || !pgvectorBelow(version, minimum)) return null;
+    return `pgvector ${version} is older than ${minimum}, which this case's refusal text needs`;
+  };
+}
+
+/**
+ * A `skipArm` for a case whose text needs Postgres `major` or newer, as the integer text of Postgres 16 and later does (a
+ * 15 refuses a whole part one past the type's minimum before it reads what follows). Only the Postgres arm is asked: PGLite
+ * bundles its own server. An arm that reports no version is not skipped, so the case fails there instead of passing without running.
+ */
+export function postgresMajorAtLeast(major: number): (arm: ParityArm) => Promise<string | null> {
+  return async (arm) => {
+    if (arm.backend !== 'postgres') return null;
+    const rows = await arm.engine.executeRaw<{ server_version_num: string }>('SHOW server_version_num');
+    const num = Number.parseInt(rows[0]?.server_version_num ?? '', 10);
+    if (Number.isNaN(num) || Math.floor(num / 10000) >= major) return null;
+    return `Postgres ${Math.floor(num / 10000)} is older than ${major}, which this case's integer text needs`;
+  };
 }
 
 export type ParityScenario<T> = (engine: BrainEngine, backend: ParityBackend, ctx: ParityContext) => Promise<T>;
@@ -415,6 +462,14 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
             return { engine: recordingEngine(engine, calls, refusals), config };
           },
         };
+        if (arm.backend !== 'rust' && opts.skipArm) {
+          const reason = await opts.skipArm(arm);
+          if (reason !== null) {
+            console.log(`[${arm.backend} arm] ${testFile}: skipped "${name}": ${reason}`);
+            sqlTally[arm.backend].skipped++;
+            continue;
+          }
+        }
         const runs = armHas(arm.backend, opts.requires);
         if (!runs && missingCapability(opts.requires!).kind === 'n/a') {
           if (arm.backend !== 'rust') sqlTally[arm.backend].skipped++;
@@ -547,7 +602,11 @@ export async function checkRustArm<T>(c: RustCase<T>, tally: RustTally): Promise
     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
   const missing = c.opts.methods.filter((m) => !c.calls.has(m));
   expect({ backend: 'rust', declaredButNotCalled: missing }).toEqual({ backend: 'rust', declaredButNotCalled: [] });
-  const reference = c.reference!;
+  const reference = c.reference;
+  if (reference === undefined) {
+    // Every SQL arm was skipped (an old pgvector, with no PGLite arm in the run), so the value has nothing to be compared with.
+    throw new Error(`[rust] "${c.name}": no SQL arm answered this case, so its value has nothing to compare with; run it with the PGLite arm or a Postgres with pgvector 0.8 or newer`);
+  }
   let same = true;
   try {
     expect({ backend: 'rust', value: outcome.value }).toEqual({ backend: 'rust', value: reference.value });
