@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 355851,
-    "stdoutSha256": "9453a4fea2be859792a8b99a323d94f1d0a0e3e07a8fcea17764bf1f4797ae76",
+    "stdoutBytes": 355855,
+    "stdoutSha256": "734a3557b159d7c8514c295297c958601c36607a10c33be009447711737f6b76",
     "toolNames": [
       "remember",
       "entity",
@@ -7608,7 +7608,7 @@
         "scope": "read"
       },
       {
-        "description": "Local-only bounded reader over sealed observable experience shards (.ndjson.zst) or quarantined redaction markers (--refused). Callable via local CLI or local stdio MCP only; refused over remote HTTP MCP. Every returned record is marked untrusted: true.",
+        "description": "Local-only bounded reader over sealed observable experience shards (.ndjson.zst) or quarantined redaction markers (refused: true). Callable via local CLI or local stdio MCP only; refused over remote HTTP MCP. Every returned record is marked untrusted: true.",
         "idempotent": true,
         "local_only": true,
         "mutating": false,
