@@ -16,20 +16,24 @@
  *    to "unproven" and left the source out of default search where PGLite puts it in.
  *  - Why existing coverage misses it: the sources CLI tests run on PGLite only, and no parity case added a source
  *    through addSource on a Rust arm.
- *  - Seam: none. Real engines, the real CLI handler (runSources) and performSync.
+ *  - A NUL byte in a source name (the MCP `sources_add` op passes the name as given): PGLite and Postgres text columns
+ *    refuse it with 22021 and store nothing; the Rust store would keep it, so the adapter refuses it the same way first.
+ *  - Seam: none. Real engines, the real CLI handler (runSources), addSource (what MCP `sources_add` calls) and performSync.
  *
  * Strict: every typed `engine_capability_missing` an engine call raises during a case is recorded, even one a caller
  * swallows, and fails the case.
  */
-import { afterAll, beforeAll, describe, expect, spyOn } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { runSources } from '../../src/commands/sources.ts';
+import { addSource } from '../../src/core/sources-ops.ts';
 import { performSync } from '../../src/commands/sync.ts';
-import { parityArms } from './harness.ts';
+import { parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -133,6 +137,25 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
     return result;
   });
 
+  parityTest('a NUL byte in the name refuses the insert and the attach with 22021 and stores nothing', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'attachSourceLocalPath', 'getSource'] }, async (raw) => {
+    const refused: string[] = [];
+    const engine = strict(raw, refused);
+    const attempt = async (opts: Parameters<typeof addSource>[1]) => {
+      try { await addSource(engine, opts); return { ok: true }; }
+      catch (e) { return { code: (e as { code?: unknown }).code ?? null, message: (e as Error).message }; }
+    };
+    const insert = await attempt({ id: 'nulname', name: 'Notes\u0000x', localPath: dir, federated: true });
+    const blank = await attempt({ id: 'nulattach', federated: false });
+    const attach = await attempt({ id: 'nulattach', name: 'Notes\u0000x', localPath: dir, federated: true });
+    const result = { insert, inserted: await stored(engine, 'nulname'), blank, attach, attached: await stored(engine, 'nulattach') };
+    expect(refused).toEqual([]);
+    expect(insert).toEqual({ code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' });
+    expect(attach).toEqual({ code: '22021', message: 'invalid byte sequence for encoding "UTF8": 0x00' });
+    expect(result.inserted).toBeNull();
+    expect(result.attached?.local_path).toBeNull();
+    return result;
+  });
+
   parityTest('a sync of the added folder imports its page', { methods: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'readAddedSourceRow', 'getPage'] }, async (raw) => {
     const refused: string[] = [];
     const engine = strict(raw, refused);
@@ -145,4 +168,12 @@ describe('c1 carry: sources add on a brain without managed storage', () => {
     expect(result.title).toBe('Alpha');
     return result;
   });
+});
+
+// Carry alone: the default-search case fails (brainServes, access/serves.ts:30, journal lane) and the sync stops at
+// readSyncAnchor (sync-anchor.ts:33); every other case is served. A served case that starts refusing changes this pin.
+test('the Rust arm compares three cases of this file and stops only the sync on a typed refusal', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/c1-carry-sources-add.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 1, diverged: 0 });
 });

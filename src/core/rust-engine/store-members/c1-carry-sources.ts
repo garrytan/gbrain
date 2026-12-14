@@ -22,6 +22,16 @@ function sourceDetail(brain: StoreBrain, member: string, sourceId: string): Prom
   return storeCall({ member, sourceId }, () => brain.getSource(sourceId)) as Promise<SourceDetailRow | null>;
 }
 
+/**
+ * Postgres text refuses a NUL byte in a bound value before the statement runs (PGLite too), so the insert and the
+ * attach store nothing and throw 22021. The store would keep the byte, so the adapter refuses first, the same way.
+ */
+function refuseNul(...values: Array<string | null | undefined>): void {
+  if (values.some(v => typeof v === 'string' && v.includes('\0'))) {
+    throw Object.assign(new Error('invalid byte sequence for encoding "UTF8": 0x00'), { code: '22021' });
+  }
+}
+
 /** The id and path of the source, archived or not, from the store's source record; null for an unknown source. */
 export const readSourceIdAndPath: Member<'readSourceIdAndPath'> = async (brain, sourceId) => {
   const row = await sourceDetail(brain, 'readSourceIdAndPath', sourceId);
@@ -40,6 +50,7 @@ export const listOtherSourcePaths: Member<'listOtherSourcePaths'> = async (brain
  * refuses before the store is asked.
  */
 export const insertPathSource: Member<'insertPathSource'> = async (brain, row) => {
+  refuseNul(row.id, row.name, row.local_path);
   if (!isValidSourceId(row.id)) refuseMember('insertPathSource', 'a source ID outside the native source-record grammar');
   await refusing('insertPathSource', () => storeCall({ member: 'insertPathSource', sourceId: row.id },
     () => brain.insertSource(row.id, row.name, row.local_path, row.config)));
@@ -53,6 +64,7 @@ export const insertPathSource: Member<'insertPathSource'> = async (brain, row) =
  * source changes nothing, as the UPDATE matches no row; the read keeps the upsert from creating one.
  */
 export const attachSourceLocalPath: Member<'attachSourceLocalPath'> = async (brain, sourceId, localPath, name, federated) => {
+  refuseNul(sourceId, localPath, name);
   if (!(await sourceDetail(brain, 'attachSourceLocalPath', sourceId))) return;
   await refusing('attachSourceLocalPath', () => storeCall({ member: 'attachSourceLocalPath', sourceId },
     () => brain.upsertSource({ id: sourceId, local_path: localPath, ...(name !== null ? { name } : {}) })));
