@@ -126,29 +126,24 @@ export function readDotfileWalk(startDir: string): string | null {
  * resolution-chain entry points can't drift on this tier (mirrors how
  * `pickSoleNonDefaultSource` is already shared for tier 5.5).
  */
-async function resolveRegisteredPathMatch(
-  registered: RegisteredSource[],
-  cwd: string,
-): Promise<{ id: string; path: string; pathLen: number } | null> {
-  registered = registered.filter(r => isAbsolute(r.local_path));
-  if (registered.length === 0) return null;
-  const [cwdResolved, resolvedPaths] = await Promise.all([
-    realpathOrResolveAsync(cwd),
-    Promise.all(registered.map(r => realpathOrResolveAsync(r.local_path))),
-  ]);
+export function matchResolvedLocalPaths(
+  registered: ReadonlyArray<{ id: string; local_path: string; archived?: boolean }>,
+  resolvedPaths: readonly string[],
+  cwdResolved: string,
+): { id: string; path: string; pathLen: number; archived: boolean } | null {
   // #3880: ACTIVE sources win the prefix match — an archived (deeper)
   // registration must not shadow an active parent source. When cwd lands
   // ONLY in archived trees, the caller's assertSourceExists still throws
   // (explicit unavailable target — never silent continuation). The paths
   // are already resolved above, so the tiering is a pure in-memory pass.
   for (const archivedTier of [false, true]) {
-    let best: { id: string; path: string; pathLen: number } | null = null;
+    let best: { id: string; path: string; pathLen: number; archived: boolean } | null = null;
     for (let i = 0; i < registered.length; i++) {
       if ((registered[i].archived === true) !== archivedTier) continue;
       const p = resolvedPaths[i];
       if (cwdResolved === p || cwdResolved.startsWith(p + '/')) {
         if (!best || p.length > best.pathLen) {
-          best = { id: registered[i].id, path: p, pathLen: p.length };
+          best = { id: registered[i].id, path: p, pathLen: p.length, archived: archivedTier };
         }
       }
     }
@@ -157,14 +152,41 @@ async function resolveRegisteredPathMatch(
   return null;
 }
 
+async function resolveRegisteredPathMatch(
+  registered: RegisteredSource[],
+  cwd: string,
+): Promise<{ id: string; path: string; pathLen: number; archived: boolean } | null> {
+  registered = registered.filter(r => isAbsolute(r.local_path));
+  if (registered.length === 0) return null;
+  const [cwdResolved, resolvedPaths] = await Promise.all([
+    realpathOrResolveAsync(cwd),
+    Promise.all(registered.map(r => realpathOrResolveAsync(r.local_path))),
+  ]);
+  return matchResolvedLocalPaths(registered, resolvedPaths, cwdResolved);
+}
+
+/**
+ * Tier 4 alone with archived status: the deepest registered source whose
+ * local_path contains `cwd` (active wins over archived), or null when no
+ * registered local_path contains `cwd`. Callers that distinguish an
+ * archived-only match from no match (e.g. preserving #7868 holds) use this.
+ */
+export async function resolveRegisteredLocalPathMatch(
+  engine: BrainEngine,
+  cwd: string,
+): Promise<{ id: string; archived: boolean } | null> {
+  const registered = await listRegisteredLocalPathSources(engine);
+  const best = await resolveRegisteredPathMatch(registered, cwd);
+  return best ? { id: best.id, archived: best.archived } : null;
+}
+
 /**
  * Tier 4 alone: the active registered source whose local_path contains `cwd` (deepest wins, an archived registration
  * never shadows an active parent), or null. The deferred corpus-session resolution accepts only this evidence (#7868).
  */
 export async function resolveRegisteredLocalPathSource(engine: BrainEngine, cwd: string): Promise<string | null> {
-  const registered = await listRegisteredLocalPathSources(engine);
-  const best = await resolveRegisteredPathMatch(registered, cwd);
-  return best && registered.find(r => r.id === best.id)?.archived !== true ? best.id : null;
+  const match = await resolveRegisteredLocalPathMatch(engine, cwd);
+  return match && !match.archived ? match.id : null;
 }
 
 export async function resolveSourceId(

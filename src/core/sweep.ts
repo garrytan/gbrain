@@ -50,6 +50,15 @@ import { resolveNoiseScrubberConfig } from './facts/noise-scrubber-config.ts';
 
 import { join } from 'node:path';
 import { readdir, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import {
+  _resetCorpusScanCursorForTests,
+  clearCorpusCursorYieldFirst,
+  collectCorpusPassCandidates,
+  handleHeldCorpusFiles,
+  markCorpusCursorYieldFirst,
+  retireCorpusCandidatesIfOff,
+} from './context/corpus-windows.ts';
+export { _resetCorpusScanCursorForTests };
 import type { CorpusFactTime } from './context/corpus-windows.ts';
 import type { BrainEngine, LinkBatchInput, TimelineBatchInput } from './engine.ts';
 import type { FactsBackstopCtx } from './facts/backstop.ts';
@@ -295,6 +304,7 @@ export async function runMaintenanceSweep(
           sourceId,
           batchLimit,
           overBudget,
+          deadline,
           signal: opts.signal ?? new AbortController().signal,
           capabilities: opts.capabilities,
           now,
@@ -344,6 +354,8 @@ const deferredSegmentedPages = new Map<string, string>();
 export function _resetDeferredSegmentedPagesForTests(): void {
   deferredSegmentedPages.clear();
 }
+
+
 
 /**
  * Pass 2 body. Calls the SAME per-page cores as `gbrain extract
@@ -742,13 +754,14 @@ async function writeCorpusSkipSidecar(full: string, skipped: string): Promise<vo
 async function runCorpusIngestPass(
   engine: BrainEngine,
   ctx: PassCtx & {
+    deadline: number;
     signal: AbortSignal;
     capabilities?: CapabilityReport;
     now: () => number;
     log: (msg: string) => void;
   },
 ): Promise<void> {
-  const { batchLimit, overBudget, signal, report, skip, log, now } = ctx;
+  const { batchLimit, overBudget, deadline, signal, report, skip, log, now } = ctx;
 
   // Corpus dir: dream's session corpus (transcripts.ts:66 precedent);
   // default ~/.gbrain/transcripts/corpus (GBRAIN_HOME-aware via configDir).
@@ -762,37 +775,41 @@ async function runCorpusIngestPass(
   // first); top-level files are the legacy, unstamped corpus.
   const { CORPUS_SPOOL_SUBDIR, corpusSpoolDir, parseWbFileName, selfCaptureSidecarJson, corpusFileSessionId, corpusFileCompletion, corpusFileFinished, CORPUS_WINDOW_FAILURE_CAP } = await import('./context/corpus-segments.ts');
   const { extractableCorpusText } = await import('./context/ambient-recall-strip.ts');
-  const spoolDir = corpusSpoolDir(dir);
   const windows = await import('./context/corpus-windows.ts');
-  type Candidate = { base: string; name: string; location: 'spool' | 'legacy'; label: string };
-  const candidates: Candidate[] = [];
-  const deferred: Candidate[] = [];
+  const { createCorpusSourceClassifier, resolveCorpusFileSource } = await import('./context/corpus-source.ts');
   // #6785: a capped window re-arms once when this fingerprint changed since its last failure.
-  const { extractionConfigFingerprint } = await import('./facts/extraction-availability.ts');
+  const { extractionConfigFingerprint, extractionAvailableForEngine } = await import('./facts/extraction-availability.ts');
   const fingerprint = await extractionConfigFingerprint(engine).catch(() => null);
-
-  const parkedAt = now();
-  for (const [base, location] of [[spoolDir, 'spool'], [dir, 'legacy']] as const) {
-    let entries: string[];
-    try {
-      entries = await readdir(base);
-    } catch {
-      continue; // no corpus dir = nothing to ingest (not an error)
-    }
-    // ONE readdir feeds both the .txt listing and the sidecar checks.
-    const entrySet = new Set(entries);
-    const txtFiles = entries.filter(n => n.endsWith('.txt')).sort();
-    if (txtFiles.length === 0) continue;
-    // #5887: finished files re-enter when changed since their `.progress`.
-    const picked = await windows.selectCorpusCandidates(base, txtFiles, entrySet, batchLimit - candidates.length, overBudget,
-      (full) => windows.corpusFileParked(full, fingerprint, parkedAt));
-    skip('already_ingested', picked.alreadyIngested);
-    const label = (name: string) => location === 'spool' ? join(CORPUS_SPOOL_SUBDIR, name) : name;
-    for (const name of picked.candidates) candidates.push({ base, name, location, label: label(name) });
-    for (const name of picked.deferred) deferred.push({ base, name, location, label: label(name) });
-  }
-  candidates.push(...deferred.slice(0, Math.max(0, batchLimit - candidates.length)));
-  if (candidates.length === 0) return;
+  const passStart = now();
+  const remainingMs = Math.max(0, deadline - passStart);
+  const scanDeadline = remainingMs > 0 ? passStart + Math.max(1, Math.floor(remainingMs / 2)) : passStart;
+  const scanOverBudget = () => Boolean(signal.aborted) || now() >= scanDeadline;
+  const checkExtraction = async () => {
+    if (!(await extractionAvailableForEngine(engine, ctx.capabilities))) return 'keyless';
+    const { isFactsExtractionEnabled } = await import('./facts/extract.ts');
+    return await isFactsExtractionEnabled(engine) ? null : 'extraction_disabled';
+  };
+  let extraction: ReturnType<typeof checkExtraction> | undefined;
+  let scanWriter: ReturnType<typeof corpusWriterPreflight> | undefined;
+  const isWriterRefused = async (sourceId: string) => {
+    if (await (extraction ??= checkExtraction())) return false;
+    scanWriter ??= corpusWriterPreflight(engine, log);
+    return (await scanWriter)(sourceId);
+  };
+  const { candidates, held, beforeFirstByBase } = await collectCorpusPassCandidates(engine, {
+    dir,
+    spoolDir: corpusSpoolDir(dir),
+    spoolSubdir: CORPUS_SPOOL_SUBDIR,
+    batchLimit,
+    overBudget,
+    scanOverBudget,
+    parkedAt: passStart,
+    fingerprint,
+    createCorpusSourceClassifier,
+    isWriterRefused,
+    skip,
+  });
+  if (candidates.length === 0 && held.length === 0) return;
 
   // #6091: every corpus file answers to the capture gate, resolved once per
   // pass from the AUTHORITATIVE DB plane ({gate:true}: never a last-known-good
@@ -805,37 +822,15 @@ async function runCorpusIngestPass(
   // files even when the brain cannot extract — otherwise they linger eligible
   // and a later re-enable would extract text the operator already revoked.
   const { applyCaptureGate, captureLaneForFile, resolveCaptureGate } = await import('./context/capture-consent.ts');
-  const { resolveCorpusFileSource } = await import('./context/corpus-source.ts');
   const gate = await resolveCaptureGate(engine);
-  const retireCandidatesIfOff = async (): Promise<Set<string>> => {
-    const retired = new Set<string>();
-    for (const { base, name, label } of candidates) {
-      const decision = gate[captureLaneForFile(name)];
-      if (decision.action !== 'retire') continue;
-      try {
-        if ((await applyCaptureGate(join(base, name), decision)).action !== 'retire') continue;
-        retired.add(label);
-        skip('writeback_off');
-      } catch { /* per-file best effort — the next sweep retries */ }
-    }
-    return retired;
-  };
+  const retireCandidatesIfOff = () => retireCorpusCandidatesIfOff([...candidates, ...held], gate, applyCaptureGate, captureLaneForFile, skip, overBudget);
 
   // [CX-P0.5] Keyless rule: no extraction provider configured ⇒ skip the
   // whole pass. Agent-authored fences (pass 1) carry keyless memory.
-  const { extractionAvailableForEngine } = await import('./facts/extraction-availability.ts');
-  if (!(await extractionAvailableForEngine(engine, ctx.capabilities))) {
+  const extractionBlocked = await (extraction ??= checkExtraction());
+  if (extractionBlocked) {
     const retired = await retireCandidatesIfOff();
-    skip('keyless', candidates.length - retired.size);
-    return;
-  }
-
-  // Existing spend gate: operators flip facts.extraction_enabled off to
-  // stop ALL fact extraction brain-wide (facts/extract.ts:43).
-  const { isFactsExtractionEnabled } = await import('./facts/extract.ts');
-  if (!(await isFactsExtractionEnabled(engine))) {
-    const retired = await retireCandidatesIfOff();
-    skip('extraction_disabled', candidates.length - retired.size);
+    skip(extractionBlocked, candidates.length + held.length - retired.size);
     return;
   }
 
@@ -851,6 +846,7 @@ async function runCorpusIngestPass(
   let windowsLeft = windows.resolveCorpusWindowsPerSweepTotal(process.env, log);
   for (let i = 0; i < candidates.length; i++) {
     if (overBudget()) {
+      if (i === 0) await markCorpusCursorYieldFirst(engine, candidates[0].base, beforeFirstByBase.get(candidates[0].base));
       skip('budget_exhausted:corpus', candidates.length - i);
       break;
     }
@@ -859,6 +855,7 @@ async function runCorpusIngestPass(
       break;
     }
     const { base, name, location, label } = candidates[i];
+    await clearCorpusCursorYieldFirst(engine, base);
     const full = join(base, name);
 
     // Atomic claim BEFORE any spend — the losing sweep skips, never re-pays.
@@ -1027,6 +1024,27 @@ async function runCorpusIngestPass(
       await rm(claimPath, { force: true }).catch(() => {});
     }
     if (abortLoop) break;
+  }
+
+  if (held.length > 0) {
+    await handleHeldCorpusFiles(engine, held, {
+      claimSuffix: CORPUS_CLAIM_SUFFIX,
+      ingestedSuffix: CORPUS_INGESTED_SUFFIX,
+      acquireCorpusClaim,
+      writeCorpusSkipSidecar,
+      gate,
+      overBudget,
+      selfProjectDirs,
+      applyCaptureGate,
+      captureLaneForFile,
+      isDreamOutput,
+      isClaudeCliSelfSessionId,
+      corpusFileSessionId,
+      corpusFileCompletion,
+      corpusFileFinished,
+      selfCaptureSidecarJson,
+      skip,
+    });
   }
 }
 

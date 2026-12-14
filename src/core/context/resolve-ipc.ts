@@ -279,7 +279,23 @@ export type IpcRequest =
   | SyncNudgeRequest
   | SweepStartRequest
   | SweepStatusRequest
-  | PolicyHookRequest;
+  | PolicyHookRequest
+  | FreezeSessionSourceRequest;
+
+/** #11486: dedicated SessionEnd source-freeze request so pre-upgrade serves reject unknown_kind without mutating records. */
+export interface FreezeSessionSourceRequest {
+  kind: 'freeze_session_source';
+  protocol: 2;
+  secret: string;
+  sessionId: string;
+}
+
+export interface FreezeSessionSourceResponse {
+  ok: boolean;
+  protocol: 2;
+  sourceId?: string | null;
+  error?: string;
+}
 
 export interface ResolveResponse {
   ok: boolean;
@@ -320,6 +336,7 @@ export type SyncNudgeIpcHandler = (req: SyncNudgeRequest) => SyncNudgeResponse |
 export type SweepStartIpcHandler = (req: SweepStartRequest) => SweepStartResponse | Promise<SweepStartResponse>;
 export type SweepStatusIpcHandler = (req: SweepStatusRequest) => SweepStatusResponse | Promise<SweepStatusResponse>;
 export type PolicyHookIpcHandler = (req: PolicyHookRequest) => PolicyHookResponse | Promise<PolicyHookResponse>;
+export type FreezeSessionSourceIpcHandler = (req: FreezeSessionSourceRequest) => FreezeSessionSourceResponse | Promise<FreezeSessionSourceResponse>;
 
 /** Handler MAP replacing the single closure [ENG-3]. */
 export interface IpcHandlers {
@@ -334,6 +351,8 @@ export interface IpcHandlers {
   sweep_status?: SweepStatusIpcHandler;
   /** GST-4183 3c-B: the harness policy hook's authoritative answer (policy/hook-serve.ts). */
   policy_hook?: PolicyHookIpcHandler;
+  /** #11486: freeze an unresolved SessionEnd corpus record via Tier-4 local_path or the serve's binding. */
+  freeze_session_source?: FreezeSessionSourceIpcHandler;
 }
 
 export interface IpcServerOpts {
@@ -864,6 +883,18 @@ export async function requestPolicyHook(
   return syncRoundTrip<PolicyHookResponse>(socketPath, line, opts.timeoutMs ?? POLICY_HOOK_CLIENT_TIMEOUT_MS);
 }
 
+export type FreezeSessionSourceIpcResult = FreezeSessionSourceResponse | TurnContextStaleServe | typeof IPC_UNAVAILABLE;
+
+/** #11486: ask a live serve to freeze an unresolved session record. Pre-upgrade serves answer unknown_kind → stale_serve without mutating anything. */
+export async function requestFreezeSessionSource(
+  socketPath: string,
+  req: Omit<FreezeSessionSourceRequest, 'kind' | 'protocol'>,
+  opts: { timeoutMs?: number } = {},
+): Promise<FreezeSessionSourceIpcResult> {
+  const line = JSON.stringify({ kind: 'freeze_session_source', protocol: 2, ...req } satisfies FreezeSessionSourceRequest);
+  return syncRoundTrip<FreezeSessionSourceResponse>(socketPath, line, opts.timeoutMs ?? CONTEXT_PACK_CLIENT_TIMEOUT_MS);
+}
+
 async function syncRoundTrip<Resp extends { ok: boolean; protocol: 2 }>(
   socketPath: string,
   line: string,
@@ -1071,6 +1102,10 @@ export async function startResolveIpcServer(
             resp = JSON.stringify(
               await handleSyncKind(parsed as PolicyHookRequest, handlers.policy_hook, opts),
             );
+          } else if (kind === 'freeze_session_source') {
+            resp = JSON.stringify(
+              await handleSyncKind(parsed as FreezeSessionSourceRequest, handlers.freeze_session_source, opts),
+            );
           } else {
             resp = JSON.stringify({ ok: false, error: `unknown_kind:${String(kind)}` });
           }
@@ -1204,7 +1239,8 @@ async function handleContextPack(
       ...(result?.degradedReason ? { degradedReason: result.degradedReason } : {}),
     };
   } catch (e) {
-    return { ok: false, protocol: 2, error: (e as Error).message };
+    const code = (e as { code?: unknown })?.code;
+    return { ok: false, protocol: 2, error: code === 'source_mismatch' ? 'source_mismatch' : (e as Error).message };
   } finally {
     if (budgetTimer) clearTimeout(budgetTimer);
   }
