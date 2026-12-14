@@ -414,6 +414,39 @@ impl ToNapiValue for StoreResult {
     }
 }
 
+/// napi's budget of JSON values for one conversion (`MAX_JSON_NODES`, napi-3.16.2 `js_values/serde.rs`).
+const MAX_JSON_VALUES: usize = 1_000_000;
+
+/// napi converts a result depth first in key order and stops at whichever limit it meets first, so a
+/// result both too deep and too wide reaches the fallback only when its deep branch comes first. The
+/// fallback applies the same value budget, with napi's own error, so the outcome never depends on key order.
+fn check_value_count(value: &Value) -> napi::Result<()> {
+    let too_many = || {
+        napi::Error::new(
+            Status::InvalidArg,
+            "Exceeded maximum JSON value count".to_owned(),
+        )
+    };
+    let mut remaining = MAX_JSON_VALUES;
+    let mut pending = vec![value];
+    while let Some(node) = pending.pop() {
+        if remaining == 0 {
+            return Err(too_many());
+        }
+        remaining -= 1;
+        match node {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(map) => pending.extend(map.values()),
+            _ => continue,
+        }
+        // Every pending value takes at least one more slot of the budget.
+        if pending.len() > remaining {
+            return Err(too_many());
+        }
+    }
+    Ok(())
+}
+
 fn fallback_text(value: &Value) -> napi::Result<String> {
     serde_json::to_string(value)
         .map_err(|e| napi::Error::from_reason(format!("Could not serialize store result: {e}")))
@@ -421,6 +454,7 @@ fn fallback_text(value: &Value) -> napi::Result<String> {
 
 #[cold]
 unsafe fn parse_deep_result(env: sys::napi_env, value: &Value) -> napi::Result<sys::napi_value> {
+    check_value_count(value)?;
     let text = fallback_text(value)?;
 
     // SAFETY: `env` is live on the JS thread. Handles stay in this scope, each out pointer
@@ -430,14 +464,21 @@ unsafe fn parse_deep_result(env: sys::napi_env, value: &Value) -> napi::Result<s
             if status == sys::Status::napi_ok {
                 return Ok(());
             }
-            // A property getter or JSON.parse may have thrown. Clear any pending exception
-            // before returning the operation's failure so the deferred can reject normally.
-            let mut exception = ptr::null_mut();
-            let cleared = sys::napi_get_and_clear_last_exception(env, &mut exception);
-            if cleared != sys::Status::napi_ok {
-                return Err(napi::Error::new(
-                    Status::from(cleared),
-                    format!("Could not clear exception after {operation} failed"),
+            // A property getter or JSON.parse may have thrown. Take that exception off the
+            // environment and reject with the thrown value itself, unchanged.
+            let mut pending = false;
+            let looked = sys::napi_is_exception_pending(env, &mut pending);
+            if looked == sys::Status::napi_ok && pending {
+                let mut exception = ptr::null_mut();
+                let cleared = sys::napi_get_and_clear_last_exception(env, &mut exception);
+                if cleared != sys::Status::napi_ok {
+                    return Err(napi::Error::new(
+                        Status::from(cleared),
+                        format!("Could not clear exception after {operation} failed"),
+                    ));
+                }
+                return Err(napi::Error::from_unknown_without_coercion(
+                    napi::Unknown::from_raw_unchecked(env, exception),
                 ));
             }
             Err(napi::Error::new(
@@ -490,7 +531,9 @@ unsafe fn parse_deep_result(env: sys::napi_env, value: &Value) -> napi::Result<s
 
 #[cfg(test)]
 mod result_tests {
-    use super::{Map, Status, Value, fallback_text, is_json_depth_error};
+    use super::{
+        MAX_JSON_VALUES, Map, Status, Value, check_value_count, fallback_text, is_json_depth_error,
+    };
 
     #[test]
     fn only_the_exact_napi_depth_error_triggers_fallback() {
@@ -528,5 +571,45 @@ mod result_tests {
             );
         }
         Ok(())
+    }
+
+    fn zeros(count: usize) -> Value {
+        Value::Array(vec![Value::from(0); count])
+    }
+
+    fn deep(levels: usize) -> Value {
+        let mut inner = Value::from(0);
+        for _ in 0..levels {
+            inner = Value::Array(vec![inner]);
+        }
+        inner
+    }
+
+    fn rejected_as_too_many(value: &Value) -> bool {
+        check_value_count(value).is_err_and(|e| {
+            e.status == Status::InvalidArg && e.reason == "Exceeded maximum JSON value count"
+        })
+    }
+
+    #[test]
+    fn the_value_count_matches_napi_at_the_budget() {
+        // An array is one value, each item another: napi accepts 1,000,000 values and refuses one more.
+        assert!(check_value_count(&zeros(MAX_JSON_VALUES - 1)).is_ok());
+        assert!(rejected_as_too_many(&zeros(MAX_JSON_VALUES)));
+        assert!(check_value_count(&deep(200)).is_ok());
+    }
+
+    #[test]
+    fn the_value_count_refuses_deep_and_wide_in_either_key_order() {
+        let both = |first: (&str, Value), second: (&str, Value)| {
+            let mut map = Map::new();
+            map.insert(first.0.to_owned(), first.1);
+            map.insert(second.0.to_owned(), second.1);
+            Value::Array(vec![Value::Object(map)])
+        };
+        let deep_first = both(("d", deep(127)), ("ww", zeros(MAX_JSON_VALUES)));
+        let wide_first = both(("w", zeros(MAX_JSON_VALUES)), ("dd", deep(127)));
+        assert!(rejected_as_too_many(&deep_first));
+        assert!(rejected_as_too_many(&wide_first));
     }
 }

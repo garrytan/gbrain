@@ -730,9 +730,12 @@ fn put_origin_record<T: Serialize>(
         return put_json(tx, key, record);
     }
     let bytes = serde_json::to_vec(record)?;
-    if crate::json_depth(&bytes) > crate::READABLE_JSON_DEPTH {
-        crate::jsonb::plain::from_record_slice(&bytes)
-            .map_err(|e| StoreError::invalid(format!("cannot store record: {e}")))?;
+    if crate::json_depth(&bytes) > crate::READABLE_JSON_DEPTH
+        && crate::jsonb::plain::from_record_slice(&bytes).is_err()
+    {
+        // Too deep even with the origin's extra room: refuse it as `put_json` refuses a record with no
+        // origin, so the error is the same whether or not an origin is present.
+        return put_json(tx, key, record);
     }
     tx.put(key, &bytes)
 }
@@ -2973,6 +2976,49 @@ mod tests {
                     .unwrap();
                 assert_eq!(rows.len(), 1);
             }
+        }
+    }
+
+    #[test]
+    fn a_record_too_deep_is_refused_with_one_text_with_or_without_an_origin() {
+        use crate::write_trust::{WRITE_ORIGIN, WRITE_TRUST_TIER};
+
+        // Frontmatter 127 deep makes the page record 128 deep, past the limit even with an origin's room.
+        let frontmatter: Map<String, Value> = serde_json::from_str(&format!(
+            r#"{{"deep":{}0{}}}"#,
+            "[".repeat(126),
+            "]".repeat(126)
+        ))
+        .unwrap();
+        let input = PageInput {
+            page_type: "note".into(),
+            title: "deep".into(),
+            compiled_truth: "body".into(),
+            frontmatter: Some(frontmatter),
+            ..PageInput::default()
+        };
+        let store = crate::test_support::store();
+        let names = [WRITE_TRUST_TIER.to_string(), WRITE_ORIGIN.to_string()];
+        for origin in [None, Some(r#"{"source":"test"}"#)] {
+            if let Some(origin) = origin {
+                store
+                    .apply_write_trust(&names, &["operator_curated".into(), origin.into()])
+                    .unwrap();
+            }
+            let refused = store
+                .put_page("notes/deep", &input, &PutPageOptions::default())
+                .unwrap_err();
+            store.clear_write_trust();
+            assert_eq!(
+                (refused.code, refused.message.as_str()),
+                (
+                    crate::error::INVALID_ARGUMENT,
+                    "a value nested more than 127 levels deep (with the record around it) cannot be stored"
+                ),
+                "origin {origin:?}"
+            );
+            let kept = read_page(&*store.read().unwrap(), DEFAULT_SOURCE, "notes/deep").unwrap();
+            assert!(kept.is_none(), "origin {origin:?}");
         }
     }
 
