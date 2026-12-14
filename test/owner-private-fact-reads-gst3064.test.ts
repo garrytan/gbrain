@@ -53,7 +53,7 @@ for (const kind of testBackends()) {
     let engine: BrainEngine; let close: () => Promise<void>;
     const tokens: Record<string, string> = {};
     const provider = () => new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
-    async function call(who: Writer | 'ownerP', op: string, params: Record<string, unknown>): Promise<string> {
+    async function run(who: Writer | 'ownerP', op: string, params: Record<string, unknown>) {
       __resetPrivateVisibilityCacheForTests();
       let out;
       if (who === 'local') out = await dispatchToolCall(engine, op, { ...params }, { remote: false, sourceId: 'default' });
@@ -64,8 +64,20 @@ for (const kind of testBackends()) {
           takesHoldersAllowList: await credentialHolders(engine, auth.takesHoldersAllowList, auth.member?.id),
         });
       }
+      return out;
+    }
+    async function call(who: Writer | 'ownerP', op: string, params: Record<string, unknown>): Promise<string> {
+      const out = await run(who, op, params);
       expect(out.isError, who + ' ' + op + ': ' + out.content.map(c => c.text).join('\n').slice(0, 300)).toBeFalsy();
       return out.content[0]!.text;
+    }
+    /** A page stored in segments is read and changed only by the brain owner: every other connection is refused the same way. */
+    async function expectOwnerOnly(who: Writer, op: string, params: Record<string, unknown>): Promise<void> {
+      const out = await run(who, op, params);
+      const text = out.content.map(c => c.text).join('\n');
+      expect({ who, op, isError: out.isError, code: JSON.parse(text).code }).toEqual({ who, op, isError: true, code: 'segmented_page_owner_only' });
+      expect(text).not.toContain(OLD);
+      expect(text).not.toContain(DEL);
     }
     const put = (who: Writer | 'ownerP', slug: string, content: string, revision?: string) =>
       call(who, 'put_page', { slug, content, request_id: randomUUID(), ...(revision ? { expected_revision: revision } : {}) });
@@ -96,7 +108,11 @@ for (const kind of testBackends()) {
       return { text, revision };
     }
     const stored = async (slug: string) => (await read('local', slug, 'markdown')).text;
-    const memberSees = async (slug: string, needle: string) => count((await read('bobW', slug, 'markdown')).text, needle);
+    const memberSees = async (slug: string, needle: string) => {
+      const out = await run('bobW', 'get_page', { slug, body: 'window', view: 'markdown', bytes: { offset: 0, length: 4_000_000 } });
+      if (out.isError) { await expectOwnerOnly('bobW', 'get_page', { slug, body: 'window', view: 'markdown', bytes: { offset: 0, length: 4_000_000 } }); return 0; }
+      return count((await read('bobW', slug, 'markdown')).text, needle);
+    };
     let n = 0;
     async function seed(shape: Shape): Promise<string> {
       const slug = 'notes/rt-' + (++n) + '-example';
@@ -139,6 +155,14 @@ for (const kind of testBackends()) {
         // The local CLI is trusted and never restores rows (as on master), so its write-back of a view that hid them is not a round trip.
         if (who === 'local' && !shown(who, shape, view)) continue;
         const slug = await seed(shape);
+        if (shape === 'segmented' && (who === 'bobW' || who === 'unboundW')) {
+          // The read of a segmented page is refused outright, so there is no view to write back; the page stays as stored.
+          const before = await stored(slug);
+          await expectOwnerOnly(who, 'get_page', { slug, body: 'window', view: 'markdown', bytes: { offset: 0, length: 4_000_000 } });
+          await expectOwnerOnly(who, 'fetch', { id: slug });
+          expect(await stored(slug)).toBe(before);
+          continue;
+        }
         const got = await read(who, slug, view);
         expect({ who, shape, view, rows: [got.text.includes(OLD), got.text.includes(DEL)] }).toEqual({ who, shape, view, rows: [shown(who, shape, view), shown(who, shape, view)] });
         await put(who, slug, got.text.replace('Edit world fact', 'Edit world fact, edited'), got.revision);
