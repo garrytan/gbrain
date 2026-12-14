@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 352361,
-    "stdoutSha256": "ff63fbfbb0c43894236b966485dd21af991b9db163bd9dfa789ce4d8c637dd6e",
+    "stdoutBytes": 353971,
+    "stdoutSha256": "e9676d68a01c5d58caee481f25364390277d42250466b8e4691064bad8ee79f0",
     "toolNames": [
       "remember",
       "entity",
@@ -67,6 +67,7 @@
       "promote_guest_note",
       "list_skills",
       "get_skill",
+      "resolve_skills",
       "list_brain_skillpack",
       "advisor",
       "get_status_snapshot",
@@ -3694,6 +3695,60 @@
             }
           },
           "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Rank authorized v2 shared skills for a task query using BM25F over the caller-authorized corpus only (no cross-tenant IDF leakage; read-only).",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "resolve_skills",
+        "parameters": {
+          "audience": "string?",
+          "include_explain": "boolean?",
+          "limit": "number?",
+          "query": "string",
+          "schema_version": "number?",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "audience": {
+              "description": "Optional audience filter: readers, others, or all.",
+              "enum": [
+                "readers",
+                "others",
+                "all"
+              ],
+              "type": "string"
+            },
+            "include_explain": {
+              "description": "Include matched fields, matched terms, and per-caller IDF terms.",
+              "type": "boolean"
+            },
+            "limit": {
+              "description": "Maximum matches to return (1-50, default 5).",
+              "type": "number"
+            },
+            "query": {
+              "description": "Task description to match against authorized v2 shared skills.",
+              "type": "string"
+            },
+            "schema_version": {
+              "description": "Shared skills schema version (must be 2 when supplied).",
+              "type": "number"
+            },
+            "source_id": {
+              "description": "Optional single authorized source id filter.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
           "type": "object"
         },
         "scope": "read"

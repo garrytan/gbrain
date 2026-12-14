@@ -3291,6 +3291,61 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "destructive": false
   },
   {
+    "name": "resolve_skills",
+    "mutating": false,
+    "idempotent": true,
+    "outputRedaction": "no_stored_text",
+    "description": "Rank authorized v2 shared skills for a task query using BM25F over the caller-authorized corpus only (no cross-tenant IDF leakage; read-only).",
+    "publishGateKey": "mcp.publish_skills",
+    "params": {
+      "query": {
+        "type": "string",
+        "required": true,
+        "description": "Task description to match against authorized v2 shared skills."
+      },
+      "limit": {
+        "type": "number",
+        "minimum": 1,
+        "description": "Maximum matches to return (1-50, default 5)."
+      },
+      "source_id": {
+        "type": "string",
+        "description": "Optional single authorized source id filter.",
+        "fullSurfaceOnly": true
+      },
+      "audience": {
+        "type": "string",
+        "enum": [
+          "readers",
+          "others",
+          "all"
+        ],
+        "description": "Optional audience filter: readers, others, or all.",
+        "fullSurfaceOnly": true
+      },
+      "include_explain": {
+        "type": "boolean",
+        "description": "Include matched fields, matched terms, and per-caller IDF terms.",
+        "fullSurfaceOnly": true
+      },
+      "schema_version": {
+        "type": "number",
+        "description": "Shared skills schema version (must be 2 when supplied).",
+        "fullSurfaceOnly": true
+      }
+    },
+    "scope": "read",
+    "cliHints": {
+      "name": "skills-resolve",
+      "positional": [
+        "query"
+      ]
+    },
+    "area": "skills",
+    "effect": "read",
+    "destructive": false
+  },
+  {
     "name": "list_brain_skillpack",
     "mutating": false,
     "idempotent": true,

@@ -13,7 +13,9 @@ import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
 import type { SqlEngine, WriteAuthority } from '../persistence/model.ts';
 import { stringList } from './manifest.ts';
-import type { SharedSkillPolicy, SkillFileClass, StoredSkillFile } from './model.ts';
+import { approvedFiles, isSharedSkillAudienceAllowed, type SharedSkillAudienceFilter, type SharedSkillPolicy, type SkillFileClass, type StoredSkillFile } from './model.ts';
+export { approvedFiles, isSharedSkillAudienceAllowed };
+import { currentScopedGrant, grantAllowedSources, isToolAllowedByScopedGrant, validateScopedGrantPolicy } from '../../mcp/scope-middleware.ts';
 
 const SOURCES_FIX = readFix('Lists the registered sources and whether each is archived.', {
   argv: ['gbrain', 'sources', 'list', '--json'], mcp: { tool: 'sources_list', arguments: {} },
@@ -32,6 +34,8 @@ function grantFix(kind: string | undefined, why: string): Action {
 }
 
 export function skillPrincipal(ctx: OperationContext): string {
+  const scoped = currentScopedGrant();
+  if (scoped) return `scoped:${scoped.namespace_id}:${scoped.agent_id}`;
   const p = ctx.auth?.principal ?? currentVerifiedLocalWriter()?.principal;
   if (p) return `${p.kind}:${p.id}`;
   if (ctx.remote === false) return 'local_cli';
@@ -75,6 +79,29 @@ async function filterOwnerOnlySkillSources(
 
 export async function authorizeSkillRead(ctx: OperationContext, operation: string): Promise<OperationContext> {
   if (ctx.remote === false) return ctx;
+  const scoped = currentScopedGrant();
+  if (scoped) {
+    if (!validateScopedGrantPolicy(scoped) || !isToolAllowedByScopedGrant(operation, scoped)) {
+      throw opError('permission_denied', 'The scoped grant excludes this shared skill read.',
+        `The active scoped grant does not permit ${operation}.`);
+    }
+    const scope = sourceScopeOpts(ctx);
+    const baseAllowed = [...grantAllowedSources(scoped)].filter(Boolean);
+    const narrowed = scope.sourceIds ? intersect(baseAllowed, scope.sourceIds) : baseAllowed;
+    const filteredIds = (await filterOwnerOnlySkillSources(ctx, narrowed, null, false)) ?? [];
+    return {
+      ...ctx,
+      sourceId: filteredIds[0] ?? '__denied__',
+      auth: {
+        token: '',
+        clientId: scoped.grant_id,
+        ...ctx.auth,
+        scopes: ['read'],
+        allowedOperations: [operation],
+        allowedSources: filteredIds,
+      },
+    };
+  }
   const auth = ctx.auth;
   const verified = currentVerifiedLocalWriter();
   if (!auth?.principal && verified) {
@@ -228,11 +255,6 @@ export async function readSharedSkillPolicy(engine: SqlEngine, sourceId: string,
 export function legacySharedSkillPolicy(legacyEnabled: boolean): { epoch: string; policy: SharedSkillPolicy } {
   return { epoch: legacyEnabled ? 'legacy-prose' : 'consent-required', policy: { version: 1, enabled: legacyEnabled,
     classes: ['prose'], audiences: ['readers'], requirements: [], allow_follow: false } };
-}
-export function approvedFiles(files: StoredSkillFile[], policy: SharedSkillPolicy, principal: string): StoredSkillFile[] {
-  if (!policy.enabled) return [];
-  const audience = (value: string) => (value === 'readers' || value === principal) && policy.audiences.includes(value);
-  return files.filter(f => policy.classes.includes(f.file_class) && f.audience.some(audience));
 }
 export async function setSharedSkillPolicy(ctx: OperationContext, sourceId: string, input: SharedSkillPolicy, expectedEpoch?: string | null): Promise<{ policy_epoch: string }> {
   assertSkillCapability(ctx, 'skill_publisher', 'set_skill_policy');

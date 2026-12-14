@@ -210,6 +210,7 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   sources_resolve_path: { id: 'default', paths: ['notes/sweep-example.md'] },
   ontology_get: { entity: WORLD_PAGE_SLUG },
   get_skill: { name: 'query' },
+  resolve_skills: { query: 'privacy sweep probe' },
   // Mutating ops target FRESH slugs only — never the seeded corpus. The
   // put_page-into-fence-bearing-page restoration-echo class is explicitly
   // NOT covered here (write-side sweep TODO).
@@ -399,6 +400,7 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   sync_brain_skills: 'error',
   leave_brain: 'error',
   get_skill: 'denied',
+  resolve_skills: 'denied',
   list_brain_skillpack: 'denied',
   advisor: 'denied',
   set_memory_writeback: 'denied',

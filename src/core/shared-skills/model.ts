@@ -115,6 +115,52 @@ export interface StoredSkillRevision {
  * skillpack.json); it equals the persistence bundle bound
  * (`BUNDLE_FILE_LIMITS.files`) that the journal enforces on every bundle (#5476).
  */
+export type SharedSkillAudienceFilter = 'readers' | 'others' | 'all';
+
+/**
+ * Canonical shared-skills audience match predicate shared identically across
+ * policy file approval, catalog reads, scope-middleware Step 4, and resolve_skills.
+ *
+ * - 'readers': strictly requires 'readers' (never matches 'others'-only)
+ * - 'others':  strictly requires 'others' (never matches 'readers'-only)
+ * - 'all':     matches 'readers', 'others', or exact principal
+ * Every match additionally requires that exact audience token in policy.audiences.
+ */
+export function isSharedSkillAudienceAllowed(
+  audienceValue: string,
+  policy: Pick<SharedSkillPolicy, 'audiences'>,
+  principal: string,
+  filter: SharedSkillAudienceFilter = 'all',
+): boolean {
+  if (!policy.audiences.includes(audienceValue)) return false;
+  if (filter === 'readers') return audienceValue === 'readers';
+  if (filter === 'others') return audienceValue === 'others';
+  return audienceValue === 'readers' || audienceValue === 'others' || audienceValue === principal;
+}
+
+export function approvedFiles(
+  files: StoredSkillFile[],
+  policy: SharedSkillPolicy,
+  principal: string,
+  audienceFilter: SharedSkillAudienceFilter = 'all',
+): StoredSkillFile[] {
+  if (!policy.enabled) return [];
+  const audience = (value: string) => isSharedSkillAudienceAllowed(value, policy, principal, audienceFilter);
+  return files.filter(f => policy.classes.includes(f.file_class) && f.audience.some(audience));
+}
+
+/** Combine an optional grant-level audience pin with an optional per-call audience filter (narrow-only). */
+export function resolveEffectiveSkillAudience(
+  grantAudience: 'readers' | 'others' | undefined,
+  requestedAudience: SharedSkillAudienceFilter | undefined,
+): SharedSkillAudienceFilter | null {
+  if (grantAudience !== undefined) {
+    if (requestedAudience !== undefined && requestedAudience !== grantAudience) return null;
+    return grantAudience;
+  }
+  return requestedAudience ?? 'all';
+}
+
 export const SHARED_SKILL_LIMITS = Object.freeze({ files: 64, packFiles: 128, fileBytes: 1024 * 1024,
   skillMdBytes: 256 * 1024, bundleBytes: 4 * 1024 * 1024, closureDepth: 12,
   pageSize: 100, catalogSkills: 10_000 });

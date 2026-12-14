@@ -56,6 +56,9 @@ const list_skills: Operation = {
       if (query) throw refuseQueryOnSharedCatalog('the version 2 catalog');
       return (await import('../shared-skills/catalog.ts')).listSharedSkills(ctx, p);
     }
+    if ((await import('../../mcp/scope-middleware.ts')).currentScopedGrant()) {
+      throw opError('permission_denied', 'Scoped grants require version 2 shared skills.', 'Pass schema_version: 2; v1 host and brain-resident skill catalogs are excluded for scoped grants.');
+    }
     if (p.schema_version !== undefined && p.schema_version !== 1) throw invalidParam(ctx, 'list_skills', 'schema_version', 'Supported skill catalog schema versions are 1 and 2.', { choices: ['1', '2'], example: 2 });
     const compatibility = await import('../shared-skills/compatibility.ts');
     if (await compatibility.sharedCatalogActive(ctx)) {
@@ -99,7 +102,15 @@ const get_skill: Operation = {
     },
   },
   handler: async (ctx, p) => {
-    if (p.schema_version === 2) return (await import('../shared-skills/catalog.ts')).getSharedSkill(ctx, sharedSkillReadSelector(p));
+    if (p.schema_version === 2) {
+      if (p.revision !== undefined && (await import('../../mcp/scope-middleware.ts')).currentScopedGrant()) {
+        throw opError('permission_denied', 'Scoped get_skill reads are head-only.', 'Omit revision when reading shared skills under a scoped grant.');
+      }
+      return (await import('../shared-skills/catalog.ts')).getSharedSkill(ctx, sharedSkillReadSelector(p));
+    }
+    if ((await import('../../mcp/scope-middleware.ts')).currentScopedGrant()) {
+      throw opError('permission_denied', 'Scoped grants require version 2 shared skills.', 'Pass schema_version: 2; v1 host and brain-resident skill catalogs are excluded for scoped grants.');
+    }
     if (p.expected_brain_id !== undefined) throw opError('invalid_params', 'expected_brain_id requires schema_version 2; it asserts identity and never selects a brain connection.', 'Pass schema_version: 2 with expected_brain_id, or drop expected_brain_id.');
     if (p.schema_version !== undefined && p.schema_version !== 1) throw invalidParam(ctx, 'get_skill', 'schema_version', 'Supported skill catalog schema versions are 1 and 2.', { choices: ['1', '2'], example: 2 });
     const compatibility = await import('../shared-skills/compatibility.ts');
@@ -421,9 +432,29 @@ const get_status_snapshot: Operation = {
 };
 
 
+const resolve_skills: Operation = {
+  name: 'resolve_skills',
+  mutating: false,
+  idempotent: true,
+  outputRedaction: 'no_stored_text',
+  description: 'Rank authorized v2 shared skills for a task query using BM25F over the caller-authorized corpus only (no cross-tenant IDF leakage; read-only).',
+  publishGateKey: 'mcp.publish_skills',
+  params: {
+    query: { type: 'string', required: true, description: 'Task description to match against authorized v2 shared skills.' },
+    limit: { type: 'number', minimum: 1, description: 'Maximum matches to return (1-50, default 5).' },
+    source_id: { type: 'string', description: 'Optional single authorized source id filter.', fullSurfaceOnly: true },
+    audience: { type: 'string', enum: ['readers', 'others', 'all'], description: 'Optional audience filter: readers, others, or all.', fullSurfaceOnly: true },
+    include_explain: { type: 'boolean', description: 'Include matched fields, matched terms, and per-caller IDF terms.', fullSurfaceOnly: true },
+    schema_version: { type: 'number', description: 'Shared skills schema version (must be 2 when supplied).', fullSurfaceOnly: true },
+  },
+  handler: async (ctx, p) => (await import('../../mcp/tools/resolve-skills.ts')).resolveSkillsToolHandler(ctx, p),
+  scope: 'read',
+  cliHints: { name: 'skills-resolve', positional: ['query'] },
+};
+
 // Ops in EXACTLY the canonical `operations` array order.
 export const skillsCatalogOperations: Operation[] = [
-  list_skills, get_skill, list_brain_skillpack, advisor, get_status_snapshot,
+  list_skills, get_skill, resolve_skills, list_brain_skillpack, advisor, get_status_snapshot,
   get_skill_asset, put_skill, delete_skill, set_skill_policy, get_skill_policy,
   get_skill_retention, prune_skill_revisions, retain_skill_revision,
   import_skill_proposal,

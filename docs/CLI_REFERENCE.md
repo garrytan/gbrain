@@ -5,7 +5,7 @@
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
-Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **279 commands**, **801 flags**, **4 `--json` fields**, **580 config keys**, and **1004 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
+Contracted CLI surface generated from [`docs/contracts/public-surface.json`](contracts/public-surface.json): **280 commands**, **807 flags**, **4 `--json` fields**, **580 config keys**, and **1004 registered error exit codes** (see [stability policy](STABILITY.md#what-stays-the-same-on-stable)).
 
 Run `gbrain <command> --help` for full usage, subcommands, and examples. For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and [MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).
 
@@ -349,6 +349,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain skills undo` | `--agent`, `--force`, `--harness`, `--json`, `--no-publish`, `--skills-dir`, `--to` | Run `gbrain skills undo --help`. |
 | `gbrain skills versions` | `--agent`, `--harness`, `--json`, `--skills-dir` | Run `gbrain skills versions --help`. |
 | `gbrain skills-loop` | — | Run `gbrain skills-loop --help`. |
+| `gbrain skills-resolve` | `--audience`, `--include-explain`, `--limit`, `--query`, `--schema-version`, `--source-id` | Rank authorized v2 shared skills for a task query using BM25F over the caller-authorized corpus only (no cross-tenant IDF leakage; read-only). |
 | `gbrain smoke-test` | — | Run `gbrain smoke-test --help`. |
 | `gbrain sources` | — | Subcommands: list, add, remove, archive, restore, archived, +2 more. |
 | `gbrain stats` | `--by`, `--collapse-aliases`, `--since` | Brain statistics (page count, chunk count, etc.) — remote callers see counters confined to their source grant. |

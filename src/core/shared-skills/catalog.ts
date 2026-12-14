@@ -5,9 +5,11 @@ import { catalogFix, skillHeadFix } from './fixes.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { approvedFiles, authorizeSkillRead, legacySharedSkillPolicy, normalizePolicy, publicationEnabled, readSharedSkillPolicy, skillPrincipal } from './policy.ts';
-import { skillName, skillPath, skillToolsDeclared } from './manifest.ts';
-import { SHARED_SKILL_LIMITS, type SharedSkillDetail, type SharedSkillKey, type SharedSkillList, type SharedSkillSelector,
-  type SharedSkillSourceStatus, type SharedSkillSummary, type SharedSkillPolicy, type StoredSkillRevision } from './model.ts';
+import { parseSkillPrivacyFrontmatter, skillName, skillPath, skillToolsDeclared } from './manifest.ts';
+import { isSharedSkillAudienceAllowed, SHARED_SKILL_LIMITS, type SharedSkillAudienceFilter, type SharedSkillDetail, type SharedSkillKey, type SharedSkillList, type SharedSkillSelector,
+  type SharedSkillSourceStatus, type SharedSkillSummary, type SharedSkillPolicy, type StoredSkillFile, type StoredSkillRevision } from './model.ts';
+import { readSharedSkillsForResolve } from '../engine-sql/shared-skills-resolve.ts';
+import { currentScopedGrant, matchesScopedSkillId } from '../../mcp/scope-middleware.ts';
 
 export function qualifiedSkillId(key: SharedSkillKey): string {
   return `skill:${[key.brain_id, key.source_id, key.source_incarnation, key.pack_id, key.name].map(encodeURIComponent).join(':')}`;
@@ -51,9 +53,25 @@ function decodeCursor(secret: string, value: string): { auth: string; view: stri
 async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector = {}) {
   const ids = sourceScopeOpts(ctx);
   const sourceIds = ids.sourceIds ?? (ids.sourceId ? [ids.sourceId] : null);
-  const rows = await ctx.engine.executeRaw<Omit<StoredSkillRevision, 'files'> & { current_policy: SharedSkillPolicy | null; current_epoch: string | null }>(`SELECT h.*,p.policy AS current_policy,p.epoch AS current_epoch FROM shared_skill_heads h
+  const rows = await ctx.engine.executeRaw<Omit<StoredSkillRevision, 'files'> & {
+    current_policy: SharedSkillPolicy | null;
+    current_epoch: string | null;
+    rev_deleted: boolean | null;
+    rev_private: boolean | null;
+    main_file: StoredSkillFile | null;
+  }>(`SELECT h.*,p.policy AS current_policy,p.epoch AS current_epoch,
+    r.deleted AS rev_deleted, COALESCE((r.metadata->>'private')::boolean,false) AS rev_private,
+    main_file.elem AS main_file
+    FROM shared_skill_heads h
     JOIN sources s ON s.id=h.source_id AND s.incarnation=h.source_incarnation
+    LEFT JOIN shared_skill_revisions r ON r.source_id=h.source_id AND r.source_incarnation=h.source_incarnation
+      AND r.pack_id=h.pack_id AND r.name=h.name AND r.revision=h.revision
     LEFT JOIN shared_skill_policies p ON p.source_id=h.source_id AND p.source_incarnation=h.source_incarnation
+    LEFT JOIN LATERAL (
+      SELECT elem FROM jsonb_array_elements(r.files) AS elem
+       WHERE elem->>'path' = 'skills/' || h.name || '/SKILL.md'
+       LIMIT 1
+    ) AS main_file ON true
     WHERE NOT h.deleted AND NOT s.archived AND ($1::text[] IS NULL OR h.source_id=ANY($1::text[]))
     AND ($3::text IS NULL OR h.source_id=$3) AND ($4::text IS NULL OR h.source_incarnation::text=$4)
     AND ($5::text IS NULL OR h.pack_id=$5) AND ($6::text IS NULL OR h.name=$6)
@@ -72,27 +90,44 @@ async function readSnapshot(ctx: OperationContext, selector: SharedSkillSelector
       { fix: hostFix(ctx, ['gbrain', 'config', 'set', 'mcp.publish_skills', 'true'], 'Publishes the owner-approved shared skills to authenticated MCP connections; each source\'s publication policy still limits what they see.', { consent: ['egress'] }) });
   }
   const principal = skillPrincipal(ctx);
+  const scoped = currentScopedGrant();
+  const audienceFilter: SharedSkillAudienceFilter = scoped?.skill_audience ?? 'all';
   const { sharedSkillToolAccess } = await import('./tool-access.ts');
   const availableTools = new Set(await sharedSkillToolAccess(ctx));
   const skills: SharedSkillSummary[] = [];
   for (const row of rows) {
     const policy = row.current_policy ? { epoch: row.current_epoch!, policy: normalizePolicy(row.current_policy) } : legacySharedSkillPolicy(enabled);
-    if (!policy.policy.enabled || ctx.remote !== false && row.metadata.private ||
-      !row.metadata.audience.some(a => (a === 'readers' || a === principal) && policy!.policy.audiences.includes(a))) continue;
+    if (!policy.policy.enabled || ctx.remote !== false && (row.metadata.private || row.rev_deleted === true || row.rev_private === true) ||
+      !row.metadata.audience.some(a => isSharedSkillAudienceAllowed(a, policy!.policy, principal, audienceFilter))) continue;
+    if (ctx.remote !== false) {
+      if (row.main_file) {
+        if (approvedFiles([row.main_file], policy.policy, principal, audienceFilter).length === 0) continue;
+        const mainBody = Buffer.from(row.main_file.content, 'base64').toString('utf8');
+        if (parseSkillPrivacyFrontmatter(mainBody).private) continue;
+      } else if (scoped) {
+        continue;
+      }
+    }
     const skillKey = { brain_id: brain.brain_id, source_id: row.source_id, source_incarnation: row.source_incarnation, pack_id: row.pack_id, name: row.name };
+    const qid = qualifiedSkillId(skillKey);
+    if (scoped?.allowed_skill_ids !== undefined && !matchesScopedSkillId(
+      { qualified_id: qid, source_id: row.source_id, pack_id: row.pack_id, name: row.name },
+      scoped.allowed_skill_ids,
+    )) continue;
     const { file_policy, tools_declared: _toolsDeclared, ...metadata } = row.metadata;
     const inherits = !skillToolsDeclared(row.metadata, null);
-    const complete = file_policy.every(f => policy!.policy.classes.includes(f.file_class) && f.audience.some(a => (a === 'readers' || a === principal) && policy!.policy.audiences.includes(a)));
+    const complete = file_policy.every(f => policy!.policy.classes.includes(f.file_class) && f.audience.some(a => isSharedSkillAudienceAllowed(a, policy!.policy, principal, audienceFilter)));
     const tools = metadata.requirements.filter(r => r.startsWith('tool:')).map(r => r.slice(5));
     const unavailable = metadata.requirements.filter(r => !r.startsWith('tool:') || !availableTools.has(r.slice(5)) ||
       row.current_policy !== null && !policy.policy.requirements.includes(r));
-    skills.push({ ...skillKey, ...metadata, audience: metadata.audience.filter(a => a === 'readers' || a === principal), qualified_id: qualifiedSkillId(skillKey), revision: row.revision,
+    skills.push({ ...skillKey, ...metadata, audience: metadata.audience.filter(a => isSharedSkillAudienceAllowed(a, policy!.policy, principal, audienceFilter)), qualified_id: qid, revision: row.revision,
       policy_epoch: policy.epoch, allow_follow: policy.policy.allow_follow,
       delivery: complete ? 'complete' : 'prose_only', usable: complete && unavailable.length === 0,
       usable_tools: inherits ? [...availableTools] : tools.filter(t => availableTools.has(t)), unavailable_tools: inherits ? [] : tools.filter(t => !availableTools.has(t)), unavailable_requirements: unavailable });
   }
   const auth = opaque(brain.token_secret, { principal, sources: sourceIds, scopes: ctx.auth?.scopes,
-    operations: ctx.auth?.allowedOperations, surface: ctx.auth?.effectiveSurface, grant_revision: ctx.auth?.grantRevision, serving_epoch: brain.serving_epoch });
+    operations: ctx.auth?.allowedOperations, surface: ctx.auth?.effectiveSurface, grant_revision: ctx.auth?.grantRevision, serving_epoch: brain.serving_epoch,
+    audience_filter: audienceFilter, scoped_skill_ids: scoped?.allowed_skill_ids ?? null });
   const view = opaque(brain.token_secret, { auth, skills });
   return { brain, auth, view, skills, enabled, principal };
 }
@@ -203,13 +238,25 @@ async function detail(active: OperationContext, params: SharedSkillSelector) {
       `That revision of ${selected.pack_id}/${selected.name} was deleted, pruned or is private. Read the current head instead (omit revision).`,
       { fix: skillHeadFix(selected.source_id, selected.pack_id, selected.name) });
   }
+  const scoped = currentScopedGrant();
+  if (scoped && revision !== selected.revision) {
+    throw opError('permission_denied', 'Scoped skill reads are head-only.',
+      'Scoped grants may read only the current approved head revision of a shared skill.');
+  }
+  const audienceFilter: SharedSkillAudienceFilter = scoped?.skill_audience ?? 'all';
   const { epoch, policy } = await readSharedSkillPolicy(active.engine, selected.source_id, selected.source_incarnation, snapshot.enabled);
-  const files = approvedFiles(row.files, policy, snapshot.principal);
+  const files = approvedFiles(row.files, policy, snapshot.principal, audienceFilter);
   const main = files.find(f => f.path === `skills/${selected.name}/SKILL.md`);
   if (!main) {
     throw opError('skill_not_found', 'This skill is not published to the current audience.',
       `${selected.pack_id}/${selected.name}'s SKILL.md is not approved for this connection's audience under source ${selected.source_id}'s policy; only the publisher can change that.`,
       { fix: catalogFix(selected.source_id) });
+  }
+  const body = Buffer.from(main.content, 'base64').toString('utf8');
+  if (active.remote !== false && parseSkillPrivacyFrontmatter(body).private) {
+    throw opError('revision_unavailable', 'The exact authorized revision is unavailable.',
+      `That revision of ${selected.pack_id}/${selected.name} is private or has unreadable privacy frontmatter.`,
+      { fix: skillHeadFix(selected.source_id, selected.pack_id, selected.name), reason: 'private_skill_frontmatter' });
   }
   const visible = new Set(files.map(f => f.path));
   const complete = files.length === row.files.length && files.every(f => f.depends_on.every(d => visible.has(d)));
@@ -217,20 +264,24 @@ async function detail(active: OperationContext, params: SharedSkillSelector) {
   const { sharedSkillToolAccess } = await import('./tool-access.ts');
   const access = await sharedSkillToolAccess(active);
   const tools = new Set(access);
-  const body = Buffer.from(main.content, 'base64').toString('utf8');
   const inherits = !skillToolsDeclared(row.metadata, body);
   const declaredTools = metadata.requirements.filter(r => r.startsWith('tool:')).map(r => r.slice(5));
   const unavailable = metadata.requirements.filter(r => !r.startsWith('tool:') || !tools.has(r.slice(5)) ||
     !['legacy-prose', 'consent-required'].includes(epoch) && !policy.requirements.includes(r));
-  const result: SharedSkillDetail = { ...selected, ...metadata, audience: metadata.audience.filter(a => a === 'readers' || a === snapshot.principal), revision: row.revision, schema_version: 2,
+  const result: SharedSkillDetail = { ...selected, ...metadata, audience: metadata.audience.filter(a => isSharedSkillAudienceAllowed(a, policy, snapshot.principal, audienceFilter)), revision: row.revision, schema_version: 2,
     delivery: complete ? 'complete' : 'prose_only', body,
     usable_tools: inherits ? access : declaredTools.filter(t => tools.has(t)), unavailable_tools: inherits ? [] : declaredTools.filter(t => !tools.has(t)),
     unavailable_requirements: unavailable, usable: complete && unavailable.length === 0,
-    files: files.map(({ content: _content, ...file }) => ({ ...file, audience: file.audience.filter(a => a === 'readers' || a === snapshot.principal), depends_on: file.depends_on.filter(d => visible.has(d)) })) };
+    files: files.map(({ content: _content, ...file }) => ({ ...file, audience: file.audience.filter(a => isSharedSkillAudienceAllowed(a, policy, snapshot.principal, audienceFilter)), depends_on: file.depends_on.filter(d => visible.has(d)) })) };
   return { result, files };
 }
 export async function getSharedSkill(ctx: OperationContext, params: SharedSkillSelector): Promise<SharedSkillDetail> {
-  return catalogRead(ctx, 'get_skill', async active => (await detail(active, params)).result);
+  return catalogRead(ctx, 'get_skill', async active => {
+    if (currentScopedGrant() && params.revision !== undefined) {
+      throw opError('permission_denied', 'Scoped get_skill reads are head-only.', 'Omit revision when reading shared skills under a scoped grant.');
+    }
+    return (await detail(active, params)).result;
+  });
 }
 export async function getSharedSkillAsset(ctx: OperationContext, params: SharedSkillSelector & { path: string }) {
   return catalogRead(ctx, 'get_skill_asset', async active => {
@@ -250,6 +301,93 @@ export async function getSharedSkillAsset(ctx: OperationContext, params: SharedS
     return { schema_version: 2 as const, brain_id: result.brain_id, source_id: result.source_id, source_incarnation: result.source_incarnation,
       pack_id: result.pack_id, name: result.name, revision: result.revision, path: file.path,
       encoding: 'base64' as const, content: file.content, sha256: file.sha256, size: file.size, media_type: file.media_type };
+  });
+}
+export interface AuthorizedSkillForResolve {
+  qualified_id: string;
+  source_id: string;
+  source_incarnation: string;
+  pack_id: string;
+  name: string;
+  revision: string;
+  description: string;
+  triggers: string[];
+  audience: string[];
+  body: string;
+}
+
+/**
+ * Single batched v2 read for resolve_skills (SKILL.md only, never loading multi-MiB assets).
+ * Enforces authorizeSkillRead (live source/owner_only), canonical privacy frontmatter fail-closed,
+ * unified SharedSkillAudienceFilter, and scoped allowed_skill_ids.
+ */
+export async function listAuthorizedSkillsForResolve(
+  ctx: OperationContext,
+  params: { source_id?: string; audience?: SharedSkillAudienceFilter } = {},
+): Promise<AuthorizedSkillForResolve[]> {
+  return catalogRead(ctx, 'resolve_skills', async active => {
+    const enabled = await publicationEnabled(active);
+    if (active.remote !== false && !enabled) {
+      throw opError('permission_denied', 'Shared skills are not published by this brain.',
+        'The brain owner has not enabled mcp.publish_skills, so connections like this one see no shared skills.',
+        { fix: hostFix(active, ['gbrain', 'config', 'set', 'mcp.publish_skills', 'true'], 'Publishes the owner-approved shared skills to authenticated MCP connections.', { consent: ['egress'] }) });
+    }
+    const brain = await identity(active);
+    const principal = skillPrincipal(active);
+    const scoped = currentScopedGrant();
+    const audienceFilter: SharedSkillAudienceFilter = params.audience ?? scoped?.skill_audience ?? 'all';
+    const ids = sourceScopeOpts(active);
+    const sourceIds = ids.sourceIds ?? (ids.sourceId ? [ids.sourceId] : null);
+    const rows = await readSharedSkillsForResolve(active.engine, {
+      sourceIds,
+      sourceFilter: params.source_id ?? null,
+      remote: active.remote !== false,
+      limit: SHARED_SKILL_LIMITS.catalogSkills + 1,
+    });
+    if (rows.length > SHARED_SKILL_LIMITS.catalogSkills) {
+      throw opError('catalog_unavailable', 'The authorized catalog exceeds its bounded snapshot limit.',
+        `More than ${SHARED_SKILL_LIMITS.catalogSkills} skills match; narrow the request with source_id.`);
+    }
+    const out: AuthorizedSkillForResolve[] = [];
+    for (const row of rows) {
+      const policy = row.current_policy
+        ? normalizePolicy(row.current_policy)
+        : legacySharedSkillPolicy(enabled).policy;
+      if (!policy.enabled) continue;
+      if (active.remote !== false && row.metadata.private) continue;
+      if (!row.metadata.audience.some(a => isSharedSkillAudienceAllowed(a, policy, principal, audienceFilter))) continue;
+      const skillKey = {
+        brain_id: brain.brain_id,
+        source_id: row.source_id,
+        source_incarnation: row.source_incarnation,
+        pack_id: row.pack_id,
+        name: row.name,
+      };
+      const qid = qualifiedSkillId(skillKey);
+      if (scoped?.allowed_skill_ids !== undefined && !matchesScopedSkillId(
+        { qualified_id: qid, source_id: row.source_id, pack_id: row.pack_id, name: row.name },
+        scoped.allowed_skill_ids,
+      )) continue;
+      const main = row.main_file;
+      if (!main) continue;
+      const approved = approvedFiles([main], policy, principal, audienceFilter);
+      if (approved.length === 0) continue;
+      const body = Buffer.from(main.content, 'base64').toString('utf8');
+      if (active.remote !== false && parseSkillPrivacyFrontmatter(body).private) continue;
+      out.push({
+        qualified_id: qid,
+        source_id: row.source_id,
+        source_incarnation: row.source_incarnation,
+        pack_id: row.pack_id,
+        name: row.name,
+        revision: row.revision,
+        description: row.metadata.description,
+        triggers: [...row.metadata.triggers],
+        audience: row.metadata.audience.filter(a => isSharedSkillAudienceAllowed(a, policy, principal, audienceFilter)),
+        body,
+      });
+    }
+    return out;
   });
 }
 export { submitSharedSkillMutation, adoptSharedSkillpack, importSharedSkillProposal } from './publication.ts';

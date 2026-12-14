@@ -371,7 +371,7 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   const replacement = new Map(proposals.flatMap(p => p.files).filter(f => f.path.startsWith('skills/conventions/')).map(f => [f.path, f]));
   const rebuiltDependents = current.filter(head => dependents.includes(head.name) && !head.deleted)
     .map(head => ({ name: head.name, metadata: head.metadata, files: reachableAfterReplacement(head.name, head.files, replacement) }));
-  refuseDependentWidening(sourceId, rebuiltDependents, current, ctx.remote === false);
+  refuseDependentWidening(sourceId, rebuiltDependents, current, policy.policy.audiences, ctx.remote === false);
   await refuseHiddenExposure(ctx.engine, sourceId, source.incarnation, packId, inventory, proposals, rebuiltDependents, current, policy.policy.audiences, ctx.remote === false);
   const manifestBytes = canonicalRead(root, 'skillpack.json');
   if (!pack && manifestBytes && (!adoption || adoption.mode === 'proposal')) {
@@ -529,9 +529,9 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
   });
   // A request accepted before this check existed is checked here too, before it touches the checkout.
   const rebuiltDependents = revisions.filter(revision => !proposals.some(p => p.name === revision.name) && !revision.deleted);
-  refuseDependentWidening(row.source_id, rebuiltDependents, current, false);
   // The approved audiences do not depend on the legacy flag, and apply refuses a request whose policy epoch changed.
   const approved = (await readSharedSkillPolicy(engine, row.source_id, row.source_incarnation, false)).policy.audiences;
+  refuseDependentWidening(row.source_id, rebuiltDependents, current, approved, false);
   await refuseHiddenExposure(engine, row.source_id, row.source_incarnation, intent.pack_id, inventory, proposals, rebuiltDependents, current, approved, false);
   const revisionByName = new Map(revisions.map(r => [r.name, r]));
   const next = [...inventory.filter(entry => !revisionByName.has(entry.name)), ...revisions.filter(entry => !entry.deleted).map(entry => ({
@@ -685,7 +685,7 @@ function refuseLossyAdoption(sourceId: string, proposal: { name: string; files: 
  * which skills hold the file (`detailed`); a remote caller or a queued request's receipt names only the shared paths it
  * proposed, so a hidden skill's name and file class stay hidden. Both messages are bounded whatever the closure size.
  */
-function refuseDependentWidening(sourceId: string, rebuilt: Array<{ name: string; files: StoredSkillFile[] }>, sealed: StoredSkillRevision[], detailed: boolean): void {
+function refuseDependentWidening(sourceId: string, rebuilt: Array<{ name: string; files: StoredSkillFile[] }>, sealed: StoredSkillRevision[], approved: readonly string[], detailed: boolean): void {
   const reasons: string[] = [];
   const paths = new Set<string>();
   let holders = 0;
@@ -695,8 +695,11 @@ function refuseDependentWidening(sourceId: string, rebuilt: Array<{ name: string
     for (const file of dependent.files) {
       const prior = was?.files.find(candidate => candidate.path === file.path);
       if (!prior) continue;
-      // 'readers' covers every principal (policy.ts approvedFiles), so a file already published to readers cannot widen.
-      const widens = !prior.audience.includes('readers') && file.audience.some(audience => !prior.audience.includes(audience));
+      const priorApproved = prior.audience.filter(a => approved.includes(a));
+      const nextApproved = file.audience.filter(a => approved.includes(a));
+      const widensRaw = file.audience.some(audience => !audienceCovers(prior.audience, audience));
+      const widensEffective = nextApproved.some(audience => !audienceCovers(priorApproved, audience));
+      const widens = widensRaw || widensEffective;
       if (!widens && file.file_class === prior.file_class) continue;
       conflicted = true; paths.add(file.path);
       reasons.push(widens ? `skills/${dependent.name} would publish ${file.path} to a wider audience`
@@ -719,20 +722,57 @@ const bounded = (items: string[], separator = '; ') => items.slice(0, 3).join(se
  * file's own audience admit the caller under the source policy's approved audiences, and never shows a private skill to a
  * remote caller (catalog.ts).
  */
+/**
+ * Internal sentinel representing callers using filter='all' (every principal, but neither
+ * strict 'readers' nor strict 'others'). Cannot collide with any valid audience identifier.
+ */
+const BROAD_ALL_PRINCIPALS = '\0all_principals';
+
+const isAnyAllAudience = (audience: string): boolean =>
+  audience === 'readers' || audience === 'others' || audience === BROAD_ALL_PRINCIPALS;
+
+/**
+ * Exact coverage on the 4-element audience lattice ('readers', 'others', BROAD_ALL_PRINCIPALS, specific principal):
+ * - 'readers' is covered ONLY by 'readers'
+ * - 'others' is covered ONLY by 'others'
+ * - BROAD_ALL_PRINCIPALS is covered by 'readers', 'others', or BROAD_ALL_PRINCIPALS
+ * - a specific principal is covered by itself or any broad token ('readers', 'others', BROAD_ALL_PRINCIPALS)
+ */
+function audienceCovers(audiences: ReadonlySet<string> | readonly string[], target: string): boolean {
+  const has = (a: string) => Array.isArray(audiences) ? audiences.includes(a) : (audiences as ReadonlySet<string>).has(a);
+  if (target === 'readers') return has('readers');
+  if (target === 'others') return has('others');
+  if (target === BROAD_ALL_PRINCIPALS) return has(BROAD_ALL_PRINCIPALS) || has('readers') || has('others');
+  return has(target) || has('readers') || has('others') || has(BROAD_ALL_PRINCIPALS);
+}
+
+/** Exact caller intersection of two audience sets on the 4-element lattice (overlap(['readers'],['others']) -> [BROAD_ALL_PRINCIPALS]). */
+function overlap(left: string[], right: string[]): string[] {
+  if (!left.length || !right.length) return [];
+  const out = new Set<string>();
+  const leftAnyAll = left.some(isAnyAllAudience);
+  const rightAnyAll = right.some(isAnyAllAudience);
+  if (left.includes('readers') && right.includes('readers')) out.add('readers');
+  if (left.includes('others') && right.includes('others')) out.add('others');
+  if (leftAnyAll && rightAnyAll && !out.has('readers') && !out.has('others')) {
+    out.add(BROAD_ALL_PRINCIPALS);
+  }
+  if (!out.has('readers') && !out.has('others') && !out.has(BROAD_ALL_PRINCIPALS)) {
+    for (const a of left) {
+      if (!isAnyAllAudience(a) && (right.includes(a) || rightAnyAll)) out.add(a);
+    }
+    for (const a of right) {
+      if (!isAnyAllAudience(a) && (left.includes(a) || leftAnyAll)) out.add(a);
+    }
+  }
+  return [...out];
+}
+
 function effectiveAudience(metadata: Pick<SkillMetadata, 'private' | 'audience'>, file: Pick<StoredSkillFile, 'audience'>, approved: string[]): string[] {
   if (metadata.private) return [];
   const skill = metadata.audience.filter(audience => approved.includes(audience));
   const own = file.audience.filter(audience => approved.includes(audience));
-  if (skill.includes('readers')) return own;
-  if (own.includes('readers')) return skill;
-  return own.filter(audience => skill.includes(audience));
-}
-
-/** The callers both audiences admit, where 'readers' admits every principal (policy.ts approvedFiles). */
-function overlap(left: string[], right: string[]): string[] {
-  if (left.includes('readers')) return right;
-  if (right.includes('readers')) return left;
-  return left.filter(audience => right.includes(audience));
+  return overlap(skill, own);
 }
 
 type Holder = { name: string; files: Array<Pick<StoredSkillFile, 'path' | 'audience'>>; metadata: Pick<SkillMetadata, 'private' | 'audience'> };
@@ -759,7 +799,7 @@ function exposureCandidates(affected: Holder[], sealed: StoredSkillRevision[], a
       overlap(effectiveAudience(was!.metadata, file, approved), effectiveAudience(skill.metadata, now, approved)).forEach(a => entry(file.path).prior.add(a));
     }
   }
-  for (const [path, { prior, after }] of found) if (prior.has('readers') || [...after].every(a => prior.has(a))) found.delete(path);
+  for (const [path, { prior, after }] of found) if ([...after].every(a => audienceCovers(prior, a))) found.delete(path);
   return found;
 }
 
@@ -796,16 +836,20 @@ async function refuseHiddenExposure(engine: BrainEngine, sourceId: string, incar
     const keeps = (skill: Holder) => skill.files.some(file => file.path === path);
     const reach = (skills: Holder[]) => skills.flatMap(skill => skill.files.filter(file => file.path === path).flatMap(file => effectiveAudience(skill.metadata, file, approved)));
     for (const a of reach(unchanged)) prior.add(a);
-    // 'readers' covers every principal (policy.ts approvedFiles), so a file some holder already shows to readers cannot widen.
-    if (prior.has('readers')) continue;
-    // Every skill that held the file and keeps it, whether this publication changes it or not. A new reach is authorized
-    // only as far as each of them now shows the file, so a skill that keeps hiding it limits every other skill's gain,
-    // including a skill in the same batch, while a sole holder may still widen its own publication.
-    const keepers = [...affected.filter(skill => sealedHolds(skill.name) && keeps(skill)), ...unchanged.filter(keeps)];
+    if ([...after].every(a => audienceCovers(prior, a))) continue;
+    // Explicit proposals that held the file before may vouch for their own post-change reach;
+    // passive rebuilt dependents and unchanged holders vouch ONLY for their sealed pre-rewrite reach
+    // so an unreviewed dependent cannot launder a policy-revoked or widened shared convention.
+    const sealedHolder = (name: string): Holder | undefined => sealed.find(revision => revision.name === name && !revision.deleted);
+    const keepers: Holder[] = [
+      ...proposals.filter(skill => sealedHolds(skill.name) && keeps(skill)),
+      ...rebuilt.filter(skill => sealedHolds(skill.name) && keeps(skill)).map(skill => sealedHolder(skill.name)!),
+      ...unchanged.filter(keeps),
+    ];
     if (!keepers.length) continue;
     const shown = (skill: Holder) => new Set(reach([skill]));
-    const covers = (audiences: Set<string>, a: string) => audiences.has('readers') || audiences.has(a);
-    const common = keepers.map(shown).reduce((left, right) => left.has('readers') ? right : new Set([...left].filter(a => covers(right, a))));
+    const covers = (audiences: Set<string>, a: string) => audienceCovers(audiences, a);
+    const common = keepers.map(shown).reduce((left, right) => new Set(overlap([...left], [...right])));
     const authorized = new Set([...prior, ...common]);
     if ([...after].every(a => covers(authorized, a))) continue;
     const remaining = keepers.filter(skill => [...after].some(a => !covers(shown(skill), a)));
