@@ -104,11 +104,13 @@ const withoutChroniclePrefixSql = (text: string) =>
  * stay visible. A path stays visible only when it names, after one `slug_aliases` hop in its own page's source (as
  * resolveSlugWithAlias), a live page that passes `part` of the caller's page policy, is not quarantined, awaits no
  * re-derive and meets the caller's trust floor (a guest source's page reads as `external_untrusted`). So an unreadable page and a missing one answer alike.
+ * `entry` and `page` name the query's timeline_entries and pages aliases (entity_timeline reads them as `t` and `p`).
  */
-function sourceMentionVisibleSql(part: 'read' | 'access', floor: TrustTier | undefined): string {
-  const resolved = `COALESCE((SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = p.source_id AND a.alias_slug = te.source ORDER BY a.id LIMIT 1), te.source)`;
-  return `(COALESCE(te.source, '') = '' OR strpos(${withoutChroniclePrefixSql('te.source')}, '/') = 0
-    OR EXISTS (SELECT 1 FROM pages sp WHERE sp.source_id = p.source_id
+export function sourceMentionVisibleSql(part: 'read' | 'access', floor: TrustTier | undefined, entry = 'te', page = 'p'): string {
+  const source = `${entry}.source`;
+  const resolved = `COALESCE((SELECT a.canonical_slug FROM slug_aliases a WHERE a.source_id = ${page}.source_id AND a.alias_slug = ${source} ORDER BY a.id LIMIT 1), ${source})`;
+  return `(COALESCE(${source}, '') = '' OR strpos(${withoutChroniclePrefixSql(source)}, '/') = 0
+    OR EXISTS (SELECT 1 FROM pages sp WHERE sp.source_id = ${page}.source_id
       AND sp.slug = (SELECT ${withoutChroniclePrefixSql('sm.slug')} FROM (SELECT ${resolved} AS slug) sm)
       AND sp.deleted_at IS NULL
       AND ${part === 'access' ? callerAccessAllowedSql('sp') : privatePagesFilterForCaller('sp')}
