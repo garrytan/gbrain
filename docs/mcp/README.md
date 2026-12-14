@@ -81,11 +81,13 @@ Every gbrain tool error is one content block holding a JSON envelope. Read
 - `report`: tell the user what happened; the host operator runs `gbrain doctor --json`.
 
 Then run `fix.verify`, which is always read-only. A mutating call with an
-unknown outcome points at its write receipt (`get_write_request`), never at a
-blind retry. Successful results can carry extra `[gbrain notice …]` text blocks
-after `content[0]`; read them too (a `degraded` notice means an empty result is
-not proof the user has no notes). Full contract, including the scope-failure
-`error`/`code` pairs: [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md).
+unknown outcome points at its write receipt (`get_write_request`) or status read
+(`get_action` or `ledger_entries` for action-ledger calls, `list_jobs` for
+jobs), never at a blind retry. Successful results can carry extra
+`[gbrain notice …]` text blocks after `content[0]`; read them too (a `degraded`
+notice means an empty result is not proof the user has no notes). Full contract,
+including the scope-failure `error`/`code` pairs:
+[AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md).
 
 ## Search and query result rows
 
