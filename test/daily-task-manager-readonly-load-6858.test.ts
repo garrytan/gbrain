@@ -199,8 +199,11 @@ function auditLoadedHardeningContract(loadedText: string, inlineMarker: string):
   if (!/preserving all tasks from legacy\s+\n?\s*`ops\/tasks\.md` \(leaving `ops\/tasks\.md` in place\)[\s\S]*Output Format template otherwise/i.test(phase5)) {
     failures.push('phase5: Save must handle both legacy ops/tasks.md carryover (leaving old page in place) and template-only init');
   }
-  if (!/\*\*exactly one\*\* `put_page\("ops\/tasks"/i.test(phase5) || !/Never issue a separate\s+\n?\s*blank-template write/i.test(phase5)) {
+  if (!/\*\*exactly one\*\*\s+`put_page\("ops\/tasks"/i.test(phase5) || !/Never issue a\s+separate\s+blank-template\s+write/i.test(phase5)) {
     failures.push('phase5: Save must persist initial ops/tasks + validated task in exactly one put_page write');
+  }
+  if (!/non-default source, pass that legacy page's\s+\n?\s*exact `source_id` on the initial `put_page\("ops\/tasks", \.\.\.\)` write[\s\S]*failing closed without falling back to the default source[\s\S]*skip Step 6 `add_timeline_entry`/i.test(phase5)) {
+    failures.push('phase5: Save creation must preserve non-default legacy source_id, fail closed if unwritable, and skip Step 6 timeline');
   }
 
   // Edge Cases (full multi-line First run bullet block): no "before acting", zero writes on review/not_found/invalid add, single-write init post Step 2 + Step 4.

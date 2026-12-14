@@ -7,7 +7,7 @@ Full eval-loop hardened operational workflow for `skills/daily-task-manager/SKIL
 Because `skills/daily-task-manager/SKILL.md` is byte-locked inside `[0, 4096)` for calibrated routing (`#11257`), **this document supersedes `SKILL.md` `## Phases` Step 1 (`Load`) and `## Edge Cases` (`First run`) wherever they conflict**, reconciling them with `## Phases` Step 4 (`Review: Read-only. Never mutates.`):
 - **Read-only `Load` and `review` / `list`:** `Load` is strictly read-only (`get_page("ops/tasks")` only). When canonical `ops/tasks` is absent — both with no legacy data and when legacy `ops/tasks.md` exists — read-only `review` / `list` performs **zero writes** (`put_page` and `add_timeline_entry` are never called, `saved: false`) and **never requests page creation or legacy copy**.
 - **Validate before initialization:** Any invalid `add` (missing/blank description, invalid priority, or invalid due date) and any `complete` / `defer` / `reprioritize` / `remove` on an absent canonical page fails validation or returns `not_found` with **zero writes** (`saved: false`) before any legacy lookup or page initialization.
-- **Read-only legacy check, then authorized single-write initialization (valid `add` only):** Only after a valid `add` passes Step 2 input validation when `ops/tasks` is absent, inspect legacy `ops/tasks.md` read-only with `{ slug: "ops/tasks.md", include_content: true, body: "full", source_id: "__all__" }` (if present) for near-duplicate checking, monotonic ID minting, and Step 4 carryover disclosure. Only after Step 4 authorization, build the initial `ops/tasks` page in memory (preserving legacy tasks while leaving `ops/tasks.md` in place, or starting from the Output Format template if absent), apply the validated task, and persist in **exactly one** `put_page("ops/tasks", ...)` write.
+- **Read-only legacy check, then authorized single-write initialization (valid `add` only):** Only after a valid `add` passes Step 2 input validation when `ops/tasks` is absent, inspect legacy `ops/tasks.md` read-only with `{ slug: "ops/tasks.md", include_content: true, body: "full", source_id: "__all__" }` (if present) for near-duplicate checking, monotonic ID minting, and Step 4 carryover disclosure. Only after Step 4 authorization, build the initial `ops/tasks` page in memory (preserving legacy tasks while leaving `ops/tasks.md` in place, or starting from the Output Format template if absent), apply the validated task, and persist in **exactly one** `put_page("ops/tasks", ...)` write — passing the legacy page's exact `source_id` when non-default (failing closed if that source is not writable, and skipping Step 6 timeline writes when non-default).
 - **Ordinary review stays strictly read-only:** Reviewing an existing `ops/tasks` page never mutates state (`saved: false`, zero writes).
 
 Deterministic lifecycle manager for the owner's canonical task page
@@ -120,10 +120,10 @@ when `ops/tasks` lives in another source.)
    may run on a write (`gbrain config set facts.extraction_enabled false`
    disables it globally) and the owner has not already consented in this
    session, disclose the write + initialization (noting if legacy `ops/tasks.md`
-   tasks will be carried over while leaving `ops/tasks.md` in place) +
-   extraction cost, return `status: needs_confirmation, saved: false` (**zero
-   writes**), and wait for the owner's explicit authorization before calling
-   `put_page`.
+   tasks will be carried over while leaving `ops/tasks.md` in place, and naming
+   its `source_id` when non-default) + extraction cost, return
+   `status: needs_confirmation, saved: false` (**zero writes**), and wait for
+   the owner's explicit authorization before calling `put_page`.
 5. **Save.** `put_page("ops/tasks")` after validated, authorized mutation:
    - **Authorized valid `add` when canonical `ops/tasks` is absent:** build the
      initial `ops/tasks` page in memory — preserving all tasks from legacy
@@ -131,8 +131,12 @@ when `ops/tasks` lives in another source.)
      starting from the Output Format template otherwise — insert the validated
      new task, and persist in **exactly one** `put_page("ops/tasks", ...)` write
      with a **fresh** UUID `request_id` (omit `expected_revision` on creation;
-     note `"initialized"` once `saved: true`). Never issue a separate
-     blank-template write followed by a second add write.
+     note `"initialized"` once `saved: true`). When carrying over from a legacy
+     `ops/tasks.md` that lives in a non-default source, pass that legacy page's
+     exact `source_id` on the initial `put_page("ops/tasks", ...)` write
+     (failing closed without falling back to the default source if that source
+     is not writable) and skip Step 6 `add_timeline_entry`. Never issue a
+     separate blank-template write followed by a second add write.
    - **Updating an existing `ops/tasks`:** pass `expected_revision` (from Step
      1), the page's exact `source_id` if non-default, and a **fresh** UUID
      `request_id`. Diff-mindset: touch only the affected lines; preserve all
