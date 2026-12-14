@@ -304,7 +304,10 @@ const importRefusedRun = (detail = ALIAS_REFUSAL): RunFacts => {
   const r = knownReport();
   // Retrieval stops on the same refusal at its first import, as in the real run's report.
   const lme = { questions: 48, answered: 1, errors: 1, first_error: `gbrain import: ${detail.replace(/^.*import refuse: /, '')}`, stopped_early: 'stopped after question 1: the engine refused the import', degraded: {}, arms: {} };
-  return knownRun({ ...r, rust: { status: 'fail', detail }, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, lme } : e)) });
+  // The smoke steps after the refused import refuse too, each on a capability of its own (run 49088866317).
+  const refuse = { status: 'refuse', detail: "engine_capability_missing: This brain's engine does not support listPages yet (it needs the pages capability), so nothing ran." };
+  const import_smoke = { import: { status: 'refuse', detail: detail.replace(/^.*import refuse: /, '') }, get: refuse, search: refuse, list: refuse };
+  return knownRun({ ...r, rust: { status: 'fail', detail }, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, lme, import_smoke } : e)) });
 };
 /** The body the router wrote for such a run on Dec 11, 12 and 13 (issues 11432, 11503, 11688). */
 const trackerBody = (detail = ALIAS_REFUSAL) => [
@@ -413,6 +416,10 @@ describe('engine pre-gate issue routing: one open issue per repeated Rust import
       ['more than the one refused import', { errors: 2 }],
       ['another stop', { stopped_early: 'stopped after question 1: the run timed out' }],
       ['a cleanup failure', { cleanup_errors: ['could not remove the scratch brain'] }],
+      ['an embedding-phase capability error rather than the import', { first_error: "embed: engine_capability_missing: This brain's engine does not support replaceDerivedAliases yet (it needs the pages capability), so nothing ran." }],
+      ['no early stop recorded', { stopped_early: undefined }],
+      ['an arm degraded on an earlier question', { degraded: { vector: 1 } }],
+      ['an arm that scored', { arms: { keyword: metrics } }],
     ];
     for (const [why, change] of cases) {
       const s = issueStore([redIssue(11432, 'open')]);
@@ -446,5 +453,27 @@ describe('engine pre-gate issue routing: one open issue per repeated Rust import
     const gone: GitHubClient = { request: async (m, p, body) => { if (m === 'POST' && p.endsWith('/comments')) throw new Error('404 Not Found'); return b.client.request(m, p, body); } };
     expect((await fileIssue(gone, importRefusedRun(), 8, REPO)).action).toBe('create');
     expect(b.created().length).toBe(1);
+  });
+
+  test('a Rust smoke step that crashed beside the refused import opens a new issue every time', async () => {
+    const r = (importRefusedRun().report as ReturnType<typeof knownReport>);
+    const base = r.engines.find(e => e.engine === 'rust') as unknown as { import_smoke: Record<string, unknown> };
+    const withSmoke = (step: string, status: string) => knownRun({
+      ...r, engines: r.engines.map(e => (e.engine === 'rust' ? { ...e, import_smoke: { ...base.import_smoke, [step]: { status, detail: 'exited with code 139' } } } : e)),
+    });
+    for (const [step, status] of [['search', 'fail'], ['get', 'fail'], ['list', 'fail'], ['search', 'pass']] as const) {
+      const s = issueStore([redIssue(11432, 'open')]);
+      const facts = withSmoke(step, status);
+      await fileIssue(s.client, facts, 7, REPO);
+      await fileIssue(s.client, facts, 8, REPO);
+      expect({ step, status, created: s.created().length, commented: s.commented() }).toEqual({ step, status, created: 2, commented: [] });
+    }
+  });
+
+  test('a tracker lookup that never answers opens the run its own issue within the lookup limit', async () => {
+    const s = issueStore([]);
+    const hung: GitHubClient = { request: (m, p, b) => (m === 'GET' && p.includes('labels=engine-pregate') ? new Promise<never>(() => {}) : s.client.request(m, p, b)) };
+    const filed = await fileIssue(hung, importRefusedRun(), 7, REPO, false, 20);
+    expect({ action: filed.action, created: s.created().length, commented: s.commented() }).toEqual({ action: 'create', created: 1, commented: [] });
   });
 });

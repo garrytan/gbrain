@@ -118,16 +118,27 @@ const refusedMember = (v: unknown): string | null => {
   const m = typeof v === 'string' ? /does not support ([\w.]+) yet \(it needs the (\w+) capability\)/.exec(v) : null;
   return m ? `${m[1]}/${m[2]}` : null;
 };
-/** What else went wrong in the Rust retrieval of a run whose import was refused on `signature`: only that one refusal,
- * with the run stopped on it, is its expected consequence (the same rule as scripts/engine-pregate.ts besidesKnownGap). */
-function retrievalBesidesRefusal(rustEngine: Obj | null | undefined, signature: string): string[] {
-  const l = obj(rustEngine?.lme);
-  if (!l) return ['Rust retrieval did not run beside the refused import'];
+/** The one retrieval error a refused import leaves: the import's own refusal, on the question it stopped after. */
+const IMPORT_STOP = /^stopped after question 1: the engine refused the import$/;
+const emptyObj = (v: unknown) => !!obj(v) && Object.keys(obj(v)!).length === 0;
+/** What else went wrong in the Rust run whose import was refused on `signature`: its smoke steps after the import may
+ * only refuse, and its retrieval must be that one refused import and nothing more (it stopped after question 1 on it,
+ * no arm scored or degraded; the same rule as scripts/engine-pregate.ts besidesKnownGap, applied to any refusal). */
+function besidesRefusal(rustEngine: Obj | null | undefined, signature: string): string[] {
   const out: string[] = [];
-  if (refusedMember(l.first_error) !== signature) out.push(`Rust retrieval failed for another reason than the refused import: ${text(l.first_error ?? 'no error recorded')}`);
+  const smoke = obj(rustEngine?.import_smoke);
+  for (const step of ['get', 'search', 'list']) {
+    const st = obj(smoke?.[step]);
+    if (st?.status !== 'refuse') out.push(`Rust import smoke ${step}: ${text(st?.status ?? 'not run', 30)}, not a refusal`);
+  }
+  const l = obj(rustEngine?.lme);
+  if (!l) return [...out, 'Rust retrieval did not run beside the refused import'];
+  const first = typeof l.first_error === 'string' ? /^gbrain import: engine_capability_missing: (.*)$/s.exec(l.first_error)?.[1] : undefined;
+  if (refusedMember(first) !== signature || first!.includes('\n')) out.push(`Rust retrieval failed for another reason than the refused import: ${text(l.first_error ?? 'no error recorded')}`);
   if (l.errors !== 1) out.push(`Rust retrieval had ${text(l.errors ?? 'an unknown number of', 20)} errored question(s), not only the refused import`);
-  if (l.stopped_early && !(typeof l.stopped_early === 'string' && /the engine refused the import$/.test(l.stopped_early))) out.push(`Rust retrieval stopped early: ${text(l.stopped_early)}`);
+  if (!(typeof l.stopped_early === 'string' && IMPORT_STOP.test(l.stopped_early))) out.push(`Rust retrieval did not stop on the refused import: ${text(l.stopped_early ?? 'it did not stop early')}`);
   if (Array.isArray(l.cleanup_errors) ? l.cleanup_errors.length : l.cleanup_errors) out.push(`Rust retrieval cleanup failed: ${text(l.cleanup_errors)}`);
+  if (!emptyObj(l.degraded) || !emptyObj(l.arms)) out.push('Rust retrieval scored or degraded a search arm beside the refused import');
   return out;
 }
 
@@ -167,9 +178,9 @@ export function knownOnlyProblems(f: RunFacts): string[] {
     }
   }
   for (const kind of ['pglite', 'postgres']) out.push(...engineProblems(kind, engines.find(e => e?.engine === kind) ?? null));
-  // The producer's summary names only the import refusal, so a refusal alone must also have a retrieval that stopped on it.
+  // The producer's summary names only the import refusal, so a refusal alone must also leave the rest of the Rust run as the refusal does.
   const refused = importRefusal(out);
-  if (refused) out.push(...retrievalBesidesRefusal(rustEngine, refused));
+  if (refused) out.push(...besidesRefusal(rustEngine, refused));
   return out;
 }
 
@@ -223,20 +234,33 @@ function body(runUrl: string, f: RunFacts, reasons: string[]): string {
   return lines.join('\n');
 }
 
+/** How long finding the open tracker may take before the run opens its own issue instead. */
+const LOOKUP_MS = 120_000;
+/**
+ * The open tracker for this refusal, read again just before the write, or undefined. The listing can be stale, so a
+ * tracker that closed or vanished is not used, and a listing that fails or outlasts `ms` must not lose the run's issue:
+ * the caller then opens a new one, as before.
+ */
+async function liveTracker(client: GitHubClient, signature: string, ms: number): Promise<Issue | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>(resolve => { timer = setTimeout(resolve, ms, undefined); });
+  const look = (async () => {
+    const found = await openTracker(client, signature);
+    return found && (await client.request<Issue>('GET', `repos/{repo}/issues/${found.number}`)).state === 'open' ? found : undefined;
+  })().catch(() => undefined);
+  try { return await Promise.race([look, late]); } finally { clearTimeout(timer); }
+}
+
 /** Files this run's issue: the standing known-red issue for the known gap alone, a comment on the open issue for a
  * repeated Rust import refusal alone, a new issue for anything else. */
-export async function fileIssue(client: GitHubClient, f: RunFacts, runId: number, repo: string, dryRun = false): Promise<Filed> {
+export async function fileIssue(client: GitHubClient, f: RunFacts, runId: number, repo: string, dryRun = false, lookupMs = LOOKUP_MS): Promise<Filed> {
   const reasons = knownOnlyProblems(f);
   const runUrl = `https://github.com/${repo}/actions/runs/${runId}`;
   if (reasons.length) {
     const title = `${RED_TITLE}${runId})`;
     const signature = importRefusal(reasons);
-    // A failed listing must not lose the run's issue: it then opens a new one, as before.
-    const tracker = signature ? await openTracker(client, signature).catch(() => undefined) : undefined;
-    // The listing can be stale by the time of the write: read the tracker again, and when it closed, vanished or refuses
-    // the comment, open a new issue so this run's failure is not lost.
-    const live = tracker && (await client.request<Issue>('GET', `repos/{repo}/issues/${tracker.number}`).catch(() => undefined))?.state === 'open';
-    if (tracker && live) {
+    const tracker = signature ? await liveTracker(client, signature, lookupMs) : undefined;
+    if (tracker) {
       const said = `Scheduled run ${runUrl} failed the same way: the Rust import refused on ${inert(signature, 120)} and nothing else failed.`;
       const commented = dryRun || await commentIssue(client, tracker.number, said).then(() => true, () => false);
       if (commented) return { action: 'comment', title: tracker.title, issue: tracker.number, reasons };
