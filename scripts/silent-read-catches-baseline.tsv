@@ -260,7 +260,6 @@ src/commands/doctor/checks/queue-jobs.ts#computeQueueHealthCheck	catch_empty	1
 src/commands/doctor/checks/routing-federation.ts#checkAutopilotLockScope	catch_empty	1
 src/commands/doctor/checks/routing-federation.ts#checkOauthClientScopeHealth	capability_refusal_swallowed	3
 src/commands/doctor/checks/routing-federation.ts#checkOauthConfidentialHealth	capability_refusal_swallowed	1
-src/commands/doctor/checks/routing-federation.ts#checkSourceRoutingHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/rows-behind.ts#runRowsBehind	capability_refusal_swallowed	1
 src/commands/doctor/checks/rust-engine-addon.ts#runRustEngineAddon	catch_empty	1	shadow mode code written before master added this guard; known debt, fix by a typed degraded marker
 src/commands/doctor/checks/safe-index.ts#safeIndexPendingCheck	capability_refusal_swallowed	1
