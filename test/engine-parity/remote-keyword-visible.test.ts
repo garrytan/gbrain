@@ -29,7 +29,7 @@ import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import type { SearchOpts, SearchResult } from '../../src/core/types.ts';
-import { resolveExcludePrivatePages, __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
+import { resolveExcludePrivatePages, withCallerAccess, __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
 import { visibleKeywordFor } from '../../src/core/search/visible-keyword.ts';
 import { parityArms, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -141,42 +141,41 @@ describe('engine parity: remote keyword reads with the visible-keyword hook', ()
 });
 
 describe('engine parity: remote keyword reads of segmented pages', () => {
-  parityTest('searchKeyword keeps a segmented page the caller may read: every arm equals PGLite', { methods: ['searchKeyword'], timeout: 120_000 },
-    served(async (engine, backend) => {
-      await seedSegmentedPages(engine);
-      const opts = await remoteOpts(engine, backend);
-      const value = {
-        strict: rows(await engine.searchKeyword('wombat', opts)),
-        anyWord: rows(await engine.searchKeyword('wombat wombatsecret', { ...opts, orFallback: true })),
-        hiddenOnly: rows(await engine.searchKeyword('wombatsecret', opts)),
-      };
-      // The page that cites only a readable page keeps its row, bytes unchanged. The page that cites the private page
-      // fails closed: no partial read of it is cut, so no keyword row of it is witnessed, and a word only its hidden line
-      // holds finds nothing at all.
-      expect(value.strict.map(r => [r.slug, r.text])).toEqual([['notes/seg-clean', '# Seg clean\nwombat segmented clean text\n']]);
-      expect(value.anyWord.map(r => r.slug)).toEqual(['notes/seg-clean']);
-      expect(value.hiddenOnly).toEqual([]);
-      return value;
-    }));
-
-  parityTest('segmented pages without usable citation marks (legacy writer, cite: null cut rows): every arm equals PGLite',
+  // A page stored in segments is read only by the brain owner: for any other remote caller the hook closes it whatever it
+  // cites, so no keyword row of it is witnessed on any arm and no word only it holds finds anything.
+  const asOwner = <T>(run: () => Promise<T>): Promise<T> => withCallerAccess({ owner: true }, run);
+  parityTest('searchKeyword closes a segmented page to a caller who is not the brain owner and keeps it for the owner: every arm equals PGLite',
     { methods: ['searchKeyword'], timeout: 120_000 }, served(async (engine, backend) => {
       await seedSegmentedPages(engine);
       const opts = await remoteOpts(engine, backend);
-      const value = {
-        strict: rows(await engine.searchKeyword('numbat', opts)),
-        anyWord: rows(await engine.searchKeyword('numbat numbatsecret', { ...opts, orFallback: true })),
-        hiddenOnly: rows(await engine.searchKeyword('numbatsecret', opts)),
-      };
-      // The pages that cite nothing hidden keep their rows; the pages whose segment texts cite the private page fail
-      // closed, and a word only their hidden line holds finds nothing. Never a refusal and never a silent omission: the
-      // Rust store judges these pages from the segment texts it serves.
+      const read = async (o: SearchOpts) => ({
+        strict: rows(await engine.searchKeyword('wombat', o)),
+        anyWord: rows(await engine.searchKeyword('wombat wombatsecret', { ...o, orFallback: true })),
+        hiddenOnly: rows(await engine.searchKeyword('wombatsecret', o)),
+      });
+      const value = { nonOwner: await read(opts), owner: await asOwner(async () => read(await remoteOpts(engine, backend))) };
+      expect(value.nonOwner).toEqual({ strict: [], anyWord: [], hiddenOnly: [] });
+      expect(value.owner.strict.map(r => [r.slug, r.text])).toContainEqual(['notes/seg-clean', '# Seg clean\nwombat segmented clean text\n']);
+      expect(value.owner.anyWord.map(r => r.slug)).toContain('notes/seg-clean');
+      return value;
+    }));
+
+  parityTest('segmented pages without usable citation marks (legacy writer, cite: null cut rows): closed to a non-owner, served to the owner, every arm equals PGLite',
+    { methods: ['searchKeyword'], timeout: 120_000 }, served(async (engine, backend) => {
+      await seedSegmentedPages(engine);
+      const opts = await remoteOpts(engine, backend);
+      const read = async (o: SearchOpts) => ({
+        strict: rows(await engine.searchKeyword('numbat', o)),
+        anyWord: rows(await engine.searchKeyword('numbat numbatsecret', { ...o, orFallback: true })),
+        hiddenOnly: rows(await engine.searchKeyword('numbatsecret', o)),
+      });
+      const value = { nonOwner: await read(opts), owner: await asOwner(async () => read(await remoteOpts(engine, backend))) };
+      // Never a refusal and never a silent omission of a readable page that is not segmented; a segmented page is closed.
+      expect(value.nonOwner).toEqual({ strict: [], anyWord: [], hiddenOnly: [] });
       const readable = ['notes/seg-legacy-cites', 'notes/seg-null', 'notes/seg-unmarked'];
-      expect(value.strict.map(r => r.slug).sort()).toEqual(readable);
-      expect(value.strict.find(r => r.slug === 'notes/seg-unmarked')?.text).toBe('# Seg unmarked\nnumbat unmarked segment\n');
-      expect(value.anyWord.map(r => r.slug).sort()).toEqual(readable);
-      expect(value.hiddenOnly).toEqual([]);
-      expect(JSON.stringify(value)).not.toContain('numbatsecret');
+      expect(value.owner.strict.map(r => r.slug).sort()).toEqual(expect.arrayContaining(readable));
+      expect(value.owner.strict.find(r => r.slug === 'notes/seg-unmarked')?.text).toBe('# Seg unmarked\nnumbat unmarked segment\n');
+      expect(JSON.stringify(value.nonOwner)).not.toContain('numbatsecret');
       return value;
     }));
 });
