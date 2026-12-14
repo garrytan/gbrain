@@ -196,8 +196,7 @@ const get_page: Operation = {
     }
     const readable = precheckedReadable ?? await pageTrustForRead(ctx, page, p.min_trust); // #5575: below the read floor reads as missing
     if (!readable) throw pageNotFoundError(ctx, slug, { includeDeleted, sourceIdParam });
-    // A page stored in segments is read only by the brain owner: every read mode of it is refused before any body work.
-    assertSegmentedOwnerOnly(ctx, page);
+    assertSegmentedOwnerOnly(ctx, page); // a page stored in segments is read only by the brain owner, in every read mode
 
     // v0.37.0 (D11): op-layer write-back for the `last_retrieved_at` stale
     // signal. Fire-and-forget — caller does NOT await. Internal callers

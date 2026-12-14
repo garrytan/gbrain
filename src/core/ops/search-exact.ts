@@ -66,6 +66,12 @@ async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, ma
   });
 }
 
+/** The slug, source and body storage of each of these pages, by page id. */
+async function pageRefs(ctx: OperationContext, ids: number[]): Promise<Map<number, { id: unknown; slug: string; source_id: string; body_storage: string | null }>> {
+  return new Map((await ctx.engine.executeRaw<{ id: unknown; slug: string; source_id: string; body_storage: string | null }>(
+    'SELECT id, slug, source_id, body_storage FROM pages WHERE id = ANY($1)', [ids])).map(r => [Number(r.id), r] as const));
+}
+
 /**
  * C3-4: a snippet cut from a citation block naming a page this remote caller cannot read discloses that
  * page's text. Each snippet is re-cut to the text its page shows this caller (visibleCanon +
@@ -76,8 +82,7 @@ async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, ma
 async function withoutHiddenExactSnippets(ctx: OperationContext, matches: ExactMatch[], find: (text: string) => [number, number] | null): Promise<ExactMatch[]> {
   if (!matches.length) return matches;
   const ids = [...new Set(matches.map(m => m.page_id))];
-  const refs = new Map((await ctx.engine.executeRaw<{ id: unknown; slug: string; source_id: string; body_storage: string | null }>(
-    'SELECT id, slug, source_id, body_storage FROM pages WHERE id = ANY($1)', [ids])).map(r => [Number(r.id), r] as const));
+  const refs = await pageRefs(ctx, ids);
   const { visibleCanon, visibleChunkTextFor, segmentedDocHidden } = await import('./timeline-quote.ts');
   const canons = new Map<number, { canon: string[]; hasHidden: boolean }>();
   const out: ExactMatch[] = [];
@@ -138,9 +143,8 @@ async function withoutHiddenExactSnippets(ctx: OperationContext, matches: ExactM
 /** The matches of pages not stored in segments: a non-owner is shown no text of a segmented page, and the scan never judges it. */
 async function withoutSegmentedMatches(ctx: OperationContext, matches: ExactMatch[]): Promise<ExactMatch[]> {
   if (!matches.length) return matches;
-  const segmented = new Set((await ctx.engine.executeRaw<{ id: unknown }>(
-    `SELECT id FROM pages WHERE id = ANY($1) AND body_storage = 'segmented'`, [[...new Set(matches.map(m => m.page_id))]])).map(r => Number(r.id)));
-  return matches.filter(m => !segmented.has(m.page_id));
+  const refs = await pageRefs(ctx, [...new Set(matches.map(m => m.page_id))]);
+  return matches.filter(m => refs.get(m.page_id)?.body_storage !== 'segmented');
 }
 
 function parseParams(ctx: OperationContext, p: Record<string, unknown>) {

@@ -874,7 +874,7 @@ src/core/persistence/overwritten-edits.ts	execute_raw	3
 src/core/persistence/owner-activity.ts	execute_raw	1
 src/core/persistence/ownership.ts	execute_raw	1
 src/core/persistence/page-advisories.ts	execute_raw	1
-src/core/persistence/page-append.ts	execute_raw	4	#11319 hidden-citation tail guard: the append precondition names the segmented tail before it accepts expected_tail_sha256
+src/core/persistence/page-append.ts	execute_raw	3	#11319 hidden-citation tail guard: the append precondition names the segmented tail before it accepts expected_tail_sha256
 src/core/persistence/page-batch.ts	execute_raw	2
 src/core/persistence/page-mutations.ts	execute_raw	4
 src/core/persistence/page-prepare.ts	execute_raw	11
