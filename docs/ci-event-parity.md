@@ -216,7 +216,7 @@ a person checking a branch by hand use the same command:
 ```bash
 bash scripts/ci-census-tests.sh                 # print the files
 bash scripts/ci-census-tests.sh --run           # run them all (about 10 minutes on 2 cores)
-bash scripts/ci-census-tests.sh --run 1 2       # run shard 1 of 2, as CI does
+bash scripts/ci-census-tests.sh --run 1 6       # run shard 1 of 6, as CI does
 ```
 
 The list holds the source censuses (files marked
@@ -230,7 +230,7 @@ as `test/test-reads-source-smell.test.ts`). It leaves out
 `test/setup-migrations.test.ts`, which install fresh local brains. To add a
 file, change the script, not the workflow.
 
-The job is two shards on 2-vCPU runners. It is advisory: `cheap-tier`,
+The job is six shards on 2-vCPU runners. It is advisory: `cheap-tier`,
 `full-suite`, merge-train, the remote pregate and master-push reuse never read
 it, and `contributor-gate` stays the only required check. It is gated by Trunk
 Dynamic CI like the other cheap-tier jobs ([below](#trunk-dynamic-ci)). Every
