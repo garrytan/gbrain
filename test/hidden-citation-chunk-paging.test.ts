@@ -118,7 +118,7 @@ for (const kind of testBackends()) {
     });
   }, 180_000);
 
-  test(`a segmented body that cannot be opened fails closed in get_chunks and search_exact (${kind})`, async () => {
+  test(`a segmented body is never opened for a reader who is not the owner: get_chunks refuses and search_exact drops it (${kind})`, async () => {
     const readRange = await import('../src/core/page-body/read-range.ts');
     let calls = 0;
     const spy = spyOn(readRange, 'openSegmentedBody').mockImplementation(async () => { calls++; throw new Error(FAILURE); });
@@ -126,6 +126,27 @@ for (const kind of testBackends()) {
       const chunks = await call(engine, unlisted, 'get_chunks', { slug: SEGMENTED });
       const chunkCalls = calls;
       const exact = await call(engine, unlisted, 'search_exact', { phrase: 'segmented public phrase' });
+      const exactMatches = ((exact.rows as { matches?: Array<{ slug: string }> } | undefined)?.matches ?? []).filter(m => m.slug === SEGMENTED);
+      expect({
+        chunk: { error: chunks.error, refused: chunks.text.includes('segmented_page_owner_only'), failure: chunks.text.includes(FAILURE), fired: chunkCalls > 0 },
+        exact: { error: exact.error, matches: exactMatches.length, failure: exact.text.includes(FAILURE), fired: calls > chunkCalls },
+      }).toEqual({
+        chunk: { error: true, refused: true, failure: false, fired: false },
+        exact: { error: false, matches: 0, failure: false, fired: false },
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  }, 180_000);
+
+  test(`a segmented body that cannot be opened fails closed for the owner in get_chunks and search_exact (${kind})`, async () => {
+    const readRange = await import('../src/core/page-body/read-range.ts');
+    let calls = 0;
+    const spy = spyOn(readRange, 'openSegmentedBody').mockImplementation(async () => { calls++; throw new Error(FAILURE); });
+    try {
+      const chunks = await call(engine, owner, 'get_chunks', { slug: SEGMENTED });
+      const chunkCalls = calls;
+      const exact = await call(engine, owner, 'search_exact', { phrase: 'segmented public phrase' });
       const exactMatches = ((exact.rows as { matches?: Array<{ slug: string }> } | undefined)?.matches ?? []).filter(m => m.slug === SEGMENTED);
       expect({
         chunk: { error: chunks.error, rows: chunks.rows, total: (chunks.meta?.pagination as Record<string, unknown> | undefined)?.total_chunks, failure: chunks.text.includes(FAILURE), fired: chunkCalls > 0 },
