@@ -10,6 +10,7 @@ import { readAliases } from '../src/core/search/read-enrichment.ts';
 import { entitySources } from '../src/core/verbs/entity-source.ts';
 import { ALL_SOURCES } from '../src/core/source-id.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 
 const url = process.env.DATABASE_URL;
 const sql = url ? postgres(url, { max: 1, prepare: false }) : null;
@@ -17,6 +18,8 @@ const raw = <R>(text: string, params: readonly unknown[] = []) => (sql as Sql).u
 
 beforeAll(async () => {
   if (!sql) return;
+  // The tables below are temporary, but the master-order cases delete and truncate rows, so refuse a non-test database first.
+  assertSafeE2eDatabaseUrl(url!);
   expect((await sql`SELECT datcollate FROM pg_database WHERE datname=current_database()`)[0]!.datcollate).toContain('en_US');
   await sql.unsafe(`CREATE TEMP TABLE access_members (id text PRIMARY KEY, display_name text, email text, kind text, labelled_only boolean, disabled_at timestamptz, tombstoned_at timestamptz, created_at timestamptz);
     CREATE TEMP TABLE access_group_members (member_id text, group_id text);
