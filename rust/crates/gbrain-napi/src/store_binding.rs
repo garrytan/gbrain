@@ -351,3 +351,39 @@ impl Brain {
         self.run(env, |store| Ok(store.info().clone()))
     }
 }
+
+/// Test-only probe of the result conversion, compiled only with the `binding-probes` feature (never in the
+/// release addon, `rust/scripts/build.ts` builds without features). Parity tests use it to send a row of a
+/// given shape, whose write origin nests `depth` containers deep, through the exact result path every
+/// store member takes (`Brain::run`, then the conversion to a JavaScript value), with no store read or
+/// write. It covers the records the store refuses a deep origin on, so no member can return one.
+#[cfg(feature = "binding-probes")]
+#[napi]
+impl Brain {
+    /// `probeResultConversion(rowJson, originKey, depth, asList)`: resolves `rowJson` (a JSON object)
+    /// with `write_origin` set to `{ [originKey]: <depth - 1 arrays around 0> }`, inside a one-item
+    /// array when `asList` is true.
+    #[napi]
+    pub fn probe_result_conversion<'env>(
+        &self,
+        env: &'env Env,
+        row_json: String,
+        origin_key: String,
+        depth: u32,
+        as_list: bool,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |_store| {
+            let mut row: Map<String, Value> = serde_json::from_str(&row_json)
+                .map_err(|e| StoreError::invalid(format!("probeResultConversion row: {e}")))?;
+            let mut inner = Value::from(0);
+            for _ in 1..depth {
+                inner = Value::Array(vec![inner]);
+            }
+            let mut origin = Map::new();
+            origin.insert(origin_key, inner);
+            row.insert("write_origin".to_owned(), Value::Object(origin));
+            let row = Value::Object(row);
+            Ok(if as_list { Value::Array(vec![row]) } else { row })
+        })
+    }
+}

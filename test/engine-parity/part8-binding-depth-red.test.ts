@@ -377,37 +377,108 @@ describe('engine parity: a 128-deep write origin read back out of every Rust sto
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// DEEP-STORE-127, a named known difference: PGLite and Postgres keep a 127- or 128-deep origin on a fact, a timeline
-// row and a take; the Rust store refuses the write (`invalid_argument`, lib.rs `put_json`, a record-wide limit of 127
-// levels) before any read could return it. Pinned per arm, so the case fails if either side changes. Whether it is a
-// must-fix for part 8 waits for a ruling.
+// DEEP-STORE-127, a named finding outside this fix: PGLite and Postgres keep a 127- or 128-deep origin on a fact, a
+// timeline row and a take; the Rust store refuses the write (`invalid_argument`, lib.rs `put_json`, a record-wide limit
+// of 127 levels). The end-to-end cases demand parity, so they stay red until the store changes. A second group pins
+// that the refusal is typed and leaves nothing behind, also after a close and reopen.
 // ---------------------------------------------------------------------------------------------------------------
 
 const DEEP_STORE_127_REFUSAL = 'a value nested more than 127 levels deep (with the record around it) cannot be stored';
 
-describe('engine parity: DEEP-STORE-127, a 127- or 128-deep write origin on a fact, timeline row or take (pinned difference)', () => {
+describe('engine parity: DEEP-STORE-127, a 127- or 128-deep write origin on a fact, timeline row or take (red: the Rust write is refused)', () => {
   for (const path of PATHS.filter((p) => p.maxStored < 128)) {
     for (const depth of [127, 128]) {
-      parityTest(`DEEP-STORE-127 ${path.label}: a write origin nested ${depth} deep is refused by the Rust write and kept, same bytes, by PGLite and Postgres`,
-        // The read member is called only where the write was kept; the record count is read on every arm.
-        { methods: [...path.methods.filter((m) => m !== 'listFactsByEntity'), path.countMethod] }, async (engine, backend) => {
+      parityTest(`DEEP-STORE-127 ${path.label}: a write origin nested ${depth} deep is accepted and comes back as the same object`,
+        { methods: path.methods }, async (engine, backend) => {
           const origin = originText(depth, KEYS.plain);
-          const seededOrError = await path.seed(engine, origin).then((seeded) => ({ seeded }), (error: unknown) => ({ error }));
-          if (backend === 'rust') {
-            expect('error' in seededOrError).toBe(true);
-            const error = (seededOrError as { error: { message?: unknown; code?: unknown } }).error;
-            expect({ code: error?.code, message: String(error?.message) }).toEqual({ code: 'invalid_argument', message: DEEP_STORE_127_REFUSAL });
-            expect(await path.count(engine)).toBe(0);
-          } else {
-            expect('seeded' in seededOrError).toBe(true);
-            const view = observed(await path.read(engine, backend, (seededOrError as { seeded: Seeded }).seeded), backend, path.label);
-            expect({ type: view.originType, origin: view.origin }).toEqual({ type: 'object', origin });
-            expect(await path.count(engine)).toBe(1);
-          }
-          // The arms differ on purpose and each is pinned above: one verdict is compared.
-          return `DEEP-STORE-127 at ${depth}: refused on Rust, kept on PGLite and Postgres`;
+          const seeded = await path.seed(engine, origin);
+          const view = observed(await path.read(engine, backend, seeded), backend, path.label);
+          expect({ type: view.originType, origin: view.origin }).toEqual({ type: 'object', origin });
+          return view;
         });
     }
+  }
+});
+
+describe('engine parity: DEEP-STORE-127 refusal is typed and leaves no record, also after a close and reopen (guard)', () => {
+  for (const path of PATHS.filter((p) => p.maxStored < 128)) {
+    for (const depth of [127, 128]) {
+      parityTest(`DEEP-STORE-127 refusal ${path.label}: a ${depth}-deep write origin is refused on Rust with invalid_argument and leaves 0 records after a reopen; PGLite and Postgres keep 1`,
+        { methods: [...path.methods.filter((m) => m !== 'listFactsByEntity'), path.countMethod, 'reconnect'] },
+        async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+          const out = await path.seed(engine, originText(depth, KEYS.plain)).then(() => ({ kept: true as const }), (error: unknown) => ({ error }));
+          const afterCall = await path.count(engine);
+          await engine.reconnect();
+          const afterReopen = await path.count(engine);
+          if (backend === 'rust') {
+            expect('error' in out).toBe(true);
+            const error = (out as { error: { message?: unknown; code?: unknown } }).error;
+            expect({ code: error?.code, message: String(error?.message), afterCall, afterReopen })
+              .toEqual({ code: 'invalid_argument', message: DEEP_STORE_127_REFUSAL, afterCall: 0, afterReopen: 0 });
+          } else {
+            expect({ kept: 'kept' in out, afterCall, afterReopen }).toEqual({ kept: true, afterCall: 1, afterReopen: 1 });
+          }
+          // The arms differ on purpose and each is pinned above: one verdict is compared.
+          return `DEEP-STORE-127 at ${depth}: refused and nothing kept on Rust, kept once on PGLite and Postgres`;
+        }));
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Conversion-only evidence for the records DEEP-STORE-127 keeps out of the Rust store (paths 5-7). No member can return
+// a 128-deep origin on them, so a row of each shape (taken from the Rust store's own answer at a shallow origin) is sent
+// through the binding's result conversion by the test-only probe `probeResultConversion` (gbrain-napi feature
+// `binding-probes`, never in the release addon), with no store write. This is conversion-only: it says nothing about
+// storing such a record. It runs only on an addon built with the probe (GBRAIN_TEST_BINDING_PROBES=1).
+// ---------------------------------------------------------------------------------------------------------------
+
+const PROBES = process.env.GBRAIN_TEST_BINDING_PROBES === '1';
+
+interface ProbeBrain { probeResultConversion(rowJson: string, originKey: string, depth: number, asList: boolean): Promise<unknown> }
+
+describe.skipIf(!PROBES)('conversion-only: a 128-deep write origin in a row of each shape the Rust store refuses to keep (red until the binding converts deep results)', () => {
+  for (const path of PATHS.filter((p) => p.maxStored < 128)) {
+    // 126 under a plain key is the control: it fits napi's budget in a one-row list, so the probe itself is shown to work.
+    const cases: Array<[number, KeyName]> = [[126, 'plain'], [128, 'plain'], [128, 'reserved']];
+    for (const [depth, keyName] of cases) {
+      parityTest(`conversion-only ${path.label}: a row of this shape with a ${depth}-deep origin under ${keyName === 'plain' ? 'a plain key' : 'the reserved key'} converts to the same object${depth < 128 ? ' (control)' : ''}`,
+        { methods: path.methods }, async (engine, backend) => {
+          // The row shape, from the engine's own answer at a shallow origin (every arm makes the same calls).
+          const template = { ...(await path.read(engine, backend, await path.seed(engine, originText(1, KEYS.plain)))) };
+          delete template.write_origin;
+          if (backend !== 'rust') return 'conversion-only: the Rust binding';
+          const probe = rustStore(engine, 'probeResultConversion') as unknown as ProbeBrain;
+          const result = await probe.probeResultConversion(JSON.stringify(template), KEYS[keyName], depth, path.shape === 'array');
+          const row = path.shape === 'array' ? only(result as Record<string, unknown>[]) : result as Record<string, unknown>;
+          const origin = originText(depth, KEYS[keyName]);
+          const view = observed(row, backend, '');
+          expect({ type: view.originType, origin: view.origin }).toEqual({ type: 'object', origin });
+          if (depth === 128) expect({ bytes: view.originBytes, sha256: view.originSha256 }).toEqual(STORED_128[keyName]);
+          const { write_origin: _origin, ...rest } = row;
+          expect(JSON.stringify(rest)).toBe(JSON.stringify(template));
+          return 'conversion-only: the Rust binding';
+        });
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// PREC-NULL-1, a named finding outside this fix, for the reader owner (cli_reads/import.rs `RowTrustRow.precedence`,
+// commit 5c655c0417): on a timeline or take trust row the Rust store answers `precedence: null` where PGLite and
+// Postgres leave the field out. The shallow rows below compare the whole row, the field included, so they stay red
+// until the reader changes.
+// ---------------------------------------------------------------------------------------------------------------
+
+describe('engine parity: PREC-NULL-1, a shallow timeline or take trust row (red: Rust answers precedence null, SQL leaves it out)', () => {
+  for (const path of PATHS.filter((p) => PREC_NULL_1.has(p.label))) {
+    parityTest(`PREC-NULL-1 ${path.label}: a shallow trust row is the same row on every engine, precedence included`,
+      { methods: path.methods }, async (engine, backend) => {
+        const seeded = await path.seed(engine, originText(1, KEYS.plain));
+        const row = await path.read(engine, backend, seeded);
+        const { write_origin: origin, ...rest } = row;
+        return { origin: JSON.stringify(origin), row: JSON.stringify(canonical(rest)), hasPrecedence: 'precedence' in rest, precedence: rest.precedence ?? 'absent' };
+      });
   }
 });
 
@@ -484,5 +555,17 @@ describe('engine parity: a result too large to convert still rejects on Rust (gu
       }
       expect((await engine.listPages({ limit: 1 })).length).toBe(1);
       return 'too many values: a rejection on Rust only';
+    });
+});
+
+// VALCOUNT-1, a named finding outside this fix: napi converts a result of at most 1,000,000 JSON values
+// (`MAX_JSON_NODES`, napi-3.16.2/src/bindgen_runtime/js_values/serde.rs), so a large result rejects on Rust while PGLite
+// and Postgres return it. This case demands parity and stays red; the guards above pin that the rejection survives.
+describe('engine parity: VALCOUNT-1, a result over 1,000,000 JSON values (red: Rust rejects it)', () => {
+  parityTest('VALCOUNT-1 listPages: a list of pages holding over 1,000,000 JSON values comes back whole on every engine',
+    { methods: ['putPage', 'listPages'] }, async (engine) => {
+      await seedBigPages(engine);
+      const pages = await engine.listPages({ limit: 100 });
+      return { pages: pages.length, values: pages.map((p) => (p.frontmatter as { numbers?: unknown[] }).numbers?.length ?? 0) };
     });
 });
