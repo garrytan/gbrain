@@ -493,6 +493,10 @@ export const RELEASED_BEHAVIOR_CHANGES: ReadonlyArray<{ since: string; id: strin
   { since: '0.60.841.0', id: 'prompt_cache_budget_pricing_gst6560', kind: 'fix', text: "Chat budget reservations and spend tracking now price 5-minute and 1-hour prompt-cache writes, cache reads, long-prompt tiers, and pricing.overrides identically across BudgetTracker and chat_usage_log. Cached calls that would exceed a cap at the cache-write rate now refuse before provider dispatch, and responses with missing token telemetry charge the held reservation ceiling on BudgetTracker while keeping cost_usd null in chat_usage_log." },
   { since: '0.60.841.0', id: 'embed_image_consent_no_images_gst6560', kind: 'fix', text: "gbrain embed --stale now includes pending paid multimodal image and OCR work in its cost estimate, non-TTY consent prompt, and preflight --max-usd cap even when the text embedding provider is local and free, and adds --no-images to skip the automatic image sweep. Slash-delimited local model IDs such as ollama/llama3 and ollama/qwen3-embedding:8b now keep their local provider across boot, consent, and execution instead of falling back to a hosted provider." },
   { since: '0.60.841.0', id: 'keyword_paging_carries_filters_gst6558', kind: 'fix', text: "Keyword search pagination (match keyword) now carries active where, source_ids, and min_trust filters in every next response and binds them canonically into the paging cursor checksum so follow-up pages stay within the original filter set. Zero-filter cursors remain wire-compatible across rolling upgrades, while older cursors reused with active filters or cursors sent with changed filters now fail with invalid_params and concrete page-1 restart arguments without cursor or offset." },
+  { since: '0.60.845.0', id: 'put_skill_refuse_preview', kind: 'fix', text: "gbrain call now refuses --dry-run before dispatch instead of ignoring the flag. JSON dry_run remains specific to each operation. For example, put_page supports it but put_skill, delete_skill and import_skill_proposal now return invalid_params instead of publishing or deleting a skill. Check a staged folder with gbrain skills check or preview a team proposal with gbrain skills share --dry-run." },
+  { since: '0.60.846.0', id: 'skill_prune_refuse_preview', kind: 'fix', text: "The local prune_skill_revisions operation now refuses dry_run requests instead of deleting eligible skill revisions. Use get_skill_retention to inspect eligibility without changing history." },
+  { since: '0.60.848.0', id: 'bridge_ledger_recovery_11740', kind: 'fix', text: "When the remote stdio bridge loses a reply to log_action or policy_reserve after sending it, it now returns write_outcome_unknown with retryable set to false. Check get_action with the original request_id. If you sent no ID, do not resend. Check ledger_entries or ask the host owner to check for a duplicate spend or hold." },
+  { since: '0.60.848.0', id: 'refuse_unsupported_write_previews', kind: 'fix', text: "Requests with dry_run set to true now return invalid_params instead of saving changes in household_add, household_mark, household_replace, questions_pin, questions_unpin, mute_notice, ontology_propose, sources_add, onboarding_off and propose_decide. These operations have no preview. If you tried a dry run on an older version, check the stored state before trying again." },
 ];
 
 /** The release of every marked id, so a function row dated releasedIn(id) takes the release that disclosed it. */
@@ -987,4 +991,8 @@ export const BEHAVIOR_CHANGE_RELEASES: Readonly<Record<string, string>> = {
   prompt_cache_budget_pricing_gst6560: '0.60.841.0',
   embed_image_consent_no_images_gst6560: '0.60.841.0',
   keyword_paging_carries_filters_gst6558: '0.60.841.0',
+  put_skill_refuse_preview: '0.60.845.0',
+  skill_prune_refuse_preview: '0.60.846.0',
+  bridge_ledger_recovery_11740: '0.60.848.0',
+  refuse_unsupported_write_previews: '0.60.848.0',
 };
