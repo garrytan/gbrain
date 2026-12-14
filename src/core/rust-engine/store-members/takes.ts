@@ -92,12 +92,20 @@ export const addTakesBatch: StoreMember<[rows: TakeBatchInput[], opts?: BatchOpt
   return rows.length;
 };
 
-/** The caller's page policy for a takes read, after the owner-only and seeded-copy gate every policy read runs. */
-async function takesPolicy(brain: StoreBrain, member: string, excludePrivate: unknown): Promise<unknown> {
+/**
+ * The caller's page policy for a takes read, after the owner-only and seeded-copy gate every policy read runs. A read
+ * that can match no take (`matchesNothing`: an empty holder allow-list, or searchTakes' empty query) skips that gate:
+ * SQL answers it empty (an empty scorecard or curve for the aggregates), so no row can leave, and the store answers the
+ * same on a seeded copy. Any other input still refuses there.
+ */
+async function takesPolicy(brain: StoreBrain, member: string, excludePrivate: unknown, matchesNothing = false): Promise<unknown> {
   const policy = await storePagePolicy(brain, member, excludePrivate, { callerReaders: true });
-  await refuseUnmodelledLineage(brain, member, policy);
+  if (!matchesNothing) await refuseUnmodelledLineage(brain, member, policy);
   return policy ?? null;
 }
+
+/** An allow-list that names no holder: `holder = ANY('{}')` matches no take. */
+const emptyList = (list: unknown): boolean => Array.isArray(list) && list.length === 0;
 
 export const listTakes: StoreMember<[opts?: TakesListOpts], Take[]> = async (brain, opts = {}) => {
   const o = takeOptions('listTakes', opts, [
@@ -121,7 +129,7 @@ export const listTakes: StoreMember<[opts?: TakesListOpts], Take[]> = async (bra
     offset: Number.isFinite(offset) ? offset : String(offset),
     source_ids: emptyAwareSourceScope(o),
     ...eligibilityScope(o.eligibility),
-    exclude_private: await takesPolicy(brain, 'listTakes', o.excludePrivate),
+    exclude_private: await takesPolicy(brain, 'listTakes', o.excludePrivate, emptyList(o.takesHoldersAllowList)),
   };
   const rows: Take[] = await storeCall({ member: 'listTakes' }, () => brain.listTakes(filter));
   return rows.map(toTake);
@@ -139,7 +147,7 @@ export const searchTakes: StoreMember<
     allow_list: allowList(o.takesHoldersAllowList),
     source_ids: sourceScope(o),
     ...eligibilityScope(o.eligibility),
-    exclude_private: await takesPolicy(brain, 'searchTakes', o.excludePrivate),
+    exclude_private: await takesPolicy(brain, 'searchTakes', o.excludePrivate, emptyList(o.takesHoldersAllowList) || query === ''),
   };
   return storeCall({ member: 'searchTakes' }, () => brain.searchTakes(options));
 };
@@ -235,7 +243,7 @@ export const getScorecard: StoreMember<[opts: TakesScorecardOpts, allowList: str
       until: o.until || null,
       allow_list: list ? list : null,
       source_ids: sourceScope(o),
-      exclude_private: await takesPolicy(brain, 'getScorecard', o.excludePrivate),
+      exclude_private: await takesPolicy(brain, 'getScorecard', o.excludePrivate, emptyList(list)),
     };
     const raw: Parameters<typeof finalizeScorecard>[0] = await storeCall({ member: 'getScorecard' }, () => brain.getScorecard(options));
     return finalizeScorecard(raw);
@@ -250,7 +258,7 @@ export const getCalibrationCurve: StoreMember<[opts: CalibrationCurveOpts, allow
       bucket_size: bucketSize,
       allow_list: list ? list : null,
       source_ids: sourceScope(o),
-      exclude_private: await takesPolicy(brain, 'getCalibrationCurve', o.excludePrivate),
+      exclude_private: await takesPolicy(brain, 'getCalibrationCurve', o.excludePrivate, emptyList(list)),
     };
     return storeCall({ member: 'getCalibrationCurve' }, () => brain.getCalibrationCurve(options));
   };

@@ -42,10 +42,13 @@ export const countConversationPagesToExtract: Member<'countConversationPagesToEx
   guarded(() => storeCall({ member: 'countConversationPagesToExtract', sourceId }, () => brain.countConversationPagesToExtract({ sourceId, pageTypes, force, excludeCron, allowJobs: [...allowJobs] })));
 export const listMergedEntityAliases: Member<'listMergedEntityAliases'> = (brain, sourceId, slugs) =>
   guarded(() => storeCall({ member: 'listMergedEntityAliases', sourceId }, () => brain.listMergedEntityAliases({ sourceId, slugs })));
-/** `folder_restricted` judges folder rules, which a seeded copy does not hold: it refuses, as isFolderRestricted does. */
+/**
+ * `folder_restricted` judges folder rules, which a seeded copy does not hold: it refuses, as isFolderRestricted does.
+ * An empty slug list names no page, so SQL answers [] and no row can leave: that one input is served on a copy too.
+ */
 export const listEntityHintPages: Member<'listEntityHintPages'> = (brain, sourceId, slugs) =>
   guarded(async () => {
-    await refuseSeededFolderRules(brain, 'listEntityHintPages');
+    if (slugs.length > 0) await refuseSeededFolderRules(brain, 'listEntityHintPages');
     return storeCall({ member: 'listEntityHintPages', sourceId }, () => brain.listEntityHintPages({ sourceId, slugs }));
   });
 export const readRelinkSource: Member<'readRelinkSource'> = (brain, sourceId) =>

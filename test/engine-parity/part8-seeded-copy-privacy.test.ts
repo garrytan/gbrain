@@ -8,7 +8,10 @@
  *     (`listEntityHintPages`) and restricted (`readHeldAccessState`) on PGLite, Postgres and a native Rust store.
  *     A seeded Rust copy holds no folder rules or stamps (the seed copies neither), so each part 8 read that judges a
  *     page by them, or that serves `excludePrivate`, refuses `folder_rules_unseeded` there, as `getPage`,
- *     `isFolderRestricted` and `readPageWorldVisible` already do. A native Rust store serves the same reads.
+ *     `isFolderRestricted` and `readPageWorldVisible` already do. A native Rust store serves the same reads. An
+ *     input that can match nothing (no slug, no changed page, an empty holder allow-list, an empty take query)
+ *     answers empty on every engine, and the copy serves it the same, since no row can leave; an empty reader list
+ *     still refuses there (SQL fails it with 42601).
  *  2. Regression: before the gates, the copy answered `world_readable: true` and `folder_restricted: false` for the
  *     restricted page, so slot tagging and the dream cycle treated restricted facts as open, and the `excludePrivate`
  *     reads (forecast, versions, takes, raw data, files, MCP take counts, the unscoped-source check) served rows
@@ -61,6 +64,28 @@ const CALLS: Array<[member: string, run: (e: BrainEngine) => Promise<unknown>]> 
   ['readSourcesNotReadable', e => e.readSourcesNotReadable(['default'], { facts: false, excludePrivate: true })],
 ];
 
+/**
+ * The same reads with an input that can match nothing: SQL answers each empty, so no row can leave, and a seeded copy
+ * serves them with the same answer instead of refusing. Each pairs with its SQL answer on PGLite and Postgres.
+ */
+const ZERO_SCORECARD = { total_bets: 0, resolved: 0, correct: 0, incorrect: 0, partial: 0, accuracy: null, brier: null, partial_rate: null, unresolvable_count: 0, unresolvable_rate: null };
+const EMPTY_CALLS: Array<[member: string, run: (e: BrainEngine) => Promise<unknown>, sql: unknown]> = [
+  ['listEntityHintPages', e => e.listEntityHintPages('default', []), []],
+  ['listOpenTwinRows', e => e.listOpenTwinRows([], [{ identity: ['member:bob-example'], satisfied: [] }]), []],
+  ['listTakes', e => e.listTakes({ excludePrivate: true, takesHoldersAllowList: [] } as never), []],
+  ['searchTakes', e => e.searchTakes('bob', { excludePrivate: true, takesHoldersAllowList: [] } as never), []],
+  ['searchTakes', e => e.searchTakes('', { excludePrivate: true } as never), []],
+  ['getScorecard', e => e.getScorecard({ excludePrivate: true } as never, []), ZERO_SCORECARD],
+  ['getCalibrationCurve', e => e.getCalibrationCurve({ excludePrivate: true } as never, []), []],
+];
+
+/** A folder-ruled person page holding one take by alice-example, with a twin slug in a second source. */
+async function seedTakes(engine: BrainEngine): Promise<void> {
+  await engine.putPage(PERSON, person);
+  const pageId = Number((await engine.getPage(PERSON, { sourceId: 'default' }))!.id);
+  await engine.addTakesBatch([{ page_id: pageId, row_num: 1, claim: 'bob ships the hr plan', kind: 'bet', holder: 'alice-example', weight: 0.5 } as never]);
+}
+
 const outcomeOf = async (member: string, run: () => Promise<unknown>): Promise<string> => {
   const { namedRefusalOf } = await import('../../src/core/rust-engine/errors.ts');
   try { await run(); return `${member}: served`; } catch (e) {
@@ -84,6 +109,16 @@ describe('engine parity: a folder-ruled page on every engine, and on a seeded Ru
     expect(hint).toEqual([{ slug: PERSON, folder_restricted: true }]);
     expect(held).toEqual([{ restricted: true }]);
     return { live, hint, held };
+  });
+
+  parityTest('an input that can match nothing answers empty on every engine', {
+    methods: ['putPage', 'getPage', 'addTakesBatch', 'listEntityHintPages', 'listOpenTwinRows', 'listTakes', 'searchTakes', 'getScorecard', 'getCalibrationCurve'],
+  }, async engine => {
+    await seedTakes(engine);
+    const answers: unknown[] = [];
+    for (const [, run] of EMPTY_CALLS) answers.push(await run(engine));
+    expect(answers).toEqual(EMPTY_CALLS.map(([, , sql]) => sql));
+    return answers;
   });
 
   describe('a seeded Rust copy', () => {
@@ -110,7 +145,7 @@ describe('engine parity: a folder-ruled page on every engine, and on a seeded Ru
           await store.importRelation('seed-hr', 'pages', []);
           expect(await store.storedSeedId()).toBe('seed-hr');
         }
-        await engine.putPage(PERSON, person);
+        await seedTakes(engine);
         return engine;
       };
       seeded = await open(true);
@@ -126,6 +161,17 @@ describe('engine parity: a folder-ruled page on every engine, and on a seeded Ru
       const outcomes: string[] = [];
       for (const [member, run] of CALLS) outcomes.push(await outcomeOf(member, () => withEngineScope(seeded!, () => run(seeded!))));
       expect(outcomes).toEqual(CALLS.map(([member]) => `${member}: engine_capability_missing:folder_rules_unseeded`));
+    }, 120_000);
+
+    test.skipIf(!rustArmRequested())('serves an input that can match nothing with the SQL answer; an empty reader list still refuses', async () => {
+      const answers: unknown[] = [];
+      for (const [member, run] of EMPTY_CALLS) {
+        answers.push(await withEngineScope(seeded!, () => run(seeded!)).catch(async e => outcomeOf(member, () => Promise.reject(e))));
+      }
+      expect(answers).toEqual(EMPTY_CALLS.map(([, , sql]) => sql));
+      // No reader outside the change renders `AND ()`, which SQL fails with 42601: the copy refuses rather than answer [].
+      expect(await outcomeOf('listOpenTwinRows', () => withEngineScope(seeded!, () => seeded!.listOpenTwinRows([], []))))
+        .toBe('listOpenTwinRows: engine_capability_missing:folder_rules_unseeded');
     }, 120_000);
 
     test.skipIf(!rustArmRequested())('a native Rust store serves the same reads (the refusals come from the seed)', async () => {

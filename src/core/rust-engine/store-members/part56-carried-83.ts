@@ -83,7 +83,9 @@ export const listFactsForPage: Member<'listFactsForPage'> = async (brain, source
  */
 export const listOpenTwinRows: Member<'listOpenTwinRows'> = async (brain, pages, outside) => {
   // Each reader's folder rules judge the twins, which a seeded copy does not hold: it refuses, as isFolderRestricted does.
-  await refuseSeededFolderRules(brain, 'listOpenTwinRows');
+  // No changed page has no twin, so SQL answers [] and no row can leave: that input is served on a copy too. An empty
+  // reader list still refuses there (SQL renders `AND ()` and fails 42601, so the copy must not answer []).
+  if (pages.length > 0 || outside.length === 0) await refuseSeededFolderRules(brain, 'listOpenTwinRows');
   const honorAliases = privateSnapshotFilterFragment('t').includes(privacyAliasSql('t'));
   const readers = outside.map(reader => ({
     identity: reader.identity.length && validIdentity(reader.identity) ? [...reader.identity] : [],
