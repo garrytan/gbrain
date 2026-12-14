@@ -4,13 +4,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { currentConversationVersionToken, runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
-import { runExtractFacts } from '../src/core/cycle/extract-facts.ts';
+import { runExtractFacts, type ExtractFactsResult } from '../src/core/cycle/extract-facts.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX, TERMINAL_AUDIT_SOURCE } from '../src/core/facts/audit-sources.ts';
 import { buildConversationPage, conversationGeneration, submitConversationPages, type ConversationPageResult } from '../src/core/facts/conversation-publication.ts';
 import { forgetFactInFence, type ForgetFactResult } from '../src/core/facts/forget.ts';
 import { expireSuperseded } from '../src/core/facts/write-single.ts';
 import { importFromContent } from '../src/core/import-file.ts';
+import { acquirePageLock } from '../src/core/page-lock.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { compactReceipt } from '../src/core/persistence/journal.ts';
 import { submitForgetMutation, submitRememberMutation } from '../src/core/persistence/memory-mutations.ts';
@@ -305,6 +306,9 @@ for (const backend of testBackends()) {
         committed: 0, skipped: 1, pages: [{ status: 'skipped', reason: 'revision_conflict', page_outcome: null }],
       });
       expect(await active(db)).toEqual(before);
+      // The winning entry's fact stays active and the stale entry planted no outcome.
+      expect((await active(db)).map(r => r.fact)).toContain('Alice Example lives in Oslo');
+      expect((await active(db)).map(r => r.fact)).not.toContain('Alice Example lives in Paris');
       expect((await active(db)).map(r => r.fact)).not.toContain('EXTRACTION_NOT_APPLICABLE');
     }, { databaseUrl });
   }, 120_000);
@@ -537,6 +541,94 @@ for (const backend of testBackends()) {
       }, writeThrough);
     }, 120_000);
   }
+
+  test(`${backend}: a supersession and reconciles on a second connection contend safely; the Markdown and the database agree`, async () => {
+    await withFence(async (db, peer, file, [id, second]) => {
+      const reconciles: ExtractFactsResult[] = [];
+      const reconcileLoop = async () => { for (let i = 0; i < 6; i++) reconciles.push(await runExtractFacts(peer, { slugs: [PERSON] })); };
+      const [result] = await Promise.all([forgetFactInFence(db, id, { supersededBy: { ...winner.supersededBy, factId: second } }), reconcileLoop()]);
+      expect(result).toMatchObject({ ok: true, path: 'fence' });
+      expect(reconciles).toHaveLength(6);
+      for (const run of reconciles) {
+        expect(run.pagesFailed).toBe(0);
+        expect(run.warnings.filter(w => /55P03|40P01|deadlock|lock_not_available/i.test(w))).toEqual([]);
+      }
+      const rowOne = await db.executeRaw(`SELECT expired_at IS NOT NULL AS expired, superseded_by::int AS superseded_by FROM facts
+        WHERE source_markdown_slug=$1 AND row_num=1`, [PERSON]);
+      expect(rowOne).toEqual([{ expired: true, superseded_by: second }]);
+      const body = readFileSync(file, 'utf8');
+      expectStrike(body);
+      await expectExpiry(db);
+      await runExtractFacts(peer, { slugs: [PERSON] });
+      await expectExpiry(db);
+      // The Markdown is the parent: a brain rebuilt from the file alone carries the same expiry.
+      const fresh = await isolatedSharedSkillsEngine(databaseUrl);
+      try {
+        await indexFence(fresh.engine, body);
+        await expectExpiry(fresh.engine);
+      } finally { await fresh.close(); }
+    });
+  }, 120_000);
+
+  test(`${backend}: forget takes no page guard after its expiry and holds no transaction while it waits for the page lock`, async () => {
+    await withFence(async (db, peer, file, [id, second]) => {
+      const expiredIn = async (engine: BrainEngine) => (await engine.executeRaw<{ expired: boolean }>(
+        'SELECT expired_at IS NOT NULL AS expired FROM facts WHERE id=$1', [id]))[0]?.expired === true;
+      // forget takes the source filesystem lease just before it waits for the page lock.
+      const leased = async (engine: BrainEngine) => (await engine.executeRaw(
+        `SELECT 1 FROM gbrain_cycle_locks WHERE id LIKE 'gbrain-fs:%' AND ttl_expires_at > now()`)).length > 0;
+      const held = await acquirePageLock(PERSON, { timeoutMs: 5_000 });
+      expect(held).not.toBeNull();
+      let pending!: Promise<ForgetFactResult>;
+      let settled = false;
+      const start = () => {
+        pending = forgetFactInFence(db, id, { supersededBy: { ...winner.supersededBy, factId: second } });
+        void pending.then(() => { settled = true; }, () => { settled = true; });
+      };
+      try {
+        if (backend === 'postgres') {
+          // A second connection takes the page guard first, as reconciliation does (guard, then fact rows). The expiry
+          // still commits, so forget's expiry transaction never asks for the guard after it locks the row.
+          await peer.transaction(async tx => {
+            await tx.executeRaw("SET LOCAL lock_timeout = '2s'");
+            await tx.lockPageKeys([{ sourceId: 'default', slug: PERSON }]);
+            start();
+            await waitFor(() => expiredIn(tx), { timeoutMs: 15_000, label: 'expiry committed while another connection holds the page guard' });
+            await waitFor(() => leased(tx), { timeoutMs: 15_000, label: 'forget holds the source lease and waits for the page lock' });
+            // While forget waits for the page lock, no other connection holds a lock on the fact rows or the page guards.
+            const until = Date.now() + 1_500;
+            do {
+              const locks = await tx.executeRaw(`SELECT l.locktype, l.mode FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+                WHERE a.datname = current_database() AND l.pid <> pg_backend_pid() AND l.granted
+                  AND l.relation IN ('facts'::regclass, 'page_write_guards'::regclass)`);
+              expect(locks).toEqual([]);
+            } while (Date.now() < until);
+            await tx.executeRaw('SELECT id FROM facts WHERE id=$1 FOR UPDATE', [id]);
+          });
+        } else {
+          start();
+          await waitFor(() => expiredIn(peer), { timeoutMs: 15_000, label: 'expiry committed' });
+          await waitFor(() => leased(peer), { timeoutMs: 15_000, label: 'forget holds the source lease and waits for the page lock' });
+          // PGLite has one connection: a transaction forget left open while it waits for the page lock would stall this one.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const stalled = new Promise<'stalled'>(resolve => { timer = setTimeout(() => resolve('stalled'), 10_000); });
+          const locked = peer.transaction(async tx => {
+            await tx.lockPageKeys([{ sourceId: 'default', slug: PERSON }]);
+            await tx.executeRaw('SELECT id FROM facts WHERE id=$1 FOR UPDATE', [id]);
+            return 'locked' as const;
+          });
+          expect(await Promise.race([locked, stalled])).toBe('locked');
+          clearTimeout(timer);
+        }
+        expect(settled).toBe(false);
+      } finally { await held!.release(); }
+      expect(await pending).toMatchObject({ ok: true, path: 'fence' });
+      expectStrike(readFileSync(file, 'utf8'));
+      await expectExpiry(db);
+      await runExtractFacts(peer, { slugs: [PERSON] });
+      await expectExpiry(db);
+    });
+  }, 120_000);
 
   test(`${backend}: uninterrupted scope check, supersession, retirement and withdrawal`, async () => {
     await withFence(async (db, _, file, [id, second, third]) => {
