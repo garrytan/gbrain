@@ -195,6 +195,7 @@ test/engine-parity/c1-carry-caller-page-reads.test.ts
 test/engine-parity/c1-carry-caller-vector-search.test.ts
 test/engine-parity/c1-carry-code-ref-savepoint.test.ts
 test/engine-parity/c1-carry-code-ref-streamed.slow.test.ts
+test/engine-parity/c1-carry-connector-stopped.test.ts
 test/engine-parity/c1-carry-covered-sources.test.ts
 test/engine-parity/c1-carry-cross-entity-duplicate.test.ts
 test/engine-parity/c1-carry-dedupe.test.ts

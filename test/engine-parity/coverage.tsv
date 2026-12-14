@@ -945,7 +945,7 @@ readSharedSourceRows	shared_sources_direct	yes	2	no	yes	yes	serves
 listMemberSourceRows	handover_reads_direct	yes	1	no	yes	yes	serves
 listHandoverReaderPages	handover_reads_direct	yes	2	no	yes	yes	serves
 readAccessGroups	access_groups_direct	yes	2	no	yes	yes	serves
-readRetainedSources	retained_sources_direct	yes	4	no	yes	yes	serves
+readRetainedSources	retained_sources_direct	yes	7	no	yes	yes	serves
 listAccessGroupMemberships	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listAccessMemberStatuses	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
@@ -1421,9 +1421,9 @@ readPageOrigin	write_guards	no	0	no	-	-	-
 sealImportedPage	write_guards	yes	1	no	yes	yes	serves
 readPageIndexingState	write_guards	no	0	no	-	-	-
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
-listSourceRecords	cli_reads_import	yes	6	no	yes	yes	serves
+listSourceRecords	cli_reads_import	yes	9	no	yes	yes	serves
 readGuestSourceRow	cli_reads_import	yes	1	no	yes	yes	serves
-readSourceIncarnation	cli_reads_import	yes	8	no	yes	yes	serves
+readSourceIncarnation	cli_reads_import	yes	11	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	yes	1	no	yes	yes	serves
 listGuestSourceIds	cli_reads_import	yes	2	no	yes	yes	serves
 readPageTrustRows	cli_reads_import	yes	6	no	yes	yes	serves

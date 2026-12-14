@@ -12,9 +12,8 @@
  *    doctor's status, message and details are the same literal on every arm.
  *  - Regression: on Rust the observation read its source through `executeRaw` (sync-upstream.ts:75), which refused;
  *    the catch swallowed it, so `sources.upstream_*` stayed NULL and doctor said "upstream unknown (never checked)".
- *  - Rust end: the sync case checks the recorded observation and the doctor result on every arm, then ends on the
- *    typed refusals swallowed on the way (endOn, SYNC_REFUSALS): doctor's stopped-connector read, once per doctor
- *    call. The observation itself must not be among them.
+ *  - Rust end: both cases are compared, and no typed refusal may be swallowed on the way (doctor's stopped-connector
+ *    read reads typed source rows since item 0d8, so a git source like this one sends no connector state read).
  *  - Why existing coverage misses it: test/sync-upstream-empty-fetch-head-9933.test.ts runs on PGLite only, and the
  *    typed members writeSourceUpstreamObservation and getSource are compared elsewhere without this caller.
  *  - Seam: none. Real engines, a real bare remote, real fetches.
@@ -101,37 +100,6 @@ function strict(engine: BrainEngine, errors: Refusal[]): BrainEngine {
   return wrap(engine);
 }
 
-/** Refusals a sync case checked (the exact list) before it rethrew one; see guarded. */
-const checked = new WeakSet<object>();
-
-/** A sync case's body: a typed refusal that escapes before the case checked where the sync stopped fails as an ordinary failure. */
-async function guarded<T>(run: () => Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing' && !checked.has(error as object)) {
-      throw new Error(`a typed refusal escaped before the case checked where the sync stopped: ${(error as Error).message}`);
-    }
-    throw error;
-  }
-}
-
-/** `result` when no caller swallowed a typed refusal, else the first of them; the refusals must be exactly `expected`. */
-function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
-  if (errors.length === 0) return result;
-  expect(errors.map(e => e.at)).toEqual(expected);
-  checked.add(errors[0]!.error as object);
-  throw errors[0]!.error;
-}
-
-/**
- * doctor sync_freshness's stopped-connector read (persistence/connector-status.ts readConnectorLastError, raw SQL),
- * which the check swallows (extraction-sync.ts stoppedConnectorIssues(...).catch): on Rust a Google or GitHub
- * connector source is never reported STOPPED there. A git source like this one has no connector state either way.
- */
-const CONNECTOR = 'executeRaw: SELECT incarnation::text,EXISTS (SELECT 1 FROM p';
-const SYNC_REFUSALS = [CONNECTOR, CONNECTOR];
-
 /**
  * The stored observation, with the check time as an age bucket (fresh when under an hour old) and the commit as
  * 'upstream' when it is the clone's fetched upstream (each arm makes its own commits, so the hashes differ by arm).
@@ -156,7 +124,7 @@ async function sync(engine: BrainEngine, id: string) {
 }
 
 describe('c1 carry: the upstream observation of a sync', () => {
-  parityTest('a sync records the upstream it fetched and doctor reads it as behind, then fresh', { methods: ['readSourceIdAndPath', 'insertPathSource', 'updateSourceConfig', 'getSource', 'writeSourceUpstreamObservation', 'readDoctorSources'], timeout: 120000 }, async (raw, backend) => guarded(async () => {
+  parityTest('a sync records the upstream it fetched and doctor reads it as behind, then fresh', { methods: ['readSourceIdAndPath', 'insertPathSource', 'updateSourceConfig', 'getSource', 'writeSourceUpstreamObservation', 'readDoctorSources'], timeout: 120000 }, async (raw, backend) => {
     const errors: Refusal[] = [];
     const engine = strict(raw, errors);
     const { work, upstream } = fetchedClone(`sync-${backend}`);
@@ -177,8 +145,9 @@ describe('c1 carry: the upstream observation of a sync', () => {
       details: { unchanged_count: 0, synced_recently_count: 1, stale_count: 0, upstream_behind_count: 1 } });
     expect(result.caughtUp.doctor).toEqual({ status: 'ok', message: 'All 1 federated source(s) synced recently',
       details: { unchanged_count: 0, synced_recently_count: 1, stale_count: 0 } });
-    return endOn(errors, SYNC_REFUSALS, result);
-  }));
+    expect(errors.map(e => e.at)).toEqual([]);
+    return result;
+  });
 
   parityTest('a direct observation skips an unknown source and a checkout without upstream, and never moves the check time back', { methods: ['readSourceIdAndPath', 'insertPathSource', 'getSource', 'writeSourceUpstreamObservation', 'readDoctorSources'], timeout: 60000 }, async (raw, backend) => {
     const errors: Refusal[] = [];
@@ -221,11 +190,9 @@ describe('c1 carry: the upstream observation of a sync', () => {
   });
 });
 
-// Carry alone: the direct case is compared. The sync case checks on Rust that both syncs recorded the upstream they
-// saw and that doctor reads it as on PGLite, then ends on the refusals in SYNC_REFUSALS (doctor's connector read).
-// An observation that starts refusing on Rust again, or a sync that runs clean, changes this pin.
-test('the Rust arm compares the direct case and stops the sync case where its comment names', () => {
+// Carry alone: both cases are compared. An observation or a doctor read that starts refusing on Rust again fails a case.
+test('the Rust arm compares both upstream-observation cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-upstream-observation.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });

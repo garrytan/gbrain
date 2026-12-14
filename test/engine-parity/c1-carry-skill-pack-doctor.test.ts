@@ -10,10 +10,8 @@
  *  - Regression: on Rust the adopted-pack read (shared-skills/adopted-packs.ts adoptedSkillPackSourceIds) was raw
  *    SQL and refused; readOnlyCatalogPackSourceIds caught it, judged the catalog as a git source (never synced, warn)
  *    and appended "read-only skill-pack exemption unavailable (...)" to the message and details.
- *  - Rust end: the reader case is compared. The doctor case checks the doctor text on every arm, then ends on the
- *    refusals doctor swallowed on the way (endOn, DOCTOR_REFUSALS): on Rust the stopped-connector read
- *    (persistence/connector-status.ts readConnectorLastError, raw SQL) still refuses (item 0d8). The adopted-pack read
- *    must not be among them.
+ *  - Rust end: both cases are compared, and no typed refusal may be swallowed on the way (the stopped-connector read
+ *    reads typed source rows since item 0d8, so these git sources send no connector state read).
  *  - Why existing coverage misses it: test/doctor-sync-freshness-skill-pack-6076.test.ts runs on PGLite and Postgres
  *    only, and test/engine-parity/part6-sources-proof.test.ts compares the typed member without doctor.
  *  - Seam: none. Real engines; the pack rows are written through each backend's own fixture boundary.
@@ -71,13 +69,6 @@ function strict(engine: BrainEngine, errors: Refusal[]): BrainEngine {
   return wrap(engine);
 }
 
-/**
- * doctor sync_freshness's stopped-connector read (persistence/connector-status.ts readConnectorLastError, raw SQL),
- * which the check swallows: on Rust it refuses once per doctor call (item 0d8). These sources have no connector state.
- */
-const CONNECTOR = 'executeRaw: SELECT incarnation::text,EXISTS (SELECT 1 FROM p';
-const DOCTOR_REFUSALS = [CONNECTOR, CONNECTOR];
-
 /** A pack with one head for the source's current incarnation, written through the backend's own fixture boundary. */
 async function adoptPack(engine: BrainEngine, backend: string, sourceId: string, n: number, deleted: boolean): Promise<void> {
   const packId = `pack-${n}`;
@@ -119,29 +110,6 @@ async function twoPacks(raw: BrainEngine, engine: BrainEngine, backend: string):
   await adoptPack(raw, backend, 'retired', 2, true);
 }
 
-/** Refusals a case checked (the exact list) before it rethrew one; see guarded. */
-const checked = new WeakSet<object>();
-
-/** A doctor case's body: a typed refusal that escapes before the case checked where doctor stopped fails as an ordinary failure. */
-async function guarded<T>(run: () => Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (error) {
-    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing' && !checked.has(error as object)) {
-      throw new Error(`a typed refusal escaped before the case checked where doctor stopped: ${(error as Error).message}`);
-    }
-    throw error;
-  }
-}
-
-/** `result` when no caller swallowed a typed refusal, else the first of them; the refusals must be exactly `expected`. */
-function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
-  if (errors.length === 0) return result;
-  expect(errors.map(e => e.at)).toEqual(expected);
-  checked.add(errors[0]!.error as object);
-  throw errors[0]!.error;
-}
-
 describe('c1 carry: doctor sync_freshness and an adopted skill pack', () => {
   parityTest('the adopted-pack reader counts a pack with a live head and not one whose only head is deleted', { methods: ['listAdoptedSkillPackSourceIds'], timeout: 60000 }, async (raw, backend) => {
     const errors: Refusal[] = [];
@@ -153,7 +121,7 @@ describe('c1 carry: doctor sync_freshness and an adopted skill pack', () => {
     return { adopted };
   });
 
-  parityTest('doctor counts an adopted catalog pack as read-only and judges a pack with only a deleted head as never synced', { methods: ['listAdoptedSkillPackSourceIds', 'readDoctorSources'], timeout: 60000 }, async (raw, backend) => guarded(async () => {
+  parityTest('doctor counts an adopted catalog pack as read-only and judges a pack with only a deleted head as never synced', { methods: ['listAdoptedSkillPackSourceIds', 'readDoctorSources'], timeout: 60000 }, async (raw, backend) => {
     const errors: Refusal[] = [];
     const engine = strict(raw, errors);
     await twoPacks(raw, engine, backend);
@@ -172,15 +140,14 @@ describe('c1 carry: doctor sync_freshness and an adopted skill pack', () => {
         counts: { code: 'sync_no_successful_sync', no_successful_sync: undefined, read_only_pack_count: 1, stale_count: 1, synced_recently_count: 0, unchanged_count: 0 },
         unsynced: 1 });
     expect(JSON.stringify(result)).not.toContain('exemption unavailable');
-    return endOn(errors, DOCTOR_REFUSALS, result);
-  }));
+    expect(errors.map(e => e.at)).toEqual([]);
+    return result;
+  });
 });
 
-// Carry alone: the reader case is compared. The doctor case checks on Rust the same doctor text as on PGLite, then ends
-// on the refusals in DOCTOR_REFUSALS (the stopped-connector read, item 0d8). A Rust adopted-pack read that refuses
-// again fails both cases; a doctor that runs clean moves this pin to two compared.
-test('the Rust arm compares the reader case and stops the doctor case where its comment names', () => {
+// Carry alone: both cases are compared. An adopted-pack or doctor read that starts refusing on Rust again fails a case.
+test('the Rust arm compares both skill-pack doctor cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-skill-pack-doctor.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
 });

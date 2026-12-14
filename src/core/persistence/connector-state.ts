@@ -17,6 +17,7 @@ import type { BrainEngine } from '../engine.ts';
 import { digest } from './digest.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { assertNever } from '../types.ts';
+import { connectorRows, type ConnectorExec } from '../engine-sql/managed-connector-statements.ts';
 
 export const CONNECTOR_STATE_OP = 'managed-connector-state';
 
@@ -118,9 +119,9 @@ export function connectorStateKey(sourceId: string, incarnation: string): string
   return digest({ sourceId, incarnation });
 }
 
-export async function readManagedConnectorState(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string, incarnation: string): Promise<ConnectorState> {
-  const [row] = await engine.executeRaw<{ completed_keys: ConnectorState[] }>(
-    'SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [CONNECTOR_STATE_OP, connectorStateKey(sourceId, incarnation)]);
+/** The source incarnation's connector state; the named statement connector_state_row, which a Rust brain answers by name. */
+export async function readManagedConnectorState(engine: ConnectorExec, sourceId: string, incarnation: string): Promise<ConnectorState> {
+  const [row] = await connectorRows<{ completed_keys: ConnectorState[] }>(engine, 'connector_state_row', [CONNECTOR_STATE_OP, connectorStateKey(sourceId, incarnation)]);
   const stored = row?.completed_keys?.[0];
   return stored?.version === 1 ? { ...emptyConnectorState(), ...stored } : emptyConnectorState();
 }
