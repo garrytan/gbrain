@@ -26,7 +26,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import {
   assertProofBaselineHeld, buildCoverage, COVERAGE_FILE, FAMILIES, interfaceMethods, parityDeclarations, parseProofBaseline,
-  proofBaselineLosses, readProofBaseline, renderProofBaseline, type ParityDeclaration,
+  PROOF_BASELINE_FILE, proofBaselineLosses, readProofBaseline, renderProofBaseline, type ParityDeclaration,
 } from './coverage.ts';
 import { DOCTOR_MEMBERS } from '../../src/core/rust-engine/members/doctor.ts';
 import { armCapabilities, isCapabilityRefusal, missingCapability, PARITY_ARMS } from './arm-capabilities.ts';
@@ -36,6 +36,13 @@ function withoutMember(member: string): ParityDeclaration[] {
   return parityDeclarations()
     .map((decl) => ({ ...decl, methods: decl.methods.filter((m) => m !== member) }))
     .filter((decl) => decl.methods.length > 0);
+}
+
+/** The checks the committed baseline must pass at every head. */
+function committedBaselineGate(report: ReturnType<typeof buildCoverage>, baseline: ReturnType<typeof readProofBaseline>): void {
+  expect(() => assertProofBaselineHeld(report, baseline)).not.toThrow();
+  expect(baseline.members).toContain('getCalibrationCurve');
+  expect(baseline.members.length).toBeGreaterThanOrEqual(971);
 }
 
 describe('served-proof baseline: a served member cannot lose its last parity case quietly', () => {
@@ -55,11 +62,20 @@ describe('served-proof baseline: a served member cannot lose its last parity cas
   });
 
   test('the committed baseline holds at this head and lists every member covered when it was cut', () => {
-    const report = buildCoverage();
-    const baseline = readProofBaseline();
-    expect(() => assertProofBaselineHeld(report, baseline)).not.toThrow();
-    expect(baseline.members).toContain('getCalibrationCurve');
-    expect(baseline.members.length).toBeGreaterThanOrEqual(971);
+    committedBaselineGate(buildCoverage(), readProofBaseline());
+  });
+
+  test('a documented removal (delete the line, add "-<member><TAB><reason>") passes the whole gate', () => {
+    const committed = readFileSync(PROOF_BASELINE_FILE, 'utf8');
+    expect(committed.split('\n')).toContain('getScorecard');
+    const text = `${committed.split('\n').filter((line) => line !== 'getScorecard').join('\n')}-getScorecard\tmoved to e2e\n`;
+    const baseline = parseProofBaseline(text);
+    expect(baseline.members).not.toContain('getScorecard');
+    expect(baseline.removed.get('getScorecard')).toBe('moved to e2e');
+    const report = buildCoverage(undefined, withoutMember('getScorecard'));
+    expect(report.covered).not.toContain('getScorecard');
+    expect(() => renderProofBaseline(report, baseline)).not.toThrow();
+    committedBaselineGate(report, baseline);
   });
 
   test('the only exits: a removal line with a reason, or the member leaving BrainEngine', () => {
