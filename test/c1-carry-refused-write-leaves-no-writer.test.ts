@@ -19,7 +19,7 @@
  * with no addon fails the run.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -34,9 +34,15 @@ import { withEnv } from './helpers/with-env.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { randomUUID } from 'node:crypto';
 import { joinBrain } from '../src/core/shared-skills/membership.ts';
-import { verifyLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
+import { readLocalWriter, verifyLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../src/core/persistence/identity.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { startDelegatedSync } from '../src/core/serve-sync-runner.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { authorizeReconcileGrant } from '../src/core/persistence/reconcile.ts';
+import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
+import { managedSyncAuthority } from '../src/core/persistence/sync-authority.ts';
+import { maintenanceAttribution } from '../src/core/persistence/attribution.ts';
+import { runImport } from '../src/commands/import.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
@@ -108,24 +114,43 @@ describe('LW-1: a refused CLI write leaves no local writer behind', () => {
 
     // EMBER-c1-083 B: list and revoke run on the served typed members (listLocalWriters, revokeLocalWriterRow).
     withAddon('auth local-writer list and revoke run on the Rust brain, and a revoked writer is never replaced', async () => {
-      const list = async () => {
-        const out = await cli(['auth', 'local-writer', 'list', '--json']);
-        expect({ code: out.code, err: out.code === 0 ? '' : out.stderr }).toEqual({ code: 0, err: '' });
-        return json(out.stdout) as { writers: Array<{ id: string; lane: string; revoked_at: string | null }>; next: string | null };
-      };
-      expect(await list()).toEqual({ writers: [], next: null });
-      const register = await cli(['auth', 'local-writer', 'register', 'cli', '--json']);
-      expect({ code: register.code, err: register.code === 0 ? '' : register.stderr }).toEqual({ code: 0, err: '' });
-      const { id } = json(register.stdout) as { id: string };
-      const listed = await list();
-      expect(listed.writers.map(w => ({ id: w.id, lane: w.lane, revoked: w.revoked_at !== null }))).toEqual([{ id, lane: 'cli', revoked: false }]);
-      expect(listed.next).toBeNull();
-      const revoke = await cli(['auth', 'local-writer', 'revoke', id, '--json']);
-      expect({ code: revoke.code, err: revoke.code === 0 ? '' : revoke.stderr }).toEqual({ code: 0, err: '' });
-      expect(json(revoke.stdout)).toEqual({ id, revoked: true });
-      const again = await cli(['auth', 'local-writer', 'register', 'cli', '--json']);
-      expect({ code: again.code, denied: again.stderr.includes('permission_denied') }).toEqual({ code: 1, denied: true });
-      expect((await list()).writers.map(w => ({ id: w.id, revoked: w.revoked_at !== null }))).toEqual([{ id, revoked: true }]);
+      // A fresh brain: the refused put above leaves a credential file with no row, which a new process refuses (1a below).
+      const own = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-list-'));
+      const saved = home;
+      home = own;
+      try {
+        const init = await cli(['init', '--rust', '--non-interactive', '--json']);
+        expect({ code: init.code, err: init.code === 0 ? '' : init.stderr }).toEqual({ code: 0, err: '' });
+        const list = async () => {
+          const out = await cli(['auth', 'local-writer', 'list', '--json']);
+          expect({ code: out.code, err: out.code === 0 ? '' : out.stderr }).toEqual({ code: 0, err: '' });
+          return json(out.stdout) as { writers: Array<{ id: string; lane: string; revoked_at: string | null }>; next: string | null };
+        };
+        expect(await list()).toEqual({ writers: [], next: null });
+        const register = await cli(['auth', 'local-writer', 'register', 'cli', '--json']);
+        expect({ code: register.code, err: register.code === 0 ? '' : register.stderr }).toEqual({ code: 0, err: '' });
+        const { id } = json(register.stdout) as { id: string };
+        const listed = await list();
+        expect(listed.writers.map(w => ({ id: w.id, lane: w.lane, revoked: w.revoked_at !== null }))).toEqual([{ id, lane: 'cli', revoked: false }]);
+        expect(listed.next).toBeNull();
+        const revoke = await cli(['auth', 'local-writer', 'revoke', id, '--json']);
+        expect({ code: revoke.code, err: revoke.code === 0 ? '' : revoke.stderr }).toEqual({ code: 0, err: '' });
+        expect(json(revoke.stdout)).toEqual({ id, revoked: true });
+        const again = await cli(['auth', 'local-writer', 'register', 'cli', '--json']);
+        expect({ code: again.code, denied: again.stderr.includes('permission_denied') }).toEqual({ code: 1, denied: true });
+        expect((await list()).writers.map(w => ({ id: w.id, revoked: w.revoked_at !== null }))).toEqual([{ id, revoked: true }]);
+      } finally { home = saved; rmSync(own, { recursive: true, force: true }); }
+    }, 120_000);
+
+    // EMBER-c1-085 1a: the refused put above left a credential file and no row. A new process reads that as master reads a
+    // restored brain whose row is gone: plain register refuses permission_denied with master's text and stores nothing.
+    // --replace is a precondition, not the claim: it still needs raw SQL on carry (rotateLocalWriter) and refuses.
+    withAddon('after a refused put, a new process refuses plain register as master refuses a deleted row, and stores nothing', async () => {
+      const plain = await cli(['auth', 'local-writer', 'register', 'cli', '--json']);
+      expect({ code: plain.code, denied: plain.stderr.includes('Error [permission_denied]: Local writer registration is unavailable or revoked.') }).toEqual({ code: 1, denied: true });
+      const replace = await cli(['auth', 'local-writer', 'register', 'cli', '--replace', '--json']);
+      expect({ code: replace.code, refused: replace.stderr.includes('engine_capability_missing') }).toEqual({ code: 1, refused: true });
+      expect(await localWriterIds()).toEqual([]);
     }, 120_000);
 
     // Review round 2: the Rust transaction clone must find the pending registration its engine recorded. join_brain still
@@ -275,6 +300,123 @@ describe('LW-1: a refused CLI write leaves no local writer behind', () => {
       } finally { await disposePersistenceConsumer(fresh.engine); await fresh.close(); rmSync(home, { recursive: true, force: true }); }
     }, 120_000);
 
+    // EMBER-c1-085 1b: after a refused first write, the two readers that read the writer row directly (authorizeSkillRead,
+    // authorizeReconcileGrant) answer as master answers a brain whose row is stored, and register nothing.
+    const afterFirstWrite = async <T,>(refused: boolean, lane: 'cli' | 'stdio', read: (engine: BrainEngine) => Promise<T>) => {
+      const fresh = await open();
+      const own = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-1b-'));
+      try {
+        return await withEnv({ GBRAIN_HOME: own, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+          const engine = refused ? refusingStore(fresh.engine, sql => sql.includes(REQUEST_INSERT)) : fresh.engine;
+          if (lane === 'stdio') {
+            const put = await dispatchToolCall(engine, 'put_page', { slug: 'notes/first', content: PAGE }, { remote: true, transport: 'stdio', sourceId: 'default' });
+            expect(put.isError ? JSON.parse(put.content[0]!.text).code : 'ok').toBe(refused ? 'engine_capability_missing' : 'ok');
+          } else if (refused) {
+            await expect(operationsByName['put_page']!.handler(sqlCtx(engine), { slug: 'notes/first', content: PAGE })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+          } else await operationsByName['put_page']!.handler(sqlCtx(engine), { slug: 'notes/first', content: PAGE });
+          const result = await read(fresh.engine);
+          const writers = (await fresh.engine.listLocalWriters({ before: null, limit: 100 })).map(w => w.lane);
+          const [{ incarnation }] = await fresh.engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', ['default']);
+          return { result, writers, incarnation };
+        });
+      } finally { await disposePersistenceConsumer(fresh.engine); await fresh.close(); rmSync(own, { recursive: true, force: true }); }
+    };
+
+    test('after a refused first stdio write, a stdio skill read answers as it does with the writer row stored', async () => {
+      const listSkills = async (engine: BrainEngine) => {
+        await engine.setConfig('mcp.publish_skills', 'true');
+        const out = await dispatchToolCall(engine, 'list_skills', { schema_version: 2 }, { remote: true, transport: 'stdio', sourceId: 'default' });
+        // The version 2 catalog reads through authorizeSkillRead (shared-skills/catalog.ts catalogRead); brain id and view token differ per brain.
+        const body = JSON.parse(out.content[0]!.text);
+        return { isError: out.isError === true, body: { ...body, ...(out.isError ? {} : { brain_id: typeof body.brain_id, view_token: typeof body.view_token }) } };
+      };
+      const stored = await afterFirstWrite(false, 'stdio', listSkills);
+      expect({ isError: stored.result.isError, writers: stored.writers }).toEqual({ isError: false, writers: ['stdio'] });
+      const refused = await afterFirstWrite(true, 'stdio', listSkills);
+      expect(refused.writers).toEqual([]);
+      expect(refused.result).toEqual(stored.result);
+    }, 120_000);
+
+    test('after a refused first CLI write, the reconcile grant check answers as it does with the writer row stored', async () => {
+      const grant = async (engine: BrainEngine) => withVerifiedLocalRegistration(engine, await readLocalWriter(engine, 'cli'),
+        () => authorizeReconcileGrant(engine, 'default', 'notes/first'));
+      const stored = await afterFirstWrite(false, 'cli', grant);
+      expect(stored.writers).toEqual(['cli']);
+      expect(stored.result).toEqual({ sourceId: 'default', slug: 'notes/first', incarnation: stored.incarnation });
+      const refused = await afterFirstWrite(true, 'cli', grant);
+      expect(refused.writers).toEqual([]);
+      expect(refused.result).toEqual({ sourceId: 'default', slug: 'notes/first', incarnation: refused.incarnation });
+    }, 120_000);
+
+    // EMBER-c1-085 1c: lockTopologyPrincipal reads the administering writer FOR SHARE. After a refused first write that
+    // writer is pending; the lifecycle transaction stores it first, as master found it stored, instead of reading it as revoked.
+    test('after a refused first CLI write, a source lifecycle change commits and stores the writer, as with the row stored', async () => {
+      const add = (engine: BrainEngine) => runManagedSourceLifecycle(engine, { operation: 'add', sourceId: 'lw1-probe', path: mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-src-')) });
+      for (const refused of [false, true]) {
+        const out = await afterFirstWrite(refused, 'cli', add);
+        expect({ refused, state: (out.result as { state?: string }).state, writers: out.writers }).toEqual({ refused, state: 'committed', writers: ['cli'] });
+      }
+    }, 120_000);
+
+    // EMBER-c1-085 1c: the first managed-sync cursor commits in its own transaction before any entry admission
+    // (sync-run.ts saveCursor), so the writer it names is stored when its authority is taken, as master found it stored.
+    test('after a refused first CLI write, managed-sync authority under that verified writer stores it, as with the row stored', async () => {
+      const authority = async (engine: BrainEngine) => {
+        const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1', ['default']);
+        const local = await readLocalWriter(engine, 'cli');
+        const { writer } = await withVerifiedLocalRegistration(engine, local, () => managedSyncAuthority(engine, 'default', incarnation, '/var/tmp'));
+        return writer.principal.id === local.id;
+      };
+      for (const refused of [false, true]) {
+        const out = await afterFirstWrite(refused, 'cli', authority);
+        expect({ refused, namesLocal: out.result, writers: out.writers }).toEqual({ refused, namesLocal: true, writers: ['cli'] });
+      }
+    }, 120_000);
+
+    // EMBER-c1-085 1c: maintenance attribution in the same process names the pending CLI writer, as master names the stored one.
+    test('after a refused first CLI write, maintenance attribution in the same process names the CLI writer, as with the row stored', async () => {
+      const attribution = async (engine: BrainEngine) => {
+        const { id } = await readLocalWriter(engine, 'cli');
+        return JSON.parse(JSON.stringify(await maintenanceAttribution(engine)).replaceAll(id, '<writer>'));
+      };
+      const stored = await afterFirstWrite(false, 'cli', attribution);
+      expect(JSON.stringify(stored.result)).toContain('<writer>');
+      const refused = await afterFirstWrite(true, 'cli', attribution);
+      expect({ result: refused.result, writers: refused.writers }).toEqual({ result: stored.result, writers: [] });
+    }, 120_000);
+
+    // EMBER-c1-085 1d (3153dbf484 = A): import commits each file on its own, as master does on every engine. A store refusal
+    // on the second file is reported, the page already written stays, no writer is registered, and a rerun completes.
+    test('a store refusal mid-import is reported, keeps the page already written, registers no writer, and a rerun completes', async () => {
+      const fresh = await open();
+      const own = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-import-'));
+      try {
+        await withEnv({ GBRAIN_HOME: own, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+          const input = join(own, 'in'); mkdirSync(input);
+          for (const n of ['a', 'b', 'c']) writeFileSync(join(input, `${n}.md`), PAGE.replace('Refused note', `Import ${n}`));
+          let puts = 0;
+          const refusing = new Proxy(fresh.engine, { get(target, key) {
+            if (key === 'putPage') return (...args: unknown[]) => ++puts === 2 ? Promise.reject(capabilityMissing('raw_sql', 'putPage'))
+              : (target.putPage as (...a: unknown[]) => Promise<unknown>)(...args);
+            if (key === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>, ...rest: unknown[]) =>
+              (target.transaction as (...a: unknown[]) => Promise<unknown>)((tx: BrainEngine) => fn(new Proxy(tx, { get(t, k) {
+                if (k === 'putPage') return (...args: unknown[]) => ++puts === 2 ? Promise.reject(capabilityMissing('raw_sql', 'putPage'))
+                  : (t.putPage as (...a: unknown[]) => Promise<unknown>)(...args);
+                const value = Reflect.get(t, k); return typeof value === 'function' ? value.bind(t) : value;
+              } })), ...rest);
+            const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
+          } }) as unknown as BrainEngine;
+          const pages = async () => (await fresh.engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE deleted_at IS NULL ORDER BY slug')).map(r => r.slug);
+          await expect(runImport(refusing, [input, '--no-embed', '--workers', '1'], { sourceId: 'default' })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+          expect({ puts, pages: (await pages()).length }).toEqual({ puts: 2, pages: 1 });
+          expect(await fresh.engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+          expect(await runImport(fresh.engine, [input, '--no-embed', '--workers', '1'], { sourceId: 'default' })).toMatchObject({ imported: 2, skipped: 1, errors: 0 });
+          expect(await pages()).toEqual(['a', 'b', 'c']);
+          expect(await fresh.engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+        });
+      } finally { await disposePersistenceConsumer(fresh.engine); await fresh.close(); rmSync(own, { recursive: true, force: true }); }
+    }, 120_000);
+
     test('read-only operations on a fresh brain register nothing', async () => {
       const fresh = await open();
       const freshDir = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-ro-'));
@@ -288,6 +430,60 @@ describe('LW-1: a refused CLI write leaves no local writer behind', () => {
           expect(await fresh.engine.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
         });
       } finally { await disposePersistenceConsumer(fresh.engine); await fresh.close(); rmSync(freshDir, { recursive: true, force: true }); }
+    }, 120_000);
+  });
+
+  // EMBER-c1-085 1a: a credential file with no row and nothing pending in this process is master's refusal, word for word:
+  // the restore case (a row deleted after it was stored), and a refused first write read by a new process.
+  const REOPEN_ARMS: Array<[string, () => Promise<{ engine: BrainEngine; reopen: () => Promise<BrainEngine>; close: () => Promise<void> }>]> = [
+    ['PGLite', async () => {
+      const path = join(mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-file-')), 'brain.pglite');
+      const opened: BrainEngine[] = [];
+      const make = async () => { const e = new PGLiteEngine(); await e.connect({ database_path: path }); await e.initSchema(); opened.push(e); return e as BrainEngine; };
+      const engine = await make();
+      return { engine, reopen: async () => { await disposePersistenceConsumer(engine); await engine.disconnect(); return make(); },
+        close: async () => { for (const e of opened) { await disposePersistenceConsumer(e); await e.disconnect(); } rmSync(join(path, '..'), { recursive: true, force: true }); } };
+    }],
+    ...(process.env.DATABASE_URL ? [['Postgres', async () => {
+      const iso = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+      const opened: BrainEngine[] = [];
+      return { engine: iso.engine as BrainEngine, reopen: async () => {
+        const { PostgresEngine } = await import('../src/core/postgres-engine.ts');
+        const e = new PostgresEngine(); await e.connect({ database_url: iso.databaseUrl, poolSize: 2 }); opened.push(e); return e as BrainEngine;
+      }, close: async () => { for (const e of opened) { await disposePersistenceConsumer(e); await e.disconnect(); } await disposePersistenceConsumer(iso.engine); await iso.close(); } };
+    }] as [string, () => Promise<{ engine: BrainEngine; reopen: () => Promise<BrainEngine>; close: () => Promise<void> }>]] : []),
+  ];
+  const MASTER_DENIAL = (id: string) => ({ code: 'permission_denied', message: 'Local writer registration is unavailable or revoked.',
+    suggestion: `Local cli writer registration ${id} is missing from this brain's database, revoked, or holds a different credential, so this caller is not authorized and nothing ran. Review it with the command in fix; replacing a revoked registration (gbrain auth local-writer register cli --replace with the complete intended grant) is the user's decision.` });
+  const denial = async (run: () => Promise<unknown>) => {
+    const error = await run().then(() => undefined, (e: { code?: string; message?: string; suggestion?: string; fix?: unknown }) => e);
+    return error && { code: error.code, message: error.message, suggestion: error.suggestion, fix: error.fix };
+  };
+  for (const [arm, open] of REOPEN_ARMS) describe(`${arm} brain, a credential file with no writer row (EMBER-c1-085 1a)`, () => {
+    for (const [name, firstWrite] of [
+      ['a stored row deleted afterwards (the restore case)', async (engine: BrainEngine) => {
+        await operationsByName['put_page']!.handler(sqlCtx(engine), { slug: 'notes/stored', content: PAGE });
+        await engine.executeRaw('DELETE FROM persistence_local_writers');
+      }],
+      ['a refused first write', async (engine: BrainEngine) => {
+        await expect(operationsByName['put_page']!.handler(sqlCtx(refusingStore(engine, sql => sql.includes(REQUEST_INSERT))), { slug: 'notes/refused', content: PAGE }))
+          .rejects.toMatchObject({ code: 'engine_capability_missing' });
+      }],
+    ] as Array<[string, (engine: BrainEngine) => Promise<void>]>) test(`${name}, read by a new process, refuses with master's permission_denied`, async () => {
+      const brain = await open();
+      const home = mkdtempSync(join(tmpdir(), 'gbrain-c1-lw1-1a-'));
+      try {
+        await withEnv({ GBRAIN_HOME: home, GBRAIN_BRAIN_ID: 'host', GBRAIN_SOURCE: undefined, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+          await firstWrite(brain.engine);
+          const local = JSON.parse(readFileSync(join(home, '.gbrain', 'persistence', `${await brain.engine.readPersistenceBrainId()}.cli.json`), 'utf8')) as LocalRegistration;
+          const next = await brain.reopen();
+          expect(await next.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+          const stored = await denial(() => verifyLocalWriter(next, local, false, true));
+          expect(stored).toMatchObject(MASTER_DENIAL(local.id));
+          expect(await denial(() => readLocalWriter(next, 'cli'))).toEqual(stored);
+          expect(await next.listLocalWriters({ before: null, limit: 100 })).toEqual([]);
+        });
+      } finally { await brain.close(); rmSync(home, { recursive: true, force: true }); }
     }, 120_000);
   });
 });

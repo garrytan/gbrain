@@ -444,10 +444,7 @@ export async function readLocalWriter(engine: LocalWriterEngine, lane: 'cli' | '
   const path = join(persistenceHome(), `${brain}.${lane}.json`);
   if (!existsSync(path)) throw new OperationError('writer_registration_required', 'This installation has no local writer registration.', 'Register it locally, or use authenticated HTTP access.');
   const local = JSON.parse(readFileSync(path, 'utf8')) as LocalRegistration;
-  const row = await requestMemo(engine, `writer:${local.id}`, () => engine.readLocalWriterRow(local.id));
-  // LW-1: a credential file whose first write was refused has no row and nothing pending; it is no registration yet.
-  if (!row && !pendingFor(engine).has(local.id)) throw new OperationError('writer_registration_required', 'This installation has no local writer registration.', 'Register it locally, or use authenticated HTTP access.');
-  verifiedFromRow(local, row ?? pendingWriterRow(engine, local.id));
+  await verifyLocalWriter(engine, local);
   return local;
 }
 /** `persisted`: a registration another process sent (owner IPC) verifies against a stored row only, never this process's pending one. */
