@@ -792,13 +792,6 @@ More: [docs/designs/BELIEF_LEDGER.md#65-purge-removal-from-active-memory-never-a
 |---|---|---|---|---|---|---|
 | Benchmark rule check unknown op. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
-<a id="body_hidden_citation"></a>
-### body_hidden_citation
-
-| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
-|---|---|---|---|---|---|---|
-| The page cites a page this connection cannot read, so its body text, chunk text and tail digest stay withheld. | A citation bullet quotes a page outside this connection's read scope. Partial reads and digests cannot be cut to hide those citations safely, so the whole partial read is refused instead of leaking the cited text. | Do not retry. Ask the owner to share the cited page, or read the pages this connection can see. | agent | `repeat the read that failed` | 1 | no |
-
 <a id="body_staging_expired"></a>
 ### body_staging_expired
 
@@ -6343,6 +6336,13 @@ Reasons: `shadow_running`, `restart_finished`, `already_seeded`, `reseed_interru
 | A withdrawal mirror of a page stored in segments waits because a gbrain that cannot read its recovery record, and that doctor segmented_storage still warns about, wrote to this brain in the last 7 days; the withdrawal is committed and the canonical file keeps the withdrawn row until the mirror runs. | The mirror's version 2 recovery record names a streamed staging file; a gbrain below the segmented writer floor (v0.60.290.0) misreads it and wedges the worktree, so no record is written while the segmented-storage writer gate sees such a live writer (this host's own pre-upgrade writes, superseded by the upgraded build, do not count). The mirror retries, parks, and runs again by itself once the gate clears. | Only the brain host's operator can resolve this. Tell the user the message and run `gbrain doctor --json` on the brain host. | host_admin | `gbrain doctor --json` | 1 | no |
 
 More: [docs/guides/write-refusals.md#segmented_mirror_writer_gate](../../docs/guides/write-refusals.md#segmented_mirror_writer_gate)
+
+<a id="segmented_page_owner_only"></a>
+### segmented_page_owner_only
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The page is stored in segments, and only the brain owner reads or changes the body of such a page, so this connection is refused whatever the page holds. | A page stored in segments cannot be cut to hide what a reader may not see, and any answer that depends on its text (a refusal that names the hidden part, a length, a digest, a diff) would reveal that text. The refusal is the same for every page stored in segments, so it tells nothing about what the page holds. | Do not retry through this connection. Ask the brain owner to read or change the page, or work on the pages this connection can open in full. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="serve_build_drift"></a>
 ### serve_build_drift
