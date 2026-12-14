@@ -1,6 +1,10 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a record)
 
-TL;DR: `vorflux/c1-journal` is at `ef8e1f9fa370ca8a09f35bacb6663ab5b3058768` (tree 1692a41567). The brief's step list is
+Step 10a update: `vorflux/c1-journal` is now at `2b12ee3fc5acb2758b3aa47275d5ac87ba1d42d0` (tree 89061486d6). Step 10a
+built the held-read pair (readHeldPageRows, readHeldHitRows) on all three engines; see "Step 10a" below. The step 9 text
+that follows is kept as written at ef8e1f9fa3 unless a line says "10a".
+
+TL;DR (step 9): `vorflux/c1-journal` was at `ef8e1f9fa370ca8a09f35bacb6663ab5b3058768` (tree 1692a41567). The brief's step list is
 done (steps 4-8 accepted, -42 to -55). Step 9 changed no source. This file is the merge-readiness record: the part 8 and
 carry merge-tree results with a resolution per conflict, the B1 line count, the Rust stops still on the C1 path, and every
 named limit, owed item, merge rule and mutant record of the lane.
@@ -38,12 +42,15 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 3ba168943e | Step 6: readOwnerOnlySourcesPresent (trunk body plus fail-closed held clause) | accepted -51 |
 | 0aec56e600 | Step 7: ownerActivity call site through the topology store (option A) | accepted -53 |
 | ef8e1f9fa3 | Step 8: doctor owner_host_stale trunk shape | accepted -55 |
+| 2b12ee3fc5 | Step 10a: held-read pair readHeldPageRows, readHeldHitRows on all three engines | reported -57 |
 
 ## Gate
 
 206 files at ef8e1f9fa3 (gate.sh 14 inline + gate-files.json 150 + guard extras + extras.txt 37 lines). Both
 part5-rule409 tests are in the extras. Step 8 receipt: 3048 pass / 0 fail / 10 skip / 1 todo, every file rc 0, tree
-start = end 1692a41567. List: `evidence/gate-files-206.txt`. Runners: `evidence/runners/`. Targeted tests carry 5 known
+start = end 1692a41567. List: `evidence/gate-files-206.txt`. 10a: 207 files (extras.txt 38 lines, adds
+test/engine-parity/c1-held-pages.test.ts), 3051 pass / 0 fail / 10 skip / 1 todo, every file rc 0, tree start = end
+5aa28beca3; the commit tree 89061486d6 adds only the changelog fragment (verify re-run green on it). Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -59,8 +66,12 @@ All moves sit inside the single evidence-epoch reset of -24.
   brain where the remote-private-pages setting is on and no owner-only source ever existed, remote reads now show private
   pages as PGLite does; before, Rust hid them. A brain that ever held an owner-only source keeps hiding them, as on PGLite."
 - Steps 7, 8: no digest change.
-- Current: generated = runtime = 65a72d64d81343770dffaf73e81b1518f9b3ff2e743ca0a45100f8f0ca7d9f30, version
-  -65a72d64d8134377.rules-7cf5ff9c.
+- Step 10a: readHeldPageRows, readHeldHitRows READ, 65a72d64 -> e35c9bc7 (members/persistence.ts and
+  store-members/sync-hold-store.ts digests). Line: "Before: on a Rust brain, when sync held a file, get_page showed the
+  page's older revision with no file_held warning, and search hits showed no stale mark and an unknown held-file count.
+  After: Rust get/search show the same file_held, stale and count as PGLite/Postgres; remote callers still get no path."
+- Current: generated = runtime = e35c9bc74abe662be07d4e501e1e387cb7530f9123439952438324da0b1f1eda, version
+  -e35c9bc74abe662b.rules-7cf5ff9c.
 
 ## PR body items (from changelog.d/vorflux-c1-journal.md)
 
@@ -103,6 +114,11 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 
 ## OWED
 
+- 10a, trunk landing: rust-engine/main 31dafce26a adds COLLATE "C" to both `ORDER BY h.fingerprint` (HELD_PAGES_SQL and
+  HELD_HIT_ROWS_SQL); journal keeps the old text with none. held-reads.ts Exec keeps readLastFinishedJobAt (journal's
+  fenceAutoRepairFor needs it). The member classification follows journal 746acc1557 (OWNER_IPC_LOCAL_ONLY_READS), not
+  trunk routes.ts / typed-member-classes.ts.
+
 - M3, M4, M6 (scan, skipped-target and recovery-retry sites) die only by the source pin. Behavioral kills owed in the
   carry+journal trial run, on the current origin journal head (not a45f72ae46): a Rust end-to-end source scan and a
   skipped target through effects.ts.
@@ -116,6 +132,10 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
   array_agg) and sorts stale rows by worktree_id; journal keeps the raw text and order.
 
 ## Mutant record
+
+- Step 10a (`evidence/s10a/mut-results.json`, `mut-sig-results.json`, restored = true): 14 of 14 killed by
+  c1-held-pages.test.ts (R1-R8 on the Rust store members, S1-S6 on the SQL text). held-read-signals.test.ts alone kills
+  S1, S3, S4, S6; S2 and S5 (fingerprint order flipped) survive it, because its fixture holds one file per page.
 
 - Step 6 M2 (family label): "M2 killed by required verify check (status.md drift), no runtime effect" (-51).
 - Step 7 M2: equivalent (-53).
@@ -183,6 +203,15 @@ commits (only LW-1 merges since the base).
   stored ?? pendingWriterRow(ctx.engine, principal.id);` with LW-1's comment and the pendingWriterRow import from
   '../persistence/identity.ts'; drop carry's raw executeRaw (localWriterReceiptGrant answers undefined with no row).
 
+### Carry (vorflux/c1-carry 6271f53624), 10a: `git merge-tree --write-tree 2b12ee3fc5 6271f53624`
+
+Tree c2b8afdc20, rc 1, base 2cebffe002. Delta against the 21-conflict run on 77f3f54510: none in the file list or the
+conflict kinds (the same 21 files). Hunk counts change in 2 generated files only: adapter-digests.generated.ts 8 -> 9,
+coverage.tsv 12 -> 15; both regenerate. held-reads.ts and engine-sql/persistence-journal.ts merge to journal's text;
+the merged baselines carry no held-reads.ts raw-SQL or swallowed-catch row; sync-hold-store.ts auto-merges with both
+members. Carry moved on to 3151f916ec after this ask; the same command there also gives the same 21 files
+(`evidence/merge-tree/mt-6271f53624.txt`, `mt-3151f916ec.txt`).
+
 ## Carry items and journal test changes
 
 - 0d9 (deleteSourceRow): when it lands, the 'vault' row pin in c1-owner-only-links.test.ts changes (removal succeeds on
@@ -209,6 +238,11 @@ commits merged into journal (138) net +1924 src. Caveats: rust counts include in
 sums (4056) differ from the tree net (4003) by merge resolutions; the total vs master is above the ~15K B1 bound before
 rust, and part 8 accounts for +11385 of it.
 
+B1 reading: C1's own count is +4,003 source lines (journal-own +2,132, carry merged into journal +1,924) plus +429 rust;
+the other +11,385 is inherited from part 8. 10a adds 9 files, +92 -27, net +65 to journal-own, no rust (`git diff --numstat ef8e1f9fa3 2b12ee3fc5 -- src
+':(exclude,glob)src/**/*.test.ts' ':(exclude,glob)src/**/fixtures/**' ':(exclude,glob)src/**/*.generated.ts'`; see
+"Step 10a").
+
 ## Rust stops on the C1 path (step 9 item 5)
 
 Probe: `O=<dir> [W=<worktree>] [ADDON=<addon>] bash evidence/runners/c1-probe.sh` (fresh HOME, `init --rust
@@ -227,7 +261,7 @@ Journal ef8e1f9fa3 (addon d938fc48): init 0, import 0, search 1, query 1, get 1,
 | getUnverifiedExtractionPageIds, getContentFlagsByPageIds refuse (private-provenance.ts:562) | MCP search; swallowed at hybrid.ts:148/187, so content_flag and unverified marks silently drop | master-origin (#9730), UNASSIGNED |
 | listFactsForRelevance refuses (facts-trust.ts:18) | MCP recall --question fails | master-origin (#11311), UNASSIGNED |
 | listPoolUnbackedKeys refuses (pool-pairs.ts:19) | MCP put_page (swallowed; put_page succeeds) | master-origin (#11311), UNASSIGNED |
-| held-reads.ts:82 readHeldPages and :201 stampHeldHits executeRaw | ops/pages.ts:218 get/get_page (`.catch(() => null)`) and search stamps (caught, couldAffect null); reachable once carry's readPageTrustRows lands | JOURNAL family (trunk 'persistence_journal'); step 9 DECISION |
+| 10a CLEARED at engine level: held-reads.ts:82 readHeldPages and :201 stampHeldHits executeRaw | ops/pages.ts:218 get/get_page (`.catch(() => null)`) and search stamps (caught, couldAffect null); reachable once carry's readPageTrustRows lands | JOURNAL family (trunk 'persistence_journal'); step 9 DECISION |
 
 Carry 77f3f54510 (carry addon built from it): init, import, search, query, get, recall, recall-question 0; remember 1;
 MCP remember, put_page, recall-question isError. Its journal.ts:249/257, page-state/transactions.ts:475,
@@ -242,6 +276,38 @@ already names readHeldPageRows. The journal addon d938fc48 exposes Brain.readHel
 listOpCheckpointRows, so the port is TS only. Trunk's SQL adds COLLATE "C" to ORDER BY h.fingerprint; journal's current
 text has none.
 
+## Step 10a
+
+Red (condition 1, at ef8e1f9fa3): the red parity variant passed on PGLite and Postgres; the Rust arm failed with
+`executeRaw: typed refusal ... (it needs the raw_sql capability)`. Non-strict probe: PGLite/Postgres pages 3, page a mark
+`{held_since: :01, revision: true}`, couldAffect 4; Rust readHeldPages threw engine_capability_missing, pages 0, both
+marks null, couldAffect null (`evidence/s10a/red.txt`, `red-probe.txt`).
+
+Green: c1-held-pages.test.ts 3 pass / 0 fail on PGLite, Postgres and Rust (Rust 1 equal to PGLite, 0 refused, 0
+diverged). Revert-red (old held-reads.ts): 1 pass / 2 fail. Adapter-red (Rust store members removed): 1 pass / 2 fail,
+`readHeldPageRows: typed refusal`. A direct readHeldHitRows row check was added to the case after these runs, so the
+census sees the member called; the gate ran with it.
+
+Byte identity (`evidence/s10a/bytes.txt`): HELD_PAGES_SQL equals the old runtime string (sha256 e55dd19c..., 401 bytes);
+HELD_HIT_ROWS_SQL equals the old string after template expansion (sha256 81f92cb3..., 1027 bytes); same parameters.
+
+Per-symbol diff against trunk 31dafce26a (`evidence/s10a/symdiff.txt`): identical readHeldPages, stampHeldHits, the
+held-reads imports, both engine-members declarations, both Rust store members, both PGLite and both Postgres members.
+Differs: Exec keeps readLastFinishedJobAt; both SQL texts lack COLLATE "C". held-read-signals.test.ts takes the trunk
+diff except that countHoldReads shadows only readHeldPageRows and readHeldHitRows (on journal the SQL engines run
+readHeldCoverageRows through their own executeRaw, so the trunk shadow counted it twice).
+
+Generated (generator): coverage.tsv (`bun test/engine-parity/coverage.ts --write`); rust-engine status.md
+(`bun run build:rust-engine-status`); adapter-digests.generated.ts (`bun scripts/build-adapter-digests.ts`);
+sql-text/_classification.json, exports/runtime.json, exports/types.json, rls-scope-inventory.json
+(`GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <its test>`; every added line is in trunk). Baselines by hand: raw-SQL row for
+held-reads.ts deleted (2 -> 0), its stampHeldHits swallowed-refusal row deleted (1 -> 0), postgres-engine.ts ceiling
+3922 -> 3924. Plugin index.js unchanged.
+
+Named gaps: production writeGitHold is still raw SQL on journal, so no production Rust path writes a hold; Rust get_page
+still stops earlier at readPageTrustRows (carry), so the case runs at engine level; the Rust hold order is by listRows,
+the SQL order is by the database collation (no COLLATE).
+
 ## Losses
 
 - No test ran on a merged tree (part 8+journal or carry+journal). Conflict resolutions are from merge-tree reading only.
@@ -250,6 +316,9 @@ text has none.
 - Probes ran on single trees only; the two probes bracket the merged result.
 - H1-27 test interaction with part 8's 0.53.0 deferral is not verified.
 - The step 8 first typecheck failed and was fixed before the commit.
+- 10a: the first full gate had 3 failing tests (export-surface golden x2, RLS inventory) and 3 red checks
+  (silent-read-catches, module-size, verify); all were stale goldens or baselines, fixed before the commit. The
+  targeted run (5 known failures, no new ones) ran on tree c73ed45c4, before those fixes.
 
 ## Machine notes
 

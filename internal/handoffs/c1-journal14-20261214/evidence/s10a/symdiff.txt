@@ -1,0 +1,32 @@
+== held-reads Exec: DIFFERS
+--- trunk:src/core/persistence/held-reads.ts
++++ head:src/core/persistence/held-reads.ts
+@@ -1 +1 @@
+-type Exec = Pick<BrainEngine, 'executeRaw' | 'readHeldPageRows' | 'readHeldCoverageRows' | 'readHeldHitRows'>;
++type Exec = Pick<BrainEngine, 'executeRaw' | 'readLastFinishedJobAt' | 'readHeldPageRows' | 'readHeldCoverageRows' | 'readHeldHitRows'>;
+
+== held-reads readHeldPages: IDENTICAL (765 bytes)
+== held-reads stampHeldHits: IDENTICAL (1502 bytes)
+== held-reads imports: IDENTICAL (638 bytes)
+== PJ HELD_PAGES_SQL+readHeldPageRows: DIFFERS
+--- trunk:src/core/engine-sql/persistence-journal.ts
++++ head:src/core/engine-sql/persistence-journal.ts
+@@ -6 +6 @@
+-      ORDER BY h.fingerprint COLLATE "C"`;
++      ORDER BY h.fingerprint`;
+
+== PJ HeldHitQuery..readHeldHitRows: DIFFERS
+--- trunk:src/core/engine-sql/persistence-journal.ts
++++ head:src/core/engine-sql/persistence-journal.ts
+@@ -9 +9 @@
+-        WHERE h.op=$1 AND (h.completed_keys->0->>'page_id')=ANY($2::text[]) ORDER BY h.fingerprint COLLATE "C")
++        WHERE h.op=$1 AND (h.completed_keys->0->>'page_id')=ANY($2::text[]) ORDER BY h.fingerprint)
+
+== engine-members readHeldPageRows: IDENTICAL (124 bytes)
+== engine-members readHeldHitRows: IDENTICAL (100 bytes)
+== RS readHeldPageRows: IDENTICAL (1143 bytes)
+== RS readHeldHitRows: IDENTICAL (489 bytes)
+== pglite readHeldPageRows: IDENTICAL (221 bytes)
+== pglite readHeldHitRows: IDENTICAL (246 bytes)
+== postgres readHeldPageRows: IDENTICAL (241 bytes)
+== postgres readHeldHitRows: IDENTICAL (266 bytes)

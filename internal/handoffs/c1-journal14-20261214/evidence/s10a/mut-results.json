@@ -1,0 +1,280 @@
+{
+ "bun": "1.4.4",
+ "head": "ef8e1f9fa370ca8a09f35bacb6663ab5b3058768",
+ "oracle_sha": {
+  "test/engine-parity/c1-held-pages.test.ts": "077f7de742253a0d",
+  "test/held-read-signals.test.ts": "86107c93f63fdf63"
+ },
+ "mutants": {
+  "R1-pages-drop-revision": {
+   "files": [
+    "src/core/rust-engine/store-members/sync-hold-store.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [379.56ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.13ms]"
+     ]
+    }
+   }
+  },
+  "R2-pages-flip-order": {
+   "files": [
+    "src/core/rust-engine/store-members/sync-hold-store.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [382.93ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.13ms]"
+     ]
+    }
+   }
+  },
+  "R3-pages-swallow-to-empty": {
+   "files": [
+    "src/core/rust-engine/store-members/sync-hold-store.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [375.32ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.19ms]"
+     ]
+    }
+   }
+  },
+  "R4-pages-drop-incarnation-filter": {
+   "files": [
+    "src/core/rust-engine/store-members/sync-hold-store.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [373.60ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.17ms]"
+     ]
+    }
+   }
+  },
+  "R5-hits-drop-types-field": {
+   "files": [
+    "src/core/rust-engine/store-members/sync-hold-store.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [385.27ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.17ms]"
+     ]
+    }
+   }
+  },
+  "R6-hits-flip-order": {
+   "files": [
+    "src/core/rust-engine/store-members/sync-hold-store.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [372.73ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.14ms]"
+     ]
+    }
+   }
+  },
+  "R7-hits-swallow-to-empty": {
+   "files": [
+    "src/core/rust-engine/store-members/sync-hold-store.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [374.93ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.13ms]"
+     ]
+    }
+   }
+  },
+  "R8-hits-cap-1": {
+   "files": [
+    "src/core/rust-engine/store-members/sync-hold-store.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [368.95ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.13ms]"
+     ]
+    }
+   }
+  },
+  "S1-pages-drop-revision": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [157.38ms]",
+      "the held page and hit reads are the statements held-reads ran [0.28ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.12ms]"
+     ]
+    },
+    "test/held-read-signals.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "the held-page read joins each hold to its page by key, not by a text cast of every page id [339.39ms]",
+      "reads cost one indexed hold lookup and one summary read per request, never one per hit [384.49ms]"
+     ]
+    }
+   }
+  },
+  "S2-pages-flip-order": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [162.78ms]",
+      "the held page and hit reads are the statements held-reads ran [0.28ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.12ms]"
+     ]
+    },
+    "test/held-read-signals.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "the held-page read joins each hold to its page by key, not by a text cast of every page id [345.55ms]",
+      "reads cost one indexed hold lookup and one summary read per request, never one per hit [368.04ms]"
+     ]
+    }
+   }
+  },
+  "S3-pages-swallow-to-empty": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [162.63ms]",
+      "the held page and hit reads are the statements held-reads ran [0.26ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.11ms]"
+     ]
+    },
+    "test/held-read-signals.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "the held-page read joins each hold to its page by key, not by a text cast of every page id [350.16ms]",
+      "get_page carries file_held with the path for local callers and without it for remote ones; it clears once the file imports [159.23ms]",
+      "reads cost one indexed hold lookup and one summary read per request, never one per hit [395.57ms]"
+     ]
+    }
+   }
+  },
+  "S4-hits-drop-type-clause": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [155.99ms]",
+      "the held page and hit reads are the statements held-reads ran [0.28ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.13ms]"
+     ]
+    },
+    "test/held-read-signals.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "the held-page read joins each hold to its page by key, not by a text cast of every page id [350.30ms]",
+      "search marks hits of held pages stale, reports held_files per source and emits the held_files notice [222.61ms]",
+      "a remote search payload carries counts and flags, never paths, and names the host operator command [216.37ms]",
+      "reads cost one indexed hold lookup and one summary read per request, never one per hit [421.85ms]"
+     ]
+    }
+   }
+  },
+  "S5-hits-flip-order": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [167.39ms]",
+      "the held page and hit reads are the statements held-reads ran [0.27ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.11ms]"
+     ]
+    },
+    "test/held-read-signals.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "the held-page read joins each hold to its page by key, not by a text cast of every page id [360.32ms]",
+      "reads cost one indexed hold lookup and one summary read per request, never one per hit [365.79ms]"
+     ]
+    }
+   }
+  },
+  "S6-hits-swallow-to-empty": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/engine-parity/c1-held-pages.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [162.99ms]",
+      "the held page and hit reads are the statements held-reads ran [0.27ms]",
+      "the Rust arm compares every C1 journal held-page case, refusing none [0.13ms]"
+     ]
+    },
+    "test/held-read-signals.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "the held-page read joins each hold to its page by key, not by a text cast of every page id [365.74ms]",
+      "search marks hits of held pages stale, reports held_files per source and emits the held_files notice [248.62ms]",
+      "a remote search payload carries counts and flags, never paths, and names the host operator command [203.02ms]",
+      "reads cost one indexed hold lookup and one summary read per request, never one per hit [387.95ms]"
+     ]
+    }
+   }
+  }
+ },
+ "restored": true
+}

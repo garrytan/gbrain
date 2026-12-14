@@ -1,0 +1,102 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-held-pages-red.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[pglite] RED-PROBE {"pages":3,"marks":[{"page":"a","stale":{"held_since":"2026-01-01T00:00:01.000Z","revision":true}},{"page":"quiet","stale":null}],"couldAffect":4}
+[postgres] RED-PROBE {"pages":3,"marks":[{"page":"a","stale":{"held_since":"2026-01-01T00:00:01.000Z","revision":true}},{"page":"quiet","stale":null}],"couldAffect":4}
+[rust] RED-PROBE readHeldPages threw: engine_capability_missing
+[rust] RED-PROBE {"pages":0,"marks":[{"page":"a","stale":null},{"page":"quiet","stale":null}],"couldAffect":null}
+110 |     }));
+111 |     // In scope: notes/a.md, notes/b.md (page a is a hit), concepts/typed.md (a query type), notes/zebra-new.md (a query
+112 |     // word in the path). notes/gone.md, notes/unrelated.md and the older incarnation's hold do not match.
+113 |     const answers = { pages, marks, couldAffect: stamped.couldAffect, coverage: stamped.coverage };
+114 |     console.log(`[${backend}] RED-PROBE ${JSON.stringify({ pages: pages.length, marks, couldAffect: stamped.couldAffect })}`);
+115 |     expect(answers).toEqual({
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+-   "couldAffect": 4,
++   "couldAffect": null,
+    "coverage": [
+      {
+        "missing": 2,
+        "source_id": "default",
+        "stale": 4,
+      },
+    ],
+    "marks": [
+      {
+        "page": "a",
+-       "stale": {
+-         "held_since": "2026-01-01T00:00:01.000Z",
+-         "revision": true,
+-       },
++       "stale": null,
+      },
+      {
+        "page": "quiet",
+        "stale": null,
+      },
+    ],
+-   "pages": [
+-     {
+-       "page": "a",
+-       "path": "notes/a.md",
+-       "revision": true,
+-       "since": "2026-01-01T00:00:01.000Z",
+-     },
+-     {
+-       "page": "typed",
+-       "path": "concepts/typed.md",
+-       "revision": true,
+-       "since": "2026-01-01T00:00:03.000Z",
+-     },
+-     {
+-       "page": "gone",
+-       "path": "notes/gone.md",
+-       "revision": true,
+-       "since": "2026-01-01T00:00:04.000Z",
+-     },
+-   ],
++   "pages": [],
+  }
+
+- Expected  - 25
++ Received  + 3
+ (the case had caught 2 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-held-pages-red.test.ts:115:21)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [369.20ms]
+131 | 
+132 | // Every read must run on the Rust store: a refusal fails here and in the case.
+133 | test('the Rust arm compares every C1 journal held-page case, refusing none', () => {
+134 |   if (!rustArmRequested()) return;
+135 |   const tally = rustArmTally('test/engine-parity/c1-held-pages-red.test.ts');
+136 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 1,
++   "compared": 0,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-held-pages-red.test.ts:136:90)
+(fail) the Rust arm compares every C1 journal held-page case, refusing none [0.15ms]
+[pglite arm] test/engine-parity/c1-held-pages-red.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-held-pages-red.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-held-pages-red.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 2 fail
+ 7 expect() calls
+Ran 2 tests across 1 file. [4.69s]

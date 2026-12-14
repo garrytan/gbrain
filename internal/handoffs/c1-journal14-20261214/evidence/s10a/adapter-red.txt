@@ -1,0 +1,46 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-held-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+43 |       if (typeof value !== 'function' || typeof prop !== 'string') return value;
+44 |       return (...args: unknown[]) => {
+45 |         const result = (value as (...a: unknown[]) => unknown).apply(engine, args);
+46 |         if (!(result instanceof Promise)) return result;
+47 |         return result.catch((error: unknown) => {
+48 |           if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${String(prop)}: typed refusal is a parity failure: ${(error as Error).message}`);
+                                                                                                         ^
+error: [rust] readHeldPageRows: typed refusal is a parity failure: This brain's engine does not support readHeldPageRows yet (it needs the persistence_journal capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-held-pages.test.ts:48:101)
+(fail) C1 journal: hold marks on held pages and hits > readHeldPages and stampHeldHits name the holds on pages and hits, on every arm [384.08ms]
+(pass) the held page and hit reads are the statements held-reads ran [0.23ms]
+156 | 
+157 | // Every read must run on the Rust store: a refusal fails here and in the case.
+158 | test('the Rust arm compares every C1 journal held-page case, refusing none', () => {
+159 |   if (!rustArmRequested()) return;
+160 |   const tally = rustArmTally('test/engine-parity/c1-held-pages.test.ts');
+161 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 1,
++   "compared": 0,
+    "diverged": 0,
+    "refused": 0,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-held-pages.test.ts:161:90)
+(fail) the Rust arm compares every C1 journal held-page case, refusing none [0.20ms]
+[pglite arm] test/engine-parity/c1-held-pages.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-held-pages.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-held-pages.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 2 fail
+ 7 expect() calls
+Ran 3 tests across 1 file. [4.91s]

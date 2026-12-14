@@ -1,0 +1,94 @@
+{
+ "bun": "1.4.4",
+ "head": "ef8e1f9fa370ca8a09f35bacb6663ab5b3058768",
+ "oracle_sha": {
+  "test/engine-parity/c1-held-pages.test.ts": "077f7de742253a0d",
+  "test/held-read-signals.test.ts": "da228a4619b6b6a1"
+ },
+ "mutants": {
+  "S1-pages-drop-revision": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/held-read-signals.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "the held-page read joins each hold to its page by key, not by a text cast of every page id [349.17ms]"
+     ]
+    }
+   }
+  },
+  "S2-pages-flip-order": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/held-read-signals.test.ts": {
+     "rc": 0,
+     "verdict": "SURVIVED",
+     "failed": []
+    }
+   }
+  },
+  "S3-pages-swallow-to-empty": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/held-read-signals.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "the held-page read joins each hold to its page by key, not by a text cast of every page id [350.72ms]",
+      "get_page carries file_held with the path for local callers and without it for remote ones; it clears once the file imports [162.12ms]"
+     ]
+    }
+   }
+  },
+  "S4-hits-drop-type-clause": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/held-read-signals.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "search marks hits of held pages stale, reports held_files per source and emits the held_files notice [227.94ms]",
+      "a remote search payload carries counts and flags, never paths, and names the host operator command [202.00ms]"
+     ]
+    }
+   }
+  },
+  "S5-hits-flip-order": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/held-read-signals.test.ts": {
+     "rc": 0,
+     "verdict": "SURVIVED",
+     "failed": []
+    }
+   }
+  },
+  "S6-hits-swallow-to-empty": {
+   "files": [
+    "src/core/engine-sql/persistence-journal.ts"
+   ],
+   "oracles": {
+    "test/held-read-signals.test.ts": {
+     "rc": 1,
+     "verdict": "KILLED",
+     "failed": [
+      "search marks hits of held pages stale, reports held_files per source and emits the held_files notice [225.47ms]",
+      "a remote search payload carries counts and flags, never paths, and names the host operator command [205.09ms]"
+     ]
+    }
+   }
+  }
+ },
+ "restored": true
+}

@@ -1,0 +1,40 @@
+{
+ "pages": {
+  "equal": true,
+  "exported": true,
+  "sha256": "e55dd19cd239962afe5734a73e66eae315503ec14af539db2aa32578f8e75b13",
+  "bytes": 401,
+  "paramsEqual": true,
+  "params": [
+   "sync-hold",
+   [
+    "1",
+    "3"
+   ]
+  ]
+ },
+ "hits": {
+  "equal": true,
+  "sha256": "81f92cb355fce5945399b72c72a47bc18bc6a964c7408fe8fe1baec489cdefc3",
+  "bytes": 1027,
+  "paramsEqual": true,
+  "params": [
+   "sync-hold",
+   [
+    "1"
+   ],
+   [
+    "default"
+   ],
+   [
+    "t"
+   ],
+   [
+    "p"
+   ]
+  ]
+ },
+ "oldHitsSha": "81f92cb355fce5945399b72c72a47bc18bc6a964c7408fe8fe1baec489cdefc3",
+ "oldPagesSha": "e55dd19cd239962afe5734a73e66eae315503ec14af539db2aa32578f8e75b13",
+ "collate": false
+}

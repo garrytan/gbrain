@@ -35,3 +35,4 @@ test/engine-parity/c1-effect-path.test.ts
 test/engine-parity/c1-owner-only-links.test.ts
 test/engine-parity/c1-owner-activity.test.ts
 test/engine-parity/c1-owner-host-stale.test.ts
+test/engine-parity/c1-held-pages.test.ts
