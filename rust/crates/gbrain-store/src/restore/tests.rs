@@ -1568,11 +1568,11 @@ fn a_keyed_brain_holding_a_guest_mark_still_refuses_restore_by_name() {
 
 #[test]
 fn a_rebased_origin_on_a_page_with_a_deep_write_origin_is_written_with_the_origin_kept() {
-    use crate::write_trust::{WRITE_ORIGIN, WRITE_TRUST_TIER};
     let store = store();
     source(&store, "managed", Some("/old/m"), json!({}));
     let origin = format!(r#"{{"origin":{}0{}}}"#, "[".repeat(127), "]".repeat(127));
-    let names = [WRITE_TRUST_TIER.to_string(), WRITE_ORIGIN.to_string()];
+    // The write-trust setting names, spelled out: restore may not import the access domain.
+    let names = ["gbrain.write_trust_tier", "gbrain.write_origin"].map(String::from);
     store
         .apply_write_trust(&names, &["operator_curated".into(), origin.clone()])
         .unwrap();

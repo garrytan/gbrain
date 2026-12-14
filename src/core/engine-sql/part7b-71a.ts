@@ -3,7 +3,7 @@ import type { SqlExecutor } from './executor.ts';
 import type { ClearedRelinkedFactRow, ClearedRelinkedFactsOpts, ConversationBatchRequestRow, ConversationRelinkPagesQuery, EntityHintPageRow, FactRelinkAttempt, HeldFactSlotRow, MergedAliasRow, PersistenceCounterRow,
   PurgeTombstoneClaims, PurgeTombstoneMatch, ReextractOutcomeRow, RelinkSourceRow, UnbackedConversationRow, UnlinkedConversationRow } from '../engine-members/part7b-71a.ts';
 import type { ConversationPageEntry } from '../facts/conversation-publication.ts';
-import { AUDIT_ROW_SOURCES, CONVERSATION_FACTS_SOURCE_PREFIX, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE, outcomeMarkerSql } from '../facts/audit-sources.ts';
+import { AUDIT_ROW_SOURCES, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/audit-sources.ts';
 import { unbackedEntitySql } from '../facts/withdrawal-schema.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { folderRestrictedSql } from '../search/private-visibility.ts';
@@ -89,21 +89,23 @@ const TOMBSTONE_SQL = `SELECT n.ord FROM unnest($2::text[], $3::text[], $4::text
     WHERE NOT (n.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND n.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
       AND (p.subject IN ('*', n.entity_slug) OR COALESCE(strpos(n.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
     WHERE unbacked_page.source_id = $1 AND unbacked_page.slug = n.entity_slug AND unbacked_page.deleted_at IS NULL), false)) AND p.fact_hash=gbrain_fact_fingerprint(n.fact))`;
-/** With the claims' page: every claim that is not an outcome marker, flagged purged and (#10895) already superseded on that page. */
-const pageTombstoneSql = () => `SELECT n.ord,
+/** With the claims' page: every claim that is not an outcome marker, flagged purged and (#10895) already superseded on that page.
+ * One static string, like TOMBSTONE_SQL: the helpers' SQL is written out so no placeholder sits in a composed string. */
+const PAGE_TOMBSTONE_SQL = `SELECT n.ord,
       EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
-        AND (p.subject IN ('*', n.entity_slug) OR ${unbackedEntitySql('n', '$1')}) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
+        AND (p.subject IN ('*', n.entity_slug) OR COALESCE(strpos(n.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
+    WHERE unbacked_page.source_id = $1 AND unbacked_page.slug = n.entity_slug AND unbacked_page.deleted_at IS NULL), false)) AND p.fact_hash=gbrain_fact_fingerprint(n.fact)) AS is_purged,
       EXISTS (SELECT 1 FROM facts f
         WHERE f.source_id=$1 AND f.source_markdown_slug=$6
-          AND f.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%' AND f.superseded_by IS NOT NULL
+          AND f.source LIKE 'cli:extract-conversation-facts%' AND f.superseded_by IS NOT NULL
           AND f.entity_slug IS NOT DISTINCT FROM n.entity_slug
           AND f.valid_from IS NOT DISTINCT FROM n.valid_from
           AND gbrain_fact_fingerprint(f.fact)=gbrain_fact_fingerprint(n.fact)) AS is_superseded
     FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $7::timestamptz[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, valid_from, ord)
-    WHERE NOT ${outcomeMarkerSql('n')}`;
+    WHERE NOT (n.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND n.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE'))`;
 export const listPurgeTombstoneMatches = (exec: SqlExecutor, sourceId: string, c: PurgeTombstoneClaims): Promise<PurgeTombstoneMatch[]> =>
   c.page
-    ? rows(exec, pageTombstoneSql(), [sourceId, c.facts, c.visibilities, c.entitySlugs, c.sources, c.page.slug, c.page.validFroms])
+    ? rows(exec, PAGE_TOMBSTONE_SQL, [sourceId, c.facts, c.visibilities, c.entitySlugs, c.sources, c.page.slug, c.page.validFroms])
     : rows(exec, TOMBSTONE_SQL, [sourceId, c.facts, c.visibilities, c.entitySlugs, c.sources]);
 
 export const listHeldFactSlots = (exec: SqlExecutor, sourceId: string, slug: string): Promise<HeldFactSlotRow[]> =>

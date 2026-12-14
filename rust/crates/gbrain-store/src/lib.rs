@@ -83,8 +83,6 @@ pub mod content_setup;
 pub mod contradictions;
 pub mod cycle_window;
 #[cfg(test)]
-mod deep_origin_rewrites;
-#[cfg(test)]
 mod derivation_walks;
 pub mod dream;
 pub mod dream_config;

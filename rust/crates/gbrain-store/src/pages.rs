@@ -2880,6 +2880,9 @@ pub(crate) fn backfill_eligible(
 }
 
 #[cfg(test)]
+mod deep_origin_rewrites;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

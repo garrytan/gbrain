@@ -390,10 +390,15 @@ test/engine-parity/part7b-review-a-pages.test.ts
 test/engine-parity/part7b-review-a-reads.test.ts
 test/engine-parity/part8-83-served.test.ts
 test/engine-parity/part8-84-served.test.ts
+test/engine-parity/part8-binding-depth-red.test.ts
 test/engine-parity/part8-deep-origin-rewrites.test.ts
 test/engine-parity/part8-generation-bigint-binds.test.ts
 test/engine-parity/part8-master-merge-parity.test.ts
 test/engine-parity/part8-pg-integer-id-lists.test.ts
+test/engine-parity/part8-rawvalue-audit-gaps-red.test.ts
+test/engine-parity/part8-rawvalue-final-red-ext.test.ts
+test/engine-parity/part8-rawvalue-final-red.test.ts
+test/engine-parity/part8-review-r1-r3-red.test.ts
 test/engine-parity/part8-seeded-copy-privacy.test.ts
 test/engine-parity/people-promotion-receipts.test.ts
 test/engine-parity/persistence-upkeep-direct.test.ts
