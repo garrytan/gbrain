@@ -1,0 +1,13 @@
+bun test v1.4.5 (a7733435c)
+
+test/part5-rule409-reachable-guards.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) Rule409 reachable historical boundaries > real SQL caller paths preserve their empty-database master behavior [143.61ms]
+(pass) Rule409 reachable historical boundaries > real Rust caller paths name each first historical boundary before SQL or a swallowing catch [11.80ms]
+
+ 2 pass
+ 0 fail
+ 21 expect() calls
+Ran 2 tests across 1 file. [4.10s]

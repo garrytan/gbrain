@@ -1,0 +1,23 @@
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-visibility-refusals.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 part 2 (F5): authorizePageVisibility lets a store or capability refusal of its probe through > a database error from the probe still reads as no probe [183.96ms]
+(pass) C1 part 2 (F5): authorizePageVisibility lets a store or capability refusal of its probe through > a capability refusal of the probe throws [88.05ms]
+(pass) C1 part 2 (F5): authorizePageVisibility lets a store or capability refusal of its probe through > on Rust, an unreadable store under the probe throws rust_store_unreadable [26.74ms]
+(pass) C1 part 2 (F6): writerReadPolicy reads a refused attested writer as the guest, never a store or capability refusal > an access refusal of the attested actor is the guest identity [86.10ms]
+(pass) C1 part 2 (F6): writerReadPolicy reads a refused attested writer as the guest, never a store or capability refusal > a database error of the attested actor read throws [80.88ms]
+(pass) C1 part 2 (F6): writerReadPolicy reads a refused attested writer as the guest, never a store or capability refusal > a store error of the attested actor read throws [81.86ms]
+(pass) C1 part 2 (F6): writerReadPolicy reads a refused attested writer as the guest, never a store or capability refusal > a capability refusal of the attested actor read throws [87.65ms]
+(pass) C1 part 2 (F6): writerReadPolicy reads a refused attested writer as the guest, never a store or capability refusal > on Rust, the attested actor read the engine does not serve throws instead of reading as the guest [25.86ms]
+(pass) storeCall preserves and tracks a frozen error without changing its fields [0.19ms]
+[pglite arm] test/engine-parity/c1-visibility-refusals.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-visibility-refusals.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-visibility-refusals.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 9 pass
+ 0 fail
+ 12 expect() calls
+Ran 9 tests across 1 file. [4.67s]
