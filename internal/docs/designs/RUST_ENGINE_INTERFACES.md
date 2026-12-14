@@ -712,7 +712,7 @@ PGLite lets four `pages` columns hold NULL. The page record holds NULL in the sa
   `page_body_segmented` (`guardSegmentedBody`, as PGLite's `rowToPage` does). `content_hash` stays `null`.
   `guardNullBody` reads only whether the body is null, never the text: its row in
   `scripts/page-body-readers-baseline.tsv` is `META`.
-- **Empty overwrite.** A blank `putPage` over a live shell rejects `empty_overwrite` (`(segmented)` in the message)
+- **Empty overwrite.** A blank `putPage` over a live shell rejects `empty_overwrite` (`(N bytes, segmented)` in the message)
   unless `allowEmptyOverwrite`, as PGLite does.
 - **Versions.** A version snapshot copies the page's NULLs.
 - **Format.** Records written before these fields were nullable hold strings and read unchanged. A record without

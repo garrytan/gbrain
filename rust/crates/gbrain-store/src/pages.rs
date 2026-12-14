@@ -1306,14 +1306,17 @@ pub(crate) fn put_page_in(
         && (prior.compiled_truth.is_null() || !blank(&prior.compiled_truth))
     {
         let size = if prior.compiled_truth.is_null() {
-            "segmented".to_string()
+            // PGLite and Postgres give the stored size in bytes; a shell no flip has published, or a NULL
+            // column, is read as 0 the way `Number(null)` is.
+            let bytes = crate::page_body::segmented_body_bytes(&*tx, prior.id)?.unwrap_or(0);
+            format!("{bytes} bytes, segmented")
         } else {
-            format!("{} chars", prior.compiled_truth.chars().count())
+            format!("{} chars", prior.compiled_truth.encode_utf16().count())
         };
         return Err(StoreError::new(
             EMPTY_OVERWRITE,
             format!(
-                "putPage: refusing to overwrite non-empty page '{slug}' ({size}) with an empty body - likely a read-modify-write that read empty. Pass {{ allowEmptyOverwrite: true }} to force, or deletePage to remove it."
+                "putPage: refusing to overwrite non-empty page '{slug}' ({size}) with an empty body — likely a read-modify-write that read empty. Pass {{ allowEmptyOverwrite: true }} to force, or deletePage to remove it."
             ),
         ));
     }
@@ -3353,7 +3356,8 @@ mod tests {
             .put_page("big", &empty, &PutPageOptions::default())
             .unwrap_err();
         assert_eq!(refused.code, EMPTY_OVERWRITE);
-        assert!(refused.message.contains("(segmented)"));
+        // The size is the stored byte count, 0 for a shell no flip has published (PGLite's `Number(null)`).
+        assert!(refused.message.contains("(0 bytes, segmented)"));
         let allowed = PutPageOptions {
             allow_empty_overwrite: true,
             ..PutPageOptions::default()

@@ -24,6 +24,7 @@ import { ensureWellFormed } from '../../text-safe.ts';
 import { getFtsLanguage } from '../../fts-language.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 import { refuseUnmodelledLineage, storePrivacyPolicy } from './private-provenance.ts';
+import { refusing } from './constraint-errors.ts';
 import { privateProvenanceFilterUnderPolicy } from '../../search/private-visibility.ts';
 import { withDates } from '../store-codec.ts';
 import { facetOfMetric } from '../../profile/facets.ts';
@@ -116,7 +117,8 @@ export const insertFact: Member<'insertFact'> = (brain, input, ctx) => {
     attributed_to: input.attributed_to,
     ...(input.embedding ? { embedding: vectorLiteral(input.embedding), embedding_model: input.embedding_model ?? undefined } : {}),
   };
-  return storeCall({ member: 'insertFact' }, () =>
+  // A CHECK the store refuses (a NaN confidence, sent as 2) reaches the caller as the SQL engines raise it: SQLSTATE 23514 with the constraint and table.
+  return refusing('insertFact', () =>
     brain.insertFact({ input: row, sourceId: ctx.source_id, supersedeId: ctx.supersedeId }));
 };
 
