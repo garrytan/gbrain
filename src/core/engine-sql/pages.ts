@@ -105,18 +105,7 @@ export async function findDuplicatePages(
   return found;
 }
 
-/** The page write and its event-projection refresh commit or roll back together (a savepoint inside the engines' page transaction). */
-export function putPage(
-  exec: SqlExecutor,
-  slug: string,
-  page: PageInput,
-  opts?: PageWriteOptions,
-  rereadOnEmptyReturning?: RereadPage,
-): Promise<Page> {
-  return exec.transaction(tx => putPageAndProjection(tx, slug, page, opts, rereadOnEmptyReturning));
-}
-
-async function putPageAndProjection(
+export async function putPage(
   exec: SqlExecutor,
   slug: string,
   page: PageInput,
