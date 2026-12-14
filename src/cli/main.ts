@@ -56,7 +56,7 @@ import type { Notice } from '../core/agent-output.ts';
 import { migrationsNotice, pendingUpgradeMigrationsNotice } from './migrations-notice.ts';
 import { isSkillBundleWriter, skillBundlePreviewError } from '../core/shared-skills/bundle-preview.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
-import { opBooleanValue, opFlagValue, opParamValue, opStructuredValue } from './op-param-values.ts';
+import { missingOpFlagValue, opBooleanValue, opFlagValue, opParamValue, opStructuredValue } from './op-param-values.ts';
 import { parseGlobalFlags, setCliOptions, getCliOptions, THIN_CLIENT_BRAIN_FLAG_MESSAGE } from '../core/cli-options.ts';
 import { runCliPreflight } from '../core/cli-preflight.ts';
 import { hasDryRunFlag, isBooleanLiteral, isKnownOpFlag } from '../core/op-flag-tokens.ts';
@@ -1111,9 +1111,9 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
           continue;
         }
         const def = op.params[key];
-        if (def) {
+        if (def || key === 'source') {
           const raw = arg.slice(eq + 1);
-          params[key] = def.type === 'boolean' ? opBooleanValue(op, key, raw) : opFlagValue(op, key, def, raw, params[key]);
+          params[key] = def?.type === 'boolean' ? opBooleanValue(op, key, raw) : opFlagValue(op, key, def, raw, params[key]);
           continue;
         }
       }
@@ -1170,8 +1170,8 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
           } catch { /* best-effort hint */ }
           process.stderr.write(`Warning: --${key.replace(/_/g, '-')} overwrites the positional value '${String(prevValue)}'.${fileHint}\n`);
         }
-      } else if (op.name === 'put_page' && (key === 'source_id' || key === 'source')) {
-        throw usageError(`${arg} requires a value.`, `Pass a source ID after ${arg}, or omit ${arg} to use the current source.`);
+      } else if ((paramDef || key === 'source') && op.cliHints?.stdin !== key) {
+        throw missingOpFlagValue(op, key, arg);
       }
     } else if (posIdx < positional.length) {
       const key = positional[posIdx++];
@@ -1276,9 +1276,8 @@ export function applyThinClientSourceScope(
 ): AmbientSourceBinding | null {
   if (opOwnsSource(op)) return null;
   assertSingleSourceScopeFlag(op, params);
-  const explicit = typeof params.source === 'string' && params.source.length > 0
-    ? (params.source as string)
-    : null;
+  if (params.source === '' || params.source_id === '') throw missingOpFlagValue(op, params.source === '' ? 'source' : 'source_id', params.source === '' ? '--source' : '--source-id');
+  const explicit = typeof params.source === 'string' ? params.source : null;
   delete params.source; // never a wire param on these ops — don't leak it
   // Explicit per-call scope already on the wire wins over ambient tiers.
   if (params.source_id !== undefined || params.all_sources === true) return null;

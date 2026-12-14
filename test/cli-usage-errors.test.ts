@@ -35,15 +35,55 @@ describe('usage mistakes exit 2 with the usage and an example', () => {
     }, 60_000);
   }
 
-  test('put still routes omitted and explicit source IDs', async () => {
+  test('put rejects empty --source-id and --source values before writing to default', async () => {
+    const cases: Array<{ label: string; flag: string; extra: string[] }> = [
+      { label: 'empty-source-id-eq', flag: '--source-id', extra: ['--source-id='] },
+      { label: 'empty-source-id-arg', flag: '--source-id', extra: ['--source-id', ''] },
+      { label: 'empty-source-eq', flag: '--source', extra: ['--source='] },
+      { label: 'empty-source-arg', flag: '--source', extra: ['--source', ''] },
+    ];
+    for (const c of cases) {
+      const slug = `notes/${c.label}`;
+      const put = await gb(home, ['put', slug, '--content', '# Wrong destination', ...c.extra, '--json']);
+      const read = await gb(home, ['get', slug, '--source-id', 'default', '--json']);
+      expect({ exit: put.exitCode, code: lastJson(put.stdout).code, read: lastJson(read.stdout).code }).toEqual({
+        exit: 2,
+        code: 'invalid_params',
+        read: 'page_not_found',
+      });
+      expect(put.stderr).toContain(`Error [invalid_params]: ${c.flag} requires a value`);
+    }
+  }, 120_000);
+
+  test('put still routes omitted and explicit --source-id / --source / inline = values', async () => {
     const add = await gb(home, ['sources', 'add', 'second-example']);
     expect(add.exitCode, add.stderr).toBe(0);
-    for (const source of ['default', 'second-example']) {
-      const selector = source === 'default' ? [] : ['--source-id', source];
-      const put = await gb(home, ['put', `notes/${source}`, '--content', '# Intended destination', ...selector]);
+    const cases: Array<{ slug: string; source: string; selector: string[] }> = [
+      { slug: 'notes/default', source: 'default', selector: [] },
+      { slug: 'notes/second-by-id', source: 'second-example', selector: ['--source-id', 'second-example'] },
+      { slug: 'notes/second-by-id-eq', source: 'second-example', selector: ['--source-id=second-example'] },
+      { slug: 'notes/second-by-source', source: 'second-example', selector: ['--source', 'second-example'] },
+      { slug: 'notes/second-by-source-eq', source: 'second-example', selector: ['--source=second-example'] },
+    ];
+    for (const c of cases) {
+      const put = await gb(home, ['put', c.slug, '--content', '# Intended destination', ...c.selector]);
       expect(put.exitCode, put.stderr).toBe(0);
-      expect(lastJson(put.stdout).source_id).toBe(source);
+      expect(lastJson(put.stdout).source_id).toBe(c.source);
     }
+  }, 120_000);
+
+  test('trailing value flags refuse before mutating across put and delete', async () => {
+    const put = await gb(home, ['put', 'notes/missing-origin', '--json', '--content', '# Untrusted', '--content-origin']);
+    const read = await gb(home, ['get', 'notes/missing-origin', '--source-id', 'default', '--json']);
+    expect({ exit: put.exitCode, code: lastJson(put.stdout).code, read: lastJson(read.stdout).code }).toEqual({
+      exit: 2,
+      code: 'invalid_params',
+      read: 'page_not_found',
+    });
+    const del = await gb(home, ['delete', 'notes/default', '--force', '--source-id']);
+    const kept = await gb(home, ['get', 'notes/default', '--source-id', 'default', '--json']);
+    expect({ exit: del.exitCode, keptExit: kept.exitCode }).toEqual({ exit: 2, keptExit: 0 });
+    expect(del.stderr).toContain('Error [invalid_params]: --source-id requires a value');
   }, 60_000);
 
   const rows: Array<{ args: string[]; legacy?: Record<string, unknown> }> = [
