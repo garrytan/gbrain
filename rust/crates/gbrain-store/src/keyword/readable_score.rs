@@ -6,6 +6,8 @@
 //! is the chunk's `search_vector` rebuilt with the given text in place of `chunk_text` (doc comment
 //! and qualified symbol name at weight A, the text at weight B), `phrase` is 2 when `keywordPhrase`
 //! is on and `v` matches `phraseto_tsquery($q)`, else 1, and `factor` is the page's source factor.
+//! With `handles` (the query's slug handles, sent only for the rows of the pages statement), a chunk of a page whose slug
+//! basename is one of them scores `((1 + ts_rank(v, q) * phrase) * factor)::float8`, as the pages statement's handle arm does.
 //! A pair whose chunk id names no stored chunk has no row; the rows carry only `chunk_id` and
 //! `score`, one per pair, in the pairs' order (SQL gives no order; the caller keys by chunk id).
 
@@ -15,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::filters::{KeywordOptions, chunk_vector, source_factor};
+use super::index::basename;
 use super::rank::ts_rank;
 use super::tsearch::{phraseto_tsquery, ts_matches, websearch_to_tsquery, with_query_stack};
 use crate::Store;
@@ -68,21 +71,22 @@ impl Store {
         with_query_stack(items, || {
             let read = self.read()?;
             let wanted: HashSet<u64> = readable.chunk_ids.iter().copied().collect();
-            let mut found: HashMap<u64, (ChunkRecord, f64)> = HashMap::new();
+            let mut found: HashMap<u64, (ChunkRecord, f64, bool)> = HashMap::new();
             for page_id in crate::keyed_index::pages_holding_chunks(&*read, &wanted)? {
                 let Some(page): Option<PageRecord> = read_page_by_id(&*read, page_id)? else {
                     continue;
                 };
                 let factor = source_factor(&page, &options.boosts);
+                let handle = options.handles.iter().any(|h| h == basename(&page.slug));
                 for chunk in read_chunks(&*read, page.id)? {
                     if wanted.contains(&chunk.id) {
-                        found.insert(chunk.id, (chunk, factor));
+                        found.insert(chunk.id, (chunk, factor, handle));
                     }
                 }
             }
             let mut rows = Vec::new();
             for (id, text) in readable.chunk_ids.iter().zip(&readable.texts) {
-                let Some((chunk, factor)) = found.get(id) else {
+                let Some((chunk, factor, handles)) = found.get(id) else {
                     continue;
                 };
                 let vector = chunk_vector(&ChunkRecord {
@@ -93,7 +97,12 @@ impl Store {
                     Some(p) if ts_matches(&vector, p) => KEYWORD_PHRASE_FACTOR,
                     _ => 1.0,
                 };
-                let score = f64::from(ts_rank(&vector, &tsq)) * phrase * factor;
+                let rank = f64::from(ts_rank(&vector, &tsq)) * phrase;
+                let score = if *handles {
+                    (1.0 + rank) * factor
+                } else {
+                    rank * factor
+                };
                 rows.push(json!({ "chunk_id": id, "score": score }));
             }
             Ok(rows)
