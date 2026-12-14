@@ -335,6 +335,7 @@ Each line is a user-facing PR-body note in plain English. PGLite/Postgres SQL te
 - Large pages: a page over 1 MiB (truth plus timeline) refuses on Rust with `segmented_body_limit`.
 - Carry alone: Rust `gbrain put` needs the journal's typed fix for journal.ts:257 (assertPageRequestIdentity); carry ships after the journal lane.
 - 1d CROSS-ENTITY-DUP remote shape (EMBER-c1-102, pending build): on Rust the cross-entity duplicate read refuses for a remote caller with a typed refusal. Not reachable on the C1 path: owner-ipc/client.ts:319 refuses a remote write, so a remote remember never reaches the lookup.
+- 0d11 API sources (EMBER-c1-121): Rust brains cannot add GitHub, Google (and any API kind that refuses) sources yet; the add refuses with engine_capability_missing and writes nothing.
 
 ## PR-body notes, r10 (EMBER-c1-104 onward)
 - 0 STORE-BOUNDARIES (db4cf352bd): Rust store internals only, no user-visible change. The retrieval-coverage hold check now asks the search domain for the embedding-budget hold decision instead of importing a search-domain helper, so the store-crate boundary check passes again. Same hold rules as before; no allowlist row added. The design doc's derived import totals now match the live tree.
@@ -463,3 +464,11 @@ Each line is a user-facing PR-body note in plain English. PGLite/Postgres SQL te
   - Stub test doctor-routing-skill-pack-source "keeps the zero-page warning" gains listSourceRoutingRows and countSourcePages with the same answers; no assertion changed (old stub on new code fails it; new stub passes on old and new code).
   - Baselines fall: engine-raw-sql routing-federation.ts 7 -> 5; silent-read-catches checkSourceRoutingHealth 1 -> 0 (second commit 3151f916ec).
   - Test-first: red on the old code (pglite, pg17, pg16 2/2: both doctor cases; rust 1/3), green (all four arms 4/0; with the three routing unit files and the 18 doctor files: pglite 221/0, pg17 235/0, pg16 235/0, rust 221/0), revert identical to red. The count case is a proof of the count and stays green on revert by design.
+
+## PR-body notes, r14 (EMBER-c1-121 onward)
+- 0d9 SOURCES-REMOVE (af2ae00798, EMBER-c1-121) "On Rust brains deleting a source row (`gbrain sources purge`, the remove step inside a transaction) goes through the store's source-delete member instead of stopping on raw SQL. PGLite/Postgres send master's delete statement byte for byte, in the caller's transaction."
+  - No rust/ change, no new member, no new engine-kind compare: source-delete.ts deleteSourceRow routes to the served deleteSourceRecord only when the existing helper isRustEngineKind (sql-engine-kind.ts) says Rust; stranded > 0 still throws source_pages_remain; expiredArchiveOnly passes through.
+  - Rust store delete_source_record (gbrain-store sources/archive.rs:302) removes in one KV write the rows master's second scrub removes (managed-sync cursors, write-gate holds with receipts, eval captured slugs, retrieval feedback events/ratings/weights) plus pages, cascade rows and the source binding. Rust has no core_edit_notices table and no FK, so stranded is always 0. The parity case checks cursor, rating and captured slug rows; same answer on all arms.
+  - Parity file test/engine-parity/c1-carry-sources-remove.test.ts (7 cases): delete once, expired-archive-only, rollback keeps the source, scrubbed rows, MCP sources_remove, CLI remove (a) empty (b) with pages, (c) unknown id (d) purge with no expired archive. Rust pin {compared: 5, refused: 2, diverged: 0}.
+  - Named limit: on Rust `gbrain sources remove` (CLI) and MCP sources_remove still refuse before the delete: owned-folder/remove.ts:23 ownedSource raw read (CLI via sources.ts:793; MCP via sources-ops.ts:997) and sources-ops.ts:316 countAllPages (MCP, from :996). (c) and (d) output is identical on all four arms; (a) and (b) are identical on PGLite, pg17 and pg16.
+  - Baselines unchanged: engine-raw-sql source-delete.ts stays 2 (SQL arms keep executeRaw by ruling).
