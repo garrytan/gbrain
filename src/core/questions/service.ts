@@ -11,7 +11,7 @@
  */
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
-import { hostOnlyError, invalidParam, readFix } from '../ops/op-fix.ts';
+import { hostOnlyError, invalidParam, readFix, rejectDryRun } from '../ops/op-fix.ts';
 import { assertSourceInCallerScope, assertSourceInCallerWriteScope, enforceClientSlugFence, readHolders, sourceScopeOpts } from '../ops/context.ts';
 import { callerIsOwner, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { readConsentPreapprovals } from '../consent-preapproval.ts';
@@ -164,6 +164,7 @@ async function receiptFor(ctx: OperationContext, access: CallerAccess, sourceId:
 
 export async function pinQuestion(ctx: OperationContext, p: Record<string, unknown>, deps: QuestionsDeps = {}): Promise<{ created: boolean; activated: boolean; receipt: QuestionReceipt }> {
   const access = await requireOwnerCapable(ctx, 'questions_pin', typeof p.question === 'string' ? ['gbrain', 'questions', 'pin', p.question] : ['gbrain', 'questions', 'list']);
+  rejectDryRun(ctx, p, 'questions_pin', 'Check current pins with questions_list before pinning a question.');
   const local = ctx.remote === false;
   if (p.publish !== undefined && !local) {
     throw hostOnlyError(ctx, 'question_owner_only', 'questions_pin: publish (draft -> published answers) is set by the owner on the brain host.',
@@ -250,6 +251,7 @@ export async function refreshQuestion(ctx: OperationContext, p: Record<string, u
 
 export async function unpinQuestion(ctx: OperationContext, p: Record<string, unknown>): Promise<{ unpinned: boolean; receipt: QuestionReceipt }> {
   const access = await requireOwnerCapable(ctx, 'questions_unpin', typeof p.id === 'string' ? ['gbrain', 'questions', 'unpin', p.id] : ['gbrain', 'questions', 'list']);
+  rejectDryRun(ctx, p, 'questions_unpin', 'Check current pins with questions_list before unpinning a question.');
   let pin = await resolvePin(ctx, access, p.id, 'questions_unpin');
   if (ctx.remote !== false) assertSourceInCallerWriteScope(ctx, pin.source_id);
   const unpinned = pin.state !== 'archived';
