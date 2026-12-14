@@ -18,7 +18,8 @@
  *    Also holds test/engine-parity/served-proof-baseline.txt: the census counts
  *    only surviving `methods:` lists, so a member whose last case lost it
  *    would read `no 0` and pass; a listed member must keep a parity case
- *    unless it is removed with a reason line or leaves BrainEngine.
+ *    unless it is removed with a reason line or leaves BrainEngine. The
+ *    listed members plus the reasoned removals never fall below the cut.
  *  - Seam: none (pure file generation).
  */
 import { describe, expect, test } from 'bun:test';
@@ -38,11 +39,30 @@ function withoutMember(member: string): ParityDeclaration[] {
     .filter((decl) => decl.methods.length > 0);
 }
 
+/** Members in the baseline when it was cut. A member line may go only with a removal line, so the floor never drops. */
+const PROOF_BASELINE_CUT = 971;
+
+/**
+ * Listed members plus removal lines for members that no parity case covers. A documented removal keeps this total; a
+ * line deleted with no removal line lowers it. A removal line for a member that a case still covers does not count.
+ */
+function proofBaselineAccounted(report: Pick<ReturnType<typeof buildCoverage>, 'covered'>, baseline: ReturnType<typeof readProofBaseline>): number {
+  const covered = new Set(report.covered);
+  return baseline.members.length + [...baseline.removed.keys()].filter((m) => !covered.has(m)).length;
+}
+
 /** The checks the committed baseline must pass at every head. */
 function committedBaselineGate(report: ReturnType<typeof buildCoverage>, baseline: ReturnType<typeof readProofBaseline>): void {
   expect(() => assertProofBaselineHeld(report, baseline)).not.toThrow();
   expect(baseline.members).toContain('getCalibrationCurve');
-  expect(baseline.members.length).toBeGreaterThanOrEqual(971);
+  expect(proofBaselineAccounted(report, baseline)).toBeGreaterThanOrEqual(PROOF_BASELINE_CUT);
+}
+
+/** The committed baseline text with the `getScorecard` line deleted, plus `extra`. */
+function withoutScorecardLine(extra: string): string {
+  const committed = readFileSync(PROOF_BASELINE_FILE, 'utf8');
+  expect(committed.split('\n')).toContain('getScorecard');
+  return `${committed.split('\n').filter((line) => line !== 'getScorecard').join('\n')}${extra}`;
 }
 
 describe('served-proof baseline: a served member cannot lose its last parity case quietly', () => {
@@ -66,16 +86,28 @@ describe('served-proof baseline: a served member cannot lose its last parity cas
   });
 
   test('a documented removal (delete the line, add "-<member><TAB><reason>") passes the whole gate', () => {
-    const committed = readFileSync(PROOF_BASELINE_FILE, 'utf8');
-    expect(committed.split('\n')).toContain('getScorecard');
-    const text = `${committed.split('\n').filter((line) => line !== 'getScorecard').join('\n')}-getScorecard\tmoved to e2e\n`;
-    const baseline = parseProofBaseline(text);
+    const baseline = parseProofBaseline(withoutScorecardLine('-getScorecard\tmoved to e2e\n'));
+    expect(baseline.members.length).toBe(PROOF_BASELINE_CUT - 1);
     expect(baseline.members).not.toContain('getScorecard');
     expect(baseline.removed.get('getScorecard')).toBe('moved to e2e');
     const report = buildCoverage(undefined, withoutMember('getScorecard'));
     expect(report.covered).not.toContain('getScorecard');
     expect(() => renderProofBaseline(report, baseline)).not.toThrow();
     committedBaselineGate(report, baseline);
+  });
+
+  test('NEGATIVE: an unexplained loss at 970 still fails the gate, whether or not the member keeps its case', () => {
+    const bare = parseProofBaseline(withoutScorecardLine(''));
+    expect(bare.members.length).toBe(PROOF_BASELINE_CUT - 1);
+    expect(bare.removed.size).toBe(0);
+    for (const report of [buildCoverage(), buildCoverage(undefined, withoutMember('getScorecard'))]) {
+      expect(() => assertProofBaselineHeld(report, bare)).not.toThrow();
+      expect(proofBaselineAccounted(report, bare)).toBe(PROOF_BASELINE_CUT - 1);
+      expect(() => committedBaselineGate(report, bare)).toThrow();
+    }
+    const stillCovered = parseProofBaseline(withoutScorecardLine('-getScorecard\tmoved to e2e\n'));
+    expect(proofBaselineAccounted(buildCoverage(), stillCovered)).toBe(PROOF_BASELINE_CUT - 1);
+    expect(() => committedBaselineGate(buildCoverage(), stillCovered)).toThrow();
   });
 
   test('the only exits: a removal line with a reason, or the member leaving BrainEngine', () => {
