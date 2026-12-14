@@ -17,6 +17,7 @@ import { convertedLocalConfig, refuseExistingRustStore, refuseRustEmbeddingUpgra
 import { INIT_EMBEDDING_HINT, writeNewInstallRerankerDefault, type ResolvedAIOptions } from './init.ts';
 import { isNewContentDatabase, setupSharedBrainContent, type SharedContentOptions } from '../core/shared-skills/setup.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
+import { ownerConnectionFor } from '../core/rust-engine/owner-ipc/client.ts';
 
 /**
  * Explicit opt-in: the database-only init on the Rust engine, set up as `gbrain init --pglite --db-only` sets up PGLite
@@ -66,9 +67,12 @@ export async function initRust(opts: {
   const engine = await (opts.engineFactory ?? createEngine)(config);
   try {
     await engine.connect(config);
-    const freshContentDatabase = await isNewContentDatabase(engine);
     // The existence check above ran before the awaits: another init may have created the store since. This open did not
-    // create it, so refuse before anything is written, as the check refuses a store it finds (part8-240).
+    // create it, so refuse before anything is written, as the check refuses a store it finds (part8-240). An engine that
+    // reached the store through another process's owner socket did not create it either, even while that owner's own
+    // freshness read still answers true (its init has not reached initSchema yet), so it refuses the same way.
+    const throughOwner = ownerConnectionFor(engine) !== undefined;
+    const freshContentDatabase = !throughOwner && await isNewContentDatabase(engine);
     if (!freshContentDatabase) refuseExistingRustStore(database_path, opts.jsonOutput);
     await engine.initSchema();
     await writeNewInstallRerankerDefault(engine, identity.embedding_model);
