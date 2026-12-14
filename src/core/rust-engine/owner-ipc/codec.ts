@@ -19,6 +19,7 @@ import {
 } from '../../page-state/types.ts';
 import { DerivedLinkEndpointChangedError, DerivedLinkRepairRequiredError, DerivedLinkSettingsChangedError } from '../../derived-links.ts';
 import { RetryAbortError } from '../../retry.ts';
+import { asNamedRefusal, nameRefusal, namedRefusalOf } from '../errors.ts';
 import { EmbeddingColumnNotRegisteredError } from '../../search/embedding-column.ts';
 import { GBrainError } from '../../types.ts';
 import { ReadDeadlineError } from '../../read-deadline.ts';
@@ -106,7 +107,10 @@ export function encodeError(error: unknown, opts: EncodeOptions = {}, path = 'er
   }
   // A platform error (DOMException) keeps its message on a prototype getter; send it as an own property.
   if (!Object.hasOwn(error, 'message') && typeof error.message === 'string') props.push(['message', error.message, false]);
-  return { $t: 'err', cls: error.constructor?.name ?? 'Error', name: error.name, props };
+  // A named refusal is a hidden symbol key (rust-engine/errors.ts), so it travels as its own field: the import loop
+  // reads it to fail one file, not the run.
+  const refusal = namedRefusalOf(error);
+  return { $t: 'err', cls: error.constructor?.name ?? 'Error', name: error.name, props, ...(refusal ? { refusal } : {}) };
 }
 
 export function decodeError(wire: Wire, opts: DecodeOptions = {}): unknown {
@@ -127,7 +131,8 @@ export function decodeError(wire: Wire, opts: DecodeOptions = {}): unknown {
   if (!cls && !Object.hasOwn(error, 'name') && error.name !== name) {
     Object.defineProperty(error, 'name', { value: name, enumerable: false, writable: true, configurable: true });
   }
-  return error;
+  const refusal = asNamedRefusal(wire.refusal);
+  return refusal ? nameRefusal(error, refusal) : error;
 }
 
 export function encodeValue(value: unknown, opts: EncodeOptions = {}, path = 'value', seen = new Set<object>()): Wire {

@@ -76,7 +76,7 @@ import { isEmbedSkipped } from '../embed-skip.ts';
 import { sanitizeText } from '../batch-rows.ts';
 import { applySegmentedBody, sealSegmentedPage, segmentedLivePage } from '../persistence/segmented-apply.ts';
 import { buildSegmentedProjection } from './projection.ts';
-import { prepareSegmentedBody, segmentWriteScope, utf8Prefix, type SegmentedStagingOwner } from './ingest.ts';
+import { prepareSegmentedBody, refuseRustSegmentedBody, segmentWriteScope, utf8Prefix, type SegmentedStagingOwner } from './ingest.ts';
 import { readGarbageCollector } from './segment-blocks.ts';
 import type { JsonObject } from './types.ts';
 
@@ -420,6 +420,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   if (typeof fmId === 'string' && fmId.length > 0) return hold(slug, size, 'identity dedup by frontmatter id compares whole bodies');
   parsed.tags.sort();
   const { mode, corpusGeneration } = await resolveImportContextualMode(engine, sourceId, parsed.frontmatter, false);
+  refuseRustSegmentedBody(engine, slug, scan.truthBytes + scan.timelineBytes);
   let owner: SegmentedStagingOwner;
   if (opts.coordinated) owner = opts.coordinated.owner;
   else {

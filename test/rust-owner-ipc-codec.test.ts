@@ -23,6 +23,7 @@ import {
 } from '../src/core/derived-links.ts';
 import { guardSegmentedBody } from '../src/core/page-body/page-shape.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
+import { capabilityMissing, isSegmentedBodyRefusal, namedRefusalOf, segmentedBodyRefusal } from '../src/core/rust-engine/errors.ts';
 
 /** What the owner sends: through the real JSON wire, as the socket carries it. */
 function crossTheSocket<T>(value: T): T {
@@ -122,5 +123,18 @@ describe('the domain errors a served method throws keep their class across the o
     expect(wire(new PageProjectionConflictError(REVISION, OTHER_REVISION, [], 'a', 'default'))).toBeInstanceOf(PageRevisionConflictError);
     expect(wire(new DerivedLinkSettingsChangedError())).toBeInstanceOf(DerivedLinkEndpointChangedError);
     expect(wire(new PageMissingError('addTimelineEntry', 'page', 'a', 'default'))).not.toBeInstanceOf(PageRevisionConflictError);
+  });
+});
+
+describe('a named refusal crosses the owner socket (the import loop fails one file on segmented_body_limit)', () => {
+  test('the name survives encode and decode; a name the client does not know is dropped', () => {
+    const refusal = segmentedBodyRefusal('notes/large', 1_800_000);
+    const back = decodeError(JSON.parse(JSON.stringify(encodeError(refusal))));
+    expect(namedRefusalOf(back)).toBe('segmented_body_limit');
+    expect(isSegmentedBodyRefusal(back)).toBe(true);
+    expect(Object.keys(back as object)).toEqual(Object.keys(refusal));
+    expect(namedRefusalOf(decodeError(encodeError(capabilityMissing('page_body', 'openBodyStaging'))))).toBeUndefined();
+    const forged = { ...(encodeError(refusal) as Record<string, unknown>), refusal: 'not_a_refusal' };
+    expect(namedRefusalOf(decodeError(forged as never))).toBeUndefined();
   });
 });

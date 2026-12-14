@@ -513,3 +513,4 @@ test/migrations-v0_14_0-engines.serial.test.ts	global-state	global-state: spawns
 test/migrations-v0_28_0-engines.serial.test.ts	global-state	global-state: spawns one orchestrator child per engine on a temp GBRAIN_HOME (on-disk PGLite or Rust brain), twice per case; the Postgres arm creates and drops an isolated database on the DATABASE_URL server
 test/rust-init-db-only.serial.test.ts	global-state	global-state: runs real init CLI children across PGLite, Postgres and Rust homes
 test/rust-init-embedding-width.serial.test.ts	global-state	global-state: starts a local embedding server and real CLI children across all engine homes
+test/rust-large-page-refusal.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts) on on-disk Rust brains in temp GBRAIN_HOME dirs, and the SQL-arm case swaps console.log and scopes GBRAIN_HOME with withEnv around runImport

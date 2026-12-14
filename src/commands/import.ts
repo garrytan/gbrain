@@ -56,7 +56,7 @@ import { readManagedModeTyped } from '../core/persistence/ownership.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { importSourceRefusal } from './import-source-refusal.ts';
 import { requestSignal } from '../core/request-signal.ts';
-import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
+import { rethrowUnlessPerFileRefusal } from '../core/rust-engine/errors.ts';
 import { usesPostgresImportWorkers } from '../core/sync-concurrency.ts';
 import { extractImportLinks, importLinksJsonFields, importLinksResultFields, importLinksSummaryLines } from './import-links.ts';
 import { wrapShadowSibling } from '../shadow/state.ts';
@@ -810,8 +810,8 @@ export async function runImport(
         if (e !== signal.reason && !(e instanceof Error && e.name === 'AbortError')) throw e;
         return;
       }
-      // An engine that cannot serve the write refuses every file the same way: stop with the typed refusal.
-      rethrowCapabilityRefusal(e);
+      // An engine that cannot serve the write refuses every file the same way: stop with the typed refusal (one too-large body fails only its file).
+      rethrowUnlessPerFileRefusal(e);
       // #5600: an accepted managed import still publishing is not a failure; the next run resumes its request.
       if (acceptedPendingReceipt(e)) { skipped++; console.error(`  Pending: ${relativePath} was accepted and is still publishing; rerun to confirm it.`); }
       else if (await reportFileResult(opts.onFileResult, importRelPath, filePath, { status: 'error', error: e instanceof Error ? e.message : String(e) }) === 'held') { skipped++; completed.add(relativePath); } else {
