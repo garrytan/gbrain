@@ -111,14 +111,31 @@ function reasonFix(e: RemoteMcpError, opts: { clientId?: string; timeoutMs: numb
   }
 }
 
+export function ledgerRecovery(name: string, sentId: unknown) {
+  if (name !== 'log_action' && name !== 'policy_reserve') return null;
+  const requestId = typeof sentId === 'string' ? sentId.trim() : '';
+  const recovery = requestId
+    ? 'Check get_action with the original request_id first. Retry only the identical call on this connection with the same request_id. Never repeat the outside action.'
+    : 'Do not resend. Without a request_id a retry can duplicate the entry or hold. Check ledger_entries or ask the host owner to reconcile it.';
+  return {
+    code: 'write_outcome_unknown', retryable: false, recovery, suggestion: 'Check the ledger before taking any further action. If you cannot read it, ask the host owner to check.',
+    why: `The host may have recorded ${name} before its reply was lost.`,
+    extra: { submission_status: 'unknown', ...(requestId ? { request_id: requestId } : {}) },
+    fix: action({ actor: 'agent', why: 'Check the action ledger without recording another spend or hold.',
+      mcp: requestId ? { tool: 'get_action', arguments: { request_id: requestId } } : { tool: 'ledger_entries', arguments: {} } }),
+  };
+}
+
 /** What a lost acknowledgment allows before any replay, by what the operation is. */
-function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | undefined): Partial<ReasonFix> & { extra: Record<string, unknown> } | null {
+function writeIdentity(e: RemoteMcpError, name: string, op: OperationMeta | undefined, sentId: unknown): Partial<ReasonFix> & { extra: Record<string, unknown> } | null {
   const status = e.detail?.submission_status;
   const mutating = op ? op.mutating === true : true;
   if (!mutating || !status) return null;
   const requestId = e.detail?.request_id;
   const extra: Record<string, unknown> = { submission_status: status, ...(requestId ? { request_id: requestId } : {}) };
   if (status === 'not_sent') return { extra: { ...extra, side_effects: 'none' }, retryable: true, recovery: 'Nothing reached the brain host, so resending the same call is safe.' };
+  const ledger = ledgerRecovery(name, sentId);
+  if (ledger) return ledger;
   if (requestId && isPersistenceIpcMutation(name)) {
     return { code: 'write_outcome_unknown', retryable: false, extra: { ...extra, detail: 'delivery_unknown' },
       why: `${name} reached the brain host, but its answer was lost, so whether the write was accepted is unknown.`,
@@ -152,9 +169,9 @@ function envelope(e: RemoteMcpError, row: ReasonFix, extra: Record<string, unkno
 }
 
 /** A `tools/call` transport failure as the v1 `isError` result the agent reads. */
-export function bridgeCallFailure(e: RemoteMcpError, name: string, op: OperationMeta | undefined, ctx: BridgeErrorContext): ToolResultShape {
+export function bridgeCallFailure(e: RemoteMcpError, name: string, op: OperationMeta | undefined, ctx: BridgeErrorContext, sentId?: unknown): ToolResultShape {
   const row = reasonFix(e, { clientId: ctx.clientId, timeoutMs: ctx.timeoutMs, read: op ? op.mutating !== true : false });
-  const identity = writeIdentity(e, name, op);
+  const identity = writeIdentity(e, name, op, sentId);
   const merged: ReasonFix = identity ? { ...row, ...Object.fromEntries(Object.entries(identity).filter(([k]) => k !== 'extra')) } as ReasonFix : row;
   const message = `gbrain bridge could not relay ${name} to ${endpointLabel(ctx.mcpUrl)}: ${e.message}`;
   return toolErrorResult(envelope(e, merged, { stage: 'call', tool: name, ...(identity?.extra ?? {}) }, ctx, message) as never);

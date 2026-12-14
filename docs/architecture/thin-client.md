@@ -176,11 +176,14 @@ same entry it would use for a local one.
   (`gbrain auth register-client <name> --grant-types client_credentials
   --scopes read`) used from its own `GBRAIN_HOME`.
 - **Failures.** A transport failure becomes the v1 agent envelope with a
-  bounded `recovery` and a `fix` that never adds a scope. A write that may
+  bounded `recovery` and a `fix` that never adds a scope. A journaled write that may
   have reached the host keeps its `request_id` with
   `submission_status: "unknown"` (`write_outcome_unknown`): read the receipt
   with `get_write_request` or `gbrain write-request -- <id>`, or resend with
-  the same `request_id`. One HTTP 401 re-mints the token and resends once with
+  the same `request_id`. For `log_action` and `policy_reserve`, check
+  `get_action` with the original `request_id` instead. If you sent no ID,
+  do not resend: check `ledger_entries` or ask the host owner to check for
+  the entry or hold. One HTTP 401 re-mints the token and resends once with
   the same `request_id`. URLs in every envelope and stderr line lose their
   userinfo, query and fragment. An unexpected fault writes a 0600 trace under
   `<GBRAIN_HOME>/.gbrain/bridge-traces/`, answers `internal_error`, and the
