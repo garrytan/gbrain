@@ -415,7 +415,7 @@ export async function disablePersonalSource(
     let hostPolicyRevoked = false;
     if (client && src && !src.archived) {
       const ctx = await client.localContext(sourceId);
-      await setSharedSkillPolicy(ctx, sourceId, { version: 1, enabled: false, allow_follow: false, classes: ['prose'], audiences: ['readers'], requirements: [] }, src.epoch);
+      await setSharedSkillPolicy(ctx, sourceId, { version: 1, enabled: false, allow_follow: false, classes: ['prose'], audiences: ['readers'], requirements: [] }, src.epoch ?? null);
       hostPolicyRevoked = true;
     }
     return { enabled: false, source_id: sourceId, host_policy_revoked: hostPolicyRevoked };

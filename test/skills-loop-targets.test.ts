@@ -2,11 +2,15 @@ import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { disablePersonalSource } from '../src/commands/skill-follow.ts';
-import { previewAndProposeShare, ShareStructuredError } from '../src/commands/skill-share.ts';
+import { disablePersonalSource, enablePersonalSource } from '../src/commands/skill-follow.ts';
+import { provisionSkillSource } from '../src/commands/skill-brain-bridge.ts';
+import { approveShareProposal, previewAndProposeShare, ShareStructuredError } from '../src/commands/skill-share.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { readSkillFollowConfig, writeSkillFollowConfig } from '../src/core/setup/skill-resolver-config.ts';
 import * as policy from '../src/core/shared-skills/policy.ts';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
 
 let home: string;
 let env: NodeJS.ProcessEnv;
@@ -96,3 +100,110 @@ for (const [label, current, packId, expected] of [
     expect(confirmation.op.fix?.argv?.slice(-3)).toEqual(['--pack', expected, '--yes']);
   });
 }
+
+test('PGLite: personal revoke refuses an active team catalog without modifying its policy or local follow, and still revokes personal-skills', async () => {
+  const isolated = await isolatedSharedSkillsEngine();
+  const { engine } = isolated;
+  try {
+    const enabledPersonal = await enablePersonalSource({ engine, env, yes: true });
+    expect(enabledPersonal.enabled).toBe(true);
+    const localCtx: OperationContext = {
+      engine, config: { engine: 'pglite' }, remote: false, sourceId: 'team-skills',
+      dryRun: false, logger: { info() {}, warn() {}, error() {} },
+    };
+    const teamProv = await provisionSkillSource(engine, localCtx, {
+      sourceId: 'team-skills',
+      ownerOnly: false,
+      env,
+    });
+    const state = join(home, '.gbrain');
+    expect(readSkillFollowConfig(state).enabled).toBe(true);
+
+    await expect(
+      disablePersonalSource({ engine, env, source: 'team-skills', revokeSource: true }),
+    ).rejects.toMatchObject({ code: 'skill_personal_source_unavailable' });
+
+    const [teamPolAfterRefusal] = await engine.executeRaw<{ policy: { enabled: boolean } }>(
+      'SELECT policy FROM shared_skill_policies WHERE source_id=$1 AND source_incarnation=$2::uuid',
+      ['team-skills', teamProv.source_incarnation],
+    );
+    expect(teamPolAfterRefusal?.policy.enabled).toBe(true);
+    expect(readSkillFollowConfig(state).enabled).toBe(true);
+
+    const revoked = await disablePersonalSource({ engine, env, source: 'personal-skills', revokeSource: true });
+    expect(revoked).toEqual({ enabled: false, source_id: 'personal-skills', host_policy_revoked: true });
+    expect(readSkillFollowConfig(state).enabled).toBe(false);
+
+    const [personalPol] = await engine.executeRaw<{ policy: { enabled: boolean; allow_follow: boolean } }>(
+      'SELECT policy FROM shared_skill_policies WHERE source_id=$1 AND source_incarnation=$2::uuid',
+      ['personal-skills', enabledPersonal.source_incarnation],
+    );
+    expect(personalPol?.policy.enabled).toBe(false);
+    expect(personalPol?.policy.allow_follow).toBe(false);
+
+    const [teamPolAfterPersonalRevoke] = await engine.executeRaw<{ policy: { enabled: boolean } }>(
+      'SELECT policy FROM shared_skill_policies WHERE source_id=$1 AND source_incarnation=$2::uuid',
+      ['team-skills', teamProv.source_incarnation],
+    );
+    expect(teamPolAfterPersonalRevoke?.policy.enabled).toBe(true);
+  } finally {
+    await disposePersistenceConsumer(engine);
+    await isolated.close();
+  }
+});
+
+test('PGLite: direct share dry-run, confirmation, and proposal all resolve existing custom-pack and respect explicit --pack', async () => {
+  const isolated = await isolatedSharedSkillsEngine();
+  const { engine } = isolated;
+  try {
+    const seedDir = join(home, 'seed-skill');
+    mkdirSync(seedDir);
+    writeFileSync(join(seedDir, 'SKILL.md'), [
+      '---', 'name: seed-skill', 'description: Seed an active custom pack on team-skills',
+      'triggers:', '  - seed custom pack', '---', '# Seed', 'Seed skill body.', '',
+    ].join('\n'));
+    const seeded = await previewAndProposeShare(seedDir, { engine, env, to: 'team-skills', packId: 'custom-pack', yes: true });
+    const approvedSeed = await approveShareProposal(seeded.proposal!.proposal_id, {
+      engine, env, expectHash: seeded.proposal!.inventory_sha256, yes: true,
+    });
+    expect(approvedSeed.status).toBe('published');
+    expect(approvedSeed.pack_id).toBe('custom-pack');
+
+    const gardenDir = join(home, 'garden-check');
+    mkdirSync(gardenDir);
+    writeFileSync(join(gardenDir, 'SKILL.md'), [
+      '---', 'name: garden-check', 'description: Inspect a clean project garden checklist',
+      'triggers:', '  - run garden check', '---', '# Garden Check', 'Verify project garden status.', '',
+    ].join('\n'));
+
+    const dry = await previewAndProposeShare(gardenDir, { engine, env, to: 'team-skills', dryRun: true });
+    expect(dry.preview.pack_id).toBe('custom-pack');
+
+    const confirmErr = await previewAndProposeShare(gardenDir, { engine, env, to: 'team-skills' }).catch(e => e);
+    if (!(confirmErr instanceof ShareStructuredError)) throw new Error('Expected ShareStructuredError');
+    expect(confirmErr.op.code).toBe('confirmation_required');
+    expect(confirmErr.extra.outbound).toMatchObject({ pack_id: 'custom-pack', inventory_sha256: dry.preview.inventory_sha256 });
+    expect(confirmErr.op.fix?.user_message).toContain('custom-pack');
+    expect(confirmErr.op.fix?.argv?.slice(-3)).toEqual(['--pack', 'custom-pack', '--yes']);
+
+    const proposed = await previewAndProposeShare(gardenDir, { engine, env, to: 'team-skills', yes: true });
+    expect(proposed.preview.pack_id).toBe('custom-pack');
+    expect(proposed.proposal?.pack_id).toBe('custom-pack');
+
+    const approved = await approveShareProposal(proposed.proposal!.proposal_id, {
+      engine, env, expectHash: proposed.proposal!.inventory_sha256, yes: true,
+    });
+    expect(approved.status).toBe('published');
+    expect(approved.pack_id).toBe('custom-pack');
+
+    const overrideDry = await previewAndProposeShare(gardenDir, { engine, env, to: 'team-skills', packId: 'override-pack', dryRun: true });
+    expect(overrideDry.preview.pack_id).toBe('override-pack');
+    const overrideConfirm = await previewAndProposeShare(gardenDir, { engine, env, to: 'team-skills', packId: 'override-pack' }).catch(e => e);
+    if (!(overrideConfirm instanceof ShareStructuredError)) throw new Error('Expected ShareStructuredError for override');
+    expect(overrideConfirm.extra.outbound).toMatchObject({ pack_id: 'override-pack' });
+    expect(overrideConfirm.op.fix?.argv?.slice(-3)).toEqual(['--pack', 'override-pack', '--yes']);
+  } finally {
+    await disposePersistenceConsumer(engine);
+    await isolated.close();
+  }
+});
