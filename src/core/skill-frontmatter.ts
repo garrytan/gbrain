@@ -30,6 +30,7 @@
 import { FAILSAFE_SCHEMA } from 'js-yaml';
 import { loadBoundedYaml as yamlLoad } from './data-frontmatter.ts';
 import { isDeprecated, yamlFields } from './skills/resolver/frontmatter.ts';
+import { parseSkillPrivacyFrontmatter } from './shared-skills/manifest.ts';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -54,6 +55,8 @@ export interface ParsedFrontmatter {
   hardening_docs?: string[];
   /** `deprecated: true`: the skill loads when named and is left out of the trigger index. */
   deprecated?: boolean;
+  /** Canonical privacy flag delegated to shared-skills/manifest.ts parseSkillPrivacyFrontmatter. */
+  private?: boolean;
   /**
    * Machine-checkable preconditions this skill needs before it can run;
    * each is a `kind:arg` token — see skillpack/preconditions.ts.
@@ -95,11 +98,13 @@ export interface ParsedFrontmatter {
  * `readFileSync(path, 'utf-8')` at the boundary.
  */
 export function parseSkillFrontmatter(content: string): ParsedFrontmatter | null {
-  const normalized = content.replace(/\r\n/g, '\n');
-  const fmMatch = normalized.match(/^---\n([\s\S]*?)\n---/);
+  const normalized = content.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n');
+  const fmMatch = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
   if (!fmMatch) return null;
   const raw = fmMatch[1];
   const out: ParsedFrontmatter = { raw };
+  const privacy = parseSkillPrivacyFrontmatter(content);
+  if (privacy.explicit) out.private = privacy.private;
 
   // --- name ---
   const nameMatch = raw.match(/^name:\s*["']?([^"'\n]+?)["']?\s*$/m);

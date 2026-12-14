@@ -111,6 +111,7 @@ const LEDGER: Record<string, string> = {
   quarantine_list: 'test/quarantine-cache-ops.test.ts',
   list_skills: 'test/mcp-stdio-gate-list.test.ts',
   get_skill: 'test/skill-catalog-transports.test.ts',
+  resolve_skills: 'test/mcp-resolve-skills.test.ts',
   get_skill_asset: 'test/fixtures/shared-skills-transport-cases.ts',
   put_skill: 'test/fixtures/shared-skills-transport-cases.ts',
   delete_skill: 'test/fixtures/shared-skills-transport-cases.ts',

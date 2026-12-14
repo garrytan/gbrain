@@ -233,13 +233,13 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
     expect((await s.call('household_due', {})).isError ?? false).toBe(false);
     expect((await s.call('policy_check', { verb: 'send', target: 'alice-example' })).isError ?? false).toBe(false);
 
-    // 6. Cumulatively load skills pack (publish_skills=true): only the 4 public skill ops, never scoped put_skill/delete_skill
+    // 6. Cumulatively load skills pack (publish_skills=true): only the 5 public read skill ops, never scoped put_skill/delete_skill
     const loadS = await s.call('request_tools', { pack: 'skills' });
     expect(loadS.isError ?? false).toBe(false);
     const bodyS = parsed(loadS);
     expect(bodyS.enabled).toBe(true);
     expect(bodyS.tools.map((t: { name: string }) => t.name).sort()).toEqual([
-      'get_skill', 'get_skill_asset', 'list_brain_skillpack', 'list_skills',
+      'get_skill', 'get_skill_asset', 'list_brain_skillpack', 'list_skills', 'resolve_skills',
     ]);
     expect((await s.call('list_skills', {})).isError ?? false).toBe(false);
   });

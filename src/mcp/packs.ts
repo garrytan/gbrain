@@ -50,6 +50,7 @@ export const TOOL_PACKS: Readonly<Record<ToolPackName, ToolPackSpec>> = {
     ops: new Set([
       'list_skills',
       'get_skill',
+      'resolve_skills',
       'list_brain_skillpack',
       'get_skill_asset',
       'put_skill',

@@ -140,10 +140,55 @@ export function normalizeSkillFiles(name: string, input: unknown): StoredSkillFi
  * `tools_declared` was recorded are re-read from their SKILL.md; unreadable
  * frontmatter counts as declared, so the reader fails closed.
  */
+export interface ParsedSkillPrivacy {
+  private: boolean;
+  explicit: boolean;
+}
+
+/**
+ * Canonical privacy/publication frontmatter parser shared across shared-skills
+ * manifest validation and SKILL.md frontmatter parsing. Fails closed
+ * (private: true) on unclosed, malformed, merged (<<), or ambiguous markers,
+ * and normalizes UTF-8 BOM, CRLF, and bare CR line endings.
+ */
+export function parseSkillPrivacyFrontmatter(body: string): ParsedSkillPrivacy {
+  const normalized = body.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n');
+  if (!/^---[ \t]*\n/.test(normalized)) return { private: false, explicit: false };
+  const match = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
+  if (!match) {
+    if (/^---[ \t]*\n---[ \t]*(?:\n|$)/.test(normalized)) return { private: false, explicit: false };
+    return { private: true, explicit: true };
+  }
+  let fm: Record<string, unknown>;
+  try {
+    const parsed: unknown = load(match[1], { schema: FAILSAFE_SCHEMA });
+    if (parsed === undefined || parsed === null) return { private: false, explicit: false };
+    if (typeof parsed !== 'object' || Array.isArray(parsed)) return { private: true, explicit: true };
+    fm = parsed as Record<string, unknown>;
+  } catch {
+    return { private: true, explicit: true };
+  }
+  if (Object.hasOwn(fm, '<<')) return { private: true, explicit: true };
+  const markers = new Map<string, boolean>();
+  for (const [key, value] of Object.entries(fm)) {
+    const canonical = key.trim().toLowerCase().replace(/-/g, '_');
+    if (!['private', 'publish', 'mcp_publish'].includes(canonical)) continue;
+    if (markers.has(canonical) || typeof value !== 'string' || !['true', 'false', 'yes', 'no'].includes(value.trim().toLowerCase())) {
+      return { private: true, explicit: true };
+    }
+    markers.set(canonical, ['true', 'yes'].includes(value.trim().toLowerCase()));
+  }
+  if (markers.size === 0) return { private: false, explicit: false };
+  return {
+    private: markers.get('private') === true || markers.get('publish') === false || markers.get('mcp_publish') === false,
+    explicit: true,
+  };
+}
+
 export function skillToolsDeclared(metadata: Pick<SkillMetadata, 'tools_declared' | 'requirements'>, body: string | null): boolean {
   if (metadata.tools_declared !== undefined) return metadata.tools_declared;
   if (body === null || metadata.requirements.some(requirement => requirement.startsWith('tool:'))) return true;
-  const normalized = body.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const normalized = body.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n');
   if (!/^---[ \t]*\n/.test(normalized)) return false;
   const match = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
   try {
@@ -153,7 +198,7 @@ export function skillToolsDeclared(metadata: Pick<SkillMetadata, 'tools_declared
 }
 export function skillMetadata(name: string, files: StoredSkillFile[], params: Record<string, unknown>): SkillMetadata {
   const body = Buffer.from(files.find(f => f.path === `skills/${name}/SKILL.md`)!.content, 'base64').toString('utf8');
-  const normalized = body.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  const normalized = body.replace(/^\uFEFF/, '').replace(/\r\n|\r/g, '\n');
   let fm: Record<string, unknown> = {};
   if (/^---[ \t]*\n/.test(normalized)) {
     const match = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
@@ -203,7 +248,7 @@ export function skillMetadata(name: string, files: StoredSkillFile[], params: Re
   const requirements = stringList([...stringList(params.requirements, 'requirements'), ...stringList(fm.requires, 'requires'), ...stringList(fm.tools, 'tools').map(t => `tool:${t}`)], 'requirements');
   return { description, triggers: stringList(params.triggers ?? fm.triggers, 'triggers'), requirements,
     tools_declared: Object.hasOwn(fm, 'tools') || requirements.some(requirement => requirement.startsWith('tool:')),
-    private: params.private === true || markers.get('private') === true || markers.get('publish') === false || markers.get('mcp_publish') === false,
+    private: params.private === true || parseSkillPrivacyFrontmatter(body).private,
     audience: files.find(f => f.path === `skills/${name}/SKILL.md`)!.audience,
     writes_pages: markers.get('writes_pages') ?? false, mutating: markers.get('mutating') ?? false,
     file_policy: files.map(f => ({ file_class: f.file_class, audience: f.audience })) };

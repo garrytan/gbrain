@@ -80,7 +80,7 @@ const OP_AREAS: Record<string, string> = {
   // identity
   whoami: 'identity', get_brain_identity: 'identity',
   // skills
-  list_skills: 'skills', get_skill: 'skills', list_brain_skillpack: 'skills',
+  list_skills: 'skills', get_skill: 'skills', resolve_skills: 'skills', list_brain_skillpack: 'skills',
   get_skill_asset: 'skills', put_skill: 'skills', delete_skill: 'skills',
   get_skill_policy: 'skills', set_skill_policy: 'skills', import_skill_proposal: 'skills',
   get_skill_retention: 'skills', prune_skill_revisions: 'skills', retain_skill_revision: 'skills',

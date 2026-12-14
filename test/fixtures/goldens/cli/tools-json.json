@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 352361,
-    "stdoutSha256": "ff63fbfbb0c43894236b966485dd21af991b9db163bd9dfa789ce4d8c637dd6e",
+    "stdoutBytes": 353690,
+    "stdoutSha256": "0b9ab81fff6c741b455f73e1bbfc68f31523227899993651e311afacef0da22e",
     "toolNames": [
       "remember",
       "entity",
@@ -67,6 +67,7 @@
       "promote_guest_note",
       "list_skills",
       "get_skill",
+      "resolve_skills",
       "list_brain_skillpack",
       "advisor",
       "get_status_snapshot",
@@ -3694,6 +3695,50 @@
             }
           },
           "required": [],
+          "type": "object"
+        },
+        "scope": "read"
+      },
+      {
+        "description": "Rank authorized v2 shared skills for a task query using BM25F over the caller-authorized corpus only (no cross-tenant IDF leakage; read-only).",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "resolve_skills",
+        "parameters": {
+          "audience": "string?",
+          "include_explain": "boolean?",
+          "limit": "number?",
+          "query": "string",
+          "source_id": "string?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "audience": {
+              "description": "Optional audience filter: readers, others, or all.",
+              "type": "string"
+            },
+            "include_explain": {
+              "description": "Include matched fields, matched terms, and per-caller IDF terms.",
+              "type": "boolean"
+            },
+            "limit": {
+              "description": "Maximum matches to return (1-50, default 5).",
+              "type": "number"
+            },
+            "query": {
+              "description": "Task description to match against authorized v2 shared skills.",
+              "type": "string"
+            },
+            "source_id": {
+              "description": "Optional single authorized source id filter.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
           "type": "object"
         },
         "scope": "read"
