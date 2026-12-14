@@ -15,6 +15,7 @@ use crate::entity_identities::{
 use crate::error::Result;
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{PageRecord, read_page_by_id};
+use crate::pg_case::pg_lower;
 use crate::put_json;
 use serde::Deserialize;
 use serde_json::Value;
@@ -85,17 +86,18 @@ pub(crate) fn generation(page: &PageRecord) -> i64 {
 }
 
 /// The texts one frontmatter value reads as (`jsonb_array_elements_text` over an array, the
-/// string, or a number's text); nulls and other kinds read as nothing.
+/// string, or a number's jsonb text: `100`, never `100.0` or `1e21`); nulls and other kinds read
+/// as nothing.
 fn value_texts(v: &Value) -> Vec<String> {
     let one = |v: &Value| match v {
         Value::String(s) => Some(s.clone()),
         Value::Null => None,
-        other => Some(other.to_string()),
+        other => Some(crate::jsonb::pg_jsonb_text(other)),
     };
     match v {
         Value::Array(items) => items.iter().filter_map(one).collect(),
         Value::String(s) => vec![s.clone()],
-        Value::Number(n) => vec![n.to_string()],
+        Value::Number(n) => vec![crate::jsonb::number_text(n)],
         _ => Vec::new(),
     }
 }
@@ -134,10 +136,11 @@ fn after(text: &str, marker: &str) -> Option<String> {
     Some(cut(&text[at + marker.len()..], &['/', '?', '#', ' ']))
 }
 
-/// Every form one value reads as: the lowered, space-trimmed value, without leading `@`, its
+/// Every form one value reads as: the value space-trimmed and lowered by Postgres's one-character
+/// `lower()` table (`İ` reads as `i`, never `i̇`), without leading `@`, its
 /// host, the name after `/company/`, `/in/` or `/pub/`, and the login after `github.com/`.
 pub(crate) fn token_forms(value: &str) -> Vec<String> {
-    let raw = value.trim_matches(' ').to_lowercase();
+    let raw = pg_lower(value.trim_matches(' '));
     let slashed = format!("/{raw}");
     let mut forms = vec![
         raw.clone(),
@@ -347,6 +350,17 @@ pub(crate) fn unlink_broken(tx: &mut dyn KvWrite) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_and_capitals_read_as_postgres_spells_them() {
+        let v: Value = serde_json::from_str("[100.0, 1e21, 12345678901234567000.0]").unwrap();
+        assert_eq!(
+            value_texts(&v),
+            ["100", "1000000000000000000000", "12345678901234567000"]
+        );
+        assert_eq!(token_forms("\u{130}STANBUL")[0], "istanbul");
+        assert_eq!(token_forms("\u{212A}ELVIN")[0], "kelvin");
+    }
 
     #[test]
     fn token_forms_read_hosts_profiles_and_logins() {

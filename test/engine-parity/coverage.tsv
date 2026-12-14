@@ -1445,7 +1445,7 @@ getPage	pages	yes	144	yes	yes	yes	serves
 readPageSnapshot	pages	yes	43	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	599	yes	yes	yes	serves
+putPage	pages	yes	600	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1461,7 +1461,7 @@ listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	2	no	yes	yes	serves
 resolveSlugs	pages	yes	3	no	yes	yes	serves
 getAllSlugs	pages	yes	4	no	yes	yes	serves
-listEntityKeyRows	pages	yes	3	no	yes	yes	serves
+listEntityKeyRows	pages	yes	4	no	yes	yes	serves
 listIdentityDecisions	pages	yes	3	no	yes	yes	serves
 listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	refuses:pages
 applyIdentityDecisions	pages	yes	3	no	yes	yes	serves

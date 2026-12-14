@@ -16,6 +16,9 @@
  *    "[dedupe] companies that share an id were not linked after this sync" on every sync. Nothing was reconciled or linked.
  *  - Direct reads: listEntityKeyRows (types, named keys, keyset paging, members, tokens, collapsed) and
  *    listIdentityDecisions (decisions in id order, pending, revision), row for row.
+ *  - Token text (EMBER-c1-116 A): number values (1.0, 1e2, a 20-digit integer, 1e21, 0.5, an array) and the capitals
+ *    U+0130 and U+212A match the same token forms on every arm. Rust printed 1e21 as 1e+21 and lowered U+0130 to two
+ *    characters, so those tokens found no page on Rust only.
  *  - Why existing coverage misses it: test/entity-company-auto-link.test.ts and test/entity-dedupe-decisions.test.ts
  *    run on PGLite and Postgres only.
  *  - Seam: none. Real engines, real git folders, performSync.
@@ -195,12 +198,40 @@ describe('c1 carry: the duplicate-decision and company-link step of a sync', () 
     expect(errors.map(e => e.at)).toEqual([]);
     return result;
   });
+
+  // EMBER-c1-116 A: the token forms of a number and of a letter whose lower case is not one ASCII letter. A JavaScript
+  // number reaches every engine as JSON.stringify spells it; the token match reads the number's text and lower().
+  parityTest('the duplicate finder reads number values and non-ASCII capitals as the same token forms', { methods: ['putPage', 'listEntityKeyRows'], timeout: 60000 }, async (raw) => {
+    const errors: Refusal[] = [];
+    const engine = strict(raw, errors);
+    const values: Record<string, unknown> = {
+      'n-one': 1.0, 'n-hundred': 1e2, 'n-large': 12345678901234567890, 'n-huge': 1e21, 'n-half': 0.5, 'n-array': [1e2, 'x'],
+      'dotted-i': '\u0130STANBUL-example', 'kelvin': '\u212AELVIN-example',
+    };
+    for (const [slug, v] of Object.entries(values)) {
+      await engine.putPage(`companies/${slug}`, { type: 'company', title: slug, compiled_truth: `${slug}.`, frontmatter: { employees: v } } as never);
+    }
+    const tokens = ['1', '1.0', '100', '100.0', '1e2', '12345678901234567000', '12345678901234567890', '1e+21', '1e21',
+      '1000000000000000000000', '0.5', 'x', 'i\u0307stanbul-example', 'istanbul-example', '\u0130stanbul-example', 'kelvin-example', '\u212Aelvin-example'];
+    const matched: Record<string, string[]> = {};
+    for (const t of tokens) {
+      const rows = await engine.listEntityKeyRows({ types: ['company'], keys: ['employees'], limit: 100, tokens: { values: [t], fields: ['employees'] } });
+      matched[t] = rows.map(r => r.slug.replace('companies/', ''));
+    }
+    // Postgres spells a number as numeric text (100, 1000000000000000000000) and lower() maps one character to one
+    // (İ to i, K to k); the Rust store printed 1e+21 and lowered İ to i plus a combining dot, so those tokens missed.
+    expect({ huge: matched['1000000000000000000000'], large: matched['12345678901234567000'], i: matched['istanbul-example'], k: matched['kelvin-example'] })
+      .toEqual({ huge: ['n-huge'], large: ['n-large'], i: ['dotted-i'], k: ['kelvin'] });
+    expect(errors.map(e => e.at)).toEqual([]);
+    return matched;
+  });
 });
 
-// Both cases are compared on Rust: the sync reconciles, links and fills on every arm, and the direct reads match row
-// for row. A dedupe adapter that is reverted or starts refusing makes a case stop or fail, and changes this pin.
-test('the Rust arm compares both dedupe cases', () => {
+// All three cases are compared on Rust: the sync reconciles, links and fills on every arm, the direct reads match row
+// for row, and number and capital tokens match the same pages. A dedupe adapter that is reverted or starts refusing
+// makes a case stop or fail, and changes this pin.
+test('the Rust arm compares all three dedupe cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-dedupe.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
 });
