@@ -31,7 +31,7 @@ import { QM_PERSONAL_OPS, qmMemoryToolResult, recallArguments, unlinkedRecallRes
 import { resolveBrainId } from '../core/brain-resolver.ts';
 import { getCliOptions } from '../core/cli-options.ts';
 import { VERB_NAMES, MEMORY_VERBS_VERSION } from '../core/verbs.ts';
-import { cliRenderContext, orderNotices, redactForTransport, renderAction, renderNotice, toAgentError, toolErrorResult, toolResultWithNotices, type Notice, type RenderContext } from '../core/agent-output.ts';
+import { cliRenderContext, orderNotices, redactForTransport, renderAction, renderNotice, toAgentError, toolErrorResult, toolResultWithNotices, type Notice, type RenderContext, type RenderedNotice } from '../core/agent-output.ts';
 import { cliOnlyRefusal, isCallable } from '../core/ops/callable.ts';
 import { hostFix, scopeDeniedError } from '../core/ops/op-fix.ts';
 import { mutedNoticeCodes, processNoticeLedger, __resetProcessNoticeLedgerForTests, type NoticeLedger, type NoticeAudience } from '../core/notice-ledger.ts';
@@ -70,7 +70,7 @@ import { withSearchConnectionBudget } from '../core/search/connection-budget.ts'
 import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { admittedPendingReceipt, isWriteReceipt, publicWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, withRequestIdentityMemo, withVerifiedLocalRegistration } from '../core/persistence/identity.ts';
-import { frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
+import { fitRefusalNotices, frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
 import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanResponseMeta, resolveDispatchMetaMode, stripResponseMetaParams } from '../core/lean-meta.ts';
 import { withRemoteCaller } from '../core/remote-caller.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
@@ -880,7 +880,7 @@ function appendToolTail(out: ToolResult, tail: ToolTail): void {
 }
 
 /** The one error result path: toAgentError → exactly one content block. */
-export function errorResult(e: unknown, opts: DispatchOpts, extra: { op?: string; mutating?: boolean; idempotent?: boolean; notices?: Notice[] } = {}): ToolResult {
+export function errorResult(e: unknown, opts: DispatchOpts, extra: { op?: string; mutating?: boolean; idempotent?: boolean; notices?: Notice[]; renderedNotices?: RenderedNotice[] } = {}): ToolResult {
   const carried = !!extra.notices?.length && e instanceof OperationError;
   if (carried) e.notices = [...(e.notices ?? []), ...extra.notices!];
   const render = dispatchRenderContext(opts);
@@ -889,10 +889,10 @@ export function errorResult(e: unknown, opts: DispatchOpts, extra: { op?: string
     outcome: extra.mutating ? 'unknown' : 'failed', render,
     db: { url: configuredDbUrlForClassify(), brainId: brainIdForClassify() },
   });
-  if (!extra.notices?.length || carried) return toolErrorResult(envelope);
+  if ((!extra.notices?.length || carried) && !extra.renderedNotices?.length) return toolErrorResult(envelope);
   // Any other throw (a plain Error, a DB fault) still carries the notices the call collected (A6: one block, `notices` key).
   const { contract_version, ...rest } = envelope;
-  const added = extra.notices.map(n => redactForTransport(renderNotice(n, render), render.transport));
+  const added = [...(carried ? [] : (extra.notices ?? []).map(n => redactForTransport(renderNotice(n, render), render.transport))), ...(extra.renderedNotices ?? []).map(n => redactForTransport(n, render.transport))];
   return toolErrorResult({ ...rest, notices: orderNotices([...(envelope.notices ?? []), ...added]), contract_version });
 }
 
@@ -1114,7 +1114,7 @@ export async function dispatchToolCall(
       // GST-1158 F2: a personal read's structuredContent repeats its JSON, so the final frame is measured again.
       if (!personal || shaped === out || shaped.isError || !QM_PERSONAL_OPS.has(name) || op?.mutating !== false) return shaped;
       const over = await frameOverCap(shaped, { remote: true, transport: opts.transport === 'stdio' ? 'stdio' : 'http', engine, config: opts.config ?? loadConfig() });
-      return over ? qmMemoryToolResult(name, errorResult(resultTooLargeError(name, callParams ?? {}, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true }), true) : shaped;
+      return over ? fitRefusalNotices(Array.isArray(out._meta?.gbrain_notices) ? out._meta.gbrain_notices as RenderedNotice[] : [], over.cap, carried => qmMemoryToolResult(name, errorResult(resultTooLargeError(name, callParams ?? {}, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true, renderedNotices: carried }), true)) : shaped;
     });
   };
   if (name === 'search' || name === 'query') return withSearchConnectionBudget(() => withRequestConfigSnapshot(engine, run));
@@ -1487,7 +1487,7 @@ async function dispatchResolvedCall(
     const over = await cap(out);
     const fallback = over && room ? await roomCapFallback((meta, extra) => assemble(budgeted, [...admitted.filter(n => !n.code.startsWith('room_')), ...extra], [...notices, ...extra], meta, hookOut?.meta), cap, responseMeta) : null;
     if (fallback) return fallback;
-    if (over) return errorResult(resultTooLargeError(name, safeParams, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true });
+    if (over) return fitRefusalNotices(admitted, over.cap, carried => errorResult(resultTooLargeError(name, safeParams, over), opts, { op: name, mutating: false, idempotent: op.idempotent === true, notices: carried }));
     return out;
   } catch (thrown: unknown) {
     // A transient failure of the member-identity lookup at submission is the retryable access_identity_unavailable.
