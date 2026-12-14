@@ -196,7 +196,7 @@ fn be_id(bytes: &[u8]) -> Option<u64> {
 
 fn decode(bytes: Option<&[u8]>) -> Result<Option<Value>> {
     bytes
-        .map(|b| serde_json::from_slice::<Value>(b).map_err(StoreError::from))
+        .map(|b| crate::jsonb::plain::from_record_slice(b).map_err(StoreError::from))
         .transpose()
 }
 
@@ -722,6 +722,18 @@ pub(crate) mod grant {
 
     pub(super) fn upsert(key: &[u8]) -> bool {
         UPSERT.with(|g| g.borrow().as_deref() == Some(key))
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn a_reserved_key_holding_a_string_is_not_raw_json() {
+        let bytes = br#"{"frontmatter":{"$serde_json::private::RawValue":"0"}}"#;
+        let row = decode(Some(bytes)).unwrap().unwrap();
+        assert_eq!(row["frontmatter"]["$serde_json::private::RawValue"], "0");
     }
 }
 

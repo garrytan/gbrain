@@ -718,6 +718,25 @@ fn write_page_as(
     store_page(tx, before.as_ref(), &stamped, sets_vector)
 }
 
+/// Page and version records use the ordinary depth guard unless an origin needs
+/// extra room. In that case the plain record reader checks the limit on every field.
+fn put_origin_record<T: Serialize>(
+    tx: &mut dyn KvWrite,
+    key: &[u8],
+    record: &T,
+    origin: Option<&Value>,
+) -> Result<()> {
+    if origin.is_none() {
+        return put_json(tx, key, record);
+    }
+    let bytes = serde_json::to_vec(record)?;
+    if crate::json_depth(&bytes) > crate::READABLE_JSON_DEPTH {
+        crate::jsonb::plain::from_record_slice(&bytes)
+            .map_err(|e| StoreError::invalid(format!("cannot store record: {e}")))?;
+    }
+    tx.put(key, &bytes)
+}
+
 /// Stores a page record whose trust is already stamped: the rest of [`write_page`]. `sets_vector`
 /// says the write sets the title and timeline whatever their values.
 fn store_page(
@@ -738,7 +757,7 @@ fn store_page(
         }
     }
     let key = page_key(&record.source_id, &record.slug);
-    put_json(tx, &key, record)?;
+    put_origin_record(tx, &key, record, record.write_origin.as_ref())?;
     tx.put(&keys::page_id(record.id), &key)?;
     index_origin(tx, before, Some(record))?;
     crate::page_index::reindex_page(tx, before, Some(record))?;
@@ -2189,7 +2208,7 @@ impl Store {
                 && tx.get(&key)?.is_some()
             {
                 row.change_reason = Some(reason.to_owned());
-                put_json(tx, &key, &row)?;
+                put_origin_record(tx, &key, &row, row.write_origin.as_ref())?;
             }
             Ok(row.to_created_json())
         })
@@ -2377,7 +2396,8 @@ impl Store {
             for mut row in versions_of(&*tx, page_id)? {
                 if i64::try_from(row.id).is_ok_and(|id| id > q.after_version_id) {
                     row.change_reason = Some(q.reason.clone());
-                    put_json(tx, &keys::version(page_id, row.id), &row)?;
+                    let key = keys::version(page_id, row.id);
+                    put_origin_record(tx, &key, &row, row.write_origin.as_ref())?;
                     stamped += 1;
                 }
             }
@@ -2400,7 +2420,7 @@ impl Store {
             None => None,
             Some(text) => {
                 crate::links::no_nul(OP, &[("writeOrigin", text)])?;
-                Some(serde_json::from_str::<Value>(text).map_err(|e| {
+                Some(crate::jsonb::plain::from_origin_str(text).map_err(|e| {
                     StoreError::invalid(format!("{OP}: writeOrigin is not JSON text: {e}"))
                 })?)
             }
@@ -2642,7 +2662,8 @@ fn snapshot_in_with(
         // `gbrain_stamp_version_attribution`: `page` is the snapshotted revision as stored.
         receipt: VersionReceipt::stamp(&page.revision_receipt)?,
     };
-    put_json(tx, &keys::version(page.id, id), &row)?;
+    let key = keys::version(page.id, id);
+    put_origin_record(tx, &key, &row, row.write_origin.as_ref())?;
     // PGLite's `createPageVersion` prunes the page's history after it inserts, in the same write.
     crate::version_prune::prune_after_snapshot(tx, env, &row)?;
     Ok(row)
@@ -2656,7 +2677,7 @@ pub(crate) fn seed_version(tx: &mut dyn KvWrite, row: &VersionRecord) -> Result<
     if tx.get(&key)?.is_some() {
         return Ok(false);
     }
-    put_json(tx, &key, row)?;
+    put_origin_record(tx, &key, row, row.write_origin.as_ref())?;
     Ok(true)
 }
 
@@ -2918,6 +2939,41 @@ mod tests {
         read_page(&*store.read().unwrap(), DEFAULT_SOURCE, slug)
             .unwrap()
             .unwrap()
+    }
+
+    #[test]
+    fn origins_at_the_depth_limit_round_trip_through_pages_and_versions() {
+        use crate::write_trust::{WRITE_ORIGIN, WRITE_TRUST_TIER};
+
+        let store = crate::test_support::store();
+        let names = [WRITE_TRUST_TIER.to_string(), WRITE_ORIGIN.to_string()];
+        for key in ["origin", "$serde_json::private::RawValue"] {
+            for depth in [126, 127, 128] {
+                let text = format!(
+                    r#"{{"{key}":{}0{}}}"#,
+                    "[".repeat(depth - 1),
+                    "]".repeat(depth - 1)
+                );
+                store
+                    .apply_write_trust(&names, &["operator_curated".into(), text.clone()])
+                    .unwrap();
+                let slug = format!("notes/depth-{}-{depth}", key.len());
+                let page = put(&store, &slug);
+                store.clear_write_trust();
+                assert_eq!(page.write_origin.unwrap().to_string(), text);
+                let created = store.create_version(&slug, None).unwrap();
+                assert_eq!(created["write_origin"].to_string(), text);
+                let id = created["id"].as_u64().unwrap();
+                let key = keys::version(page.id, id);
+                let stored: VersionRecord =
+                    get_json(&*store.read().unwrap(), &key).unwrap().unwrap();
+                assert_eq!(stored.write_origin.unwrap().to_string(), text);
+                let rows = store
+                    .get_versions(&slug, &VersionsOptions::default())
+                    .unwrap();
+                assert_eq!(rows.len(), 1);
+            }
+        }
     }
 
     #[test]

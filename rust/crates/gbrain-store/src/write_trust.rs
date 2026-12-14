@@ -194,7 +194,7 @@ fn check(name: &'static str, value: &str) -> Result<()> {
         WRITE_TRUST_TIER | WRITE_TRUST_PROMOTION => {
             TrustTier::from_setting(Some(value)).map(|_| ())
         }
-        WRITE_ORIGIN if !value.is_empty() => crate::jsonb::plain::from_slice(value.as_bytes())
+        WRITE_ORIGIN if !value.is_empty() => crate::jsonb::plain::from_origin_str(value)
             .map(|_| ())
             .map_err(|e| StoreError::invalid(format!("{WRITE_ORIGIN} is not JSON: {e}"))),
         _ => Ok(()),
@@ -290,7 +290,7 @@ impl Store {
             writer: TrustTier::from_setting(text(WRITE_TRUST_TIER))?,
             origin: match text(WRITE_ORIGIN) {
                 None | Some("") => None,
-                Some(origin) => Some(crate::jsonb::plain::from_slice(origin.as_bytes()).map_err(
+                Some(origin) => Some(crate::jsonb::plain::from_origin_str(origin).map_err(
                     |e| StoreError::invalid(format!("{WRITE_ORIGIN} is not JSON: {e}")),
                 )?),
             },

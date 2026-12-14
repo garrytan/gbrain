@@ -9,7 +9,7 @@
 //! Until then, use this one implementation for the scoped fields; add no hand copy. Keep
 //! jsonb_exact's raw_value feature and numeric-digit preservation unchanged.
 
-use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -19,7 +19,47 @@ struct Plain(Value);
 
 impl<'de> Deserialize<'de> for Plain {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct PlainVisitor;
+        Layer::Plain.deserialize(d)
+    }
+}
+
+/// Only a record's top-level `write_origin` gets a separate depth budget.
+/// An origin can contain one outer container plus 127 containers per child.
+#[derive(Clone, Copy)]
+enum Layer {
+    Plain,
+    Record,
+    Origin,
+    OriginChild,
+}
+
+impl Layer {
+    fn child(self, key: Option<&str>) -> Self {
+        match (self, key) {
+            (Self::Record, Some("write_origin")) => Self::Origin,
+            (Self::Origin, _) => Self::OriginChild,
+            _ => Self::Plain,
+        }
+    }
+
+    fn read(self, bytes: &[u8]) -> serde_json::Result<Value> {
+        let mut d = serde_json::Deserializer::from_slice(bytes);
+        let Plain(value) = self.deserialize(&mut d)?;
+        d.end()?;
+        Ok(value)
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Layer {
+    type Value = Plain;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Plain, D::Error> {
+        if let Self::OriginChild = self {
+            // Buffer without descending on the call stack, then validate even duplicate entries.
+            let raw = raw_text(d)?;
+            return serde_json::from_str::<Plain>(&raw).map_err(serde::de::Error::custom);
+        }
+        struct PlainVisitor(Layer);
         impl<'de> Visitor<'de> for PlainVisitor {
             type Value = Plain;
             fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -51,20 +91,21 @@ impl<'de> Deserialize<'de> for Plain {
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Plain, A::Error> {
                 let mut values = Vec::new();
-                while let Some(Plain(v)) = a.next_element()? {
+                while let Some(Plain(v)) = a.next_element_seed(self.0.child(None))? {
                     values.push(v);
                 }
                 Ok(Plain(Value::Array(values)))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Plain, A::Error> {
                 let mut values = Map::new();
-                while let Some((k, Plain(v))) = a.next_entry::<String, Plain>()? {
+                while let Some(k) = a.next_key::<String>()? {
+                    let Plain(v) = a.next_value_seed(self.0.child(Some(&k)))?;
                     values.insert(k, v);
                 }
                 Ok(Plain(Value::Object(values)))
             }
         }
-        d.deserialize_any(PlainVisitor)
+        d.deserialize_any(PlainVisitor(self))
     }
 }
 
@@ -79,6 +120,13 @@ pub(crate) fn de_value<'de, D: Deserializer<'de>>(d: D) -> Result<Value, D::Erro
 pub(crate) fn de_exact<'de, D: Deserializer<'de>, T: crate::jsonb_exact::JsonbColumn>(
     d: D,
 ) -> Result<crate::jsonb_exact::Exact<T>, D::Error> {
+    let raw = raw_text(d)?;
+    let value = T::from_plain_text(&raw)
+        .ok_or_else(|| serde::de::Error::custom("a jsonb column is not JSON of its type"))?;
+    Ok(crate::jsonb_exact::Exact::with_text(value.ordered(), &raw))
+}
+
+fn raw_text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     // Capture the buffered text without RawValue::from_string's private-token validation:
     // that validation rejects a literal user key even though the document is valid JSON.
     struct RawText;
@@ -95,10 +143,7 @@ pub(crate) fn de_exact<'de, D: Deserializer<'de>, T: crate::jsonb_exact::JsonbCo
             a.next_value()
         }
     }
-    let raw = d.deserialize_newtype_struct("$serde_json::private::RawValue", RawText)?;
-    let value = T::from_plain_text(&raw)
-        .ok_or_else(|| serde::de::Error::custom("a jsonb column is not JSON of its type"))?;
-    Ok(crate::jsonb_exact::Exact::with_text(value.ordered(), &raw))
+    d.deserialize_newtype_struct("$serde_json::private::RawValue", RawText)
 }
 
 /// An [`Exact`](crate::jsonb_exact::Exact) column, as its own `Serialize` writes it: the value, or,
@@ -120,9 +165,11 @@ pub(crate) fn ser_exact<S: serde::Serializer, T: crate::jsonb_exact::JsonbColumn
     raw.end()
 }
 
-/// Optional plain JSON, preserving SQL NULL versus a present value.
+/// Optional plain JSON in jsonb order. Page and version projections can read a
+/// `write_origin` here without charging its record against the origin's depth.
 pub(crate) fn de_opt_value<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
-    Option::<Plain>::deserialize(d).map(|v| v.map(|v| super::order(v.0)))
+    let Plain(value) = Layer::Origin.deserialize(d)?;
+    Ok((!value.is_null()).then(|| super::order(value)))
 }
 
 /// Optional object column with plain JSON nested values.
@@ -144,15 +191,38 @@ pub(crate) fn de_opt_object<'de, D: Deserializer<'de>>(
     }
 }
 
-/// A whole stored record as plain JSON, keeping its stored key order.
+/// Plain JSON in input key order, with serde_json's usual nesting limit.
 pub(crate) fn from_slice(bytes: &[u8]) -> serde_json::Result<Value> {
     serde_json::from_slice::<Plain>(bytes).map(|v| v.0)
+}
+
+/// A write origin, with room for 128 containers independently of its stored record.
+pub(crate) fn from_origin_str(text: &str) -> serde_json::Result<Value> {
+    Layer::Origin.read(text.as_bytes())
+}
+
+/// A whole stored record, keeping its key order and the independent origin budget.
+pub(crate) fn from_record_slice(bytes: &[u8]) -> serde_json::Result<Value> {
+    Layer::Record.read(bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn origin_depth_is_bounded_and_every_child_is_checked() {
+        let deep = format!("{}0{}", "[".repeat(129), "]".repeat(129));
+        assert!(from_origin_str(&deep).is_err());
+        let nested = format!(r#"{{"write_origin":{deep}}}"#);
+        assert!(from_record_slice(nested.as_bytes()).is_err());
+        assert!(from_origin_str(r#"{"x":1e9999,"x":0}"#).is_err());
+        assert!(from_origin_str(r#"{"x":[0,]}"#).is_err());
+        assert!(from_origin_str("[] true").is_err());
+        let other = format!(r#"{{"other":{}0{}}}"#, "[".repeat(127), "]".repeat(127));
+        assert!(from_record_slice(other.as_bytes()).is_err());
+    }
 
     #[test]
     fn an_exact_column_keeps_plain_keys_and_exact_numeric_digits() {
