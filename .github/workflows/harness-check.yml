@@ -115,9 +115,11 @@ jobs:
           fi
           hash="$(printf '%s\n%s\n' "$gbrain_base" "$fake_base" | LC_ALL=C sort | sha256sum | cut -c1-16)"
           echo "public base images: $gbrain_base, $fake_base (hash $hash)"
-          echo "gbrain_base=$gbrain_base" >> "$GITHUB_OUTPUT"
-          echo "fake_base=$fake_base" >> "$GITHUB_OUTPUT"
-          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+          {
+            echo "gbrain_base=$gbrain_base"
+            echo "fake_base=$fake_base"
+            echo "hash=$hash"
+          } >> "$GITHUB_OUTPUT"
       - name: Restore cached public upstream base images (exact key only)
         id: base-images-cache
         if: steps.gate.outputs.run == 'true'
