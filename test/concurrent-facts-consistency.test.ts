@@ -632,6 +632,23 @@ for (const backend of testBackends()) {
     });
   }, 120_000);
 
+  test(`${backend}: a database-only supersession that cannot take the page lock still expires the row and says so`, async () => {
+    await withFence(async (db, _, file, [id, second]) => {
+      const held = await acquirePageLock(PERSON, { timeoutMs: 5_000 });
+      expect(held).not.toBeNull();
+      let result: ForgetFactResult;
+      try {
+        result = await forgetFactInFence(db, id, { supersededBy: { ...winner.supersededBy, factId: second } });
+      } finally { await held!.release(); }
+      expect(result).toMatchObject({ ok: true, path: 'legacy_db' });
+      // The expiry committed before the lock wait; the body strike did not run, and the result names the busy lock.
+      expect(result.warning).toMatch(/page_body_not_struck.*could not acquire lock/);
+      expect((await db.executeRaw<{ expired: boolean }>('SELECT expired_at IS NOT NULL AS expired FROM facts WHERE id=$1', [id]))[0])
+        .toEqual({ expired: true });
+      expect(readFileSync(file, 'utf8')).toBe(fence);
+    }, false);
+  }, 120_000);
+
   test(`${backend}: uninterrupted scope check, supersession, retirement and withdrawal`, async () => {
     await withFence(async (db, _, file, [id, second, third]) => {
       expect(await forgetFactInFence(db, id, { sourceId: 'other' })).toMatchObject({ ok: false, path: 'not_found' });
