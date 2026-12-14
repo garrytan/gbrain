@@ -582,6 +582,7 @@ test/hidden-citation-entity-timeline.test.ts
 test/hidden-citation-evidence-wrapper.serial.test.ts
 test/hidden-citation-exact-and-counts.serial.test.ts
 test/hidden-citation-exact-null-snapshot.test.ts
+test/hidden-citation-forced-cut.test.ts
 test/hidden-citation-hybrid-search.test.ts
 test/hidden-citation-image-op.serial.test.ts
 test/hidden-citation-inline-and-markers.test.ts

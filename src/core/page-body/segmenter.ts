@@ -283,8 +283,9 @@ export class Segmenter {
   }
 
   private close(cutKind: SegmentCutKind): void {
-    // A cut inside a paragraph that names a source: its citation may run on into the next segment, so this one cannot judge it.
-    if (this.groupSource) this.cur.cite = null;
+    // A cut inside a paragraph: its citation may run on into the next segment, and a mid-line code span may open before
+    // the cut and close after it, so neither side reads the paragraph whole. This one cannot judge it.
+    if (this.groupSource || this.group.length > 0 || this.groupOverflow) this.cur.cite = null;
     this.resetGroup();
     const exit = cloneEntryState(this.st);
     this.closed.push({ ...this.cur, cutKind, exit, projEnd: this.proj, tailFrom: this.actual().truncatedAt });
