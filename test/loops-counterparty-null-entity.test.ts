@@ -316,6 +316,39 @@ describe('#11819 decision_pending counterparty parity (PGLite + Postgres)', () =
         counterparty_email: 'nobody@nowhere.invalid',
       });
       expect(await edgesFrom(engine, 'emails/nobody-decision')).toEqual([]);
+
+      // Re-extracting an existing decision row with a different counterparty never mutates its counterparty.
+      __setChatTransportForTests(async (): Promise<ChatResult> => ({
+        text: JSON.stringify({
+          commitments: [],
+          decisions_pending: [{
+            text: 'Pick a date',
+            counterparty_name: 'Alice Example',
+            counterparty_email: 'alice@example.invalid',
+            quote: 'Which date works?',
+          }],
+        }),
+        blocks: [],
+        stopReason: 'end',
+        usage,
+        model: 'anthropic:claude-sonnet-4-6',
+        providerId: 'anthropic',
+      }));
+      await runLoopsExtract(engine, { slug: 'emails/nobody-decision', sourceId: G1 });
+      const [nobodyAfterReextract] = await engine.executeRaw<{
+        counterparty_slug: string | null;
+        counterparty_source_id: string | null;
+        counterparty_email: string | null;
+      }>(
+        `SELECT counterparty_slug, counterparty_source_id, counterparty_email
+           FROM open_loops WHERE source_id = $1 AND thread_id = $2`,
+        [G1, 'thread-nobody-decision'],
+      );
+      expect(nobodyAfterReextract).toEqual({
+        counterparty_slug: null,
+        counterparty_source_id: null,
+        counterparty_email: 'nobody@nowhere.invalid',
+      });
     }
   }, 60_000);
 });

@@ -1633,6 +1633,93 @@ describe('#11819 decision_pending counterparty resolution (NEW loops only)', () 
       counterparty_source_id: SRC,
       counterparty_email: 'alice@example.com',
     });
+
+    // (d) Existing open unattributed decision_pending loop is NOT retroactively backfilled when re-extracted with counterparty fields.
+    const legacyOpenSlug = 'emails/2026/08/2026-08-26-legacy-open-11819h';
+    const legacyOpenThread = 'thread-11819h';
+    const legacyOpenQuote = 'Should we freeze the Q4 roadmap?';
+    await engine.putPage(
+      legacyOpenSlug,
+      {
+        type: 'email',
+        title: 'Re: Q4 roadmap',
+        compiled_truth: `Alice: ${legacyOpenQuote}\nMe: Checking with the team.\n`,
+        frontmatter: { thread_id: legacyOpenThread, date: '2026-08-26T16:30:00Z' },
+        effective_date: new Date('2026-08-26T16:30:00Z'),
+      },
+      { sourceId: SRC },
+    );
+    const legacyOpen = await upsertOpenLoop(engine, {
+      sourceId: SRC,
+      dedupKey: `commit:${sha8(JSON.stringify({ t: legacyOpenThread, d: 'decision', q: legacyOpenQuote.toLowerCase() }))}`,
+      loopType: 'decision_pending',
+      summary: 'Decide on Q4 roadmap freeze',
+      evidence: [{ page_slug: legacyOpenSlug, quote: legacyOpenQuote }],
+      threadId: legacyOpenThread,
+      pageSlug: legacyOpenSlug,
+      detector: 'llm_extract',
+      lastActivityAt: '2026-08-26T16:00:00Z',
+    });
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [
+          {
+            text: 'Decide on Q4 roadmap freeze',
+            counterparty_name: 'Alice Example',
+            counterparty_email: 'alice@example.com',
+            quote: legacyOpenQuote,
+          },
+        ],
+      }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug: legacyOpenSlug, sourceId: SRC });
+    const [legacyOpenAfter] = await engine.executeRaw<{
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+    }>(
+      `SELECT counterparty_slug, counterparty_source_id, counterparty_email
+         FROM open_loops WHERE id = $1`,
+      [legacyOpen.id],
+    );
+    expect(legacyOpenAfter).toEqual({
+      counterparty_slug: null,
+      counterparty_source_id: null,
+      counterparty_email: null,
+    });
+
+    // (e) Existing open decision_pending loop with a counterparty is NOT overwritten by a different counterparty on re-extraction.
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [
+          {
+            text: 'Decide whether to sign renewal',
+            counterparty_name: 'Bob Example',
+            counterparty_email: 'bob@example.com',
+            quote: keepQuote,
+          },
+        ],
+      }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug: keepSlug, sourceId: SRC });
+    const [keepAfterDifferent] = await engine.executeRaw<{
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+    }>(
+      `SELECT counterparty_slug, counterparty_source_id, counterparty_email
+         FROM open_loops WHERE source_id = $1 AND thread_id = $2`,
+      [SRC, keepThread],
+    );
+    expect(keepAfterDifferent).toEqual({
+      counterparty_slug: PERSON_SLUG,
+      counterparty_source_id: SRC,
+      counterparty_email: 'alice@example.com',
+    });
   });
 });
 

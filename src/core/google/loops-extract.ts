@@ -360,6 +360,7 @@ interface ExistingThreadLoop {
   dedup_key: string;
   quote: string | null;
   last_activity_at: string | Date | null;
+  counterparty_email: string | null;
 }
 
 function toEpochMs(value: string | Date | null | undefined): number {
@@ -369,7 +370,7 @@ function toEpochMs(value: string | Date | null | undefined): number {
 
 async function loadThreadLlmLoops(engine: BrainEngine, sourceId: string, threadId: string, forUpdate = false): Promise<ExistingThreadLoop[]> {
   const rows = await engine.executeRaw<ExistingThreadLoop>(
-    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at FROM open_loops
+    `SELECT id, loop_type, status, dedup_key, evidence->0->>'quote' AS quote, last_activity_at, counterparty_email FROM open_loops
       WHERE source_id = $1 AND thread_id = $2 AND detector = 'llm_extract'
         AND loop_type IN ('commitment_owed_by_me', 'commitment_owed_to_me', 'decision_pending')
       ORDER BY (status = 'open') DESC, id${forUpdate ? ' FOR UPDATE' : ''}`,
@@ -542,6 +543,7 @@ async function commitThreadLoopRevision(
     const liveLoops = await loadThreadLlmLoops(tx, opts.sourceId, opts.threadId, true);
     const liveById = new Map(liveLoops.map((row) => [row.id, row]));
     const freshLoopIds = new Set<number>();
+    const writtenDecisionKeys = new Set<string>();
 
     for (const item of opts.pendingUpserts) {
       const dedupKey = resolveLoopDedupKey(liveLoops, opts.threadId, item.loopType, item.direction, item.summary, item.quote);
@@ -551,7 +553,19 @@ async function commitThreadLoopRevision(
         freshLoopIds.add(existingRow.id);
         continue;
       }
-      const { id } = await upsertOpenLoop(tx, { ...item.upsert, dedupKey });
+      const upsert =
+        item.loopType === 'decision_pending' && existingRow !== undefined
+          ? {
+              ...item.upsert,
+              counterpartySlug: null,
+              counterpartySourceId: null,
+              counterpartyEmail: existingRow.counterparty_email ?? null,
+            }
+          : item.loopType === 'decision_pending' && writtenDecisionKeys.has(dedupKey)
+            ? { ...item.upsert, counterpartySlug: null, counterpartySourceId: null, counterpartyEmail: null }
+            : item.upsert;
+      const { id } = await upsertOpenLoop(tx, { ...upsert, dedupKey });
+      if (item.loopType === 'decision_pending') writtenDecisionKeys.add(dedupKey);
       loopIds.push(id);
       freshLoopIds.add(id);
     }
