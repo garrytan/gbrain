@@ -880,9 +880,10 @@ async function recordOpenclawCompact(checkpoint: Record<string, unknown>, durati
     const { OPENCLAW_COMPACT_EVENT, writeHeartbeat } = await import('./context/hook-heartbeat.ts');
     const status = typeof checkpoint.status === 'string' ? checkpoint.status : 'unknown';
     const reason = typeof checkpoint.reason === 'string' ? checkpoint.reason : undefined;
+    const dedupSkip = status === 'skipped' && reason === 'already_banked';
     await writeHeartbeat({
-      ts: new Date().toISOString(), event: OPENCLAW_COMPACT_EVENT, outcome: status === 'skipped' ? 'degraded' : 'ok',
-      ...(reason ? { reason } : {}), segment: status, duration_ms: durationMs,
+      ts: new Date().toISOString(), event: OPENCLAW_COMPACT_EVENT, outcome: status === 'skipped' && !dedupSkip ? 'degraded' : 'ok',
+      ...(reason ? { reason } : {}), segment: dedupSkip ? 'already_banked' : status, duration_ms: durationMs,
     }, { trim: false });
   } catch { /* telemetry never fails the compaction */ }
 }
@@ -1139,8 +1140,8 @@ export function createGBrainContextEngine(ctx: {
     const { root, dir, stamp, source } = await (await import('./context/corpus-source.ts')).openSessionCorpus(await engineCorpusDir(cfg, dbCorpusCache), sessionId, { cwd: workspaceDir, harness: 'openclaw' });
     const segName = (hash: string) => segs.segmentFileName(sessionId, hash, stamp);
     // #10883: skip leading turns already banked in earlier segments of this session.
-    const unbanked = await segs.prepareUnbankedCompactWindow(dir, sessionId, windowTurns, rendered);
-    if (unbanked.status === 'skipped') return unbanked;
+    const unbanked = await segs.prepareUnbankedCompactWindow(dir, sessionId, windowTurns, rendered, { existingSegmentFile: `${dir}/${segName(segs.segmentHash(rendered.text))}` });
+    if (unbanked.status === 'skipped' || deadlineHit()) return unbanked.status === 'skipped' ? unbanked : { status: 'skipped', reason: 'deadline' };
     windowTurns = unbanked.windowTurns; rendered = unbanked.rendered;
     // #8080: a sub-agent session's user turns are its parent agent's brief: the speaker marker precedes its first segment.
     if (isOpenClawSubagentKey(params.sessionKey) || isOpenClawSubagentKey((params.sessionTarget as { sessionKey?: unknown } | null | undefined)?.sessionKey)) {

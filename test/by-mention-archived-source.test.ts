@@ -8,7 +8,8 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { buildGazetteer } from '../src/core/by-mention.ts';
+import { buildGazetteer, scanStaleMentions } from '../src/core/by-mention.ts';
+import { staleMentionsCheck } from '../src/commands/doctor/checks/stale-mentions.ts';
 import { extractTimelineFromMeetings } from '../src/core/extract-timeline-from-meetings.ts';
 import { managedBrain } from './helpers/managed-brain.ts';
 
@@ -38,6 +39,9 @@ describe('buildGazetteer excludes archived sources (#11441)', () => {
       timeline: '',
       frontmatter: { aliases: ['Arch Only'] },
     }, { sourceId: 'old' });
+    await engine.setPageAliases('people/alice-example', 'default', ['alice active alias']);
+    await engine.setPageAliases('people/alice-example', 'old', ['alice archived alias']);
+    await engine.setPageAliases('people/archive-only', 'old', ['arch only alias']);
     await engine.executeRaw("UPDATE sources SET archived = true WHERE id = 'old'");
   }, 120_000);
 
@@ -54,9 +58,62 @@ describe('buildGazetteer excludes archived sources (#11441)', () => {
     expect(aliceEntries.every(e => e.source_id === 'default')).toBe(true);
     expect(aliceEntries.map(e => e.source_id)).not.toContain('old');
 
+    expect(allEntries.some(e => e.source_id === 'default' && e.origin !== 'title' && e.tokens.join(' ') === 'alice active alias')).toBe(true);
+    expect(allEntries.some(e => e.tokens.join(' ') === 'alice archived alias' || e.tokens.join(' ') === 'arch only alias')).toBe(false);
+
     const archiveOnlyEntries = allEntries.filter(e => e.slug === 'people/archive-only');
     expect(archiveOnlyEntries).toEqual([]);
     expect(allEntries.some(e => e.source_id === 'old')).toBe(false);
+  });
+
+  test('scanStaleMentions ignores archived source pages and passes --source for non-default active sources', async () => {
+    await engine.executeRaw("INSERT INTO sources (id, name) VALUES ('team', 'Team Active') ON CONFLICT (id) DO NOTHING");
+    await engine.putPage('notes/archived-note', {
+      type: 'note',
+      title: 'Archived Note',
+      compiled_truth: 'Mentions Archive Only Person.',
+      timeline: '',
+      frontmatter: {},
+    }, { sourceId: 'old' });
+    const [archNote] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'old' AND slug = 'notes/archived-note'");
+    const [archPerson] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'old' AND slug = 'people/archive-only'");
+    await engine.executeRaw(
+      "INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, link_kind) VALUES ($1, $2, 'mentions', '', 'mentions', 'plain')",
+      [archNote!.id, archPerson!.id],
+    );
+
+    const cleanScan = await scanStaleMentions(engine);
+    expect(cleanScan.totalPagesWithMentions).toBe(0);
+    expect(cleanScan.staleLinks).toBe(0);
+    expect((await staleMentionsCheck(engine)).status).toBe('ok');
+
+    await engine.putPage('notes/team-note', {
+      type: 'note',
+      title: 'Team Note',
+      compiled_truth: 'Nothing mentioned here now.',
+      timeline: '',
+      frontmatter: {},
+    }, { sourceId: 'team' });
+    await engine.putPage('companies/team-co', {
+      type: 'company',
+      title: 'Team Example Co',
+      compiled_truth: 'Active company.',
+      timeline: '',
+      frontmatter: {},
+    }, { sourceId: 'team' });
+    const [teamNote] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'team' AND slug = 'notes/team-note'");
+    const [teamCo] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'team' AND slug = 'companies/team-co'");
+    await engine.executeRaw(
+      "INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, link_kind) VALUES ($1, $2, 'mentions', '', 'mentions', 'plain')",
+      [teamNote!.id, teamCo!.id],
+    );
+
+    const teamScan = await scanStaleMentions(engine);
+    expect(teamScan.staleLinks).toBe(1);
+    expect(teamScan.examples[0]).toMatchObject({ from: 'notes/team-note', to: 'companies/team-co', source_id: 'team' });
+    const check = await staleMentionsCheck(engine);
+    expect(check.status).toBe('warn');
+    expect(check.message).toContain('gbrain unlink --source team --link-type mentions --link-source mentions -- notes/team-note companies/team-co');
   });
 });
 
@@ -116,9 +173,20 @@ describe('extractTimelineFromMeetings cross-source archived target guard (#11441
         const [bob] = await engine.executeRaw<{ id: number }>(
           "SELECT id FROM pages WHERE source_id = 'old' AND slug = 'people/bob-archived'",
         );
+        await engine.putPage('meetings/old-sync', {
+          type: 'meeting',
+          title: 'Archived Source Sync',
+          compiled_truth: 'Met with Alice Example and Bob Archived.',
+          timeline: '',
+          frontmatter: {},
+          effective_date: MEETING_DATE,
+        }, { sourceId: 'old' });
+        const [oldMtg] = await engine.executeRaw<{ id: number }>(
+          "SELECT id FROM pages WHERE source_id = 'old' AND slug = 'meetings/old-sync'",
+        );
         await engine.executeRaw(
-          "INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) VALUES ($1, $2, 'attended', '', 'manual')",
-          [mtg!.id, bob!.id],
+          "INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source) VALUES ($1, $2, 'attended', '', 'manual'), ($3, $2, 'attended', '', 'manual')",
+          [mtg!.id, bob!.id, oldMtg!.id],
         );
         await engine.executeRaw("UPDATE sources SET archived = true WHERE id = 'old'");
       },

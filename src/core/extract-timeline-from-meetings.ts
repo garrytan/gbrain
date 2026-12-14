@@ -101,7 +101,7 @@ const BATCH_SIZE = 200;
 // gbrain-base-v2 catch-all retypes old meeting pages to note while
 // preserving legacy_type, so this extractor treats those rows as meetings.
 const MEETING_PAGE_PREDICATE =
-  `(type = 'meeting' OR (type = 'note' AND frontmatter ->> 'legacy_type' = 'meeting'))`;
+  `(pages.type = 'meeting' OR (pages.type = 'note' AND pages.frontmatter ->> 'legacy_type' = 'meeting'))`;
 const MEETING_EDGE_PREDICATE =
   `(meeting.type = 'meeting' OR (meeting.type = 'note' AND meeting.frontmatter ->> 'legacy_type' = 'meeting'))`;
 
@@ -115,21 +115,17 @@ export async function extractTimelineFromMeetings(
   const perPage = new Map<string, { slug: string; source_id: string; rows: MeetingTimelineRow[] }>();
   const sinceMs = opts.since ? new Date(opts.since).getTime() : null;
 
-  // 1. Fetch all meeting pages (one round-trip).
-  const sourceFilter = opts.sourceIdFilter ? `AND source_id = $1` : '';
-  const meetingParams = opts.sourceIdFilter ? [opts.sourceIdFilter] : [];
+  // 1. Fetch all active-source meeting pages (one round-trip).
+  const sourceFilter = opts.sourceIdFilter ? `AND pages.source_id = $1` : '';
   const meetings = await engine.executeRaw<MeetingRow>(
-    `SELECT id, trust_tier, content_hash, slug, source_id, title, effective_date, frontmatter, import_filename,
-            created_at, updated_at, compiled_truth, COALESCE(timeline, '') AS timeline,
-            ${folderRestrictedSql('pages')} AS folder_restricted
-       FROM pages
-      WHERE ${MEETING_PAGE_PREDICATE}
-        AND deleted_at IS NULL
-        AND NOT ${retiredPageSql('pages')}
-        AND ${quarantineFilterFragment('pages')}
-        ${sourceFilter}
-      ORDER BY effective_date DESC NULLS LAST, slug`,
-    meetingParams,
+    `SELECT pages.id, pages.trust_tier, pages.content_hash, pages.slug, pages.source_id, pages.title, pages.effective_date,
+            pages.frontmatter, pages.import_filename, pages.created_at, pages.updated_at, pages.compiled_truth,
+            COALESCE(pages.timeline, '') AS timeline, ${folderRestrictedSql('pages')} AS folder_restricted
+       FROM pages JOIN sources meeting_src ON meeting_src.id = pages.source_id
+      WHERE ${MEETING_PAGE_PREDICATE} AND pages.deleted_at IS NULL AND NOT meeting_src.archived
+        AND NOT ${retiredPageSql('pages')} AND ${quarantineFilterFragment('pages')} ${sourceFilter}
+      ORDER BY pages.effective_date DESC NULLS LAST, pages.slug`,
+    opts.sourceIdFilter ? [opts.sourceIdFilter] : [],
   );
 
   if (meetings.length === 0) {
@@ -154,6 +150,7 @@ export async function extractTimelineFromMeetings(
         AND attendee.type = 'person'
         AND meeting.deleted_at IS NULL
         AND attendee.deleted_at IS NULL
+        AND NOT attendee_src.archived
         AND NOT ${retiredPageSql('meeting')}
         AND NOT ${retiredPageSql('attendee')}`,
   );
@@ -298,7 +295,7 @@ export async function extractTimelineFromMeetings(
     const crossSource = allowCrossSource && !ownerOnlySources.get(meeting.source_id);
     const targets = new Map<string, { slug: string; source_id: string; attendedOnly: boolean }>();
     for (const e of attendees) {
-      if (e.attendee_source_id !== meeting.source_id && (!crossSource || e.attendee_archived)) continue;
+      if (e.attendee_archived || (e.attendee_source_id !== meeting.source_id && !crossSource)) continue;
       targets.set(`${e.attendee_source_id}::${e.attendee_slug}`, {
         slug: e.attendee_slug,
         source_id: e.attendee_source_id,

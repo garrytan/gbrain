@@ -17,6 +17,7 @@ import {
   createGBrainContextEngine,
 } from '../src/core/context-engine.ts';
 import { readSegmentLedger } from '../src/core/context/corpus-segments.ts';
+import { readHeartbeatTail } from '../src/core/context/hook-heartbeat.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 const event = (type: string, extra: Record<string, unknown> = {}) => ({ type, timestamp: '2026-10-01T10:00:00Z', ...extra });
@@ -73,6 +74,8 @@ describe('OpenClaw compact() skips turns already banked for the session (#10883)
     expect(third.gbrain_checkpoint).toMatchObject({ status: 'skipped', reason: 'already_banked' });
     expect(segments().length).toBe(segCountBefore);
     expect(readSegmentLedger(spool(), 'oc-rebank').length).toBe(ledgerCountBefore);
+    const hb = await readHeartbeatTail(20);
+    expect(hb.at(-1)).toMatchObject({ outcome: 'ok', reason: 'already_banked', segment: 'already_banked' });
 
     // Multi-segment overlap + new turn: drops all leading turns banked across seg 1 and seg 2, writes only DELTA.
     const fourth = await compactWith([...head, message('CHARLIE turn three'), message('DELTA turn four')]);
@@ -84,14 +87,14 @@ describe('OpenClaw compact() skips turns already banked for the session (#10883)
     expect(delta[0]).not.toContain('BRAVO');
     expect(delta[0]).not.toContain('CHARLIE');
 
-    // After a real compaction boundary, a fresh turn followed by text matching an earlier turn keeps BOTH turns.
+    // After a real compaction boundary, leading recurring text that appeared earlier (not at the tail) is kept intact.
     const fifth = await compactWith([
       ...head,
       message('CHARLIE turn three'),
       message('DELTA turn four'),
       event('compaction'),
-      message('ECHO fresh post-boundary turn'),
       message('ALPHA turn one'),
+      message('ECHO fresh post-boundary turn'),
     ]);
     expect(fifth.gbrain_checkpoint?.status).toBe('banked');
     const bodies5 = segments().map((n) => readFileSync(join(spool(), n), 'utf8'));

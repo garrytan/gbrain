@@ -51,6 +51,7 @@ export async function loadLiveMeetingTimelineEligibility(
       JOIN pages p2 ON p2.source_id = v.source_id AND p2.slug = v.slug
     )
       AND p.deleted_at IS NULL
+      AND EXISTS (SELECT 1 FROM sources s WHERE s.id = p.source_id AND NOT s.archived)
       AND NOT ${trustedSql(retiredPageSql('p'))}
     ORDER BY p.id ASC
     FOR SHARE

@@ -1252,6 +1252,8 @@ export interface StaleMention {
   kind: string;
   /** `link_type` as stored (a verb on typed_ner rows), which `gbrain unlink --link-type` must name. */
   link_type: string;
+  /** Source of the `from` page so remediation commands target the right source. */
+  source_id?: string;
 }
 
 /**
@@ -1324,8 +1326,10 @@ export async function scanStaleMentions(
     `SELECT COUNT(DISTINCT l.from_page_id)::int AS count
        FROM links l
        JOIN pages p ON p.id = l.from_page_id
+       JOIN sources s ON s.id = p.source_id
       WHERE l.link_source = 'mentions'
-        AND p.deleted_at IS NULL`,
+        AND p.deleted_at IS NULL
+        AND NOT s.archived`,
     [],
   );
   const totalPagesWithMentions = totalRow[0]?.count ?? 0;
@@ -1350,7 +1354,9 @@ export async function scanStaleMentions(
     `WITH scanned AS (
        SELECT p.id
          FROM pages p
+         JOIN sources s ON s.id = p.source_id
         WHERE p.deleted_at IS NULL
+          AND NOT s.archived
           AND EXISTS (
             SELECT 1 FROM links l
              WHERE l.from_page_id = p.id AND l.link_source = 'mentions'
@@ -1418,7 +1424,10 @@ export async function scanStaleMentions(
       const kind = row.link_kind ?? 'plain';
       staleByKind[kind] = (staleByKind[kind] ?? 0) + 1;
       if (examples.length < STALE_MENTIONS_MAX_EXAMPLES) {
-        examples.push({ from: page.slug, to: row.to_slug, kind, link_type: row.link_type });
+        examples.push({
+          from: page.slug, to: row.to_slug, kind, link_type: row.link_type,
+          ...(fromSourceId !== 'default' ? { source_id: fromSourceId } : {}),
+        });
       }
     }
   }

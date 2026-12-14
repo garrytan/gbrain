@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   appendSegmentLedger,
+  dropBankedTurns,
+  prepareUnbankedCompactWindow,
   readOpenclawBoundaryTail,
   bankCompactSegment,
   coverageComplete,
@@ -359,5 +361,76 @@ describe('readOpenclawBoundaryTail — tool-call extraction (memorable, name-onl
     writeFileSync(p, lines.join('\n') + '\n');
     const parsed = readOpenclawBoundaryTail(p);
     expect(parsed!.toolCalls).toEqual([{ name: 'exec', input: null }]);
+  });
+});
+
+describe('dropBankedTurns & prepareUnbankedCompactWindow (#10883)', () => {
+  const turn = (text: string, role: 'user' | 'assistant' = 'user'): WindowTurn => ({ role, text });
+
+  test('preserves cross-turn echoValues redaction when the anchor secret turn is dropped', async () => {
+    const tok = 's3cr3t_bearer_token_9876543210abcdef';
+    const w1: WindowTurn[] = [turn('Authorization: Bearer ' + tok), turn('Use ' + tok, 'assistant')];
+    const r1 = (await renderSegmentText(w1))!;
+    expect(r1.text).not.toContain(tok);
+    const seg1 = writeSegment(dir, 's-echo', r1.text, 'default');
+    appendSegmentLedger(dir, 's-echo', seg1.hash);
+
+    // Exact existing-file retry falls through when existingSegmentFile is present (Rung 2/3 hold path),
+    // and skips when no existingSegmentFile matches.
+    expect(await prepareUnbankedCompactWindow(dir, 's-echo', w1, r1)).toEqual({ status: 'skipped', reason: 'already_banked' });
+    const fallthrough = await prepareUnbankedCompactWindow(dir, 's-echo', w1, r1, { existingSegmentFile: seg1.file });
+    expect(fallthrough.status).toBe('ok');
+
+    // Extended window drops anchor turn 0 and turn 1, keeping turn 2 with bare echoed token still redacted.
+    const w2: WindowTurn[] = [...w1, turn('Rotate ' + tok)];
+    const r2 = (await renderSegmentText(w2))!;
+    const prepared = await prepareUnbankedCompactWindow(dir, 's-echo', w2, r2);
+    expect(prepared.status).toBe('ok');
+    if (prepared.status === 'ok') {
+      expect(prepared.windowTurns).toEqual([turn('Rotate ' + tok)]);
+      expect(prepared.rendered.text).not.toContain(tok);
+      expect(prepared.rendered.text).toContain('<REDACTED:');
+    }
+  });
+
+  test('matches only a contiguous suffix of recent banked turns so recurring post-boundary turns are kept', async () => {
+    const w1 = [turn('yes'), turn('Deploying now.', 'assistant'), turn('Done.', 'assistant')];
+    const r1 = (await renderSegmentText(w1))!;
+    const seg1 = writeSegment(dir, 's-suffix', r1.text, 'default');
+    appendSegmentLedger(dir, 's-suffix', seg1.hash);
+
+    const postBoundary = [turn('yes'), turn('Check runway next.')];
+    const kept = await dropBankedTurns(dir, 's-suffix', postBoundary);
+    expect(kept).toEqual(postBoundary);
+  });
+
+  test('handles >40-turn capped sliding overlap without re-banking banked prefix turns', async () => {
+    const first40 = Array.from({ length: 40 }, (_, i) => turn(`turn-${i + 1}`, i % 2 === 0 ? 'user' : 'assistant'));
+    const r1 = (await renderSegmentText(first40))!;
+    const seg1 = writeSegment(dir, 's-cap', r1.text, 'default');
+    appendSegmentLedger(dir, 's-cap', seg1.hash);
+
+    const nextWindow = Array.from({ length: 40 }, (_, i) => turn(`turn-${i + 11}`, (i + 10) % 2 === 0 ? 'user' : 'assistant'));
+    const fresh = await dropBankedTurns(dir, 's-cap', nextWindow);
+    expect(fresh.map((t) => t.text)).toEqual(Array.from({ length: 10 }, (_, i) => `turn-${i + 41}`));
+  });
+
+  test('isolates sibling sessions in the same spool dir and fails open on missing dir or unreadable file', async () => {
+    const otherTurns = [turn('shared text')];
+    const rOther = (await renderSegmentText(otherTurns))!;
+    const segOther = writeSegment(dir, 'other-session', rOther.text, 'default');
+    appendSegmentLedger(dir, 'other-session', segOther.hash);
+
+    expect(await dropBankedTurns(dir, 'my-session', otherTurns)).toEqual(otherTurns);
+    expect(await dropBankedTurns(join(dir, 'does-not-exist'), 'my-session', otherTurns)).toEqual(otherTurns);
+
+    // Unreadable/directory path colliding with a segment filename fails open instead of throwing.
+    const badSeg = join(dir, segmentFileName('my-session', 'a'.repeat(24), 'default'));
+    writeFileSync(badSeg, '');
+    rmSync(badSeg);
+    // Point a directory where a segment file is expected so readFileSync throws EISDIR.
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(badSeg);
+    expect(await dropBankedTurns(dir, 'my-session', otherTurns)).toEqual(otherTurns);
   });
 });
