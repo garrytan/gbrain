@@ -134,6 +134,7 @@ describe('a sampled typed member outside the write map is counted under the tabl
     ['completeEffectRow', 'persistence_effects'],
     ['insertPublicationEffects', 'persistence_effects'],
     ['completeWriteRow', 'persistence_requests'],
+    ['renewWriteClaim', 'persistence_requests'],
     ['sealImportedPage', 'pages:sealImportedPage'],
   ];
 

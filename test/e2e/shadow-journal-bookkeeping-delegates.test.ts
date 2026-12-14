@@ -1,11 +1,11 @@
 /**
- * Postgres twin of test/shadow-journal-bookkeeping-delegates.test.ts: the REAL PostgresEngine delegates of the eight journal
+ * Postgres twin of test/shadow-journal-bookkeeping-delegates.test.ts: the REAL PostgresEngine delegates of the nine journal
  * bookkeeping members (src/shadow/follow.ts JOURNAL_BOOKKEEPING_MEMBERS), called on a fresh migrated brain through a seam that records
  * every statement they send, and PostgresEngine.onCheckout on a connected engine.
  *
  * Protects: a Postgres delegate sends only the statements the census names (JOURNAL_MEMBER_STATEMENTS), so every table it writes is
  * one the follower publishes for it; lockPersistenceCounters opens its own transaction when called outside one and sends the same
- * statements; onCheckout sends no statement.
+ * statements; onCheckout sends no statement; the claim renewal through the member keeps the raw renewal's follower effect.
  * Regression it catches: a Postgres delegate or onCheckout that gains a statement the census does not list, for example an UPDATE
  * of pages, which the follower would no longer see.
  * Needs DATABASE_URL; skips without it.
@@ -15,7 +15,8 @@ import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { JOURNAL_BOOKKEEPING_MEMBERS } from '../../src/shadow/follow.ts';
 import { hasDatabase } from './helpers.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
-import { MEMBERS, assertWithinCensus, recordingEngine, runDelegates } from '../helpers/shadow-journal-delegates.ts';
+import { MEMBERS, assertWithinCensus, recordingEngine, runDelegates, seedJournal } from '../helpers/shadow-journal-delegates.ts';
+import { expectRenewalFollowerEqual, renewalFollowerComparison } from '../engine-parity/shadow-follower-effect.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
 
@@ -44,6 +45,13 @@ d('Postgres delegates of the journal bookkeeping members', () => {
       assertWithinCensus(member, calls.map((c) => c.statements));
     });
   }
+
+  // Twin of test/engine-parity/c1-claim-renewal.test.ts's PGLite follower case: the consumer's heartbeat and publication stamp through the
+  // typed member publish what the 02e7acf5c5 raw renewal (executeRawDirect) published, with the same follower effect on both plans.
+  test('renewWriteClaim: each renewal through the member has the raw renewal\'s follower effect on both plans, at both call sites', async () => {
+    const claim = await (await seedJournal(engine)).claimed('renewal-follow-pg');
+    expectRenewalFollowerEqual(await renewalFollowerComparison(engine, claim), expect as never);
+  });
 
   test('the recorder sees a statement a delegate adds, in and out of a transaction, and the census check rejects it', async () => {
     const outside = recordingEngine('postgres', engine);

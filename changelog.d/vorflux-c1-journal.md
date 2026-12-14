@@ -19,3 +19,5 @@ Rust brains now scan effect recoveries and parked gated mirrors through typed en
 On a Rust brain, an effect pass that settles every effect of a write now gives back the reserved bytes the write receipt no longer needs, as PGLite and Postgres already did, instead of failing at that step. PGLite and Postgres send the same SQL and parameters as before.
 
 Publishing a page on a Rust brain now reads its stored timeline through the typed timeline read, so `gbrain tag` and other page edits get past the timeline step instead of failing there. PGLite and Postgres send the same SQL and parameters as before.
+
+On a Rust brain, a write whose preparation runs longer than one claim renewal (10 seconds by default, such as a large put) now keeps its claim and commits, instead of losing the claim and starting over. The write consumer renews its claim through the typed engine member; PGLite and Postgres send the same SQL and parameters as before.

@@ -754,13 +754,15 @@ test('a retryable root becomes eligible again after its backoff expires', async 
   }
 }), 15_000);
 
-// #5373: claim loss during preparation. The renewal statement is the one renewWriteClaim sends.
-const RENEWAL_SQL_MARK = 'claim_expires_at=now()+';
+// #5373: claim loss during preparation. The consumer renews through the engine's renewWriteClaim member (its heartbeat and its publication stamp).
+// `onRenewal` may hold a renewal: its promise settles with the rows the renewal "returned" (one row: still held); undefined lets the real member run.
 function interceptRenewals(onRenewal: (id: string, token: string) => Promise<unknown> | undefined): () => void {
-  const direct = engine.executeRawDirect.bind(engine);
-  (engine as unknown as { executeRawDirect: unknown }).executeRawDirect = (sql: string, params?: unknown[]) =>
-    (sql.includes(RENEWAL_SQL_MARK) ? onRenewal(String(params?.[0]), String(params?.[1])) : undefined) ?? direct(sql, params);
-  return () => { (engine as unknown as { executeRawDirect: unknown }).executeRawDirect = direct; };
+  const renew = engine.renewWriteClaim;
+  (engine as unknown as { renewWriteClaim: unknown }).renewWriteClaim = function (this: typeof engine, renewal: Parameters<typeof renew>[0], opts?: Parameters<typeof renew>[1]) {
+    const held = onRenewal(renewal.id, renewal.token);
+    return held ? held.then(rows => Array.isArray(rows) && rows.length === 1) : renew.call(this, renewal, opts);
+  };
+  return () => { (engine as unknown as { renewWriteClaim: unknown }).renewWriteClaim = renew; };
 }
 const pageBody = async (slug: string, sourceId: string) => (await engine.readPageSnapshot(slug, { sourceId }))?.page.compiled_truth ?? null;
 

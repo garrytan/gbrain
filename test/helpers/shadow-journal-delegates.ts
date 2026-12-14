@@ -84,6 +84,7 @@ export const EXPECTED_RELATIONS: Readonly<Record<string, readonly string[]>> = {
   setEffectTransactionLimits: [],
   lockEffectGuard: [],
   lockEffectClaimRow: [],
+  renewWriteClaim: ['persistence_requests'],
 };
 
 /** Every case of `member` ran: what its calls sent is nothing but the census, and writes nothing the follower would not publish. */
@@ -113,6 +114,8 @@ export function assertWithinCensus(member: string, calls: Recorded[][]): void {
 export interface JournalSeed {
   incarnation: string;
   admit(tag: string): Promise<{ id: string; keys: string[] }>;
+  /** A request a consumer holds: state running under the returned claim token (the claim renewal acts on it). */
+  claimed(tag: string): Promise<{ id: string; token: string }>;
   /** A request with a running effect of each kind: effect ids by kind, and the claim token every one carries. */
   runningEffects(tag: string): Promise<{ ids: Record<string, string>; token: string; requestId: string }>;
 }
@@ -134,6 +137,12 @@ export async function seedJournal(engine: BrainEngine): Promise<JournalSeed> {
   return {
     incarnation,
     admit,
+    async claimed(tag) {
+      const { id } = await admit(tag);
+      const token = randomUUID();
+      await engine.executeRaw("UPDATE persistence_requests SET state = 'running', execution_token = $2::uuid, claim_expires_at = now() + interval '30 seconds' WHERE id = $1::uuid", [id, token]);
+      return { id, token };
+    },
     async runningEffects(tag) {
       const { id } = await admit(tag);
       await engine.insertPublicationEffects({
@@ -163,6 +172,8 @@ export async function delegateCases(seed: JournalSeed, where: string): Promise<D
   const big = await seed.admit(`bk-complete-big-${where}`);
   const publication = await seed.admit(`bk-publication-${where}`);
   const effects = await seed.runningEffects(`bk-effects-${where}`);
+  const claim = await seed.claimed(`bk-claim-${where}`);
+  const phase = JSON.stringify({ v: 1, phase: 'preparing', token: claim.token });
   return [
     { member: 'declarePersistence', variant: 'protocol only', run: (e) => e.declarePersistence() },
     { member: 'declarePersistence', variant: 'durable', run: (e) => e.declarePersistence({ durable: { lockTimeout: '1s', statementTimeout: '1s' } }) },
@@ -188,6 +199,11 @@ export async function delegateCases(seed: JournalSeed, where: string): Promise<D
     { member: 'lockEffectGuard', variant: 'an effect bound to a worktree', run: (e) => e.lockEffectGuard(randomUUID()) },
     { member: 'lockEffectClaimRow', variant: 'a known effect', run: (e) => e.lockEffectClaimRow(effects.ids.embedding!) },
     { member: 'lockEffectClaimRow', variant: 'an unknown effect', run: (e) => e.lockEffectClaimRow(999_999_999) },
+    // The consumer's heartbeat (a phase) and its publication stamp (a longer lease, a phase), and a renewal of a claim no longer held: one text, the values are parameters.
+    { member: 'renewWriteClaim', variant: 'the heartbeat, with a phase', run: (e) => e.renewWriteClaim({ id: claim.id, token: claim.token, leaseMs: 30_000, phaseJson: phase }) },
+    { member: 'renewWriteClaim', variant: 'no phase (the stored phase stays)', run: (e) => e.renewWriteClaim({ id: claim.id, token: claim.token, leaseMs: 30_000, phaseJson: null }) },
+    { member: 'renewWriteClaim', variant: 'the publication stamp, a longer lease', run: (e) => e.renewWriteClaim({ id: claim.id, token: claim.token, leaseMs: 600_000, phaseJson: phase }) },
+    { member: 'renewWriteClaim', variant: 'a claim no longer held (nothing changes)', run: (e) => e.renewWriteClaim({ id: claim.id, token: randomUUID(), leaseMs: 30_000, phaseJson: phase }) },
   ];
 }
 

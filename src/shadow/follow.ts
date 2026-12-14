@@ -35,7 +35,7 @@ import { JOURNAL_MEMBER_STATEMENTS } from './write-capture.ts';
  */
 export const JOURNAL_BOOKKEEPING_MEMBERS: readonly string[] = [
   'declarePersistence', 'lockPersistenceCounters', 'completeWriteRow', 'insertPublicationEffects',
-  'completeEffectRow', 'setEffectTransactionLimits', 'lockEffectGuard', 'lockEffectClaimRow',
+  'completeEffectRow', 'setEffectTransactionLimits', 'lockEffectGuard', 'lockEffectClaimRow', 'renewWriteClaim',
 ];
 const JOURNAL_ALLOWED: ReadonlySet<string> = new Set(JOURNAL_BOOKKEEPING_MEMBERS);
 

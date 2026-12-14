@@ -26,6 +26,7 @@ import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL 
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
 import { persistenceDeclarationStatement } from '../core/engine-sql/persistence-declaration.ts';
 import { EFFECT_CLAIM_ROW_LOCK_SQL } from '../core/engine-sql/embedding-install.ts';
+import { RENEW_CLAIM_SQL } from '../core/engine-sql/persistence-claims.ts';
 import { renderFragment } from '../core/engine-sql/fragment.ts';
 import { sealImportedPageStatement } from '../core/engine-sql/write-guards.ts';
 
@@ -288,6 +289,10 @@ export const JOURNAL_MEMBER_STATEMENTS: ReadonlyMap<string, readonly string[]> =
   ['declarePersistence', [persistenceDeclarationStatement().sql, persistenceDeclarationStatement({ lockTimeout: '1s', statementTimeout: '1s' }).sql, persistenceDeclarationStatement({ lockTimeout: '1s', statementTimeout: '1s', idleInTransaction: '1s' }).sql]],
   ['lockEffectGuard', [EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL]],
   ['lockEffectClaimRow', [EFFECT_CLAIM_ROW_LOCK_SQL]],
+  // The write consumer's claim renewal (persistence/consumer.ts: the heartbeat, with its phase, and the publication stamp): one statement, whatever the phase or lease
+  // (both are parameters), that writes persistence_requests only. It was raw text sent through executeRawDirect, which the follower published as that relation and the
+  // sampler named persistence_requests; the member keeps both, and keeps the renewal off the follower's page/link write count, as the raw text was.
+  ['renewWriteClaim', [RENEW_CLAIM_SQL]],
 ]);
 /** The members above whose statements only lock rows or set transaction-local settings: judged by the same rule with no write required. */
 export const EFFECT_LOCK_MEMBERS: ReadonlySet<string> = new Set(['setEffectTransactionLimits', 'declarePersistence', 'lockEffectGuard', 'lockEffectClaimRow']);
