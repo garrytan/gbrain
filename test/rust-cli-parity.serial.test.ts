@@ -4,7 +4,8 @@
  * One synthetic fixture brain (test/fixtures/rust-cli-parity-brain, 20 pages with frontmatter, tags, aliases, links
  * and timeline lines) is written into two brains through the real CLI entry (`src/cli.ts`, one child process per
  * command): `import --no-embed`, then `extract all --source db`. One brain's config says `engine: 'pglite'`, the
- * other's says `engine: 'rust'` (the opt-in engine value). Then every read command below runs with `--json` on both
+ * other's says `engine: 'rust'` (the opt-in engine value). After setup every page of every brain takes one shared
+ * `updated_at` (`stampOnce`), so page ages never depend on which import wrote first. Then every read command below runs with `--json` on both
  * brains, and the stdout BYTES are compared (with the exit code) after only what no two runs can share is replaced in
  * the text: each brain's temp path, UUIDs, time stamps (the digits only: the spelling stays), serial row ids, timings
  * and clock-derived values. Key order, whitespace, escapes, number spelling and the final newline are never
@@ -47,9 +48,9 @@ import { join, resolve } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { openRustEngine } from '../src/core/rust-engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
-import { RUST_EMBEDDING_UPGRADE_UNAVAILABLE } from '../src/core/readiness.ts';
 
 const ROOT = resolve(import.meta.dir, '..');
 const CLI = join(ROOT, 'src', 'cli.ts');
@@ -144,15 +145,9 @@ function normalizeStdout(stdout: string, paths: Array<[string, string]>): Normal
 
 const pathsOf = (brain: Brain): Array<[string, string]> => [[brain.db, '<db>'], [brain.home, '<home>'], [root, '<root>']];
 
-/**
- * Clock-decayed fractions may differ by one part in a thousand; the count must match. Each fraction decays with the age
- * of a page stamp, and the two brains import in two processes side by side: an import that also runs link and timeline
- * extraction writes its page stamps up to a few seconds after the other brain's, and over the seconds between import and
- * command that skew moves a fraction by a few parts in a hundred thousand. The rank order and every other byte still
- * compare exactly.
- */
+/** Clock-decayed fractions may differ by one part in a million; the count must match. */
 function decayedAgree(a: number[], b: number[]): boolean {
-  return a.length === b.length && a.every((x, i) => Math.abs(x - b[i]!) <= 1e-3 * Math.max(Math.abs(x), Math.abs(b[i]!)));
+  return a.length === b.length && a.every((x, i) => Math.abs(x - b[i]!) <= 1e-6 * Math.max(Math.abs(x), Math.abs(b[i]!)));
 }
 
 /** A report of the first differing byte offset with both snippets, or '' when the two texts are identical. */
@@ -167,33 +162,6 @@ function firstByteDifference(want: string, got: string): string {
 /** stdout parsed as JSON, or undefined when it is not JSON. */
 function parseJson(text: string): unknown {
   try { return JSON.parse(text); } catch { return undefined; }
-}
-
-/** What the embeddings readiness fix becomes in a compared whoami stdout: each engine words that fix on purpose (src/core/readiness.ts rustEnablement). */
-const ENGINE_EMBEDDING_FIX = '<engine-specific embedding fix>';
-
-/**
- * `whoami --json` stdout with the embeddings readiness `fix` set aside. The two engines name different fixes on
- * purpose: PGLite's names `gbrain init --force --embedding-model …` for its database file, which would not change a Rust
- * brain, so the Rust brain names no command and says the upgrade is not available yet. The rest of the stdout must stay
- * byte-identical, so the text is re-serialised only after checking that the CLI's own bytes are the standard two-space
- * JSON form that re-serialising reproduces.
- */
-function setAsideEmbeddingFix(stdout: string): { text: string; fix: Record<string, unknown> | null } {
-  const body = parseJson(stdout) as { readiness?: Array<{ capability?: string; fix?: Record<string, unknown> }> } | undefined;
-  if (!body || `${JSON.stringify(body, null, 2)}\n` !== stdout) return { text: stdout, fix: null };
-  const entry = body.readiness?.find((r) => r.capability === 'embeddings' && r.fix);
-  if (!entry) return { text: stdout, fix: null };
-  const fix = entry.fix!;
-  (entry as { fix: unknown }).fix = ENGINE_EMBEDDING_FIX;
-  return { text: `${JSON.stringify(body, null, 2)}\n`, fix };
-}
-
-/** The Rust brain's embeddings fix is the named "not available yet" refusal, with no command to run. */
-function expectRustEmbeddingFix(fix: Record<string, unknown> | null): void {
-  expect(fix).not.toBeNull();
-  expect({ argv: fix!.argv, consent: fix!.consent, requires_exclusive: fix!.requires_exclusive }).toEqual({ argv: undefined, consent: [], requires_exclusive: false });
-  expect(String(fix!.why)).toStartWith(RUST_EMBEDDING_UPGRADE_UNAVAILABLE);
 }
 
 /** The member a typed `engine_capability_missing` refusal names, or null when the output is not that refusal. */
@@ -221,6 +189,13 @@ const SETUP: string[][] = [
 ];
 
 /** Every read command with `--json` that runs keyless on the fixture. */
+/**
+ * The one `updated_at` every page of every brain takes after setup (see `stampOnce`): six days before this file
+ * loads, in microseconds. `anomalies` reads the pages touched on a target day, so it names this day.
+ */
+const STAMP_MS = Date.now() - 6 * 86_400_000;
+const STAMP_DAY = new Date(STAMP_MS).toISOString().slice(0, 10);
+
 const COMMANDS: string[][] = [
   ['get', 'people/alice-example', '--json'],
   ['get', 'companies/acme-example', '--json'],
@@ -247,7 +222,7 @@ const COMMANDS: string[][] = [
   ['entity', 'Alice Example', '--json'],
   ['recall', 'people/alice-example', '--json'],
   ['salience', '--json'],
-  ['anomalies', '--json'],
+  ['anomalies', '--since', STAMP_DAY, '--json'],
   ['day', '--date', '2026-03-02', '--json'],
   ['on-this-day', '--date', '2026-03-02', '--json'],
   ['since', '--date', '2026-01-01', '--json'],
@@ -267,7 +242,7 @@ const table: Row[] = [];
 const setupRows: Row[] = [];
 let rustArm: 'on' | 'no-engine' = 'on';
 
-const label = (args: string[]) => args.map((a) => (a === FIXTURE ? '<fixture>' : /\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
+const label = (args: string[]) => args.map((a) => (a === FIXTURE ? '<fixture>' : a === STAMP_DAY ? '<stamp day>' : /\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
 
 function printTable(): void {
   const lines = ['[rust cli parity] setup:', ...setupRows.map((r) => `  ${r.command} | ${r.state}${r.note ? ` (${r.note})` : ''}`),
@@ -297,6 +272,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       const member = refusedMember(rust);
       setupRows.push({ command: label(args), state: rust.exitCode === 0 ? 'equal' : member ? 'refused' : 'diverged', note: rust.exitCode === 0 ? 'ran' : member ?? rust.stdout.slice(0, 300) + rust.stderr.slice(0, 300) });
     }
+    if (rustArm === 'on') await stampOnce();
   }, 600_000);
 
   afterAll(() => {
@@ -337,12 +313,8 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
       }
       const ref = useMirror ? await cli(brains.mirror, args) : pg;
       const refBrain = useMirror ? brains.mirror : brains.pglite;
-      const whoami = args[0] === 'whoami';
-      const refOut = whoami ? setAsideEmbeddingFix(ref.stdout) : { text: ref.stdout, fix: null };
-      const rustOut = whoami ? setAsideEmbeddingFix(rust.stdout) : { text: rust.stdout, fix: null };
-      if (whoami && rustOut.fix) expectRustEmbeddingFix(rustOut.fix);
-      const want = normalizeStdout(refOut.text, pathsOf(refBrain));
-      const got = normalizeStdout(rustOut.text, pathsOf(brains.rust));
+      const want = normalizeStdout(ref.stdout, pathsOf(refBrain));
+      const got = normalizeStdout(rust.stdout, pathsOf(brains.rust));
       const difference = firstByteDifference(want.text, got.text);
       const equal = rust.exitCode === ref.exitCode && difference === '' && decayedAgree(want.decayed, got.decayed);
       const notes = [useMirror ? 'vs mirror' : '', equal && ref.exitCode !== 0 ? `both exit ${ref.exitCode}` : '', equal ? '' : `exit ${rust.exitCode}`].filter(Boolean);
@@ -354,6 +326,37 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
     }, 240_000);
   }
 });
+
+/**
+ * One stamp for every page of every brain: each page's `updated_at` becomes `STAMP_MS`, six days before the
+ * commands run, written through the typed `restorePageUpdatedAt` member each engine has. Without it the brains keep
+ * the wall-clock stamps their own imports wrote, seconds apart because the imports run side by side, and salience's
+ * decayed scores differ by that skew and not by anything an engine does. Six days of age also keep the scores steady
+ * against the half second or less between the two command processes reading "now" (PGLite starts more slowly): at
+ * that age a 0.5 s gap moves a decayed score by under one part in a million. Every page is read back to prove it took
+ * the stamp.
+ */
+async function stampOnce(): Promise<void> {
+  const stampUs = (BigInt(STAMP_MS) * 1000n).toString();
+  const stampIso = new Date(STAMP_MS).toISOString();
+  const rust = openRustEngine({ addon: await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: ADDON } }), databasePath: brains.rust.db });
+  await rust.connect({ engine: 'rust', database_path: brains.rust.db } as never);
+  const engines: Array<[string, Pick<PGLiteEngine, 'listPages' | 'restorePageUpdatedAt' | 'disconnect'>]> = [['rust', rust]];
+  for (const name of ['pglite', 'mirror'] as const) {
+    const engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite', database_path: brains[name].db });
+    engines.push([name, engine]);
+  }
+  try {
+    for (const [name, engine] of engines) {
+      for (const page of await engine.listPages({ limit: 10_000 })) await engine.restorePageUpdatedAt(page.id, stampUs);
+      const left = (await engine.listPages({ limit: 10_000 })).filter((page) => (page.updated_at as Date).toISOString() !== stampIso);
+      if (left.length > 0) throw new Error(`stampOnce: ${left.length} ${name} pages did not take the stamp`);
+    }
+  } finally {
+    for (const [, engine] of engines) await engine.disconnect();
+  }
+}
 
 // ---- whoami `shared` on brains with members, tokens and sign-in apps ----------------------------------------------
 
@@ -448,8 +451,7 @@ async function seedRust(db: string, seed: SharedSeed): Promise<void> {
 
 /**
  * `whoami --json` on a Rust brain prints the same bytes as on a PGLite brain holding the same members, tokens and
- * sign-in apps, for `shared` false and true. Each brain's own temp path is replaced, and the embeddings readiness fix is
- * set aside (`setAsideEmbeddingFix`) and checked to be the Rust brain's named refusal.
+ * sign-in apps, for `shared` false and true. Each brain's own temp path is the only text replaced.
  */
 describe.skipIf(!HAVE_ADDON)('whoami on a Rust brain reports shared exactly as PGLite does', () => {
   let sharedRoot = '';
@@ -471,10 +473,8 @@ describe.skipIf(!HAVE_ADDON)('whoami on a Rust brain reports shared exactly as P
         const [pgRun, rustRun] = await Promise.all([cli(pg, ['whoami', '--json']), cli(rust, ['whoami', '--json'])]);
         expect(pgRun.exitCode).toBe(0);
         expect((parseJson(pgRun.stdout) as { shared?: unknown }).shared).toBe(c.shared);
-        const rustOut = setAsideEmbeddingFix(rustRun.stdout);
-        expectRustEmbeddingFix(rustOut.fix);
-        const bytes = (stdout: string, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), stdout);
-        expect({ exitCode: rustRun.exitCode, stdout: bytes(rustOut.text, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(setAsideEmbeddingFix(pgRun.stdout).text, pg) });
+        const bytes = (run: Run, brain: Brain) => pathsOf(brain).reduce((text, [path, mark]) => text.split(path).join(mark), run.stdout);
+        expect({ exitCode: rustRun.exitCode, stdout: bytes(rustRun, rust) }).toEqual({ exitCode: pgRun.exitCode, stdout: bytes(pgRun, pg) });
       } finally {
         root = prev;
       }
