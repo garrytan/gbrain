@@ -276,8 +276,7 @@ Finalpushedaf36671a241ebe757cf3afe9bccc9a7433e19f83 aggregate111pass/0fail/1skip
 # C1 carry PR notes
 
 ## Current evidence boundary
-Carry endpoint slice head: c39fc3a395. Current pushed carry: 520df2313a6c0b73a95eba3de3b8a7cd01aa652c.
-Slice 1 is pushed, not accepted. Slice 2 must wait for acceptance.
+Current pushed carry (r9, accepted through EMBER-c1-101): 52ec1dcaab. The older boundary (endpoint slice c39fc3a395, carry 520df2313a, slice 1 pushed not accepted) is history; the r9 section at the end lists every accepted commit since.
 
 ## Named secret-scan item pending 7b sync
 EMBER-c1-070: no extra pins and no carry fix. Main independently reproduced nine findings against master policy and verified that five extra findings come from carry's older copies of 7b-owned files. Current 7b head 4d50c4df79 rewrites the flagged formatting/constant/field order; no credential findings there. Keep this item until main relays the 7b sync; do not merge 7b independently.
@@ -312,3 +311,27 @@ EMBER-c1-066 slice2 authorizes grant-aware remote saved-facts admission, no new 
 All five gate failures are carry-owned C1 history, not queue/journal ownership. Queue branches carry16960f7573; journal contains carryaf36671a24. Carry7bbasecb7f780e47 is132commitsbehind4d50c4df79. Three7bfixes:e551d59db1(no-valid allowlist),7f255178c3(refusal),ff090c4f93(refreshaudit). Carrytouchesrefusal2503be3d0d,6ee719e103,e4448cc166,6ab0e672f9,9289ad9594;refresh311f92eafc;CLI366665c6b0. Fold-hook source regression needsbisect. Whoami capabilitytext andsalience digits are byte-identical findings, NOT normalizationtargets.
 Successor owns078(b) read-only7bmerge measurement andintroducingcarrybisects, then078(c)grantaware savedfacts220line privacy slice. Neither started by this rotation; an exploration task for(b)wasqueuedthen canceled before execution at079. Nevermerge7bintocarrywithoutrelay.
 078(a)adopted15be033add: exactreadPageTrustRows adapter+17/-1 plusoneREAD_MEMBERSline fromPR11505b6d99c, exacttwotests. Whichever ofC1orPR11505landsseconddropstheduplicate. NoPRoperationauthorized.
+
+## PR-body notes for accepted commits since the draft (r9, item 7; EMBER-c1-100/101)
+Each line is a user-facing PR-body note in plain English. PGLite/Postgres SQL text is unchanged unless a line says otherwise.
+
+### Accepted commits
+- D-4 B (7ca5fc5920): On Rust brains a page whose body would need segmented storage refuses by name (`segmented_body_limit`) instead of failing with a generic error; an import keeps going past that one file and reports it. CI lane rust-large-page-refusal covers it.
+- GAP-C + P3 (a74933798c): On Rust brains a page refused for size no longer prints "stored and searchable". The brain-age check (brainCreatedBefore) reads the source records on Rust instead of refusing.
+- Separator pin (02edd8c20e): the 1 MiB page limit counts the truth plus timeline bytes. Exactly 1 MiB stores inline; 1 byte more refuses.
+- GAP-B (d07a1f1224): On Rust brains importing a page with a facts fence no longer refuses. Two typed members (hasWithdrawnFenceClaim, listFactWithdrawalDates), no rust/ change. The fp_v2 fingerprint arm is left out.
+- P1 (e938830809): "On Rust brains the maintenance sweep (sweep --once and the serve startup sweep) now extracts markdown links and timeline entries. Before, it skipped them with no message. Limit: the facts-fence step still stops at the read-only mirror check." A numeric kind past JS plain notation keeps its exponent text.
+- 1a (7321f0d570): only `segmented_body_limit` crosses the owner socket by name. Every other named refusal reaches a socket client as the generic owner refusal.
+- 1b (99c554ce55 + a25f123c00): `remember` infers the subject entity on Rust brains too; the retirement floor hop uses the same caller-aware private filter as PGLite.
+- 1c FENCE-APPEND (c46a8b625a): "On Rust brains a fence append (remember, forget strike and the other facts-fence writes) keeps the page's trust tier and origin instead of refusing; PGLite/Postgres SQL text unchanged."
+  - n1, shadow loss: restorePageTrust is in shadow UNMAPPED_WRITE_MEMBERS beside setRowTrustTier, so the shadow does not compare the tier-restore write; a write through it publishes `unmapped_write:restorePageTrust` and reconcile re-reads.
+  - n2: pages.trust_tier cannot hold a tier that isTrustTier rejects on Postgres/PGLite: CHECK constraint `pages_trust_tier_check` (`trust_tier IN (<TRUST_TIERS>)`, src/core/trust/schema.ts:293, added NOT VALID then VALIDATE CONSTRAINT) lists exactly the six TRUST_TIER_RANK keys. Rust normalizing with TrustTier::stored therefore sees the same set; no extra Rust case needed.
+  - n3: OWNER_IPC_OPERATOR_CONFIRMATION_REQUIRED does not stop a call; it only changes the advice after a lost owner-IPC response ("do not retry; an operator inspects"). A remote fence append is not reachable on the C1 path: owner-ipc/client.ts:319 refuses every remote write before it is sent. PGLite has no owner IPC, so normal output is the same.
+- CENSUS-4 (52ec1dcaab): the 4 members from earlier slices D-3 and D-a (listPendingSegmentedProjections, selectProjectionWindowJobs, rotateLocalWriterRow, clearStalePageGateReceipts) are now classified in the surface, SQL-text and RLS-scope censuses, with labels that point to their statement-pin parity tests. Test fixtures only.
+
+### Named limits
+- append_page on Rust (GAP-A): no C1 verb reaches tail-digest.ts:35; append_page itself still refuses on Rust.
+- BACKUP-AA: on Rust, `backup restore` refuses archived_authority when any live local writer exists (restore.rs:635); PGLite revokes and restores. Revocation comes later.
+- Large pages: a page over 1 MiB (truth plus timeline) refuses on Rust with `segmented_body_limit`.
+- Carry alone: Rust `gbrain put` needs the journal's typed fix for journal.ts:257 (assertPageRequestIdentity); carry ships after the journal lane.
+- 1d CROSS-ENTITY-DUP remote shape (EMBER-c1-102, pending build): on Rust the cross-entity duplicate read refuses for a remote caller with a typed refusal. Not reachable on the C1 path: owner-ipc/client.ts:319 refuses a remote write, so a remote remember never reaches the lookup.
