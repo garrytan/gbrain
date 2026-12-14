@@ -11,12 +11,15 @@
  *    Rust cleanup refusal is also kept. A pass that settles every effect of a request trues the request up on every arm
  *    (`listTrueUpRequests`, `trueUpReservations`, option A): a request whose page a later write moved on (its embedding
  *    effect completes as superseded before any page read) settles both effects in one pass, refuses nothing, and its
- *    reservation shrinks to the same bytes on PGLite, Postgres and Rust, with the same counter release.
+ *    reservation shrinks to the same bytes on PGLite, Postgres and Rust, with the same counter release. The settled
+ *    effect rows (state, error_code, attempts, data and outcome, as JSON text with key order kept) are byte-identical on
+ *    every arm, for a page that keeps its revision and for one moved on; the page id in `data` is each arm's own page.
  *  - Regression: a Rust put_page whose links effect never drains leaves mention links missing forever; a Rust pass that
  *    touched a request threw the true-up's executeRaw refusal and never gave back the reservation.
  *  - Why existing coverage misses it: the pass refused at its entry on Rust, so no case reached the worker there.
  *  - Seam: SQL-arm proofs inject a typed capability refusal with a one-member spy on the arm's own engine.
- * Named limits (Rust only): the embedding effect refuses at `readSegmentedEmbedPage` and stays queued on its retry path,
+ * Named limits (Rust only): the embedding effect refuses at `readSegmentedEmbedPage` and stays queued on its retry path
+ * (`queued`, `engine_capability_missing`, attempts 1 after one pass),
  * so its request stays unfinished and keeps its reservation until that effect settles; an OAuth client put_page refuses
  * at submission (`readOAuthClientWriteGrant`, OAUTH-PUT-1).
  */
@@ -34,6 +37,7 @@ import { localHostId, registerLocalWriter } from '../../src/core/persistence/ide
 import { preparePageMutation } from '../../src/core/persistence/page-prepare.ts';
 import { publishMutation } from '../../src/core/persistence/coordinator.ts';
 import { claimAndRecoverEffect, runPersistenceEffects } from '../../src/core/persistence/effects.ts';
+import type { PersistenceEffect } from '../../src/core/persistence/effect-model.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { retainedReceiptBytes, TRUE_UP_CLAMPED_KEY } from '../../src/core/persistence/receipt-bytes.ts';
 import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
@@ -74,6 +78,16 @@ async function stdioPutPage(engine: BrainEngine, backend: ParityBackend, slug: s
 
 const effectsOf = async (engine: BrainEngine, id: string) => Object.fromEntries((await engine.readRequestEffects(id))
   .map(e => [e.kind, { state: e.state, error_code: e.error_code, outcome: e.outcome }]));
+
+/** The effect-row writes of a pass; each names the effect row it writes by `opts.id`. */
+const EFFECT_ROW_WRITES = ['advanceEffectRow', 'completeEffectRow', 'retryEffectRow', 'retryBusyEffectRow', 'requeueEffectRow', 'parkEffectRow', 'failEffectRow'] as const;
+
+/** An effect row's settled fields as JSON text, key order kept; the page id becomes `own` when it is this arm's page. */
+function effectRowBytes(row: PersistenceEffect, pageId: string): string {
+  const data = row.data && typeof row.data === 'object' && 'page_id' in row.data && String(row.data.page_id) === pageId
+    ? { ...row.data, page_id: 'own' } : row.data;
+  return JSON.stringify({ state: row.state, error_code: row.error_code, attempts: row.attempts, data, outcome: row.outcome });
+}
 
 /** One pass, its outcome as a value: the count, or the error's typed fields. */
 const passOutcome = (engine: BrainEngine, backend: ParityBackend) => runPersistenceEffects(engine, configFor(backend), { hostId: localHostId() })
@@ -164,6 +178,65 @@ describe('engine parity: a served effect pass', () => {
       expect(rust.after.embedding).toEqual({ state: 'queued', error_code: 'engine_capability_missing', outcome: null });
       expect({ first: rust.first, second: rust.second }).toEqual({ first: sql.first, second: sql.second });
       expect(rust.wanted).toEqual(EXECUTE_RAW_REFUSAL);
+    }
+  }, 120_000);
+
+  test('the links outcome and the effect rows are byte-identical on every arm', async () => {
+    const seen: Record<string, Record<string, Record<string, string>>> = {};
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const { engine, backend } = arm;
+      seen[backend] = await withHome(async () => {
+        const target = engine as unknown as Record<string, unknown>;
+        const touched = new Set<string>();
+        const owned: Array<[string, boolean, unknown]> = [];
+        const restore = () => { for (const [member, own, original] of owned.splice(0)) if (own) target[member] = original; else delete target[member]; };
+        try {
+          // `kept` keeps its page; `moved` is moved on by a direct write after it publishes, so its embedding is superseded.
+          const kept = await stdioPutPage(engine, backend, 'notes/byte-kept');
+          const moved = await stdioPutPage(engine, backend, 'notes/byte-moved');
+          await engine.putPage('notes/byte-moved', { type: 'note', title: 'Moved on', compiled_truth: 'Rewritten.', timeline: '', frontmatter: {} } as never, { sourceId: SOURCE } as never);
+          for (const member of EFFECT_ROW_WRITES) {
+            owned.push([member, Object.prototype.hasOwnProperty.call(target, member), target[member]]);
+            const original = target[member] as (...a: unknown[]) => Promise<unknown>;
+            // A function, not an arrow: a transaction handle that inherits from the engine calls it with itself as `this`.
+            target[member] = function (this: unknown, opts: { id: string | number }, ...rest: unknown[]) { touched.add(String(opts.id)); return original.call(this, opts, ...rest); };
+          }
+          await passOutcome(engine, backend);
+          await passOutcome(engine, backend);
+          restore();
+          const rows = (await engine.transaction(async tx => Promise.all([...touched].map(e => tx.lockEffectRow(e))))).filter(r => r !== null);
+          const byRequest = async (id: string, slug: string) => {
+            const pageId = String((await engine.getPage(slug, { sourceId: SOURCE } as never))!.id);
+            return Object.fromEntries(rows.filter(r => r!.request_id === id).map(r => [r!.kind, effectRowBytes(r!, pageId)]));
+          };
+          return { kept: await byRequest(kept, 'notes/byte-kept'), moved: await byRequest(moved, 'notes/byte-moved') };
+        } finally {
+          restore();
+          await disposePersistenceConsumer(engine);
+        }
+      });
+    }
+    const row = (state: string, error: string | null, slug: string, outcome: unknown) =>
+      JSON.stringify({ state, error_code: error, attempts: 1, data: { slug, page_id: 'own' }, outcome });
+    const sql = seen.pglite!;
+    // Text equality: the same keys, in the same order, with the same values (the page id is each arm's own page).
+    expect(sql).toEqual({
+      kept: {
+        embedding: row('committed', null, 'notes/byte-kept', { reason: 'embedding_disabled', embedding: 'skipped' }),
+        links: row('committed', null, 'notes/byte-kept', { added: 1, links: 'committed', removed: 0, skipped_targets: [{ slug: 'people/bob-missing', reason: 'missing' }] }),
+      },
+      moved: {
+        embedding: row('committed', null, 'notes/byte-moved', { reason: 'revision_changed', embedding: 'superseded' }),
+        links: row('committed', null, 'notes/byte-moved', { links: 'skipped', reason: 'superseded' }),
+      },
+    });
+    if ('postgres' in seen) expect(seen.postgres).toEqual(sql);
+    if (rustArmRequested()) {
+      const rust = seen.rust!;
+      expect({ kept: rust.kept!.links, moved: rust.moved }).toEqual({ kept: sql.kept!.links, moved: sql.moved });
+      // Named divergence: the kept page's embedding refuses at readSegmentedEmbedPage and waits on its retry backoff.
+      expect(rust.kept!.embedding).toBe(row('queued', 'engine_capability_missing', 'notes/byte-kept', null));
     }
   }, 120_000);
 
