@@ -556,7 +556,7 @@ export function __setVisibleKeywordCountCapForTests(cap?: number): void { visibl
 function visibleBatch(engine: BrainEngine, query: string, opts: SearchOpts, visible: (rows: SearchResult[]) => Promise<SearchResult[]>): VisibleBatch {
   return async (after, size) => {
     const raw = await engine.searchKeywordPages(query, opts, { limit: size, ...(after ? { after } : {}) });
-    return { raw, shown: await rescoreReadable(engine, query, opts, raw, await visible(raw)) };
+    return { raw, shown: await rescoreReadable(engine, query, opts, raw, await visible(raw), false, true) };
   };
 }
 
