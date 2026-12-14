@@ -503,31 +503,40 @@ for (const backend of testBackends()) {
     });
   }, 120_000);
 
-  test(`${backend}: a fence reconcile between the supersession expiry and the fence strike cannot reactivate the row`, async () => {
-    await withFence(async (db, _, file, [id, second]) => {
-      const rowOne = async () => (await db.executeRaw<{ expired: boolean; superseded_by: number | null }>(
-        `SELECT expired_at IS NOT NULL AS expired, superseded_by::int AS superseded_by FROM facts WHERE source_markdown_slug=$1 AND row_num=1`, [PERSON]))[0];
-      let inGap: unknown;
-      // forget reads the source path after its expiry commits and before it takes the page lock for the strike.
-      const actor = new Proxy(db, { get(target, prop) {
-        if (prop === 'readSourceLocalPath' && inGap === undefined) return async (...args: Parameters<BrainEngine['readSourceLocalPath']>) => {
-          inGap = await rowOne();
-          await runExtractFacts(db, { slugs: [PERSON] });
-          return target.readSourceLocalPath(...args);
-        };
-        const value = Reflect.get(target, prop, target);
-        return typeof value === 'function' ? value.bind(target) : value;
-      } });
-      const supersededBy = { ...winner.supersededBy, factId: second };
-      expect(await forgetFactInFence(actor, id, { supersededBy })).toMatchObject({ ok: true, path: 'fence' });
-      expect(inGap).toEqual({ expired: true, superseded_by: second });
-      expect(await rowOne()).toEqual({ expired: true, superseded_by: second });
-      expectStrike(readFileSync(file, 'utf8'));
-      await expectExpiry(db);
-      await runExtractFacts(db, { slugs: [PERSON] });
-      expect(await rowOne()).toEqual({ expired: true, superseded_by: second });
-    });
-  }, 120_000);
+  for (const writeThrough of [true, false]) {
+    test(`${backend}: a fence reconcile between the supersession expiry and the fence strike cannot reactivate the row (write-through=${writeThrough})`, async () => {
+      await withFence(async (db, _, file, [id, second]) => {
+        const rowOne = async () => (await db.executeRaw<{ expired: boolean; superseded_by: number | null }>(
+          `SELECT expired_at IS NOT NULL AS expired, superseded_by::int AS superseded_by FROM facts WHERE source_markdown_slug=$1 AND row_num=1`, [PERSON]))[0];
+        let inGap: unknown;
+        // After its expiry commits and before it takes the page lock for the strike, forget reads the source path on
+        // the file tier and the write-through setting on the database-only tier.
+        const gapMethod = writeThrough ? 'readSourceLocalPath' : 'getConfig';
+        const actor = new Proxy(db, { get(target, prop) {
+          const value = Reflect.get(target, prop, target);
+          if (typeof value !== 'function') return value;
+          if (prop !== gapMethod) return value.bind(target);
+          return async (...args: unknown[]) => {
+            if (inGap === undefined && (writeThrough || args[0] === 'sync.write_through')) {
+              inGap = await rowOne();
+              await runExtractFacts(db, { slugs: [PERSON] });
+            }
+            return value.apply(target, args);
+          };
+        } });
+        const supersededBy = { ...winner.supersededBy, factId: second };
+        expect(await forgetFactInFence(actor, id, { supersededBy })).toMatchObject({ ok: true, path: writeThrough ? 'fence' : 'legacy_db' });
+        expect(inGap).toEqual({ expired: true, superseded_by: second });
+        expect(await rowOne()).toEqual({ expired: true, superseded_by: second });
+        const body = readFileSync(file, 'utf8');
+        if (writeThrough) expectStrike(body);
+        else expect(body).toBe(fence);
+        await expectExpiry(db);
+        await runExtractFacts(db, { slugs: [PERSON] });
+        expect(await rowOne()).toEqual({ expired: true, superseded_by: second });
+      }, writeThrough);
+    }, 120_000);
+  }
 
   test(`${backend}: uninterrupted scope check, supersession, retirement and withdrawal`, async () => {
     await withFence(async (db, _, file, [id, second, third]) => {
