@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { dump, load } from 'js-yaml';
 import { runCli } from './helpers/cli-spawn.ts';
+import { syncHermesMcp } from '../src/commands/setup-hermes-mcp.ts';
 
 const CLI = resolve(import.meta.dir, '..', 'src', 'cli.ts');
 const roots: string[] = [];
@@ -30,11 +31,28 @@ const doc = existsSync(path) ? (load(readFileSync(path, 'utf8')) || {}) : {};
 const servers = doc.mcp_servers || {};
 const answers = stdin.split('\\n');
 const name = argv[2];
-const mode = process.env.FAKE_HERMES_MODE || '';
+const modes = new Set((process.env.FAKE_HERMES_MODE || '').split(',').filter(Boolean));
 if (argv[0] === 'config' && argv[1] === 'set') {
-  servers[argv[2].replace(/^mcp_servers\./, '')] = JSON.parse(argv[3]);
-  writeFileSync(path, dump({ ...doc, mcp_servers: servers }));
+  if (modes.has('config-set-timeout-fails') && argv[2].endsWith('.connect_timeout')) {
+    console.error('hermes: error: cannot set connect_timeout');
+    process.exit(1);
+  }
+  if (modes.has('config-set-timeout-noop') && argv[2].endsWith('.connect_timeout')) {
+    process.exit(0);
+  }
+  const parts = argv[2].split('.');
+  let cur = doc;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = JSON.parse(argv[3]);
+  writeFileSync(path, dump(doc));
 } else if (argv[1] === 'add') {
+  if (modes.has('no-timeout-flag') && argv.includes('--connect-timeout')) {
+    console.error('hermes: error: unrecognized arguments: --connect-timeout');
+    process.exit(2);
+  }
   if (servers[name] && answers.shift() !== 'y') process.exit(0);
   const env = {}; let i = 3; const entry = {};
   for (; i < argv.length; i++) {
@@ -44,16 +62,16 @@ if (argv[0] === 'config' && argv[1] === 'set') {
     else if (argv[i] === '--args') { entry.args = argv.slice(i + 1); break; }
   }
   if (answers.shift() !== 'y') { console.log('Cancelled.'); process.exit(0); }
-  if (mode === 'save-nothing') process.exit(0);
-  servers[name] = { command: entry.command, args: entry.args, env, connect_timeout: entry.connect_timeout, enabled: true };
-  writeFileSync(path, dump({ ...doc, ...(mode === 'hooks' ? { hooks: {} } : {}), mcp_servers: servers }));
+  if (modes.has('save-nothing')) process.exit(0);
+  servers[name] = { command: entry.command, args: entry.args, env, ...(entry.connect_timeout !== undefined ? { connect_timeout: entry.connect_timeout } : {}), enabled: true };
+  writeFileSync(path, dump({ ...doc, ...(modes.has('hooks') ? { hooks: {} } : {}), mcp_servers: servers }));
 } else if (argv[1] === 'remove') {
   delete servers[name];
   const next = { ...doc, mcp_servers: servers };
   if (!Object.keys(servers).length) delete next.mcp_servers;
   writeFileSync(path, dump(next));
 } else if (argv[1] === 'test') {
-  process.exit(servers[name]?.enabled && mode !== 'test-fails' ? 0 : 1);
+  process.exit(servers[name]?.enabled && !modes.has('test-fails') ? 0 : 1);
 }
 `;
 
@@ -308,5 +326,212 @@ describe('gbrain setup hermes registers MCP through hermes mcp add', () => {
     expect(r.exitCode).toBe(1);
     expect(r.doc.mcp.setup).toBe('error');
     expect((load(config(b)) as any).mcp_servers.gbrain.args).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
+  });
+
+  test('Hermes 1.x without --connect-timeout retries add, sets connect_timeout via config set, and keeps turn-hook markers', async () => {
+    const b = box({ hermes: true });
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag';
+    const first = await setup(b, []);
+    expect(first.exitCode).toBe(0);
+    expect(first.doc.mcp).toMatchObject({ setup: 'write', docs: 'docs/mcp/HERMES.md' });
+    const log = calls(b);
+    const adds = log.filter((c) => c.argv[1] === 'add');
+    expect(adds).toHaveLength(2);
+    expect(adds[0].argv).toContain('--connect-timeout');
+    expect(adds[1].argv).not.toContain('--connect-timeout');
+    expect(adds[1].argv).toEqual(['mcp', 'add', 'gbrain', '--env', `GBRAIN_HOME=${b.home}`, '--command', launcher(b),
+      '--args', b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
+    const cfgSets = log.filter((c) => c.argv[0] === 'config' && c.argv[1] === 'set');
+    expect(cfgSets.map((c) => c.argv)).toEqual([['config', 'set', 'mcp_servers.gbrain.connect_timeout', '60']]);
+    expect((load(config(b)) as any).mcp_servers.gbrain.connect_timeout).toBe(60);
+    expect(config(b).split('\n').filter((l) => l === '# gbrain:turn-rule:begin')).toHaveLength(1);
+    const before = config(b);
+    const again = await setup(b, []);
+    expect(again.exitCode).toBe(0);
+    expect(again.doc.mcp.setup).toBe('keep');
+    expect(config(b)).toBe(before);
+    expect(calls(b)).toHaveLength(log.length);
+  });
+
+  test('Hermes 1.x update preserves custom connect_timeout, member binding, and single hook block', async () => {
+    const b = box({ hermes: true });
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag';
+    await setup(b, []);
+    const doc = load(config(b)) as any;
+    delete doc.hooks;
+    doc.mcp_servers.gbrain.args.push('--stdio-member', 'alice-example');
+    doc.mcp_servers.gbrain.connect_timeout = 120;
+    const raw = config(b);
+    const markerIdx = raw.indexOf('# gbrain:turn-rule:begin');
+    writeFileSync(join(b.home, '.hermes', 'config.yaml'), dump(doc) + '\n' + raw.slice(markerIdx));
+    const r = await setup(b, ['--surface', 'full']);
+    expect(r.exitCode).toBe(0);
+    expect(r.doc.mcp.setup).toBe('write');
+    const entry = (load(config(b)) as any).mcp_servers.gbrain;
+    expect(entry.args).toEqual([b.bin, 'serve', '--surface', 'full', '--stdio-member', 'alice-example']);
+    expect(entry.connect_timeout).toBe(120);
+    expect(config(b).split('\n').filter((l) => l === '# gbrain:turn-rule:begin')).toHaveLength(1);
+  });
+
+  test('Hermes 1.x skips config set for dotted server names so config.yaml is never split into nested keys', () => {
+    const b = box({ hermes: true });
+    const hermesHome = join(b.home, '.hermes');
+    const cfgPath = join(hermesHome, 'config.yaml');
+    const seen: string[][] = [];
+    const outcome = syncHermesMcp({
+      hermesHome, name: 'my.gbrain', command: launcher(b), gbrainBin: b.bin,
+      surface: 'starter', advertise: 'verbs', gbrainHome: b.home, dryRun: false, bin: '/fake/hermes',
+      run: (argv) => {
+        seen.push(argv);
+        if (argv[1] === 'mcp' && argv[2] === 'add' && argv.includes('--connect-timeout')) {
+          return { ok: false, output: 'hermes: error: unrecognized arguments: --connect-timeout' };
+        }
+        if (argv[1] === 'mcp' && argv[2] === 'add') {
+          writeFileSync(cfgPath, dump({
+            model: { default: 'x' },
+            mcp_servers: { 'my.gbrain': { command: launcher(b), args: [b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs'], env: { GBRAIN_HOME: b.home }, enabled: true } },
+          }));
+          return { ok: true, output: 'Saved' };
+        }
+        return { ok: true, output: 'Connected' };
+      },
+    });
+    expect(outcome.action).toBe('write');
+    expect(seen.some((a) => a[1] === 'config' && a[2] === 'set')).toBe(false);
+    const doc = load(config(b)) as any;
+    expect(doc.mcp_servers['my.gbrain']).toMatchObject({ command: launcher(b), enabled: true });
+    expect(doc.mcp_servers.my).toBeUndefined();
+    expect(outcome.detail).toContain('connect_timeout');
+  });
+
+  test('Hermes 1.x retry that saves nothing fails without calling config set for connect_timeout and rolls back', async () => {
+    const b = box({ hermes: true });
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag';
+    await setup(b, []);
+    const before = (load(config(b)) as any).mcp_servers.gbrain;
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag,save-nothing';
+    const r = await setup(b, ['--surface', 'full']);
+    expect(r.exitCode).toBe(1);
+    expect(r.doc.mcp.setup).toBe('error');
+    expect(r.doc.mcp.detail).toContain('the previous entry was put back');
+    expect(r.doc.mcp.command).not.toContain('--connect-timeout');
+    expect(calls(b).filter((c) => c.argv[0] === 'config' && c.argv[2]?.endsWith('.connect_timeout'))).toHaveLength(1);
+    expect((load(config(b)) as any).mcp_servers.gbrain).toEqual(before);
+    expect(config(b).split('\n').filter((l) => l === '# gbrain:turn-rule:begin')).toHaveLength(1);
+  });
+
+  test('Hermes 1.x config set failure on connect_timeout fails setup and restores previous entry', async () => {
+    const b = box({ hermes: true });
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag';
+    await setup(b, []);
+    const doc = load(config(b)) as any;
+    delete doc.hooks;
+    doc.mcp_servers.gbrain.connect_timeout = 120;
+    const raw = config(b);
+    const markerIdx = raw.indexOf('# gbrain:turn-rule:begin');
+    writeFileSync(join(b.home, '.hermes', 'config.yaml'), dump(doc) + '\n' + raw.slice(markerIdx));
+    const before = (load(config(b)) as any).mcp_servers.gbrain;
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag,config-set-timeout-fails';
+    const r = await setup(b, ['--surface', 'full']);
+    expect(r.exitCode).toBe(1);
+    expect(r.doc.mcp.setup).toBe('error');
+    expect(r.doc.mcp.detail).toContain('connect_timeout');
+    expect(r.doc.mcp.detail).toContain('the previous entry was put back');
+    expect((load(config(b)) as any).mcp_servers.gbrain).toEqual(before);
+    expect(config(b).split('\n').filter((l) => l === '# gbrain:turn-rule:begin')).toHaveLength(1);
+  });
+
+  test('Hermes 1.x config set silent no-op on connect_timeout fails setup and restores previous entry', async () => {
+    const b = box({ hermes: true });
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag';
+    await setup(b, []);
+    const before = (load(config(b)) as any).mcp_servers.gbrain;
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag,config-set-timeout-noop';
+    const r = await setup(b, ['--surface', 'full']);
+    expect(r.exitCode).toBe(1);
+    expect(r.doc.mcp.setup).toBe('error');
+    expect(r.doc.mcp.detail).toContain('connect_timeout');
+    expect(r.doc.mcp.detail).toContain('the previous entry was put back');
+    expect((load(config(b)) as any).mcp_servers.gbrain).toEqual(before);
+  });
+
+  test('Hermes 1.x handshake failure after setting connect_timeout puts the previous entry back', async () => {
+    const b = box({ hermes: true });
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag';
+    await setup(b, []);
+    const before = (load(config(b)) as any).mcp_servers.gbrain;
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag,test-fails';
+    const r = await setup(b, ['--surface', 'full']);
+    expect(r.exitCode).toBe(1);
+    expect(r.doc.mcp.setup).toBe('error');
+    expect(r.doc.mcp.detail).toContain('the previous entry was put back');
+    expect((load(config(b)) as any).mcp_servers.gbrain).toEqual(before);
+    expect(config(b).split('\n').filter((l) => l === '# gbrain:turn-rule:begin')).toHaveLength(1);
+  });
+
+  test('Hermes 1.x writing its own hooks: key keeps gbrain hook block out across add + config set', async () => {
+    const b = box({ hermes: true });
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag';
+    await setup(b, []);
+    b.env.FAKE_HERMES_MODE = 'no-timeout-flag,hooks';
+    const r = await setup(b, ['--surface', 'full']);
+    expect(r.exitCode).toBe(0);
+    expect(r.doc.mcp.setup).toBe('write');
+    expect((load(config(b)) as any).mcp_servers.gbrain.connect_timeout).toBe(60);
+    expect(config(b).split('\n').filter((l) => /^hooks\s*:/.test(l))).toHaveLength(1);
+    expect(() => load(config(b))).not.toThrow();
+  });
+
+  test('syncHermesMcp sets the hook block aside once across add retry + config set and does not retry unrelated errors', () => {
+    const b = box({ hermes: false });
+    const hermesHome = join(b.home, '.hermes');
+    const cfgPath = join(hermesHome, 'config.yaml');
+    const hookBlock = '# gbrain:turn-rule:begin\nhooks:\n  pre_llm_call:\n    - command: "/bin/echo x"\n      timeout: 10\n# gbrain:turn-rule:end\n';
+    writeFileSync(cfgPath, `model:\n  default: x\n${hookBlock}`);
+
+    // Unrelated failure must NOT retry without --connect-timeout.
+    const unrelatedCalls: string[][] = [];
+    const unrelated = syncHermesMcp({
+      hermesHome, name: 'gbrain', command: launcher(b), gbrainBin: b.bin,
+      surface: 'starter', advertise: 'verbs', gbrainHome: b.home, dryRun: false, bin: '/fake/hermes',
+      run: (argv) => {
+        unrelatedCalls.push(argv);
+        return { ok: false, output: 'hermes: error: unrecognized arguments: --env' };
+      },
+    });
+    expect(unrelated.action).toBe('error');
+    expect(unrelatedCalls).toHaveLength(1);
+    expect(readFileSync(cfgPath, 'utf8')).toContain('# gbrain:turn-rule:begin');
+
+    // Hermes 1.x fallback keeps the hook block set aside during both retry add and config set.
+    const seenMarkersDuringRun: boolean[] = [];
+    const outcome = syncHermesMcp({
+      hermesHome, name: 'gbrain', command: launcher(b), gbrainBin: b.bin,
+      surface: 'starter', advertise: 'verbs', gbrainHome: b.home, dryRun: false, bin: '/fake/hermes',
+      run: (argv) => {
+        seenMarkersDuringRun.push(readFileSync(cfgPath, 'utf8').includes('# gbrain:turn-rule:begin'));
+        if (argv[1] === 'mcp' && argv[2] === 'add' && argv.includes('--connect-timeout')) {
+          return { ok: false, output: 'hermes: error: unrecognized arguments: --connect-timeout 60' };
+        }
+        if (argv[1] === 'mcp' && argv[2] === 'add') {
+          writeFileSync(cfgPath, dump({
+            model: { default: 'x' },
+            mcp_servers: { gbrain: { command: launcher(b), args: [b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs'], env: { GBRAIN_HOME: b.home }, enabled: true } },
+          }));
+          return { ok: true, output: 'Saved' };
+        }
+        if (argv[1] === 'config' && argv[2] === 'set') {
+          const doc = load(readFileSync(cfgPath, 'utf8')) as any;
+          doc.mcp_servers.gbrain.connect_timeout = Number(argv[4]);
+          writeFileSync(cfgPath, dump(doc));
+          return { ok: true, output: 'Updated' };
+        }
+        return { ok: true, output: 'Connected' };
+      },
+    });
+    expect(outcome.action).toBe('write');
+    // Calls 0 (failed add), 1 (retry add), 2 (config set) run with markers set aside; call 3 (mcp test) sees markers restored.
+    expect(seenMarkersDuringRun).toEqual([false, false, false, true]);
+    expect(readFileSync(cfgPath, 'utf8').split('\n').filter((l) => l === '# gbrain:turn-rule:begin')).toHaveLength(1);
   });
 });
