@@ -19,7 +19,7 @@
  * Strict: every typed `engine_capability_missing` an engine call raises during a case is recorded, even one a caller
  * swallows, and fails the case.
  */
-import { afterAll, describe, expect } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,7 +29,8 @@ import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../
 import { runImport } from '../../src/commands/import.ts';
 import { runEmbedCore } from '../../src/commands/embed.ts';
 import { chunk, flipInput, manifestRow, pageMeta, segmentText, stagingInput } from '../helpers/page-body-fixtures.ts';
-import { parityArms, archiveSource, createSource } from './harness.ts';
+import { parityArms, archiveSource, createSource, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -214,4 +215,13 @@ describe('c1 carry: embed --stale reads on a fresh brain', () => {
     expect(counts.all).toBeGreaterThan(0);
     return { counts, lists, repair, archived, isSegmented, embedPage };
   });
+});
+
+// The reads case is served by the Rust store. A readiness read that starts refusing would end that case on a typed
+// refusal, which the harness counts as a stop, not a failure; this pin fails instead. Carry alone, the embed case fails
+// on the Rust arm at the per-page lease (page-embedding-lease.ts:87, minion_queue), which the embed swallows.
+test('the Rust arm compares the reads case of this file and stops nothing on a typed refusal', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/c1-carry-embed-stale-reads.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 1, refused: 0, diverged: 0 });
 });
