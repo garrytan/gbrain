@@ -2,7 +2,8 @@
  * C1 recall: the remote world floor must read slot rows without opening private facts.
  * Regression: poolArgs refused every world-only listSlotRows call, including anonymous MCP recall.
  * Real engines; strict errors prevent the harness from accepting a capability refusal as success.
- * Widened member/grant policies and sibling pool methods remain named Rust limits.
+ * Widened member/grant policies remain a named Rust limit. Since lane 14 step 10b A the sibling world pools are served too:
+ * the last case reads them for a world-only save (c1-world-pool-reads.test.ts holds the full rows and refusals).
  */
 import { expect } from 'bun:test';
 import { parityArms, createSource } from './harness.ts';
@@ -95,11 +96,22 @@ for (const [name, access] of [
   throw new Error(`Rust must refuse ${name}`);
 });
 
-parityTest('world slot change does not enable sibling world pools', { methods: ['listPoolEntityPairs'] }, async (engine, backend) => {
-  if (backend !== 'rust') return await engine.listPoolEntityPairs(scope, {});
-  try { await engine.listPoolEntityPairs(scope, {}); } catch (error) {
-    expect(error).toMatchObject({ code: 'engine_capability_missing', reason: 'facts' });
-    throw error;
-  }
-  throw new Error('Rust must refuse sibling pool');
+parityTest('world slot change and sibling world pools serve a world-only save', { methods: ['insertFacts', 'listPoolEntityPairs', 'listPooledFactRows'] }, async (engine, backend) => {
+  await createSource(engine, backend, 'other');
+  const ids: number[] = [];
+  for (const [sourceId, visibility, value] of [
+    ['default', 'world', 'Open Example'], ['default', 'private', 'Secret Example'], ['other', 'world', 'Other Example'],
+  ] as const) ids.push(...(await engine.insertFacts([{
+    fact: `Alice Example works at ${value}.`, entity_slug: ENTITY, visibility,
+    source: 'cli:extract-conversation-facts:test', valid_from: new Date('2024-01-10T00:00:00Z'),
+    dimension: 'employer', value, row_num: 1, source_markdown_slug: 'meetings/example',
+  }], { source_id: sourceId })).ids.map(Number));
+  const record = await remoteCallerAccess(engine, undefined, [], 'stdio');
+  const seen = await withCallerAccess(record, async () => ({
+    pairs: (await strict(() => engine.listPoolEntityPairs(scope, {}))).map(p => `${p.source_id}:${p.entity_slug}`),
+    rows: (await strict(() => engine.listPooledFactRows(scope, undefined, ids))).map(r => `${r.source_id}:${r.fact}`),
+  }));
+  // Asserted on every arm: the sibling pools read only the world save, so Rust shows no more rows than SQL.
+  expect(seen).toEqual({ pairs: [`default:${ENTITY}`], rows: ['default:Alice Example works at Open Example.'] });
+  return seen;
 });

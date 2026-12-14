@@ -14,9 +14,10 @@ import {refuseMember,storeCall,type StoreMember} from './common.ts';
 type Member<K extends keyof BrainEngine>=BrainEngine[K] extends (...args:infer A)=>Promise<infer R>?StoreMember<A,R>:never;
 type Row=Record<string,unknown>;
 async function poolArgs(brain: StoreBrain, member: string, scope: FactPoolScope, filters: FactPoolFilters | undefined): Promise<Row> {
-  // A world-only pool is widened per row for the caller's member page and private-facts grant, as the fact lists are.
+  // A world-only pool is served when the caller's fact visibility is the plain world rule. SQL widens it per row for
+  // the caller's member page and private-facts grant; the store has no widening rule yet (trunk storeVisibility is not
+  // ported), so a widened caller refuses by name instead of reading the narrower world rows.
   if (scope.worldOnly) {
-    if (member !== 'listSlotRows') refuseMember(member, 'world-only policy not yet ported in this slice');
     if (factVisibilitySql('facts', ['world']) !== "facts.visibility IN ('world')") {
       refuseMember(member, 'visibility widened by member pages or grants');
     }
