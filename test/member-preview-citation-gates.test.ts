@@ -213,8 +213,8 @@ for (const kind of testBackends()) {
     ['as_of read', { slug: SEGMENTED, as_of: '2025-06-20' }],
   ] as const) {
     test(`member preview segmented ${label} is refused, never leaked (${kind})`, async () => {
-      const seen = await Promise.all(targets().map(([on, target]) => surfaceOutcome(on, target, 'get_page', params, 'body_hidden_citation')));
-      expect(seen).toEqual(targets().map(([on]) => ({ on, code: 'body_hidden_citation', leak: false, owner: true })));
+      const seen = await Promise.all(targets().map(([on, target]) => surfaceOutcome(on, target, 'get_page', params, 'segmented_page_owner_only')));
+      expect(seen).toEqual(targets().map(([on]) => ({ on, code: 'segmented_page_owner_only', leak: false, owner: true })));
     }, 180_000);
   }
 }

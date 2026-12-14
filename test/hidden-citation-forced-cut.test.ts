@@ -119,12 +119,14 @@ for (const kind of testBackends()) {
       const out = await call('get_page', { slug: HOST, body: 'window', lines: { from: Math.max(0, cut - 3), count: 8 } });
       expect(out.text).not.toContain(SECRET);
       expect(out.text).not.toContain(PRIVATE_PAGE);
-      expect(out.error ? out.text : 'served').toContain('body_hidden_citation');
+      expect(out.error ? out.text : 'served').toContain('segmented_page_owner_only');
     }, 60_000);
 
     test("body 'none' returns no tail_sha256", async () => {
       const out = await call('get_page', { slug: HOST, body: 'none' });
-      expect(out.error).toBe(false);
+      // A page stored in segments answers a non-owner no size, digest or tail at all: the read is refused.
+      expect(out.error).toBe(true);
+      expect(out.text).toContain('segmented_page_owner_only');
       expect(out.text).not.toContain('tail_sha256');
     }, 60_000);
 
