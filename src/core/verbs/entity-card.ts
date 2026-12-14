@@ -774,12 +774,14 @@ async function assembleCard(
             ? 'owed_to_me'
             : l.loop_type === 'unanswered_inbound'
               ? 'my_turn'
-              : 'their_turn';
+              : l.loop_type === 'unanswered_outbound'
+                ? 'their_turn'
+                : undefined;
       openThreads.push({
         kind: 'commitment',
         text: l.summary,
         date: typeof l.last_activity_at === 'string' ? l.last_activity_at : new Date(l.last_activity_at).toISOString(),
-        direction,
+        ...(direction !== undefined ? { direction } : {}),
         due: l.due_at ? (typeof l.due_at === 'string' ? l.due_at : new Date(l.due_at).toISOString()) : null,
         counterparty: pageSlug,
         status: 'open',

@@ -1294,10 +1294,13 @@ describe('#11819 decision_pending counterparty resolution (NEW loops only)', () 
     expect(grouped.text).toContain(`## ${PERSON_SLUG}`);
     expect(grouped.text).toContain('[decision_pending] Decide whether to proceed with Vendor A');
 
-    // Downstream entity card surfaces the decision loop on Alice's page.
+    // Downstream entity card surfaces the decision loop on Alice's page without a bogus direction.
     const card = await buildEntityCard(engine, SRC, PERSON_SLUG, { remote: false });
     expect(card.found).toBe(true);
-    expect(card.card!.open_threads.some((t) => t.loop_id === Number(row!.id))).toBe(true);
+    const decisionThread = card.card!.open_threads.find((t) => t.loop_id === Number(row!.id));
+    expect(decisionThread).toBeDefined();
+    expect(decisionThread!.direction).toBeUndefined();
+    expect('direction' in decisionThread!).toBe(false);
   });
 
   test('new decision_pending loop falls back cleanly on resolution miss, omitted fields, and resolution error', async () => {
@@ -1720,6 +1723,125 @@ describe('#11819 decision_pending counterparty resolution (NEW loops only)', () 
       counterparty_source_id: SRC,
       counterparty_email: 'alice@example.com',
     });
+
+    // (f) Existing muted decision_pending loop with a stored counterparty_email stays muted on newer thread activity.
+    const mutedSlug = 'emails/2026/08/2026-08-26-muted-decision-11819i';
+    const mutedThread = 'thread-11819i';
+    const mutedQuote = 'Should we sponsor the autumn conference?';
+    await engine.putPage(
+      mutedSlug,
+      {
+        type: 'email',
+        title: 'Re: conference sponsorship',
+        compiled_truth: `Alice: ${mutedQuote}\nBob: Following up.\n`,
+        frontmatter: { thread_id: mutedThread, date: '2026-08-27T12:00:00Z' },
+        effective_date: new Date('2026-08-27T12:00:00Z'),
+      },
+      { sourceId: SRC },
+    );
+    const mutedLoop = await upsertOpenLoop(engine, {
+      sourceId: SRC,
+      dedupKey: `commit:${sha8(JSON.stringify({ t: mutedThread, d: 'decision', q: mutedQuote.toLowerCase() }))}`,
+      loopType: 'decision_pending',
+      counterpartySlug: PERSON_SLUG,
+      counterpartySourceId: SRC,
+      counterpartyEmail: 'alice@example.com',
+      summary: 'Decide on conference sponsorship',
+      evidence: [{ page_slug: mutedSlug, quote: mutedQuote }],
+      threadId: mutedThread,
+      pageSlug: mutedSlug,
+      detector: 'llm_extract',
+      lastActivityAt: '2026-08-26T10:00:00Z',
+    });
+    await engine.executeRaw(
+      `UPDATE open_loops SET status = 'dropped', closed_at = now(), closed_by = 'muted' WHERE id = $1`,
+      [mutedLoop.id],
+    );
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [
+          {
+            text: 'Decide on conference sponsorship',
+            counterparty_name: 'Bob Example',
+            counterparty_email: 'bob@example.com',
+            quote: mutedQuote,
+          },
+        ],
+      }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug: mutedSlug, sourceId: SRC });
+    const [mutedAfter] = await engine.executeRaw<{
+      status: string;
+      closed_by: string | null;
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+    }>(
+      `SELECT status, closed_by, counterparty_slug, counterparty_source_id, counterparty_email
+         FROM open_loops WHERE id = $1`,
+      [mutedLoop.id],
+    );
+    expect(mutedAfter).toEqual({
+      status: 'dropped',
+      closed_by: 'muted',
+      counterparty_slug: PERSON_SLUG,
+      counterparty_source_id: SRC,
+      counterparty_email: 'alice@example.com',
+    });
+
+    // (g) Duplicate quote-less decision_pending items with colliding case-insensitive text in one pass keep first-write attribution.
+    const dupSlug = 'emails/2026/08/2026-08-26-dup-quoteless-11819j';
+    const dupThread = 'thread-11819j';
+    await engine.putPage(
+      dupSlug,
+      {
+        type: 'email',
+        title: 'Re: hiring budget',
+        compiled_truth: 'Notes: Need a final call on the hiring budget.\n',
+        frontmatter: { thread_id: dupThread, date: '2026-08-27T13:00:00Z' },
+        effective_date: new Date('2026-08-27T13:00:00Z'),
+      },
+      { sourceId: SRC },
+    );
+    chatImpl = async () => ({
+      text: JSON.stringify({
+        commitments: [],
+        decisions_pending: [
+          {
+            text: 'Approve Q3 hiring budget',
+            counterparty_name: 'Alice Example',
+            counterparty_email: 'alice@example.com',
+            quote: '',
+          },
+          {
+            text: 'approve q3 hiring budget',
+            counterparty_name: 'Bob Example',
+            counterparty_email: 'bob@example.com',
+            quote: '',
+          },
+        ],
+      }),
+      stopReason: 'end',
+    });
+    await runLoopsExtract(engine, { slug: dupSlug, sourceId: SRC });
+    const dupRows = await engine.executeRaw<{
+      counterparty_slug: string | null;
+      counterparty_source_id: string | null;
+      counterparty_email: string | null;
+    }>(
+      `SELECT counterparty_slug, counterparty_source_id, counterparty_email
+         FROM open_loops WHERE source_id = $1 AND thread_id = $2`,
+      [SRC, dupThread],
+    );
+    expect(dupRows).toEqual([
+      {
+        counterparty_slug: PERSON_SLUG,
+        counterparty_source_id: SRC,
+        counterparty_email: 'alice@example.com',
+      },
+    ]);
   });
 });
 
