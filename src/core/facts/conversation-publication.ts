@@ -776,15 +776,15 @@ async function applyEntry(tx: BrainEngine, row: WriteRequest, entry: Conversatio
     && (entry.selectors.since === null || typeof entry.selectors.since === 'string')
     && Number.isSafeInteger(entry.selectors.segment_limit);
   const problem = validSelectors ? entryProblem(entry) : 'it carries an invalid extractor version or selectors';
-  const baseState = await readConversationBaseState(tx, row.source_id, entry.slug);
   if (!problem || (validSelectors && typeof entry.generation === 'string' && /^[0-9a-f]{64}$/.test(entry.generation))) {
+    const baseState = await readConversationBaseState(tx, row.source_id, entry.slug);
     const currentGeneration = conversationGenerationKey({
       sourceIncarnation: row.source_incarnation ?? row.authority.sourceIncarnation, pageId: page.id, revision: page.knowledge_revision,
       versionToken: token, extractorVersion: entry.extractor_version, since: entry.selectors.since,
       segmentLimit: entry.selectors.segment_limit, baseState,
     });
     if (currentGeneration !== entry.generation) return { ...base, status: 'skipped', reason: 'revision_conflict' };
-  } else if (Object.hasOwn(entry, 'base_state') && entry.base_state !== baseState) {
+  } else if (Object.hasOwn(entry, 'base_state') && entry.base_state !== await readConversationBaseState(tx, row.source_id, entry.slug)) {
     // The key cannot be recomputed from malformed selectors, but the rows it was frozen on moved: stale, not blocked.
     return { ...base, status: 'skipped', reason: 'revision_conflict' };
   }
