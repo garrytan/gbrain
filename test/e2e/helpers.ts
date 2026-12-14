@@ -82,6 +82,8 @@ const ALL_TABLES = [
   // in any later protocol-1 session. TRUNCATE fires no row guard.
   'persistence_requests',
   'owner_only_marks',
+  // Pages/facts marked needs_rederive on 'default' have no FK to pages and survive DELETE FROM sources WHERE id <> 'default'.
+  'needs_rederive',
 ];
 
 /**

@@ -104,6 +104,7 @@ function assertCleanProvenanceAndDeletedPlans(root: PlanNode, context: string): 
 
   expect(qpNodes.length, `${context}: expected pages qp node in EXPLAIN`).toBeGreaterThan(0);
   expect(dpNodes.length, `${context}: expected pages elig_dp node in EXPLAIN`).toBeGreaterThan(0);
+  expect(nrpNodes.length, `${context}: expected pages elig_nrp node in EXPLAIN`).toBeGreaterThan(0);
 
   const badIndexes = new Set([
     'idx_pages_source_id',
@@ -135,6 +136,9 @@ function assertCleanProvenanceAndDeletedPlans(root: PlanNode, context: string): 
   }
 
   for (const n of nrpNodes) {
+    const idx = n['Index Name'] ?? '';
+    expect(badIndexes.has(idx), `${context}: elig_nrp chose low-startup source scan ${idx}`).toBe(false);
+    expect(idx, `${context}: elig_nrp must not scan pages_deleted_at_purge_idx`).not.toBe('pages_deleted_at_purge_idx');
     if (n['Node Type'] === 'Seq Scan' && (n['Actual Loops'] ?? 0) > 1) {
       throw new Error(`${context}: elig_nrp repeated Seq Scan (loops=${n['Actual Loops']})`);
     }
@@ -551,9 +555,11 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
       //    must never fall into repeated Seq Scans on elig_nrp when needs_rederive is empty.
       const ontoSql = `SELECT f.id FROM facts f WHERE f.source_id = $1 AND ${deletedPageProjectionHiddenSql('facts', 'f')} AND ${rederiveHiddenSql('facts', 'f')}`;
       const ontoPlan = await explainPlan(ontoSql, [SRC_MAIN]);
-      for (const n of collectNodes(ontoPlan).filter(
+      const ontoNrpNodes = collectNodes(ontoPlan).filter(
         node => node['Relation Name'] === 'pages' && (node['Alias'] ?? '').startsWith('elig_nrp'),
-      )) {
+      );
+      expect(ontoNrpNodes.length, `${backend}:ontology-empty-rederive: expected pages elig_nrp node in EXPLAIN`).toBeGreaterThan(0);
+      for (const n of ontoNrpNodes) {
         if (n['Node Type'] === 'Seq Scan' && (n['Actual Loops'] ?? 0) > 1) {
           throw new Error(`${backend}:ontology-empty-rederive: elig_nrp repeated Seq Scan (loops=${n['Actual Loops']})`);
         }
@@ -568,18 +574,20 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
       if (backend === 'postgres') await tx.executeRaw('SET LOCAL jit = off');
       const pageRows = await tx.executeRaw<{ id: number | string; slug: string }>(
         `SELECT id, slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[])`,
-        [SRC_MAIN, ['people/alice-live', 'notes/prov-live']],
+        [SRC_MAIN, ['people/alice-live', 'notes/prov-live', 'people/bob-deleted']],
       );
       const pageBySlug = new Map(pageRows.map(r => [r.slug, String(r.id)]));
       const aliceId = pageBySlug.get('people/alice-live')!;
       const provId = pageBySlug.get('notes/prov-live')!;
+      const bobId = pageBySlug.get('people/bob-deleted')!;
 
       const nrEntries: Array<[string, string, string]> = [
         ['pages', aliceId, SRC_MAIN],
         ['pages', provId, SRC_MAIN],
-        ['pages', `0${aliceId}`, SRC_MAIN],
+        // Leading-zero form of an UNMARKED page (people/bob-deleted) must not spuriously match id::text
+        ['pages', `0${bobId}`, SRC_MAIN],
         ['pages', 'not-a-numeric-page-id', SRC_MAIN],
-        ['pages', '9999999999', SRC_MAIN],
+        ['pages', '2147483648', SRC_MAIN],
         ['pages', '99999999999999999999', SRC_MAIN],
         ['pages', '-42', SRC_MAIN],
         ['facts', String(semFactIds.null_null), SRC_MAIN],
@@ -614,10 +622,13 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
       expect(byId.get(semFactIds.same_live)!.new_ok).toBe(false);
       // Direct fact mark hides null_null
       expect(byId.get(semFactIds.null_null)!.new_ok).toBe(false);
-      // Unmarked pages in SRC_MAIN and SRC_OTHER stay visible
+      // Unmarked pages in SRC_MAIN (including leading-zero-only bob-deleted) and SRC_OTHER stay visible
+      expect(byId.get(semFactIds.null_del_ent)!.new_ok).toBe(true);
       expect(byId.get(semFactIds.other_src_del_ent)!.new_ok).toBe(true);
 
       // Non-empty needs_rederive plan check under non-owner poolWhere bulk + cosine arm
+      const qVec = '[' + Array.from({ length: dims }, (_, i) => (i === 0 ? 1 : 0)).join(',') + ']';
+      const cast = embType === 'halfvec' ? '::halfvec' : '::vector';
       await engineScopeStore.run(engine, async () => {
         await withCallerAccess(NON_OWNER_ACCESS as never, async () => {
           const pwBulk = renderFragment(poolWhere({ sourceIds: [SRC_MAIN, ...EXTRA_SOURCES], worldOnly: true, excludePrivate: true }, undefined));
@@ -625,6 +636,13 @@ for (const backend of testBackends()) describe(`fact provenance and deleted-page
             await tx.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT count(*)::int FROM facts f WHERE ${pwBulk.text}`, pwBulk.params),
           );
           assertCleanProvenanceAndDeletedPlans(bulkPlan, `${backend}:nonempty-rederive-bulk`);
+
+          const nBulk = pwBulk.params.length;
+          const cosSql = `SELECT f.id FROM facts f WHERE ${pwBulk.text} AND f.embedding IS NOT NULL AND f.embedding_model = $${nBulk + 2} ORDER BY f.embedding <=> $${nBulk + 1}${cast} LIMIT 50`;
+          const cosPlan = parseExplainRoot(
+            await tx.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${cosSql}`, [...pwBulk.params, qVec, 'synthetic-embed']),
+          );
+          assertCleanProvenanceAndDeletedPlans(cosPlan, `${backend}:nonempty-rederive-cosine`);
         });
       });
 
@@ -655,21 +673,28 @@ if (testBackends().includes('postgres')) {
       await pg.executeRaw(
         `INSERT INTO owner_only_marks (row_table, row_id) VALUES ('pages', 'poison-1') ON CONFLICT DO NOTHING`,
       );
-      const [before] = await pg.executeRaw<{ held: boolean; marks: number }>(
-        `SELECT gbrain_owner_only_held() AS held, (SELECT count(*)::int FROM owner_only_marks) AS marks`,
+      await pg.executeRaw(
+        `INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', '99999', 'default', 'poison-11497') ON CONFLICT DO NOTHING`,
+      );
+      const [before] = await pg.executeRaw<{ held: boolean; marks: number; rederive_marks: number }>(
+        `SELECT gbrain_owner_only_held() AS held,
+                (SELECT count(*)::int FROM owner_only_marks) AS marks,
+                (SELECT count(*)::int FROM needs_rederive) AS rederive_marks`,
       );
       expect(before?.held).toBe(true);
       expect(before?.marks).toBeGreaterThanOrEqual(1);
+      expect(before?.rederive_marks).toBeGreaterThanOrEqual(1);
 
       await setupDB();
       const clean = getEngine();
-      const [after] = await clean.executeRaw<{ held: boolean; comment: string | null; marks: number; extra_sources: number }>(
+      const [after] = await clean.executeRaw<{ held: boolean; comment: string | null; marks: number; rederive_marks: number; extra_sources: number }>(
         `SELECT gbrain_owner_only_held() AS held,
                 pg_catalog.obj_description(pg_catalog.to_regclass('public.owner_only_marks'), 'pg_class') AS comment,
                 (SELECT count(*)::int FROM owner_only_marks) AS marks,
+                (SELECT count(*)::int FROM needs_rederive) AS rederive_marks,
                 (SELECT count(*)::int FROM sources WHERE id <> 'default') AS extra_sources`,
       );
-      expect(after).toEqual({ held: false, comment: null, marks: 0, extra_sources: 0 });
+      expect(after).toEqual({ held: false, comment: null, marks: 0, rederive_marks: 0, extra_sources: 0 });
     }, 60_000);
   });
 }
