@@ -11,6 +11,8 @@ import { identifierProbeQuery } from '../search/keyword-identifier-probe.ts';
 import { hasCJK, cjkMatchGroups, escapeLikePattern } from '../cjk.ts';
 import { retrievalProvenance, retrievalRowKey, type LexicalWitness } from '../search/retrieval-provenance.ts';
 export { mergePageRetrieval as carryDeliveredRetrieval } from '../search/retrieval-provenance.ts';
+export { visibleKeywordFor } from '../search/visible-keyword.ts';
+export type { ConfirmedSegmentCites } from '../search/segmented-evidence.ts';
 
 function independent(row: SearchResult): boolean {
   return !!(retrievalProvenance(row)?.vector || row.relational || row.relational_seed || row.relational_via_link_types?.length
@@ -75,4 +77,13 @@ export async function visibleOpHits(ctx: OperationContext, p: Record<string, unk
   const redacted = await withoutHiddenCitationHits(ctx, p, rows.filter(row => !selected.has(row)));
   const otherRows = new Map(redacted.map(row => [retrievalRowKey(row), row]));
   return rows.flatMap(row => { const shown = selected.has(row) ? visible.get(row) : otherRows.get(retrievalRowKey(row)); return shown ? [shown] : []; });
+}
+
+/**
+ * Paging's positive-only recovery marker is internal. It survives the
+ * filtering passes so evidence can apply the original query, then leaves at
+ * the last row boundary before projection or serialization.
+ */
+export function withoutKeywordCandidateMarker(rows: SearchResult[]): SearchResult[] {
+  return rows.map(({ __keywordCandidateSuperset: _candidate, ...row }: SearchResult & { __keywordCandidateSuperset?: boolean }) => row);
 }

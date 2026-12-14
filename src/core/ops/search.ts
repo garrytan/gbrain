@@ -27,10 +27,9 @@ import { emitQueryOperatorNotices, parseAndValidateQueryOperators, refuseCjkKeyw
 import { expandQuery } from '../search/expansion.ts';
 import { dedupResults } from '../search/dedup.ts';
 import { capWeakKeywordDeliveredSnippets, dropWeakKeywordTailRows, isWeakKeywordLowScore, markKeywordHits, trimWeakKeywordNoise, WEAK_KEYWORD_SNIPPET_CHARS, withoutHiddenCitationHits } from '../search/evidence.ts';
-import { visibleKeywordFor } from '../search/visible-keyword.ts';
 import { captureEvalCandidate, isEvalCaptureEnabled, isEvalScrubEnabled } from '../eval-capture.ts';
 import type { DegradedStageEntry, HybridSearchMeta, SearchResult } from '../types.ts';
-import { visibleOpHits, carryDeliveredRetrieval } from './search-citation.ts';
+import { visibleOpHits, carryDeliveredRetrieval, withoutKeywordCandidateMarker, visibleKeywordFor, type ConfirmedSegmentCites } from './search-citation.ts';
 import { bumpLastRetrievedAt } from '../last-retrieved.ts';
 import { applySnippetCap, DEFAULT_AGENT_SNIPPET_CHARS, resultChunkCap } from '../search/snippet-cap.ts';
 import { fenceTranscriptRows, loadOperatorMeetings, neutralizeTranscriptRows, quoteFacts, quoteLabel, type OperatorMeetingSet } from '../search/transcript-quote.ts';
@@ -47,7 +46,6 @@ import { keepFrontmatterMatches } from '../search/frontmatter-where.ts';
 import { WHERE_PARAM, whereOpParam } from './where-param.ts';
 import { searchFilterHint } from '../search/filter-hint.ts';
 import { TargetTrace, diagnoseProbe, diagnoseTrace, probeTarget, type ExplainTargetDiagnosis } from '../search/explain-target.ts';
-import type { ConfirmedSegmentCites } from '../search/segmented-evidence.ts';
 import { assembleEvidenceForHits, capDeliveredSnippets, capEvidenceToBudget, countEvidenceTokens, deliverEvidence, pagePlanHits, queryBudgetUsesAuto, resolveEvidencePlan, selectLongPages, unsupportedDelivery, withLongPagePolicy, type DeliveryMeta, type DeliveryScope, type EvidencePlan, type FrozenHit, type ReturnUnit } from '../search/evidence-delivery.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { SAFE_FENCE_CHUNKER_VERSION, chunkManifestReads } from '../search/safe-chunks.ts';
@@ -125,10 +123,7 @@ function thinkScopeFromQueryScope(scope: SourceScope): { sourceId?: string; allo
  */
 function searchOutput(ctx: OperationContext, p: Record<string, unknown>, results: SearchResult[], meta: Record<string, unknown>, snippetCap: number,
   timings: SearchTimings, evidence?: { delivery: DeliveryMeta; explicitSnippet: boolean }, operatorMeetings?: OperatorMeetingSet): SearchResult[] {
-  // Paging's positive-only recovery marker is internal. It survives the
-  // filtering passes so evidence can apply the original query, then leaves at
-  // the last row boundary before projection or serialization.
-  results = results.map(({ __keywordCandidateSuperset: _candidate, ...row }: SearchResult & { __keywordCandidateSuperset?: boolean }) => row);
+  results = withoutKeywordCandidateMarker(results);
   const rows = resultRowsFor(ctx, p.fields);
   const lean = { keepId: leanRowsKeepId(ctx) };
   // `explain: true` — every row carries its score breakdown (kept in lean rows).
