@@ -57,7 +57,9 @@ export interface FrontmatterRecovery {
   recovery_version: number;
 }
 
-const KEY_LINE = /^([A-Za-z_][\w-]*):(?=[ \t]|$)/;
+// A top-level key as YAML reads it: a letter of any script or `_` first, then letters, marks, digits, `_`, `.`, `-` or
+// inner spaces (`Date Created`, `créé`, `作成日`), up to the first `:` followed by a blank or the line end.
+const KEY_LINE = /^([\p{L}_][\p{L}\p{M}\p{N}_. -]*?)[ \t]*:(?=[ \t]|$)/u;
 
 interface Row { text: string; eol: string }
 interface YamlFailure { reason: string; line: number | null; column: number | null }
