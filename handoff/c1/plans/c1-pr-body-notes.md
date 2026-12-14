@@ -338,3 +338,8 @@ Each line is a user-facing PR-body note in plain English. PGLite/Postgres SQL te
 
 ## PR-body notes, r10 (EMBER-c1-104 onward)
 - 0 STORE-BOUNDARIES (db4cf352bd): Rust store internals only, no user-visible change. The retrieval-coverage hold check now asks the search domain for the embedding-budget hold decision instead of importing a search-domain helper, so the store-crate boundary check passes again. Same hold rules as before; no allowlist row added. The design doc's derived import totals now match the live tree.
+- 0b SOURCES-ADD (d2c0d72ffc): "On Rust brains `gbrain sources add <id> --path <dir>` (and the MCP `sources_add` op, which uses the same addSource) registers the folder, or attaches a folder to a path-less source, instead of refusing with engine_capability_missing. PGLite/Postgres SQL text unchanged (test/source-add-sql-pin.test.ts)."
+  - Limits: on Rust the attach is a read and then two writes, not one statement. The older write-misc `attachSourcePath` member is unchanged and still has no Rust store member. Rust init is unmanaged; a fresh PGLite CLI init is managed and goes through addManagedSource, so the parity test exercises the unmanaged path.
+  - Carry alone: a new source on a single-user Rust brain stays out of default search until brainServes (access/serves.ts:30, journal lane) stops using raw SQL; with journal a99aa59212 merged (scratch, not pushed) it joins. The swallowed noGrantFloorNext read (sources-add-next.ts:30) is then not reached; the writeback-audience bindings read is still raw SQL.
+  - mcp-usage.ts:138 (client usage read) is fixed here, for item 3.
+  - Next refusal: a sync of the added folder stops at sync-anchor.ts:33 (readSyncAnchor, from sync-applicability.ts:148, perform.ts:144).
