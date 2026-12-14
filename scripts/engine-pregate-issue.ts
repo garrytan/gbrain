@@ -239,21 +239,25 @@ function body(runUrl: string, f: RunFacts, reasons: string[]): string {
   return lines.join('\n');
 }
 
-/** How long finding the open tracker may take before the run opens its own issue instead. */
+/** How long finding the open tracker, and then commenting on it, may each take before the run opens its own issue. */
 const LOOKUP_MS = 120_000;
+/** `work`'s value, or `fallback` when it rejects or outlasts `ms`. The issue job has a fixed timeout, so a GitHub call
+ * that never answers must not keep the run from filing its issue. */
+async function within<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>(resolve => { timer = setTimeout(resolve, ms, fallback); });
+  try { return await Promise.race([work.catch(() => fallback), late]); } finally { clearTimeout(timer); }
+}
 /**
  * The open tracker for this refusal, read again just before the write, or undefined. The listing can be stale, so a
  * tracker that closed or vanished is not used, and a listing that fails or outlasts `ms` must not lose the run's issue:
  * the caller then opens a new one, as before.
  */
 async function liveTracker(client: GitHubClient, signature: string, ms: number): Promise<Issue | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<undefined>(resolve => { timer = setTimeout(resolve, ms, undefined); });
-  const look = (async () => {
+  return within((async () => {
     const found = await openTracker(client, signature);
     return found && (await client.request<Issue>('GET', `repos/{repo}/issues/${found.number}`)).state === 'open' ? found : undefined;
-  })().catch(() => undefined);
-  try { return await Promise.race([look, late]); } finally { clearTimeout(timer); }
+  })(), ms, undefined);
 }
 
 /** Files this run's issue: the standing known-red issue for the known gap alone, a comment on the open issue for a
@@ -267,7 +271,7 @@ export async function fileIssue(client: GitHubClient, f: RunFacts, runId: number
     const tracker = signature ? await liveTracker(client, signature, lookupMs) : undefined;
     if (tracker) {
       const said = `Scheduled run ${runUrl} failed the same way: the Rust import refused on ${inert(signature, 120)} and nothing else failed.`;
-      const commented = dryRun || await commentIssue(client, tracker.number, said).then(() => true, () => false);
+      const commented = dryRun || await within(commentIssue(client, tracker.number, said).then(() => true), lookupMs, false);
       if (commented) return { action: 'comment', title: tracker.title, issue: tracker.number, reasons };
     }
     if (dryRun) return { action: 'create', title, reasons };
@@ -312,4 +316,6 @@ if (import.meta.main) {
   const facts: RunFacts = { result: flag('--result'), build: flag('--build'), rustcheck: flag('--rustcheck'), ...readReport(flag('--report')) };
   const filed = await fileIssue(restClient(repo), facts, runId, repo, process.argv.includes('--dry-run'));
   console.log(`[engine-pregate-issue] ${filed.action} ${filed.issue ? `#${filed.issue} ` : ''}${filed.title}${filed.reasons.length ? `: ${filed.reasons.join('; ')}` : ' (known gap only)'}`);
+  // A request abandoned at its deadline can still hold the event loop open; the issue is filed, so end the step now.
+  process.exit(0);
 }
