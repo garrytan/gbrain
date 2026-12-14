@@ -791,7 +791,8 @@ export const OWNER_IPC_CONFIRMING_READS: Readonly<Record<string, string>> = {
   deletePages: 'getPage for each slug in that source', softDeletePage: page,
   softDeletePages: 'getPage for each slug in that source', restorePage: page,
   purgeDeletedPages: 'listPages with deleted pages included, for that source',
-  applyIdentityDecisions: 'listIdentityDecisions for those entities',
+  // An auto-only call changes identity rows and no decision, so the decision read alone cannot show it landed.
+  applyIdentityDecisions: 'listIdentityDecisions for those decisions, and listEntityKeyRows for the identity of each page the call linked or unlinked',
   markPagesExtractedBatch: 'listStalePagesForExtraction for that source',
   markPagesAttendanceBlocked: 'getPage for each page the call named', stripStaleFrontmatterKeys: 'listStaleFrontmatterKeyPages for that source',
   updateSlug: 'getPage for the old and the new slug', setPageAliases: 'resolveAliases for that page',

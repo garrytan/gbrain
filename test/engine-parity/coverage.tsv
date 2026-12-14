@@ -1461,10 +1461,10 @@ listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	2	no	yes	yes	serves
 resolveSlugs	pages	yes	3	no	yes	yes	serves
 getAllSlugs	pages	yes	4	no	yes	yes	serves
-listEntityKeyRows	pages	yes	1	no	yes	yes	refuses:pages
-listIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
+listEntityKeyRows	pages	yes	3	no	yes	yes	serves
+listIdentityDecisions	pages	yes	3	no	yes	yes	serves
 listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	refuses:pages
-applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
+applyIdentityDecisions	pages	yes	3	no	yes	yes	serves
 listAllPageRefs	pages	yes	2	yes	yes	yes	serves
 listAllSources	pages	yes	6	no	yes	yes	serves
 updateSourceConfig	pages	yes	20	no	yes	yes	serves
@@ -1752,7 +1752,7 @@ readPageTrustForFenceAppend	fence_append_trust	yes	2	no	yes	yes	serves
 restorePageTrust	fence_append_trust	yes	2	no	yes	yes	serves
 readSourceIdAndPath	source_add	yes	18	no	yes	yes	serves
 listOtherSourcePaths	source_add	yes	15	no	yes	yes	serves
-insertPathSource	source_add	yes	18	no	yes	yes	serves
+insertPathSource	source_add	yes	20	no	yes	yes	serves
 attachSourceLocalPath	source_add	yes	3	no	yes	yes	serves
 readAddedSourceRow	source_add	yes	6	no	yes	yes	serves
 readClientOpUsageRows	source_add	yes	1	no	yes	yes	serves

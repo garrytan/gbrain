@@ -13,8 +13,8 @@
  *    large page with an open budget to `deferred` (`large_page`), and inside a transaction reads the transaction's view.
  *  - Regression: on Rust readPageSizeStates ran `executeRaw`, so every sync of an added folder imported its pages and
  *    then stopped at page-embedding-budget.ts:460 with `engine_capability_missing`.
- *  - Rust end: a sync case checks its size states on every arm, then ends on the first typed refusal a later
- *    best-effort step swallowed (endOn), so the Rust arm counts it as stopped there rather than as clean.
+ *  - Rust end: a sync case checks its size states on every arm, and that no later best-effort step swallowed a typed
+ *    refusal (endOn with an empty list), so the Rust arm compares it.
  *  - Why existing coverage misses it: the typed member readPageSizeRows is compared directly (sync-route,
  *    source-creation-holds-direct) but had no caller; the size-state tests run on PGLite only.
  *  - Seam: none for the read. Real engines and real git checkouts; the hold is written through the typed
@@ -131,13 +131,14 @@ function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
 }
 
 /**
- * The refusals a first sync of a folder swallows on Rust after its size states: dedupe's two identity-decision reads,
- * each twice. Its upstream observation is recorded (test/engine-parity/c1-carry-upstream-observation.test.ts).
+ * The refusals a first sync of a folder swallows on Rust after its size states: none. Dedupe's identity-decision reads
+ * are served (test/engine-parity/c1-carry-dedupe.test.ts). Its upstream observation is recorded
+ * (test/engine-parity/c1-carry-upstream-observation.test.ts).
  */
-const FIRST_SYNC_REFUSALS = ['listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions'];
+const FIRST_SYNC_REFUSALS: string[] = [];
 
 /**
- * The refusals an incremental sync swallows on Rust: dedupe's, as a first sync does. Its
+ * The refusals an incremental sync swallows on Rust: none, as for a first sync. Its
  * checkpoint loads and pins (test/engine-parity/c1-carry-incremental-sync.test.ts) and its changed file is versioned
  * (test/engine-parity/c1-carry-version-options.test.ts).
  */
@@ -171,8 +172,8 @@ describe('c1 carry: the size-state read of a sync on a brain without managed sto
     const mark = errors.length;
     const second = await sync(engine, 'notes');
     const skip = (await engine.getPage('skip', { sourceId: 'notes' }))?.title ?? null;
-    // Every arm imports the added embed_skip page and the changed alpha.md and reports the size states; on Rust the case
-    // then ends on the refusals of the sync's best-effort steps (INCREMENTAL_REFUSALS).
+    // Every arm imports the added embed_skip page and the changed alpha.md and reports the size states; on Rust no
+    // best-effort step of the sync swallows a typed refusal (INCREMENTAL_REFUSALS is empty).
     expect(skip).toBe('Skip');
     expect(second.size_states).toEqual({ total: 1, pages: [skipped('skip', 'operator_marker', bodyBytes(SKIP))] });
     const result = endOn(errors.slice(mark), INCREMENTAL_REFUSALS, { first, second, skip });
@@ -253,13 +254,12 @@ describe('c1 carry: the size-state read of a sync on a brain without managed sto
   });
 });
 
-// Carry alone: the direct and order cases are compared. A first sync reports its size states on Rust (checked in each case) and
-// then swallows dedupe's listIdentityDecisions refusals. The first-sync case ends on the first of them. The incremental run loads and pins
-// its checkpoint, imports the added page and the changed one and reports its size states, then ends on the same
-// refusals. A size-state read that starts refusing on Rust, or a sync that runs clean, changes
-// this pin.
-test('the Rust arm compares the direct and order cases and stops each sync where its comment names', () => {
+// Carry alone: all four cases are compared. A first sync reports its size states on Rust (checked in each case) with no
+// swallowed typed refusal. The incremental run loads and pins its checkpoint, imports the added page and the changed
+// one and reports its size states, again with none. A size-state read or a sync step that starts refusing on Rust
+// changes this pin.
+test('the Rust arm compares the direct, order and both sync cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-size-states.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 2, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
 });

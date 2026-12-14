@@ -13,8 +13,8 @@
  *  - Regression: on Rust the observation read its source through `executeRaw` (sync-upstream.ts:75), which refused;
  *    the catch swallowed it, so `sources.upstream_*` stayed NULL and doctor said "upstream unknown (never checked)".
  *  - Rust end: the sync case checks the recorded observation and the doctor result on every arm, then ends on the
- *    typed refusals swallowed on the way (endOn, SYNC_REFUSALS): dedupe's listIdentityDecisions (item 0d6b) and
- *    doctor's adopted skill-pack and stopped-connector reads. The observation itself must not be among them.
+ *    typed refusals swallowed on the way (endOn, SYNC_REFUSALS): doctor's adopted skill-pack and stopped-connector
+ *    reads. The observation itself must not be among them.
  *  - Why existing coverage misses it: test/sync-upstream-empty-fetch-head-9933.test.ts runs on PGLite only, and the
  *    typed members writeSourceUpstreamObservation and getSource are compared elsewhere without this caller.
  *  - Seam: none. Real engines, a real bare remote, real fetches.
@@ -124,8 +124,6 @@ function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
   throw errors[0]!.error;
 }
 
-/** Dedupe's identity-decision reads, which each sync that imported pages swallows on Rust (item 0d6b); two when nothing was imported. */
-const DEDUPE = ['listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions'];
 /**
  * doctor sync_freshness's stopped-connector read (persistence/connector-status.ts readConnectorLastError, raw SQL),
  * which the check swallows (extraction-sync.ts stoppedConnectorIssues(...).catch): on Rust a Google or GitHub
@@ -140,7 +138,7 @@ const CONNECTOR = 'executeRaw: SELECT incarnation::text,EXISTS (SELECT 1 FROM p'
  */
 const PACK = "executeRaw: SELECT s.id FROM sources s WHERE s.id <> 'defaul";
 const PACK_NOTE = "read-only skill-pack exemption unavailable (This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.); those sources were judged as git sources";
-const SYNC_REFUSALS = [...DEDUPE, PACK, CONNECTOR, ...DEDUPE, PACK, CONNECTOR];
+const SYNC_REFUSALS = [PACK, CONNECTOR, PACK, CONNECTOR];
 
 /**
  * The stored observation, with the check time as an age bucket (fresh when under an hour old) and the commit as
@@ -233,7 +231,7 @@ describe('c1 carry: the upstream observation of a sync', () => {
 });
 
 // Carry alone: the direct case is compared. The sync case checks on Rust that both syncs recorded the upstream they
-// saw and that doctor reads it as on PGLite, then ends on the refusals in SYNC_REFUSALS (dedupe, item 0d6b; doctor's skill-pack and connector reads).
+// saw and that doctor reads it as on PGLite, then ends on the refusals in SYNC_REFUSALS (doctor's skill-pack and connector reads).
 // An observation that starts refusing on Rust again, or a sync that runs clean, changes this pin.
 test('the Rust arm compares the direct case and stops the sync case where its comment names', () => {
   if (!rustArmRequested()) return;

@@ -474,6 +474,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listPageRefsByIds',
   // C1 carry D-3: the projection queue's two selection reads, from the first housekeeping turn (store-members/housekeeping.ts).
   'listPendingSegmentedProjections', 'selectProjectionWindowJobs',
+  // C1 carry dedupe: the duplicate finder and decision reads every sync's dedupe step makes (store-members/c1-carry-dedupe.ts).
+  'listEntityKeyRows', 'listIdentityDecisions',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -739,7 +741,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'declarePersistence', 'setWriteContext',
   // C1 carry row-lock members: the store reads only, but a caller's FOR UPDATE / FOR SHARE expects to wait for an
   // open writer, as lockAllSourceRows does, so they wait.
-  'lockSourceRow', 'lockWriteRequest', 'lockEffectGuard', 'lockLivePagesByKey',
+  'lockSourceRow', 'lockWriteRequest', 'lockEffectGuard', 'lockLivePagesByKey',  // C1 carry dedupe: the decision write and its identity-row reconcile (store-members/c1-carry-dedupe.ts).
+  'applyIdentityDecisions',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

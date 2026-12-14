@@ -14,8 +14,8 @@
  *  - Regression: on Rust the createVersion store member took `sourceId` only (rust-engine/store-members/versions.ts),
  *    so any other key with a value other than false refused. A sync passes `reason: null` for a file with no trailer, so every changed
  *    file of an incremental sync failed its import and the sync ended blocked_by_failures.
- *  - Rust end: the sync case checks the versions on every arm against the same literal, then ends on the refusals the
- *    sync's best-effort steps swallow on Rust (SYNC_REFUSALS), so the Rust arm counts it as stopped there.
+ *  - Rust end: the sync case checks the versions on every arm against the same literal, and that the sync's
+ *    best-effort steps swallow no typed refusal on Rust (SYNC_REFUSALS is empty), so the Rust arm compares it.
  *  - Why existing coverage misses it: test/engine-parity/versions-raw.test.ts calls createVersion with these options
  *    directly, but no parity case reached it through a sync, and none passed a preimage.
  *  - Seam: none. Real engines and real git checkouts. The tombstone is written through insertReasonPurgeTombstones,
@@ -116,11 +116,10 @@ function endOn<T>(errors: Refusal[], expected: string[], result: T): T {
 }
 
 /**
- * The refusals two syncs of a folder swallow on Rust: each ends with dedupe's two identity-decision reads, each twice
- * (test/engine-parity/c1-carry-incremental-sync.test.ts).
+ * The refusals two syncs of a folder swallow on Rust: none. Dedupe's identity-decision reads are served
+ * (test/engine-parity/c1-carry-dedupe.test.ts).
  */
-const DEDUPE = ['listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions', 'listIdentityDecisions'];
-const SYNC_REFUSALS = [...DEDUPE, ...DEDUPE];
+const SYNC_REFUSALS: string[] = [];
 
 /** A version as every arm reports it: without its ids, snapshot time and revision token (each arm mints its own). */
 function view(v: PageVersion): Record<string, unknown> {
@@ -264,10 +263,11 @@ describe('c1 carry: createVersion options from a sync and from a page read', () 
   }));
 });
 
-// Carry alone: the three preimage cases are compared. The sync case checks the versions on every arm against one literal,
-// then on Rust ends on the refusals named in SYNC_REFUSALS (dedupe's listIdentityDecisions). A createVersion option that starts refusing again, or a sync that runs clean, changes this pin.
-test('the Rust arm compares the preimage cases and stops the sync case where its comment names', () => {
+// Carry alone: the three preimage cases and the sync case are compared. The sync case checks the versions on every arm
+// against one literal, with no swallowed typed refusal on Rust. A createVersion option or a sync step that starts
+// refusing again changes this pin.
+test('the Rust arm compares the preimage cases and the sync case', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-version-options.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 1, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 0, diverged: 0 });
 });
