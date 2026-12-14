@@ -71,7 +71,11 @@ audit() {
 }
 
 audit .
-audit admin "${admin_ignores[@]}"
+if [ "${#admin_ignores[@]}" -gt 0 ]; then
+  audit admin "${admin_ignores[@]}"
+else
+  audit admin
+fi
 
 blocking=true; [ "${BLOCKING:-true}" = false ] && blocking=false
 problems=0
