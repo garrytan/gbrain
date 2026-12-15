@@ -33,10 +33,13 @@ import { opError, type OperationError } from './ops/contract.ts';
 import type { Action } from './agent-output.ts';
 import { fenceFixText, fenceLocationFromMessage, fenceRefusal } from './fence-repair/refusal.ts';
 import type { FenceMessageLocation } from './fence-repair/reasons.ts';
-import { fenceIssuesWire, fenceStep, type FenceIssueWire } from './fence-repair/tier1.ts';
+import { fenceIssuesWire, fenceStep, pageHasFenceText, type FenceIssueWire } from './fence-repair/tier1.ts';
 import type { FenceCtx, FenceFix, FencePage, FenceReason } from './fence-repair/types.ts';
 import { effectiveVisibility } from './search/private-visibility.ts';
 import { CODE_FILE_MAX_BYTES, PAGE_MAX_BYTES } from './page-size-policy.ts';
+import { chooseBodyStorage, readPageBodyPolicy, SEGMENTED_PROMOTE_ABOVE_BYTES } from './page-body/limits.ts';
+import { pageBodyBytes } from './page-body/page-shape.ts';
+import { segmentedBodyRefusal } from './rust-engine/errors.ts';
 import { sliceMemo } from './persistence/slice-memo.ts';
 import { noncanonicalPrivateHold } from './persistence/visibility-request.ts';
 import { noncanonicalReadersHold, READERS_FIX_EFFECT } from './persistence/readers-request.ts';
@@ -111,6 +114,18 @@ export async function effectiveBytesBlock(engine: BrainEngine): Promise<number> 
   return Math.min(block, PAGE_MAX_BYTES);
 }
 
+/**
+ * The Rust engine cannot store a segmented body yet (rust-engine/errors.ts `segmentedBodyRefusal`): the bytes of a string
+ * write whose body would be segmented, or null. The measure is the one the writer uses later (compiled_truth + timeline
+ * bytes, persistence/segmented-apply.ts `stringWriteStorage`).
+ */
+async function rustSegmentedStringBytes(engine: BrainEngine, parsed: Pick<ParsedMarkdown, 'compiled_truth' | 'timeline'>): Promise<number | null> {
+  if (engine.kind !== 'rust') return null;
+  const bodyBytes = pageBodyBytes(parsed);
+  if (bodyBytes <= SEGMENTED_PROMOTE_ABOVE_BYTES) return null;
+  return chooseBodyStorage({ policy: await readPageBodyPolicy(engine), bodyBytes, current: null, pageKind: 'markdown' }) === 'segmented' ? bodyBytes : null;
+}
+
 export interface ContentDispositionContext {
   slug: string;
   sourceId?: string;
@@ -163,6 +178,12 @@ export interface ContentDisposition {
  */
 export async function settleContentDisposition(engine: BrainEngine, parsed: ParsedMarkdown, ctx: ContentDispositionContext): Promise<ContentDisposition> {
   const { slug, sourceId } = ctx;
+  // Rust: refuse a body over 1 MiB before the size gate prints "stored" for it. Fence work after this point (Tier 1, the
+  // withdrawal and purge overlays) can shrink a body with a facts or takes marker, so such a body holds that line until
+  // the page is stored instead; the writer's own guard refuses it if it is still over.
+  const rustOver = ctx.bodyBytes === undefined ? await rustSegmentedStringBytes(engine, parsed) : null;
+  if (rustOver !== null && !pageHasFenceText(parsed)) throw segmentedBodyRefusal(slug, rustOver);
+  let heldNotice: string | null = null;
   let pageQuarantined = false;
   let pageFlagged = false;
   let pageFlagReason: ContentDisposition['flagReason'];
@@ -263,9 +284,9 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
     logContentSanityAssessment(slug, sourceId ?? 'default', sanityResult, {
       disposition: 'warn',
     });
-    process.stderr.write(
-      `[gbrain] content-sanity warn: ${slug} (${sanityResult.bytes} bytes) — exceeds warn threshold; stored and searchable, no action needed\n`,
-    );
+    const notice = `[gbrain] content-sanity warn: ${slug} (${sanityResult.bytes} bytes) — exceeds warn threshold; stored and searchable, no action needed\n`;
+    if (rustOver !== null) heldNotice = notice;
+    else process.stderr.write(notice);
   }
   const gate = ctx.writeGate ? await applyTrustAllowRules(engine, assessPageForGate(parsed, ctx.writeGate, sanityCfg.writeGate ?? DEFAULT_WRITE_GATE_CONFIG),
     { sourceId: sourceId ?? 'default', sourceUri: ctx.writeGate.origin?.source_uri ?? null }) : null;
@@ -288,6 +309,7 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
   return {
     quarantined: pageQuarantined, flagged: pageFlagged, ...(pageFlagReason ? { flagReason: pageFlagReason } : {}), gate,
     persistReceipt: async (tx, page) => {
+      if (heldNotice !== null) { process.stderr.write(heldNotice); heldNotice = null; }
       // A page created by this write has a fresh id, so no receipt can name it yet (#6007: no delete on create).
       if (gate?.ran && page.existed) await clearStalePageGateReceipts(tx, { slug, sourceId: sourceId ?? 'default', contentHash: gate.contentHash });
       if (gate) await recordPageGateReceipt(tx, { slug, sourceId: sourceId ?? 'default', assessment: gate, requestId: ctx.writeGate?.requestId ?? null });

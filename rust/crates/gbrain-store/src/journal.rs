@@ -24,8 +24,9 @@
 
 use crate::env::{Env, is_uuid, iso};
 use crate::error::{
-    ADMISSION_REFUSED, IDEMPOTENCY_CONFLICT, INVALID_STATE, Result, SOURCE_CHANGED, STORE_CORRUPT,
-    StoreError, WRITER_NOT_INITIALIZED, WRITER_REJECTED,
+    ADMISSION_REFUSED, CONSTRAINT_VIOLATION, IDEMPOTENCY_CONFLICT, INVALID_STATE,
+    INVALID_TEXT_REPRESENTATION, Result, SOURCE_CHANGED, STORE_CORRUPT, StoreError,
+    WRITER_NOT_INITIALIZED, WRITER_REJECTED,
 };
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::{PageInput, PutPageOptions, put_page_in, read_page, snapshot_in, validate_slug};
@@ -1006,6 +1007,78 @@ impl Store {
             return Err(e.into());
         }
         Ok(out)
+    }
+
+    /// `rotateLocalWriterRow`: replaces local writer `old_id` with `next` in one write, as
+    /// persistence/identity.ts rotateLocalWriter does on PGLite (`SELECT .. FOR UPDATE`, `INSERT`,
+    /// `UPDATE .. revoked_at`). False, with nothing written, when the old registration exists with
+    /// another lane or credential hash. Otherwise the next row is stored (refused as the table's
+    /// primary or credential-hash key refuses a duplicate) and the old one, when it exists, is
+    /// revoked (a revoked row keeps its first time), and the result is true.
+    pub fn rotate_local_writer(
+        &self,
+        old_id: &str,
+        old_credential_hash: &str,
+        next: &WriterRegistration,
+    ) -> Result<bool> {
+        for id in [old_id, next.id.as_str()] {
+            if !is_uuid(id) {
+                return Err(StoreError::new(
+                    INVALID_TEXT_REPRESENTATION,
+                    format!("invalid input syntax for type uuid: \"{id}\""),
+                ));
+            }
+        }
+        if next.lane != "cli" && next.lane != "stdio" {
+            return Err(StoreError::invalid("a local writer lane is cli or stdio"));
+        }
+        let old_key = keys::writer(&old_id.to_lowercase());
+        let id = next.id.to_lowercase();
+        self.write(|tx| {
+            let old = get_json::<WriterRecord>(&*tx, &old_key)?;
+            if old
+                .as_ref()
+                .is_some_and(|w| w.lane != next.lane || w.credential_hash != old_credential_hash)
+            {
+                return Ok(false);
+            }
+            if get_json::<WriterRecord>(&*tx, &keys::writer(&id))?.is_some() {
+                return Err(StoreError::new(
+                    CONSTRAINT_VIOLATION,
+                    "duplicate key value violates unique constraint \"persistence_local_writers_pkey\"",
+                ));
+            }
+            let mut taken = false;
+            scan_prefix(&*tx, &[keys::WRITER], false, &mut |_, v| {
+                if let Ok(other) = serde_json::from_slice::<WriterRecord>(v)
+                    && other.credential_hash == next.credential_hash
+                {
+                    taken = true;
+                }
+                !taken
+            })?;
+            if taken {
+                return Err(StoreError::new(
+                    CONSTRAINT_VIOLATION,
+                    "duplicate key value violates unique constraint \"persistence_local_writers_credential_hash_key\"",
+                ));
+            }
+            let now = self.env.now_micros();
+            let record = WriterRecord {
+                id: id.clone(),
+                lane: next.lane.clone(),
+                credential_hash: next.credential_hash.clone(),
+                grant_ceiling: next.grant_ceiling.clone().unwrap_or_else(|| json!({})),
+                created_at_us: now,
+                revoked_at_us: None,
+            };
+            put_json(tx, &keys::writer(&id), &record)?;
+            if let Some(mut old) = old.filter(|w| w.revoked_at_us.is_none()) {
+                old.revoked_at_us = Some(now);
+                put_json(tx, &old_key, &old)?;
+            }
+            Ok(true)
+        })
     }
 
     /// `revokeLocalWriter`: true when the registration exists (a second revoke keeps the first time).

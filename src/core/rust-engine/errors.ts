@@ -8,6 +8,7 @@
  */
 import { opError, type OperationError } from '../ops/contract.ts';
 import type { Capability } from '../engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 /** What a refusal left behind: `none` when the check ran before any work. */
 export type CapabilityOutcome = 'none' | 'partial' | 'unknown';
@@ -29,8 +30,22 @@ export function capabilityMissing(capability: Capability, member: string, outcom
  * The named refusals: why a served member refused this one call, as a bounded code. The shadow child records it beside
  * the capability (shadow/classify.ts), so the swap report counts each by name (evidence.ts `uncomparable_by_reason`).
  */
-export type NamedRefusal = 'suppress_flagged_unseeded' | 'owner_only_lineage' | 'owner_only_closed' | 'withdrawal_overlay'
-  | 'private_grant' | 'folder_rules_unseeded' | 'empty_source_scope';
+const NAMED_REFUSALS = ['suppress_flagged_unseeded', 'owner_only_lineage', 'owner_only_closed', 'withdrawal_overlay',
+  'private_grant', 'folder_rules_unseeded', 'empty_source_scope', 'segmented_body_limit'] as const;
+export type NamedRefusal = typeof NAMED_REFUSALS[number];
+
+/**
+ * The named refusals the owner socket carries (owner-ipc/codec.ts), sent as text: only `segmented_body_limit`, which a
+ * client's import loop reads to fail one file, not the run. Every other name stays on the owner's side, so a client
+ * refuses by the gate's message, as it did before the socket carried names (rust-engine-private-reads "stamped shadow
+ * child").
+ */
+const SOCKET_NAMED_REFUSALS: readonly NamedRefusal[] = ['segmented_body_limit'];
+
+/** `value` if it is a named refusal the owner socket carries, checked on both ends of the socket. */
+export function asSocketNamedRefusal(value: unknown): NamedRefusal | undefined {
+  return (SOCKET_NAMED_REFUSALS as readonly unknown[]).includes(value) ? value as NamedRefusal : undefined;
+}
 const NAMED_REFUSAL = Symbol('gbrain.namedRefusal');
 
 /** Marks `error` with its named refusal, as a hidden symbol key: the error's text, envelope and JSON stay as they are. */
@@ -42,6 +57,27 @@ export function nameRefusal<E extends object>(error: E, refusal: NamedRefusal): 
 /** The named refusal of `error`, if a member named one. */
 export function namedRefusalOf(error: unknown): NamedRefusal | undefined {
   return error !== null && typeof error === 'object' ? (error as { [NAMED_REFUSAL]?: NamedRefusal })[NAMED_REFUSAL] : undefined;
+}
+
+/**
+ * The Rust engine's named limit: it cannot store a page body over 1 MiB (a segmented body) yet. Every segmented write
+ * opens its staging first (page-body/ingest.ts `openSegmentedStaging`), which raises this before it reads or writes.
+ */
+export function segmentedBodyRefusal(slug: string, bytes: number): OperationError {
+  return nameRefusal(capabilityMissing('page_body', `openBodyStaging (a page body over 1 MiB: ${slug} is ${bytes} bytes, the limit is 1048576)`), 'segmented_body_limit');
+}
+
+/** True for `segmentedBodyRefusal` only: one page is too large; any other capability refusal is not this one. */
+export function isSegmentedBodyRefusal(e: unknown): boolean {
+  return isCapabilityMissing(e) && (e as { reason?: unknown }).reason === 'page_body' && namedRefusalOf(e) === 'segmented_body_limit';
+}
+
+/**
+ * Import's per-file catch: rethrow any capability refusal (the engine refuses every file the same way, so the run stops
+ * with the typed refusal) except `segmentedBodyRefusal`, which depends on one file's size and so fails only that file.
+ */
+export function rethrowUnlessPerFileRefusal(e: unknown): void {
+  if (!isSegmentedBodyRefusal(e)) rethrowCapabilityRefusal(e);
 }
 
 /**

@@ -128,6 +128,17 @@ export async function upsertPageWriteGateReceipt(exec: SqlExecutor, sourceId: st
   return rows[0] ? Number(rows[0].id) : null;
 }
 
+/**
+ * ENG-11: removes the receipts of page `(sourceId, slug)`, live or soft-deleted, for any content hash other than
+ * `contentHash` (every receipt when it is null). The statement write-gate-store.ts clearStalePageGateReceipts sent
+ * through `executeRaw`, unchanged.
+ */
+export async function clearStalePageGateReceipts(exec: SqlExecutor, sourceId: string, slug: string, contentHash: string | null): Promise<void> {
+  await exec.executeRaw(`DELETE FROM write_gate_receipts r USING pages p
+    WHERE r.target_table = 'pages' AND r.target_id = p.id::text AND p.source_id = $1 AND p.slug = $2 AND r.content_hash IS DISTINCT FROM $3`,
+  [sourceId, slug, contentHash]);
+}
+
 export async function listWriteGateReceiptsFor(exec: LegacyUnscopedRead, targetTable: string, targetId: string, limit: number): Promise<WriteGateReceiptRow[]> {
   const rows = await exec.executeRaw<Record<string, unknown>>(
     `SELECT id::text AS id, verdict, reason_families, detector_version, tier, created_at, last_seen_at

@@ -10,6 +10,7 @@ import * as memoryMutationReads from './memory-mutation-reads.ts';
 import { unscopedExecutor } from './brands.ts';
 import * as embeddingCatalog from './embedding-catalog.ts';
 import * as embedStaleWork from './embed-stale-work.ts';
+import * as readinessReads from './embedding-readiness-reads.ts';
 import * as embeddingProvenance from './embedding-provenance.ts';
 import * as frontmatterIds from './frontmatter-ids.ts';
 import * as doctorDerived from './doctor-derived.ts';
@@ -43,6 +44,11 @@ export class Part882SqlMembers {
   hasEmbeddingSignatureDrift(opts: embedStaleWork.SignatureDriftOpts) { return embedStaleWork.hasEmbeddingSignatureDrift(this._part882Raw, opts); }
   listUnembeddedChunkIndexes(slug: string, sourceId: string, column: string) { return embedStaleWork.listUnembeddedChunkIndexes(this._part882Raw, slug, sourceId, column); }
   sumEmbedBackfillChars(sourceId: string | null, all: boolean) { return embedStaleWork.sumEmbedBackfillChars(this._part882Raw, sourceId, all); }
+  countArchivedEmbeddingWork(opts: readinessReads.ArchivedEmbeddingWorkOpts) { return readinessReads.countArchivedEmbeddingWork(this._part882Raw, opts); }
+  countEmbedPendingProjections(scope: readinessReads.EmbedPendingScope) { return readinessReads.countEmbedPendingProjections(this._part882Raw, scope); }
+  listEmbedPendingProjections(scope: readinessReads.EmbedPendingScope, limit: number) { return readinessReads.listEmbedPendingProjections(this._part882Raw, scope, limit); }
+  listEmbedProjectionRepairPages(scope: readinessReads.EmbedPendingScope, afterPageId: number, limit: number) { return readinessReads.listEmbedProjectionRepairPages(this._part882Raw, scope, afterPageId, limit); }
+  readPageIsSegmented(pageId: number) { return readinessReads.readPageIsSegmented(this._part882Raw, pageId); }
   readPageProvenanceComplete(slug: string, sourceId: string, model: string, dims: number | null, column: string) { return embeddingProvenance.readPageProvenanceComplete(this._part882Exec, slug, sourceId, model, dims, column); }
   listBudgetLimitedRows(opts: { column: string; sourceId?: string; signature: string | null }) { return doctorDerived.listBudgetLimitedRows(this._part882Raw, opts); }
   readBudgetHoldAge() { return doctorDerived.readBudgetHoldAge(this._part882Raw); }

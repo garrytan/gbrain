@@ -116,3 +116,6 @@ export function dateOutOfRange(day: string): Error | null {
   const real = year >= 1 && month >= 1 && month <= 12 && date >= 1 && date <= (month === 2 ? (leap ? 29 : 28) : [4, 6, 9, 11].includes(month) ? 30 : 31);
   return real ? null : Object.assign(new Error(`date/time field value out of range: "${day}"`), { code: '22008' });
 }
+
+/** The fields of EdgeTemporalOpts (link-validity.ts) the store reads on a link read or a graph walk (links.ts, graph.ts). */
+export const TEMPORAL_FIELDS: readonly string[] = ['status', 'asOf', 'during', 'excludePrivate', 'disabled'];

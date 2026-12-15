@@ -194,7 +194,7 @@ export async function recordChronicleDecision(tx: BrainEngine, row: DecidingRequ
   const [enabledRaw, settings] = await Promise.all([tx.getConfig('auto_chronicle').catch(() => null), chronicleSettings(tx)]);
   // The first decision after the upgrade activates the automatic path; earlier revisions stay history.
   if (!settings.activatedAt) {
-    await tx.executeRaw("INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING", [CHRONICLE_ACTIVATED_AT_KEY, new Date().toISOString()]);
+    await tx.insertConfigIfAbsent(CHRONICLE_ACTIVATED_AT_KEY, new Date().toISOString());
   }
   const now = new Date();
   const setting = autoChronicleSetting(enabledRaw);

@@ -1,6 +1,7 @@
 /**
  * Chunk reads beyond the core chunks members: one page of a page's chunks (BrainEngine getChunkPage), batched chunk
- * windows for evidence delivery (getChunkWindows) and the pages with a body but no chunks
+ * windows for evidence delivery (getChunkWindows, which serves the caller's page policy under excludePrivate and the
+ * safe-chunk fence; a member reading with lineage refuses) and the pages with a body but no chunks
  * (countChunklessPagesWithContent, listChunklessPagesWithContent), the import's keep-set delete (deleteChunksExcept) and a fact
  * withdrawal's chunk scan and chunk delete (listWithdrawalChunks, deleteChunksForPages).
  *
@@ -21,8 +22,8 @@ import { toChunk } from '../store-codec.ts';
 import { namedSourceIds, refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
 
 // The SQL engines never read these PageReadScope keys in these statements, so the store ignores them too.
-// `excludePrivate` (a privacy filter) and `requireSafeChunks` (the chunker-version fence the store does not record)
-// are not here: when true they refuse.
+// `excludePrivate` (a privacy filter) and `requireSafeChunks` (the chunker-version fence) are not here: getChunkPage
+// refuses them when true; getChunkWindows serves both (the page policy with caller readers, and the fence).
 const UNREAD_SCOPE = ['minTrust', 'suppressFlagged'] as const;
 const INT32_MAX = 2 ** 31 - 1;
 
@@ -55,7 +56,8 @@ export const getChunkWindows: StoreMember<[requests: ChunkWindowRequest[], opts:
   async (brain, requests, opts) => {
     // The SQL engines answer an empty request list before they read any option.
     if (requests.length === 0) return [];
-    const options = takeOptions('getChunkWindows', opts, ['sourceId', 'sourceIds', 'chunkSources', 'maxRows'], UNREAD_SCOPE);
+    const options = takeOptions('getChunkWindows', opts,
+      ['sourceId', 'sourceIds', 'chunkSources', 'maxRows', 'excludePrivate', 'requireSafeChunks'], UNREAD_SCOPE);
     // The SQL engines bind every request field into an int[]; a value that is not an integer is not guessed at.
     for (const r of requests) {
       if (![r.page_id, r.from_index, r.to_index, r.priority].every(Number.isSafeInteger)) refuseMember('getChunkWindows', 'a request field that is not an integer');
@@ -63,8 +65,12 @@ export const getChunkWindows: StoreMember<[requests: ChunkWindowRequest[], opts:
     const maxRows = Math.max(0, Math.floor(opts.maxRows));
     if (!Number.isSafeInteger(maxRows)) refuseMember('getChunkWindows', 'a maxRows that is not a finite number');
     const wire = requests.map((r) => ({ page_id: r.page_id, from_index: r.from_index, to_index: r.to_index, priority: r.priority }));
+    const excludePrivate = await storePagePolicy(brain, 'getChunkWindows', options.excludePrivate, { callerReaders: true });
+    await refuseUnmodelledLineage(brain, 'getChunkWindows', excludePrivate as StorePrivacyPolicy | undefined);
     const rows: Record<string, unknown>[] =
-      await storeCall({ member: 'getChunkWindows' }, () => brain.getChunkWindows(wire, { ...options, maxRows }));
+      await storeCall({ member: 'getChunkWindows' }, () => brain.getChunkWindows(wire, {
+        ...options, maxRows, excludePrivate: excludePrivate ?? null, requireSafeChunks: requiresSafeChunks(opts),
+      }));
     return mapChunkWindowRows(rows, maxRows);
   };
 

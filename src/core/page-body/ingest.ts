@@ -36,6 +36,7 @@ import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { overlaySegmentText, readBodyLedger, type BodyLedger } from './segment-ledger.ts';
 import { readTiledManifest } from './body-tiling.ts';
 import { hasStaleChunks } from './projection.ts';
+import { segmentedBodyRefusal } from '../rust-engine/errors.ts';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -178,8 +179,18 @@ async function sourceIncarnation(engine: Pick<BrainEngine, 'executeRaw'>, source
   return row.incarnation;
 }
 
+/**
+ * The Rust engine cannot store a segmented body (over 1 MiB) yet: refuse this one page by name before anything is read
+ * or written. openSegmentedStaging, which every segmented write passes, calls it first; the two import paths that read
+ * the live page row before they stage (stageSegmentedImport, the streamed import) call it ahead of that read too.
+ */
+export function refuseRustSegmentedBody(engine: Pick<BrainEngine, 'kind'>, slug: string, declaredBytes: number): void {
+  if (engine.kind === 'rust') throw segmentedBodyRefusal(slug, declaredBytes);
+}
+
 /** Open the staging row every segmented write records (kind, principal, base); returns its id. */
 export async function openSegmentedStaging(engine: BrainEngine, input: Pick<SegmentedBodyInput, 'sourceId' | 'slug' | 'live' | 'declaredBytes' | 'owner'>): Promise<string> {
+  refuseRustSegmentedBody(engine, input.slug, input.declaredBytes);
   const id = randomUUID();
   const now = Date.now();
   await engine.openBodyStaging({

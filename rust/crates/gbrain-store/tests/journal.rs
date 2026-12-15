@@ -609,3 +609,97 @@ fn inserting_a_local_writer_row_stores_it_once_and_never_replaces_a_row() {
             .unwrap()
     );
 }
+
+#[test]
+fn rotating_a_local_writer_replaces_it_once_or_writes_nothing() {
+    let dir = TempDir::new("journal-writer-rotate");
+    let store = open(&dir);
+    let next = "44444444-4444-4444-8444-444444444444";
+    let third = "55555555-5555-4555-8555-555555555555";
+    assert!(
+        store
+            .insert_local_writer_row(&writer(WRITER, "cli", "hash-a"))
+            .unwrap()
+    );
+    // another lane or credential on the old row: false, nothing written
+    for (lane, old_hash) in [("stdio", "hash-a"), ("cli", "hash-x")] {
+        assert!(
+            !store
+                .rotate_local_writer(WRITER, old_hash, &writer(next, lane, "hash-b"))
+                .unwrap()
+        );
+    }
+    assert!(store.read_local_writer(next).unwrap().is_none());
+    assert_eq!(
+        store.read_local_writer(WRITER).unwrap().unwrap()["revoked_at"],
+        Value::Null
+    );
+    // a match inserts the next row and revokes the old one
+    assert!(
+        store
+            .rotate_local_writer(
+                &WRITER.to_uppercase(),
+                "hash-a",
+                &writer(next, "cli", "hash-b")
+            )
+            .unwrap()
+    );
+    let old = store.read_local_writer(WRITER).unwrap().unwrap();
+    assert_ne!(old["revoked_at"], Value::Null);
+    let row = store.read_local_writer(next).unwrap().unwrap();
+    assert_eq!(row["lane"], "cli");
+    assert_eq!(row["credential_hash"], "hash-b");
+    assert_eq!(row["grant_ceiling"], json!({"scopes": ["read"]}));
+    assert_eq!(row["revoked_at"], Value::Null);
+    // a revoked old row keeps its first revocation time
+    assert!(
+        store
+            .rotate_local_writer(WRITER, "hash-a", &writer(third, "cli", "hash-c"))
+            .unwrap()
+    );
+    assert_eq!(store.read_local_writer(WRITER).unwrap().unwrap(), old);
+    // an old id with no row still stores the next one
+    let fourth = "66666666-6666-4666-8666-666666666666";
+    let absent = "77777777-7777-4777-8777-777777777777";
+    assert!(
+        store
+            .rotate_local_writer(absent, "hash-z", &writer(fourth, "stdio", "hash-d"))
+            .unwrap()
+    );
+    assert!(store.read_local_writer(absent).unwrap().is_none());
+    // a duplicate id or credential is the table's unique-key error, with nothing written
+    let fifth = "88888888-8888-4888-8888-888888888888";
+    for (id, hash, key) in [
+        (next, "hash-e", "persistence_local_writers_pkey"),
+        (
+            fifth,
+            "hash-b",
+            "persistence_local_writers_credential_hash_key",
+        ),
+    ] {
+        let err = store
+            .rotate_local_writer(fourth, "hash-d", &writer(id, "stdio", hash))
+            .unwrap_err();
+        assert_eq!(err.code, CONSTRAINT_VIOLATION);
+        assert!(err.message.contains(key), "{}", err.message);
+    }
+    assert_eq!(
+        store.read_local_writer(fourth).unwrap().unwrap()["revoked_at"],
+        Value::Null
+    );
+    assert!(store.read_local_writer(fifth).unwrap().is_none());
+    // a non-UUID id is PostgreSQL's uuid error; a bad lane is the lane check
+    let err = store
+        .rotate_local_writer("nope", "hash-a", &writer(fifth, "cli", "hash-f"))
+        .unwrap_err();
+    assert_eq!(err.code, INVALID_TEXT_REPRESENTATION);
+    assert_eq!(err.message, "invalid input syntax for type uuid: \"nope\"");
+    assert_eq!(
+        store
+            .rotate_local_writer(fourth, "hash-d", &writer(fifth, "web", "hash-f"))
+            .unwrap_err()
+            .code,
+        INVALID_ARGUMENT
+    );
+    assert!(store.read_local_writer(fifth).unwrap().is_none());
+}

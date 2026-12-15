@@ -5,7 +5,7 @@
  *
  * Served: allocateBodyOccurrenceIds, stageSegmentTexts, readSegmentTexts, stageManifestRows, readManifest,
  * stageSegmentChunks, createSegmentedPageShell, flipBodyGeneration, sealSegmentedPage, openBodyStaging, setBodyStagingState,
- * readSegmentDerivations, upsertSegmentDerivations, retireSegmentDerivations, refreshPageBody. stageSegmentChunks
+ * readSegmentDerivations, upsertSegmentDerivations, retireSegmentDerivations, refreshPageBody, readSegmentedEmbedPage. stageSegmentChunks
  * refuses a chunk that carries a vector (vectors are not stored), as upsertChunks does.
  *
  * Refused with `engine_capability_missing` (not exported): sweepSegments (needs page_versions and journal roots).
@@ -18,7 +18,7 @@
  * unexported.
  */
 import type { BodyFlipInput, BodyFlipResult, BodyRegion, BodyStagingInput, BodyStagingState, ManifestRow, ManifestRowInput,
-  SegmentChunkInput, SegmentedPageMeta, SegmentTextInput } from '../../page-body/types.ts';
+  SegmentChunkInput, SegmentedEmbedPage, SegmentedEmbedRef, SegmentedPageMeta, SegmentTextInput } from '../../page-body/types.ts';
 import type { SegmentDerivationInput, SegmentDerivationKind, SegmentDerivationRow } from '../../page-body/derivations.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
@@ -235,3 +235,11 @@ export const refreshPageBody: StoreMember<[slug: string, sourceId: string, compi
   async (brain, slug, sourceId, compiledTruth, timeline, contentHash) => {
     await storeCall({ member: 'refreshPageBody', slug, sourceId }, () => brain.refreshPageBody(slug, sourceId, compiledTruth, timeline, contentHash));
   };
+
+/** The sealed live segmented page an embed reads, as engine-sql/page-body.ts shapes it (a missing `body_bytes` reads as 0, as `Number(null)` does there). */
+export const readSegmentedEmbedPage: StoreMember<[ref: SegmentedEmbedRef], SegmentedEmbedPage | null> = async (brain, ref) => {
+  const reference = 'id' in ref ? { id: ref.id } : { sourceId: ref.sourceId, slug: ref.slug };
+  const row = await storeCall({ member: 'readSegmentedEmbedPage' }, () => brain.readSegmentedEmbedPage(reference)) as
+    { id: number | string; slug: string; source_id: string; title: string; contextual_retrieval_mode: SegmentedEmbedPage['contextual_retrieval_mode']; body_bytes: number | string | null } | null;
+  return row ? { ...row, id: Number(row.id), body_storage: 'segmented', body_bytes: Number(row.body_bytes) } : null;
+};

@@ -26,6 +26,11 @@ export const listWriteGateReceiptsFor: Member<'listWriteGateReceiptsFor'> = asyn
   (await storeCall({ member: 'listWriteGateReceiptsFor' }, () => brain.listWriteGateReceiptsFor(targetTable, targetId, limit)) as WriteGateReceiptRow[])
     .map(row => withDates(row, ['created_at', 'last_seen_at']));
 
+/** ENG-11: removes page (sourceId, slug)'s receipts for any content hash but `contentHash` (all of them for null). */
+export const clearStalePageGateReceipts: Member<'clearStalePageGateReceipts'> = async (brain, sourceId, slug, contentHash) => {
+  await storeCall({ member: 'clearStalePageGateReceipts', sourceId }, () => brain.deleteStalePageWriteGateReceipts(sourceId, slug, contentHash));
+};
+
 export const deletePurgedPageFiles: Member<'deletePurgedPageFiles'> = async (brain, sourceId, slug, pageId) =>
   ((await storeCall({ member: 'deletePurgedPageFiles', sourceId }, () => brain.deletePurgedPageFiles(sourceId, slug, pageId))) as string[]).sort(byText);
 

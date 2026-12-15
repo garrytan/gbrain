@@ -1,7 +1,9 @@
 //! The facts write-path, repair and fence-cycle reads and the fence adoption write: `listLivePageTitles`,
 //! `listPageAliasNames`, `listCaptureDuplicateCandidates`, `computeFactFingerprints`, `listOversizedStaleFacts`,
 //! `listLivePersonTitles`, `listLiveEntityPages`, `listFenceRowClaims`, `adoptFactIntoFence`, `readSourceCheckoutPath`, `listPageStates`,
-//! `countSegmentedVersionsOfPage` and `lockAgentWritebackSetting`.
+//! `countSegmentedVersionsOfPage` and `lockAgentWritebackSetting`, and the cross-entity duplicate read
+//! `listCrossEntityExactCandidates` (its semantic mode too) and the saved row's embedding read
+//! `readFactEmbeddingForDuplicate` (`gbrain_store::facts::cross_entity`).
 //!
 //! One `#[napi] impl Brain` block; each method runs one `gbrain_store::facts::write_path` call on the pool through
 //! `Brain::run` and resolves plain JSON. The TypeScript members are src/core/rust-engine/store-members/facts-write-path.ts.
@@ -12,6 +14,7 @@ use napi_derive::napi;
 use serde_json::Value;
 
 use crate::store_binding::{Brain, required};
+use gbrain_store::facts::cross_entity::CrossEntityExactArgs;
 use gbrain_store::facts::write_path::{
     AdoptFactArgs, CaptureDuplicateArgs, EntityPagesArgs, OversizedStaleArgs, PageSlugArgs,
     SourceSlugsArgs,
@@ -55,6 +58,33 @@ impl Brain {
         self.run(env, move |s| {
             let a: CaptureDuplicateArgs = required(args, "listCaptureDuplicateCandidates args")?;
             s.list_capture_duplicate_candidates(&a)
+        })
+    }
+
+    /// `listCrossEntityExactCandidates(args)`: resolves the exact cross-entity duplicate candidates, newest id first.
+    #[napi]
+    pub fn list_cross_entity_exact_candidates<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: CrossEntityExactArgs = required(args, "listCrossEntityExactCandidates args")?;
+            s.list_cross_entity_exact_candidates(&a)
+        })
+    }
+
+    /// `readFactEmbeddingForDuplicate(sourceId, savedId)`: resolves `{ embedding, embedding_model }` of the active saved
+    /// row, or null.
+    #[napi]
+    pub fn read_fact_embedding_for_duplicate<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        saved_id: f64,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_fact_embedding_for_duplicate(&source_id, saved_id)
         })
     }
 

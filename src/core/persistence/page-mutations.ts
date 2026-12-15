@@ -33,7 +33,7 @@ import { dataFrontmatter, dumpFrontmatterYaml } from '../data-frontmatter.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import { admitWrite, assertPageRequestIdentity, assertReplayIntent, getWriteRequest, intentDigest, type WriteAdmission } from './journal.ts';
 import { submissionAuthority, authorizeStoredRequest, sharedWriterRow } from './authority.ts';
-import { currentVerifiedLocalWriter, hostIdFor, readLocalWriter, registerLocalWriter, withVerifiedLocalRegistration } from './identity.ts';
+import { currentVerifiedLocalWriter, deferLocalWriterRegistration, hostIdFor, insertPendingRegistration, readLocalWriter, withVerifiedLocalRegistration } from './identity.ts';
 import type { BrainEngine } from '../engine.ts';
 import { claimWorktree, getWorktreeBinding } from './ownership.ts';
 import { clientRequestIdOf, parseMutationPrecondition } from './preconditions.ts';
@@ -80,9 +80,18 @@ export async function requestPrincipalForContext(ctx: OperationContext): Promise
   const local = await readLocalWriter(ctx.engine, lane);
   return { kind: lane === 'cli' ? 'local_cli' : 'local_stdio', id: local.id };
 }
+/**
+ * LW-1: a write transaction that does not admit through the journal inserts this local writer's pending row itself, as
+ * its first statement, so the row commits or rolls back with that write.
+ */
+export async function insertPendingLocalWriter(tx: OperationContext): Promise<void> {
+  if (tx.auth || tx.replayAuthority) return;
+  await insertPendingRegistration(tx.engine, (await requestPrincipalForContext(tx)).id);
+}
 /** A local installation registers once; revoked records are never silently replaced. */
 export async function initializeLocalPersistence(ctx: OperationContext): Promise<void> {
-  if (!ctx.auth && !currentVerifiedLocalWriter()) await registerLocalWriter(ctx.engine, ctx.remote === false ? 'cli' : 'stdio');
+  // LW-1: a missing registration row is inserted by the admission transaction, so a refused write leaves none.
+  if (!ctx.auth && !currentVerifiedLocalWriter()) await deferLocalWriterRegistration(ctx.engine, ctx.remote === false ? 'cli' : 'stdio');
 }
 const flatSql = (sql: string) => sql.replace(/\s+/g, ' ').trim();
 /**

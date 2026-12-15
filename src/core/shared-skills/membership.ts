@@ -7,7 +7,7 @@ import type { Principal } from '../persistence/model.ts';
 import { harnessAdapter } from '../harness/registry.ts';
 import { listSharedSkills } from './catalog.ts';
 import { memberAuthority } from './membership-authority.ts';
-import { initializeLocalPersistence } from '../persistence/page-mutations.ts';
+import { initializeLocalPersistence, insertPendingLocalWriter } from '../persistence/page-mutations.ts';
 import { stableJson } from '../persistence/digest.ts';
 import { sourceScopeOpts } from '../ops/context.ts';
 import { authorizeSkillRead, publicationEnabled, readSharedSkillPolicy } from './policy.ts';
@@ -192,6 +192,7 @@ export async function joinBrain(ctx: OperationContext, params: { adapter: string
   await initializeLocalPersistence(ctx);
   return ctx.engine.transaction(async engine => {
     const tx = { ...ctx, engine };
+    await insertPendingLocalWriter(tx);
     const authority = await memberAuthority(tx, 'join_brain');
     const brainId = await engine.lockSharedSkillBrainId();
     if (!brainId) fail('catalog_unavailable', 'Persistent brain identity is unavailable.',
@@ -229,6 +230,7 @@ export async function syncBrain(ctx: OperationContext, params: { installation_id
   acknowledgment?: { batch_token: string; view_token: string; evidence: DeliveryEvidence } }): Promise<MembershipSnapshot> {
   return ctx.engine.transaction(async engine => {
     const tx = { ...ctx, engine };
+    await insertPendingLocalWriter(tx); // LW-1: as join_brain, a writer pending since a refused first write is stored first.
     const authority = await memberAuthority(tx, 'sync_brain_skills');
     const member = await ownMember(tx, params.installation_id, authority.principal);
     if (!member.active || Number(member.epoch) !== params.enrollment_epoch) fail('membership_inactive', 'Membership was left or superseded; delayed delivery cannot reactivate it.',
@@ -276,6 +278,7 @@ export async function syncBrain(ctx: OperationContext, params: { installation_id
 export async function leaveBrain(ctx: OperationContext, params: { installation_id: string; enrollment_epoch: number }) {
   return ctx.engine.transaction(async engine => {
     const tx = { ...ctx, engine };
+    await insertPendingLocalWriter(tx); // LW-1: as join_brain, a writer pending since a refused first write is stored first.
     const authority = await memberAuthority(tx, 'leave_brain');
     const member = await ownMember(tx, params.installation_id, authority.principal);
     if (Number(member.epoch) !== params.enrollment_epoch) fail('membership_inactive', 'This enrollment epoch has already been superseded.',

@@ -25,6 +25,25 @@ test.skipIf(!existsSync(addon) && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED !=
   } finally { rmSync(home, { recursive: true, force: true }); }
 }, 60_000);
 
+test.skipIf(!existsSync(addon) && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED !== '1')('init --rust --non-interactive on a fresh home with no config.json makes a Rust brain and exits 0', async () => {
+  expect(existsSync(addon)).toBe(true);
+  const home = mkdtempSync('/var/tmp/gbrain-init-rust-plain-');
+  try {
+    expect(existsSync(join(home, '.gbrain/config.json'))).toBe(false);
+    const child = Bun.spawn(['bun', '--no-env-file', cli, 'init', '--rust', '--non-interactive'], {
+      cwd: home, env: { PATH: process.env.PATH!, HOME: home, GBRAIN_HOME: '', TMPDIR: '/var/tmp',
+        GBRAIN_RUST_ENGINE_ADDON: addon, GBRAIN_INIT_SKIP_FIRST_RUN: '1', GBRAIN_NO_ONBOARD_NUDGE: '1' },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    const [, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect({ code, err: code === 0 ? '' : err }).toEqual({ code: 0, err: '' });
+    const config = JSON.parse(readFileSync(join(home, '.gbrain/config.json'), 'utf8'));
+    expect(config).toMatchObject({ engine: 'rust', database_path: join(home, '.gbrain/brain.rust') });
+    expect(existsSync(join(config.database_path, 'records.redb'))).toBe(true);
+    expect(existsSync(join(home, '.gbrain/brain.pglite'))).toBe(false);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}, 60_000);
+
 test('init keeps existing unknown-flag error bytes', async () => {
   const home = mkdtempSync('/var/tmp/gbrain-init-flags-');
   try {

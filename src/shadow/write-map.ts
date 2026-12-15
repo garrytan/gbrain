@@ -209,6 +209,11 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   updateSourceConfig: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }, ...OWNER_MARKS] },
   // The folder import's last-sync stamp on the source row: the row changes, and the sources trigger may rewrite the owner-only marks.
   markSourceSynced: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }, ...OWNER_MARKS] },
+  // `sources add` without managed storage: Path B's insert and the #3903 attach set one source row, and the sources trigger may rewrite the owner-only marks.
+  insertPathSource: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0]?.id } }, ...OWNER_MARKS] },
+  attachSourceLocalPath: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }, ...OWNER_MARKS] },
+  // The sync's directory anchor write (writeSyncAnchor 'repo_path'): one source row's local_path; config is not named, so the owner-only trigger does not fire.
+  setSourceAnchorPath: { tables: ['sources'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }] },
   createVersion: { tables: ['page_versions'], plan: (a) => [child('page_versions', a[0], a[1]?.sourceId, true)] },
   // Relation-level: no stable selector on the member's arguments
   applyIdentityDecisions: { tables: ['entity_identities', 'entity_identity_reviews'] },
@@ -323,6 +328,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'markTransactionReadOnly', 'sourceIdExists', 'entityFeatureCoverage', 'probeSlugSources',
   // part8-82: the owner-reach read selects rows and never writes.
   'ownerReachesFact',
+  // C1 carry D-3: the resident's projection-queue window selects queue rows and never writes.
+  'selectProjectionWindowJobs',
   // part8-82: the evals' harness catalog scan and the relational recall arm's seed read select rows and never write.
   'scanTextColumns', 'filterPageIdsByFrontmatter',
   'factsOrAliasesMayMatch', 'maxConversationRowNum', 'scanUnfencedFactRows',
@@ -386,6 +393,8 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
  */
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'recountMentionIndexStatus', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
+  // C1 carry row 2c-4: the mention pass's status write.
+  'writeMentionIndexStatus',
   // C1 journal k3: a fact withdrawal's chunk delete (trunk lists it here too).
   'deleteChunksForPages',
   // C1 journal k4: the forget reason note on the expired fact (trunk lists it here too).
@@ -432,6 +441,8 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact', 'setFactSupersededBy',
   'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence', 'clearFenceHoldRows',
   'moveKeptFactRows', 'setRowTrustTier', 'replayPagePurges', 'restoreArchivedSource',
+  // C1 carry 1c: the fence-append tier keeper restores the page's trust_tier and write_origin, beside setRowTrustTier.
+  'restorePageTrust',
   'writeReasonPurgeTombstones', 'expireCapturedFacts', 'insertImpactLogRow', 'reattributeSessionFacts',
   'rehomeEntityFacts', 'replaceOpCheckpointAtVersion', 'restoreOntologyFact', 'retireSessionTakes',
   'deriveAccessReaders', 'rewriteTimelineRow',
@@ -482,6 +493,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'clearFenceCandidateParts',
   'clearOntologySlots',
   'clearQueryCache',
+  'clearStalePageGateReceipts',
   'clearTieHeldGenerationRows',
   'activateGenerationRows', 'countGenerationAttempt', 'clearGenerationAttempts', 'bumpGenerationValve', 'scrubGenerationPageRows',
   'scrubGenerationTextRows', 'recordGenerationActivation', 'markGenerationActivated', 'settleGenerationMember',
@@ -600,6 +612,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'revokeAccessTokensNamed',
   'revokeLocalWriterRow',
   'rewriteBeliefEventFields',
+  'rotateLocalWriterRow',
   'runSyncStatement',
   'setAccessMemberDisabled',
   'setAccessMemberEmail',

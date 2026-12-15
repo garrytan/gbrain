@@ -19,28 +19,18 @@
  *   recommends a `forget(id)` that would expire both copies.
  */
 import type { BrainEngine } from '../engine.ts';
-import { factWithdrawalSubjectSql, memberFactAdmitSql, onOwnedMemoryPageSql, withdrawalCoversFactSql } from '../access/member-facts.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
-import { normalizeSlugPrefix, slugUnderBoundPrefixes } from '../ops/context.ts';
+import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { boundedReads } from '../persistence/bounded-reads.ts';
 import type { ClaimPhaseClock } from '../persistence/claim-phase.ts';
 import { withReadDeadline } from '../read-deadline.ts';
-import {
-  privateEntityFilterForCaller,
-  privateFactFilterForReader,
-  remoteProvenanceFloorSql,
-  resolveExcludePrivatePages,
-  worldOnlyFacts,
-} from '../search/private-visibility.ts';
+import { resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { parseEmbedding } from '../utils.ts';
-import { AUDIT_ROW_SOURCES } from './audit-sources.ts';
 import { claimsDivergeWithVeto, NEAR_DUPLICATE_THRESHOLD } from './capture-dedup.ts';
 import { cosineSimilarity } from './classify.ts';
 import { readDedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
-import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
 
 export interface CrossEntityDuplicateMatch {
   id: number;
@@ -62,21 +52,7 @@ export interface CrossEntityDuplicateLookupOpts {
   eligibility?: ReadEligibility;
 }
 
-interface CandidateRow {
-  id: number | string;
-  entity_slug: string | null;
-  source_markdown_slug: string | null;
-  fact: string;
-  dimension: string | null;
-  valid_until: Date | string | null;
-  withdrawal_covers_survivor?: boolean;
-  embedding?: unknown;
-}
-
 const MAX_MATCHES = 5;
-const EXACT_CANDIDATE_LIMIT = 50;
-const SEMANTIC_CANDIDATE_LIMIT = 20;
-const COARSE_DISTANCE_CEILING = 1 - NEAR_DUPLICATE_THRESHOLD + 0.01;
 
 function meaningfulOperators(text: string): string {
   return (text.match(/(?:<=|>=|!=|==|[<>≤≥≠=+\-−])/g) ?? []).join(' ');
@@ -89,74 +65,6 @@ function allowedByPrefixes(row: { entity_slug: string | null; source_markdown_sl
   if (row.source_markdown_slug && !slugUnderBoundPrefixes(prefixes, row.source_markdown_slug)) return false;
   return true;
 }
-
-function buildSlugPrefixClause(prefixes: readonly string[] | null | undefined, nextParam: number): { sql: string; params: unknown[] } {
-  if (!prefixes) return { sql: '', params: [] };
-  const normalized = prefixes.map(normalizeSlugPrefix).filter(p => p !== '');
-  if (normalized.length === 0) return { sql: 'AND FALSE', params: [] };
-  const p = `$${nextParam}::text[]`;
-  const matchCol = (col: string) =>
-    `(${col} IS NULL OR EXISTS (SELECT 1 FROM unnest(${p}) pfx WHERE (right(pfx, 1) = '/' AND starts_with(lower(${col}), pfx)) OR (right(pfx, 1) != '/' AND (lower(${col}) = pfx OR starts_with(lower(${col}), pfx || '/')))))`;
-  return { sql: `AND ${matchCol('f.entity_slug')} AND ${matchCol('f.source_markdown_slug')}`, params: [normalized] };
-}
-
-function buildVisibilityClause(opts: {
-  remote: boolean;
-  visibility: 'world' | 'private';
-  memberPageSlug: string | null;
-  excludePrivate: boolean;
-  slugPrefixes: readonly string[] | null | undefined;
-  eligibility: ReadEligibility | undefined;
-  nextParam: number;
-}): { sql: string; params: unknown[] } {
-  const parts: string[] = [`AND ${projectionEligibleSql('facts', 'f', opts.eligibility)}`];
-  const params: unknown[] = [];
-  let paramIdx = opts.nextParam;
-
-  if (opts.memberPageSlug) {
-    // Member-page saves enforce live page readers/folder policy (memberFactAdmitSql) plus entity-page restrictions.
-    parts.push(`AND f.source_markdown_slug = $${paramIdx++}`);
-    params.push(opts.memberPageSlug);
-    if (opts.remote) {
-      parts.push(`AND ${memberFactAdmitSql('f')}`);
-      parts.push(`AND ${privateEntityFilterForCaller('f', true)}`);
-    }
-  } else {
-    parts.push(`AND NOT ${onOwnedMemoryPageSql('f')}`);
-    if (opts.remote) {
-      parts.push("AND f.visibility = 'world'");
-      parts.push(`AND ${privateFactFilterForReader('f', true)}`);
-      if (opts.excludePrivate) parts.push(`AND ${remoteProvenanceFloorSql('f')}`);
-    } else if (opts.visibility === 'world') {
-      parts.push("AND f.visibility = 'world'");
-    } else {
-      parts.push("AND f.visibility IN ('world', 'private')");
-    }
-  }
-
-  const pfx = buildSlugPrefixClause(opts.slugPrefixes, paramIdx);
-  if (pfx.sql) {
-    parts.push(pfx.sql);
-    params.push(...pfx.params);
-  }
-  return { sql: parts.join(' '), params };
-}
-
-const NOT_WITHDRAWN_SQL = notWithdrawnFactSql({
-  subjectSql: withdrawalCoversFactSql('w', 'f'),
-  sourceIdExpr: '$1',
-  fpExpr: 'fp.fp',
-  fpV1Expr: 'fp.fp_v1',
-});
-
-const SAVED_ROW_ACTIVE_SQL = `EXISTS (
-  SELECT 1 FROM facts sf
-  WHERE sf.id = $2
-    AND sf.source_id = $1
-    AND sf.expired_at IS NULL
-    AND sf.superseded_by IS NULL
-    AND (sf.valid_until IS NULL OR sf.valid_until > now())
-)`;
 
 export async function findCrossEntityDuplicates(
   sourceEngine: BrainEngine,
@@ -173,16 +81,6 @@ export async function findCrossEntityDuplicates(
       ? await privacy()
       : await withReadDeadline(clock?.deadlineAt, privacy, clock?.signal);
     const memberPageSlug = opts.memberPageSlug ?? null;
-    const visExact = buildVisibilityClause({
-      remote: opts.remote,
-      visibility: opts.visibility,
-      memberPageSlug,
-      excludePrivate,
-      slugPrefixes: opts.slugPrefixes,
-      eligibility: opts.eligibility,
-      nextParam: 6,
-    });
-
     const slotScope = {
       sourceId: opts.sourceId,
       worldOnly: opts.remote ? worldOnlyFacts(true) : opts.visibility === 'world',
@@ -191,30 +89,19 @@ export async function findCrossEntityDuplicates(
       suppressFlagged: opts.eligibility?.suppressFlagged,
     };
 
-    const exactRows = await engine.executeRaw<CandidateRow>(
-      `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until,
-              ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
-                SELECT 1 FROM facts sf
-                WHERE sf.id = $2 AND sf.source_id = $1
-                  AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
-              )) AS withdrawal_covers_survivor
-       FROM facts f ${factFingerprintsLateralSql()}
-       WHERE f.source_id = $1
-         AND f.id != $2
-         AND ${SAVED_ROW_ACTIVE_SQL}
-         AND f.entity_slug IS DISTINCT FROM $3
-         AND f.expired_at IS NULL
-         AND f.superseded_by IS NULL
-         AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND gbrain_fact_fingerprint(f.fact) = gbrain_fact_fingerprint($4)
-         AND f.source != ALL($5::text[])
-         AND ${NOT_WITHDRAWN_SQL}
-         ${visExact.sql}
-       ORDER BY f.id DESC
-       LIMIT ${EXACT_CANDIDATE_LIMIT}`,
-      [opts.sourceId, opts.savedId, opts.entitySlug, trimmed, [...AUDIT_ROW_SOURCES], ...visExact.params],
-      { jitOff: true },
-    );
+    // The exact candidates: a typed member (engine-sql/cross-entity-duplicate.ts), so a Rust brain answers too.
+    const exactRows = await engine.findCrossEntityExactCandidates({
+      sourceId: opts.sourceId,
+      savedId: opts.savedId,
+      fact: trimmed,
+      entitySlug: opts.entitySlug,
+      visibility: opts.visibility,
+      remote: opts.remote,
+      excludePrivate,
+      memberPageSlug,
+      slugPrefixes: opts.slugPrefixes,
+      eligibility: opts.eligibility,
+    });
 
     const matches: CrossEntityDuplicateMatch[] = [];
     const seen = new Set<number>();
@@ -241,67 +128,29 @@ export async function findCrossEntityDuplicates(
     // Semantic near-identical check (reuses the saved row's stored embedding; zero extra provider calls).
     // Wrapped separately so a semantic-stage error never drops exact matches already found.
     try {
-    const [savedRow] = await engine.executeRaw<{ embedding: unknown; embedding_model: string | null }>(
-      `SELECT embedding, embedding_model FROM facts
-       WHERE id = $1 AND source_id = $2
-         AND expired_at IS NULL AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until > now())`,
-      [opts.savedId, opts.sourceId],
-    );
+    // The saved row's stored embedding and the nearest candidates: typed members (engine-sql/cross-entity-duplicate.ts),
+    // so a Rust brain answers too.
+    const savedRow = await engine.readFactEmbeddingForDuplicate(opts.sourceId, opts.savedId);
     const savedEmbedding = parseEmbedding(savedRow?.embedding);
     const embeddingModel = savedRow?.embedding_model ?? null;
     if (!savedEmbedding || !embeddingModel) return matches;
 
     const calibrated = (await readSupersessionThreshold(engine, embeddingModel, savedEmbedding.length)).threshold;
     const floor = Math.max(calibrated ?? NEAR_DUPLICATE_THRESHOLD, NEAR_DUPLICATE_THRESHOLD);
-    const vecLiteral = `[${Array.from(savedEmbedding).join(',')}]`;
-    const visSemantic = buildVisibilityClause({
-      remote: opts.remote,
+    const semanticRows = await engine.findCrossEntitySemanticCandidates({
+      sourceId: opts.sourceId,
+      savedId: opts.savedId,
+      fact: trimmed,
+      entitySlug: opts.entitySlug,
       visibility: opts.visibility,
-      memberPageSlug,
+      remote: opts.remote,
       excludePrivate,
+      memberPageSlug,
       slugPrefixes: opts.slugPrefixes,
       eligibility: opts.eligibility,
-      nextParam: 9,
+      embeddingModel,
+      embedding: savedEmbedding,
     });
-
-    const semanticRows = await engine.executeRaw<CandidateRow>(
-      `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until, f.embedding,
-              (fp.fp = gbrain_fact_fingerprint($8) AND ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
-                SELECT 1 FROM facts sf
-                WHERE sf.id = $2 AND sf.source_id = $1
-                  AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
-              ))) AS withdrawal_covers_survivor
-       FROM facts f ${factFingerprintsLateralSql()}
-       WHERE f.source_id = $1
-         AND f.id != $2
-         AND ${SAVED_ROW_ACTIVE_SQL}
-         AND f.entity_slug IS DISTINCT FROM $3
-         AND f.expired_at IS NULL
-         AND f.superseded_by IS NULL
-         AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND f.embedding IS NOT NULL
-         AND f.embedding_model = $4
-         AND f.embedded_text_hash = md5(f.fact)
-         AND vector_dims(f.embedding) = $5
-         AND (f.embedding <=> $7::vector) <= ${COARSE_DISTANCE_CEILING}
-         AND f.source != ALL($6::text[])
-         AND ${NOT_WITHDRAWN_SQL}
-         ${visSemantic.sql}
-       ORDER BY 1 - (f.embedding <=> $7::vector) DESC, f.id DESC
-       LIMIT ${SEMANTIC_CANDIDATE_LIMIT}`,
-      [
-        opts.sourceId,
-        opts.savedId,
-        opts.entitySlug,
-        embeddingModel,
-        savedEmbedding.length,
-        [...AUDIT_ROW_SOURCES],
-        vecLiteral,
-        trimmed,
-        ...visSemantic.params,
-      ],
-      { jitOff: true },
-    );
 
     if (semanticRows.length === 0) return matches;
     const semanticVetoMode = vetoMode ?? await readDedupVetoMode(engine);

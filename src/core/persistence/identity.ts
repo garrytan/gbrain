@@ -24,8 +24,8 @@ const verifiedLocalWriter = new AsyncLocalStorage<VerifiedLocalWriter>();
 export function currentVerifiedLocalWriter(): VerifiedLocalWriter | undefined { return verifiedLocalWriter.getStore(); }
 /** Only the server's credential verifier enters this context; wire data cannot set trust. */
 export async function withVerifiedLocalRegistration<T>(engine: LocalWriterEngine, registration: LocalRegistration,
-  run: (writer: VerifiedLocalWriter) => Promise<T>): Promise<T> {
-  const writer = await verifyLocalWriter(engine, registration);
+  run: (writer: VerifiedLocalWriter) => Promise<T>, opts: { persisted?: boolean } = {}): Promise<T> {
+  const writer = await verifyLocalWriter(engine, registration, false, opts.persisted === true);
   return verifiedLocalWriter.run(writer, () => run(writer));
 }
 const registrationsFix = () => readFix('Lists this brain\'s local writer registrations with lane, grant and revocation state, read-only.',
@@ -256,11 +256,12 @@ async function ensureRegistrationRow(engine: LocalWriterEngine, local: LocalRegi
     return row;
   };
   const existing = await read();
-  // A registered writer is left as it is.
-  if (existing) return check(existing);
+  // A registered writer is left as it is; a stored row also ends this brain's pending registration of the id.
+  if (existing) { dropPending(engine, local.id); return check(existing); }
   const inserted = await engine.insertLocalWriterRow({ id: local.id, lane: local.lane, credentialHash: sha256(local.credential), grant });
   // This request read the registration as missing; its later checks read it again either way.
   forgetRequestIdentity();
+  dropPending(engine, local.id);
   if (inserted) return undefined;
   const raced = await read();
   if (!raced) throw opError('permission_denied', 'This local writer credential is registered under another id.',
@@ -332,14 +333,11 @@ async function rotateLocalWriter(engine: BrainEngine, lane: 'cli' | 'stdio', gra
   let durable = false;
   try {
     await engine.transaction(async tx => {
-      const [prior] = await tx.executeRaw<{ credential_hash: string; lane: string }>(
-        'SELECT credential_hash,lane FROM persistence_local_writers WHERE id=$1::uuid FOR UPDATE', [old.id]);
-      if (prior && (prior.lane !== lane || prior.credential_hash !== sha256(old.credential))) {
-        throw credentialMismatch(path, old.id, lane);
-      }
-      await tx.executeRaw(`INSERT INTO persistence_local_writers(id,lane,credential_hash,grant_ceiling)
-        VALUES($1::uuid,$2,$3,$4::text::jsonb)`, [next.id, lane, sha256(next.credential), JSON.stringify(grant)]);
-      await tx.executeRaw('UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid', [old.id]);
+      const rotated = await tx.rotateLocalWriterRow({
+        oldId: old.id, oldCredentialHash: sha256(old.credential),
+        next: { id: next.id, lane, credentialHash: sha256(next.credential), grant },
+      });
+      if (!rotated) throw credentialMismatch(path, old.id, lane);
     });
     forgetRequestIdentity();
     durable = true;
@@ -354,10 +352,113 @@ async function rotateLocalWriter(engine: BrainEngine, lane: 'cli' | 'stdio', gra
     throw error;
   }
 }
+/**
+ * LW-1: a write's first registration is not inserted before its admission. `deferLocalWriterRegistration` reads the
+ * registration and, when its row is missing, records it here instead; the admission transaction's locked writer read
+ * (`insertPendingRegistration`) inserts it, so a write refused before or at admission leaves no row behind. Keyed by
+ * writer id: only a process that holds that writer's credential (its private file, or the value an embedded engine
+ * was opened with) records it, which is what the immediate insert required too.
+ */
+type PendingRegistration = { lane: 'cli' | 'stdio'; credentialHash: string; grant: LocalGrant };
+/** The engine's own (non-enumerable) slot that holds its pending registrations: per-engine state, not module state. */
+const PENDING_REGISTRATIONS = Symbol('gbrain.pendingLocalWriterRegistrations');
+/** The object that holds this brain's pending registrations: the engine behind a transaction clone or view (`engineKey`). */
+function pendingKey(engine: object): object {
+  // A Rust transaction clone (`_txScope`, prototype = the engine that opened it) carries no ENGINE_ROOT; walk to its engine.
+  let root = engine;
+  while (Object.hasOwn(root, '_txScope')) root = Object.getPrototypeOf(root) as object;
+  return engineKey(root);
+}
+/**
+ * This brain's pending registrations: one map per engine, so a pending credential never verifies on another brain. A read
+ * never adds the slot (an own-descriptor read: a proxy's `get` trap never answers it, a clone or spread never copies it).
+ */
+function pendingFor(engine: object): Map<string, PendingRegistration> | undefined {
+  return Reflect.getOwnPropertyDescriptor(pendingKey(engine), PENDING_REGISTRATIONS)?.value as Map<string, PendingRegistration> | undefined;
+}
+/** Ends writer `id`'s pending registration on this brain, if one is recorded. */
+function dropPending(engine: object, id: string): void {
+  pendingFor(engine)?.delete(id);
+}
+/** Records a pending registration; false when the engine cannot hold the slot (a frozen, sealed or non-extensible engine). */
+function recordPending(engine: object, id: string, pending: PendingRegistration): boolean {
+  const key = pendingKey(engine);
+  const held = pendingFor(engine);
+  if (held) { held.set(id, pending); return true; }
+  if (!Object.isExtensible(key)) return false;
+  Object.defineProperty(key, PENDING_REGISTRATIONS, { value: new Map([[id, pending]]), enumerable: false });
+  return true;
+}
+/** This engine's pending registrations that have no stored row yet (LW-1): the writers master would have found stored. */
+export async function unstoredPendingWriters(engine: LocalWriterEngine): Promise<Array<{ id: string } & PendingRegistration>> {
+  const out: Array<{ id: string } & PendingRegistration> = [];
+  for (const [id, pending] of pendingFor(engine) ?? []) if (!await engine.readLocalWriterRow(id)) out.push({ id, ...pending });
+  return out;
+}
+/** The row a pending registration will insert, as the unlocked pre-admission reads see it; undefined when none is pending. */
+export function pendingWriterRow(engine: object, id: string): LocalWriterRow | undefined {
+  const pending = pendingFor(engine)?.get(id);
+  return pending ? { lane: pending.lane, credential_hash: pending.credentialHash, grant_ceiling: pending.grant, revoked_at: null } as LocalWriterRow : undefined;
+}
+/**
+ * Inside a transaction, as its locked read of writer `id`: inserts the pending registration when no row exists and returns
+ * the locked row (undefined when none is pending, so the caller reads as before); a refusal later in the transaction rolls it back. A row found here (inserted by
+ * an earlier admission, or by a concurrent one that committed first) ends the pending state; one under another
+ * credential refuses as the immediate insert did.
+ */
+export async function insertPendingRegistration(tx: Pick<BrainEngine, 'readLocalWriterRow' | 'insertLocalWriterRow'>, id: string): Promise<LocalWriterRow | undefined> {
+  const pending = pendingFor(tx)?.get(id);
+  if (!pending) return undefined;
+  const existing = await tx.readLocalWriterRow(id, { lock: true });
+  let inserted = false;
+  if (!existing) {
+    inserted = await tx.insertLocalWriterRow({ id, lane: pending.lane, credentialHash: pending.credentialHash, grant: pending.grant });
+    forgetRequestIdentity();
+  }
+  // The row this transaction inserted is the pending one; a conflicting insert (a concurrent first write) reads the winner.
+  const row = existing ?? (inserted ? pendingWriterRow(tx, id) : await tx.readLocalWriterRow(id, { lock: true }));
+  if (!row) throw opError('permission_denied', 'This local writer credential is registered under another id.',
+    `The credential of registration ${id} already belongs to another registration in this brain's database, so nothing was written. A credential authorizes one registration: pass that registration's own id, or a new credential.`,
+    { fix: registrationsFix() });
+  if (row.credential_hash !== pending.credentialHash || row.lane !== pending.lane) throw opError('permission_denied', 'Local writer credential does not match this registration.',
+    `Registration ${id} exists in this brain's database with another credential or lane, so nothing was written. Review it with the command in fix.`, { fix: registrationsFix() });
+  if (existing) dropPending(tx, id);
+  return row;
+}
+/**
+ * `registerLocalWriter(engine, lane)` for a write path: the credential file is created as before, an existing row is
+ * checked as before (a revoked one refuses and is never replaced), and a missing row is left pending for the admission
+ * transaction to insert. Outside a write path, registration stays immediate (`registerLocalWriter`).
+ */
+export async function deferLocalWriterRegistration(engine: BrainEngine, lane: 'cli' | 'stdio', grant = defaultGrant()): Promise<void> {
+  let local: LocalRegistration;
+  let mismatch: () => OperationError;
+  if (isEmbeddedEngine(engine)) {
+    local = embeddedLocalWriter(engine, lane);
+    assertLocalWriterValue(local);
+    mismatch = () => opError('permission_denied', 'Local writer credential does not match this registration.',
+      `Registration ${local.id} exists in this brain's database with another credential or lane, so nothing was registered. Pass that registration's own credential and lane, or register a new id.`,
+      { fix: registrationsFix() });
+  } else {
+    const path = join(persistenceHome(), `${await brainIdentity(engine)}.${lane}.json`);
+    local = privateJson<LocalRegistration>(path, () => ({ id: randomUUID(), credential: randomBytes(32).toString('hex'), lane }));
+    if (local.lane !== lane || typeof local.credential !== 'string' || typeof local.id !== 'string') throw invalidIdentityFile('Local writer registration is invalid.', path, `${lane} writer registration`);
+    mismatch = () => credentialMismatch(path, local.id, lane);
+  }
+  const existing = await requestMemo(engine, `writer:${local.id}`, () => engine.readLocalWriterRow(local.id));
+  if (existing) {
+    dropPending(engine, local.id);
+    if (existing.revoked_at != null) throw new OperationError('permission_denied', 'This local writer registration was revoked.', 'Explicitly register a new writer to authorize future work.');
+    if (existing.lane !== local.lane || existing.credential_hash !== sha256(local.credential)) throw mismatch();
+    return;
+  }
+  // An engine that cannot hold the slot registers at once, as before LW-1: its refused first write keeps the row.
+  if (!recordPending(engine, local.id, { lane: local.lane, credentialHash: sha256(local.credential), grant })) await ensureRegistrationRow(engine, local, grant, mismatch);
+}
 export async function readLocalWriter(engine: LocalWriterEngine, lane: 'cli' | 'stdio'): Promise<LocalRegistration> {
   if (isEmbeddedEngine(engine)) {
     const local = embeddedLocalWriter(engine, lane);
-    await registerLocalWriterValue(engine, local);
+    if (!pendingFor(engine)?.has(local.id)) await registerLocalWriterValue(engine, local);
     await verifyLocalWriter(engine, local);
     return local;
   }
@@ -368,10 +469,11 @@ export async function readLocalWriter(engine: LocalWriterEngine, lane: 'cli' | '
   await verifyLocalWriter(engine, local);
   return local;
 }
-export async function verifyLocalWriter(engine: LocalWriterEngine, local: LocalRegistration, lock = false): Promise<{ principal: Principal; grant: LocalGrant; remote: boolean }> {
+/** `persisted`: a registration another process sent (owner IPC) verifies against a stored row only, never this process's pending one. */
+export async function verifyLocalWriter(engine: LocalWriterEngine, local: LocalRegistration, lock = false, persisted = false): Promise<{ principal: Principal; grant: LocalGrant; remote: boolean }> {
   const read = () => engine.readLocalWriterRow(local.id, { lock });
   const row = lock ? await read() : await requestMemo(engine, `writer:${local.id}`, read);
-  return verifiedFromRow(local, row);
+  return verifiedFromRow(local, row ?? (lock || persisted ? undefined : pendingWriterRow(engine, local.id)));
 }
 function verifiedFromRow(local: LocalRegistration, row: LocalWriterRow | undefined): { principal: Principal; grant: LocalGrant; remote: boolean } {
   const actual = Buffer.from(sha256(local.credential));
@@ -385,6 +487,6 @@ function verifiedFromRow(local: LocalRegistration, row: LocalWriterRow | undefin
 }
 export async function revokeLocalWriter(engine: BrainEngine, id: string): Promise<boolean> {
   forgetRequestIdentity();
-  const rows = await engine.executeRaw('UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid RETURNING id', [id]);
-  return rows.length === 1;
+  // The typed member runs the same statement (engine-sql/persistence-state.ts revokeLocalWriterRow); a Rust brain serves it.
+  return engine.revokeLocalWriterRow(id);
 }

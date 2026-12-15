@@ -7,7 +7,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 import { readFix, trustedCliRequired } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
-import { persistenceHome, currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, hostIdFor } from './identity.ts';
+import { persistenceHome, currentVerifiedLocalWriter, insertPendingRegistration, readLocalWriter, verifyLocalWriter, hostIdFor } from './identity.ts';
 import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from './native-lock.ts';
 import { containsPath, getWorktreeBinding, readPersistenceBrain, type WorktreeBinding } from './ownership.ts';
 import { completeWrite, lockCounters } from './journal.ts';
@@ -30,6 +30,8 @@ export async function topologyPrincipal(engine: BrainEngine): Promise<string> {
   return writer.principal.id;
 }
 export async function lockTopologyPrincipal(engine: BrainEngine, id: string): Promise<void> {
+  // LW-1: a writer whose first write was refused in this process is stored here first, as master found it stored.
+  await insertPendingRegistration(engine, id);
   const [writer] = await engine.executeRaw<{ lane: string; revoked_at: unknown }>('SELECT lane,revoked_at FROM persistence_local_writers WHERE id=$1::uuid FOR SHARE', [id]);
   if (!writer || writer.lane !== 'cli' || writer.revoked_at != null) throw opError('permission_denied', 'The administering CLI registration was revoked.',
     `CLI writer registration ${id}, which started this source lifecycle change, was revoked, so nothing changed. Replacing it is the user's decision: review the registrations with the command in fix; the user stops any running owner and runs gbrain auth local-writer register cli --replace with the complete intended grant, then starts the lifecycle command again.`,

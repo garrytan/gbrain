@@ -11,7 +11,7 @@ import type { WriteWatermarkRow, SourceCheckoutRoot, UnembeddedPageSummary, Sour
 import type { ConsumerRowRead } from '../engine-sql/persistence-claims.ts';
 import type { ClaimExpiry, ClaimHeadSpec } from '../engine-sql/persistence-claims.ts';
 import type { ReceiptBudget, ReservationWindowRow, TrueUpCandidate, TrueUpReservation } from '../engine-sql/persistence-housekeeping.ts';
-import type { LocalWriterListRow } from '../engine-sql/persistence-state.ts';
+import type { LocalWriterListRow, LocalWriterRotation } from '../engine-sql/persistence-state.ts';
 import type { WriteRequestProgress, OutstandingBySource } from '../engine-sql/persistence-journal.ts';
 import type { GitHoldRecordsQuery, GitHoldReportInputs } from '../engine-sql/sync-hold-reads.ts';
 import type { GitHoldSummaryWeights, SyncConversion, SyncPassRowRead, SyncPassRowWrite, GitHoldListingRow, HeldCoverageRow } from '../engine-sql/sync-hold-store.ts';
@@ -156,6 +156,8 @@ export interface PersistenceMembers {
   readTopologyChange(principalId: string, requestId: string): Promise<TopologyChange | null>;
   listLocalWriters(opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]>;
   revokeLocalWriterRow(id: string): Promise<boolean>;
+  /** Replace a local writer on the caller's transaction: lock the old row, insert the next one, revoke the old one. False, nothing written, when the old row holds another lane or credential. */
+  rotateLocalWriterRow(rotation: LocalWriterRotation): Promise<boolean>;
   readGitHoldRecords<R = Record<string, unknown>>(opts?: GitHoldRecordsQuery): Promise<Array<{ record: R }>>;
   /** The held-file summary rows of unarchived sources' current incarnations with a held file, by source id; null reads every source. */
   readGitHoldRetryRequest(fingerprint: string): Promise<Array<{ paths?: unknown }> | null>;

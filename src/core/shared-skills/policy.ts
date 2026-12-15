@@ -8,7 +8,7 @@ import { hasScope } from '../scope.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { READ_SOURCE_OWNER_ONLY_SQL } from '../access/owner-only.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
-import { currentVerifiedLocalWriter, type LocalGrant } from '../persistence/identity.ts';
+import { currentVerifiedLocalWriter, pendingWriterRow, type LocalGrant } from '../persistence/identity.ts';
 import { normalizeTokenScopes } from '../legacy-token-scope.ts';
 import { authSourcesFromGrant, grantFromTokenRow } from '../grants/model.ts';
 import type { SqlEngine, WriteAuthority } from '../persistence/model.ts';
@@ -78,8 +78,10 @@ export async function authorizeSkillRead(ctx: OperationContext, operation: strin
   const auth = ctx.auth;
   const verified = currentVerifiedLocalWriter();
   if (!auth?.principal && verified) {
-    const [row] = await ctx.engine.executeRaw<{ revoked_at: unknown; grant_ceiling: LocalGrant }>(
+    const [stored] = await ctx.engine.executeRaw<{ revoked_at: unknown; grant_ceiling: LocalGrant }>(
       'SELECT revoked_at,grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid', [verified.principal.id]);
+    // LW-1: a writer whose row its first write will insert is read as that row.
+    const row = stored ?? pendingWriterRow(ctx.engine, verified.principal.id);
     if (!verified.remote || !row || row.revoked_at != null || auth && (auth.clientId !== verified.principal.id ||
       auth.grantProjectionDegraded || auth.fenceProjectionDegraded || auth.sourceActive === false ||
       auth.effectiveSurface === 'verbs' || auth.effectiveSurface === 'core' || !hasScope(auth.scopes, 'read') ||
@@ -238,9 +240,10 @@ export async function setSharedSkillPolicy(ctx: OperationContext, sourceId: stri
   assertSkillCapability(ctx, 'skill_publisher', 'set_skill_policy');
   const policy = normalizePolicy(input);
   const { submissionAuthority } = await import('../persistence/authority.ts');
-  const { initializeLocalPersistence } = await import('../persistence/page-mutations.ts');
+  const { initializeLocalPersistence, insertPendingLocalWriter } = await import('../persistence/page-mutations.ts');
   await initializeLocalPersistence(ctx);
   return ctx.engine.transaction(async tx => {
+    await insertPendingLocalWriter({ ...ctx, engine: tx });
     const [source] = await tx.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
     if (!source || source.archived) {
       throw opError('source_changed', 'Publication requires an active source.',

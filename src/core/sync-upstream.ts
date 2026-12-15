@@ -72,16 +72,13 @@ export async function observeUpstream(root: string, syncedCommit: string | null)
  */
 export async function recordUpstreamObservation(engine: BrainEngine, sourceId: string, repoPath?: string): Promise<void> {
   try {
-    const [source] = await engine.executeRaw<{ local_path: string | null; last_commit: string | null }>(
-      'SELECT local_path,last_commit FROM sources WHERE id=$1', [sourceId]);
+    // Typed members, so a Rust brain records it too; on PGLite/Postgres the UPDATE is master's text (test/sync-upstream-sql-pin.test.ts).
+    const source = await engine.getSource(sourceId);
     const root = repoPath ?? source?.local_path;
     if (!source || !root) return;
     const observed = await observeUpstream(root, source.last_commit);
     if (!observed) return;
-    await engine.executeRaw(
-      `UPDATE sources SET upstream_checked_at = CASE WHEN upstream_commit = $3 AND upstream_checked_at > $2::timestamptz THEN upstream_checked_at ELSE $2::timestamptz END,
-        upstream_commit=$3,upstream_behind=$4 WHERE id=$1`,
-      [sourceId, observed.checkedAt.toISOString(), observed.commit, observed.behind]);
+    await engine.writeSourceUpstreamObservation(sourceId, { checkedAt: observed.checkedAt.toISOString(), commit: observed.commit, behind: observed.behind });
   } catch {
     // Pre-migration brain or unreadable checkout: freshness stays "upstream unknown".
   }

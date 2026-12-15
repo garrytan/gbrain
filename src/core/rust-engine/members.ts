@@ -24,10 +24,13 @@ import { PART886_MEMBERS } from './members/part8-86.ts';
 export type MemberClass = 'implemented' | Capability;
 
 export const RUST_ENGINE_MEMBERS = {
+  // C1 carry row 2c-4: mention coverage's typed members (store-members/c1-mention-coverage.ts).
   readMentionIndexStatus: 'pages',
-  recountMentionIndexStatus: 'pages',
+  countLivePagesInSource: 'pages',
   countMentionDueSince: 'pages',
-  countIndexDuePagesTyped: 'pages',
+  recountMentionIndexStatus: 'pages',
+  countPagesDueForMentions: 'pages',
+  countPagesDueForMentionsAt: 'pages',
   insertAccessReadLogRows: 'telemetry',
   pruneAccessReadLogRows: 'telemetry',
   // implemented
@@ -339,6 +342,7 @@ export const RUST_ENGINE_MEMBERS = {
   writeCheckpointManifest: 'session_state',
   ageOutSessionState: 'session_state',
   capSessionStatePerClient: 'session_state',
+  listFenceRowTrust: 'facts',
   getStats: 'health',
   getHealth: 'health',
   listEnrichCandidates: 'health',
@@ -387,10 +391,8 @@ export const RUST_ENGINE_MEMBERS = {
   deleteCycleLock: 'minion_queue',
   deleteCycleLockIfStale: 'minion_queue',
   // Refused as the raw SQL it replaces until the Rust store serves it, so the reported capabilities stay as before.
-  hasWithdrawnFenceClaim: 'raw_sql',
   // N3 reads the Rust store does not serve through this engine yet (engine-sql/{alias-fanout-reads,export-reads,trust-tier-reads,
   // withdrawal-discovery,belief}.ts): refused as the raw SQL they replace, so the reported capabilities stay as before.
-  readEntityAliasRows: 'raw_sql',
   readPageAliasRows: 'pages',
   readPageTitle: 'pages',
   resolveCaseSensitiveAliases: 'pages',
@@ -434,6 +436,15 @@ export const RUST_ENGINE_MEMBERS = {
   getWorktreeBinding: 'persistence_journal',
   readIgnoredPrivacyLabelPages: 'pages',
   readLivePageFrontmatter: 'pages',
+  readEntityCardRows: 'pages',
+  countInboundLinks: 'pages',
+  readEntityInboundEdges: 'pages',
+  countWorldFacts: 'facts',
+  readEntityAliasRows: 'pages',
+  listNameVariantCandidates: 'pages',
+  listVisibleNameVariantCandidates: 'pages',
+  listNameVariantCardCandidates: 'pages',
+  readVisibleVariantPages: 'pages',
   hasExtractedEvents: 'pages',
   insertDecideCalibration: 'eval_capture',
   insertDecideProposal: 'eval_capture',

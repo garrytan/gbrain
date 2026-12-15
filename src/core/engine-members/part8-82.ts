@@ -5,6 +5,7 @@ import type { FrontmatterWhere } from '../search/frontmatter-where.ts';
 import type * as EvalHarnessSql from '../engine-sql/eval-harness-reads.ts';
 import type { BudgetHoldAge, BudgetLimitedRow } from '../engine-sql/doctor-derived.ts';
 import type { EmbedBackfillChars, SignatureDriftOpts } from '../engine-sql/embed-stale-work.ts';
+import type { ArchivedEmbeddingWorkOpts, EmbedPendingScope } from '../engine-sql/embedding-readiness-reads.ts';
 import type { PageRefRow, RelationalPageRow, SeedTitleOptions } from '../engine-sql/relational-reads.ts';
 
 export interface Part882Members {
@@ -48,6 +49,16 @@ export interface Part882Members {
   listUnembeddedChunkIndexes(slug: string, sourceId: string, column: string): Promise<number[]>;
   /** embed-consent.ts estimateEmbedBackfillUsd: the characters a backfill would embed. */
   sumEmbedBackfillChars(sourceId: string | null, all: boolean): Promise<EmbedBackfillChars>;
+  /** embedding-readiness.ts countArchivedEmbeddingWork: live, non-embed_skip pages of archived sources with embedding work. */
+  countArchivedEmbeddingWork(opts: ArchivedEmbeddingWorkOpts): Promise<number>;
+  /** embedding-readiness.ts prepareEmbeddingProjections: how many pages still wait for a text projection under `scope`. */
+  countEmbedPendingProjections(scope: EmbedPendingScope): Promise<number>;
+  /** embedding-readiness.ts listPendingProjectionPages: the first `limit` such pages in active sources, by page id. */
+  listEmbedPendingProjections(scope: EmbedPendingScope, limit: number): Promise<Array<{ source_id: string; slug: string; page_kind: string }>>;
+  /** embedding-readiness.ts prepareEmbeddingProjections: the next `limit` rebuildable such pages after `afterPageId`, by page id. */
+  listEmbedProjectionRepairPages(scope: EmbedPendingScope, afterPageId: number, limit: number): Promise<Array<{ id: number; slug: string; source_id: string }>>;
+  /** embedding-readiness.ts prepareEmbeddingProjections: whether the page stores its body segmented. */
+  readPageIsSegmented(pageId: number): Promise<boolean>;
   /** Whether every visible chunk of the page carries a vector in `column`, current for `model` and `dims`; false for no such page. */
   readPageProvenanceComplete(slug: string, sourceId: string, model: string, dims: number | null, column: string): Promise<boolean>;
 

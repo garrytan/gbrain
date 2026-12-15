@@ -13,6 +13,9 @@ export const listAccessCoverage: StoreMember<[sourceId: string], AccessCoverageR
 export const readAccessStateUnreadable: StoreMember<[], boolean> = (brain) =>
   storeCall({ member: 'readAccessStateUnreadable' }, () => brain.readAccessStateUnreadable());
 
+export const listAppliedPolicyRevisions: StoreMember<[], Array<{ source_id: string; rev: number | null }>> = (brain) =>
+  storeCall({ member: 'listAppliedPolicyRevisions' }, () => brain.listAppliedPolicyRevisions());
+
 export const hasAccessPolicyState: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'hasAccessPolicyState', sourceId }, () => brain.hasAccessPolicyState(sourceId));
 

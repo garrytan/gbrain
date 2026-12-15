@@ -80,6 +80,35 @@ export async function appendFactForgetReason(exec: SqlExecutor, id: number, sour
         WHERE id=$1 AND source_id=$2`, [id, sourceId, note]);
 }
 
+/** One row of an incoming facts fence: its row number, its claim and its visibility. */
+export interface WithdrawalClaimRow { row_num: number; claim: string; visibility: string }
+
+/** The earliest withdrawal of a claim row. */
+export interface WithdrawalDateRow { row_num: number; withdrawn_at: Date }
+
+/**
+ * The earliest withdrawal of each fence row (preserveWithdrawnFenceRows, facts/withdrawal.ts): a withdrawal of the
+ * source with the row's fingerprint or v1 fingerprint, at the row's visibility, under subject '*' or `subject` (any
+ * subject when null). Rows with no withdrawal are absent; no set order; [] for no claims. The CTE fingerprints each
+ * incoming claim once: inside the join condition the planner re-evaluated both fingerprint functions for every
+ * (claim, withdrawal) pair, so a 28-row fence against 400 withdrawals spent 4 s. The text is the statement the caller
+ * ran through `executeRaw` (test/fact-withdrawal-dates-sql-pin.test.ts).
+ */
+export async function listFactWithdrawalDates(exec: LegacyUnscopedRead, sourceId: string, claims: readonly WithdrawalClaimRow[], subject: string | null): Promise<WithdrawalDateRow[]> {
+  if (!claims.length) return [];
+  const rows = await exec.executeRaw<{ row_num: number; withdrawn_at: string }>(
+    `WITH incoming AS MATERIALIZED (SELECT i.visibility, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v1(i.claim) AS fp_v1, i.row_num
+        FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer,claim text,visibility text))
+      SELECT incoming.row_num, min(w.withdrawn_at)::text AS withdrawn_at FROM incoming
+      JOIN fact_withdrawals w ON w.source_id=$1 AND w.visibility=incoming.visibility
+        AND w.fact_hash IN (incoming.fp,incoming.fp_v1)
+        AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text)
+      GROUP BY incoming.row_num`,
+    [sourceId, JSON.stringify(claims.map(c => ({ row_num: c.row_num, claim: c.claim, visibility: c.visibility }))), subject],
+  );
+  return rows.map(r => ({ row_num: Number(r.row_num), withdrawn_at: new Date(r.withdrawn_at) }));
+}
+
 export async function moveFactWithdrawalSubject(exec: SqlExecutor, sourceId: string, oldSlug: string, newSlug: string): Promise<void> {
   await exec.executeRaw(MOVE_WITHDRAWAL_SUBJECT_SQL, [sourceId, oldSlug, newSlug]);
 }

@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1586/1750
+# covered: 1636/1792
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -58,7 +58,7 @@
 # part7b_74_d: 8/8
 # part7b_76_journal: 11/11
 # c1a_page_delivery: 6/6
-# c1a_readiness: 4/4
+# c1a_readiness: 5/5
 # dream_config_direct: 4/4
 # chunk_input_hashes: 3/3
 # dream_cycle_reads: 2/2
@@ -106,11 +106,17 @@
 # token_live_grants_direct: 3/3
 # c1_privacy_bindings: 2/2
 # c1_count_bindings: 1/1
+# c1_carry_fence_row_trust: 1/1
+# c1_carry_entity_card_rows: 1/1
+# c1_carry_entity_card_reads: 3/3
+# c1_carry_name_variants: 4/4
+# c1_carry_mention_coverage: 6/7
+# sweep_reads: 4/4
 # client_lifetime_direct: 3/3
 # access_policy_mutations_direct: 4/4
 # access_policy_revisions_direct: 3/3
 # access_policy_state_direct: 3/3
-# access_policy_reads_direct: 6/6
+# access_policy_reads_direct: 7/7
 # take_fence_direct: 2/2
 # page_metadata_direct: 2/2
 # page_tier_reads_direct: 3/3
@@ -168,7 +174,7 @@
 # entity_anchor_reads: 1/1
 # access_diagnostics_direct: 3/3
 # search_telemetry_direct: 2/2
-# retrieval_state: 6/6
+# retrieval_state: 2/2
 # retrieval_feedback_direct: 3/3
 # oauth_token_count_direct: 1/1
 # withdrawal_claim_direct: 1/1
@@ -234,7 +240,7 @@
 # persistence_upkeep_direct: 1/1
 # belief_purge_ledger_direct: 14/14
 # fact_purge_writes: 13/13
-# journal_receipt_reads: 6/6
+# journal_receipt_reads: 7/7
 # sync_hold_checkpoint_store: 19/19
 # named_sync_statements: 1/1
 # source_topology_store: 1/1
@@ -250,15 +256,15 @@
 # mention_pass: 0/1
 # belief_purge: 2/2
 # connect_gate: 0/2
-# projection_rebuild: 0/14
+# projection_rebuild: 6/16
 # facts_cycle_sites: 0/1
 # cli_reads_ops: 6/6
 # link_reads: 2/2
 # calibration_profiles: 3/3
-# trust: 7/11
+# trust: 8/12
 # minion_queue: 0/2
 # belief_ledger: 0/6
-# persistence_journal: 52/60
+# persistence_journal: 53/60
 # facts_recall: 2/2
 # facts_trust: 3/7
 # purge_plan: 1/3
@@ -269,14 +275,14 @@
 # effect_retry: 4/4
 # true_up: 2/2
 # page_visibility: 2/2
-# write_guards: 1/3
+# write_guards: 2/3
 # access_members: 1/1
 # cli_reads_import: 11/11
 # lifecycle: 9/9
 # pages: 46/49
 # search: 7/7
 # search_reads: 11/11
-# chunks: 30/35
+# chunks: 31/35
 # extraction: 15/15
 # links: 35/37
 # tags: 5/5
@@ -287,13 +293,18 @@
 # dream: 3/3
 # contradictions: 6/7
 # facts: 14/14
-# segmented_body: 15/17
+# segmented_body: 16/17
 # versions: 4/4
 # stats_ingest: 6/6
 # sync_aliases: 10/10
 # config: 7/7
 # withdrawal_pages: 2/2
-# withdrawal_fence: 0/1
+# withdrawal_fence: 2/2
+# fence_append_trust: 2/2
+# source_add: 6/6
+# sync_anchor: 3/3
+# embed_stale_reads: 5/5
+# cross_entity_duplicate: 3/3
 # import_guards: 10/13
 # cycle_locks: 9/9
 # catalog: 3/3
@@ -537,7 +548,7 @@ listUnwithdrawnFacts	part7b_74_a2	yes	5	no	yes	yes	serves
 listOntologyFactCandidates	part7b_74_a2	yes	1	no	yes	yes	serves
 readLivePageByPath	part7b_74_a2	yes	1	no	yes	yes	serves
 hasDatabaseOnlyClaim	part7b_74_a2	yes	1	no	yes	yes	serves
-readSourceCloneRow	part7b_74_a2	yes	1	no	yes	yes	serves
+readSourceCloneRow	part7b_74_a2	yes	3	no	yes	yes	serves
 listLiveDuplicateRows	part7b_74_a2	yes	1	no	yes	yes	serves
 listCommittedRestorePages	part7b_74_a2	yes	1	no	yes	yes	serves
 readFactRestorePage	part7b_74_a2	yes	1	no	yes	yes	serves
@@ -597,8 +608,8 @@ listPageTypePairs	doctor_search_p8_83	yes	1	no	yes	yes	serves
 readCanonicalTwin	entity_identities_p8_83	yes	2	no	yes	yes	serves
 readImageSealProbe	entity_reads_p8_83	yes	1	no	yes	yes	serves
 readTextMentionPages	entity_reads_p8_83	yes	1	no	yes	yes	serves
-listFactsForPage	facts_cycle_p8_83	yes	2	no	yes	yes	serves
-insertReasonPurgeTombstones	facts_purge_p8_83	yes	2	no	yes	yes	serves
+listFactsForPage	facts_cycle_p8_83	yes	3	no	yes	yes	serves
+insertReasonPurgeTombstones	facts_purge_p8_83	yes	3	no	yes	yes	serves
 listOpenTwinRows	facts_repair_p8_83	yes	2	no	yes	yes	serves
 countDatedMeetingPages	link_reads_p8_83	yes	1	no	yes	yes	serves
 countEntityPages	link_reads_p8_83	yes	1	no	yes	yes	serves
@@ -690,7 +701,8 @@ probeTargetRows	c1a_page_delivery	yes	2	no	yes	yes	serves
 readWindowChunk	c1a_page_delivery	yes	1	no	yes	yes	serves
 countPageChunks	c1a_page_delivery	yes	1	no	yes	yes	serves
 readStoredSlugSpellings	c1a_page_delivery	yes	2	no	yes	yes	serves
-readRetirementHop	c1a_page_delivery	yes	5	no	yes	yes	serves
+readRetirementHop	c1a_page_delivery	yes	6	no	yes	yes	serves
+countEmbeddingHeldPages	c1a_readiness	yes	4	no	yes	yes	serves
 countPendingProjectionPages	c1a_readiness	yes	2	no	yes	yes	serves
 projectionRebuildProgress	c1a_readiness	yes	1	no	yes	yes	serves
 readProjectionReadinessGeneration	c1a_readiness	yes	1	no	yes	yes	serves
@@ -699,7 +711,7 @@ readDreamJobStatus	dream_config_direct	yes	2	no	yes	yes	serves
 ensureDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
 lockDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
 writeDreamMapConfigRow	dream_config_direct	yes	1	no	yes	yes	serves
-readChunkInputHashes	chunk_input_hashes	yes	1	no	yes	yes	serves
+readChunkInputHashes	chunk_input_hashes	yes	2	no	yes	yes	serves
 clearChunkEmbeddingsByIds	chunk_input_hashes	yes	1	no	yes	yes	serves
 writeChunkInputHashes	chunk_input_hashes	yes	1	no	yes	yes	serves
 listDreamAtomPages	dream_cycle_reads	yes	1	no	yes	yes	serves
@@ -867,23 +879,44 @@ accessTokenLive	token_live_grants_direct	yes	3	no	yes	yes	serves
 readLiveAccessTokenScope	c1_privacy_bindings	yes	1	no	yes	yes	serves
 readLabelGuardTiers	c1_privacy_bindings	yes	1	no	yes	yes	serves
 countBrainLivePages	c1_count_bindings	yes	2	no	yes	yes	serves
+listFenceRowTrust	c1_carry_fence_row_trust	yes	6	no	yes	yes	serves
+readEntityCardRows	c1_carry_entity_card_rows	yes	4	no	yes	yes	serves
+countInboundLinks	c1_carry_entity_card_reads	yes	4	no	yes	yes	serves
+readEntityInboundEdges	c1_carry_entity_card_reads	yes	1	no	yes	yes	serves
+countWorldFacts	c1_carry_entity_card_reads	yes	4	no	yes	yes	serves
+listNameVariantCandidates	c1_carry_name_variants	yes	3	no	yes	yes	serves
+listVisibleNameVariantCandidates	c1_carry_name_variants	yes	2	no	yes	yes	serves
+readVisibleVariantPages	c1_carry_name_variants	yes	1	no	yes	yes	serves
+listNameVariantCardCandidates	c1_carry_name_variants	yes	4	no	yes	yes	serves
+readMentionIndexStatus	c1_carry_mention_coverage	yes	6	no	yes	yes	serves
+countLivePagesInSource	c1_carry_mention_coverage	yes	1	no	yes	yes	serves
+countMentionDueSince	c1_carry_mention_coverage	yes	4	no	yes	yes	serves
+recountMentionIndexStatus	c1_carry_mention_coverage	yes	2	no	yes	yes	serves
+countPagesDueForMentions	c1_carry_mention_coverage	yes	3	no	yes	yes	serves
+countPagesDueForMentionsAt	c1_carry_mention_coverage	no	0	no	-	-	-
+writeMentionIndexStatus	c1_carry_mention_coverage	yes	4	no	yes	yes	serves
+listFactsFencePages	sweep_reads	yes	3	no	yes	yes	serves
+listSweepStalePages	sweep_reads	yes	2	no	yes	yes	serves
+listSweepDeferredPages	sweep_reads	yes	1	no	yes	yes	serves
+listPageRefsForSlugs	sweep_reads	yes	2	no	yes	yes	serves
 readTokenLifetimeClampedClients	client_lifetime_direct	yes	1	no	yes	yes	refuses:minion_queue
 setOauthClientTokenTtl	client_lifetime_direct	yes	2	no	yes	yes	serves
 oauthClientLive	client_lifetime_direct	yes	2	no	yes	yes	serves
-replaceAccessInvalidCoverage	access_policy_mutations_direct	yes	1	no	yes	yes	serves
-finishAccessRestamp	access_policy_mutations_direct	yes	11	no	yes	yes	serves
+replaceAccessInvalidCoverage	access_policy_mutations_direct	yes	2	no	yes	yes	serves
+finishAccessRestamp	access_policy_mutations_direct	yes	13	no	yes	yes	serves
 restampAccessWindow	access_policy_mutations_direct	yes	1	no	yes	yes	serves
-applyAccessRuleChanges	access_policy_mutations_direct	yes	18	no	yes	yes	serves
+applyAccessRuleChanges	access_policy_mutations_direct	yes	20	no	yes	yes	serves
 approveAccessPolicyRevision	access_policy_revisions_direct	yes	1	no	yes	yes	serves
-markAccessRevisionsApplied	access_policy_revisions_direct	yes	1	no	yes	yes	serves
-insertAccessPolicyRevision	access_policy_revisions_direct	yes	2	no	yes	yes	serves
+markAccessRevisionsApplied	access_policy_revisions_direct	yes	2	no	yes	yes	serves
+insertAccessPolicyRevision	access_policy_revisions_direct	yes	3	no	yes	yes	serves
 lockAccessPolicy	access_policy_state_direct	yes	1	no	yes	yes	serves
-ensureAccessPolicyState	access_policy_state_direct	yes	15	no	yes	yes	serves
-writeAccessStoreConfig	access_policy_state_direct	yes	1	no	yes	yes	serves
+ensureAccessPolicyState	access_policy_state_direct	yes	19	no	yes	yes	serves
+writeAccessStoreConfig	access_policy_state_direct	yes	4	no	yes	yes	serves
 readAccessPolicyMarks	access_policy_reads_direct	yes	1	no	yes	yes	serves
 hasAccessPolicyState	access_policy_reads_direct	yes	2	no	yes	yes	serves
 readAccessStateUnreadable	access_policy_reads_direct	yes	1	no	yes	yes	serves
-listAccessCoverage	access_policy_reads_direct	yes	2	no	yes	yes	serves
+listAppliedPolicyRevisions	access_policy_reads_direct	yes	1	no	yes	yes	serves
+listAccessCoverage	access_policy_reads_direct	yes	4	no	yes	yes	serves
 readAccessPolicyRevisions	access_policy_reads_direct	yes	1	no	yes	yes	serves
 listAccessRules	access_policy_reads_direct	yes	2	no	yes	yes	serves
 deleteTakesByIds	take_fence_direct	yes	3	no	yes	yes	serves
@@ -908,10 +941,10 @@ deleteOauthTokenByHash	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientTokens	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientCodes	oauth_revokes_direct	yes	1	no	yes	yes	serves
 issueOauthTokens	issue_tokens_direct	yes	6	no	yes	yes	serves
-matchSavedFacts	saved_match_direct	yes	6	no	yes	yes	serves
+matchSavedFacts	saved_match_direct	yes	8	no	yes	yes	serves
 countUncomparableFacts	uncomparable_facts_direct	yes	4	no	yes	yes	serves
 readLinkRelationshipEvidence	link_evidence_direct	yes	4	no	yes	yes	serves
-readEntityNewestFacts	newest_facts_direct	yes	4	no	yes	yes	serves
+readEntityNewestFacts	newest_facts_direct	yes	6	no	yes	yes	serves
 listFenceFactRows	fence_facts_direct	yes	2	no	yes	yes	serves
 listQuotedTakeRows	quoted_takes_direct	yes	2	no	yes	yes	serves
 listVectorlessChunkIndexes	vectorless_chunks_direct	yes	2	no	yes	yes	serves
@@ -944,12 +977,12 @@ readSharedSourceRows	shared_sources_direct	yes	2	no	yes	yes	serves
 listMemberSourceRows	handover_reads_direct	yes	1	no	yes	yes	serves
 listHandoverReaderPages	handover_reads_direct	yes	2	no	yes	yes	serves
 readAccessGroups	access_groups_direct	yes	2	no	yes	yes	serves
-readRetainedSources	retained_sources_direct	yes	4	no	yes	yes	serves
+readRetainedSources	retained_sources_direct	yes	7	no	yes	yes	serves
 listAccessGroupMemberships	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listAccessMemberStatuses	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
-archiveSource	source_archive_direct	yes	4	no	yes	yes	serves
-countSourcePages	source_page_count_direct	yes	3	no	yes	yes	serves
+archiveSource	source_archive_direct	yes	6	no	yes	yes	serves
+countSourcePages	source_page_count_direct	yes	6	no	yes	yes	serves
 listFactsForRelevance	fact_relevance_direct	yes	9	no	yes	yes	serves
 readPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
 listPendingPeoplePromotions	people_promotion_receipts	yes	3	no	yes	yes	serves
@@ -962,7 +995,7 @@ deletePurgedPageTrustProposals	purge_trust_proposals_direct	yes	2	no	yes	yes	ser
 insertAccessMember	access_member_insert_direct	yes	23	no	yes	yes	serves
 recordRenameAlias	rename_alias_direct	yes	4	no	yes	yes	serves
 readGraduationGateRow	graduation_gate_direct	yes	2	no	yes	yes	refuses:persistence_journal
-readAccessStoreConfig	access_store_config_direct	yes	2	no	yes	yes	serves
+readAccessStoreConfig	access_store_config_direct	yes	5	no	yes	yes	serves
 listRekeyLosers	rekey_losers_direct	yes	3	no	yes	yes	serves
 deleteRekeyLosers	ontology_writes_direct	yes	2	no	yes	yes	serves
 repointSupersededToKept	ontology_writes_direct	yes	2	no	yes	yes	serves
@@ -972,25 +1005,21 @@ readIdentitySiblingCandidates	sibling_reads_direct	yes	5	no	yes	yes	serves
 findExactSlug	sibling_reads_direct	yes	5	no	yes	yes	serves
 findExactBasenameCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
 readLiveSlugs	entity_resolver_reads	yes	2	no	yes	yes	serves
-readPrefixCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
+readPrefixCandidates	entity_resolver_reads	yes	3	no	yes	yes	serves
 readPrefixDirs	entity_resolver_reads	yes	2	no	yes	yes	serves
 readPrefixTitleMatches	entity_resolver_reads	yes	2	no	yes	yes	serves
 findFuzzyEntityCandidates	entity_resolver_reads	yes	2	no	yes	yes	serves
 listPagesTitledIn	entity_anchor_reads	yes	6	no	yes	yes	serves
-readFeedbackStatus	access_diagnostics_direct	yes	1	no	yes	yes	serves
+readFeedbackStatus	access_diagnostics_direct	yes	2	no	yes	yes	serves
 listAccessMemberRows	access_diagnostics_direct	yes	1	no	yes	yes	serves
 isAccessStateUnreadable	access_diagnostics_direct	yes	1	no	yes	yes	serves
 readSearchStats	search_telemetry_direct	yes	3	no	yes	yes	serves
 recordSearchTelemetry	search_telemetry_direct	yes	2	no	yes	yes	serves
-readMentionIndexStatus	retrieval_state	yes	1	no	yes	yes	serves
-recountMentionIndexStatus	retrieval_state	yes	1	no	yes	yes	serves
-countMentionDueSince	retrieval_state	yes	1	no	yes	yes	serves
-countIndexDuePagesTyped	retrieval_state	yes	1	no	yes	yes	serves
 insertAccessReadLogRows	retrieval_state	yes	2	no	yes	yes	serves
 pruneAccessReadLogRows	retrieval_state	yes	2	no	yes	yes	serves
-applyRetrievalRatings	retrieval_feedback_direct	yes	2	no	yes	yes	serves
+applyRetrievalRatings	retrieval_feedback_direct	yes	3	no	yes	yes	serves
 readRetrievalEvent	retrieval_feedback_direct	yes	1	no	yes	yes	serves
-insertRetrievalEvents	retrieval_feedback_direct	yes	3	no	yes	yes	serves
+insertRetrievalEvents	retrieval_feedback_direct	yes	4	no	yes	yes	serves
 countOauthAccessTokens	oauth_token_count_direct	yes	2	no	yes	yes	serves
 readFactWithdrawalClaim	withdrawal_claim_direct	yes	2	no	yes	yes	serves
 moveFactWithdrawalSubject	withdrawal_move_direct	yes	2	no	yes	yes	serves
@@ -1122,8 +1151,8 @@ listGenerationOrphanCandidates	generation_ledger_members	yes	2	no	yes	yes	serves
 listGenerationSourceIncarnations	generation_ledger_members	yes	1	no	yes	yes	serves
 lockSourceForUpdate	source_creation_holds_direct	yes	1	no	yes	yes	serves
 insertSource	source_creation_holds_direct	yes	5	no	yes	yes	serves
-readPageSizeRows	source_creation_holds_direct	yes	3	no	yes	yes	serves
-holdPageEmbedding	source_creation_holds_direct	yes	3	no	yes	yes	serves
+readPageSizeRows	source_creation_holds_direct	yes	8	no	yes	yes	serves
+holdPageEmbedding	source_creation_holds_direct	yes	6	no	yes	yes	serves
 listOverdueHeldWrites	owner_scans_direct	yes	4	no	yes	yes	serves
 readRefreshBarrierMaxWaitMs	owner_scans_direct	yes	2	no	yes	yes	serves
 lockOverdueHold	owner_scans_direct	yes	4	no	yes	yes	serves
@@ -1184,13 +1213,14 @@ listTopologyRecoveries	journal_receipt_reads	yes	2	no	yes	yes	serves
 readTopologyChange	journal_receipt_reads	yes	4	no	yes	yes	serves
 listLocalWriters	journal_receipt_reads	yes	2	no	yes	yes	serves
 revokeLocalWriterRow	journal_receipt_reads	yes	2	no	yes	yes	serves
-readGitHoldRecords	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
-readGitHoldRetryRequest	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
-readGitHoldReportInputs	sync_hold_checkpoint_store	yes	2	no	yes	yes	serves
-lockGitHoldSummary	sync_hold_checkpoint_store	yes	4	no	yes	yes	serves
-adjustGitHoldSummary	sync_hold_checkpoint_store	yes	4	no	yes	yes	serves
+rotateLocalWriterRow	journal_receipt_reads	yes	1	no	yes	yes	serves
+readGitHoldRecords	sync_hold_checkpoint_store	yes	4	no	yes	yes	serves
+readGitHoldRetryRequest	sync_hold_checkpoint_store	yes	3	no	yes	yes	serves
+readGitHoldReportInputs	sync_hold_checkpoint_store	yes	3	no	yes	yes	serves
+lockGitHoldSummary	sync_hold_checkpoint_store	yes	6	no	yes	yes	serves
+adjustGitHoldSummary	sync_hold_checkpoint_store	yes	6	no	yes	yes	serves
 readGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
-writeGitHoldRow	sync_hold_checkpoint_store	yes	3	no	yes	yes	serves
+writeGitHoldRow	sync_hold_checkpoint_store	yes	5	no	yes	yes	serves
 replaceGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 deleteGitHoldRow	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
 countGitHolds	sync_hold_checkpoint_store	yes	1	no	yes	yes	serves
@@ -1212,7 +1242,7 @@ hasDeferralRoom	worktree_admission	yes	2	no	yes	yes	refuses:managed_persistence
 readRefreshTiming	worktree_admission	yes	3	no	yes	yes	serves
 countHeldBehindImport	worktree_admission	yes	4	no	yes	yes	serves
 listSourceCheckpointRecords	fence_checkpoint_writes	yes	1	no	yes	yes	serves
-insertOpCheckpointIfAbsent	fence_checkpoint_writes	yes	4	no	yes	yes	serves
+insertOpCheckpointIfAbsent	fence_checkpoint_writes	yes	7	no	yes	yes	serves
 upsertFenceTrendRunRecord	fence_checkpoint_writes	yes	1	no	yes	yes	serves
 listFenceCandidateRecords	fence_census	yes	2	no	yes	yes	serves
 listDerivedOriginParks	fence_census	yes	1	no	yes	yes	serves
@@ -1240,21 +1270,21 @@ logChatUsage	telemetry	yes	3	no	yes	yes	serves
 readChatUsage	telemetry	yes	4	no	yes	yes	serves
 countZeroWeightWithTakes	salience	yes	1	no	yes	yes	serves
 renameSource	sources	yes	2	no	yes	yes	serves
-advanceSourceCommit	sources	yes	3	no	yes	yes	serves
-readDoctorSources	sources	yes	7	no	yes	yes	serves
+advanceSourceCommit	sources	yes	7	no	yes	yes	serves
+readDoctorSources	sources	yes	11	no	yes	yes	serves
 listGuestSourceRows	sources	yes	2	no	yes	yes	serves
 listCheckoutRoots	sources	yes	3	no	yes	yes	serves
 listPendingRoster	sources	yes	3	no	yes	yes	serves
 countDefaultSourceFiles	sources	yes	3	no	yes	yes	serves
 countSharedSourcePaths	sources	yes	2	no	yes	yes	serves
-listAdoptedSkillPackSourceIds	sources	yes	1	no	yes	yes	serves
+listAdoptedSkillPackSourceIds	sources	yes	3	no	yes	yes	serves
 listTrustClaimTargets	sources	yes	1	no	yes	yes	serves
 listStaleSyncSourceIds	sources	yes	1	no	yes	yes	serves
 readSoleSourceId	sources	yes	2	no	yes	yes	serves
 lockAllSourceRows	sources	yes	1	no	yes	yes	serves
-readSourceChunkerVersion	sources	yes	2	no	yes	yes	serves
-setSourceChunkerVersion	sources	yes	1	no	yes	yes	serves
-writeSourceUpstreamObservation	sources	yes	1	no	yes	yes	serves
+readSourceChunkerVersion	sources	yes	4	no	yes	yes	serves
+setSourceChunkerVersion	sources	yes	3	no	yes	yes	serves
+writeSourceUpstreamObservation	sources	yes	3	no	yes	yes	serves
 replaceSearchVectorTriggerFunction	keyword_search	yes	2	no	yes	yes	serves
 backfillSearchVectors	keyword_search	yes	4	no	yes	yes	serves
 ensureFactsKeywordIndex	keyword_search	yes	2	no	yes	yes	serves
@@ -1263,15 +1293,17 @@ bumpSourcePurgeEpoch	belief_purge	yes	1	no	yes	yes	refuses:pages
 hasBeliefEvents	belief_purge	yes	1	no	yes	yes	serves
 hasPersistenceTable	connect_gate	no	0	no	-	-	-
 listManagedRootBindings	connect_gate	no	0	no	-	-	-
-readChunkKeepState	projection_rebuild	no	0	no	-	-	-
-clearUnkeptChunkVectors	projection_rebuild	no	0	no	-	-	-
-setProjectionChunkerVersion	projection_rebuild	no	0	no	-	-	-
+readChunkKeepState	projection_rebuild	yes	3	no	yes	yes	serves
+clearUnkeptChunkVectors	projection_rebuild	yes	4	no	yes	yes	serves
+setProjectionChunkerVersion	projection_rebuild	yes	4	no	yes	yes	serves
 hasDrainableProjectionJob	projection_rebuild	no	0	no	-	-	-
+listPendingSegmentedProjections	projection_rebuild	yes	1	no	yes	yes	serves
+selectProjectionWindowJobs	projection_rebuild	yes	2	no	yes	yes	serves
 readChunkRowsFingerprint	projection_rebuild	no	0	no	-	-	-
 deleteUnkeptChunks	projection_rebuild	no	0	no	-	-	-
 listStaleChunkVectors	projection_rebuild	no	0	no	-	-	-
 clearChunkVectors	projection_rebuild	no	0	no	-	-	-
-countPendingTextChunks	projection_rebuild	no	0	no	-	-	-
+countPendingTextChunks	projection_rebuild	yes	2	no	yes	yes	serves
 readProjectionHead	projection_rebuild	no	0	no	-	-	-
 isDeferredReplacementHeld	projection_rebuild	no	0	no	-	-	-
 renewDeferredReplacementClaim	projection_rebuild	no	0	no	-	-	-
@@ -1289,14 +1321,15 @@ readLinkContextOriginPages	link_reads	yes	1	no	yes	yes	serves
 getLatestCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	refuses:pages
 insertCalibrationProfile	calibration_profiles	yes	3	no	yes	yes	refuses:pages
 purgeCalibrationProfilesByWave	calibration_profiles	yes	1	no	yes	yes	refuses:pages
-insertFactWithdrawal	trust	yes	10	no	yes	yes	serves
+insertFactWithdrawal	trust	yes	16	no	yes	yes	serves
 appendFactForgetReason	trust	yes	1	no	yes	yes	serves
 isFactPurged	trust	yes	1	no	yes	yes	serves
 readSourcePurgeFlags	trust	yes	2	no	yes	yes	serves
 listPurgedTakeRows	trust	no	0	no	-	-	-
 upsertWriteGateReceipt	trust	yes	7	no	yes	yes	refuses:pages
 upsertPageWriteGateReceipt	trust	yes	5	no	yes	yes	refuses:pages
-listWriteGateReceiptsFor	trust	yes	1	no	yes	yes	serves
+clearStalePageGateReceipts	trust	yes	1	no	yes	yes	serves
+listWriteGateReceiptsFor	trust	yes	2	no	yes	yes	serves
 upsertWriteGateHold	trust	no	0	no	-	-	-
 listWriteGateHoldRows	trust	no	0	no	-	-	-
 getWriteGateHoldRow	trust	no	0	no	-	-	-
@@ -1311,9 +1344,9 @@ readBeliefFactsById	belief_ledger	no	0	no	-	-	-
 readNotifierStatusRows	persistence_journal	no	0	no	-	-	-
 hasNotifierCoverage	persistence_journal	yes	1	no	yes	yes	serves
 recordHeldGenerationRow	persistence_journal	yes	9	no	yes	yes	serves
-writeOpCheckpointKeys	persistence_journal	yes	2	no	yes	yes	serves
-appendOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
-deleteOpCheckpointPaths	persistence_journal	yes	1	no	yes	yes	serves
+writeOpCheckpointKeys	persistence_journal	yes	4	no	yes	yes	serves
+appendOpCheckpointPaths	persistence_journal	yes	3	no	yes	yes	serves
+deleteOpCheckpointPaths	persistence_journal	yes	3	no	yes	yes	serves
 readOpCheckpointRecords	persistence_journal	yes	2	no	yes	yes	serves
 writeOpCheckpointRecords	persistence_journal	yes	8	no	yes	yes	serves
 readOpCheckpointRecord	persistence_journal	yes	10	no	yes	yes	serves
@@ -1352,7 +1385,7 @@ findTopologyChanges	persistence_journal	yes	5	no	yes	yes	serves
 renewWriteClaim	persistence_journal	yes	1	no	yes	yes	serves
 releaseUnpublishedClaim	persistence_journal	yes	4	no	yes	yes	serves
 readCapacityForecastInputs	persistence_journal	yes	2	no	yes	yes	serves
-deleteProjectionJob	persistence_journal	no	0	no	-	-	-
+deleteProjectionJob	persistence_journal	yes	2	no	yes	yes	serves
 readLinkEffectStates	persistence_journal	yes	1	no	yes	yes	serves
 readRequestEffects	persistence_journal	yes	4	no	yes	yes	serves
 renewEffectClaim	persistence_journal	yes	2	no	yes	yes	serves
@@ -1443,14 +1476,14 @@ readWriteVisibilityProbe	page_visibility	yes	1	no	yes	yes	serves
 readWriterSlugFence	page_visibility	yes	1	no	yes	yes	serves
 readPageOrigin	write_guards	no	0	no	-	-	-
 sealImportedPage	write_guards	yes	1	no	yes	yes	serves
-readPageIndexingState	write_guards	no	0	no	-	-	-
+readPageIndexingState	write_guards	yes	4	no	yes	yes	serves
 readLinkedMember	access_members	yes	1	no	yes	yes	serves
-listSourceRecords	cli_reads_import	yes	8	no	yes	yes	serves
+listSourceRecords	cli_reads_import	yes	11	no	yes	yes	serves
 readGuestSourceRow	cli_reads_import	yes	1	no	yes	yes	serves
-readSourceIncarnation	cli_reads_import	yes	8	no	yes	yes	serves
+readSourceIncarnation	cli_reads_import	yes	13	no	yes	yes	serves
 hasCompanyBrainReceipt	cli_reads_import	yes	1	no	yes	yes	serves
 listGuestSourceIds	cli_reads_import	yes	2	no	yes	yes	serves
-readPageTrustRows	cli_reads_import	yes	5	no	yes	yes	refuses:pages
+readPageTrustRows	cli_reads_import	yes	6	no	yes	yes	serves
 readRowTrustRows	cli_reads_import	yes	12	no	yes	yes	serves
 filterPagesAtRevision	cli_reads_import	yes	1	no	yes	yes	serves
 listLinkPageMetadata	cli_reads_import	yes	1	no	yes	yes	serves
@@ -1461,42 +1494,42 @@ disconnect	lifecycle	yes	6	yes	yes	yes	serves
 reconnect	lifecycle	yes	14	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	169	no	yes	yes	serves
+transaction	lifecycle	yes	171	no	yes	yes	serves
 transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	164	yes	yes	yes	serves
+getPage	pages	yes	187	yes	yes	yes	serves
 readValidTimeAdvisoryRow	pages	yes	3	no	yes	yes	serves
-readPageSnapshot	pages	yes	41	no	yes	yes	serves
+readPageSnapshot	pages	yes	44	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	654	yes	yes	yes	serves
+putPage	pages	yes	710	yes	yes	yes	serves
 findDuplicatePage	pages	yes	3	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	27	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	161	yes	yes	yes	serves
+softDeletePage	pages	yes	171	yes	yes	yes	serves
 softDeletePages	pages	yes	9	yes	yes	yes	serves
 restorePage	pages	yes	12	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
-listPages	pages	yes	23	yes	yes	yes	serves
+listPages	pages	yes	24	yes	yes	yes	serves
 findPages	pages	yes	2	no	yes	yes	serves
 listKnownNames	pages	yes	1	no	yes	yes	refuses:raw_sql
 countPagesBy	pages	yes	2	no	yes	yes	serves
 resolveSlugs	pages	yes	3	no	yes	yes	serves
 getAllSlugs	pages	yes	4	no	yes	yes	serves
-listEntityKeyRows	pages	yes	1	no	yes	yes	refuses:pages
-listIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
+listEntityKeyRows	pages	yes	4	no	yes	yes	serves
+listIdentityDecisions	pages	yes	4	no	yes	yes	serves
 listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	refuses:pages
-applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
+applyIdentityDecisions	pages	yes	4	no	yes	yes	serves
 listAllPageRefs	pages	yes	2	yes	yes	yes	serves
-listAllSources	pages	yes	6	no	yes	yes	serves
-updateSourceConfig	pages	yes	19	no	yes	yes	serves
-getSource	pages	yes	17	no	yes	yes	serves
+listAllSources	pages	yes	14	no	yes	yes	serves
+updateSourceConfig	pages	yes	22	no	yes	yes	serves
+getSource	pages	yes	35	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	yes	1	no	yes	yes	serves
-listSourceRoutingRows	pages	yes	2	no	yes	yes	serves
+listSourceRoutingRows	pages	yes	4	no	yes	yes	serves
 countDefaultSourceSplit	pages	no	0	no	-	-	-
 listImportOriginDirs	pages	yes	4	no	yes	yes	serves
 sampleImportedDirSlugs	pages	yes	3	no	yes	yes	serves
@@ -1509,7 +1542,7 @@ readOwnerOnlySourceConfig	pages	no	0	no	-	-	-
 lockSourceRow	pages	yes	1	no	yes	yes	serves
 listPrefixSampledPages	pages	yes	2	no	yes	yes	serves
 listCorpusSample	pages	yes	3	no	yes	yes	serves
-bumpPageRetrievals	pages	yes	2	no	yes	yes	serves
+bumpPageRetrievals	pages	yes	3	no	yes	yes	serves
 listAttendanceMatches	pages	yes	3	no	yes	yes	serves
 getPageSealState	pages	yes	4	no	yes	yes	serves
 refreshPageOrigin	pages	yes	2	no	yes	yes	serves
@@ -1532,11 +1565,11 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	38	yes	yes	yes	serves
-sealChunks	chunks	yes	74	no	yes	yes	serves
-getChunks	chunks	yes	49	yes	yes	yes	serves
+upsertChunks	chunks	yes	39	yes	yes	yes	serves
+sealChunks	chunks	yes	79	no	yes	yes	serves
+getChunks	chunks	yes	54	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
-getChunkWindows	chunks	yes	10	no	yes	yes	serves
+getChunkWindows	chunks	yes	12	no	yes	yes	serves
 countStaleChunks	chunks	yes	7	no	yes	yes	serves
 sumStaleChunkChars	chunks	yes	3	no	yes	yes	serves
 setPageEmbeddingSignature	chunks	yes	4	no	yes	yes	serves
@@ -1549,12 +1582,12 @@ readEmbeddingStateCounts	chunks	yes	2	no	yes	yes	serves
 listEmbeddingStateRows	chunks	yes	5	no	yes	yes	serves
 deleteChunks	chunks	yes	3	no	yes	yes	serves
 deleteChunksExcept	chunks	yes	1	no	yes	yes	serves
-setChunkerVersion	chunks	yes	9	no	yes	yes	serves
+setChunkerVersion	chunks	yes	11	no	yes	yes	serves
 writeTextProjectionSeal	chunks	yes	2	no	yes	yes	serves
 moveChunkIndexes	chunks	yes	2	no	yes	yes	serves
 getChunkReuseRows	chunks	yes	5	no	yes	yes	serves
 readSegmentRegions	chunks	yes	2	no	yes	yes	serves
-readPageEmbeddingBudget	chunks	no	0	no	-	-	-
+readPageEmbeddingBudget	chunks	yes	3	no	yes	yes	serves
 recordPageEmbeddingHold	chunks	no	0	no	-	-	-
 openPageEmbeddingHold	chunks	no	0	no	-	-	-
 reservePageEmbedding	chunks	no	0	no	-	-	-
@@ -1580,21 +1613,21 @@ readPageExtractionReceipt	extraction	yes	4	no	yes	yes	serves
 clearPageExtractionState	extraction	yes	2	no	yes	yes	serves
 writePageExtractionReceipt	extraction	yes	3	no	yes	yes	serves
 readExtractReceiptSlot	extraction	yes	1	no	yes	yes	serves
-readExtractReceiptSeal	extraction	yes	1	no	yes	yes	serves
+readExtractReceiptSeal	extraction	yes	2	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	2	no	yes	yes	serves
-addLink	links	yes	59	yes	yes	yes	serves
-addLinksBatch	links	yes	6	yes	yes	yes	serves
+addLink	links	yes	65	yes	yes	yes	serves
+addLinksBatch	links	yes	17	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	17	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	10	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
 removeLinksByPagesAndSource	links	yes	3	yes	yes	yes	serves
-getLinks	links	yes	26	yes	yes	yes	serves
+getLinks	links	yes	27	yes	yes	yes	serves
 getBacklinks	links	yes	20	yes	yes	yes	serves
 listLinkSources	links	yes	1	yes	yes	yes	serves
 findByTitleFuzzy	links	yes	5	no	yes	yes	serves
-traverseGraph	links	yes	4	yes	yes	yes	serves
+traverseGraph	links	yes	7	yes	yes	yes	serves
 traversePaths	links	yes	3	yes	yes	yes	serves
-traversePathsDetailed	links	yes	1	yes	yes	yes	serves
+traversePathsDetailed	links	yes	4	yes	yes	yes	serves
 relationalFanout	links	yes	3	yes	yes	yes	serves
 relationalChainHop	links	yes	2	no	yes	yes	serves
 getBacklinkCounts	links	yes	8	no	yes	yes	serves
@@ -1605,7 +1638,7 @@ getPageTimestamps	links	yes	1	no	yes	yes	serves
 getEffectiveDates	links	yes	9	no	yes	yes	serves
 getSalienceScores	links	yes	9	yes	yes	yes	serves
 findOrphanPages	links	yes	1	yes	yes	yes	serves
-writeLinkRelationshipState	links	yes	3	no	yes	yes	serves
+writeLinkRelationshipState	links	yes	6	no	yes	yes	serves
 writeManualLinkTransitions	links	yes	3	no	yes	yes	serves
 moveTwinRelationships	links	yes	2	no	yes	yes	serves
 probePageTypes	links	yes	1	no	yes	yes	serves
@@ -1619,7 +1652,7 @@ listPageStatusByRef	links	yes	3	no	yes	yes	serves
 readPageReferenceDate	links	yes	1	no	yes	yes	serves
 readLiveSlugAliases	links	no	0	no	-	-	-
 listLinkEndpointPages	links	no	0	no	-	-	-
-addTag	tags	yes	16	yes	yes	yes	serves
+addTag	tags	yes	17	yes	yes	yes	serves
 removeTag	tags	yes	1	no	yes	yes	serves
 pruneFrontmatterTags	tags	yes	1	no	yes	yes	serves
 addPageTagsById	tags	yes	1	no	yes	yes	serves
@@ -1636,7 +1669,7 @@ countTimelineCommentMarkupRows	timeline	yes	1	no	yes	yes	refuses:raw_sql
 listTimelineOrphanPages	timeline	yes	1	no	yes	yes	refuses:raw_sql
 addTimelineEntry	timeline	yes	24	yes	yes	yes	serves
 addTimelineEntriesBatch	timeline	yes	2	no	yes	yes	serves
-getTimeline	timeline	yes	18	yes	yes	yes	serves
+getTimeline	timeline	yes	19	yes	yes	yes	serves
 getTimelineForDate	timeline	yes	2	no	yes	yes	serves
 getSince	timeline	yes	1	no	yes	yes	serves
 getOnThisDay	timeline	yes	1	no	yes	yes	serves
@@ -1719,11 +1752,11 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	83	yes	yes	yes	serves
-insertFacts	facts	yes	109	no	yes	yes	serves
-deleteFactsForPage	facts	yes	2	no	yes	yes	serves
-expireFact	facts	yes	33	no	yes	yes	serves
-listFactsByEntity	facts	yes	37	yes	yes	yes	serves
+insertFact	facts	yes	90	yes	yes	yes	serves
+insertFacts	facts	yes	125	no	yes	yes	serves
+deleteFactsForPage	facts	yes	7	no	yes	yes	serves
+expireFact	facts	yes	40	no	yes	yes	serves
+listFactsByEntity	facts	yes	38	yes	yes	yes	serves
 listFactsSince	facts	yes	8	yes	yes	yes	serves
 listFactsKeyset	facts	yes	5	no	yes	yes	serves
 listFactsBySession	facts	yes	3	yes	yes	yes	serves
@@ -1738,10 +1771,10 @@ stageSegmentTexts	segmented_body	yes	34	no	yes	yes	serves
 readSegmentTexts	segmented_body	yes	5	no	yes	yes	serves
 stageManifestRows	segmented_body	yes	40	no	yes	yes	serves
 readManifest	segmented_body	yes	8	no	yes	yes	serves
-readSegmentedEmbedPage	segmented_body	no	0	no	-	-	-
+readSegmentedEmbedPage	segmented_body	yes	1	no	yes	yes	serves
 stageSegmentChunks	segmented_body	yes	9	no	yes	yes	serves
-createSegmentedPageShell	segmented_body	yes	52	no	yes	yes	serves
-flipBodyGeneration	segmented_body	yes	46	no	yes	yes	serves
+createSegmentedPageShell	segmented_body	yes	53	no	yes	yes	serves
+flipBodyGeneration	segmented_body	yes	47	no	yes	yes	serves
 sealSegmentedPage	segmented_body	yes	14	no	yes	yes	serves
 openBodyStaging	segmented_body	yes	37	no	yes	yes	serves
 setBodyStagingState	segmented_body	yes	31	no	yes	yes	serves
@@ -1750,8 +1783,8 @@ readSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 upsertSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 retireSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 deleteRewrittenSegmentDerivations	segmented_body	no	0	no	-	-	-
-createVersion	versions	yes	44	no	yes	yes	serves
-getVersions	versions	yes	29	no	yes	yes	serves
+createVersion	versions	yes	48	no	yes	yes	serves
+getVersions	versions	yes	33	no	yes	yes	serves
 revertToVersion	versions	yes	2	no	yes	yes	serves
 pruneInlineVersionsById	versions	yes	4	no	yes	yes	serves
 countOnboardSignal	stats_ingest	yes	1	no	yes	yes	refuses:health
@@ -1764,14 +1797,14 @@ updateSlug	sync_aliases	yes	28	no	yes	yes	serves
 rewriteLinks	sync_aliases	yes	1	no	yes	yes	serves
 resolveSlugWithAlias	sync_aliases	yes	1	yes	yes	yes	serves
 resolveSlugWithAliasDetailed	sync_aliases	yes	1	yes	yes	yes	serves
-resolveAliases	sync_aliases	yes	16	no	yes	yes	serves
-setPageAliases	sync_aliases	yes	22	no	yes	yes	serves
+resolveAliases	sync_aliases	yes	17	no	yes	yes	serves
+setPageAliases	sync_aliases	yes	29	no	yes	yes	serves
 replaceDerivedAliases	sync_aliases	yes	11	no	yes	yes	serves
-refreshPageBody	sync_aliases	yes	3	no	yes	yes	serves
+refreshPageBody	sync_aliases	yes	4	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	3	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	1	no	yes	yes	serves
-getConfig	config	yes	21	no	yes	yes	serves
-setConfig	config	yes	58	no	yes	yes	serves
+getConfig	config	yes	26	no	yes	yes	serves
+setConfig	config	yes	59	no	yes	yes	serves
 unsetConfig	config	yes	6	no	yes	yes	serves
 listConfigKeys	config	yes	3	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -1779,16 +1812,36 @@ getConfigValues	config	yes	4	no	yes	yes	serves
 readStoredConfigValue	config	yes	2	no	yes	yes	serves
 listSegmentedPages	withdrawal_pages	yes	1	no	yes	yes	serves
 invalidateWithdrawnPages	withdrawal_pages	yes	1	no	yes	yes	serves
-hasWithdrawnFenceClaim	withdrawal_fence	no	0	no	-	-	-
+hasWithdrawnFenceClaim	withdrawal_fence	yes	2	no	yes	yes	serves
+listFactWithdrawalDates	withdrawal_fence	yes	2	no	yes	yes	serves
+readPageTrustForFenceAppend	fence_append_trust	yes	2	no	yes	yes	serves
+restorePageTrust	fence_append_trust	yes	2	no	yes	yes	serves
+readSourceIdAndPath	source_add	yes	26	no	yes	yes	serves
+listOtherSourcePaths	source_add	yes	17	no	yes	yes	serves
+insertPathSource	source_add	yes	28	no	yes	yes	serves
+attachSourceLocalPath	source_add	yes	3	no	yes	yes	serves
+readAddedSourceRow	source_add	yes	14	no	yes	yes	serves
+readClientOpUsageRows	source_add	yes	1	no	yes	yes	serves
+readSourceSyncAnchor	sync_anchor	yes	5	no	yes	yes	serves
+readSourceAnchorPath	sync_anchor	yes	3	no	yes	yes	serves
+setSourceAnchorPath	sync_anchor	yes	3	no	yes	yes	serves
+countArchivedEmbeddingWork	embed_stale_reads	yes	2	no	yes	yes	serves
+countEmbedPendingProjections	embed_stale_reads	yes	2	no	yes	yes	serves
+listEmbedPendingProjections	embed_stale_reads	yes	1	no	yes	yes	serves
+listEmbedProjectionRepairPages	embed_stale_reads	yes	1	no	yes	yes	serves
+readPageIsSegmented	embed_stale_reads	yes	1	no	yes	yes	serves
+findCrossEntityExactCandidates	cross_entity_duplicate	yes	6	no	yes	yes	serves
+readFactEmbeddingForDuplicate	cross_entity_duplicate	yes	1	no	yes	yes	serves
+findCrossEntitySemanticCandidates	cross_entity_duplicate	yes	1	no	yes	yes	serves
 ownsSchemaTables	import_guards	no	0	no	-	-	-
 readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	6	no	yes	yes	serves
-readLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
+readLocalWriterRow	import_guards	yes	4	no	yes	yes	serves
 localWriterReceiptGrant	import_guards	no	0	no	-	-	-
-insertLocalWriterRow	import_guards	yes	14	no	yes	yes	serves
+insertLocalWriterRow	import_guards	yes	15	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	8	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	57	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	58	no	yes	yes	serves
 readLedgerSource	import_guards	yes	15	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
@@ -1817,8 +1870,8 @@ getEdgesByChunk	code_edges	yes	2	no	yes	yes	serves
 getCodeTraversalCache	code_edges	yes	4	no	yes	yes	refuses:code_edges
 putCodeTraversalCache	code_edges	yes	4	no	yes	yes	refuses:code_edges
 clearCodeTraversalCache	code_edges	yes	2	no	yes	yes	refuses:code_edges
-logEvalCandidate	eval_capture	yes	4	no	yes	yes	serves
-listEvalCandidates	eval_capture	yes	3	no	yes	yes	serves
+logEvalCandidate	eval_capture	yes	5	no	yes	yes	serves
+listEvalCandidates	eval_capture	yes	4	no	yes	yes	serves
 deleteEvalCandidatesBefore	eval_capture	yes	1	no	yes	yes	serves
 logEvalCaptureFailure	eval_capture	yes	1	no	yes	yes	serves
 listEvalCaptureFailures	eval_capture	yes	1	no	yes	yes	serves
@@ -1872,7 +1925,7 @@ setDecideCalibrationRetired	decide_store	yes	4	no	yes	yes	serves
 resolveCaseSensitiveAliases	alias_fanout_reads	yes	4	no	yes	yes	serves
 readPageTitle	alias_fanout_reads	yes	2	no	yes	yes	serves
 readPageAliasRows	alias_fanout_reads	yes	4	no	yes	yes	serves
-readEntityAliasRows	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
+readEntityAliasRows	alias_fanout_reads	yes	1	no	yes	yes	serves
 listSlugAliases	alias_fanout_reads	no	0	no	-	-	-
 findPagesByTitles	alias_fanout_reads	yes	8	no	yes	yes	serves
 listExportPageKeys	cli_reads_export	yes	1	no	yes	yes	refuses:raw_sql
@@ -1906,8 +1959,8 @@ listClaimPendingSourceIds	trust_tier_reads	no	0	no	-	-	-
 readTrustScanCeilings	trust_tier_reads	no	0	no	-	-	-
 readBeliefHistoryRows	trust_tier_reads	no	0	no	-	-	-
 listVisibleBeliefLifetimes	trust_tier_reads	no	0	no	-	-	-
-listPageRefsByIds	trust_tier_reads	yes	1	no	yes	yes	refuses:pages
-listPageTrustTiersByKey	trust_tier_reads	yes	1	no	yes	yes	serves
+listPageRefsByIds	trust_tier_reads	yes	1	no	yes	yes	serves
+listPageTrustTiersByKey	trust_tier_reads	yes	2	no	yes	yes	serves
 lockLivePagesByKey	trust_tier_reads	yes	1	no	yes	yes	serves
 listValidTimeIdentities	trust_tier_reads	no	0	no	-	-	-
 pickValidTimeEdition	trust_tier_reads	yes	2	no	yes	yes	refuses:pages
@@ -1949,8 +2002,8 @@ listActiveAccessMembers	write_misc	yes	5	no	yes	yes	serves
 hasLabelledOnlyMember	write_misc	yes	1	no	yes	yes	serves
 hasNonOwnerAccessHolder	write_misc	no	0	no	-	-	-
 listAccessTokens	write_misc	no	0	no	-	-	-
-readOpCheckpointKeys	write_misc	yes	3	no	yes	yes	serves
-deleteOpCheckpoint	write_misc	yes	1	no	yes	yes	serves
+readOpCheckpointKeys	write_misc	yes	6	no	yes	yes	serves
+deleteOpCheckpoint	write_misc	yes	3	no	yes	yes	serves
 readHealthMemoClock	write_misc	no	0	no	-	-	-
 listSynopsisSourceIds	write_misc	no	0	no	-	-	-
 expireMemoryProposals	write_misc	no	0	no	-	-	-
@@ -1972,7 +2025,7 @@ readExtractKindRollup7d	doctor_derived	yes	1	no	yes	yes	serves
 readIgnoredPrivacyLabelPages	entity_reads	yes	3	no	yes	yes	serves
 readLivePageFrontmatter	entity_reads	yes	1	no	yes	yes	serves
 readExtractionLagCounts	entity_reads	yes	1	no	yes	yes	serves
-ownerOnlyMarkTriggers	owner_only	yes	3	no	yes	yes	serves
+ownerOnlyMarkTriggers	owner_only	yes	5	no	yes	yes	serves
 lockRegisteredSourceIds	wanted_links	yes	1	no	yes	yes	refuses:links
 replaceWantedLinkRows	wanted_links	yes	5	no	yes	yes	serves
 batchLoadEmotionalInputs	salience_enrich	yes	1	no	yes	yes	serves
@@ -1982,7 +2035,7 @@ listEnrichCandidates	salience_enrich	yes	3	yes	yes	yes	serves
 findAnomalies	salience_enrich	yes	3	yes	yes	yes	serves
 isSourceClaimed	sync_routing_reads_direct	yes	1	no	yes	yes	serves
 listQuarantinedSlugs	sync_routing_reads_direct	yes	1	no	yes	yes	serves
-readReasonPurgeTombstones	sync_routing_reads_direct	yes	4	no	yes	yes	serves
+readReasonPurgeTombstones	sync_routing_reads_direct	yes	5	no	yes	yes	serves
 readSyncDispatchRow	sync_routing_reads_direct	yes	2	no	yes	yes	serves
 readSourceLocalPath	sync_routing_reads_direct	yes	2	no	yes	yes	serves
 readStoredPageHead	sync_routing_file_claims_direct	yes	1	no	yes	yes	serves
@@ -2021,7 +2074,7 @@ lockPageById	part7_facts_exact21	yes	1	no	yes	yes	serves
 maxConversationRowNum	part7_facts_exact21	yes	2	no	yes	yes	serves
 moveConversationSourceWindows	part7_facts_exact21	yes	1	no	yes	yes	serves
 narrowConversationExpiredCopies	part7_facts_exact21	yes	1	no	yes	yes	serves
-placeRelinkedFact	part7_facts_exact21	yes	2	no	yes	yes	serves
+placeRelinkedFact	part7_facts_exact21	yes	3	no	yes	yes	serves
 scanUnfencedFactRows	part7_facts_exact21	yes	3	no	yes	yes	serves
 setFactSupersededBy	part7_facts_exact21	yes	2	no	yes	yes	serves
 stampConversationSourceWindows	part7_facts_exact21	yes	1	no	yes	yes	serves

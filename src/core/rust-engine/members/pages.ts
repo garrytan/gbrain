@@ -9,6 +9,11 @@ export const PAGES_MEMBERS = {
   readPageTruthLead: 'pages',
   listUntiledSegmentedPages: 'pages',
   readChatCensusRows: 'pages',
+  // The maintenance sweep's page reads (engine-sql/sweep-reads.ts; rust/docs/store/sweep-reads.md).
+  listFactsFencePages: 'pages',
+  listSweepStalePages: 'pages',
+  listSweepDeferredPages: 'pages',
+  listPageRefsForSlugs: 'pages',
   listSourceIds: 'sources',
   listQuarantinedSlugs: 'sources',
   readReasonPurgeTombstones: 'sources',
@@ -19,6 +24,7 @@ export const PAGES_MEMBERS = {
   readStoredPageHead: 'pages',
   readPageDatabaseOnlyReason: 'pages',
   listMentionSourceIds: 'pages',
+  writeMentionIndexStatus: 'pages',
   readPageStampTimes: 'pages',
   // Extraction watermark, receipts, link-extraction lag, revision filter, attendance lookup and the pending-review list.
   readPageExtractionWatermark: 'pages',

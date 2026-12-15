@@ -24,8 +24,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listSegmentedPages',
   // C1 journal k4: forget's file-backed page read and the similar active facts after it (trunk lists both as reads).
   'hasLiveFileBackedPage', 'listSimilarActiveFacts',
-  // C1 retrieval-state members.
-  'readMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped',
+  // C1 carry row 2c-4: mention coverage's typed reads (store-members/c1-mention-coverage.ts).
+  'readMentionIndexStatus', 'countLivePagesInSource', 'countMentionDueSince', 'countPagesDueForMentions', 'countPagesDueForMentionsAt',
   'getChunkReuseRows', 'readStoredBodyBytes', 'readLinkEffectStates', 'readRequestEffects',
   // Cut 8.1 extraction reads: watermark and receipt, receipt slot and seal, lag counts, ontology rival, revision filter,
   // attendance matches, pending pages, the kind rollup and the atom backlog count.
@@ -51,7 +51,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'hasTakeClaim', 'listCaptureDuplicateCandidates', 'listFactsFromQuotedPages', 'listFenceFactRowNums', 'listFenceRowClaims', 'listFenceVersionBodies',
   'listHeldFenceFactRows', 'listHeldHomeRows', 'listInlineVersionTexts', 'listLiveEntityPages', 'listLivePersonTitles', 'listOrphanedFenceHoldRows', 'listOrphanedFenceRows',
   'listPageAliasNames', 'listPageStates', 'listRecordedFenceItemKeys', 'listRelinkCandidateRows', 'listRetiredFenceItems', 'listTakeRowNums',
-  'listUnfencedFactRows', 'readFactCacheWatermark', 'readFactEntitySlugById', 'readFactTrustTier', 'readPageKind', 'readPageVersion', 'readProposalTargetRevision', 'readFenceHoldFiles', 'readFenceOriginGone', 'readLiveFactRowTier',
+  'listUnfencedFactRows', 'readFactCacheWatermark', 'readFactEntitySlugById', 'readFactTrustTier', 'readPageKind', 'readPageIndexingState', 'readPageVersion', 'readProposalTargetRevision', 'readFenceHoldFiles', 'readFenceOriginGone', 'readLiveFactRowTier',
   'readReviewAcceptedMark', 'readRowTrustTier', 'readSupersessionReplacement', 'readTakeRowTierByClaim', 'readTrustGeneration', 'readWithdrawalAnchor',
   // part7b-7375
   'readPlannerNestLoop', 'listProvenAttributionBatch', 'listFactExtractionRequests', 'readFactsAbsorbRun', 'listLostCallerWrites', 'countCompactedCallerRefusals', 'listCommittedSlugSpans', 'listCommittedDigestSpans', 'listLaterRequestCounts', 'readPageUpdatedAfter', 'listSupersedingRequests', 'readReplayedPage', 'listFactsByFingerprint', 'listTakesByFingerprint', 'listPagesBySlugsOrIds', 'readKnownFactBeliefKey', 'hasPurgeTombstoneForRequest', 'hasCoverageBeliefEvent', 'listRestoreCoverageEvents', 'listFactPurgeTombstones', 'listTakePurgeTombstones', 'listPagePurgeTombstones', 'listAllSourceIncarnations',
@@ -96,6 +96,9 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listEvalCandidateQueries',
   'readEmbeddingColumnTypmod', 'readEmbeddingSignatureCensus', 'countUnembeddedLiveFacts', 'countSynopsisTierPages', 'countEmbedSkipNullChunks', 'readFalseStampedChunkCounts', 'hasChunkImageVectors',
   'filterPageIdsByFrontmatter', 'hasEmbeddingSignatureDrift', 'listUnembeddedChunkIndexes', 'sumEmbedBackfillChars', 'readPageProvenanceComplete',
+  // C1 carry: the embed --stale pending-projection reads and the segmented embed page read.
+  'countArchivedEmbeddingWork', 'countEmbedPendingProjections', 'listEmbedPendingProjections', 'listEmbedProjectionRepairPages', 'readPageIsSegmented',
+  'readSegmentedEmbedPage',
   'listBudgetLimitedRows', 'readBudgetHoldAge', 'readAdmittedPageRefs', 'readPageSynopses', 'readSeedTitleSlugs',
   'getFactsByIds', 'findLiveFactsByText', 'listPageIdSlugs', 'hasTable', 'hasColumn', 'listTextBearingColumns', 'scanTextColumns',
   'readEmbeddingCompletion', 'lockEffectClaimRow', 'lockEmbeddingSwitch',
@@ -137,6 +140,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listMalformedReaderPages',
   'listPageAccessKeys',
   'listPageStatusByRef',
+  'readPageTrustRows',
   'listPendingRoster',
   'listRecentReaderNarrowings',
   'listStaleSyncSourceIds',
@@ -154,7 +158,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readTakeRowTrust',
   'readVolunteerUsage',
   'staleLinkRelationshipKeys',
-  'countBrainLivePages', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
+  'countBrainLivePages', 'listFenceRowTrust', 'listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs', 'readLabelGuardTiers', 'readLiveAccessTokenScope',
   'readBrainMaturity',
   'readSessionCursor', 'readDeltaSessionRow', 'readCheckpointManifestRow',
   // The large-page guard's reads (store-members/large-page.ts).
@@ -276,6 +280,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readAccessPolicyMarks',
   'hasAccessPolicyState',
   'readAccessStateUnreadable',
+  'listAppliedPolicyRevisions',
   'listAccessCoverage',
   'readAccessPolicyRevisions',
   'listAccessRules',
@@ -331,6 +336,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readAccessStoreConfig',
   'listRekeyLosers',
   'readSiblingGroupRows',
+  'readEntityCardRows', 'countInboundLinks', 'readEntityInboundEdges', 'countWorldFacts', 'readEntityAliasRows',
+  'listNameVariantCandidates', 'listVisibleNameVariantCandidates', 'listNameVariantCardCandidates', 'readVisibleVariantPages',
   'readIdentitySiblingCandidates',
   'findExactSlug',
   'readRetirementHop',
@@ -360,12 +367,19 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readExactSnippetChunks',
   'listExactRescanChunks',
   'listExactIdentityCandidates', 'rankEntities', 'readRankCoverage',
-  'countPendingProjectionPages', 'projectionRebuildProgress',
+  'countEmbeddingHeldPages', 'countPendingProjectionPages', 'projectionRebuildProgress',
   'readProjectionReadinessGeneration', 'readProjectionReadiness',
   'planFactPurgeTakes',
   'hasSharedSkillPack',
   'resolveChainAnchorRows',
   'hasCoveringFactWithdrawal',
+  'listFactWithdrawalDates',
+  'hasWithdrawnFenceClaim',
+  'readPageTrustForFenceAppend',
+  'readSourceIdAndPath', 'listOtherSourcePaths', 'readAddedSourceRow', 'readClientOpUsageRows', 'readSourceSyncAnchor', 'readSourceAnchorPath',
+  'findCrossEntityExactCandidates',
+  'readFactEmbeddingForDuplicate',
+  'findCrossEntitySemanticCandidates',
   'readSourceWriteRow',
   'listUnattributedFacts',
   'listFenceRetireCandidates',
@@ -416,7 +430,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listFenceCandidateRecords', 'listDerivedOriginParks', 'listManagedSyncBacklogHeaders', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
   'readOpCheckpointKeys',
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
-  'readChunkInputHashes',
+  'readChunkInputHashes', 'readChunkKeepState', 'countPendingTextChunks', 'readPageEmbeddingBudget',
   'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent', 'countPageChunks',
   'countDefaultSourceSplit', 'countKeywordPages', 'countOpenLoopsByCounterpartyEmail', 'countPagesBy',
   'countStaleChunks', 'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction', 'countStaleTakes',
@@ -496,6 +510,12 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listNotifierHostSourceRows', 'holdsNotifierLease',
   // v0.28.0 on a Rust brain: the belief-history coverage read the takes fence path reaches.
   'listCoveredSources',
+  // C1 read slice D: the page refs by id that quote typing and chunk reads reach (store-members/c1-carry-trust.ts).
+  'listPageRefsByIds',
+  // C1 carry D-3: the projection queue's two selection reads, from the first housekeeping turn (store-members/housekeeping.ts).
+  'listPendingSegmentedProjections', 'selectProjectionWindowJobs',
+  // C1 carry dedupe: the duplicate finder and decision reads every sync's dedupe step makes (store-members/c1-carry-dedupe.ts).
+  'listEntityKeyRows', 'listIdentityDecisions',
 ]);
 
 /** Served members that write: they wait while a transaction holds the writer. */
@@ -510,6 +530,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'deleteCanonicalTimelineRows', 'refreshCanonicalTimelineDetails', 'deleteCanonicalTakeRows',
   // C1 retrieval-state members.
   'recountMentionIndexStatus', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
+  // C1 carry row 2c-4: the mention pass's status write (store-members/mention-pass.ts).
+  'writeMentionIndexStatus',
   // The import adapters (rust/docs/store/import-members.md): derived aliases, chunk moves, text seal, keep-set delete, origin refresh.
   'replaceDerivedAliases', 'moveChunkIndexes', 'writeTextProjectionSeal', 'deleteChunksExcept', 'refreshPageOrigin',
   // part8-82: the embedding install batch and the evals' managed-persistence pause and restore.
@@ -543,7 +565,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'leaveSharedSkillMember', 'rebindSharedSkillMember',
   // part8-84
   'detachPageOrigin',
-  'pruneHoldingPageVersions', 'pruneInlineVersionsById', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'insertFactWithdrawal', 'insertWriteRequest',
+  'pruneHoldingPageVersions', 'pruneInlineVersionsById', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion', 'deleteProjectionJob', 'insertFactWithdrawal', 'insertWriteRequest',
   'upsertTakeHorizon', 'deleteTakeHorizon',
   'backfillSearchVectors',
   'ensureFactsKeywordIndex',
@@ -592,7 +614,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'prunePurgeParkRecords',
   'recordPurgeFailureRecord',
   'markPurgeParksInactive',
-  'deletePurgedPageGateReceipts',
+  'deletePurgedPageGateReceipts', 'clearStalePageGateReceipts',
   'deletePurgedPageFiles',
   'deletePageStagings',
   'sweepPageTextsForClaims',
@@ -714,7 +736,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'redactPurgedBeliefKeys', 'rewriteBeliefEventFields', 'rechainBeliefPriorHash',
   'deletePurgedTakes', 'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'deletePurgedFacts', 'deletePurgedChunks', 'updatePageBodyForPurge',
   'deleteProbePageFacts',
-  'revokeLocalWriterRow',
+  'revokeLocalWriterRow', 'rotateLocalWriterRow',
   'lockGitHoldSummary', 'adjustGitHoldSummary', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'writeSyncPassRow', 'recordSyncConversion',
   'runSyncStatement',
   'topologyStore',
@@ -756,7 +778,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'expireFactsByIds', 'installFactEmbeddings', 'linkConversationFact', 'lockPageById',
   'moveConversationSourceWindows', 'narrowConversationExpiredCopies', 'placeRelinkedFact',
   'setFactSupersededBy', 'stampConversationSourceWindows', 'updateFenceFactCells', 'adoptFactIntoFence',
-  'clearFenceHoldRows', 'moveKeptFactRows', 'setRowTrustTier',
+  'clearFenceHoldRows', 'moveKeptFactRows', 'setRowTrustTier', 'restorePageTrust', 'insertPathSource', 'attachSourceLocalPath', 'setSourceAnchorPath',
   'settleFactsReconcile', 'lockReconcileRevision', 'selectFactsReconcileDrain',
   'expireFactsOfGonePages', 'lockSourceShared', 'lockAgentWritebackSetting',
   'linkSupersededFact', 'expireFactsByWithdrawal', 'setPurgeEffectData', 'lockApprovedFacts', 'expireApprovedFacts', 'replaceVersionChangeReasons',
@@ -779,6 +801,8 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   // open writer, as lockAllSourceRows does, so they wait.
   'lockSourceRow', 'lockWriteRequest', 'lockEffectGuard', 'lockLivePagesByKey', 'lockOverdueHold',
   'lockPublicationSource', 'lockWriteRequestForPublication',
+  // C1 carry dedupe: the decision write and its identity-row reconcile (store-members/c1-carry-dedupe.ts).
+  'applyIdentityDecisions',
 ]);
 
 /** True when `member` only reads and so never waits for the writer. A member in neither set counts as a write. */

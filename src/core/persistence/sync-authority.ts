@@ -10,7 +10,7 @@ import { assertSourceFilesystemActive } from '../minions/source-filesystem.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { authorizePageVisibility } from './page-visibility.ts';
 import { submissionAuthority, authorizeWrite } from './authority.ts';
-import { currentVerifiedLocalWriter, withRegisteredLocalWriter } from './identity.ts';
+import { currentVerifiedLocalWriter, insertPendingRegistration, withRegisteredLocalWriter } from './identity.ts';
 import { readManagedMode, readPersistenceBrain } from './managed-mode.ts';
 import { dispatchManagedMode, syncDispatchRow } from '../sync-dispatch-read.ts';
 import type { WriteAuthority } from './model.ts';
@@ -98,6 +98,8 @@ export async function managedSyncAuthority(engine: BrainEngine, sourceId: string
   if (verified?.remote) throw opError('permission_denied', 'Bulk sync requires the local CLI or an authenticated source-scoped admin job.',
     `This stdio MCP writer cannot run bulk filesystem sync of source ${sourceId}, so nothing was synced. The user runs the command in fix in a terminal on this machine.`,
     { fix: hostSyncFix(sourceId, 'user') });
+  // LW-1: the first cursor commits before any entry admission (sync-run.ts saveCursor), so a pending writer is stored first.
+  if (verified) await insertPendingRegistration(engine, verified.principal.id);
   const authorize = () => submissionAuthority({ engine, remote: verified?.remote ?? false, sourceId } as OperationContext,
     'submit_job', sourceId, incarnation, '__managed_sync_checkpoint__');
   // An unverified CLI caller registers its writer (if needed) and is verified from the same read.

@@ -2,6 +2,13 @@ import { expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { prepareEmbeddingProjections } from '../src/core/embedding-readiness.ts';
 import { mockEmbedProjectionEngine } from './helpers/embed-projection-mock.ts';
+import { countEmbedPendingProjections, type EmbedPendingScope } from '../src/core/engine-sql/embedding-readiness-reads.ts';
+import type { EngineRawRead } from '../src/core/engine-sql/cli-reads-ops.ts';
+
+/** A bare engine over `executeRaw` alone; the typed pending count runs its engine-sql text over that same function. */
+function rawOnlyEngine(executeRaw: (sql: string, params?: unknown[]) => Promise<unknown[]>): BrainEngine {
+  return { executeRaw, countEmbedPendingProjections: (scope: EmbedPendingScope) => countEmbedPendingProjections(executeRaw as EngineRawRead, scope) } as unknown as BrainEngine;
+}
 
 test('projection fixture count models its sealed snapshots', async () => {
   const engine = mockEmbedProjectionEngine();
@@ -11,20 +18,20 @@ test('projection fixture count models its sealed snapshots', async () => {
 });
 
 test.each([undefined, null, NaN, -1, 'unknown'])('projection readiness rejects an unknown or invalid count: %s', async n => {
-  const engine = { executeRaw: async (sql: string) => sql.startsWith('SELECT count(') ? [{ n }] : [] } as unknown as BrainEngine;
+  const engine = rawOnlyEngine(async (sql: string) => sql.startsWith('SELECT count(') ? [{ n }] : []);
   await expect(prepareEmbeddingProjections(engine)).rejects.toThrow('Cannot determine pending embedding projections');
 });
 
 test('projection readiness rejects missing count rows', async () => {
-  const engine = { executeRaw: async () => [] } as unknown as BrainEngine;
+  const engine = rawOnlyEngine(async () => []);
   await expect(prepareEmbeddingProjections(engine)).rejects.toThrow('Cannot determine pending embedding projections');
 });
 
 test('projection readiness propagates count failures', async () => {
-  const engine = { executeRaw: async (sql: string) => {
+  const engine = rawOnlyEngine(async (sql: string) => {
     if (sql.startsWith('SELECT count(')) throw new Error('synthetic count failure');
     return [];
-  } } as unknown as BrainEngine;
+  });
   await expect(prepareEmbeddingProjections(engine)).rejects.toThrow('synthetic count failure');
 });
 

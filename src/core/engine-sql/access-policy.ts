@@ -48,7 +48,7 @@ export const REVISION_SQL = 'SELECT * FROM access_policy_revisions WHERE source_
 
 export const OPERATION_REVISION_SQL = 'SELECT * FROM access_policy_revisions WHERE operation_id = $1';
 
-export const COVERAGE_ROWS_SQL = 'SELECT prefix, reason, revision, detail FROM access_pending_coverage WHERE source_id = $1 ORDER BY reason COLLATE "C", prefix COLLATE "C"';
+export const COVERAGE_ROWS_SQL = 'SELECT prefix, reason, revision, detail FROM access_pending_coverage WHERE source_id = $1 ORDER BY reason, prefix';
 
 export const STATE_UNREADABLE_SQL = 'SELECT gbrain_access_state_unreadable() AS unreadable';
 
@@ -76,6 +76,14 @@ export async function readAccessPolicyRevisions(exec: AccessPolicyExec, query: A
 
 export async function listAccessCoverage(exec: AccessPolicyExec, sourceId: string): Promise<AccessCoverageRow[]> {
   return exec.executeRaw<AccessCoverageRow>(COVERAGE_ROWS_SQL, [sourceId]);
+}
+
+/** The newest applied policy revision of each source with access state (access/caller.ts appliedAccessSummary). */
+export const APPLIED_POLICY_REVISIONS_SQL = `SELECT s.source_id, (SELECT r.revision FROM access_policy_revisions r WHERE r.source_id = s.source_id AND r.applied_at IS NOT NULL
+          ORDER BY r.revision DESC LIMIT 1) AS rev FROM access_policy_state s ORDER BY s.source_id`;
+
+export async function listAppliedPolicyRevisions(exec: AccessPolicyExec): Promise<Array<{ source_id: string; rev: number | string | null }>> {
+  return exec.executeRaw<{ source_id: string; rev: number | string | null }>(APPLIED_POLICY_REVISIONS_SQL);
 }
 
 export async function readAccessStateUnreadable(exec: AccessPolicyExec): Promise<boolean> {

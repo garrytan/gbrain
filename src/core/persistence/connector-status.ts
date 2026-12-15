@@ -16,7 +16,7 @@ import { readFix } from '../ops/op-fix.ts';
 import { CONNECTOR_STOPPED_RUNS, readManagedConnectorState, type ConnectorPurgedItem, type ConnectorRunCounts, type ConnectorRunFailure, type UpgradeRecovery } from './connector-state.ts';
 import { classifySyncFault, type SyncFaultVerdict } from './sync-fault-class.ts';
 import { cliRenderContext, renderAction, type Action } from '../agent-output.ts';
-import { managedBrain, readAllSourceHolds } from '../connectors/item-holds-store.ts';
+import { connectorSourceRows, managedBrain, readAllSourceHolds } from '../connectors/item-holds-store.ts';
 import type { ItemHoldRecord } from '../connectors/item-holds.ts';
 import { fenceAutoRepairFor, gitHoldItem, readGitHoldCodeCounts, readGitHoldListing, readSyncConversions, readSyncHoldPolicy, type GitHoldItem, type SyncConversion } from './sync-holds.ts';
 import { holdLine } from '../../commands/sync-diagnostics.ts';
@@ -75,10 +75,15 @@ function connectorFailureFix(sourceId: string, failure: ConnectorRunFailure): Ac
       why: `Read-only: the connector state of ${sourceId}, including the error its last run ended on.` };
 }
 
-/** #6831: the connector run failure recorded for a source (null for a non-connector source or a last run that finished). */
-export async function readConnectorLastError(engine: Pick<BrainEngine, 'executeRaw'>, sourceId: string): Promise<ConnectorLastError | null> {
-  const [source] = await engine.executeRaw<{ incarnation: string; retained: boolean }>(
-    `SELECT incarnation::text,${RETAINED_SQL} FROM sources WHERE id=$1 AND NOT archived AND config->>'kind' IN (${CONNECTOR_KINDS_SQL})`, [sourceId]);
+/**
+ * #6831: the connector run failure recorded for a source (null for a non-connector source or a last run that finished).
+ * The source row, its retained publication (RETAINED_SQL's scope) and its state come from typed members and the named
+ * connector_state_row statement, so a Rust brain answers every read.
+ */
+export async function readConnectorLastError(engine: Pick<BrainEngine, 'executeRaw' | 'kind' | 'runSyncStatement' | 'listSourceRecords' | 'readSourceIncarnation' | 'readRetainedSources'>,
+  sourceId: string): Promise<ConnectorLastError | null> {
+  const [row] = await connectorSourceRows(engine, [sourceId]);
+  const source = row ? { ...row, retained: (await engine.readRetainedSources([row.id])).includes(row.id) } : undefined;
   const failure = source ? (await readManagedConnectorState(engine, sourceId, source.incarnation)).last_failure : null;
   if (!failure) return null;
   const settled = recoverySettled(failure, source!.retained);

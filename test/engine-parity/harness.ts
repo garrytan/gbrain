@@ -83,6 +83,12 @@ export interface ParityCaseOpts {
    */
   requires?: EngineCapability;
   timeout?: number;
+  /**
+   * A known Rust gap that a named later merge closes: the Rust arm must fail with an error matching `error`, and a Rust
+   * arm that passes fails the case so the marker is removed. The SQL arms run and compare as usual. Like
+   * test/helpers/two-engine.ts EXPECTED_FAILURES (test.failing), but pinned to the one error and to the Rust arm only.
+   */
+  rustKnownGap?: { reason: string; error: RegExp };
 }
 
 export type ParityScenario<T> = (engine: BrainEngine, backend: ParityBackend, ctx: ParityContext) => Promise<T>;
@@ -422,11 +428,19 @@ export function parityArms(backends: readonly TestBackend[]): ParitySuite {
         }
         if (arm.backend === 'rust') {
           const divergence = readDivergences().find((row) => row.file === testFile && row.name === name);
+          let gapError: unknown = null;
           try {
             await checkRustArm({ name, opts, run: () => scenario(recordingEngine(arm.engine, calls, refusals), arm.backend, ctx), calls, refusals,
               reference: results[0], divergence }, tally);
+          } catch (error) {
+            if (!opts.rustKnownGap) throw error;
+            gapError = error;
           } finally {
             for (const engine of extra) await engine.disconnect().catch(() => undefined);
+          }
+          if (opts.rustKnownGap) {
+            if (gapError === null) throw new Error(`[rust] "${name}" passes now; remove its rustKnownGap (${opts.rustKnownGap.reason})`);
+            expect(gapError instanceof Error ? gapError.message : String(gapError)).toMatch(opts.rustKnownGap.error);
           }
           continue;
         }

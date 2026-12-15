@@ -117,7 +117,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   // part7b-76
   part7b_76_journal: ['readTakeClaim', 'listTakeHorizons', 'listHorizonScanRows', 'readForecastPredictions', 'readPredictionLedgerEvents', 'readLatestTakeGrades', 'readDreamDeferralReceipt', 'listLaterPersistenceRequests', 'listCommittedOutputRequests', 'upsertTakeHorizon', 'deleteTakeHorizon'],
   c1a_page_delivery: ['readWindowChunk', 'countPageChunks', 'readStoredSlugSpellings', 'readRetirementHop', 'probeTargetRows', 'resolveFrozenHits'],
-  c1a_readiness: ['countPendingProjectionPages', 'projectionRebuildProgress', 'readProjectionReadinessGeneration', 'readProjectionReadiness'],
+  c1a_readiness: ['countEmbeddingHeldPages', 'countPendingProjectionPages', 'projectionRebuildProgress', 'readProjectionReadinessGeneration', 'readProjectionReadiness'],
   dream_config_direct: ["readDreamJobStatus", "ensureDreamMapConfigRow", "lockDreamMapConfigRow", "writeDreamMapConfigRow"],
   chunk_input_hashes: ['readChunkInputHashes', 'clearChunkEmbeddingsByIds', 'writeChunkInputHashes'],
   dream_cycle_reads: ['listDreamAtomPages', 'listSynthesisPageBodies'],
@@ -165,11 +165,18 @@ export const FAMILIES: Record<string, readonly string[]> = {
   token_live_grants_direct: ['accessTokenLive', 'readActiveAccessTokenGrant', 'setAccessTokenReadSharedRevision'],
   c1_privacy_bindings: ['readLiveAccessTokenScope', 'readLabelGuardTiers'],
   c1_count_bindings: ['countBrainLivePages'],
+  c1_carry_fence_row_trust: ['listFenceRowTrust'],
+  c1_carry_entity_card_rows: ['readEntityCardRows'],
+  c1_carry_entity_card_reads: ['countInboundLinks', 'readEntityInboundEdges', 'countWorldFacts'],
+  c1_carry_name_variants: ['listNameVariantCandidates', 'listVisibleNameVariantCandidates', 'listNameVariantCardCandidates', 'readVisibleVariantPages'],
+  c1_carry_mention_coverage: ['readMentionIndexStatus', 'countLivePagesInSource', 'countMentionDueSince', 'recountMentionIndexStatus', 'countPagesDueForMentions', 'countPagesDueForMentionsAt', 'writeMentionIndexStatus'],
+  // sweep_reads: the maintenance sweep's page reads and its links pass's page refs (engine-sql/sweep-reads.ts)
+  sweep_reads: ['listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs'],
   client_lifetime_direct: ['oauthClientLive', 'setOauthClientTokenTtl', 'readTokenLifetimeClampedClients'],
   access_policy_mutations_direct: ['applyAccessRuleChanges', 'restampAccessWindow', 'finishAccessRestamp', 'replaceAccessInvalidCoverage'],
   access_policy_revisions_direct: ['insertAccessPolicyRevision', 'markAccessRevisionsApplied', 'approveAccessPolicyRevision'],
   access_policy_state_direct: ['writeAccessStoreConfig', 'ensureAccessPolicyState', 'lockAccessPolicy'],
-  access_policy_reads_direct: ['listAccessRules', 'readAccessPolicyRevisions', 'listAccessCoverage', 'readAccessStateUnreadable', 'hasAccessPolicyState', 'readAccessPolicyMarks'],
+  access_policy_reads_direct: ['listAccessRules', 'readAccessPolicyRevisions', 'listAccessCoverage', 'readAccessStateUnreadable', 'hasAccessPolicyState', 'readAccessPolicyMarks', 'listAppliedPolicyRevisions'],
   take_fence_direct: ['listTakeIdsLeavingFence','deleteTakesByIds'],
   page_metadata_direct: ['readPageChunkerVersion','readInlinePageRegions'],
   page_tier_reads_direct: ['readPageTierRef','readPageTierRows','pageHasFrontmatterKey'],
@@ -227,7 +234,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   entity_anchor_reads: ['listPagesTitledIn'],
   access_diagnostics_direct: ['isAccessStateUnreadable','listAccessMemberRows','readFeedbackStatus'],
   search_telemetry_direct: ['recordSearchTelemetry','readSearchStats'],
-  retrieval_state: ['readMentionIndexStatus','recountMentionIndexStatus','countMentionDueSince','countIndexDuePagesTyped','insertAccessReadLogRows','pruneAccessReadLogRows'],
+  retrieval_state: ['insertAccessReadLogRows','pruneAccessReadLogRows'],
   retrieval_feedback_direct: ['insertRetrievalEvents','readRetrievalEvent','applyRetrievalRatings'],
   oauth_token_count_direct: ['countOauthAccessTokens'],
   withdrawal_claim_direct: ['readFactWithdrawalClaim'],
@@ -293,7 +300,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   persistence_upkeep_direct: ['persistenceUpkeepStore'],
   belief_purge_ledger_direct: ['listDerivedStreamSlugs', 'listMissingPreimages', 'redactPurgedBeliefKeys', 'listBeliefCarrierEvents', 'readBeliefEventValue', 'rewriteBeliefEventFields', 'rechainBeliefPriorHash', 'listBeliefQuotingRows', 'listPageBeliefLifetimes', 'listPagePurgeLiveClaims', 'listPageVersionFenceBodies', 'listLifetimeClaimEvents', 'listPurgeCarrierVersions', 'listKnownBeliefSubjectKeys'],
   fact_purge_writes: ['planFactPurgeIds', 'lockPurgeSource', 'deletePurgedTakes', 'deletePurgeTrustProposals', 'deletePurgeOpenLoops', 'deletePurgeWriteGateHolds', 'deletePurgeWriteGateReceipts', 'blankPurgeCoreEditNotices', 'deletePurgedFacts', 'deletePurgedChunks', 'deleteProbePageFacts', 'listPagesForPurgeRewrite', 'updatePageBodyForPurge'],
-  journal_receipt_reads: ['listLocalWriters', 'revokeLocalWriterRow', 'readWriteRequestProgress', 'countOutstandingBySource', 'readTopologyChange', 'listTopologyRecoveries'],
+  journal_receipt_reads: ['listLocalWriters', 'revokeLocalWriterRow', 'rotateLocalWriterRow', 'readWriteRequestProgress', 'countOutstandingBySource', 'readTopologyChange', 'listTopologyRecoveries'],
   sync_hold_checkpoint_store: ['lockGitHoldSummary', 'adjustGitHoldSummary', 'readGitHoldRow', 'writeGitHoldRow', 'replaceGitHoldRow', 'deleteGitHoldRow', 'countGitHolds', 'readSyncPassRow', 'readLiveSyncPassRows', 'writeSyncPassRow', 'readGitHoldRecords', 'readGitHoldListingRows', 'readGitHoldCodeCountRows', 'readGitImageHoldCountRows', 'readHeldCoverageRows', 'readSyncConversionRows', 'recordSyncConversion', 'readGitHoldRetryRequest', 'readGitHoldReportInputs'],
   named_sync_statements: ['runSyncStatement'],
   source_topology_store: ['topologyStore'],
@@ -309,12 +316,12 @@ export const FAMILIES: Record<string, readonly string[]> = {
   mention_pass: ['storeSegmentDerivationsIfLive'],
   belief_purge: ['hasBeliefEvents', 'bumpSourcePurgeEpoch'],
   connect_gate: ['listManagedRootBindings', 'hasPersistenceTable'],
-  projection_rebuild: ['queuePageProjectionJob', 'releaseDeferredReplacementClaim', 'renewDeferredReplacementClaim', 'isDeferredReplacementHeld', 'readProjectionHead', 'countPendingTextChunks', 'clearChunkVectors', 'listStaleChunkVectors', 'deleteUnkeptChunks', 'readChunkRowsFingerprint', 'hasDrainableProjectionJob', 'setProjectionChunkerVersion', 'clearUnkeptChunkVectors', 'readChunkKeepState'],
+  projection_rebuild: ['queuePageProjectionJob', 'releaseDeferredReplacementClaim', 'renewDeferredReplacementClaim', 'isDeferredReplacementHeld', 'readProjectionHead', 'countPendingTextChunks', 'clearChunkVectors', 'listStaleChunkVectors', 'deleteUnkeptChunks', 'readChunkRowsFingerprint', 'hasDrainableProjectionJob', 'setProjectionChunkerVersion', 'clearUnkeptChunkVectors', 'readChunkKeepState', 'listPendingSegmentedProjections', 'selectProjectionWindowJobs'],
   facts_cycle_sites: ['readLiveStoredBody'],
   cli_reads_ops: ['readFenceOverlayRows', 'listHeldFenceCells', 'listExtractionPendingPages', 'listExactIdentityCandidates', 'rankEntities', 'readRankCoverage'],
   link_reads: ['readLinkContextOriginPages', 'readLinkContextMatches'],
   calibration_profiles: ['purgeCalibrationProfilesByWave', 'insertCalibrationProfile', 'getLatestCalibrationProfile'],
-  trust: ['appendFactForgetReason', 'upsertPageWriteGateReceipt', 'listPurgedTakeRows', 'readSourcePurgeFlags', 'insertFactWithdrawal', 'getWriteGateHoldRow', 'listWriteGateHoldRows', 'upsertWriteGateHold', 'listWriteGateReceiptsFor', 'upsertWriteGateReceipt', 'isFactPurged'],
+  trust: ['appendFactForgetReason', 'upsertPageWriteGateReceipt', 'clearStalePageGateReceipts', 'listPurgedTakeRows', 'readSourcePurgeFlags', 'insertFactWithdrawal', 'getWriteGateHoldRow', 'listWriteGateHoldRows', 'upsertWriteGateHold', 'listWriteGateReceiptsFor', 'upsertWriteGateReceipt', 'isFactPurged'],
   minion_queue: ['readOauthClient', 'readScopeSourceConfigs'],
   belief_ledger: ['readBeliefFactsById', 'endBeliefLifetime', 'readOpenBeliefLifetimes', 'insertBeliefEvents', 'readBeliefStateRows', 'markBeliefCommits'],
   persistence_journal: ['readHeldPageRows', 'readHeldHitRows', 'readWriterDiagnosticRows', 'readWriterStatusRows', 'listOnboardingSources', 'listBlockingEffectRows', 'listActiveWorktreeRefreshRows', 'listStalledCatchupRows', 'listParkedGroupRows', 'listWriterVersions', 'claimHousekeepingTurn', 'completeHousekeepingTurn', 'writeOpCheckpointKeys', 'appendOpCheckpointPaths', 'deleteOpCheckpointPaths', 'readOpCheckpointRecord', 'readOpCheckpointRecords', 'writeOpCheckpointRecords', 'deleteProjectionJob', 'readCapacityForecastInputs', 'releaseUnpublishedClaim', 'findTopologyChanges', 'readOwnerHostBinding', 'readAdmissionRate', 'readWriteRequestsByRequestIds', 'readSourcePurgeEpoch', 'readJournalLimitRows', 'hasNotifierCoverage', 'readNotifierStatusRows', 'readSegmentedGateEvidence', 'lockEffectGuard', 'failEffectRow', 'completeEffectRow', 'renewEffectClaim', 'readLinkEffectStates', 'readRequestEffects', 'renewWriteClaim', 'worktreeRecoveryBlocked', 'lockPublicationSource', 'lockWriteRequestForPublication', 'startWriteRequestPublication', 'readSourceMembership', 'insertPublicationEffects', 'compactTerminalIntent', 'lockWriteRequestsById', 'completeWriteRow', 'lockWriteRequest', 'stampWriteClaim', 'insertWriteRequest', 'lockPersistenceCounters', 'readCounterRows', 'shareLockWriteCredential', 'readAccessTokenWriteGrant', 'readOAuthClientWriteGrant', 'readWriteRequestById', 'readWriteRequest', 'requireSynchronousCommit', 'declarePersistence', 'recordHeldGenerationRow', 'readChronicleBackfillBatch'],
@@ -383,8 +390,20 @@ export const FAMILIES: Record<string, readonly string[]> = {
   config: ['readStoredConfigValue', 'getConfig', 'setConfig', 'unsetConfig', 'listConfigKeys', 'getAllConfig', 'getConfigValues'],
   // withdrawal_pages: the page statements a fact withdrawal runs on the pages that carry the claim
   withdrawal_pages: ['listSegmentedPages', 'invalidateWithdrawnPages'],
-  // withdrawal_fence: the withdrawal check a prepared import runs on a malformed facts fence
-  withdrawal_fence: ['hasWithdrawnFenceClaim'],
+  // withdrawal_fence: the withdrawal check a prepared import runs on a malformed facts fence, and the dates it strikes
+  // withdrawn rows with
+  withdrawal_fence: ['hasWithdrawnFenceClaim', 'listFactWithdrawalDates'],
+  // fence_append_trust: the page tier read and restore a fence append keeps the page tier with (trust/fence-append.ts)
+  fence_append_trust: ['readPageTrustForFenceAppend', 'restorePageTrust'],
+  // source_add: the source-row statements of `sources add` without managed storage and the client-usage read of its
+  // default-search choice (sources-ops.ts addSource, mcp-usage.ts readClientOpUsage)
+  source_add: ['readSourceIdAndPath', 'listOtherSourcePaths', 'insertPathSource', 'attachSourceLocalPath', 'readAddedSourceRow', 'readClientOpUsageRows'],
+  // sync_anchor: the per-source sync anchor read, the anchor guards' directory read and the directory anchor write (sync-anchor.ts)
+  sync_anchor: ['readSourceSyncAnchor', 'readSourceAnchorPath', 'setSourceAnchorPath'],
+  // embed_stale_reads: the pending-projection reads of `embed --stale` (embedding-readiness.ts)
+  embed_stale_reads: ['countArchivedEmbeddingWork', 'countEmbedPendingProjections', 'listEmbedPendingProjections', 'listEmbedProjectionRepairPages', 'readPageIsSegmented'],
+  // cross_entity_duplicate: the exact and near-identical candidates remember's cross-entity duplicate notice names (facts/cross-entity-duplicate.ts)
+  cross_entity_duplicate: ['findCrossEntityExactCandidates', 'readFactEmbeddingForDuplicate', 'findCrossEntitySemanticCandidates'],
   import_guards: ['setWriteContext', 'beginSnapshotRead', 'ownsSchemaTables', 'readManagedModeRows', 'getSourceStrictness', 'readPersistenceBrainId', 'readLocalWriterRow', 'insertLocalWriterRow', 'localWriterReceiptGrant',
     'readTransactionSettings', 'applyTransactionSettings', 'readLedgerSource', 'isFolderRestricted'],
   cycle_locks: ['releasePageEmbeddingLease', 'renewPageEmbeddingLease', 'takePageEmbeddingLease', 'acquireCycleLock', 'refreshCycleLock', 'releaseCycleLock', 'readCycleLocks', 'deleteCycleLock', 'deleteCycleLockIfStale'],

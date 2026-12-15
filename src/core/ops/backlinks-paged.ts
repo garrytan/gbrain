@@ -120,7 +120,7 @@ export async function readBacklinkPage(ctx: OperationContext, p: Record<string, 
   }
   const type = parseBacklinkType(ctx, p.type);
   const resolved = await referrerScope(ctx, String(p.slug), policy);
-  const coverage = await readMentionCoverage(ctx.engine, resolved?.sources ?? await scopeSources(ctx, policy));
+  const coverage = await readMentionCoverage(ctx.engine, resolved?.sources ?? await scopeSources(ctx, policy), { excludePrivate: policy.excludePrivate === true });
   const notice = mentionCoverageNotice(coverage);
   if (notice) ctx.emitNotice?.(notice);
   if (!resolved) return { rows: [], total: 0, truncated: false, cursor: null, coverage };

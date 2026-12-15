@@ -23,7 +23,7 @@ export interface SourceUpstreamObservation {
 
 /** The statement `recordUpstreamObservation` (src/core/sync-upstream.ts) sends, verbatim. */
 export const SOURCE_UPSTREAM_OBSERVATION_SQL = `UPDATE sources SET upstream_checked_at = CASE WHEN upstream_commit = $3 AND upstream_checked_at > $2::timestamptz THEN upstream_checked_at ELSE $2::timestamptz END,
-  upstream_commit=$3,upstream_behind=$4 WHERE id=$1`;
+        upstream_commit=$3,upstream_behind=$4 WHERE id=$1`;
 
 /**
  * The sync's upstream observation: sets `upstream_checked_at` (an ISO time), `upstream_commit` and `upstream_behind`

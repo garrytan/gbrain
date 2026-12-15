@@ -14,6 +14,10 @@ import { join } from 'path';
 import { runSources } from '../src/commands/sources.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { readScopeSourceConfigs } from '../src/core/engine-sql/access-credentials.ts';
+import * as sourceAddSql from '../src/core/engine-sql/source-add.ts';
+import { listSourceRecords } from '../src/core/engine-sql/cli-reads-import.ts';
+import { countSourcePages, getSource } from '../src/core/engine-sql/sources.ts';
+import { listSourceOAuthClients, readSourceDeleteImpact } from '../src/core/engine-sql/part7b-7375-p.ts';
 
 // ── Stub engine that records queries ───────────────────────
 
@@ -53,6 +57,25 @@ function makeStub(rowsByPattern: Record<string, unknown[]> = {}): {
     // The scope-source check (access/attest-sources.ts) reads through the typed readScopeSourceConfigs member; it runs
     // the real engine-sql member over the recording executeRaw, so it sends and answers the statement the raw path did.
     readScopeSourceConfigs: (ids: readonly string[], lock?: 'share' | 'update') => readScopeSourceConfigs({ executeRaw } as never, ids, lock),
+    // `sources add` reads and writes through the typed source-add members; like readScopeSourceConfigs they run the
+    // real engine-sql member over the recording executeRaw, so the recorded statements are the ones the raw path sent.
+    readSourceIdAndPath: (id: string) => sourceAddSql.readSourceIdAndPath({ executeRaw } as never, id),
+    listOtherSourcePaths: (id: string) => sourceAddSql.listOtherSourcePaths({ executeRaw } as never, id),
+    insertPathSource: (row: sourceAddSql.PathSourceInsert) => sourceAddSql.insertPathSource({ executeRaw } as never, row),
+    attachSourceLocalPath: (id: string, path: string, name: string | null, federated: boolean | null) =>
+      sourceAddSql.attachSourceLocalPath({ executeRaw } as never, id, path, name, federated),
+    readAddedSourceRow: (id: string) => sourceAddSql.readAddedSourceRow({ executeRaw } as never, id),
+    readClientOpUsageRows: (days: number) => sourceAddSql.readClientOpUsageRows({ executeRaw } as never, days),
+    // fetchSource (sources.ts:135) and the default-search choice (source-default-search.ts:39) read one source through
+    // getSource; it runs the real engine-sql member over the recording executeRaw, so it answers from the same fake rows.
+    getSource: (id: string) => getSource({ executeRaw } as never, id),
+    // `sources list` and `sources remove` read through typed members (source-rows.ts loadAllSources, countSourcePages, and
+    // destructive-guard.ts readSourceDeleteImpact / listSourceOAuthClients). Each runs the real engine-sql member over the
+    // recording executeRaw, so the recorded statements are the ones those members send.
+    listSourceRecords: () => listSourceRecords({ executeRaw } as never),
+    countSourcePages: (id: string, opts?: { includeDeleted?: boolean }) => countSourcePages({ executeRaw } as never, id, opts),
+    readSourceDeleteImpact: (id: string) => readSourceDeleteImpact(executeRaw as never, id),
+    listSourceOAuthClients: (id: string) => listSourceOAuthClients(executeRaw as never, id),
     setConfig,
     transaction: async (fn: (tx: BrainEngine) => Promise<unknown>) => fn(engine),
     // Unused methods throw if called accidentally during these tests.

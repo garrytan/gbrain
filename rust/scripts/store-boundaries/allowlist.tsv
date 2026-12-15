@@ -198,7 +198,6 @@ page_ops	cli_reads
 page_ops	eval_capture
 page_ops	persistence
 page_ops	volunteer_events
-purge_version_bodies	cli_reads
 sources	cli_reads
 sources	eval_capture
 sources	jobs

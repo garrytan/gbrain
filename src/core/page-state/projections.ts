@@ -23,7 +23,7 @@ import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import type { PageReadScope } from '../types.ts';
 import { projectionClassSql, sealableImageSql } from './projection-class.ts';
-import { advanceProjectionCursor, ineligibleKey, rememberIneligible, residentWindowCtes, type ProjectionScanCursor } from './projection-window.ts';
+import { advanceProjectionCursor, ineligibleKey, rememberIneligible, type ProjectionScanCursor } from './projection-window.ts';
 import { acceptedEmbeddingInputHashes, embeddingInputHash, plainEmbeddingTier, synopsisBodyHash,
   type EmbeddingInputContext, type EmbeddingTier } from '../embedding-input-hash.ts';
 import { chunkModelMatchesSql } from '../embedding-invalidation.ts';
@@ -34,6 +34,8 @@ import { withStoredSlug } from '../utils.ts';
 export { sealPageTextProjection } from './text-seal.ts';
 import { sealPageTextProjection } from './text-seal.ts';
 import { DEFERRED_CHUNK_CLAIM, DEFERRED_CHUNK_REPLACEMENT, projectionJobProbes } from '../engine-sql/projection-rebuild.ts';
+import { PROJECTION_RETRY_READY_SQL, SEGMENTED_JOB_PROBES, SEGMENTED_PROJECTION_CLAIM, SEGMENTED_PROJECTION_CLAIMED_SQL, SEGMENTED_PROJECTION_LEASE_SECONDS }
+  from '../engine-sql/projection-queue.ts';
 
 /**
  * A coordinated import's one closing page write: the chunker version its apply
@@ -477,9 +479,8 @@ export async function preparePageProjection(prepared: ProjectionSnapshot) {
 // rows no inline rebuild takes (v153 queued 93K image pages on one brain), so
 // only the explicit drain walks it whole, oldest first; the resident reads a
 // bounded window (page-state/projection-window.ts).
-/** The queue rows the segmented route (page-body/projection.ts) rebuilds: live segmented pages of active sources. */
-export const SEGMENTED_JOB_PROBES = `JOIN sources s ON s.incarnation=j.source_incarnation AND NOT s.archived
-    JOIN pages p ON p.source_id=s.id AND p.slug=j.slug AND p.deleted_at IS NULL AND p.body_storage='segmented'`;
+/** The queue rows the segmented route rebuilds and the selection fragments, with the reads that use them: engine-sql/projection-queue.ts. */
+export { SEGMENTED_JOB_PROBES, SEGMENTED_PROJECTION_CLAIM, SEGMENTED_PROJECTION_LEASE_SECONDS, SEGMENTED_PROJECTION_CLAIMED_SQL, PROJECTION_RETRY_READY_SQL };
 /**
  * The page probe of a queue walk. `media` also admits `sealable` image rows
  * (projection-class.ts), for the explicit drain and its preview only: the
@@ -518,26 +519,6 @@ export async function noteProjectionRebuilds(engine: BrainEngine, rebuilt: numbe
   statisticsRefreshes.set(engine, projectionStatisticsRefreshes(engine) + 1);
 }
 
-/**
- * The queue reason of a segmented page whose projection a process is building (buildSegmentedProjection): the claim
- * holds while its `updated_at`, renewed with each chunk batch, is younger than SEGMENTED_PROJECTION_LEASE_SECONDS.
- * A build writes it as `segmented_projecting:<uuid>`, a token per acquisition that its renewals, seal and release match
- * (a bare `segmented_projecting`, written by an older binary, is a claim too); a deferral or failure mark skips a live claim.
- */
-export const SEGMENTED_PROJECTION_CLAIM = 'segmented_projecting';
-export const SEGMENTED_PROJECTION_LEASE_SECONDS = 60;
-
-/**
- * #5401: a failed rebuild waits this long before the resident retries it, and
- * a segmented projection another process holds is left to it. One fragment
- * over `page_projection_jobs j`, shared by the consumer's idle probe and the
- * resident's selector.
- */
-export const SEGMENTED_PROJECTION_CLAIMED_SQL = `(split_part(j.reason,':',1)='${SEGMENTED_PROJECTION_CLAIM}' AND j.updated_at>=now()-interval '${SEGMENTED_PROJECTION_LEASE_SECONDS} seconds')`;
-export const PROJECTION_RETRY_READY_SQL = "(j.reason IS DISTINCT FROM 'rebuild_failed' OR j.updated_at<now()-interval '30 seconds')"
-  + ` AND NOT ${SEGMENTED_PROJECTION_CLAIMED_SQL}`
-  // #7172: a chunk replacement a continuation holds renews its claim each step (continueDeferredProjectionStep), under the same lease.
-  + ` AND NOT (split_part(j.reason,':',1)='${DEFERRED_CHUNK_CLAIM}' AND j.updated_at>=now()-interval '${SEGMENTED_PROJECTION_LEASE_SECONDS} seconds')`;
 
 export interface ProjectionRebuildFailure { source_id: string; slug: string; reason: string }
 
@@ -609,13 +590,8 @@ type WindowKey = { source_incarnation: string; slug: string };
  */
 async function selectWindowJobs(engine: BrainEngine, cursor: ProjectionScanCursor, retryCooldown: boolean):
   Promise<{ jobs: Array<QueuedJob & { ord: number }>; window: WindowKey[]; highWater: string | null }> {
-  const params: unknown[] = [];
-  const ctes = residentWindowCtes(cursor, params, retryCooldown ? PROJECTION_RETRY_READY_SQL : 'TRUE');
-  const rows = await engine.executeRaw<WindowKey & { lane: string | null; ord: number; revision: string; high_water: string | null }>(`WITH ${ctes}
-    SELECT r.lane,r.ord,r.source_incarnation::text AS source_incarnation,r.slug,r.revision::text AS revision,h.at AS high_water
-    FROM high_water h LEFT JOIN (SELECT source_incarnation,slug,revision,updated_at,lane,ord FROM recent
-      UNION ALL SELECT source_incarnation,slug,revision,updated_at,lane,ord FROM win) r ON true
-    ORDER BY r.lane,r.ord`, params);
+  // A row with a lane carries every key; only the one row of an empty selection holds nulls (and no lane).
+  const rows = await engine.selectProjectionWindowJobs(cursor, retryCooldown) as Array<WindowKey & { lane: string | null; ord: number; revision: string; high_water: string | null }>;
   const window = rows.filter(row => row.lane === 'window').sort((a, b) => Number(a.ord) - Number(b.ord));
   const seen = new Set<string>();
   const candidates = [...rows.filter(row => row.lane === 'recent'), ...window].filter(row => {

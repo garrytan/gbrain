@@ -259,7 +259,6 @@ src/commands/doctor/checks/queue-jobs.ts#computeQueueHealthCheck	catch_empty	1
 src/commands/doctor/checks/routing-federation.ts#checkAutopilotLockScope	catch_empty	1
 src/commands/doctor/checks/routing-federation.ts#checkOauthClientScopeHealth	capability_refusal_swallowed	3
 src/commands/doctor/checks/routing-federation.ts#checkOauthConfidentialHealth	capability_refusal_swallowed	1
-src/commands/doctor/checks/routing-federation.ts#checkSourceRoutingHealth	capability_refusal_swallowed	1
 src/commands/doctor/checks/rows-behind.ts#runRowsBehind	capability_refusal_swallowed	1
 src/commands/doctor/checks/rust-engine-addon.ts#runRustEngineAddon	catch_empty	1	shadow mode code written before master added this guard; known debt, fix by a typed degraded marker
 src/commands/doctor/checks/safe-index.ts#safeIndexPendingCheck	capability_refusal_swallowed	1
@@ -558,7 +557,6 @@ src/commands/wakeshift.ts#watchCounts	capability_refusal_swallowed	1
 src/commands/wakeshift.ts#watchCounts	catch_empty	1
 src/commands/whoknows.ts#findExperts	promise_catch_empty	1
 src/core/access/actor.ts#attestRightOf	capability_refusal_swallowed	1
-src/core/access/caller.ts#appliedAccessSummary	capability_refusal_swallowed	1
 src/core/access/caller.ts#appliedAccessSummary	catch_empty	1
 src/core/access/caller.ts#resolveAudienceIdentities	catch_empty	1
 src/core/access/handover.ts#previewHandover	capability_refusal_swallowed	2
@@ -943,7 +941,6 @@ src/core/embedding-migration.ts#runSchemaTransition	catch_empty	1
 src/core/embedding-migration.ts#verifyMigrationComplete	capability_refusal_swallowed	1
 src/core/embedding-migration.ts#verifyMigrationComplete	catch_empty	3
 src/core/embedding-migration.ts#verifySearchRoundTrip	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/core/embedding-readiness.ts#prepareEmbeddingProjections	capability_refusal_swallowed	1
 src/core/embedding-restamp.ts#restampCurrentSpaceSignatures	capability_refusal_swallowed	1
 src/core/embedding-state.ts#keylessFix	catch_empty	1
 src/core/engine-sql/chunks.ts#upsertChunksOnce	catch_empty	1
@@ -1107,7 +1104,6 @@ src/core/mcp-client.ts#listRemoteToolDefs>list	catch_empty	1
 src/core/mcp-request-log-retention.ts#readLastMcpLogPrune	catch_empty	1
 src/core/mcp-request-log-retention.ts#readMcpLogRetentionDays	catch_empty	1
 src/core/meetings/meetings-source.ts#runMeetingsSyncInner	promise_catch_empty	1
-src/core/mentions/coverage.ts#readMentionCoverage	capability_refusal_swallowed	1
 src/core/mentions/coverage.ts#readMentionCoverage	promise_catch_empty	1
 src/core/mentions/newer-mentions.ts#readNewerMentions	capability_refusal_swallowed	1
 src/core/mentions/newer-mentions.ts#readNewerMentions	catch_empty	1
@@ -1194,8 +1190,6 @@ src/core/onboard/checks.ts#checkTakesCount	catch_empty	1
 src/core/onboard/mcp-onboarding.ts#cachePath	catch_empty	1
 src/core/onboard/mcp-onboarding.ts#readPersisted	catch_empty	1
 src/core/onboard/writeback-nudge.ts#writebackAskApplies	catch_empty	2
-src/core/op-checkpoint.ts#appendCompletedOnce	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/core/op-checkpoint.ts#loadOpCheckpoint	capability_refusal_swallowed	1
 src/core/op-checkpoint.ts#purgeStaleCheckpoints	capability_refusal_swallowed	1
 src/core/ops/backlinks-paged.ts#withLinkPageStatus	promise_catch_empty	1
 src/core/ops/chronicle.ts#chronicle_backfill.handler	catch_empty	1
@@ -1326,7 +1320,6 @@ src/core/persistence/group-publish.ts#publishGroup<anon@5>	promise_catch_empty	1
 src/core/persistence/head-blocker.ts#readHeadBlockers	promise_catch_empty	1
 src/core/persistence/head-blocker.ts#readQueuedHeadBlockers	promise_catch_empty	1
 src/core/persistence/identity.ts#readMachineId	catch_empty	1
-src/core/persistence/identity.ts#rotateLocalWriter	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/import-mutations.ts#importPlanned	capability_refusal_swallowed	2
 src/core/persistence/import-mutations.ts#importPlanned	promise_catch_empty	1
 src/core/persistence/index-lock-reclaim.ts#owner	catch_empty	1
@@ -1698,7 +1691,6 @@ src/core/setup/skills-block.ts#thinClientIndexView	catch_empty	1
 src/core/setup/turn-hook-check.ts#inspectTurnHook	catch_empty	1
 src/core/setup/turn-hook-check.ts#readJson	catch_empty	1
 src/core/setup/turn-hook.ts#readJson	catch_empty	1
-src/core/shared-skills/adopted-packs.ts#adoptedSkillPackSourceIds	capability_refusal_swallowed	1
 src/core/shared-skills/migration-export.ts#exportDatabaseContent	capability_refusal_swallowed	1
 src/core/shared-skills/migration.ts#runSharedSkillsMigration	capability_refusal_swallowed	2
 src/core/shared-skills/migration.ts#runSharedSkillsMigration	catch_empty	1
@@ -1768,9 +1760,6 @@ src/core/storage/s3.ts#S3Storage.uploadFile	promise_catch_empty	1
 src/core/surface-audit.ts#writeSurfaceChangeAudit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/sweep.ts#bankSegmentLinks	catch_empty	2
 src/core/sweep.ts#corpusHasPendingFiles	promise_catch_empty	1
-src/core/sweep.ts#runMaintenanceSweep	capability_refusal_swallowed	2
-src/core/sync-anchor.ts#ownsSourceSyncAnchor	capability_refusal_swallowed	1
-src/core/sync-anchor.ts#sourceCommitAnchorAllowed	capability_refusal_swallowed	1
 src/core/sync-applicability.ts#syncContentDirectory	catch_empty	1
 src/core/sync-cost-gate.ts#estimateDeltaTokens	catch_empty	1
 src/core/sync-cost-gate.ts#estimateLanguageTokens	catch_empty	2
@@ -1794,7 +1783,6 @@ src/core/sync-rename-identity.ts#workingTreeHead	catch_empty	1
 src/core/sync-status-report.ts#buildSyncStatusReport	catch_empty	1
 src/core/sync-upstream-rewrite.ts#recordUpstreamBeforeFetch	catch_empty	1
 src/core/sync-upstream-rewrite.ts#settleUpstreamAfterPull	catch_empty	1
-src/core/sync-upstream.ts#recordUpstreamObservation	capability_refusal_swallowed	1
 src/core/sync-upstream.ts#recordUpstreamObservation	catch_empty	1
 src/core/sync.ts#ownsGlobalSyncAnchor	catch_empty	1
 src/core/sync.ts#pruneDir	catch_empty	1
@@ -1831,24 +1819,16 @@ src/core/vector-index.ts#monitorBuild	capability_refusal_swallowed	1
 src/core/vector-index.ts#monitorBuild	catch_empty	1
 src/core/verbs/conformance.ts#runConformance	catch_empty	1
 src/core/verbs/entity-card-identity.ts#readSiblingIdentity	promise_catch_empty	1
-src/core/verbs/entity-card.ts#assembleCard	capability_refusal_swallowed	4
 src/core/verbs/entity-card.ts#assembleCard	catch_empty	1
-src/core/verbs/entity-card.ts#assembleCard	promise_catch_empty	7	audit contract-02, memory-13: card edges, facts, timeline and backlink count read as empty when the read fails; contract-10: trust lookup
-src/core/verbs/entity-card.ts#buildEntityCard	promise_catch_empty	1
-src/core/verbs/entity-card.ts#entityLookupScope	promise_catch_empty	1
+src/core/verbs/entity-card.ts#assembleCard	promise_catch_empty	1	audit contract-02, memory-13: card edges, facts, timeline and backlink count read as empty when the read fails; contract-10: trust lookup
 src/core/verbs/entity-card.ts#nearMissSuggestions	catch_empty	1
-src/core/verbs/entity-card.ts#readAka	capability_refusal_swallowed	1
-src/core/verbs/entity-card.ts#readAka	promise_catch_empty	1	audit memory-13: the aka read answers empty
 src/core/verbs/entity-names.ts#attachReferences	promise_catch_empty	1
-src/core/verbs/entity-names.ts#lookupOne	capability_refusal_swallowed	1
 src/core/verbs/entity-names.ts#lookupOne	promise_catch_empty	1
 src/core/verbs/entity-references.ts#readRowReferences	promise_catch_empty	1
 src/core/verbs/entity-text-mentions.ts#probe	capability_refusal_swallowed	1
 src/core/verbs/entity-text-mentions.ts#probe	promise_catch_empty	1
 src/core/verbs/entity-variants.ts#nameVariantsEnabled	promise_catch_empty	1
-src/core/verbs/entity-variants.ts#readPossibleDuplicates	capability_refusal_swallowed	1
 src/core/verbs/entity-variants.ts#readPossibleDuplicates	catch_empty	1
-src/core/verbs/entity-variants.ts#resolveNameVariant	capability_refusal_swallowed	2
 src/core/verbs/usage-log.ts#readVerbUsage	catch_empty	1
 src/core/wanted-links.ts#isRemoteWantedPagesEnabled	promise_catch_empty	1
 src/core/wanted-links.ts#isWantedPagesEnabled	promise_catch_empty	1

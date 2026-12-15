@@ -76,6 +76,7 @@ import {
   type SourceRow as LoadedSourceRow,
 } from '../core/sources-load.ts';
 import { sqlQueryForEngine } from '../core/sql-query.ts';
+import { isRustEngineKind } from '../core/sql-engine-kind.ts';
 import { preflightOauthClientColumns } from './auth.ts';
 import { deleteSourceRow } from '../core/source-delete.ts';
 import { USAGE_EXIT_CODE } from '../core/exit-codes.ts';
@@ -788,7 +789,9 @@ async function runRemove(engine: BrainEngine, args: string[]): Promise<void> {
   class SourceReferencedError extends Error {}
   try {
     await (await import('../core/owned-folder/remove.ts')).removeOwnedFolderThen(engine, id, { keep: keepStorage }, () => engine.transaction(async (tx) => {
-      const cols = await preflightOauthClientColumns(sqlQueryForEngine(tx));
+      // A Rust brain lists the source's clients through the typed member (soft-deleted ones too, as the FK counts them).
+      if (isRustEngineKind(tx.kind) && (await tx.listSourceOAuthClients(id)).length > 0) throw new SourceReferencedError();
+      const cols = isRustEngineKind(tx.kind) ? new Set<string>() : await preflightOauthClientColumns(sqlQueryForEngine(tx));
       if (cols.has('source_id')) {
         // PHYSICAL count (no deleted_at filter): the FK ignores soft-deletion.
         const rows = await tx.executeRaw<{ n: string }>(

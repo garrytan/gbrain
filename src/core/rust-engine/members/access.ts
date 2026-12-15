@@ -29,6 +29,7 @@ export const ACCESS_MEMBERS = {
   readAccessPolicyMarks: 'access_control',
   hasAccessPolicyState: 'access_control',
   readAccessStateUnreadable: 'access_control',
+  listAppliedPolicyRevisions: 'access_control',
   listAccessCoverage: 'access_control',
   readAccessPolicyRevisions: 'access_control',
   listAccessRules: 'access_control',

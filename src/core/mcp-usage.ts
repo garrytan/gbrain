@@ -22,8 +22,8 @@
  *     advisor fit finding (that would let denial traffic curate the catalog).
  *
  * Windowed on `created_at` so the query rides `idx_mcp_log_time_agent`
- * (created_at, token_name). Plain SQL through `engine.executeRaw` — works on
- * BOTH engines; never writes, so no jsonb pathway is involved.
+ * (created_at, token_name). The read is the typed member `readClientOpUsageRows` (engine-sql/source-add.ts), so it
+ * works on every engine; it never writes, so no jsonb pathway is involved.
  *
  * Scope caveat (amendment 30): usage-derived features see HTTP clients ONLY.
  * The stdio transport (local pipe, including every bootstrap/hook-lane serve)
@@ -132,23 +132,8 @@ export async function readClientOpUsage(
   if (!Number.isInteger(days) || days < 1 || days > 3650) {
     throw new Error(`readClientOpUsage: days must be an integer in [1, 3650]; got ${String(opts.days)}`);
   }
-  // Windowed on created_at (rides idx_mcp_log_time_agent). The day count is
-  // bound as a parameter and multiplied into a unit interval — portable
-  // across Postgres and PGLite, no string-splicing into the SQL.
-  const rows = await engine.executeRaw<{
-    token_name: string | null;
-    operation: string;
-    n: number | string;
-    last_seen: unknown;
-  }>(
-    `SELECT token_name, operation, count(*)::int AS n, max(created_at) AS last_seen
-       FROM mcp_request_log
-      WHERE created_at > now() - ($1::int * interval '1 day')
-        AND token_name IS NOT NULL
-        AND status IN ('success', 'success_with_warnings', 'accepted_pending')
-      GROUP BY token_name, operation`,
-    [days],
-  );
+  // Windowed on created_at (rides idx_mcp_log_time_agent); the statement is engine-sql/source-add.ts CLIENT_OP_USAGE_SQL.
+  const rows = await engine.readClientOpUsageRows(days);
 
   const byClient = new Map<string, { ops: Map<string, number>; total: number; lastSeen: string }>();
   for (const row of rows) {

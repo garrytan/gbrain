@@ -41,6 +41,10 @@ const EXEMPT_FILES: Record<string, string> = {
   'fragment.ts': 'the renderer itself: it writes the $n placeholders and splices trustedSql text by design',
   'retention-purge.ts': 'static statement table intentionally preserves the positional SQL sent by purge callers; no dynamic request text is spliced',
   'stale-origin-release.ts': 'static statement intentionally preserves the positional SQL sent by the origin-park caller; no dynamic request text is spliced',
+  'cross-entity-duplicate.ts': 'the exact candidate read intentionally preserves the positional SQL facts/cross-entity-duplicate.ts sent (byte-identical, pinned by test/cross-entity-duplicate-sql-pin.test.ts); every value is a bound parameter and only module-constant fragments and SQL builders are spliced',
+  'embedding-readiness-reads.ts': 'the embed --stale readiness reads intentionally preserve the positional SQL embedding-readiness.ts sent (byte-identical, pinned by test/embed-stale-reads-sql-pin.test.ts); every value is a bound parameter and only module constants and the quoted active vector column are spliced',
+  'sweep-reads.ts': 'the maintenance sweep reads intentionally preserve the positional SQL sweep.ts and link-reconciliation.ts sent, including the per-chunk IN list of listPageRefsForSlugs (byte-identical, pinned by test/c1-carry-sweep-reads-sql-pin.test.ts); every value is a bound parameter and only the generated $n placeholders are spliced',
+  'projection-queue.ts': 'the two queue selections intentionally preserve the positional SQL their callers sent (byte-identical, pinned by test/engine-parity/c1-carry-projection-queue-reads.test.ts); every value is a bound parameter and only module-constant fragments are spliced',
 };
 
 const CONSTANT_ALLOWLIST: Record<string, string> = {

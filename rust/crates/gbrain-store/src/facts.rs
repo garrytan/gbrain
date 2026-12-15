@@ -55,6 +55,7 @@ mod collapse;
 pub mod contest;
 pub mod conversation;
 pub mod conversation_reads;
+pub mod cross_entity;
 pub mod cycle;
 pub mod cycle_fence;
 pub mod doctor;

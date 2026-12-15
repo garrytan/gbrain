@@ -22,9 +22,6 @@ parityTest('buffered access reads use raw SQL on SQL engines and typed members o
   try {
     recordAccessRead(engine, { member: 'alice-example', audience: null, operation: 'search', transport: 'stdio', result_code: 'ok', page_ids: [] });
     await flushAccessReadLog();
-    // Typed empty insert and repeated retention preserve the buffered caller's successful result on every arm.
-    await strict(() => engine.insertAccessReadLogRows([]));
-    await strict(() => engine.pruneAccessReadLogRows(365, 1));
     expect(droppedAccessReads()).toBe(0);
     await strict(() => pruneAccessReadLog(engine, 365, 1));
     // coverage.test requires a nonempty declaration on each case. These disjoint direct calls back it on every arm.
@@ -50,7 +47,7 @@ parityTest('buffered access reads use raw SQL on SQL engines and typed members o
   } finally { __resetAccessReadLogForTests(); }
 });
 
-parityTest('mention recount is conditional and covers current and outdated status rows', { methods: ['readMentionIndexStatus', 'recountMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped'] }, async (engine, backend) => {
+parityTest('mention recount is conditional and covers current and outdated status rows', { methods: ['readMentionIndexStatus', 'recountMentionIndexStatus', 'countMentionDueSince', 'countPagesDueForMentions'] }, async (engine, backend) => {
   await engine.putPage('notes/recount-example', { type: 'note', title: 'Recount example', compiled_truth: 'Pending scan.', timeline: '', frontmatter: {} });
   if (backend === 'rust') {
     const brain = (await (engine as RustEngine).storeFor('readMentionIndexStatus')).brain;
@@ -58,15 +55,16 @@ parityTest('mention recount is conditional and covers current and outdated statu
   } else await engine.executeRaw("INSERT INTO mention_index_status(source_id,state,pending,policy_fingerprint) VALUES ('default','complete',0,'policy;v0.0')");
   const coverage = await strict(() => readMentionCoverage(engine, ['default']));
   expect(coverage.pending_pages).toBe(1);
-  expect((await strict(() => readMentionCoverage(engine, ['default']))).pending_pages).toBe(1);
+  // 2c-4: main's bounded over-count (pass.ts MENTION_COUNT_MARGIN_SECONDS, limit a): the recount saved counted_at less the margin, so the page written just before it is counted twice.
+  expect((await strict(() => readMentionCoverage(engine, ['default']))).pending_pages).toBe(2);
   let rows = await strict(() => engine.readMentionIndexStatus(['default']));
   expect(rows[0]!.policy_fingerprint).toBe(`policy;${INDEX_VERSION_STAMP}`);
-  await strict(() => engine.recountMentionIndexStatus({ sourceId: 'default', pending: 99, fingerprint: 'wrong', expectedFingerprint: 'wrong-old' }));
+  await strict(() => engine.recountMentionIndexStatus('default', { pending: 99, fingerprint: 'wrong', expectedFingerprint: 'wrong-old' }));
   rows = await strict(() => engine.readMentionIndexStatus(['default']));
   expect(rows[0]!.pending).toBe(1);
   const since = await strict(() => engine.countMentionDueSince('default', '-infinity', MENTION_EXTRACTOR_VERSION));
   expect(since).toBe(1);
-  expect(await strict(() => engine.countIndexDuePagesTyped('default', ['person'], MENTION_EXTRACTOR_VERSION, ALIAS_DERIVATION_VERSION))).toBe(1);
+  expect(await strict(() => engine.countPagesDueForMentions({ sourceId: 'default', mentionVersion: MENTION_EXTRACTOR_VERSION, aliases: { types: ['person'], version: ALIAS_DERIVATION_VERSION } }))).toBe(1);
   return { pending: rows[0]!.pending, state: rows[0]!.state, fingerprint: rows[0]!.policy_fingerprint, since };
 });
 parityTest('access retention keeps newest ids and removes old rows without losing current reads', { methods: ['insertAccessReadLogRows', 'pruneAccessReadLogRows'] }, async (engine, backend) => {

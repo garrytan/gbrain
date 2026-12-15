@@ -64,10 +64,29 @@ export function toPutPage<T extends object>(page: T): T {
   return { ...rest, emotional_weight: undefined } as T;
 }
 
+/**
+ * The key order of PGLite's `rowToPage` (src/core/utils.ts). `get --json` prints the page object as is, so a page in
+ * another key order is a byte difference. `test/rust-engine-store.test.ts` pins this list to `rowToPage`.
+ */
+const ROW_TO_PAGE_KEY_ORDER = [
+  'id', 'slug', 'type', 'title', 'compiled_truth', 'timeline', 'frontmatter', 'content_hash', 'body_storage', 'body_bytes',
+  'source_path', 'knowledge_revision', 'text_projection_revision', 'emotional_weight', 'created_at', 'updated_at',
+  'updated_at_iso', 'deleted_at', 'effective_date', 'effective_date_source', 'import_filename', 'salience_touched_at',
+  'source_kind', 'source_uri', 'withheld_source_path', 'ingested_via', 'ingested_at', 'contextual_retrieval_mode', 'source_id',
+] as const;
+
+/** `page` with the keys `rowToPage` emits first, in its order; any other key follows in the order it had. */
+function inRowToPageOrder(page: Row): Row {
+  const out: Row = {};
+  for (const key of ROW_TO_PAGE_KEY_ORDER) if (key in page) out[key] = page[key];
+  for (const [key, value] of Object.entries(page)) if (!(key in out)) out[key] = value;
+  return out;
+}
+
 /** The page `getPage` and `readPageSnapshot` return: PGLite's row has the defaulted columns and no `updated_at_iso`. */
 export function toGetPage<T extends object>(page: T): T {
   const { updated_at_iso: _iso, ...rest } = pageDates(page as Row);
-  return guardNullBody({ ...PAGE_ROW_DEFAULTS, ...rest }) as T;
+  return guardNullBody(inRowToPageOrder({ ...PAGE_ROW_DEFAULTS, ...rest })) as T;
 }
 
 /** A row of `listPages`: the table's columns plus `updated_at_iso`. */

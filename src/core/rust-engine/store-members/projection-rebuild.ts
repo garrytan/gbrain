@@ -4,7 +4,9 @@
  * and the two writes the contextual-mode proof makes (page-state/contextual-proof.ts). Each member sends the arguments
  * of its BrainEngine member.
  *
- * The store keeps one vector column, `embedding`, so the clear refuses any other column.
+ * The safe-chunk re-seal's keep plan, stamp, queue-row delete and pending count (page-state/projections.ts) too. The store keeps
+ * one vector column, `embedding`, so a member that names a column refuses any other. The chunker version stamp is
+ * setChunkerVersion's write: the same page row (source and slug) and value.
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { KeepColumn } from '../../engine-sql/projection-rebuild.ts';
@@ -29,3 +31,13 @@ export const clearChunkEmbeddingsByIds: Member<'clearChunkEmbeddingsByIds'> = as
 export const writeChunkInputHashes: Member<'writeChunkInputHashes'> = async (brain, pageId, ids, hashes) => {
   await storeCall({ member: 'writeChunkInputHashes' }, () => brain.writeChunkInputHashes(pageId, [...ids], [...hashes]));
 };
+
+export const readChunkKeepState: Member<'readChunkKeepState'> = (brain, pageId, model, column) =>
+  storeCall({ member: 'readChunkKeepState' }, () => brain.readChunkKeepState(pageId, model, keepColumn('readChunkKeepState', column).dimensions));
+export const clearUnkeptChunkVectors: Member<'clearUnkeptChunkVectors'> = async (brain, pageId, model, column, ids) => { const { dimensions } = keepColumn('clearUnkeptChunkVectors', column);
+  await storeCall({ member: 'clearUnkeptChunkVectors' }, () => brain.clearUnkeptChunkVectors(pageId, model, dimensions, [...ids])); };
+export const countPendingTextChunks: Member<'countPendingTextChunks'> = (brain, pageId, column) => { keepColumn('countPendingTextChunks', column);
+  return storeCall({ member: 'countPendingTextChunks' }, () => brain.countPendingTextChunks(pageId)) as ReturnType<Member<'countPendingTextChunks'>>; };
+export const setProjectionChunkerVersion: Member<'setProjectionChunkerVersion'> = async (brain, sourceId, slug, version) => {
+  await storeCall({ member: 'setProjectionChunkerVersion', sourceId, slug }, () => brain.setChunkerVersion(slug, String(version), sourceId)); };
+export const deleteProjectionJob: Member<'deleteProjectionJob'> = async (brain, job) => { await storeCall({ member: 'deleteProjectionJob', slug: job.slug }, () => brain.deleteProjectionJob(job)); };

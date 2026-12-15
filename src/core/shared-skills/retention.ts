@@ -6,7 +6,7 @@ import { prunePreviewError, skillHeadFix } from './fixes.ts';
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
-import { initializeLocalPersistence, requestPrincipalForContext } from '../persistence/page-mutations.ts';
+import { initializeLocalPersistence, insertPendingLocalWriter, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { requireUuid } from '../persistence/digest.ts';
 import { skillName } from './manifest.ts';
 
@@ -168,6 +168,7 @@ export async function retainSharedSkillRevision(ctx: OperationContext, params: {
   await initializeLocalPersistence(ctx);
   const principal = await requestPrincipalForContext(ctx);
   return ctx.engine.transaction(async tx => {
+    await insertPendingLocalWriter({ ...ctx, engine: tx });
     await tx.executeRaw('SELECT singleton FROM shared_skill_state WHERE singleton=1 FOR UPDATE');
     const existing = await tx.executeRaw(`SELECT revision FROM shared_skill_revisions
       WHERE source_id=$1 AND source_incarnation=$2::uuid AND pack_id=$3 AND name=$4 AND revision=$5::uuid FOR KEY SHARE`, [sourceId, incarnation, pack, name, revision]);

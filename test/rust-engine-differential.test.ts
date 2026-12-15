@@ -345,12 +345,40 @@ const scenarios: Scenario[] = [
   },
 
   // 10. listColumnsOnly
+  // The list columns are PGLite's projection (engine-sql/pages.ts listPages): no body, timeline or frontmatter, and the
+  // keys in rowToPage's order, so each row's key list is compared as well as its values.
   {
     name: 'listPages with listColumnsOnly',
-    expect: 'refused',
+    expect: 'equal',
     run: async ({ engine }) => {
       await engine.putPage('cols/page', NOTE);
-      return engine.listPages({ slugPrefix: 'cols/', listColumnsOnly: true } as never);
+      await engine.putPage('cols/dated', { ...NOTE, type: 'meeting', title: 'Dated', frontmatter: { date: '2026-03-02', tags: ['x'] } });
+      await engine.addTag('cols/dated', 'kept');
+      await engine.putPage('cols/gone', { ...NOTE, title: 'Gone' });
+      await engine.softDeletePage('cols/gone');
+      const lists = {
+        all: await engine.listPages({ slugPrefix: 'cols/', listColumnsOnly: true, sort: 'slug' } as never),
+        deleted: await engine.listPages({ slugPrefix: 'cols/', listColumnsOnly: true, includeDeleted: true, sort: 'slug' } as never),
+        typed: await engine.listPages({ type: 'meeting', listColumnsOnly: true } as never),
+        tagged: await engine.listPages({ tag: 'kept', listColumnsOnly: true, limit: 1 } as never),
+      };
+      return { lists, keys: Object.fromEntries(Object.entries(lists).map(([k, rows]) => [k, rows.map((row) => Object.keys(row))])) };
+    },
+  },
+
+  // 10b. page refs by id (search/transcript-quote.ts, ops/chunks.ts): deleted pages answer, unknown ids answer nothing,
+  // and a repeated id answers once, in id order.
+  {
+    name: 'listPageRefsByIds answers source, slug and type by id',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const kept = await engine.putPage('refs/kept', { ...NOTE, type: 'meeting' });
+      const work = await engine.putPage('refs/work', NOTE, { sourceId: 'work' });
+      const gone = await engine.putPage('refs/gone', NOTE);
+      await engine.softDeletePage('refs/gone');
+      const ids = [Number(gone.id), Number(kept.id), Number(work.id), Number(kept.id), 987654321];
+      const refs = await engine.listPageRefsByIds(ids);
+      return { refs: refs.map((r) => ({ ...r, id: ids.indexOf(r.id) })), keys: refs.map((r) => Object.keys(r)), empty: await engine.listPageRefsByIds([]) };
     },
   },
 

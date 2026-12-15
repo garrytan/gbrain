@@ -7,6 +7,7 @@ import { sourceOriginScope } from '../../persistence/origin-guard.ts';
 import { isRevisionRejection, mapStoreError } from '../store-errors.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
+import { rowToPage } from '../../utils.ts';
 import { PAGE_ROWS_CALLER, callerTiers, refuseUnmodelledLineage, storePagePolicy } from './private-provenance.ts';
 
 const READ_SCOPE = ['sourceId', 'sourceIds', 'includeDeleted'] as const;
@@ -98,16 +99,31 @@ export const restorePage: StoreMember<[slug: string, opts?: { sourceId?: string 
 const LIST_FILTERS = ['type', 'tag', 'limit', 'offset', 'updated_after', 'updatedAfterKeyset', 'slugAfter', 'slugPrefix',
   'excludeSlugPrefixes', 'includeDeleted', 'sort', 'sourceId', 'sourceIds'] as const;
 
+/** The columns PGLite's `listColumnsOnly` SELECT names (engine-sql/pages.ts listPages), in its order. */
+const LIST_COLUMNS = ['id', 'source_id', 'slug', 'type', 'page_kind', 'title', 'created_at', 'updated_at', 'deleted_at',
+  'effective_date', 'effective_date_source'] as const;
+
+/**
+ * `listColumnsOnly` is PGLite's list projection: the columns above, an empty body, timeline and frontmatter, and
+ * `updated_at_iso`, mapped by `rowToPage`. The store's full row is cut to the same columns and mapped by the same
+ * `rowToPage`, so the keys and values match. A segmented page needs `body_bytes`, which the store does not send, so a
+ * list that holds one refuses.
+ */
+function toListColumnsPage(page: Record<string, unknown>): Page {
+  if (page.compiled_truth === null || page.timeline === null) refuseMember('listPages', 'listColumnsOnly on a segmented page: the store does not send body_bytes');
+  return rowToPage({ ...Object.fromEntries(LIST_COLUMNS.map((column) => [column, page[column]])), body_storage: 'inline',
+    compiled_truth: '', timeline: '', frontmatter: {}, updated_at_iso: page.updated_at_iso });
+}
+
 export const listPages: StoreMember<[filters?: PageFilters], Page[]> = async (brain, filters) => {
-  // `listColumnsOnly` blanks the body and timeline in PGLite's rows, which the store does not do, so it refuses.
   // `excludePrivate` is the page policy of engine-sql/pages.ts (`privatePagesFilterForCaller('p')`); a caller whose
   // policy is wider than the store's refuses (private-provenance.ts).
-  const options = takeOptions('listPages', filters, LIST_FILTERS, ['excludePrivate', ...UNREAD_POLICY_KEYS]);
+  const options = takeOptions('listPages', filters, LIST_FILTERS, ['excludePrivate', 'listColumnsOnly', ...UNREAD_POLICY_KEYS]);
   const excludePrivate = await storePagePolicy(brain, 'listPages', filters?.excludePrivate === true, await callerTiers(brain, filters?.excludePrivate, PAGE_ROWS_CALLER));
   await refuseUnmodelledLineage(brain, 'listPages', excludePrivate);
   if (excludePrivate) options.excludePrivate = excludePrivate;
   const pages: Page[] = await storeCall({ member: 'listPages' }, () => brain.listPages(options));
-  return pages.map((page) => toListPage(page));
+  return filters?.listColumnsOnly === true ? pages.map((page) => toListColumnsPage(page as unknown as Record<string, unknown>)) : pages.map((page) => toListPage(page));
 };
 
 /**

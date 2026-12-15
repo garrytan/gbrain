@@ -688,9 +688,13 @@ describe('runMaintenanceSweep — bounded link resolution (no listAllPageRefs)',
     // managed brain publishes per page through the coordinator) and the
     // maintenance principal's brain_id lookup the attributed timeline batch
     // makes (an installation with a CLI registration adds one query that
-    // verifies it, once per engine). The two persistence reads are typed
-    // engine methods; the rest are raw. No candidates ⇒ no ref-lookup query.
-    const reads = ['executeRaw', 'readManagedModeRows', 'readPersistenceBrainId'];
+    // verifies it, once per engine). All four are typed engine methods; any
+    // raw read or sweep read beyond them would raise the count. No candidates
+    // ⇒ no ref-lookup query (listPageRefsForSlugs).
+    const reads = [
+      'executeRaw', 'listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs',
+      'readManagedModeRows', 'readPersistenceBrainId',
+    ];
     expect(log.filter((m) => reads.includes(m)).length).toBe(4);
   });
 });

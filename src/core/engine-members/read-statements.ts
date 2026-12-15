@@ -38,6 +38,7 @@ import type { PageKeyRef } from '../engine-sql/trust-tier-reads.ts';
 import type { ExtractReceiptSlot, ExtractRollupDelta } from '../engine-sql/extract-bookkeeping.ts';
 import type { ExtractionLagCounts, ExtractionLagQuery } from '../engine-sql/entity-reads.ts';
 import type { ExtractionPendingRow } from '../engine-sql/cli-reads-ops.ts';
+import type * as SweepReadsSql from '../engine-sql/sweep-reads.ts';
 
 export interface ReadStatementMembers {
   /** The text chunk a get_page window centers on, at the page's live generation. */
@@ -147,6 +148,7 @@ export interface ReadStatementMembers {
   rankEntities(opts: RankEntitiesStatementOpts, timeoutMs: number): Promise<RankEntityRow[]>;
   /** rank_entities' remote coverage of one source: whether a readable page still owes link extraction or (with mention types) a mention pass. */
   readRankCoverage(opts: RankCoverageStatementOpts, timeoutMs: number): Promise<RankCoverageRow>;
+  countEmbeddingHeldPages(scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null>;
   countPendingProjectionPages(scope: ProjectionReadinessScope, relevance: CoverageRelevance): Promise<ScopedCount | null>;
   projectionRebuildProgress(scope: ProjectionReadinessScope): Promise<ProjectionRebuildProgress | null>;
   readProjectionReadinessGeneration(): Promise<string | null>;
@@ -227,4 +229,13 @@ export interface ReadStatementMembers {
   readExtractionLagCounts(q: ExtractionLagQuery): Promise<ExtractionLagCounts | undefined>;
   /** The unverified auto-extracted pages waiting for review, newest first (`excludePrivate` adds the caller's page policy; SQL in engine-sql/cli-reads-ops.ts). */
   listExtractionPendingPages(opts: { sourceIds?: string[]; sourceId?: string; excludePrivate?: boolean; limit: number; offset: number }): Promise<ExtractionPendingRow[]>;
+  // The maintenance sweep's page reads (engine-sql/sweep-reads.ts; master text pinned by test/c1-carry-sweep-reads-sql-pin.test.ts).
+  /** Of the newest `scanCap` recent live pages of the source, the slugs of the fenced ones, newest first, at most `limit`. */
+  listFactsFencePages(q: SweepReadsSql.FactsFencePagesQuery): Promise<string[]>;
+  /** The recent link-stale live pages of the source, less `exclude`, newest first, at most `limit`, with the kind of their source. */
+  listSweepStalePages(q: SweepReadsSql.SweepStalePagesQuery): Promise<SweepReadsSql.SweepStalePageRow[]>;
+  /** Of the sweep's deferred segmented `slugs`, those still recent and stale. */
+  listSweepDeferredPages(q: SweepReadsSql.SweepDeferredPagesQuery): Promise<SweepReadsSql.SweepDeferredPageRow[]>;
+  /** The live pages of any source whose slug is in `slugs` (the links pass's refs), 200 slugs to a statement, in no set order. */
+  listPageRefsForSlugs(slugs: readonly string[]): Promise<SweepReadsSql.SweepPageRefRow[]>;
 }

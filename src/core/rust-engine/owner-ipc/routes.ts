@@ -59,7 +59,7 @@ export const OWNER_IPC_CALLBACK_KEYS: ReadonlySet<string> = new Set([
  */
 export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent', 'countPageChunks',
-  'countPendingProjectionPages', 'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countStaleChunks', 'countStaleFrontmatterKeyPages',
+  'countEmbeddingHeldPages', 'countPendingProjectionPages', 'countKeywordPages', 'countOnboardSignal', 'countPagesBy', 'countStaleChunks', 'countStaleFrontmatterKeyPages',
   'countStalePagesForExtraction', 'countStaleTakes', 'countUnconsolidatedFacts', 'discoverOntologyDimensions',
   'findAnomalies', 'findByTitleFuzzy', 'findCandidateDuplicates', 'findDuplicatePage', 'findDuplicatePages',
   'findOntologyConflicts', 'findOrphanPages', 'findPages', 'findTrajectory', 'generatedPagesIn',
@@ -95,7 +95,8 @@ export const OWNER_IPC_REMOTE_READS: ReadonlySet<string> = new Set([
   'readLiveMember',
   'findPagesByTitles', 'listWantedPages', 'scanExactBatch', 'readExactSnippetChunks', 'listExactRescanChunks',
   'listExactIdentityCandidates', 'rankEntities', 'readRankCoverage',
-  'readPrivateOnlySlugs', 'readRetirementHop', 'readIdentitySiblingCandidates', 'readSiblingGroupRows', 'resolveFrozenHits',
+  'readPrivateOnlySlugs', 'readRetirementHop', 'readIdentitySiblingCandidates', 'readSiblingGroupRows', 'readEntityCardRows', 'countInboundLinks', 'readEntityInboundEdges', 'countWorldFacts', 'resolveFrozenHits',
+  'listNameVariantCandidates', 'listVisibleNameVariantCandidates', 'listNameVariantCardCandidates', 'readVisibleVariantPages',
   'searchKeyword', 'searchKeywordChunks', 'searchKeywordPages', 'searchTakes', 'searchTakesVector', 'searchTitles',
   'searchVector', 'slugsEndingIn', 'sumStaleChunkChars', 'supersedingPageSlugs', 'traverseGraph', 'traversePaths',
   'traversePathsDetailed',

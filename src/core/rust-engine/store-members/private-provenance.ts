@@ -442,7 +442,14 @@ export async function storeVersionPolicy(
 export async function retirementHopPolicy(brain: StoreBrain | null | undefined, privacy: RetirementPrivacy, member = 'readRetirementHop'): Promise<StorePrivacyPolicy | undefined> {
   if (privacy === 'none') return undefined;
   if (privacy === 'caller') return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), { callerReaders: true, ...(brain ? { nativeStore: await storeNativeCached(brain) } : {}) });
-  if (privacy === 'floor') return storePageTextPolicy(member, () => remoteReadFloorSql('p'), { callerReaders: true, ...(brain ? { nativeStore: await storeNativeCached(brain) } : {}) });
+  if (privacy === 'floor') {
+    // The floor lets no caller's readers, grant or folder rules count a page, and under a caller record it reads the
+    // record's coverage snapshot: match it against the floor's own rendering, then judge with the record's coverage and
+    // none of its readers, grant or rules (as part8-83.ts readSourcesNotReadable does). A labelled-only caller refuses.
+    const matched = storePageTextPolicy(member, () => remoteReadFloorSql('p'),
+      { callerReaders: true, callerRecord: true, ...(brain ? { nativeStore: await storeNativeCached(brain) } : {}) }, () => privatePagesFilterFragment('p'));
+    return 'identity' in matched ? { ...matched, identity: [], privateReadableSources: [], satisfiedRuleIds: undefined, audience: undefined } : matched;
+  }
   const text = callerAccessAllowedSql('p');
   const baseline = withoutCallerAccess(() => callerAccessAllowedSql('p'));
   if (text === baseline) return { honorAliases: false, entityPrivacy: false, ownerOnly: ownerOnlyOf(member, baseline, 'p') };

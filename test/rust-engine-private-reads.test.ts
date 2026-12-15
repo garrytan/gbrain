@@ -537,8 +537,9 @@ describe('a remote MCP read on a brain with members: a non-owner caller sees no 
         { op: 'getPage', outcome: 'capability_missing', private_read: true, reason: 'pages:folder_rules_unseeded' },
         { op: 'getPage', outcome: 'capability_missing', private_read: true, reason: 'pages:folder_rules_unseeded' },
         { op: 'getTimeline', outcome: 'capability_missing', private_read: true, reason: 'timeline:folder_rules_unseeded' },
-        // list_pages asks for list columns only (listColumnsOnly), which the store does not build yet: refused, not served.
-        { op: 'listPages', outcome: 'capability_missing', private_read: true, reason: expect.any(String) },
+        // list_pages asks for list columns only (listColumnsOnly), which the store serves; under bob's record it still
+        // refuses, by the same folder-rule reason as the page reads.
+        { op: 'listPages', outcome: 'capability_missing', private_read: true, reason: 'pages:folder_rules_unseeded' },
       ]);
       expect(rig.stoppedBy).toBeNull();
     } finally { rig.cleanup(); }
@@ -1271,7 +1272,8 @@ describe('a seeded copy reads no folder rules: the folder members and reader-onl
 test('the Rust link scope lists exactly the fields of EdgeTemporalOpts (link-validity.ts)', () => {
   const read = (path: string) => readFileSync(join(import.meta.dir, '..', path), 'utf8');
   const fields = [...read('src/core/link-validity.ts').match(/export interface EdgeTemporalOpts \{([\s\S]*?)\n\}/)![1].matchAll(/^ {2}(\w+)\?:/gm)].map(m => m[1]).sort();
-  const listed = [...read('src/core/rust-engine/store-members/links.ts').match(/const TEMPORAL_FIELDS: readonly string\[\] = \[([^\]]*)\]/)![1].matchAll(/'(\w+)'/g)].map(m => m[1]).sort();
+  // The list lives in common.ts, shared by the link and graph store members.
+  const listed = [...read('src/core/rust-engine/store-members/common.ts').match(/const TEMPORAL_FIELDS: readonly string\[\] = \[([^\]]*)\]/)![1].matchAll(/'(\w+)'/g)].map(m => m[1]).sort();
   expect(fields.length).toBeGreaterThan(0);
   expect(listed).toEqual(fields);
 });

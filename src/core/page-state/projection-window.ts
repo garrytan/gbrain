@@ -68,7 +68,7 @@ export function rememberIneligible(cursor: ProjectionScanCursor, row: { source_i
  * `params`. `high_water` (the queue's current `max(updated_at)`) rides along so
  * the caller can move the mark.
  */
-export function residentWindowCtes(cursor: ProjectionScanCursor, params: unknown[], filter = 'TRUE'): string {
+export function residentWindowCtes(cursor: Pick<ProjectionScanCursor, 'after' | 'highWater'>, params: unknown[], filter = 'TRUE'): string {
   const inc = params.push(cursor.after.source_incarnation);
   const slug = params.push(cursor.after.slug);
   const mark = params.push(cursor.highWater);

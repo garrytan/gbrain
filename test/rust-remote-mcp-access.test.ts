@@ -19,14 +19,14 @@
  *  - request-to-request revocation: a revoked token or a disabled member reads as nobody on the very next request;
  *  - the requester-scope gate (a brain that serves several people refuses a read bound to nobody before any work);
  *  - folder rules: the store's rule writes and its isFolderRestricted / readFolderAccess reads match PGLite byte
- *    for byte, and the SQL engine's remote page read narrows by the same rule.
+ *    for byte, and the remote page read narrows by the same rule on both engines.
  *
  * Product gaps found while authoring (the store refuses these with `engine_capability_missing` today; the last test
  * pins the refusals so a store that starts serving them fails loudly and gains real assertions). readPageSnapshot and
  * searchKeywordPages take `excludePrivate` and judge a caller's record; the operation bodies after them still refuse:
- *  - page and list reads refuse: the get_page op stops at its first raw-SQL statement after the snapshot, and the
- *    list_pages op at `listColumnsOnly`, which the listPages adapter refuses. The search op's keyword member
- *    (`searchKeywordPages`) serves a caller's record; the op body after it stops at its first raw-SQL statement.
+ *  - page reads serve: get_page and list_pages answer each remote caller as the SQL engine does (two tests compare
+ *    the raw answers). Keyword search serves a caller whose policy only narrows; for a caller whose member pages
+ *    widen the policy it stops at findPagesByTitles (excludePrivate), which the store refuses.
  *  - writes refuse: put_page and remember run the persistence admission path (src/core/persistence/journal.ts
  *    admitWrite), which is raw SQL the Rust engine refuses; so no remote write runs end to end on Rust yet;
  *  - an attested read's hot-memory hop (memory_recall) refuses on the same raw-SQL path (the actor resolution itself
@@ -61,6 +61,7 @@ import { dispatchToolCall, type ToolResult } from '../src/mcp/dispatch.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { chunk, installChunks } from './engine-parity/chunk-fixtures.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_TEST_RUST_ENGINE_ADDON
@@ -86,7 +87,7 @@ const GROUP_PAGE = { slug: 'notes/team-plan', canary: 'canaryrmcpgroup' };
 const PRIVATE_PAGE = { slug: 'notes/quiet-plan', canary: 'canaryrmcpquiet' };
 /** A world page in the other source. */
 const OTHER = { slug: 'notes/open-other', canary: 'canaryrmcpother' };
-/** A page under the folder rule written in the folder test. */
+/** A page under the folder rule (ruleFolder). */
 const RULED = { slug: 'partners/alice-example/plan', canary: 'canaryrmcpruled' };
 
 const MEMBERS = ['alice-example', 'bob-example', 'eve-example'] as const;
@@ -452,13 +453,25 @@ describe('remote MCP access on a Rust engine', () => {
     expect(strip(body(bound))).toEqual(strip(body(pgBound)));
   }, 120_000);
 
-  withAddon('folder rules narrow the store reads the same as the SQL engine, and the remote page read they gate still refuses on Rust', async () => {
-    // The rule: pages under partners/ read only for member:alice-example. The SQL arms write the same rows through
-    // raw SQL (test/engine-parity/harness.ts restrictFolder); the Rust arm through the store's own writes.
+  /**
+   * The folder rule, written once per file run by whichever test needs it first (each test also runs alone by name):
+   * pages under partners/ read only for member:alice-example. The SQL arm writes the rows through raw SQL
+   * (test/engine-parity/harness.ts restrictFolder) and stamps the one ruled page with its source-qualified rule id, as
+   * the apply path does; the Rust arm writes the rule through the store and writes the page again under it.
+   */
+  let folderRuled: Promise<void> | undefined;
+  const ruleFolder = () => folderRuled ??= (async () => {
     await rustStore().putAccessPolicyState(SRC_A);
     await rustStore().putAccessRule({ source_id: SRC_A, rule_id: 'remote-mcp-rule', prefix: 'partners/', readable_by: ['member:alice-example'], revision: 1 });
     await pg.executeRaw('INSERT INTO access_policy_state (source_id) VALUES ($1) ON CONFLICT (source_id) DO NOTHING', [SRC_A]);
     await pg.executeRaw(`INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision) VALUES ($1, 'remote-mcp-rule', 'partners/', ARRAY['member:alice-example'], 1)`, [SRC_A]);
+    await pg.executeRaw(`UPDATE pages SET folder_rule_ids = ARRAY[$1::text] WHERE source_id = $2 AND slug = $3`,
+      [`${SRC_A}:remote-mcp-rule`, SRC_A, RULED.slug]);
+    await putPage(rust, SRC_A, RULED.slug, 'Ruled plan', RULED.canary);
+  })();
+
+  withAddon('folder rules narrow the store reads the same as the SQL engine, and the remote page read they gate narrows the same on Rust', async () => {
+    await ruleFolder();
 
     // Typed reads, byte-identical: the prefix is restricted, everything outside it is not, and the rulebook the
     // caller's record is judged by names the same rule on both engines.
@@ -472,11 +485,7 @@ describe('remote MCP access on a Rust engine', () => {
     expect(rules(await rust.readFolderAccess(['member:bob-example']))).toEqual(rules(await pg.readFolderAccess(['member:bob-example'])));
     expect(rules(await rust.readFolderAccess(['member:bob-example']))).toEqual([]);
 
-    // The SQL engine's remote read narrows by the rule: the reader reads the page, the other member does not. The
-    // apply path stamps each ruled page with its source-qualified rule ids; the fixture stamps the one page directly
-    // (test/engine-parity/harness.ts restrictFolder writes the same rows through the store on the Rust arm).
-    await pg.executeRaw(`UPDATE pages SET folder_rule_ids = ARRAY[$1::text] WHERE source_id = $2 AND slug = $3`,
-      [`${SRC_A}:remote-mcp-rule`, SRC_A, RULED.slug]);
+    // The SQL engine's remote read narrows by the rule: the reader reads the page, the other member does not.
     const pgAlice = await call(pg, 'get_page', { slug: RULED.slug }, { transport: 'http', auth: httpAuth('pglite', 'alice') });
     expect(errored(pgAlice)).toBe(false);
     expect(text(pgAlice)).toContain(RULED.canary);
@@ -484,7 +493,6 @@ describe('remote MCP access on a Rust engine', () => {
     expect(errored(pgBob)).toBe(true);
     expect(text(pgBob)).not.toContain(RULED.canary);
 
-    await rustStore().putPage(RULED.slug, { type: 'note', title: 'Ruled plan', compiled_truth: `body of Ruled plan: ${RULED.canary}`, timeline: '' }, { sourceId: SRC_A });
     // The same three denials a timeline read makes: a page that names a reader the caller is not, a private page,
     // and a folder-ruled page all answer nothing for this member. Positive control: alice's timeline on the page
     // that names her carries the entry's canary on the SQL engine (the Rust engine's get_timeline with entries
@@ -523,28 +531,31 @@ describe('remote MCP access on a Rust engine', () => {
     // The pinned tally for the three deny reads: all three compare byte-identical (each engine's empty answer to a
     // denied page with a live entry). If the gap ever stops one, the stop moves into rustStops and this goes red.
     expect({ identical, rustStops }).toEqual({ identical: 3, rustStops: {} });
-    // The Rust store refuses the same remote read today: the snapshot itself serves (the record is judged), and the
-    // get_page op then stops at its first raw-SQL statement (the product gap in the header comment).
+    // The Rust engine's remote read narrows by the same rule: the reader reads the page, the other member is refused
+    // with the SQL engine's code. (The get_page test compares every answer byte for byte.)
     const rustRead = await call(rust, 'get_page', { slug: RULED.slug }, { transport: 'http', auth: httpAuth('rust', 'alice') });
-    expect(errored(rustRead)).toBe(true);
-    expect(codeOf(rustRead)).toBe('engine_capability_missing');
-    expect(text(rustRead)).not.toContain(RULED.canary);
+    expect(errored(rustRead)).toBe(false);
+    expect(text(rustRead)).toContain(RULED.canary);
+    const rustBob = await call(rust, 'get_page', { slug: RULED.slug }, { transport: 'http', auth: httpAuth('rust', 'bob') });
+    expect(errored(rustBob)).toBe(true);
+    expect(text(rustBob)).not.toContain(RULED.canary);
+    expect(codeOf(rustBob)).toBe(codeOf(pgBob));
   }, 120_000);
 
-  withAddon('page, search and write operations refuse on the Rust engine today (documented product gaps)', async () => {
+  withAddon('a widening caller\'s search and the write operations refuse on the Rust engine today (documented product gaps)', async () => {
     // Pinned so a store that starts serving these fails loudly and gains real allowed/denied read and write
     // assertions. The refusals are the product's own typed ones (see the header comment for the product-code origin
     // of each):
-    //  - reads: get_page stops at its first raw-SQL statement after the snapshot (which serves the caller record),
-    //    and list_pages at the listColumnsOnly option the listPages adapter refuses. The search op's keyword member
-    //    serves a caller's record (its page policy judges the caller); the op body stops at its first raw-SQL call.
+    //  - reads: get_page and list_pages serve (the next tests compare their answers with the SQL engine). Keyword search
+    //    serves a caller whose policy only narrows (bob); for a caller whose member pages widen the policy (alice) the
+    //    op stops at findPagesByTitles with excludePrivate, which the store does not serve.
     //  - writes: the persistence admission path (src/core/persistence/journal.ts) is raw SQL, which the Rust engine
     //    refuses, so put_page and remember never run end to end (remember's refusal is classified `unavailable`).
+    // The folder rule names alice, so it widens her policy; seeded here so the pin does not hang on test order.
+    await ruleFolder();
     const caller = { transport: 'http', auth: httpAuth('rust', 'bob') };
     const cases: Array<[string, Record<string, unknown>, Record<string, unknown>, string]> = [
-      ['get_page', { slug: OPEN.slug }, caller, 'engine_capability_missing'],
-      ['list_pages', { slug_prefix: 'notes/' }, caller, 'engine_capability_missing'],
-      ['search', { query: OPEN.canary, match: 'keyword', fields: 'full', limit: 10 }, caller, 'engine_capability_missing'],
+      ['search', { query: OPEN.canary, match: 'keyword', fields: 'full', limit: 10 }, { transport: 'http', auth: httpAuth('rust', 'alice') }, 'engine_capability_missing'],
       ['put_page', { slug: 'notes/written-remote', content: '---\ntype: note\ntitle: Written\n---\n\nWritten remotely.' }, caller, 'engine_capability_missing'],
       ['remember', { fact: 'Alice likes canaryrmcpfacts', provenance: 'test' }, caller, 'unavailable'],
     ];
@@ -553,5 +564,69 @@ describe('remote MCP access on a Rust engine', () => {
       expect({ op, errored: errored(out) }).toEqual({ op, errored: true });
       expect({ op, code: codeOf(out) }).toEqual({ op, code });
     }
+    // The search refusal names its member; the same search by a narrowing caller (bob) answers with the open page,
+    // as the SQL engine does. OPEN's text is installed as a sealed (searchable) projection on both engines first, so
+    // an empty answer cannot pass.
+    for (const engine of [pg, rust] as BrainEngine[]) {
+      await installChunks(engine, OPEN.slug, [chunk(0, `body of Open plan: ${OPEN.canary}`)], { sourceId: SRC_A });
+    }
+    const search = { query: OPEN.canary, match: 'keyword', fields: 'full', limit: 10 };
+    expect(text(await call(rust, 'search', search, { transport: 'http', auth: httpAuth('rust', 'alice') }))).toContain('member=findPagesByTitles');
+    const rustBob = await call(rust, 'search', search, caller);
+    const pgBob = await call(pg, 'search', search, { transport: 'http', auth: httpAuth('pglite', 'bob') });
+    expect({ rust: errored(rustBob), pg: errored(pgBob) }).toEqual({ rust: false, pg: false });
+    const slugs = (out: ToolResult) => [...new Set([...text(out).matchAll(/"slug":\s*"([^"]+)"/g)].map((m) => m[1]))].sort();
+    expect(slugs(pgBob)).toEqual([OPEN.slug]);
+    expect(slugs(rustBob)).toEqual(slugs(pgBob));
+    expect(text(rustBob)).toContain(OPEN.canary);
+  }, 120_000);
+
+  withAddon('get_page answers each remote caller as the SQL engine does: the same page or the same refusal, same keys in the same order', async () => {
+    await ruleFolder();
+    // Every page this file seeds, read by alice and by bob. Each answer, allowed or denied, compares with the SQL
+    // engine's as raw JSON with every key in its order; only each engine's own timestamp digits, row ids and revision uuids
+    // (a random id per write) go.
+    const view = (out: ToolResult) => out.content.map((c) => c.text).join('\n')
+      .replace(/("(?:updated_at|updated_at_iso|created_at|effective_date)":\s*")([^"]*)"/g, (_m, head: string, ts: string) => `${head}${ts.replace(/\d/g, 'd')}"`)
+      .replace(/("(?:id|page_id)":\s*)\d+/g, '$1<id>')
+      .replace(/("(?:revision|knowledge_revision|text_projection_revision)":\s*")[0-9a-f-]{36}"/g, '$1<uuid>"');
+    const read: Record<string, string[]> = { alice: [], bob: [] };
+    for (const who of ['alice', 'bob'] as const) {
+      for (const page of [OPEN, GROUP_PAGE, ALICE_PAGE, PRIVATE_PAGE, RULED]) {
+        const rustOut = await call(rust, 'get_page', { slug: page.slug }, { transport: 'http', auth: httpAuth('rust', who) });
+        const pgOut = await call(pg, 'get_page', { slug: page.slug }, { transport: 'http', auth: httpAuth('pglite', who) });
+        expect({ who, slug: page.slug, rust: errored(rustOut) }).toEqual({ who, slug: page.slug, rust: errored(pgOut) });
+        expect({ who, slug: page.slug, rust: view(rustOut) }).toEqual({ who, slug: page.slug, rust: view(pgOut) });
+        if (text(rustOut).includes(page.canary)) read[who]!.push(page.slug);
+      }
+    }
+    // Bob is denied Alice's page (readable_by), the private page and the folder-ruled page; Alice reads her own page
+    // and the page her folder rule grants. Both read the open page.
+    expect(read.bob).toContain(OPEN.slug);
+    for (const denied of [ALICE_PAGE, PRIVATE_PAGE, RULED]) expect(read.bob).not.toContain(denied.slug);
+    expect(read.alice).toEqual(expect.arrayContaining([OPEN.slug, ALICE_PAGE.slug, RULED.slug]));
+  }, 120_000);
+
+  withAddon('list_pages answers each remote caller as the SQL engine does: same pages, same keys in the same order', async () => {
+    // The listColumnsOnly projection (store-members/pages.ts) feeds list_pages; the caller's page policy still narrows it.
+    const seen: Record<string, string[]> = {};
+    for (const who of ['alice', 'bob'] as const) {
+      const rustOut = await call(rust, 'list_pages', { slug_prefix: 'notes/' }, { transport: 'http', auth: httpAuth('rust', who) });
+      const pgOut = await call(pg, 'list_pages', { slug_prefix: 'notes/' }, { transport: 'http', auth: httpAuth('pglite', who) });
+      expect({ who, rust: errored(rustOut), pg: errored(pgOut) }).toEqual({ who, rust: false, pg: false });
+      // JSON.stringify keeps every key in its order, so a missing, extra or reordered key fails here, not only a different
+      // value. Each engine stamps its own write time (PGLite's clock ticks in milliseconds) and numbers its own rows, so
+      // only the digits of a timestamp string and of a row id go; the timestamp's spelling and every key stay.
+      const view = (out: ToolResult) => JSON.stringify(body(out))
+        .replace(/("(?:updated_at|updated_at_iso|created_at)":")([^"]*)"/g, (_m, head: string, ts: string) => `${head}${ts.replace(/\d/g, 'd')}"`)
+        .replace(/("id":)\d+/g, '$1<id>');
+      expect(view(rustOut)).toBe(view(pgOut));
+      seen[who] = (JSON.stringify(body(rustOut)).match(/notes\/[a-z-]+/g) ?? []).sort();
+    }
+    // Bob is denied Alice's page (readable_by) and the private page; Alice reads her own page.
+    expect(seen.bob).toContain(OPEN.slug);
+    expect(seen.bob).not.toContain(ALICE_PAGE.slug);
+    expect(seen.bob).not.toContain(PRIVATE_PAGE.slug);
+    expect(seen.alice).toContain(ALICE_PAGE.slug);
   }, 120_000);
 });

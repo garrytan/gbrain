@@ -81,6 +81,25 @@ impl Brain {
         self.run(env, move |s| s.revoke_local_writer(&id))
     }
 
+    /// `rotateLocalWriter(oldId, oldCredentialHash, next)`: `true` when `next` replaced the old
+    /// registration, `false` (nothing written) when the old one holds another lane or credential.
+    #[napi]
+    pub fn rotate_local_writer<'env>(
+        &self,
+        env: &'env Env,
+        old_id: String,
+        old_credential_hash: String,
+        next: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.rotate_local_writer(
+                &old_id,
+                &old_credential_hash,
+                &required(next, "rotateLocalWriter next")?,
+            )
+        })
+    }
+
     /// `admitWrite(admission, limits?)`: the stored `WriteRequest`, state `queued` when new.
     #[napi]
     pub fn admit_write<'env>(

@@ -161,8 +161,8 @@ function upgradedAcrossRelease(): boolean {
 
 async function brainCreatedBefore(engine: BrainEngine, cutoffMs: number): Promise<boolean> {
   try {
-    const rows = await engine.executeRaw<{ at: string | Date | null }>(`SELECT MIN(created_at) AS at FROM sources`);
-    const at = rows[0]?.at;
+    const at = engine.kind !== 'rust' ? (await engine.executeRaw<{ at: string | Date | null }>(`SELECT MIN(created_at) AS at FROM sources`))[0]?.at
+      : (await engine.listSourceRecords()).map(r => new Date(r.created_at)).sort((a, b) => a.getTime() - b.getTime())[0]; // Rust has no raw SQL: its oldest source record, archived included
     if (at === null || at === undefined) return false;
     const ms = new Date(at).getTime();
     return Number.isFinite(ms) && ms < cutoffMs;
