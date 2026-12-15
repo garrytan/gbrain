@@ -126,25 +126,7 @@ export async function countMentionDuePages(engine: Pick<BrainEngine, 'countPages
   return engine.countPagesDueForMentions({ sourceId: sourceId ?? null, mentionVersion: MENTION_EXTRACTOR_VERSION });
 }
 
-/**
- * How far before its count's own statement time a status row saves `counted_at` (seconds). Coverage adds the due
- * pages written at or after `counted_at` to the saved count. A page written between the count and the status
- * write is always added, margin or not (`counted_at` is never later than the count). The margin also reaches a
- * page whose write transaction began before the count and committed after it: `updated_at` is `now()`, the start
- * of the writing transaction, and the count's snapshot cannot see that transaction. put_page and import write a
- * page in one short transaction, so 5 seconds covers a write transaction that was open for up to 5 seconds
- * across the count.
- * Two limits, both bounded:
- * (a) Over-count: a due page written in the 5 seconds before the count that the saved count already holds is
- *     counted twice (in `pending` and again as written since `counted_at`) until the next pass scans it.
- * (b) Long-transaction miss: a page whose write transaction was open for more than 5 seconds across the count
- *     is not added by coverage. The page is not lost: the next mention pass's full count (no `updated_at`
- *     filter) finds it by its state. On a healthy or idle brain autopilot reaches that pass in about 70 minutes
- *     at most (a full cycle's drain, every 60 minutes, and a two-interval sleep), and while the active schema
- *     pack is unavailable, until that is fixed (docs/architecture/key-files/entity-recall.md).
- * The Rust store's `MENTION_COUNT_MARGIN_US` (mention_state.rs) holds the same value.
- * Defined in `engine-sql/mention-pass.ts`, where the status write applies it.
- */
+/** Main's count margin (engine-sql/mention-pass.ts): a page written in it may count twice until the next pass. */
 export { MENTION_COUNT_MARGIN_SECONDS } from '../engine-sql/mention-pass.ts';
 
 /** The index-due count and the time of the statement that took it (microsecond text), for the status row's `counted_at`. */
