@@ -1,45 +1,14 @@
-import type { StoreBrain } from '../store.ts';
 import {withDates} from '../store-codec.ts';
 const FACT_DATES=['valid_from','valid_until','expired_at','consolidated_at','embedded_at','created_at'] as const;
 const withVector=(row:Row):Row=>Array.isArray(row.embedding)?{...row,embedding:new Float32Array(row.embedding as number[])}:row;
 import type {BrainEngine} from '../../engine.ts';
-import type {FactPoolScope,FactPoolFilters} from '../../engine-sql/facts-trust.ts';
-import {escapeLikePattern} from '../../cjk.ts';
 import {SCOPED_SLOT_BASES} from '../../facts/slots.ts';
 import {UNSLOTTED_TRANSITION_STEMS,unslottedTransitionBounds} from '../../engine-sql/facts-recall.ts';
-import {privateProvenanceFilterUnderPolicy} from '../../search/private-visibility.ts';
-import {factVisibilitySql} from '../../access/member-facts.ts';
-import {refuseUnmodelledLineage,storePrivacyPolicy} from './private-provenance.ts';
+import {refuseUnmodelledLineage} from './private-provenance.ts';
+import {poolArgs} from './fact-pool.ts';
 import {refuseMember,storeCall,type StoreMember} from './common.ts';
 type Member<K extends keyof BrainEngine>=BrainEngine[K] extends (...args:infer A)=>Promise<infer R>?StoreMember<A,R>:never;
 type Row=Record<string,unknown>;
-async function poolArgs(brain: StoreBrain, member: string, scope: FactPoolScope, filters: FactPoolFilters | undefined): Promise<Row> {
-  // A world-only pool is served when the caller's fact visibility is the plain world rule. SQL widens it per row for
-  // the caller's member page and private-facts grant; the store has no widening rule yet (trunk storeVisibility is not
-  // ported), so a widened caller refuses by name instead of reading the narrower world rows.
-  if (scope.worldOnly) {
-    if (factVisibilitySql('facts', ['world']) !== "facts.visibility IN ('world')") {
-      refuseMember(member, 'visibility widened by member pages or grants');
-    }
-  }
-  const widen=undefined;
-  const grep = filters?.grep?.trim();
-  const excludePrivate = await storePrivacyPolicy(brain, member, scope.excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true });
-  return {
-    sourceIds: [...new Set(Array.isArray(scope.sourceIds) ? scope.sourceIds : [scope.sourceId ?? 'default'])],
-    worldOnly: scope.worldOnly,
-    ...(widen ? { widen } : {}),
-    // A caller with a reader identity and a private-readable grant is served (`callerReaders`).
-    excludePrivate,
-    minTrust: scope.minTrust || null,
-    suppressFlagged: scope.suppressFlagged === true,
-    ...(filters?.entities ? { entities: filters.entities.map(e => ({ sourceId: e.sourceId, slug: e.slug })) } : {}),
-    ...(filters?.sessionId ? { sessionId: filters.sessionId } : {}),
-    ...(filters?.since ? { since: filters.since.toISOString(), ...(filters.includeUndated ? { includeUndated: true } : {}) } : {}),
-    ...(grep ? { grep: `%${escapeLikePattern(grep)}%` } : {}),
-    includeExpired: filters?.includeExpired === true,
-  };
-}
 export const readFactsEmbeddingColumn: Member<'readFactsEmbeddingColumn'> = async brain =>
   storeCall({ member: 'readFactsEmbeddingColumn' }, () => brain.readFactsEmbeddingColumn());
 

@@ -883,7 +883,7 @@ oauthClientLive	client_lifetime_direct	yes	2	no	yes	yes	serves
 replaceAccessInvalidCoverage	access_policy_mutations_direct	yes	2	no	yes	yes	serves
 finishAccessRestamp	access_policy_mutations_direct	yes	12	no	yes	yes	serves
 restampAccessWindow	access_policy_mutations_direct	yes	1	no	yes	yes	serves
-applyAccessRuleChanges	access_policy_mutations_direct	yes	17	no	yes	yes	serves
+applyAccessRuleChanges	access_policy_mutations_direct	yes	19	no	yes	yes	serves
 approveAccessPolicyRevision	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 markAccessRevisionsApplied	access_policy_revisions_direct	yes	1	no	yes	yes	serves
 insertAccessPolicyRevision	access_policy_revisions_direct	yes	2	no	yes	yes	serves
@@ -919,9 +919,9 @@ deleteOauthClientTokens	oauth_revokes_direct	yes	1	no	yes	yes	serves
 deleteOauthClientCodes	oauth_revokes_direct	yes	1	no	yes	yes	serves
 issueOauthTokens	issue_tokens_direct	yes	6	no	yes	yes	serves
 matchSavedFacts	saved_match_direct	yes	8	no	yes	yes	serves
-countUncomparableFacts	uncomparable_facts_direct	yes	2	no	yes	yes	serves
+countUncomparableFacts	uncomparable_facts_direct	yes	4	no	yes	yes	serves
 readLinkRelationshipEvidence	link_evidence_direct	yes	4	no	yes	yes	serves
-readEntityNewestFacts	newest_facts_direct	yes	2	no	yes	yes	serves
+readEntityNewestFacts	newest_facts_direct	yes	4	no	yes	yes	serves
 listFenceFactRows	fence_facts_direct	yes	2	no	yes	yes	serves
 listQuotedTakeRows	quoted_takes_direct	yes	2	no	yes	yes	serves
 listVectorlessChunkIndexes	vectorless_chunks_direct	yes	2	no	yes	yes	serves
@@ -958,7 +958,7 @@ listAccessMemberStatuses	access_group_diagnostics_direct	yes	2	no	yes	yes	serves
 listArchivedSourceRows	source_archive_direct	yes	2	no	yes	yes	serves
 archiveSource	source_archive_direct	yes	6	no	yes	yes	serves
 countSourcePages	source_page_count_direct	yes	6	no	yes	yes	serves
-listFactsForRelevance	fact_relevance_direct	yes	6	no	yes	yes	serves
+listFactsForRelevance	fact_relevance_direct	yes	9	no	yes	yes	serves
 readPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
 listPendingPeoplePromotions	people_promotion_receipts	yes	3	no	yes	yes	serves
 insertPeoplePromotionReceipt	people_promotion_receipts	yes	3	no	yes	yes	serves
@@ -1480,7 +1480,7 @@ readValidTimeAdvisoryRow	pages	yes	3	no	yes	yes	serves
 readPageSnapshot	pages	yes	44	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	612	yes	yes	yes	serves
+putPage	pages	yes	615	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1524,7 +1524,7 @@ listAttendanceMatches	pages	yes	2	no	yes	yes	serves
 getPageSealState	pages	yes	4	no	yes	yes	serves
 refreshPageOrigin	pages	yes	2	no	yes	yes	serves
 readLivePageIdBySlug	pages	yes	1	no	yes	yes	serves
-searchKeyword	search	yes	55	yes	yes	yes	serves
+searchKeyword	search	yes	56	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	17	no	yes	yes	serves
 searchTitles	search	yes	22	yes	yes	yes	serves
@@ -1590,7 +1590,7 @@ writePageExtractionReceipt	extraction	yes	3	no	yes	yes	serves
 readExtractReceiptSlot	extraction	yes	1	no	yes	yes	serves
 readExtractReceiptSeal	extraction	yes	1	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	2	no	yes	yes	serves
-addLink	links	yes	55	yes	yes	yes	serves
+addLink	links	yes	58	yes	yes	yes	serves
 addLinksBatch	links	yes	9	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	17	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	10	no	yes	yes	serves
@@ -1606,7 +1606,7 @@ traversePathsDetailed	links	yes	4	yes	yes	yes	serves
 relationalFanout	links	yes	3	yes	yes	yes	serves
 relationalChainHop	links	yes	2	no	yes	yes	serves
 getBacklinkCounts	links	yes	8	no	yes	yes	serves
-getAdjacencyBoosts	links	yes	6	no	yes	yes	serves
+getAdjacencyBoosts	links	yes	10	no	yes	yes	serves
 getContentFlagsByPageIds	links	yes	14	no	yes	yes	serves
 getUnverifiedExtractionPageIds	links	yes	14	no	yes	yes	serves
 getPageTimestamps	links	yes	1	no	yes	yes	serves
@@ -1728,7 +1728,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	87	yes	yes	yes	serves
-insertFacts	facts	yes	108	no	yes	yes	serves
+insertFacts	facts	yes	110	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	34	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves

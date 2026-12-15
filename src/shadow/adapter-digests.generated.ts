@@ -179,6 +179,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/fact-codec.ts", "3e136ccf73f301ed51dff1b6cac49c04933faf1f046b1a4a11e1d9ecbf771a75"],
 
+  ["store-members/fact-pool.ts", "cff7c3385dc52ff86518ea7781d79685645b5773c200f5ecca7bbb5fc2592299"],
+
   ["store-members/facts-cycle.ts", "18955dd38667a5233d96589c7e98358b51c9a139a2b86de7a0e692f01998962a"],
 
   ["store-members/facts-purge.ts", "2f410c7e7373b83cce31e987f799b3168ccb2ff7eff9e2e9cbdc12e84a43c122"],
@@ -187,7 +189,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-trust-reads.ts", "99f72736a1476b555dff3e4cce08f83f13bd5069e8bf4bd7f6f6b41310f3a91a"],
 
-  ["store-members/facts-trust.ts", "26cb260a82ec416e8dfa185d57776e90ed1763ad310a2fd372f5657622758fbe"],
+  ["store-members/facts-trust.ts", "862b6131b870bb66e9339d370a6922926840aa05c8731db97a262918bbc37373"],
 
   ["store-members/facts-write-path.ts", "45b7557546ad67014dc83f45f65fa4fd64378634c8081057ebcd1f796cf51808"],
 
@@ -241,7 +243,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/link-evidence.ts", "8f4bcd8ce422bed63f67fd84625b6b19aa06ebed734758ff225f7c1160b05d1d"],
 
-  ["store-members/link-queries.ts", "544ca6ff1db67b4c26ce19ccbba5e053aadd99c7e108d40bf123bec002f5635a"],
+  ["store-members/link-queries.ts", "3e1607d82e6d6bf4944144639888011d4d406c1c14e0c9d5d97cdc8a170d348f"],
 
   ["store-members/link-temporal-producers6a.ts", "0034670cf1f1d114dc20db13c100e2d64f53e44a3c21d1b5634af2888acd9740"],
 
@@ -375,7 +377,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pg-integer.ts", "9149c94345e9162d55a4b49da0fdd3c2e92037a38c2216095c868e000cb60e2c"],
 
-  ["store-members/pool-pairs.ts", "2adad555639868d068e46f612fafe8d59d8252664c8b12d97deacba2bab77a9a"],
+  ["store-members/pool-pairs.ts", "3c69489ff63fa6ad4aa32e2a78c3e994bda2f9bcd17fd11ab52a40b1cf4b93ea"],
 
   ["store-members/private-provenance.ts", "e3a0a7cbb83ae34b6d03bf6326b2cfe19dc9efe4a6fd2516c79ba4b247b4b7d6"],
 

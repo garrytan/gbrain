@@ -14,8 +14,8 @@
  *    seeded copy (nativeStore !== true) refuses every caller policy (folder_rules_unseeded) before any marker read.
  *    The stamps fail open on a store failure but let a capability refusal through, so such a search refuses by name
  *    instead of serving results without the marks.
- *  - Gap kept out of the search cases: graph-signals.ts swallows a getAdjacencyBoosts refusal for every remote caller
- *    record on Rust (rankingScope has no `callerReaders`), so those cases pass `graph_signals: false`; reported, not fixed here.
+ *  - The search cases pass `graph_signals: false`: the adjacency boost for a remote caller is pinned on its own in
+ *    c1-caller-adjacency-boosts.test.ts.
  *  - Seam: the widened callers are built at engine level through withCallerAccess, because `gbrain access member add`
  *    and `search --as` stop on Rust at access/members.ts:124 getMember (raw SQL; `access member` is not a C1 verb, a
  *    named owner multi-user gap). The seeded-copy cases use a recording store handle. Otherwise typed members and the
