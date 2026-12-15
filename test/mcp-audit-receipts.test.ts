@@ -9,9 +9,12 @@ import {
   createNdjsonAuditWriter,
   createRelayAuditSink,
   createSqliteAuditWriter,
+  GENESIS_AUDIT_CHAIN_HASH,
   isRelayAuditToolName,
   normalizeLf,
+  readSqliteAuditRecords,
   RELAY_AUDIT_TABLE,
+  verifyAuditReceiptChain,
   type RelayAuditRecord,
   type RelayAuditWriter,
 } from '../src/mcp/audit-receipts.ts';
@@ -316,5 +319,209 @@ describe('NDJSON and SQLite trusted retrieval audit writers (GSKI-323)', () => {
       latency_ms: Number.POSITIVE_INFINITY,
     })).toBe(false);
     expect(errSink.droppedForRun('run-drop-01')).toBe(2);
+  });
+});
+
+describe('Tamper-evident audit receipt hash chaining, restart recovery, and eviction safety (B4)', () => {
+  test('chains records per run stream, verifies optional HMAC, resumes across SQLite/NDJSON restarts, and detects tampering and bad anchors', async () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, 'chain.sqlite');
+    const ndjsonPath = join(dir, 'chain.ndjson');
+    const hmacSecret = 'hmac-secret-audit-chain-test-key-32b';
+
+    const sink1 = createRelayAuditSink({
+      writer: createSqliteAuditWriter(dbPath),
+      maxBatchSize: 1,
+      flushIntervalMs: 10,
+      hmacSecret,
+    });
+    sink1.record({
+      namespace_id: 'ns1', agent_id: 'w1', worker_id: 'w1', grant_id: 'g1',
+      token_sha256: '1'.repeat(64), tool: 'get_page', outcome: 'allow', code: 'OK',
+      latency_ms: 4, run_id: 'run-chain', gbrain_source_id: 'src-a',
+    });
+    sink1.record({
+      namespace_id: 'ns1', agent_id: 'w1', worker_id: 'w1', grant_id: 'g1',
+      token_sha256: '1'.repeat(64), tool: 'search', outcome: 'allow', code: 'OK',
+      latency_ms: 5, run_id: 'run-chain', gbrain_source_id: 'src-a',
+    });
+    await sink1.close();
+
+    // Reopen fresh sink on same SQLite file: seq resumes at 3 chained to seq 2
+    const sink2 = createRelayAuditSink({
+      writer: createSqliteAuditWriter(dbPath),
+      maxBatchSize: 1,
+      flushIntervalMs: 10,
+      hmacSecret,
+    });
+    sink2.record({
+      namespace_id: 'ns1', agent_id: 'w1', worker_id: 'w1', grant_id: 'g1',
+      token_sha256: '1'.repeat(64), tool: 'query', outcome: 'allow', code: 'OK',
+      latency_ms: 6, run_id: 'run-chain', gbrain_source_id: 'src-a',
+    });
+    await sink2.close();
+
+    const rows = readSqliteAuditRecords(dbPath, { runId: 'run-chain' });
+    expect(rows).toHaveLength(3);
+    expect(rows.map(r => r.seq)).toEqual([1, 2, 3]);
+    expect(rows[0]!.prev_receipt_sha256).toBe(GENESIS_AUDIT_CHAIN_HASH);
+    expect(rows[1]!.prev_receipt_sha256).toBe(rows[0]!.receipt_sha256);
+    expect(rows[2]!.prev_receipt_sha256).toBe(rows[1]!.receipt_sha256);
+    expect(verifyAuditReceiptChain(rows, { hmacSecret }).ok).toBe(true);
+    expect(verifyAuditReceiptChain(rows, { hmacSecret: 'wrong-key' }).ok).toBe(false);
+
+    // Tampering a field fails hash verification
+    const tampered = structuredClone(rows);
+    tampered[1]!.gbrain_source_id = 'src-evil';
+    const tamVer = verifyAuditReceiptChain(tampered, { hmacSecret });
+    expect(tamVer.ok).toBe(false);
+    expect(tamVer.errors.some(e => e.reason === 'hash_mismatch')).toBe(true);
+
+    // Invalid expectedPrevHash or expectedStartSeq fails closed without throwing
+    expect(verifyAuditReceiptChain(rows, { expectedPrevHash: 'not-hex' }).ok).toBe(false);
+    expect(verifyAuditReceiptChain(rows, { expectedPrevHash: 'Z'.repeat(64) }).ok).toBe(false);
+    expect(verifyAuditReceiptChain(rows, { expectedStartSeq: 0 }).ok).toBe(false);
+    expect(verifyAuditReceiptChain([], { expectedPrevHash: 'bad' }).ok).toBe(false);
+
+    // NDJSON restart continuity
+    const nSink1 = createRelayAuditSink({ writer: createNdjsonAuditWriter(ndjsonPath), maxBatchSize: 1, flushIntervalMs: 10 });
+    nSink1.record({ namespace_id: 'ns1', agent_id: 'w1', grant_id: 'g1', token_sha256: '2'.repeat(64), tool: 'search', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-nd' });
+    await nSink1.close();
+    const nSink2 = createRelayAuditSink({ writer: createNdjsonAuditWriter(ndjsonPath), maxBatchSize: 1, flushIntervalMs: 10 });
+    nSink2.record({ namespace_id: 'ns1', agent_id: 'w1', grant_id: 'g1', token_sha256: '2'.repeat(64), tool: 'fetch', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-nd' });
+    await nSink2.close();
+    const ndRecs = readFileSync(ndjsonPath, 'utf8').trim().split('\n').map(l => JSON.parse(l) as RelayAuditRecord);
+    expect(ndRecs.map(r => r.seq)).toEqual([1, 2]);
+    expect(verifyAuditReceiptChain(ndRecs).ok).toBe(true);
+  });
+
+  test('B4: preserves hash-chain continuity across in-flight batch stream eviction at 4096+ streams (NDJSON and memory writers)', async () => {
+    const dir = makeTmpDir();
+    const file = join(dir, 'audit-inflight.ndjson');
+    const baseWriter = createNdjsonAuditWriter(file);
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const firstStartedP = new Promise<void>(r => { firstStarted = r; });
+    const firstGateP = new Promise<void>(r => { releaseFirst = r; });
+    let call = 0;
+    const delayedWriter: RelayAuditWriter = {
+      writeBatch: async (batch) => {
+        call++;
+        if (call === 1) {
+          firstStarted();
+          await firstGateP;
+        }
+        await baseWriter.writeBatch(batch);
+      },
+      lastChainTipForStream: (s) => baseWriter.lastChainTipForStream?.(s) ?? null,
+    };
+
+    const sink = createRelayAuditSink({ writer: delayedWriter, maxBatchSize: 1, maxQueueSize: 10_000, flushIntervalMs: 1 });
+    sink.record({
+      namespace_id: 'ns1', agent_id: 'a1', worker_id: 'w1', grant_id: 'g1',
+      token_sha256: '1'.repeat(64), tool: 'search', outcome: 'allow', status: 200,
+      code: 'OK', latency_ms: 1, run_id: 'run-target',
+    });
+    await firstStartedP;
+    for (let i = 0; i < 4096; i++) {
+      sink.record({
+        namespace_id: 'ns1', agent_id: 'a1', worker_id: 'w1', grant_id: 'g1',
+        token_sha256: '1'.repeat(64), tool: 'search', outcome: 'allow', status: 200,
+        code: 'OK', latency_ms: 1, run_id: `run-other-${i}`,
+      });
+    }
+    sink.record({
+      namespace_id: 'ns1', agent_id: 'a1', worker_id: 'w1', grant_id: 'g1',
+      token_sha256: '1'.repeat(64), tool: 'search', outcome: 'allow', status: 200,
+      code: 'OK', latency_ms: 1, run_id: 'run-target',
+    });
+    releaseFirst();
+    await sink.close();
+
+    const targetRecs = readFileSync(file, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(l => JSON.parse(l) as RelayAuditRecord)
+      .filter(r => r.run_id === 'run-target');
+    expect(targetRecs).toHaveLength(2);
+    expect(targetRecs.map(r => r.seq)).toEqual([1, 2]);
+    expect(verifyAuditReceiptChain(targetRecs).ok).toBe(true);
+    expect(sink.stats().dropped).toBe(0);
+
+    // Also verify post-eviction NDJSON tip recovery on run-other-0 (evicted past 4096 cap)
+    const tip0 = baseWriter.lastChainTipForStream?.('run:run-other-0');
+    expect(tip0?.seq).toBe(1);
+
+    // Memory writer without lastChainTipForStream never evicts active stream tips
+    const memRecs: RelayAuditRecord[] = [];
+    const memSink = createRelayAuditSink({
+      writer: { writeBatch: (b) => { memRecs.push(...b); } },
+      maxBatchSize: 256,
+      maxQueueSize: 10_000,
+      flushIntervalMs: 10,
+    });
+    memSink.record({
+      namespace_id: 'ns1', agent_id: 'a1', grant_id: 'g1', token_sha256: '3'.repeat(64),
+      tool: 'search', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-mem-first',
+    });
+    await memSink.flush();
+    for (let i = 0; i < 4200; i++) {
+      memSink.record({
+        namespace_id: 'ns1', agent_id: 'a1', grant_id: 'g1', token_sha256: '3'.repeat(64),
+        tool: 'search', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: `run-mem-${i}`,
+      });
+    }
+    await memSink.flush();
+    memSink.record({
+      namespace_id: 'ns1', agent_id: 'a1', grant_id: 'g1', token_sha256: '3'.repeat(64),
+      tool: 'search', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: 'run-mem-first',
+    });
+    await memSink.close();
+    const memFirst = memRecs.filter(r => r.run_id === 'run-mem-first');
+    expect(memFirst.map(r => r.seq)).toEqual([1, 2]);
+    expect(verifyAuditReceiptChain(memFirst).ok).toBe(true);
+  });
+
+  test('tracks SQLite duplicate event_id (changes===0) drops and avoids charging global __overflow__ to clean runs', async () => {
+    const dir = makeTmpDir();
+    const dbPath = join(dir, 'dup.sqlite');
+    const dropReasons: string[] = [];
+    const sink = createRelayAuditSink({
+      writer: createSqliteAuditWriter(dbPath),
+      maxBatchSize: 1,
+      flushIntervalMs: 10,
+      onDrop: (_e, reason) => { dropReasons.push(reason); },
+    });
+    const fixedEventId = 'a'.repeat(32);
+    sink.record({
+      event_id: fixedEventId, namespace_id: 'ns1', agent_id: 'w1', grant_id: 'g1',
+      token_sha256: '4'.repeat(64), tool: 'search', outcome: 'allow', code: 'OK',
+      latency_ms: 1, run_id: 'run-dup',
+    });
+    await sink.flush();
+    sink.record({
+      event_id: fixedEventId, namespace_id: 'ns1', agent_id: 'w1', grant_id: 'g1',
+      token_sha256: '4'.repeat(64), tool: 'search', outcome: 'allow', code: 'OK',
+      latency_ms: 1, run_id: 'run-dup',
+    });
+    await sink.close();
+    expect(sink.stats().written).toBe(1);
+    expect(sink.stats().dropped).toBe(1);
+    expect(sink.droppedForRun('run-dup')).toBe(1);
+    expect(dropReasons).toEqual(['duplicate']);
+
+    // Overflow Bloom: after >4096 dropped runs, unrelated clean run reports 0 while overflowed run reports >0
+    const closedSink = createRelayAuditSink({ writer: { writeBatch: () => {} } });
+    await closedSink.close();
+    for (let i = 0; i < 4100; i++) {
+      closedSink.record({
+        namespace_id: 'ns1', agent_id: 'w1', grant_id: 'g1', token_sha256: '5'.repeat(64),
+        tool: 'search', outcome: 'allow', code: 'OK', latency_ms: 1, run_id: `dropped-run-${i}`,
+      });
+    }
+    expect(closedSink.stats().dropped_by_run.__overflow__).toBe(4);
+    expect(closedSink.droppedForRun('dropped-run-4099')).toBeGreaterThan(0);
+    expect(closedSink.droppedForRun('unrelated-clean-run-xyz')).toBe(0);
   });
 });
