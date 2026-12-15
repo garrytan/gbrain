@@ -214,18 +214,21 @@ export const RARE_LEX_MAX_CANDIDATES = 6;
  * `rankOrFallbackByRarity`) for reserved tail slots of the reranker input
  * pool without voting in RRF (preserving #3617's LongMemEval guard).
  */
-export function selectRareLexRerankCandidates<R extends { slug: string; source_id?: string; keyword_relaxed?: boolean }>(args: {
+export function selectRareLexRerankCandidates<R extends { slug: string; source_id?: string; keyword_relaxed?: boolean; keyword_rarity_ranked?: boolean; keyword_probe?: boolean }>(args: {
   relaxedCandidates: readonly R[];
   existingPageKeys: ReadonlySet<string>;
   maxCandidates?: number;
 }): R[] {
   const cap = Math.max(0, args.maxCandidates ?? RARE_LEX_MAX_CANDIDATES);
   if (cap === 0 || args.relaxedCandidates.length === 0) return [];
+  const hasRarityTagged = args.relaxedCandidates.some((row) => row.keyword_relaxed === true && row.keyword_rarity_ranked === true);
   const picked: R[] = [];
   const seen = new Set(args.existingPageKeys);
   for (const row of args.relaxedCandidates) {
     if (picked.length >= cap) break;
     if (row.keyword_relaxed !== true) continue;
+    if (row.keyword_probe === true) continue;
+    if (hasRarityTagged && row.keyword_rarity_ranked !== true) continue;
     const key = `${row.source_id ?? 'default'}:${row.slug}`;
     if (seen.has(key)) continue;
     seen.add(key);

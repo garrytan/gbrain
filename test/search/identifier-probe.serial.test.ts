@@ -226,33 +226,67 @@ for (const kind of testBackends()) {
     describe('GST-6937 A2: high-DF region probe saturation guard & rank.ts:611 abstention preservation', () => {
       const REGION_Q = 'What policy applies to payments-api in sa-east-2 when zqxraresymptom occurs during failover?';
       const RARE_TARGET = 'incidents/zqxraresymptom-policy';
+      const ERROR_CODE_Q = 'What mitigation applies to ERR-BURST-429 when qzxburstnote triggers throttling?';
 
       beforeAll(async () => {
         await engine.executeRaw('DELETE FROM pages');
-        for (let i = 0; i < 60; i++) {
-          await page(
-            `logs/sa-east-2-noise-${i}`,
-            `Payments log ${i}`,
-            `Routine payments-api deployment log ${i} in sa-east-2: status ok, failover nominal.`,
-            CLOSE,
-          );
-        }
+        const rev = '00000000-0000-4000-8000-000000000001';
+        // Bulk-seed 505 high-DF sa-east-2 flood pages in 'default' (>= PROBE_SATURATION_MIN_PAGES = 500).
+        await engine.executeRaw(
+          `INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+           SELECT 'logs/sa-east-2-noise-' || i, 'default', 'note', 'Payments log ' || i,
+             'Routine payments-api deployment log ' || i || ' in sa-east-2: status ok, failover nominal.',
+             '${rev}'::uuid, '${rev}'::uuid, 4
+           FROM generate_series(1, 505) i`,
+        );
+        await engine.executeRaw(
+          `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+           SELECT p.id, 0, p.compiled_truth, 'compiled_truth'
+           FROM pages p WHERE p.slug LIKE 'logs/sa-east-2-noise-%'`,
+        );
+        await engine.executeRaw(
+          `UPDATE content_chunks SET embedding = $1::vector, model = $2, embedded_text_hash = md5(chunk_text)
+           WHERE page_id IN (SELECT id FROM pages WHERE slug LIKE 'logs/sa-east-2-noise-%' ORDER BY id LIMIT 35)`,
+          [CLOSE, MODEL],
+        );
         await page(
           RARE_TARGET,
           'Payments failover policy',
           'When zqxraresymptom occurs, switch traffic immediately using the manual override procedure.',
           FAR,
         );
-        // Cross-scope isolation fixture: 60 pages in 'other' holding 'ap-south-1', only 1 in 'default'.
-        for (let i = 0; i < 60; i++) {
-          await page(
-            `logs/other-ap-south-1-${i}`,
-            `Other region log ${i}`,
-            `Routine log ${i} in ap-south-1 for other source.`,
-            CLOSE,
-            { sourceId: 'other' },
-          );
-        }
+        // Selective ~200-page error-code fixture (pt-24 shape: < 500 threshold, MUST NOT falsely saturate).
+        await engine.executeRaw(
+          `INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+           SELECT 'logs/err-burst-429-' || i, 'default', 'note', 'Burst log ' || i,
+             'Service alert ' || i || ' for ERR-BURST-429 in ap-southeast-1.',
+             '${rev}'::uuid, '${rev}'::uuid, 4
+           FROM generate_series(1, 200) i`,
+        );
+        await engine.executeRaw(
+          `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+           SELECT p.id, 0, p.compiled_truth, 'compiled_truth'
+           FROM pages p WHERE p.slug LIKE 'logs/err-burst-429-%'`,
+        );
+        await page(
+          'incidents/qzxburstnote-runbook',
+          'Burst throttling runbook',
+          'When qzxburstnote triggers throttling, apply circuit breaker step 2.',
+          FAR,
+        );
+        // Cross-scope isolation fixture: 505 pages in 'other' holding 'ap-south-1', only 1 in 'default'.
+        await engine.executeRaw(
+          `INSERT INTO pages (slug, source_id, type, title, compiled_truth, knowledge_revision, text_projection_revision, chunker_version)
+           SELECT 'logs/other-ap-south-1-' || i, 'other', 'note', 'Other region log ' || i,
+             'Routine log ' || i || ' in ap-south-1 for other source.',
+             '${rev}'::uuid, '${rev}'::uuid, 4
+           FROM generate_series(1, 505) i`,
+        );
+        await engine.executeRaw(
+          `INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
+           SELECT p.id, 0, p.compiled_truth, 'compiled_truth'
+           FROM pages p WHERE p.slug LIKE 'logs/other-ap-south-1-%'`,
+        );
         await page(
           'incidents/default-ap-south-1-only',
           'Default ap-south-1 note',
@@ -262,7 +296,7 @@ for (const kind of testBackends()) {
         );
       }, 300_000);
 
-      test('high-DF sa-east-2 probe saturates (> limit), keeps runRelaxed rare hit at rank 1, and leaves zero untagged noise', async () => {
+      test('high-DF sa-east-2 probe saturates (>= 500), keeps runRelaxed rare hit at rank 1, and leaves zero untagged noise', async () => {
         const rows = await engine.searchKeyword(REGION_Q, { limit: 50, orFallback: true, sourceId: 'default' });
         expect(rows.length).toBeGreaterThan(0);
         expect(rows[0]?.slug).toBe(RARE_TARGET);
@@ -270,6 +304,16 @@ for (const kind of testBackends()) {
         expect((rows[0] as { keyword_rarity_ranked?: boolean }).keyword_rarity_ranked).toBe(true);
         // Zero untagged high-DF sa-east-2 rows may spoof strictKeywordCount.
         expect(rows.filter((r) => !r.keyword_relaxed).length).toBe(0);
+      });
+
+      test('selective ~200-page ERR-BURST-429 probe stays unsaturated (keyword_probe=true) and still reserves tail slots for runRelaxed', async () => {
+        const rows = await engine.searchKeyword(ERROR_CODE_Q, { limit: 50, orFallback: true, sourceId: 'default' });
+        expect(rows.length).toBe(50);
+        // Selective 200-page error-code probe is kept as unsaturated keyword_probe=true.
+        expect((rows[0] as { keyword_probe?: boolean }).keyword_probe).toBe(true);
+        expect(rows[0]?.keyword_relaxed).toBeUndefined();
+        // Tail-slot reservation still admits the rare qzxburstnote runbook from runRelaxed.
+        expect(rows.some((r) => r.slug === 'incidents/qzxburstnote-runbook' && r.keyword_relaxed === true)).toBe(true);
       });
 
       test('hybridSearch with healthy vector arm admits the rare target into rerank pool without extra orFill call', async () => {
@@ -311,7 +355,7 @@ for (const kind of testBackends()) {
         }
       });
 
-      test('saturation is scoped: 60 pages in other source do not saturate a single hit in default source', async () => {
+      test('saturation is scoped: 505 pages in other source do not saturate a single hit in default source', async () => {
         const q = 'What is the escalation note for ap-south-1 outage?';
         const rows = await engine.searchKeyword(q, { limit: 50, orFallback: true, sourceId: 'default' });
         expect(rows[0]?.slug).toBe('incidents/default-ap-south-1-only');

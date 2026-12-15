@@ -239,6 +239,31 @@ describe('GST-6937 A1 pure unit contracts (keyword-or-rarity)', () => {
     expect(picked).toContain('omicron');
   });
 
+  test('selectRareLexRerankCandidates excludes saturated keyword_probe rows and prefers keyword_rarity_ranked rows', async () => {
+    const { selectRareLexRerankCandidates } = await import('../../src/core/search/keyword-or-rarity.ts');
+    const picked = selectRareLexRerankCandidates({
+      relaxedCandidates: [
+        { slug: 'notes/rare', source_id: 'default', keyword_relaxed: true, keyword_rarity_ranked: true },
+        { slug: 'notes/high-df-relaxed', source_id: 'default', keyword_relaxed: true },
+        { slug: 'notes/saturated-probe', source_id: 'default', keyword_relaxed: true, keyword_probe: true },
+      ],
+      existingPageKeys: new Set<string>(),
+      maxCandidates: 6,
+    });
+    expect(picked.map((r) => r.slug)).toEqual(['notes/rare']);
+    // Even if rare row is already in headKeys, unranked high-DF noise and saturated probes are not admitted.
+    const alreadyInHead = selectRareLexRerankCandidates({
+      relaxedCandidates: [
+        { slug: 'notes/rare', source_id: 'default', keyword_relaxed: true, keyword_rarity_ranked: true },
+        { slug: 'notes/high-df-relaxed', source_id: 'default', keyword_relaxed: true },
+        { slug: 'notes/saturated-probe', source_id: 'default', keyword_relaxed: true, keyword_probe: true },
+      ],
+      existingPageKeys: new Set(['default:notes/rare']),
+      maxCandidates: 6,
+    });
+    expect(alreadyInHead).toEqual([]);
+  });
+
   test('title-arm RARITY_MAX_TERMS stays unchanged at 4', () => {
     expect(RARITY_MAX_TERMS).toBe(4);
   });

@@ -1690,7 +1690,7 @@ export class PGLiteEngine implements BrainEngine {
 
     const keywordSql =
       `WITH ranked AS (
-         SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY page_id ORDER BY score DESC, chunk_id ASC) AS page_rank FROM (SELECT
+         SELECT *, count(*) OVER () AS matched_pages FROM (SELECT *, row_number() OVER (PARTITION BY page_id ORDER BY score DESC, chunk_id ASC) AS page_rank FROM (SELECT
            p.slug, p.id as page_id, p.title, p.type, p.source_id,
            p.effective_date, p.effective_date_source,
            CASE WHEN NULLIF(regexp_replace(p.frontmatter->>'message_id', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') IS NOT NULL
@@ -1724,7 +1724,7 @@ export class PGLiteEngine implements BrainEngine {
     // F1): only hybridSearch's recall arm relaxes; precision consumers keep
     // the strict-AND contract. #7491: the identifier probe and the
     // relaxed-row tag (#3617 follow-up) live in search/keyword-identifier-probe.ts.
-    const run = async (matchQuery: string, rankQuery: string, limitOverride?: number) => (await this.db.query(keywordSql, params.map((v, i) => i === 0 ? matchQuery : i === 1 && limitOverride !== undefined ? Math.max(innerLimit, limitOverride) : i === 2 && limitOverride !== undefined ? limitOverride : i === rankIdx && !opts?.rankQuery ? rankQuery : v))).rows as Record<string, unknown>[];
+    const run = async (matchQuery: string, rankQuery: string) => (await this.db.query(keywordSql, params.map((v, i) => i === 0 ? matchQuery : i === rankIdx && !opts?.rankQuery ? rankQuery : v))).rows as Record<string, unknown>[];
     return keywordArmRows({ query, strict: strict as Record<string, unknown>[], orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult, runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
       runHandles: handles => keywordPagesImpl.searchHandlePages(async (read) => read(scopedRead(this.engineSql)), query, handles, opts, limit, {}),
       runRelaxed: async orQuery => rankOrFallbackByRarity({ query, rows: await run(orQuery, orQuery), limit, offset, runRare: q => run(q, orQuery),

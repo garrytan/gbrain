@@ -28,7 +28,16 @@
  */
 import type { SearchResult } from '../types.ts';
 import { queryIdentifierTokens } from './identifier-query.ts';
+import { KEYWORD_RANK_CANDIDATES } from './keyword-chunk-match.ts';
 import { RARE_LEX_MAX_CANDIDATES } from './keyword-or-rarity.ts';
+
+/** Minimum distinct visible matching pages before an identifier probe is treated as saturated (GST-6937 A2). */
+export const PROBE_SATURATION_MIN_PAGES = 500;
+
+/** Distinct visible matching page count at or above which an identifier probe is saturated. */
+export function probeSaturationThreshold(limit: number): number {
+  return Math.min(Math.max(limit * 4, PROBE_SATURATION_MIN_PAGES), KEYWORD_RANK_CANDIDATES);
+}
 import { buildOrFallbackWebsearchQuery, orFallbackTokens } from './sql-ranking.ts';
 import { slugHandles } from './keyword-handles.ts';
 import { isTimeoutError } from './hybrid/degraded.ts';
@@ -87,7 +96,7 @@ export async function keywordArmRows<R>(a: {
   limit: number;
   offset: number;
   toResult: (row: R) => SearchResult;
-  /** Runs the arm's statement for the identifier probe; `probeLimit` (`limit + 1`) detects saturation with zero extra queries. */
+  /** Runs the arm's statement for the identifier probe; Postgres/PGLite return `matched_pages` at normal `limit`, while engines without it read `probeLimit` (`probeSaturationThreshold(limit)`) with zero extra queries. */
   runProbe: (matchQuery: string, rankQuery: string, probeLimit?: number) => Promise<R[]>;
   runRelaxed: (orQuery: string) => Promise<R[]>;
   /** GBRA-108: the pages the query's slug handles name (search/keyword-handles.ts); they lead the rows, untagged. */
@@ -109,11 +118,16 @@ export async function keywordArmRows<R>(a: {
   const handles = enableProbes && a.offset === 0 && a.runHandles ? slugHandles(a.query) : null;
   const named = handles ? await a.runHandles!(handles).catch(failed<SearchResult>) : [];
   const strictRows = a.strict.map(a.toResult);
+  const saturationThreshold = probeSaturationThreshold(a.limit);
   const probeQuery = enableProbes && rankOrQuery && a.offset === 0 && strictRows.length < a.limit ? identifierProbeQuery(a.query) : null;
-  const probeRaw = probeQuery ? await a.runProbe(probeQuery, rankOrQuery!, a.limit + 1).catch(failed<R>) : [];
-  const probeSaturated = probeRaw.length > a.limit;
+  const probeRaw = probeQuery ? await a.runProbe(probeQuery, rankOrQuery!, saturationThreshold).catch(failed<R>) : [];
+  const probeMatchedPages = probeRaw.reduce(
+    (max, r) => Math.max(max, Number((r as { matched_pages?: unknown }).matched_pages ?? 0)),
+    probeRaw.length,
+  );
+  const probeSaturated = probeMatchedPages >= saturationThreshold;
   if (strictRows.length > 0 || !orQuery) {
-    const probe = probeSaturated ? [] : probeRaw.map(r => ({ ...a.toResult(r), keyword_probe: true as const }));
+    const probe = probeSaturated ? [] : probeRaw.slice(0, a.limit).map(r => ({ ...a.toResult(r), keyword_probe: true as const }));
     return appendPages(named, appendPages(strictRows, probe, a.limit), a.limit);
   }
   const relaxed = (await a.runRelaxed(orQuery)).map(toRelaxed);
@@ -121,7 +135,7 @@ export async function keywordArmRows<R>(a: {
     const saturatedProbe = probeRaw.slice(0, a.limit).map(r => ({ ...a.toResult(r), keyword_probe: true as const, keyword_relaxed: true as const }));
     return appendPages(named, appendPages(relaxed, saturatedProbe, a.limit), a.limit);
   }
-  const probe = probeRaw.map(r => ({ ...a.toResult(r), keyword_probe: true as const }));
+  const probe = probeRaw.slice(0, a.limit).map(r => ({ ...a.toResult(r), keyword_probe: true as const }));
   const namedKept = appendPages([], named, a.limit);
   const namedPages = new Set(namedKept.map(r => r.page_id));
   const avail = Math.max(0, a.limit - namedKept.length);

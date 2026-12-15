@@ -1,6 +1,6 @@
 /** #7491: which queries run the keyword arm's identifier probe, and what it matches (search/keyword-identifier-probe.ts). */
 import { describe, expect, test } from 'bun:test';
-import { holdsIdentifiers, identifierProbeQuery, identifierTokens, keywordArmRows } from '../../src/core/search/keyword-identifier-probe.ts';
+import { holdsIdentifiers, identifierProbeQuery, identifierTokens, keywordArmRows, PROBE_SATURATION_MIN_PAGES, probeSaturationThreshold } from '../../src/core/search/keyword-identifier-probe.ts';
 import type { SearchResult } from '../../src/core/types.ts';
 
 describe('identifierProbeQuery', () => {
@@ -98,42 +98,95 @@ describe('keywordArmRows', () => {
     ]);
   });
 
-  test('GST-6937 A2: zero-extra-query saturation guard demotes saturated probe (> limit) and keeps relaxed first', async () => {
+  test('GST-6937 A2: probeSaturationThreshold enforces Math.max(limit * 4, 500) bounded by KEYWORD_RANK_CANDIDATES', () => {
+    expect(PROBE_SATURATION_MIN_PAGES).toBe(500);
+    expect(probeSaturationThreshold(10)).toBe(500);
+    expect(probeSaturationThreshold(50)).toBe(500);
+    expect(probeSaturationThreshold(125)).toBe(500);
+    expect(probeSaturationThreshold(200)).toBe(800);
+  });
+
+  test('GST-6937 A2: selective ~200-page error-code probe is kept while >=500 / 19k flood saturates and yields tail slots to runRelaxed', async () => {
+    const withMatched = (page_id: number, matched_pages: number) =>
+      ({ ...row(page_id), matched_pages }) as unknown as SearchResult & { matched_pages: number };
+    const relaxedRows = Array.from({ length: 8 }, (_, i) => row(1000 + i));
+
+    // Selective 195-page error-code probe (pt-24 shape: 0.2% of 100k) stays unsaturated and keeps keyword_probe=true.
+    const selective = await keywordArmRows({
+      query: 'mitigation for ap-southeast-1 ERR-BURST-429 outage',
+      strict: [],
+      orFallback: true,
+      limit: 50,
+      offset: 0,
+      toResult: (r: SearchResult & { matched_pages?: number }) => {
+        const { matched_pages: _m, ...rest } = r;
+        return rest as SearchResult;
+      },
+      runProbe: async () => Array.from({ length: 50 }, (_, i) => withMatched(100 + i, 195)),
+      runRelaxed: async () => relaxedRows,
+    });
+    expect(selective.length).toBe(50);
+    expect(selective[0]?.keyword_probe).toBe(true);
+    expect(selective[0]?.keyword_relaxed).toBeUndefined();
+    // Tail-slot reservation still protects 6 relaxed rows at the tail.
+    expect(selective.filter(r => r.keyword_relaxed === true).length).toBe(6);
+
+    // 19,370-page region flood (matched_pages >= 500) saturates and yields rank 1 + slots to runRelaxed.
     const calls: Array<{ kind: string; limit?: number }> = [];
-    const saturatedProbe = Array.from({ length: 21 }, (_, i) => row(100 + i));
-    const relaxedRows = [row(7), row(8), row(9)];
-    const rows = await keywordArmRows<SearchResult>({
+    const flood = await keywordArmRows({
+      query: 'policy for payments in sa-east-2 with rare symptom',
+      strict: [],
+      orFallback: true,
+      limit: 20,
+      offset: 0,
+      toResult: (r: SearchResult & { matched_pages?: number }) => {
+        const { matched_pages: _m, ...rest } = r;
+        return rest as SearchResult;
+      },
+      runProbe: async (_m, _r, probeLimit?: number) => {
+        calls.push({ kind: 'probe', limit: probeLimit });
+        return Array.from({ length: 20 }, (_, i) => withMatched(200 + i, 19_370));
+      },
+      runRelaxed: async () => {
+        calls.push({ kind: 'relaxed' });
+        return relaxedRows.slice(0, 3);
+      },
+    });
+    expect(calls).toEqual([{ kind: 'probe', limit: 500 }, { kind: 'relaxed' }]);
+    expect(flood.slice(0, 3).map(r => r.page_id)).toEqual([1000, 1001, 1002]);
+    expect(flood.every(r => r.keyword_relaxed === true)).toBe(true);
+    expect(flood.slice(3).every(r => r.keyword_probe === true && r.keyword_relaxed === true)).toBe(true);
+    expect(flood.length).toBe(20);
+
+    // Rust-style engine without matched_pages column saturates cleanly at probeRaw.length === 500.
+    const rustFlood = await keywordArmRows<SearchResult>({
       query: 'policy for payments in sa-east-2 with rare symptom',
       strict: [],
       orFallback: true,
       limit: 20,
       offset: 0,
       toResult: r => r,
-      runProbe: async (_m, _r, probeLimit?: number) => {
-        calls.push({ kind: 'probe', limit: probeLimit });
-        return saturatedProbe;
-      },
-      runRelaxed: async () => {
-        calls.push({ kind: 'relaxed' });
-        return relaxedRows;
-      },
+      runProbe: async () => Array.from({ length: 500 }, (_, i) => row(300 + i)),
+      runRelaxed: async () => relaxedRows.slice(0, 3),
     });
-    expect(calls).toEqual([{ kind: 'probe', limit: 21 }, { kind: 'relaxed' }]);
-    expect(rows.slice(0, 3).map(r => r.page_id)).toEqual([7, 8, 9]);
-    expect(rows.every(r => r.keyword_relaxed === true)).toBe(true);
-    expect(rows.slice(3).every(r => r.keyword_probe === true && r.keyword_relaxed === true)).toBe(true);
-    expect(rows.length).toBe(20);
+    expect(rustFlood.slice(0, 3).map(r => r.page_id)).toEqual([1000, 1001, 1002]);
+    expect(rustFlood.every(r => r.keyword_relaxed === true)).toBe(true);
   });
 
   test('GST-6937 A2: saturated probe is dropped when strict rows exist so high-DF noise does not flood behind strict', async () => {
-    const rows = await keywordArmRows<SearchResult>({
+    const withMatched = (page_id: number, matched_pages: number) =>
+      ({ ...row(page_id), matched_pages }) as unknown as SearchResult & { matched_pages: number };
+    const rows = await keywordArmRows({
       query: 'policy for payments in sa-east-2 with rare symptom',
       strict: [row(1), row(2)],
       orFallback: true,
       limit: 20,
       offset: 0,
-      toResult: r => r,
-      runProbe: async () => Array.from({ length: 21 }, (_, i) => row(100 + i)),
+      toResult: (r: SearchResult & { matched_pages?: number }) => {
+        const { matched_pages: _m, ...rest } = r;
+        return rest as SearchResult;
+      },
+      runProbe: async () => Array.from({ length: 20 }, (_, i) => withMatched(100 + i, 500)),
       runRelaxed: async () => [],
     });
     expect(rows.map(r => r.page_id)).toEqual([1, 2]);
