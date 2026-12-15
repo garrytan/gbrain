@@ -7,8 +7,8 @@
  *  - Contract: a rewrite that keeps an eligible page's compiled_truth queues extraction unless one completed for the
  *    page and none is pending (body_unchanged). The two reads match a job's data->>'page_id' text, so 7 and '7' are
  *    the same page; a completed job with result.skipped set does not count. A client bound to slug prefixes after
- *    the write gets permission_denied; a deleted, empty-prefix, unbound or missing client reads back the same row (or
- *    none) on every arm.
+ *    the write gets permission_denied (an empty list allows no slug, so authorizeWrite denies it first); a deleted,
+ *    empty-prefix, unbound or missing client reads back the same row (or none) on every arm.
  *  - Regression: both extraction reads and the client read were raw statements (`engine.executeRaw`), which the Rust
  *    engine refuses: a metadata-only rewrite of an eligible page threw engine_capability_missing on Rust, where the
  *    SQL engines queued extraction.
@@ -135,11 +135,11 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
         skippedResult: { pending: false, activeOnly: false, done: false }, completed: { skipped: 'body_unchanged' }, completedAndWaiting: { queued: true } });
     }, 60_000);
 
-    test('a client bound to slug prefixes after the write gets permission_denied', async () => {
+    /** Accepts a write for a client with no bound prefixes, then binds the client to `bound` and asks the backstop again. */
+    const boundAfterWrite = async (id: string, bound: string[], denied: string) => {
       const arm = arms().find(a => a.backend === backend)!;
       await resetArm(arm);
       const { engine } = arm;
-      const id = 'later-bound';
       await client(engine, id, null);
       const incarnation = (await engine.readSourceIncarnation('default'))!.incarnation;
       const ctx = { engine, remote: true, sourceId: 'default', dryRun: false, config: { engine: engine.kind, embedding_disabled: true },
@@ -156,8 +156,13 @@ for (const backend of [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM =
         slug: 'notes/plan', operation: 'put_page', request_id: 'c1-facts-backstop', intent: null, outcome: null } as unknown as WriteRequest;
       const outcome = () => authorizeFactsBackstop(engine, row).then(() => 'ok', (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`);
       expect(await outcome()).toBe('ok');
-      await engine.executeRaw("UPDATE oauth_clients SET bound_slug_prefixes=ARRAY['notes/'] WHERE client_id=$1", [id]);
-      expect(await outcome()).toBe('permission_denied: The current writer grant is confined.');
-    }, 60_000);
+      await engine.executeRaw('UPDATE oauth_clients SET bound_slug_prefixes=$2::text[] WHERE client_id=$1', [id, bound]);
+      expect(await outcome()).toBe(`permission_denied: ${denied}`);
+    };
+    test('a client bound to slug prefixes after the write gets permission_denied', () => boundAfterWrite('later-bound', ['notes/'],
+      'The current writer grant is confined.'), 60_000);
+    // An empty prefix list allows no slug, so authorizeWrite (authority.ts, prefixAllowed) denies before the receipt check.
+    test('a client bound to an empty prefix list after the write gets permission_denied', () => boundAfterWrite('later-empty', [],
+      'The current operation or slug grant excludes this write.'), 60_000);
   });
 }
