@@ -248,30 +248,33 @@ for (const backend of testBackends()) {
       expect(hasIndexNode(unindexedGuard, INDEX_NAME)).toBe(false);
       expect(pagesRowsExamined(unindexedGuard)).toBeGreaterThanOrEqual(1800);
 
-      // Upgrade replay via runMigrations rebuilds the index (CONCURRENTLY with no session SET on Postgres) and restores indexed plans.
+      // Upgrade replay via runMigrations rebuilds the index and restores schema version (un-spied so future migrations with SET/RESET stay unaffected).
       const latest = await engine.getConfig('version');
       await engine.setConfig('version', String(migration!.version - 1));
-      const reservedStatements: string[] = [];
+      await runMigrations(engine);
+      expect(await engine.getConfig('version')).toBe(latest);
+
+      // On Postgres, verify this migration's handler itself builds CONCURRENTLY with no session SET/RESET.
       if (backend === 'postgres') {
+        await engine.executeRaw(`DROP INDEX ${INDEX_NAME}`);
+        const reservedStatements: string[] = [];
         const reserve = engine.withReservedConnection.bind(engine);
         engine.withReservedConnection = (async (fn: Parameters<BrainEngine['withReservedConnection']>[0], opts?: Parameters<BrainEngine['withReservedConnection']>[1]) =>
           reserve(conn => fn({
+            ...conn,
             executeRaw: async (sql: string, params?: unknown[]) => {
               reservedStatements.push(sql);
               return conn.executeRaw(sql, params);
             },
           }), opts)) as BrainEngine['withReservedConnection'];
         try {
-          await runMigrations(engine);
+          await migration!.handler!(engine);
         } finally {
           engine.withReservedConnection = reserve;
         }
         expect(reservedStatements.some(sql => sql.includes(`CREATE INDEX CONCURRENTLY IF NOT EXISTS ${INDEX_NAME}`))).toBe(true);
         expect(reservedStatements.filter(sql => /^(SET|RESET)\b/i.test(sql.trim()))).toEqual([]);
-      } else {
-        await runMigrations(engine);
       }
-      expect(await engine.getConfig('version')).toBe(latest);
 
       // On Postgres, verify an INVALID concurrent-build remnant is dropped and rebuilt valid.
       if (backend === 'postgres') {
