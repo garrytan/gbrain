@@ -30,7 +30,7 @@ const V1_MARKER_TABLES = [
   'relay_catalogs',
 ] as const;
 
-export const RELAY_V2_SCHEMA_STATEMENTS: readonly string[] = [
+export const RELAY_V2_SCHEMA_V1_STATEMENTS: readonly string[] = [
   // 1. Durable v2 Grants
   `CREATE TABLE IF NOT EXISTS relay_v2_grants (
     grant_id TEXT PRIMARY KEY,
@@ -352,6 +352,148 @@ export const RELAY_V2_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS relay_v2_canary_lookup_idx ON relay_v2_canary_runs (release_sha, config_hash, id)`,
 ];
 
+const RELAY_V2_GRANTS_V2_TABLE_DDL = `CREATE TABLE IF NOT EXISTS relay_v2_grants (
+    grant_id TEXT PRIMARY KEY,
+    principal_id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('controller', 'observer', 'worker', 'admin', 'peer')),
+    token_sha256 TEXT UNIQUE,
+    ed25519_pubkey_b64url TEXT,
+    x25519_pubkey_b64url TEXT,
+    require_route TEXT NOT NULL DEFAULT 'any' CHECK (require_route IN ('any', 'loopback', 'tailnet')),
+    allowed_tailnet_node_id TEXT,
+    allowed_tailnet_tag TEXT,
+    bound_target_id TEXT,
+    bound_session_id TEXT,
+    max_isolation_level TEXT CHECK (max_isolation_level IN ('os_isolated', 'same_uid_advisory')),
+    worker_trust_tier TEXT CHECK (worker_trust_tier IN ('owner_only', 'standard', 'sandboxed')),
+    worker_allowed_drivers_json TEXT,
+    worker_allowed_roots_json TEXT,
+    scopes_json TEXT NOT NULL,
+    allowed_targets_json TEXT NOT NULL DEFAULT '["*"]',
+    allowed_harnesses_json TEXT NOT NULL DEFAULT '["*"]',
+    max_concurrent_sessions INTEGER NOT NULL DEFAULT 8,
+    max_lanes INTEGER NOT NULL DEFAULT 4,
+    taint_flags_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT,
+    last_used_at TEXT,
+    CHECK ((token_sha256 IS NOT NULL) OR (ed25519_pubkey_b64url IS NOT NULL)),
+    CHECK (role != 'worker' OR (bound_target_id IS NOT NULL AND max_isolation_level IS NOT NULL AND worker_trust_tier IS NOT NULL)),
+    CHECK (bound_session_id IS NULL OR role = 'observer'),
+    CHECK (role != 'peer' OR (bound_target_id IS NULL AND bound_session_id IS NULL)),
+    CHECK (x25519_pubkey_b64url IS NULL OR role = 'peer'),
+    CHECK ((instr(taint_flags_json, '"agent_in_session"') = 0) OR (role = 'observer' AND bound_session_id IS NOT NULL)),
+    CHECK (allowed_tailnet_node_id IS NULL OR require_route = 'tailnet'),
+    CHECK (allowed_tailnet_tag IS NULL OR require_route = 'tailnet')
+  )`;
+
+const RELAY_V2_GRANTS_INDEXES: readonly string[] = [
+  `CREATE INDEX IF NOT EXISTS relay_v2_grants_bound_session_idx ON relay_v2_grants (bound_session_id) WHERE bound_session_id IS NOT NULL`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS relay_v2_grants_active_pubkey_uq ON relay_v2_grants (ed25519_pubkey_b64url) WHERE ed25519_pubkey_b64url IS NOT NULL AND revoked_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_grants_pubkey_idx ON relay_v2_grants (ed25519_pubkey_b64url) WHERE ed25519_pubkey_b64url IS NOT NULL`,
+];
+
+const RELAY_V2_WEBHOOK_DELIVERIES_V2_TABLE_DDL = `CREATE TABLE IF NOT EXISTS relay_v2_webhook_deliveries (
+    delivery_id TEXT PRIMARY KEY,
+    webhook_id TEXT NOT NULL REFERENCES relay_v2_webhooks(webhook_id) ON DELETE CASCADE,
+    session_id TEXT REFERENCES relay_v2_sessions(session_id) ON DELETE CASCADE,
+    mailbox_message_id TEXT REFERENCES relay_v2_mailbox_messages(message_id) ON DELETE CASCADE,
+    event_seq INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending', 'delivered', 'dlq')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT NOT NULL,
+    last_status_code INTEGER,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    CHECK ((session_id IS NOT NULL AND mailbox_message_id IS NULL) OR (session_id IS NULL AND mailbox_message_id IS NOT NULL))
+  )`;
+
+const RELAY_V2_WEBHOOK_DELIVERIES_INDEXES: readonly string[] = [
+  `CREATE INDEX IF NOT EXISTS relay_v2_webhook_due_idx ON relay_v2_webhook_deliveries (status, next_attempt_at)`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_webhook_deliv_wh_idx ON relay_v2_webhook_deliveries (webhook_id)`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_webhook_deliv_sess_idx ON relay_v2_webhook_deliveries (session_id, event_seq)`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_webhook_deliv_mbox_idx ON relay_v2_webhook_deliveries (mailbox_message_id, event_seq) WHERE mailbox_message_id IS NOT NULL`,
+];
+
+export const RELAY_V2_MAILBOX_V2_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS relay_v2_mailbox_routes (
+    route_id TEXT PRIMARY KEY,
+    from_principal_id TEXT NOT NULL,
+    to_principal_id TEXT NOT NULL,
+    require_e2ee INTEGER NOT NULL DEFAULT 0 CHECK (require_e2ee IN (0, 1)),
+    allowed_thread_prefix TEXT,
+    retention_seconds INTEGER CHECK (retention_seconds IS NULL OR retention_seconds >= 60),
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS relay_v2_mailbox_routes_active_pair_uq ON relay_v2_mailbox_routes (from_principal_id, to_principal_id) WHERE revoked_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_mailbox_routes_to_idx ON relay_v2_mailbox_routes (to_principal_id, revoked_at)`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_mailbox_routes_from_idx ON relay_v2_mailbox_routes (from_principal_id, revoked_at)`,
+
+  `CREATE TABLE IF NOT EXISTS relay_v2_mailbox_threads (
+    thread_id TEXT PRIMARY KEY,
+    participant_a TEXT NOT NULL,
+    participant_b TEXT NOT NULL,
+    created_by_principal_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (participant_a <= participant_b)
+  )`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_mailbox_threads_participants_idx ON relay_v2_mailbox_threads (participant_a, participant_b, updated_at)`,
+
+  `CREATE TABLE IF NOT EXISTS relay_v2_mailbox_sequences (
+    principal_id TEXT PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0
+  )`,
+
+  `CREATE TABLE IF NOT EXISTS relay_v2_mailbox_messages (
+    message_id TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    thread_id TEXT NOT NULL REFERENCES relay_v2_mailbox_threads(thread_id) ON DELETE CASCADE,
+    in_reply_to TEXT REFERENCES relay_v2_mailbox_messages(message_id) ON DELETE SET NULL,
+    from_principal_id TEXT NOT NULL,
+    to_principal_id TEXT NOT NULL,
+    from_grant_id TEXT NOT NULL REFERENCES relay_v2_grants(grant_id),
+    idempotency_key TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    content_mode TEXT NOT NULL CHECK (content_mode IN ('plaintext', 'e2ee_v1')),
+    body_json TEXT,
+    metadata_json TEXT,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'leased', 'acked', 'expired', 'purged')),
+    lease_id TEXT,
+    lease_expires_at TEXT,
+    leased_by_grant_id TEXT REFERENCES relay_v2_grants(grant_id),
+    delivery_count INTEGER NOT NULL DEFAULT 0,
+    last_leased_at TEXT,
+    acked_at TEXT,
+    acked_by_grant_id TEXT REFERENCES relay_v2_grants(grant_id),
+    acked_lease_id TEXT,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    purged_at TEXT,
+    UNIQUE (from_principal_id, idempotency_key),
+    UNIQUE (to_principal_id, seq),
+    CHECK (status != 'purged' OR (body_json IS NULL AND metadata_json IS NULL))
+  )`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_mailbox_inbox_poll_idx ON relay_v2_mailbox_messages (to_principal_id, status, seq)`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_mailbox_lease_exp_idx ON relay_v2_mailbox_messages (to_principal_id, status, lease_expires_at)`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_mailbox_thread_idx ON relay_v2_mailbox_messages (thread_id, created_at, message_id)`,
+  `CREATE INDEX IF NOT EXISTS relay_v2_mailbox_expires_idx ON relay_v2_mailbox_messages (status, expires_at)`,
+];
+
+export const RELAY_V2_SCHEMA_STATEMENTS: readonly string[] = [
+  RELAY_V2_GRANTS_V2_TABLE_DDL,
+  ...RELAY_V2_GRANTS_INDEXES,
+  ...RELAY_V2_SCHEMA_V1_STATEMENTS.slice(4, -8),
+  ...RELAY_V2_MAILBOX_V2_STATEMENTS,
+  RELAY_V2_WEBHOOK_DELIVERIES_V2_TABLE_DDL,
+  ...RELAY_V2_WEBHOOK_DELIVERIES_INDEXES,
+  ...RELAY_V2_SCHEMA_V1_STATEMENTS.slice(-4),
+];
+
 function statBigIntOrNull(path: string) {
   try {
     return statSync(path, { bigint: true });
@@ -522,14 +664,64 @@ export function withRelayDbInitLock<T>(dbPath: string, fn: () => T): T {
   }
 }
 
+function migrateRelayV2V1ToV2(db: Database): void {
+  // 1. Rebuild relay_v2_grants to add 'peer' role + optional x25519_pubkey_b64url.
+  db.run(RELAY_V2_GRANTS_V2_TABLE_DDL.replace('CREATE TABLE IF NOT EXISTS relay_v2_grants', 'CREATE TABLE relay_v2_grants_v2_mig'));
+  db.run(`INSERT INTO relay_v2_grants_v2_mig (
+    grant_id, principal_id, label, role, token_sha256, ed25519_pubkey_b64url, x25519_pubkey_b64url,
+    require_route, allowed_tailnet_node_id, allowed_tailnet_tag,
+    bound_target_id, bound_session_id, max_isolation_level, worker_trust_tier,
+    worker_allowed_drivers_json, worker_allowed_roots_json,
+    scopes_json, allowed_targets_json, allowed_harnesses_json,
+    max_concurrent_sessions, max_lanes, taint_flags_json,
+    created_at, expires_at, revoked_at, last_used_at
+  ) SELECT
+    grant_id, principal_id, label, role, token_sha256, ed25519_pubkey_b64url, NULL,
+    require_route, allowed_tailnet_node_id, allowed_tailnet_tag,
+    bound_target_id, bound_session_id, max_isolation_level, worker_trust_tier,
+    worker_allowed_drivers_json, worker_allowed_roots_json,
+    scopes_json, allowed_targets_json, allowed_harnesses_json,
+    max_concurrent_sessions, max_lanes, taint_flags_json,
+    created_at, expires_at, revoked_at, last_used_at
+  FROM relay_v2_grants`);
+  db.run('DROP TABLE relay_v2_grants');
+  db.run('ALTER TABLE relay_v2_grants_v2_mig RENAME TO relay_v2_grants');
+  for (const idx of RELAY_V2_GRANTS_INDEXES) db.run(idx);
+
+  // 2. Add additive peer mailbox tables + indexes.
+  for (const stmt of RELAY_V2_MAILBOX_V2_STATEMENTS) db.run(stmt);
+
+  // 3. Rebuild relay_v2_webhook_deliveries to make session_id nullable and add mailbox_message_id XOR constraint.
+  db.run(
+    RELAY_V2_WEBHOOK_DELIVERIES_V2_TABLE_DDL.replace(
+      'CREATE TABLE IF NOT EXISTS relay_v2_webhook_deliveries',
+      'CREATE TABLE relay_v2_webhook_deliveries_v2_mig',
+    ),
+  );
+  db.run(`INSERT INTO relay_v2_webhook_deliveries_v2_mig (
+    delivery_id, webhook_id, session_id, mailbox_message_id, event_seq, payload_json,
+    status, attempts, next_attempt_at, last_status_code, last_error, created_at
+  ) SELECT
+    delivery_id, webhook_id, session_id, NULL, event_seq, payload_json,
+    status, attempts, next_attempt_at, last_status_code, last_error, created_at
+  FROM relay_v2_webhook_deliveries`);
+  db.run('DROP TABLE relay_v2_webhook_deliveries');
+  db.run('ALTER TABLE relay_v2_webhook_deliveries_v2_mig RENAME TO relay_v2_webhook_deliveries');
+  for (const idx of RELAY_V2_WEBHOOK_DELIVERIES_INDEXES) db.run(idx);
+}
+
 const ORDERED_MIGRATIONS: ReadonlyArray<{ version: number; run: (db: Database) => void }> = [
   {
     version: 1,
     run: (db: Database) => {
-      for (const stmt of RELAY_V2_SCHEMA_STATEMENTS) {
+      for (const stmt of RELAY_V2_SCHEMA_V1_STATEMENTS) {
         db.run(stmt);
       }
     },
+  },
+  {
+    version: 2,
+    run: migrateRelayV2V1ToV2,
   },
 ];
 
@@ -539,66 +731,110 @@ const ORDERED_MIGRATIONS: ReadonlyArray<{ version: number; run: (db: Database) =
  *  2. Ensure relay_v2_meta exists and seed schema_version='0' via INSERT OR IGNORE.
  *  3. Validate schema_version is a non-negative integer <= CURRENT_VERSION.
  *  4. Run ordered migrations strictly up to CURRENT_VERSION.
- *  5. CAS UPDATE schema_version WHERE CAST(value AS INTEGER) < CURRENT_VERSION.
- *  6. Re-read and assert exact target schema_version.
+ *  5. Verify PRAGMA foreign_key_check is empty.
+ *  6. CAS UPDATE schema_version WHERE CAST(value AS INTEGER) < CURRENT_VERSION.
+ *  7. Re-read and assert exact target schema_version.
  */
+const EXPECTED_V2_SCHEMA_OBJECTS: ReadonlyArray<string> = (() => {
+  const out: string[] = [];
+  for (const stmt of RELAY_V2_SCHEMA_STATEMENTS) {
+    const m = /^CREATE\s+(?:UNIQUE\s+)?(TABLE|INDEX)\s+IF\s+NOT\s+EXISTS\s+([A-Za-z0-9_]+)/i.exec(stmt.trim());
+    if (m) out.push(`${m[1]!.toLowerCase()}:${m[2]!}`);
+  }
+  return out;
+})();
+
+function isRelayV2SchemaCurrentReadOnly(db: Database): boolean {
+  assertEmptyOrRelayV2Db(db);
+  const existingRows = withStmt(
+    db,
+    "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index')",
+    (s) => s.all(),
+  ) as Array<{ type?: string; name?: string }>;
+  const existing = new Set(existingRows.map((r) => `${String(r.type ?? '').toLowerCase()}:${String(r.name ?? '')}`));
+  if (!existing.has('table:relay_v2_meta')) return false;
+  const row = withStmt(db, 'SELECT value FROM relay_v2_meta WHERE key = ?', (s) =>
+    s.get('schema_version'),
+  ) as { value?: string } | null;
+  if (row?.value !== String(RELAY_V2_SQLITE_SCHEMA_VERSION)) return false;
+  return EXPECTED_V2_SCHEMA_OBJECTS.every((obj) => existing.has(obj));
+}
+
 export function applyRelayV2Schema(db: Database): void {
-  db.run('BEGIN IMMEDIATE');
+  if (isRelayV2SchemaCurrentReadOnly(db)) {
+    return;
+  }
+  // Disable FK enforcement only outside the transaction for safe SQLite 12-step
+  // table rebuilds (PRAGMA foreign_keys is a no-op inside transactions); restored
+  // unconditionally in finally and verified with PRAGMA foreign_key_check before COMMIT.
+  db.run('PRAGMA foreign_keys = OFF');
   try {
-    assertEmptyOrRelayV2Db(db);
-    db.run('CREATE TABLE IF NOT EXISTS relay_v2_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    withStmt(db, 'INSERT OR IGNORE INTO relay_v2_meta (key, value) VALUES (?, ?)', (s) => s.run('schema_version', '0'));
+    db.run('BEGIN IMMEDIATE');
+    try {
+      assertEmptyOrRelayV2Db(db);
+      db.run('CREATE TABLE IF NOT EXISTS relay_v2_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+      withStmt(db, 'INSERT OR IGNORE INTO relay_v2_meta (key, value) VALUES (?, ?)', (s) => s.run('schema_version', '0'));
 
-    const row = withStmt(db, 'SELECT value FROM relay_v2_meta WHERE key = ?', (s) =>
-      s.get('schema_version'),
-    ) as { value?: string } | null;
-    if (!row || typeof row.value !== 'string' || !/^\d+$/.test(row.value)) {
-      throw new RelayV2StoreSecurityError(
-        `Relay v2 database has malformed schema_version: ${JSON.stringify(row?.value ?? null)}`,
-      );
-    }
-
-    const currentVersion = Number.parseInt(row.value, 10);
-    if (!Number.isSafeInteger(currentVersion) || currentVersion > RELAY_V2_SQLITE_SCHEMA_VERSION) {
-      throw new RelayV2StoreSecurityError(
-        `Relay v2 database schema version ${currentVersion} is newer than this gbrain supports (${RELAY_V2_SQLITE_SCHEMA_VERSION})`,
-      );
-    }
-
-    if (currentVersion === RELAY_V2_SQLITE_SCHEMA_VERSION) {
-      for (const stmt of RELAY_V2_SCHEMA_STATEMENTS) {
-        db.run(stmt);
+      const row = withStmt(db, 'SELECT value FROM relay_v2_meta WHERE key = ?', (s) =>
+        s.get('schema_version'),
+      ) as { value?: string } | null;
+      if (!row || typeof row.value !== 'string' || !/^\d+$/.test(row.value)) {
+        throw new RelayV2StoreSecurityError(
+          `Relay v2 database has malformed schema_version: ${JSON.stringify(row?.value ?? null)}`,
+        );
       }
-    } else {
-      for (const step of ORDERED_MIGRATIONS) {
-        if (step.version > currentVersion && step.version <= RELAY_V2_SQLITE_SCHEMA_VERSION) {
-          step.run(db);
+
+      const currentVersion = Number.parseInt(row.value, 10);
+      if (!Number.isSafeInteger(currentVersion) || currentVersion > RELAY_V2_SQLITE_SCHEMA_VERSION) {
+        throw new RelayV2StoreSecurityError(
+          `Relay v2 database schema version ${currentVersion} is newer than this gbrain supports (${RELAY_V2_SQLITE_SCHEMA_VERSION})`,
+        );
+      }
+
+      if (currentVersion === RELAY_V2_SQLITE_SCHEMA_VERSION) {
+        for (const stmt of RELAY_V2_SCHEMA_STATEMENTS) {
+          db.run(stmt);
+        }
+      } else {
+        for (const step of ORDERED_MIGRATIONS) {
+          if (step.version > currentVersion && step.version <= RELAY_V2_SQLITE_SCHEMA_VERSION) {
+            step.run(db);
+          }
         }
       }
-    }
 
-    withStmt(
-      db,
-      "UPDATE relay_v2_meta SET value = ? WHERE key = 'schema_version' AND CAST(value AS INTEGER) < ?",
-      (s) => s.run(String(RELAY_V2_SQLITE_SCHEMA_VERSION), RELAY_V2_SQLITE_SCHEMA_VERSION),
-    );
+      const fkViolations = withStmt(db, 'PRAGMA foreign_key_check', (s) => s.all()) as unknown[];
+      if (fkViolations.length > 0) {
+        throw new RelayV2StoreSecurityError(
+          `Relay v2 schema migration failed foreign_key_check (${fkViolations.length} violation(s))`,
+        );
+      }
 
-    const verified = withStmt(db, 'SELECT value FROM relay_v2_meta WHERE key = ?', (s) =>
-      s.get('schema_version'),
-    ) as { value?: string } | null;
-    if (verified?.value !== String(RELAY_V2_SQLITE_SCHEMA_VERSION)) {
-      throw new RelayV2StoreSecurityError(
-        `Relay v2 schema migration verification failed (expected ${RELAY_V2_SQLITE_SCHEMA_VERSION}, got ${String(verified?.value)})`,
+      withStmt(
+        db,
+        "UPDATE relay_v2_meta SET value = ? WHERE key = 'schema_version' AND CAST(value AS INTEGER) < ?",
+        (s) => s.run(String(RELAY_V2_SQLITE_SCHEMA_VERSION), RELAY_V2_SQLITE_SCHEMA_VERSION),
       );
-    }
 
-    db.run('COMMIT');
-  } catch (err) {
-    try {
-      db.run('ROLLBACK');
-    } catch { // silent-read-ok: best-effort ROLLBACK cleanup before rethrowing original schema error
+      const verified = withStmt(db, 'SELECT value FROM relay_v2_meta WHERE key = ?', (s) =>
+        s.get('schema_version'),
+      ) as { value?: string } | null;
+      if (verified?.value !== String(RELAY_V2_SQLITE_SCHEMA_VERSION)) {
+        throw new RelayV2StoreSecurityError(
+          `Relay v2 schema migration verification failed (expected ${RELAY_V2_SQLITE_SCHEMA_VERSION}, got ${String(verified?.value)})`,
+        );
+      }
+
+      db.run('COMMIT');
+    } catch (err) {
+      try {
+        db.run('ROLLBACK');
+      } catch { // silent-read-ok: best-effort ROLLBACK cleanup before rethrowing original schema error
+      }
+      throw err;
     }
-    throw err;
+  } finally {
+    db.run('PRAGMA foreign_keys = ON');
   }
 }
 

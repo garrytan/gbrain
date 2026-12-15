@@ -61,6 +61,7 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('core_edit_notices', 'user_data', 'Remote edits to always-loaded core pages awaiting the owner\'s review (gbrain core diff/ack); dropping them would hide unreviewed edits.'),
     carry('content_chunks', 'user_data', 'Chunks with embeddings (paid work), vectors carried as text at the source typmod.'),
     carry('context_volunteer_events', 'operational', 'Push-context telemetry.'),
+    carry('conversation_publication_clock', 'operational', 'Conversation facts publication clock: per conversation page, a counter every committed facts publication advances; without it a frozen extraction read before a later publication could publish over it.'),
     carry('conversation_parser_llm_cache', 'operational', 'Paid LLM parse cache; rebuilding spends money.'),
     carry('decide_calibrations', 'user_data', 'System One slot qualifications (paid calibration results).'),
     carry('decide_proposals', 'user_data', 'Supersession proposals and the user\'s decisions on them.'),
