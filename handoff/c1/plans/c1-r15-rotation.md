@@ -38,3 +38,26 @@ Census 2808/5 (known 5), +2 Rust page-purge cases run separately: 2/0. Rule409 a
 
 ## Keep
 Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff253948); pg17 database c1v1a; the local branches above; both scratch addons.
+
+## EMBER-c1-150 rulings (for the post-bake-off part 8 merge)
+- INIT reference: `gbrain init --pglite --db-only` (carry src/commands/init-rust.ts:22 and :85 `dbOnly: true`). Named difference for the master-merge list and the PR body: "plain `gbrain init` (PGLite) makes a content_directory brain and `gbrain init --rust` makes a db_only brain, so a user who switches sees a different persistence mode (remember writes to the database, not to files)."
+- INIT and E are parked. They land only through the real part 8 and journal merges.
+- Carry pieces that go into the real part 8 merge:
+  1. test/engine-parity/c1-carry-dedupe.test.ts (carry file, new on part 8): the Rust arm pins `{ compared: 4, refused: 0, diverged: 0 }` (line 269 on S2).
+  2. test/rust-init-fresh-migrations.test.ts: backfill phase `complete`, detail "extract-takes scanned 0 pages; 0 had fenced takes; upserted 0 rows".
+  3. Delete the '0.28.0:backfill' skip key: src/commands/migrations/rust-fresh-skip.ts (key + comment, -4), src/commands/migrations/v0_28_0.ts (import + held-here skip branch, -6), and the 'skipped no_pages_to_backfill' row in the test's expected map.
+  4. src/core/rust-engine/store-members/access-identity.ts:28 import storeNativeCached from ./private-provenance.ts (the journal merge leaves :53 without it; typecheck TS2304; S2 9f77fb2d58).
+- MUST-DO for that merge (were scratch losses 2 and 3):
+  - Port master c643da363d's cross-entity duplicate SQL into src/core/engine-sql/cross-entity-duplicate.ts (S1 kept carry's typed members and did not port it).
+  - Restore part 8's jitOff behavior in src/core/search/fact-relevance.ts on the typed members listFactsForRelevance / listPoolUnbackedKeys (S1 dropped part 8's raw-SQL jitOff versions).
+- Moves since S2, not merged (Ember: do not re-merge now): journal 882832852e -> 4b279d122f (takes-fence grades member, 3 files +29/-16); master -> fd183a15de (#11841, then #11493, which changes the facts publication and entity lookup SQL).
+- 4c(a) content-drift stays a named difference.
+
+## EMBER-c1-150 run on S2 9f77fb2d58 (tree 4bb3678359, addon-p8j b1266602)
+- Driver /var/tmp/c1/i/c1bar.ts. Logs: /var/tmp/c1/i/bar-pgldb-A.log, bar-pgldb-B.log, bar-rust.log, bar-rust-trace.log (+ trace bar-rust-trace.dbg; the trace run had a temporary uncommitted stack print in src/core/rust-engine/errors.ts, reverted).
+- Import smoke: equal (2 search rows, 20 pages). Verbs: PGLite --db-only CLI 31/1 (fence case is the trusted-CLI expected difference), MCP 32/0; Rust CLI 22/10, MCP 21/11.
+- Rust refusal stops (all executeRaw raw_sql): verbs/entity-card.ts:369 (entity x3, context_pack); eligibility/stamp.ts:199 <- :94 (recall query, synthesize x2); facts/withdrawal.ts:78 <- persistence/memory-mutations.ts:549 (CLI forget); trust/supersede-handlers.ts:142 <- memory-mutations.ts:527 (MCP forget, MCP forget unknown id); remember-after-forget fails as a consequence. Same raw counts on journal 4b279d122f and master fd183a15de, so the moves do not close them.
+- MCP legs: remember/recall equal after the 4-field mask; get equal after also masking effective_date, ingested_at, knowledge_revision, text_projection_revision (volatile on PGLite A vs B). search/query differ on meetings/2026-03-02: Rust drops the timeline chunk window because getChunkWindows(excludePrivate) refuses (rust-engine.ts:540), swallowed at search/evidence-delivery.ts:1276 'fetch_failed' (call :1263). Stored chunks are identical.
+- delta .dropped_count 5 (PGLite) vs 6 (Rust); get_page of the conformance entity differs (chars, compiled_truth) after the failed forget.
+- test/part7-exact21-caller-output-capture.test.ts 15/1 on S2: S2's facts/write-single.ts:304 expireSuperseded is part 8/master's (Promise<boolean>) with no maintenanceTransaction linkSupersededFact; journal 882832852e's version has it. Named merge item.
+- test/pregate-allowlist-cache-keys.test.ts 65/0; test/part7b-74-b-callers.test.ts 16/0.
