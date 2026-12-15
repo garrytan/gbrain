@@ -2246,6 +2246,25 @@ describe('Relay v2 Peer Mailbox — Server requireE2ee, SSE Last-Event-ID & CLI'
     expect(rProbe.status).toBe(400);
     expect(((await rProbe.json()) as { code: string }).code).toBe('relay_mailbox_e2ee_invalid');
 
+    // 1b. Routed peer reusing its own message_id with valid body cannot probe foreign vs absent thread_id (B1)
+    const ownSeedIdem = ['peer_a', 'own', 'seed'].join('_');
+    sendMailboxMessage(store, {
+      op: 'send', grant: peerA.grant, to_principal_id: 'peer-b', idempotency_key: ownSeedIdem,
+      message_id: 'mmsg_peer_a_own_01', content_mode: 'plaintext', body: { text: 'own seed' },
+    });
+    const msgCount = () => (store.prepareStatement('SELECT COUNT(*) AS c FROM relay_v2_mailbox_messages').get() as { c: number }).c;
+    const beforeB1 = msgCount();
+    const probeOwnMsgId = (idem: string, threadId: string) => makeSignedRequest({
+      baseUrl, pathWithQuery: '/relay/v2/mailbox/send', method: 'POST',
+      grantId: peerA.grant.grant_id, privateKeyPem: peerA.ed25519_private_key_pem!,
+      body: { to_principal_id: 'peer-b', idempotency_key: idem, thread_id: threadId, message_id: 'mmsg_peer_a_own_01', content_mode: 'plaintext', body: { text: 'probe' } },
+    });
+    const rForeignTh = await probeOwnMsgId('b1_probe_foreign', 'mth_cd_secret_thread');
+    const rAbsentTh = await probeOwnMsgId('b1_probe_absent', 'mth_absent_probe_9999');
+    expect([rForeignTh.status, rAbsentTh.status]).toEqual([409, 409]);
+    expect([((await rForeignTh.json()) as { code: string }).code, ((await rAbsentTh.json()) as { code: string }).code]).toEqual(['relay_idempotency_conflict', 'relay_idempotency_conflict']);
+    expect(msgCount()).toBe(beforeB1);
+
     // 2. Backpressured/stalled SSE stream closes promptly (<1500ms) on route revoke instead of waiting 10s stallTimeoutMs
     for (let i = 0; i < 40; i++) {
       const k = `bp_msg_${i}`;
@@ -2258,22 +2277,30 @@ describe('Relay v2 Peer Mailbox — Server requireE2ee, SSE Last-Event-ID & CLI'
         body: { seqIdx: i, pad: 'x'.repeat(120) },
       });
     }
-    const sseResp = await makeSignedRequest({
-      baseUrl,
-      pathWithQuery: '/relay/v2/mailbox/events?after_seq=0',
-      method: 'GET',
-      grantId: peerB1.grant.grant_id,
-      privateKeyPem: peerB1.ed25519_private_key_pem!,
+    const ssePath = '/relay/v2/mailbox/events?after_seq=0';
+    const sseHeaders = signRelayV2Ed25519Request({
+      privateKeyPem: peerB1.ed25519_private_key_pem!, grantId: peerB1.grant.grant_id,
+      audience: baseUrl, method: 'GET', rawPathWithQuery: ssePath, nonce: 'b2'.padEnd(32, '0'),
     });
+    const sseResp = await srv.handler.handle(
+      new Request(`${baseUrl}${ssePath}`, { method: 'GET', headers: { host: `127.0.0.1:${srv.port}`, ...sseHeaders } }),
+      '127.0.0.1', 12345,
+    );
     expect(sseResp.status).toBe(200);
-    const sseReader = sseResp.body!.getReader();
-    await sseReader.read(); // connected / initial chunk, then stop draining to trigger backpressure
+    // gstack-timing-ok: pause without reading so 2048B ReadableStream queue fills and enters waitForRoom() before route revoke
+    await new Promise((r) => setTimeout(r, 120));
+    expect(srv.handler.getActiveSseCount()).toBe(1);
     const tRev0 = performance.now();
     revokeMailboxRoute(store, { route_id: routeAB!.route_id });
-    while (!(await sseReader.read()).done) { /* drain buffered chunks until stream closes */ }
+    while (srv.handler.getActiveSseCount() > 0 && performance.now() - tRev0 < 2_500) { await new Promise((r) => setTimeout(r, 15)); }
     const revElapsed = performance.now() - tRev0;
-    // gstack-timing-ok: regression guard proving backpressured SSE route revoke closes within <=1500ms rather than stallTimeoutMs (10s)
+    expect(srv.handler.getActiveSseCount()).toBe(0);
+    // gstack-timing-ok: regression guard proving stalled backpressured SSE route revoke closes within <=1500ms rather than stallTimeoutMs (10s)
     expect(revElapsed).toBeLessThan(1_500);
+    const rawSse = await sseResp.text();
+    const emittedMsgFrames = (rawSse.match(/event: mailbox\.message/g) ?? []).length;
+    expect(emittedMsgFrames).toBeGreaterThan(0);
+    expect(emittedMsgFrames).toBeLessThan(20);
 
     // 3. revokePrincipalGrants releases leased mailbox messages back to queued, and server shutdown during poll preserves highest_acked_seq
     createMailboxRoute(store, { from_principal_id: 'peer-a', to_principal_id: 'peer-b' });

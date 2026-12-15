@@ -55,7 +55,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/handoff.ts", "c1d886c0e11b7c45a72701ece50912f00a902fd987789498701326ad306294d7"],
   ["src/relay-session/mailbox-e2ee.ts", "b13066cc847baf6973e2cf896c0752d05ed5cb8fa0e376396816f0785a716ea4"],
   ["src/relay-session/mailbox-server.ts", "a3fbae6c2d7d3978df30d5599f833d05a058aa218806735d3defd086c791b9f8"],
-  ["src/relay-session/mailbox-store.ts", "0003ca1439bbb1a0b3e484d02903aeec0f404ed96176f3b0876229a5f61053c4"],
+  ["src/relay-session/mailbox-store.ts", "2a9d9d85b2ecd6168c0e519cadae34929d56511c299d4a6974c5b97b9f09ac13"],
   ["src/relay-session/mcp-server.ts", "4e99b580f3816171f76b285fa4fe40b79fc5c8fc4cb152fe1194659496d2560d"],
   ["src/relay-session/net-guard-v2.ts", "dcd36d3971b3fe8b349f8e656462c5a9f701c16f979ca2fdb7269ba2bdada1fc"],
   ["src/relay-session/operations.ts", "6ed4cf052626342542c71c83c607e682d1afcf01e7237b7862cb1cce622ea424"],

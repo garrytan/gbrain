@@ -679,6 +679,15 @@ export function sendMailboxMessage(
       finalBodyJson = JSON.stringify(san.value);
     }
 
+    const ownMsgIdCollision = store
+      .prepareStatement(
+        'SELECT 1 FROM relay_v2_mailbox_messages WHERE message_id = ? AND (from_principal_id = ? OR to_principal_id = ?) LIMIT 1',
+      )
+      .get(finalMessageId, senderPrincipal, senderPrincipal);
+    if (ownMsgIdCollision) {
+      throw relayIdempotencyConflictError(idemKey, 'message_id_conflict');
+    }
+
     if (deferThreadLookup && resolvedThreadId) {
       const tRow = store
         .prepareStatement('SELECT * FROM relay_v2_mailbox_threads WHERE thread_id = ?')
