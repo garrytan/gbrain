@@ -1,0 +1,13 @@
+diff --git a/src/core/search/read-enrichment.ts b/src/core/search/read-enrichment.ts
+index ba3fa1d0e3..aad0b55ff4 100644
+--- a/src/core/search/read-enrichment.ts
++++ b/src/core/search/read-enrichment.ts
+@@ -290,7 +290,7 @@ export async function readAdjacencyBoosts(query: ReadQuery, ids: number[], scope
+     FROM links l JOIN pages p ON p.id = l.from_page_id AND p.deleted_at IS NULL
+       JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL
+     WHERE l.from_page_id = ANY(${idArray}) AND l.to_page_id = ANY(${idArray})
+-      AND ${from} AND ${to} AND ${origin} AND ${rankingLinkSql('l')}
++      AND ${from} AND true AND ${origin} AND ${rankingLinkSql('l')}
+     GROUP BY l.to_page_id HAVING COUNT(DISTINCT l.from_page_id) >= 1`, params);
+   return new Map(rows.map(row => [Number(row.to_page_id), { hits: Number(row.hits), cross_source_hits: Number(row.cross_source_hits) }]));
+ }

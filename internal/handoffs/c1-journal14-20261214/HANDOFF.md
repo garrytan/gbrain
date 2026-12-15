@@ -1,6 +1,12 @@
 # HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a, 10a' and 10d record)
 
-Step 10f update: `vorflux/c1-journal` is now at `b648600762` (tree 6833ada84d). On a Rust brain, search for a remote
+Step 10g' update: `vorflux/c1-journal` is now at `cfb351690d` (tree 44515fe699), two FF commits on b648600762.
+50097a0d68 (test only) pins that linked-page boosts give no entry for an input page the caller cannot read (the -66
+input-end condition). cfb351690d serves readHeldCoverageRows to remote owner-IPC callers, so search on a Rust owner
+client shows held-file coverage as SQL does; the could-affect held-file count stays unknown. See "Step 10f input-end
+case" and "Step 10g'" below.
+
+Step 10f update: `vorflux/c1-journal` was at `b648600762` (tree 6833ada84d). On a Rust brain, search for a remote
 caller now keeps the linked-page (adjacency) boost, as PGLite and Postgres do; a lineage reader refuses by name instead
 of losing the boost silently. Named limit 14 (b) is FIXED. See "Step 10f" below.
 
@@ -88,7 +94,9 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | feeeade66c | Step 10b A': search stamps let a capability refusal through, so a widened Rust caller's search refuses by name | accepted -63 |
 | 0b5f8f3dcb | Step 10b B: Rust recall reads world facts (relevance, uncomparable count, entity newest) for a remote caller; poolArgs moves to fact-pool.ts | accepted -64 (2 conditions) |
 | 543c096846 | Step 10b B conditions: empty source list pin (MB6 killed, MB7 named survivor); header names the raw-SQL callers | reported (CHECKPOINT after 10f) |
-| b648600762 | Step 10f: getAdjacencyBoosts serves caller records (CALLER_RECORD); graph signals let a capability refusal through | reported (CHECKPOINT) |
+| b648600762 | Step 10f: getAdjacencyBoosts serves caller records (CALLER_RECORD); graph signals let a capability refusal through | accepted -66 (1 test-only condition) |
+| 50097a0d68 | Step 10f condition: input-end case (unreadable input page gets no entry), test only | reported (CHECKPOINT -67) |
+| cfb351690d | Step 10g' B: readHeldCoverageRows served to remote owner-IPC callers; readHeldHitRows stays owner-local | reported (CHECKPOINT -67) |
 
 ## Gate
 
@@ -119,7 +127,12 @@ same 5 known failures, no new ones. 10f: 213 files (extras.txt 44 lines, adds
 test/engine-parity/c1-caller-adjacency-boosts.test.ts), 3077 pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 /
 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = commit tree 6833ada84d (`evidence/s10f/gate/`);
 jsonb-pattern and jsonb-params rc 0; targeted 92 files, 1649 pass / 5 fail, the same 5 known failures, no new ones
-(`evidence/s10f/targeted-fails.txt`). Runners: `evidence/runners/`. Targeted tests carry 5 known
+(`evidence/s10f/targeted-fails.txt`). 10f input-end + 10g' (one gate on the final tree): 214 files (extras.txt 45
+lines, adds test/rust-owner-ipc-held-coverage.test.ts), 3081 pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 /
+0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = 44515fe699 = commit tree of cfb351690d
+(`evidence/s10g/gate/`); jsonb-pattern and jsonb-params rc 0; targeted 93 files, 1653 pass / 5 fail, the same 5 known
+failures, no new ones (`evidence/s10g/targeted-fails.txt`). Commit 50097a0d68 (test only) was not gated alone: its test
+file ran alone at that commit, 6 pass / 0 fail on the three arms (`evidence/s10f2/at-commit1.txt`). Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -164,6 +177,9 @@ All moves sit inside the single evidence-epoch reset of -24.
   input page ids only, and both link ends are filtered by the caller's page policy: pages.passes(scope) + origin_ok on
   Rust (rust link_queries.rs:1573) and enrichmentPageFilter in SQL (read-enrichment.ts:273-296). A lineage reader still
   refuses by name, and graph-signals.ts now lets that refusal through instead of dropping the boost."
+- Step 10f input-end (50097a0d68) and 10g' (cfb351690d): no adapter digest change. 10g' line: "PRIVACY FLAG (10g'):
+  readHeldCoverageRows serves remote owner-IPC callers as trunk does (counts per caller-scoped source id, no path);
+  readHeldHitRows stays owner-local"
 - Current: generated = runtime = 58933a7730d6679f6124faeebc8d6c6153500524860bf2f085911a77395b8bd5, version
   -58933a7730d6679f.rules-7cf5ff9c.
 
@@ -188,6 +204,9 @@ All moves sit inside the single evidence-epoch reset of -24.
 - Step 10f: remote search rank on Rust matches SQL on linked brains. On Rust, search for a remote caller (an MCP client)
   keeps the linked-page boost instead of dropping it without an error; a lineage reader refuses by name.
 - The PRIVACY FLAG (10f) line above, verbatim.
+- Step 10g': on a Rust owner-IPC client, search shows held-file coverage as SQL does; the could-affect held-file count
+  stays unknown.
+- The PRIVACY FLAG (10g') line above, verbatim.
 
 ## Named limits and output differences (-42 to -55; lanes 12 and 13 carry forward)
 
@@ -220,16 +239,22 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 14. Step 10b A' (-62 ruling (a) NARROW, fixed at feeeade66c): on Rust, search for a caller widened by folder rules or
     lineage (and every caller on a seeded copy, per S0) refuses by name until the store serves the marker reads.
     hybrid.ts stampContentFlags (:149) and stampUnverifiedExtractions (:190) now call rethrowCapabilityRefusal in their
-    catch; any other fetch failure still fails open. Remaining limits, not fixed: (a) ops/search.ts:433
-    `stampHeldHits(...).catch(() => ({ coverage: [], couldAffect: 0 }))` still turns a refused held read into a silent 0.
-    On a Rust owner-IPC client (second process) readHeldCoverageRows refuses for every remote caller
-    (managed_persistence, "cannot run from a second process on this brain"), so a rethrow there failed every such
-    brain_search (gate run 1, test/rust-owner-ipc-remote-mark-tools.test.ts). Offered follow-up: on a capability refusal
-    return couldAffect null ("unknown, never zero"). (b) FIXED at b648600762 (step 10f; see "Step 10f"). Old text: NEW GAP, out of scope: getAdjacencyBoosts (link-queries.ts:311,
+    catch; any other fetch failure still fails open. Remaining limits: (a) (new text, -65, step 10g' at cfb351690d) on a Rust owner-IPC client, search shows
+    held-file coverage as SQL does, but could_affect.held_files is unknown (null) where SQL counts it; readHeldHitRows
+    stays owner-local until the owner side scopes caller page ids. Old text: ops/search.ts:433 still turned a refused held
+    read into a silent 0, because readHeldCoverageRows refused for every remote caller on a Rust owner-IPC client. (b) FIXED at b648600762 (step 10f; see "Step 10f"). Old text: NEW GAP, out of scope: getAdjacencyBoosts (link-queries.ts:311,
     rankingScope :91 through storePagePolicy without callerReaders) refuses for every remote caller record on Rust, and
     graph-signals.ts:349 swallows it (meta.errored, failureWriter.log), so remote Rust search loses the graph boost with
     no error. getBacklinkCounts may share it. Fix order: callerReaders in rankingScope first, then the rethrow. The new
     search cases pass `graph_signals: false` for this reason (named in the test header).
+
+## Named gaps
+
+- Step 10f (-66): a direct engine.getAdjacencyBoosts call with an `enabled` option key refuses on Rust
+  ("getAdjacencyBoosts (option enabled)"). Production (hybrid.ts) passes `{ excludePrivate }` only. Not fixed.
+- access/members.ts:124 getMember (widened callers are built at engine level through withCallerAccess).
+- Step 10f input-end: an input page in another source gets an entry for every caller when the read names no sources;
+  with `sourceIds: ['default']`, as a source-scoped search sends, it gets none (pinned on every arm). Same on SQL and Rust.
 
 ## OWED
 
@@ -256,6 +281,17 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 
 ## Mutant record
 
+- Step 10g' (`evidence/s10g/mutants/`): MG1-drop-name removes readHeldCoverageRows from OWNER_IPC_REMOTE_READS (and puts
+  it back in the local-only list): 1 pass / 2 fail, KILLED. MG2-hit-read-remote makes readHeldHitRows a remote read:
+  2 pass / 1 fail (the with-hits case), KILLED. Red with the source at 543c096846: 1 pass / 2 fail (the carry-stop pin
+  passes).
+- Step 10f input-end (`evidence/s10f2/mutants/`): MT1-sql-target-end makes the SQL target-end clause true
+  (read-enrichment.ts readAdjacencyBoosts `AND ${from} AND (${to} OR true) AND ${origin}`): 4 pass / 2 fail (the new
+  case on the PGLite arm, then the tally), KILLED; hub-private and hub-kept leak, and hub-other leaks into the
+  source-scoped read. The older source-end case and the search case still pass under MT1, so the gap was real. MT1a
+  (`AND true`, dropping `${to}`) fails with a parameter-type error ("could not determine data type of parameter $2"); not
+  a behavioral kill, kept as a note. The Rust target end (link_queries.rs:1573) is banned and was not mutated.
+  read-enrichment.ts restored (cmp against HEAD OK).
 - Step 10f (`evidence/s10f/mutants/`): M1-no-rethrow drops the graph-signals.ts rethrow: 3 pass / 2 fail (lineage case
   and tally), KILLED. M2-no-tier drops CALLER_RECORD from the rankingScope call: 2 pass / 3 fail (member read, folder
   case, tally), KILLED. Red with the source at 0b5f8f3dcb: 0 pass / 5 fail, all on the Rust arm. Files restored.
@@ -614,7 +650,7 @@ Catches left unchanged, one reason each:
 
 | Site | Reason |
 |---|---|
-| ops/search.ts:433 held `.catch(() => ({ coverage: [], couldAffect: 0 }))` | A Rust owner-IPC client refuses readHeldCoverageRows for every remote caller; a rethrow fails every such brain_search (gate run 1). Named limit 14 (a). |
+| ops/search.ts:433 held `.catch(() => ({ coverage: [], couldAffect: 0 }))` | A Rust owner-IPC client refused readHeldCoverageRows for every remote caller; a rethrow failed every such brain_search (gate run 1). Step 10g' serves that read over owner IPC; the catch itself is unchanged. Named limit 14 (a). |
 | held-reads.ts inner readHeldHitRows catch | Returns couldAffect null (unknown, not 0); its only refusal (coveragePatternWord) cannot fire, because coverageRelevance builds only whole-word escaped patterns. |
 | readHeldCoverage in stampHeldHits | Not wrapped; a refusal reaches :433. |
 | rank.ts:198/:857/:1083, keyword-only.ts:83/:285/:359/:427, recall-collapse.ts:100, ops/search.ts:254/:255 | Await the stamps with no outer catch; rank.ts:857 is in Promise.all with no try. |
@@ -722,6 +758,46 @@ Stops: journal head: CLI remember stops at withdrawal.ts:222 (carry R7), MCP rem
 b254b26508 + journal eb0547be88): remember, search, recall and get exit 0 with V2/V3 silent, and the only refusals left
 are carry V1a/V1b. access/members.ts:124 getMember is a NAMED GAP (widened callers are built at engine level through
 withCallerAccess). The end-to-end proof comes in the merged-tree run after carry lands those reads.
+
+## Step 10f input-end case
+
+Commit 50097a0d68, test only (c1-caller-adjacency-boosts.test.ts + coverage.tsv from `bun test/engine-parity/coverage.ts
+--write`). Fixture: hubs people/hub-open, people/hub-private (visibility private), people/hub-kept (readable_by
+member:alice-example) in default, and people/hub-other in source otheradj; each hub has two open default pages linking
+to it. Every hub id is an input.
+
+| Caller | Answer, every arm |
+|---|---|
+| unfiltered | otheradj:hub-other=2, hub-kept=2, hub-open=2, hub-private=2 |
+| stdio record | otheradj:hub-other=2, hub-open=2 |
+| alice-example | otheradj:hub-other=2, hub-kept=2, hub-open=2 |
+| bob-example | otheradj:hub-other=2, hub-open=2 |
+| stdio, sourceIds ['default'] | hub-open=2 |
+
+PIN: Rust and SQL already gave no entry for an unreadable input page, so no STOP was needed. Rust arm tally: compared 4,
+refused 1, diverged 0. MT1 KILLED (see Mutant record). Other-source answer: see Named gaps. Evidence `evidence/s10f2/`.
+
+## Step 10g'
+
+Commit cfb351690d. owner-ipc/routes.ts adds readHeldCoverageRows to OWNER_IPC_REMOTE_READS; owner-ipc/confirming-reads.ts
+drops it from OWNER_IPC_LOCAL_ONLY_READS. readHeldPageRows and readHeldHitRows stay local-only. New test
+test/rust-owner-ipc-held-coverage.test.ts (PGLite-backed owner IPC, not in postgres-unit-arms): (1) a no-hit search on
+the client equals the engine (held_files, coverage and notice); (2) with hits, the same held files, couldAffect null,
+and the only held read that crossed the socket is readHeldCoverageRows; (3) the readPageTrustRows carry stop is pinned.
+
+Why it is safe: owner-ipc/server.ts:490-497 runs each call under the caller's access record and re-checks it through
+withCallerAccess. readHeldCoverage (persistence/held-reads.ts:94-95) takes its ids from scope.sourceIds or
+[scope.sourceId]; it is null (every source) only for ALL_SOURCES or no source id, and it counts per source id with no
+path. For a remote caller the search scope comes from the caller: ops/search.ts:107 requestSourceScope(ctx, ...) ->
+search-source-scope.ts:52 federatedSearchScope(ctx) -> context.ts:853 (`ctx.remote === false ? {} : sourceScopeOpts(ctx)`;
+the every-source `{}` is local only) -> ops/search.ts:433 stampHeldHits(..., scope, ...) -> held-reads.ts:187. Trunk
+31dafce26a serves the same read on owner IPC (owner-ipc/routes.ts:88). readHeldHitRows stays local because
+store-members/sync-hold-store.ts:292-298 forwards pageIds, sourceIds, types and terms to the native read unchecked;
+engine-sql/persistence-journal.ts:161-164 is the SQL side (HELD_HIT_ROWS_SQL selects holds by the given page ids).
+
+Runs: held-coverage + rust-owner-ipc-remote + confirming-reads 32 / 0 in the main tree; rust-owner-ipc-remote-mark-tools
+10 / 0, rust-owner-ipc-remote-scope 6 / 0, retrieval-coverage-notices 22 / 0, sync-hold-surfaces 15 / 0. Evidence
+`evidence/s10g/` (.ts files renamed .ts.txt).
 
 ## Losses
 

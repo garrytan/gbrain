@@ -1,0 +1,95 @@
+bun test v1.4.4 (38afee6c8)
+
+test/rust-owner-ipc-held-coverage.test.ts:
+  Setting up brain schema (v350)...
+[eval-capture] secondary failure logging also failed: OperationError: logEvalCaptureFailure cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.
+ suggestion: "Run it in the process that owns the brain (for example through gbrain serve tools), or stop the owner process and run it again.",
+       docs: undefined,
+     detail: "member=logEvalCaptureFailure capability=eval_capture outcome=none written=nothing via=owner_ipc",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "eval_capture",
+        why: "Another process owns this brain and this process reaches it over the owner socket. Transactions and callbacks do not cross that socket, and a page write, a memory write or an import opens a transaction, so it cannot run from this process yet.",
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-10g/src/core/ops/contract.ts:206:13)
+      at request (/var/tmp/j14/wt-10g/src/core/rust-engine/owner-ipc/client.ts:321:31)
+      at doCaptureEvalCandidate (/var/tmp/j14/wt-10g/src/core/eval-capture.ts:186:20)
+
+[notifier] reading source freshness failed: hasNotifierCoverage cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.
+[search] Saved-facts match failed (SQLSTATE engine_capability_missing); this reply carries no saved facts, which does not mean none match.
+(pass) held-file coverage on an owner client, for a remote caller > a search with no hits reports the same held files, coverage and notice as the engine [227.42ms]
+131 |     reached.length = 0;
+132 |     const viaOwner = await stamp(client);
+133 |     // Not vacuous: the engine counts the held file whose path matches the query.
+134 |     expect(sql).toEqual({ coverage: [{ source_id: SOURCE, missing: 1, stale: 0 }], couldAffect: 1 });
+135 |     // The client shows the same coverage; the count is unknown (null), never 0, and the hit read is never sent.
+136 |     expect(viaOwner).toEqual({ coverage: sql.coverage, couldAffect: null });
+                           ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "couldAffect": null,
++   "couldAffect": 1,
+    "coverage": [
+      {
+        "missing": 1,
+        "source_id": "held-a",
+        "stale": 0,
+      },
+    ],
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/var/tmp/j14/wt-10g/test/rust-owner-ipc-held-coverage.test.ts:136:22)
+      at async withEnv (/var/tmp/j14/wt-10g/test/helpers/with-env.ts:73:18)
+(fail) held-file coverage on an owner client, for a remote caller > with hits, the client reports the same held files; the hit count is unknown and the hit read stays local [9.10ms]
+[eval-capture] secondary failure logging also failed: OperationError: logEvalCaptureFailure cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.
+ suggestion: "Run it in the process that owns the brain (for example through gbrain serve tools), or stop the owner process and run it again.",
+       docs: undefined,
+     detail: "member=logEvalCaptureFailure capability=eval_capture outcome=none written=nothing via=owner_ipc",
+ protocolVersion: undefined,
+ writeRequest: undefined,
+ writeError: undefined,
+  requestId: undefined,
+     reason: "eval_capture",
+        why: "Another process owns this brain and this process reaches it over the owner socket. Transactions and callbacks do not cross that socket, and a page write, a memory write or an import opens a transaction, so it cannot run from this process yet.",
+        fix: undefined,
+  retryable: undefined,
+    notices: undefined,
+      fence: undefined,
+ fenceIssues: undefined,
+  withdrawn: undefined,
+ writableSourceIds: undefined,
+ syncRefusal: undefined,
+ contractVersion: 1,
+  canonical: undefined,
+ receiptFields: undefined,
+       code: "engine_capability_missing"
+
+      at opError (/var/tmp/j14/wt-10g/src/core/ops/contract.ts:206:13)
+      at request (/var/tmp/j14/wt-10g/src/core/rust-engine/owner-ipc/client.ts:321:31)
+      at doCaptureEvalCandidate (/var/tmp/j14/wt-10g/src/core/eval-capture.ts:186:20)
+
+[last-retrieved] write-back failed (best-effort): bumpPageRetrievals cannot run from a second process on this brain: a remote caller's write is not sent to the brain owner, so nothing ran.
+(pass) held-file coverage on an owner client, for a remote caller > a search with hits on the client still stops at readPageTrustRows (carry), before the held stage [72.61ms]
+
+ 2 pass
+ 1 fail
+ 7 expect() calls
+Ran 3 tests across 1 file. [3.76s]

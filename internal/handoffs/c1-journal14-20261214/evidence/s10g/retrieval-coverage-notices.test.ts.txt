@@ -1,0 +1,36 @@
+bun test v1.4.4 (38afee6c8)
+
+test/retrieval-coverage-notices.test.ts:
+  Setting up brain schema (v350)...
+Keyword matches: 2 pages (pages containing these words, not a count of these rows). List them all with: gbrain search <words> --match keyword
+(pass) projection_pending is scoped to the query > a pending page that cannot match keeps the structured stage and counts but no human-facing line [91.77ms]
+(pass) projection_pending is scoped to the query > a pending page whose type or title matches keeps the stage and says how many could match [52.90ms]
+(pass) projection_pending is scoped to the query > an empty result counts every pending page: it cannot be ruled out [31.33ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+No page contains all these words (literal match). The rows below contain only some of them, or matched by meaning.
+Missing from results: companies (not found in returned rows).
+(pass) projection_pending is scoped to the query > an exact top hit whose projection is current drops projection_pending from the human-facing line (top_hit_exact) [127.38ms]
+(pass) projection_pending is scoped to the query > an exact top hit that is itself pending keeps projection_pending counted [78.29ms]
+(pass) projection_pending is scoped to the query > the query --types scope counts pending pages of those types [38.34ms]
+(pass) held_files is scoped to the query > a held file that cannot match emits no notice; held_files and coverage still carry it [31.80ms]
+(pass) held_files is scoped to the query > a held file whose path matches the query emits the notice with how many could match [25.29ms]
+(pass) pages held from embedding are named in coverage and the held_files line > an embedding-held page that cannot match is counted in coverage with no notice [43.30ms]
+(pass) pages held from embedding are named in coverage and the held_files line > an embedding-held page that could match puts it in the held_files line with the read-only preview [37.44ms]
+(pass) pages held from embedding are named in coverage and the held_files line > an embed_skip page with an applying budget row is not counted: no embedding path releases it [69.09ms]
+(pass) pages held from embedding are named in coverage and the held_files line > a brain with embeddings off on purpose: embedding-held pages are no degradation, so no held_files line and no coverage entry [35.50ms]
+(pass) repeat suppression and worsening (session ledger) > a repeat within the window is suppressed; a material rise, a new key or the window end prints again [0.45ms]
+(pass) repeat suppression and worsening (session ledger) > a drop then a rise from the lower level prints: worsening is measured from the lowest level since it showed [0.08ms]
+(pass) repeat suppression and worsening (session ledger) > a notice without escalation is unchanged: per-call held_files rides every call [0.04ms]
+(pass) repeat suppression and worsening (session ledger) > HTTP dedupes per transport-resolved session only; without one every call shows [0.08ms]
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) MCP dispatch: one stdio session > the held_files notice shows once per session while _meta.retrieval.coverage rides every call [201.73ms]
+(pass) MCP dispatch: one stdio session > a pending page that cannot match adds no degraded_recall notice [59.95ms]
+(pass) MCP dispatch: one stdio session > a projection_pending degraded_recall names the count and shows once per session [123.60ms]
+(pass) CLI: one-shot calls share a GBRAIN_HOME window > the Retrieval incomplete line names the count, is suppressed on repeat and prints again when it worsens [2.19ms]
+(pass) CLI: one-shot calls share a GBRAIN_HOME window > --json keeps the bare array and writes the scoped line to stderr once [0.92ms]
+(pass) CLI: one-shot calls share a GBRAIN_HOME window > an escalating op notice is suppressed in the next CLI process and shown again when it worsens [1.85ms]
+
+ 22 pass
+ 0 fail
+ 81 expect() calls
+Ran 22 tests across 1 file. [4.64s]

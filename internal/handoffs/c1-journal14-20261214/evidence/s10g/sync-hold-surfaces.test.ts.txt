@@ -1,0 +1,27 @@
+bun test v1.4.4 (38afee6c8)
+
+test/sync-hold-surfaces.test.ts:
+  Setting up brain schema (v350)...
+(pass) sources status and retry-held on Git sources > sources status <id> --json lists only that source, with its held files and their X2 fields [115.14ms]
+(pass) sources status and retry-held on Git sources > sources status <id> text names each held file, its next step and the re-screen commands; other sources are not listed [19.01ms]
+(pass) sources status and retry-held on Git sources > sources status lists at most GBRAIN_SYNC_HOLD_CAP holds per source, limited in SQL, with the outstanding count from the summary row [32.54ms]
+(pass) sources status and retry-held on Git sources > #7326: sources status --limit / --cursor page the held files of one source by path; --cursor needs the source and --limit is never read as a source id [24.14ms]
+(pass) sources status and retry-held on Git sources > sources status <unknown id> refuses with not_found and the list command [0.43ms]
+(pass) sources status and retry-held on Git sources > retry-held on a Git source: --dry-run changes nothing; the real run records a re-screen of every held path [13.79ms]
+(pass) gbrain sync --retry-held > is refused with a typed error pointing at sources retry-held [0.59ms]
+  Setting up brain schema (v350)...
+(pass) a page whose file is held refuses put_page naming the hold > drift over a held file names the hold, keeps file_database_drift, and points at repair instead of reconcile [76.39ms]
+(pass) a page whose file is held refuses put_page naming the hold > a remote caller hitting a held file gets the code and the host operator command, never the path or key [20.45ms]
+(pass) a page whose file is held refuses put_page naming the hold > an unindexed held file occupying a new page path names the hold [4.77ms]
+(pass) a page whose file is held refuses put_page naming the hold > receipts keep only the location-free message; the diagnostic maps it to the same reasons with the repair command [0.51ms]
+  Setting up brain schema (v350)...
+(pass) Git holds and writer mode changes (X14) > holds survive activation, never block deactivation, and survive it unchanged; uncarriable connector holds still block [2523.85ms]
+  Setting up brain schema (v350)...
+(pass) #6188 fence holds on every DB-backed surface: the router and the fix by state > every surface names the right repair command for fence-only, frontmatter-only and mixed sources (D6) [99.35ms]
+(pass) #6188 fence holds on every DB-backed surface: the router and the fix by state > a fence hold's rendered next follows its state on CLI and HTTP, with the maintenance run inactive and active (D17, E35) [31.18ms]
+(pass) #6188 fence holds on every DB-backed surface: the router and the fix by state > a remote status read of a held fence returns the owner handoff, saying whether it clears by itself, with no path (Codex CEO #7) [43.40ms]
+
+ 15 pass
+ 0 fail
+ 227 expect() calls
+Ran 15 tests across 1 file. [10.05s]

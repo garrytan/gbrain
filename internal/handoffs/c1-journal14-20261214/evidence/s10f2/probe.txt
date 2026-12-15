@@ -1,0 +1,78 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-caller-adjacency-boosts.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 search rank: adjacency boosts for a remote caller > getAdjacencyBoosts counts no link from a page the caller may not read, on every arm [550.05ms]
+161 |       unfiltered: await read(false)(),
+162 |       stdioRecord: await withCallerAccess(await remoteCallerAccess(engine, undefined, [], 'stdio') as never, () => strict(read(true))),
+163 |       alice: await withCallerAccess(ALICE as never, () => strict(read(true))),
+164 |       bob: await withCallerAccess(BOB as never, () => strict(read(true))),
+165 |     }));
+166 |     expect(answers).toEqual(PINNED_HUBS);
+                          ^
+error: [pglite] expect(received).toEqual(expected)
+
+- {}
++ {
++   "alice": [
++     "otheradj:people/hub-other=2",
++     "people/hub-kept=2",
++     "people/hub-open=2",
++   ],
++   "bob": [
++     "otheradj:people/hub-other=2",
++     "people/hub-open=2",
++   ],
++   "stdioRecord": [
++     "otheradj:people/hub-other=2",
++     "people/hub-open=2",
++   ],
++   "unfiltered": [
++     "otheradj:people/hub-other=2",
++     "people/hub-kept=2",
++     "people/hub-open=2",
++     "people/hub-private=2",
++   ],
++ }
+
+- Expected  - 1
++ Received  + 21
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-caller-adjacency-boosts.test.ts:166:21)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:443:25)
+(fail) C1 search rank: adjacency boosts for a remote caller > getAdjacencyBoosts answers for no input page the caller may not read, on every arm [146.53ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) C1 search rank: adjacency boosts for a remote caller > search ranks a page linked from two hits the same way for a remote caller, on every arm [624.12ms]
+(pass) C1 search rank: widened callers > applyGraphSignals for a caller widened by folder rules stamps the same boosts on every arm [389.12ms]
+(pass) C1 search rank: widened callers > applyGraphSignals for a lineage reader refuses by name on Rust instead of dropping the boost [354.67ms]
+253 | // The caller cases are served by the Rust store (strict and the pinned scores fail them otherwise); only the lineage
+254 | // reader refuses.
+255 | test('the Rust arm compares the caller cases of this file and refuses only the lineage reader', () => {
+256 |   if (!rustArmRequested()) return;
+257 |   const tally = rustArmTally('test/engine-parity/c1-caller-adjacency-boosts.test.ts');
+258 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 4,
++   "compared": 3,
+    "diverged": 0,
+    "refused": 1,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-caller-adjacency-boosts.test.ts:258:90)
+(fail) the Rust arm compares the caller cases of this file and refuses only the lineage reader [0.21ms]
+[pglite arm] test/engine-parity/c1-caller-adjacency-boosts.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-caller-adjacency-boosts.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-caller-adjacency-boosts.test.ts: 3 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 2 fail
+ 41 expect() calls
+Ran 6 tests across 1 file. [6.44s]
