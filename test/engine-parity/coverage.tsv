@@ -625,7 +625,7 @@ readAdmittedWriteRequests	sync_admission_direct	yes	1	no	yes	yes	serves
 writeSyncAdmissionStamp	sync_admission_direct	yes	2	no	yes	yes	serves
 readSyncAdmissionEffects	sync_admission_direct	yes	1	no	yes	yes	serves
 listLivePageTitles	fact_write_reads_direct	yes	1	no	yes	yes	serves
-computeFactFingerprints	fact_write_reads_direct	yes	1	no	yes	yes	serves
+computeFactFingerprints	fact_write_reads_direct	yes	2	no	yes	yes	serves
 readReceiptBudget	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCompactableReceipts	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
 listCapacityCounters	receipt_diagnostics_direct	yes	1	no	yes	yes	serves
@@ -678,7 +678,7 @@ listPageVersionFenceBodies	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listLifetimeClaimEvents	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
 listPurgeCarrierVersions	belief_purge_ledger_direct	yes	2	no	yes	yes	serves
 listKnownBeliefSubjectKeys	belief_purge_ledger_direct	yes	1	no	yes	yes	serves
-planFactPurgeIds	fact_purge_writes	yes	1	no	yes	yes	serves
+planFactPurgeIds	fact_purge_writes	yes	2	no	yes	yes	serves
 listPagesForPurgeRewrite	fact_purge_writes	yes	1	no	yes	yes	serves
 updatePageBodyForPurge	fact_purge_writes	yes	1	no	yes	yes	serves
 lockPurgeSource	fact_purge_writes	yes	1	no	yes	yes	serves
@@ -946,10 +946,10 @@ getPage	pages	yes	92	yes	yes	yes	serves
 readPageSnapshot	pages	yes	38	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	325	yes	yes	yes	serves
+putPage	pages	yes	326	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
-deletePage	pages	yes	22	yes	yes	yes	serves
+deletePage	pages	yes	23	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
 softDeletePage	pages	yes	77	yes	yes	yes	serves
@@ -1148,7 +1148,7 @@ putContradictionCacheEntry	contradictions	yes	1	no	yes	yes	serves
 sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	no	0	no	-	-	-
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
-insertFact	facts	yes	47	yes	yes	yes	serves
+insertFact	facts	yes	48	yes	yes	yes	serves
 insertFacts	facts	yes	40	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	9	no	yes	yes	serves

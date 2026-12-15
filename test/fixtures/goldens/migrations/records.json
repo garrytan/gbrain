@@ -5784,24 +5784,15 @@
         "version": 350
       },
       {
-        "handler": {
-          "form": "arrow",
-          "helpers": [
-            "ensureFactsFtsIndex",
-            "getFtsLanguage",
-            "migrationNotice",
-            "quietMigrationNotices"
-          ],
-          "sha256": "5e30c94077bbc8346a8d6105dd04e98f75a4d57c8918a6a3255cef9a76134f18"
-        },
+        "handler": "absent",
         "idempotent": true,
-        "name": "facts_keyword_leaf",
+        "name": "conversation_publication_clock",
         "sql": {
-          "length": 0,
-          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          "length": 414,
+          "sha256": "83510e4827d403d254401ce3fecf75681a2f8606b54ef40cef526dc079488534"
         },
         "sqlFor": "absent",
-        "transaction": false,
+        "transaction": "absent",
         "verify": "absent",
         "version": 351
       }

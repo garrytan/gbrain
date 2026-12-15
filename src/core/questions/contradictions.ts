@@ -17,7 +17,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { PinRow } from './store.ts';
 import { PINNED_QUESTION_MARKER } from './identity.ts';
 import { canonicalClaimAttribute, entityNames, headingMatchesEntity, mentionsValue, pageParagraphs, paragraphAnchor, paragraphHeadingStacks, textClaims, type TextClaim } from '../paragraphs.ts';
-import { quarantineFilterFragment, quarantinedProvenanceFilterFragment } from '../quarantine.ts';
+import { quarantineFilterFragment } from '../quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 
@@ -120,7 +120,7 @@ export async function findContradictions(engine: BrainEngine, pin: Pick<PinRow, 
     `SELECT f.id, f.fact, f.entity_slug, f.source_markdown_slug, f.dimension, f.value, ${claimKeySql('f')} AS claim_key, f.claim_value,
        COALESCE(f.valid_from, f.created_at) AS event_ts FROM facts f
      WHERE f.source_id = $1 AND f.entity_slug = ANY($2::text[]) AND f.id > $3 AND f.expired_at IS NULL AND f.superseded_by IS NULL
-       AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)}
+       AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${projectionEligibleSql('facts', 'f', undefined)}
        ${opts.gated ? `AND ${privateFactFilterForReader('f')}` : ''} ${opts.worldFactsOnly ? `AND f.visibility = 'world'` : ''}
      ORDER BY f.id DESC LIMIT ${MAX_CANDIDATE_FACTS}`,
     [pin.source_id, [...entitySlugs], pin.watermark_fact_id]);

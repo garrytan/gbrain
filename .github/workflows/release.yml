@@ -753,8 +753,36 @@ jobs:
       #   git push origin "+refs/tags/v<VERSION>^{commit}:refs/tags/latest-stable"
       - name: Advance latest-stable to this release commit
         env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_SHA: ${{ needs.ci-gate.outputs.sha }}
-        run: git push origin "+${RELEASE_SHA}:refs/tags/latest-stable"
+        run: |
+          set -euo pipefail
+          guard_out="$(mktemp)"
+          trap 'rm -f "$guard_out"' EXIT
+          bun scripts/release-pointer-guard.ts \
+            --version "$RELEASE_VERSION" \
+            --sha "$RELEASE_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pointer "latest-stable" \
+            --dest-repo "$GITHUB_REPOSITORY" \
+            --dest-branch "codex-plugin" \
+            --output "$guard_out"
+          if grep -Fxq 'advance=true' "$guard_out"; then
+            expected_state="$(sed -n 's/^expected_ref_state=//p' "$guard_out" | tail -n 1)"
+            expected_oid="$(sed -n 's/^expected_ref_oid=//p' "$guard_out" | tail -n 1)"
+            if [ "$expected_state" = "present" ]; then
+              [[ "$expected_oid" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid expected_ref_oid for latest-stable"; exit 1; }
+              lease_arg="refs/tags/latest-stable:${expected_oid}"
+            elif [ "$expected_state" = "absent" ]; then
+              [ -z "$expected_oid" ] || { echo "::error::Unexpected expected_ref_oid for absent latest-stable"; exit 1; }
+              lease_arg="refs/tags/latest-stable:"
+            else
+              echo "::error::Missing expected_ref_state from release-pointer-guard for latest-stable"
+              exit 1
+            fi
+            git push --force-with-lease="$lease_arg" origin "${RELEASE_SHA}:refs/tags/latest-stable"
+          fi
 
   # After publication: the executable users download installs the published Rust engine addon the
   # way a user does (`gbrain engine install rust`: download, SHA-256 and attestation checks), then
@@ -950,17 +978,35 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
-      - if: steps.gate.outputs.publish == 'true'
+      - id: pointer-gate
+        if: steps.gate.outputs.publish == 'true'
+        name: Check monotonic release version before publishing template
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_SHA: ${{ needs.ci-gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          bun scripts/release-pointer-guard.ts \
+            --version "$RELEASE_VERSION" \
+            --sha "$RELEASE_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pointer "template-repo:main" \
+            --dest-repo "$TEMPLATE_REPO" \
+            --dest-branch "main" \
+            --dest-token-env "TEMPLATE_REPO_PAT" \
+            --output "$GITHUB_OUTPUT"
+      - if: steps.gate.outputs.publish == 'true' && steps.pointer-gate.outputs.advance == 'true'
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: ~/.bun/install/cache
           key: bun-cache-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-cache-${{ runner.os }}-
-      - if: steps.gate.outputs.publish == 'true'
+      - if: steps.gate.outputs.publish == 'true' && steps.pointer-gate.outputs.advance == 'true'
         name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
-      - if: steps.gate.outputs.publish == 'true'
+      - if: steps.gate.outputs.publish == 'true' && steps.pointer-gate.outputs.advance == 'true'
         name: Generate template tree and byte-diff against the vendored copy
         run: |
           bun run scripts/generate-template-repo.ts --out /tmp/template-tree
@@ -969,13 +1015,25 @@ jobs:
           # regenerate + commit it (scripts/check-bootstrap-templates.sh runs
           # this same diff offline in `bun run verify`).
           diff -r /tmp/template-tree templates/bootstrap/template-repo
-      - if: steps.gate.outputs.publish == 'true'
+      - if: steps.gate.outputs.publish == 'true' && steps.pointer-gate.outputs.advance == 'true'
         name: Force-push the template repo
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           RELEASE_SHA: ${{ needs.ci-gate.outputs.sha }}
+          EXPECTED_REF_STATE: ${{ steps.pointer-gate.outputs.expected_ref_state }}
+          EXPECTED_REF_OID: ${{ steps.pointer-gate.outputs.expected_ref_oid }}
         run: |
           set -euo pipefail
+          if [ "$EXPECTED_REF_STATE" = "present" ]; then
+            [[ "$EXPECTED_REF_OID" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid expected_ref_oid for template-repo:main"; exit 1; }
+            LEASE_ARG="refs/heads/main:${EXPECTED_REF_OID}"
+          elif [ "$EXPECTED_REF_STATE" = "absent" ]; then
+            [ -z "$EXPECTED_REF_OID" ] || { echo "::error::Unexpected expected_ref_oid for absent template-repo:main"; exit 1; }
+            LEASE_ARG="refs/heads/main:"
+          else
+            echo "::error::Missing expected_ref_state from pointer-gate for template-repo:main"
+            exit 1
+          fi
           # [C3] The vendored template tree's git hash at the gated release
           # commit (the commit this job checked out and the release was
           # published at, which differs from github.sha when a cancelled push
@@ -996,6 +1054,7 @@ jobs:
           # `ps`, runner traces, and error messages echoing the remote URL
           # could surface it).
           ASKPASS="$(mktemp)"
+          trap 'rm -f "$ASKPASS"' EXIT
           # shellcheck disable=SC2016  # $1/$TEMPLATE_REPO_PAT are literal on
           # purpose — they must expand when /bin/sh runs the askpass script at
           # git's credential prompt, not when this outer shell writes the file.
@@ -1004,8 +1063,7 @@ jobs:
             > "$ASKPASS"
           chmod +x "$ASKPASS"
           GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
-            git push --force "https://github.com/${TEMPLATE_REPO}.git" HEAD:main
-          rm -f "$ASKPASS"
+            git push --force-with-lease="$LEASE_ARG" "https://github.com/${TEMPLATE_REPO}.git" HEAD:main
 
   # ── Slim plugin distribution (EV4): the codex-plugin orphan branch ─────────
   # `codex plugin marketplace add garrytan/gbrain@codex-plugin` should download
@@ -1033,21 +1091,53 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
+      - id: pointer-gate
+        name: Check monotonic release version before publishing codex-plugin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_SHA: ${{ needs.ci-gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          bun scripts/release-pointer-guard.ts \
+            --version "$RELEASE_VERSION" \
+            --sha "$RELEASE_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pointer "codex-plugin" \
+            --dest-repo "$GITHUB_REPOSITORY" \
+            --dest-branch "codex-plugin" \
+            --output "$GITHUB_OUTPUT"
       - name: Install dependencies (bounded, retried once)
+        if: steps.pointer-gate.outputs.advance == 'true'
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
       - name: Drift gate — committed plugin tree matches the generator
+        if: steps.pointer-gate.outputs.advance == 'true'
         run: bash scripts/check-plugin-tree.sh
       # The same script stages the tree the claude plugin door test validates
       # and installs, so the published file list and the tested one cannot drift.
       - name: Assemble the plugin dist tree
+        if: steps.pointer-gate.outputs.advance == 'true'
         run: bash scripts/assemble-plugin-dist.sh . /tmp/plugin-dist
       - name: Force-push the codex-plugin branch
+        if: steps.pointer-gate.outputs.advance == 'true'
         env:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_REF_STATE: ${{ steps.pointer-gate.outputs.expected_ref_state }}
+          EXPECTED_REF_OID: ${{ steps.pointer-gate.outputs.expected_ref_oid }}
         run: |
           set -euo pipefail
+          if [ "$EXPECTED_REF_STATE" = "present" ]; then
+            [[ "$EXPECTED_REF_OID" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Invalid expected_ref_oid for codex-plugin"; exit 1; }
+            LEASE_ARG="refs/heads/codex-plugin:${EXPECTED_REF_OID}"
+          elif [ "$EXPECTED_REF_STATE" = "absent" ]; then
+            [ -z "$EXPECTED_REF_OID" ] || { echo "::error::Unexpected expected_ref_oid for absent codex-plugin"; exit 1; }
+            LEASE_ARG="refs/heads/codex-plugin:"
+          else
+            echo "::error::Missing expected_ref_state from pointer-gate for codex-plugin"
+            exit 1
+          fi
           cd /tmp/plugin-dist
           git init -q -b codex-plugin
           git config user.name "gbrain-release-bot"
@@ -1058,6 +1148,7 @@ jobs:
           # rides GIT_ASKPASS at prompt time, never the push URL / argv (where
           # a same-user process could read it from the process table).
           ASKPASS="$RUNNER_TEMP/git-askpass-plugin.sh"
+          trap 'rm -f "$ASKPASS"' EXIT
           # shellcheck disable=SC2016  # $GH_TOKEN is literal on purpose — it
           # must expand when /bin/sh runs the askpass script at prompt time,
           # not now (same pattern as the publish-template job above).
@@ -1065,5 +1156,4 @@ jobs:
           chmod +x "$ASKPASS"
           GIT_ASKPASS="$ASKPASS" GIT_TERMINAL_PROMPT=0 \
             git -c credential.username=x-access-token \
-            push --force "https://github.com/${GITHUB_REPOSITORY}.git" codex-plugin
-          rm -f "$ASKPASS"
+            push --force-with-lease="$LEASE_ARG" "https://github.com/${GITHUB_REPOSITORY}.git" codex-plugin
