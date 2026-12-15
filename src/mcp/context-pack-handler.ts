@@ -16,6 +16,7 @@ import { readPressureGate } from '../core/context/pressure.ts';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
+import { withEngineScope } from '../core/engine-scope.ts';
 import type { ContextPackHandler } from '../core/context/resolve-ipc.ts';
 import { CONTEXT_PACK_SERVER_BUDGET_MS } from '../core/context/resolve-ipc.ts';
 import { assembleContextPack } from '../core/context/turn-context.ts';
@@ -96,7 +97,9 @@ export function makeContextPackIpcHandler(
   defaultSource: string,
   opts: { firstSessionLane?: FirstSessionLane; deadlineMs?: number } = {},
 ): ContextPackHandler {
-  return async (req, progress) => {
+  const scoped = (fn: ContextPackHandler): ContextPackHandler =>
+    (req, progress) => withEngineScope(engine, () => fn(req, progress));
+  return scoped(async (req, progress) => {
     const startedAt = Date.now();
     const sessionId =
       typeof req.sessionId === 'string' && req.sessionId.trim() ? req.sessionId : null;
@@ -318,5 +321,5 @@ export function makeContextPackIpcHandler(
       return attachBrief(result, brief);
     }
     return result;
-  };
+  });
 }

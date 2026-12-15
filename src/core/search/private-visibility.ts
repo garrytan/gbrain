@@ -787,6 +787,11 @@ function readSchemaVersion(): number | undefined {
   return remotePolicy ? remotePolicy.schemaVersion : scopedSchemaVersion();
 }
 
+/** The owner-only SQL form active for the current caller and engine scope; folded into caches keyed on world-visible facts. */
+export function currentOwnerOnlyForm(): OwnerOnlyForm {
+  return ownerOnlyForm(readSchemaVersion());
+}
+
 /** The schema version a read with no remote policy renders by: its engine scope's, else undefined (the `closed` owner-only form). */
 export function scopedSchemaVersion(): number | undefined {
   const scoped = engineScopeStore.getStore();
