@@ -350,6 +350,49 @@ describe("partition — spread", () => {
       expect(maxMs).toBeLessThanOrEqual(UNIT_SHARD_BUDGET_MS);
     }
   });
+
+  it("tie-breaks overlapping primary+secondary files by secondary count when |primary| > groups and handles uneven n % groupSize", () => {
+    // p1 (wt 10, primary+secondary) -> g0; p2 (wt 100, primary only) -> g1.
+    // p3 (wt 5, primary+secondary) ties on heldPrimary=1; even though g0 has smaller
+    // groupTotal (10 < 100), it must go to g1 where heldSecondary=0.
+    const files = ["p2.test.ts", "p1.test.ts", "p3.test.ts", "s1.test.ts", "s2.test.ts"];
+    const weights: WeightMap = new Map([
+      ["p2.test.ts", 100],
+      ["p1.test.ts", 10],
+      ["p3.test.ts", 5],
+      ["s1.test.ts", 4],
+      ["s2.test.ts", 3],
+    ]);
+    const primary = new Set(["p1.test.ts", "p2.test.ts", "p3.test.ts"]);
+    const secondary = new Set(["p1.test.ts", "p3.test.ts", "s1.test.ts", "s2.test.ts"]);
+    const out = partition(files, weights, 4, { spread: { files: primary, secondary, groupSize: 2 } });
+    const g0 = [...out[0]!, ...out[1]!];
+    const g1 = [...out[2]!, ...out[3]!];
+    expect(g0.filter((f) => secondary.has(f)).length).toBe(2);
+    expect(g1.filter((f) => secondary.has(f)).length).toBe(2);
+    expect(g0.filter((f) => f === "p1.test.ts" || f === "p3.test.ts").length).toBe(1);
+    expect(g1.filter((f) => f === "p1.test.ts" || f === "p3.test.ts").length).toBe(1);
+
+    // Uneven shard count (n=5, groupSize=2 -> 3 groups of sizes 2, 2, 1): full conservation + spread.
+    const unevenFiles = ["a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts", "e.test.ts", "f.test.ts", "g.test.ts"];
+    const unevenWeights: WeightMap = new Map(unevenFiles.map((f, i) => [f, (7 - i) * 10]));
+    const unevenPrimary = new Set(["a.test.ts", "b.test.ts", "c.test.ts", "d.test.ts"]);
+    const unevenSecondary = new Set(["a.test.ts", "d.test.ts", "e.test.ts", "f.test.ts"]);
+    const unevenOut = partition(unevenFiles, unevenWeights, 5, {
+      spread: { files: unevenPrimary, secondary: unevenSecondary, groupSize: 2 },
+    });
+    expect(unevenOut.length).toBe(5);
+    expect(unevenOut.flat().sort()).toEqual([...unevenFiles].sort());
+    const unevenGroups = [
+      [...unevenOut[0]!, ...unevenOut[1]!],
+      [...unevenOut[2]!, ...unevenOut[3]!],
+      [...unevenOut[4]!],
+    ];
+    for (const grp of unevenGroups) {
+      expect(grp.filter((f) => unevenPrimary.has(f)).length).toBeLessThanOrEqual(2);
+      expect(grp.filter((f) => unevenSecondary.has(f)).length).toBeLessThanOrEqual(2);
+    }
+  });
 });
 
 describe("loadWeights", () => {

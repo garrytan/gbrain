@@ -303,7 +303,7 @@ import * as keywordPagesImpl from './engine-sql/keyword-pages.ts';
 import { applyForwardReferenceBootstrap, pgliteBootstrapTarget } from './engine-sql/bootstrap.ts';
 import { assertSchemaNotAhead } from './schema-client-behind.ts';
 import { wellFormedJson } from './text-safe.ts';
-import { ENGINE_ROOT } from './engine-root.ts';
+import { attachEngineOpenProbe, ENGINE_ROOT } from './engine-root.ts';
 import { insertEvalCandidate } from './feedback/store.ts';
 import { noteSchemaVersion } from './migrate-pending.ts';
 import type { TrustTier } from './trust/tier.ts';
@@ -902,7 +902,7 @@ export async function probePgliteScratchStore(
   }
 }
 export class PGLiteEngine implements BrainEngine {
-  readonly [ENGINE_ROOT]: object = this;
+  readonly [ENGINE_ROOT]: object = (attachEngineOpenProbe(this, () => this._db !== null && !this._disconnectRequested && !this._closingWork && !this._disconnectCall), this);
   private vectorIterativeScan?: Promise<boolean>;
   private readonly vectorScope = vectorScopeLoader(() => this.executeRaw<PageSourceStats>(PAGE_SOURCE_STATS_SQL), (ids, total) => this.executeRaw<ScopeChunkCount>(total ? SCOPE_CHUNKS_TOTAL_SQL : SCOPE_CHUNKS_SQL, [ids]));
   /** Transaction clones keep chunk invalidation and replacement atomic. */

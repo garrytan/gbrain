@@ -6,10 +6,16 @@
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { openEngine, withEngineScope, withLocalScope, type EngineSettings } from '../src/core/engine-open.ts';
+import { createDegradedEngine } from '../src/core/degraded-engine.ts';
 import { createEngine } from '../src/core/engine-factory.ts';
+import { engineKey } from '../src/core/engine-key.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { openRustEngine } from '../src/core/rust-engine.ts';
 import {
   HONOR_ALIASES_KEY, REMOTE_PRIVATE_PAGES_KEY, __aliasPolicyEngineCountForTests, __resetPrivateVisibilityCacheForTests,
   currentCallerAccess, isPrivacyPrivatePage, readHonorAliases, remotePrivacyRelaxed, resolveExcludePrivatePages,
@@ -164,5 +170,130 @@ describe('per-engine alias and privacy policy', () => {
     expect(await aliasRead).toBe(true);
     expect(await privacyRead).toBe(false);
     expect(__aliasPolicyEngineCountForTests()).toBe(0);
+  });
+
+  test('dead and recovering DegradedEngine never registers a broken disconnect hook or strands policy entries', async () => {
+    let reconnectCalls = 0;
+    const dead = createDegradedEngine({
+      initialError: new Error('db down'),
+      minIntervalMs: 0,
+      reconnect: async () => {
+        reconnectCalls++;
+        throw new Error('still down');
+      },
+    });
+    expect(await readHonorAliases(dead, { onError: 'fail_closed' })).toBe(true);
+    expect(await remotePrivacyRelaxed(dead)).toBe(false);
+    expect(__aliasPolicyEngineCountForTests()).toBe(0);
+    expect(() => __resetPrivateVisibilityCacheForTests()).not.toThrow();
+    expect(reconnectCalls).toBeLessThanOrEqual(2);
+
+    const live = await createEngine({ engine: 'pglite' });
+    await live.connect({ engine: 'pglite' } as never);
+    await live.initSchema();
+    await live.setConfig(HONOR_ALIASES_KEY, 'false');
+    await live.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
+    try {
+      const healing = createDegradedEngine({
+        initialError: new Error('transient outage'),
+        minIntervalMs: 0,
+        reconnect: async () => live,
+      });
+      // First call triggers recovery and throws DegradedRecoveredRetryError without retaining the wrapper.
+      await expect(readHonorAliases(healing)).rejects.toThrow(/RECOVERED/i);
+      expect(__aliasPolicyEngineCountForTests()).toBe(0);
+      // Retry runs on the recovered live engine; policy entries track only live and evict cleanly on disconnect.
+      expect(await readHonorAliases(healing)).toBe(false);
+      expect(await remotePrivacyRelaxed(healing)).toBe(true);
+      expect(__aliasPolicyEngineCountForTests()).toBe(2);
+      await live.disconnect();
+      expect(__aliasPolicyEngineCountForTests()).toBe(0);
+    } finally {
+      await live.disconnect();
+    }
+  }, 120_000);
+
+  test('mid-disconnect and post-disconnect reads never fail open, leak closed engines, or poison reconnect cache', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-policy-lifecycle-'));
+    const dbPath = join(dir, 'db');
+    const engine = await createEngine({ engine: 'pglite' }) as PGLiteEngine;
+    try {
+      await engine.connect({ engine: 'pglite', database_path: dbPath } as never);
+      await engine.initSchema();
+      await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+      await engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
+      expect(await readHonorAliases(engine)).toBe(false);
+      expect(await remotePrivacyRelaxed(engine)).toBe(true);
+      expect(__aliasPolicyEngineCountForTests()).toBe(2);
+
+      // Register a teardown barrier AFTER watchPolicyEngine's hook so disconnect()
+      // has already evicted the engine while _db is still open (mirrors PostgresEngine/RustEngine).
+      let enteredBarrier!: () => void;
+      const atBarrier = new Promise<void>(resolve => { enteredBarrier = resolve; });
+      let releaseBarrier!: () => void;
+      const barrierDone = new Promise<void>(resolve => { releaseBarrier = resolve; });
+      const unregBarrier = engine.registerBeforeDisconnect(async () => {
+        enteredBarrier();
+        await barrierDone;
+      });
+      const disc = engine.disconnect();
+      await atBarrier;
+
+      // Reads landing mid-disconnect must neither re-add the closing engine nor fail open.
+      expect(await readHonorAliases(engine, { onError: 'fail_closed' })).toBe(false);
+      expect(await remotePrivacyRelaxed(engine)).toBe(true);
+      expect(__aliasPolicyEngineCountForTests()).toBe(0);
+      releaseBarrier();
+      await disc;
+      unregBarrier();
+      expect(__aliasPolicyEngineCountForTests()).toBe(0);
+
+      // Post-disconnect fail-closed reads must not leak the closed engine or cache expose=false for 30s.
+      expect(await readHonorAliases(engine, { onError: 'fail_closed' })).toBe(true);
+      expect(await remotePrivacyRelaxed(engine)).toBe(false);
+      expect(__aliasPolicyEngineCountForTests()).toBe(0);
+
+      // Reconnecting the same engine instance immediately observes the live 'visible' config.
+      await engine.connect({ engine: 'pglite', database_path: dbPath } as never);
+      expect(await remotePrivacyRelaxed(engine)).toBe(true);
+      expect(__aliasPolicyEngineCountForTests()).toBe(2);
+      await engine.disconnect();
+      expect(__aliasPolicyEngineCountForTests()).toBe(0);
+    } finally {
+      await engine.disconnect().catch(() => {});
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('disconnect between remotePrivacyRelaxed config reads or on rejecting getConfig leaves no stale entries', async () => {
+    const hooks = new Set<() => Promise<void>>();
+    let rejectAlias!: (err: Error) => void;
+    const aliasPending = new Promise<string | null>((_, reject) => { rejectAlias = reject; });
+    const stub = {
+      async getConfig(key: string) {
+        if (key === REMOTE_PRIVATE_PAGES_KEY) return 'visible';
+        return aliasPending;
+      },
+      registerBeforeDisconnect(stop: () => Promise<void>) {
+        hooks.add(stop);
+        return () => { hooks.delete(stop); };
+      },
+      async disconnect() {
+        for (const stop of [...hooks]) await stop();
+      },
+    } as unknown as BrainEngine;
+
+    const p = remotePrivacyRelaxed(stub);
+    await Promise.resolve();
+    await stub.disconnect();
+    rejectAlias(new Error('disconnected'));
+    expect(await p).toBe(true);
+    expect(__aliasPolicyEngineCountForTests()).toBe(0);
+  });
+
+  test('RustEngine exposes ENGINE_ROOT so transaction clones normalize to the root engine', () => {
+    const rust = openRustEngine({ addon: {} as never, databasePath: join(tmpdir(), 'rust-engine-root-check') });
+    const txClone = Object.create(rust) as BrainEngine;
+    expect(engineKey(txClone)).toBe(rust);
   });
 });

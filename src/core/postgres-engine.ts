@@ -315,7 +315,7 @@ import type { RawQuery, SqlExecutor } from './engine-sql/executor.ts';
 import { scopedRead, unscopedExecutor } from './engine-sql/brands.ts';
 import { writerStamp } from './persistence/writer-versions.ts';
 import { wellFormedJson } from './text-safe.ts';
-import { ENGINE_ROOT } from './engine-root.ts';
+import { attachEngineOpenProbe, ENGINE_ROOT } from './engine-root.ts';
 import { insertEvalCandidate } from './feedback/store.ts';
 import * as entityReadsImpl from './engine-sql/entity-reads.ts';
 import type { TrustTier } from './trust/tier.ts';
@@ -416,9 +416,9 @@ function markCallerCancelled(err: unknown): void {
   if (!err || typeof err !== 'object') return;
   try { Object.defineProperty(err, Symbol.for('gbrain.callerCancelled'), { value: true, configurable: true }); } catch { /* frozen error */ }
 }
-const DISCONNECT_EPOCH = Symbol('disconnectEpoch'); const disconnectEpochOf = (e: PostgresEngine) => (e as unknown as Record<symbol, number | undefined>)[DISCONNECT_EPOCH] ?? 0; const bumpDisconnectEpoch = (e: PostgresEngine) => { (e as unknown as Record<symbol, number>)[DISCONNECT_EPOCH] = disconnectEpochOf(e) + 1; };
+const DISCONNECT_EPOCH = Symbol('disconnectEpoch'); const DISCONNECTING = Symbol('disconnecting'); const disconnectEpochOf = (e: PostgresEngine) => (e as unknown as Record<symbol, number | undefined>)[DISCONNECT_EPOCH] ?? 0; const bumpDisconnectEpoch = (e: PostgresEngine) => { (e as unknown as Record<symbol, number>)[DISCONNECT_EPOCH] = disconnectEpochOf(e) + 1; };
 export class PostgresEngine implements BrainEngine {
-  readonly [ENGINE_ROOT]: object = this;
+  readonly [ENGINE_ROOT]: object = (attachEngineOpenProbe(this, () => !(this as unknown as Record<symbol, boolean>)[DISCONNECTING] && !this._disconnectPromise && (!!this.connectionManager || !!this._sql || this._connectionStyle === 'module')), this);
   private vectorIterativeScan?: Promise<boolean>;
   private keywordStatementTimeout?: Promise<string>;
   private keywordTimeouts = new KeywordTimeoutNegativeCache(Date.now, undefined, () => keywordRerunPoolIdle(enginePoolStats(this), this._disconnectPromise)); // #7082
@@ -837,10 +837,10 @@ export class PostgresEngine implements BrainEngine {
     this.vectorIterativeScan = undefined;
     this.keywordStatementTimeout = undefined;
     if (this._disconnectPromise) return this._disconnectPromise;
-    bumpDisconnectEpoch(this); const work = this.disconnectInternal();
+    bumpDisconnectEpoch(this); (this as unknown as Record<symbol, boolean>)[DISCONNECTING] = true; const work = this.disconnectInternal();
     this._disconnectPromise = work;
     try { await work; }
-    finally { if (this._disconnectPromise === work) this._disconnectPromise = null; }
+    finally { if (this._disconnectPromise === work) { this._disconnectPromise = null; (this as unknown as Record<symbol, boolean>)[DISCONNECTING] = false; } }
   }
 
   private async disconnectInternal(): Promise<void> {

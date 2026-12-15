@@ -10,7 +10,7 @@ import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { __setGenerateTextTransportForTests, chat, resetGateway } from '../../src/core/ai/gateway.ts';
 import { createEngine } from '../../src/core/engine-factory.ts';
 import { openEngine, withEngineScope, type EngineSettings } from '../../src/core/engine-open.ts';
-import { __aliasPolicyEngineCountForTests, readHonorAliases, remotePrivacyRelaxed, resolveExcludePrivatePages } from '../../src/core/search/private-visibility.ts';
+import { HONOR_ALIASES_KEY, REMOTE_PRIVATE_PAGES_KEY, __aliasPolicyEngineCountForTests, readHonorAliases, remotePrivacyRelaxed, resolveExcludePrivatePages } from '../../src/core/search/private-visibility.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { waitFor } from '../helpers/wait-for.ts';
 
@@ -81,7 +81,7 @@ describeE2E('embedded engine on Postgres (B3a)', () => {
   test('non-embedded PostgresEngine transactions share one policy entry and disconnect evicts it', async () => {
     const before = __aliasPolicyEngineCountForTests();
     const engine = await createEngine({ engine: 'postgres', database_url: url });
-    await engine.connect({ engine: 'postgres', database_url: url });
+    await engine.connect({ engine: 'postgres', database_url: url, poolSize: 1 } as never);
     try {
       await engine.transaction(async tx => {
         await readHonorAliases(tx);
@@ -91,6 +91,46 @@ describeE2E('embedded engine on Postgres (B3a)', () => {
       });
       expect(await resolveExcludePrivatePages(engine, true)).toBe(true);
       expect(__aliasPolicyEngineCountForTests()).toBe(before + 2);
+
+      // Mid-disconnect teardown barrier: _sql stays live while _beforeDisconnect runs,
+      // yet concurrent reads must not re-add the closing engine or poison reconnect cache.
+      await engine.setConfig(HONOR_ALIASES_KEY, 'false');
+      await engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
+      let entered!: () => void;
+      const atBarrier = new Promise<void>(r => { entered = r; });
+      let release!: () => void;
+      const done = new Promise<void>(r => { release = r; });
+      const unreg = (engine as { registerBeforeDisconnect(fn: () => Promise<void>): () => void }).registerBeforeDisconnect(async () => {
+        entered();
+        await done;
+      });
+      const disc = engine.disconnect();
+      await atBarrier;
+      expect(await readHonorAliases(engine, { onError: 'fail_closed' })).toBe(false);
+      expect(await remotePrivacyRelaxed(engine)).toBe(true);
+      expect(__aliasPolicyEngineCountForTests()).toBe(before);
+      release();
+      await disc;
+      unreg();
+      expect(__aliasPolicyEngineCountForTests()).toBe(before);
+
+      // Post-disconnect fail-closed reads neither leak the engine nor cache expose=false across reconnect.
+      expect(await readHonorAliases(engine, { onError: 'fail_closed', timeoutMs: 5_000 })).toBe(true);
+      const failingAfterDisconnect = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'getConfig') return async () => { throw new Error('closed'); };
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      }) as BrainEngine;
+      expect(await remotePrivacyRelaxed(failingAfterDisconnect)).toBe(false);
+      expect(__aliasPolicyEngineCountForTests()).toBe(before);
+
+      await engine.connect({ engine: 'postgres', database_url: url, poolSize: 1 } as never);
+      expect(await remotePrivacyRelaxed(engine)).toBe(true);
+      expect(__aliasPolicyEngineCountForTests()).toBe(before + 2);
+      await engine.setConfig(HONOR_ALIASES_KEY, '');
+      await engine.setConfig(REMOTE_PRIVATE_PAGES_KEY, '');
     } finally {
       await engine.disconnect();
     }

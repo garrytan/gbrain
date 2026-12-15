@@ -358,14 +358,19 @@ export function partition(
     };
     tuples.forEach((t, k) => {
       if (!spread.files.has(t.path)) return;
+      const isAlsoSecondary = secondary?.has(t.path) ?? false;
       let g = 0;
       for (let j = 1; j < groups; j++) {
-        if (heldPrimary[j]! < heldPrimary[g]! || (heldPrimary[j] === heldPrimary[g] && groupTotal(j) < groupTotal(g))) {
+        if (
+          heldPrimary[j]! < heldPrimary[g]! ||
+          (heldPrimary[j] === heldPrimary[g] && isAlsoSecondary && heldSecondary[j]! < heldSecondary[g]!) ||
+          (heldPrimary[j] === heldPrimary[g] && (!isAlsoSecondary || heldSecondary[j] === heldSecondary[g]) && groupTotal(j) < groupTotal(g))
+        ) {
           g = j;
         }
       }
       heldPrimary[g] = heldPrimary[g]! + 1;
-      if (secondary?.has(t.path)) heldSecondary[g] = heldSecondary[g]! + 1;
+      if (isAlsoSecondary) heldSecondary[g] = heldSecondary[g]! + 1;
       place(k, g * size, Math.min(n, (g + 1) * size));
     });
     tuples.forEach((t, k) => {

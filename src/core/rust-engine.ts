@@ -18,6 +18,7 @@ import { bindRelationshipRefreshRoot } from './rust-engine/relationship-refresh.
 import { bindStoreNativeRoot } from './rust-engine/store-members/private-provenance.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BrainEngine, TransactionOptions } from './engine.ts';
+import { attachEngineOpenProbe, ENGINE_ROOT } from './engine-root.ts';
 import type { Capability, EngineCapabilities } from './engine-capabilities.ts';
 import type { EngineConfig } from './types.ts';
 import { capabilityMissing } from './rust-engine/errors.ts';
@@ -256,12 +257,15 @@ export class RustEngine implements BrainEngine {
   private _reservations = 0;
   private _reservationChanged: { promise: Promise<void>; resolve: () => void } | null = null;
 
+  readonly [ENGINE_ROOT]: object = this;
+
   constructor(opts: OpenRustEngineOptions) {
     this.addon = opts.addon;
     this.databasePath = opts.databasePath;
     this._ownerWaitMs = opts.ownerWaitMs;
     this._openAdmission = opts.admit;
     this._verifyStore = opts.verifyStore;
+    attachEngineOpenProbe(this, () => this._connected && this._disconnecting === 0);
   }
 
   /** True between `connect()` and `disconnect()`. */
