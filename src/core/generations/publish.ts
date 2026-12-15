@@ -294,7 +294,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
       let preparedProposal: readonly ProposedItem[] = request.items;
       if (adapter.prepareItems) {
         try {
-          preparedProposal = await adapter.prepareItems(tx, key, request.items, request.context, { liveLocator: live?.locator ?? null, liveItemKeys });
+          preparedProposal = await adapter.prepareItems(tx, key, request.items, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, ...(request.release ? { releaseHeld: true } : {}) });
         } catch (err) {
           rethrowCapabilityRefusal(err);
           if (staleExpected && err instanceof OperationError && err.code === 'page_identity_changed') {
@@ -327,7 +327,7 @@ export async function publishGeneration<C>(engine: BrainEngine, adapter: Generat
         if (!request.partial) await adapter.completeItems?.(tx, key, itemKeys, request.context);
         return { state: 'unchanged', generation: live?.generation ?? null, retired: [], protected: plan.protectedKeys } satisfies PublishOutcome;
       }
-      if (plan.puts.length) await adapter.publishItems(tx, key, plan.puts, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems });
+      if (plan.puts.length) await adapter.publishItems(tx, key, plan.puts, request.context, { liveLocator: live?.locator ?? null, liveItemKeys, rawItems, ...(request.release ? { releaseHeld: true } : {}) });
       await faultPoint('generation:published', { sourceId: key.sourceId, operation: key.kind });
       const current = [...plan.puts.map(item => [item.key, item.identityHash] as const), ...[...plan.kept, ...plan.adopted].map(itemKey => [itemKey, rows.get(itemKey)!.identityHash] as const)];
       if (!request.partial) await adapter.completeItems?.(tx, key, current.map(([itemKey]) => itemKey), request.context);

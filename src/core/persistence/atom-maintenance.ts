@@ -681,7 +681,7 @@ export interface ManagedAtomRetirement {
 }
 
 export async function publishManagedAtoms(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
-  atoms: Array<{ slug: string; content: string; links: LinkBatchInput[]; requestedVisibility?: string; expectedTarget?: { pageId: number | null; revision: string | null } }>,
+  atoms: Array<{ slug: string; content: string; links: LinkBatchInput[]; requestedVisibility?: string; generationKey?: GenerationKey; expectedTarget?: { pageId: number | null; revision: string | null } }>,
   failure?: string, reviewedRetirements?: ManagedAtomRetirement[], heldAttempts?: number, retainedGenerationKey?: GenerationKey): Promise<WriteReceipt[]> {
   const claim = atomClaim(session, origin);
   const key = claim.runKey;
@@ -693,7 +693,8 @@ export async function publishManagedAtoms(engine: BrainEngine, session: ManagedA
   for (const atom of atoms) {
     await authorizeWrite(engine, session.authority, 'put_page', atom.slug);
     const snapshot = await engine.readPageSnapshot(atom.slug, { sourceId: session.sourceId, includeDeleted: true });
-    await assertManagedAtomOwned(engine, session.sourceId, atom.slug, snapshot, origin, retainedGenerationKey);
+    const ownershipKey = atom.generationKey ?? retainedGenerationKey;
+    await assertManagedAtomOwned(engine, session.sourceId, atom.slug, snapshot, origin, ownershipKey);
     const target = atom.expectedTarget ?? { pageId: snapshot?.page.id ?? null, revision: snapshot?.revision ?? null };
     if ((snapshot?.page.id ?? null) !== target.pageId || (snapshot?.revision ?? null) !== target.revision) {
       throw opError('page_identity_changed', 'The reviewed atom retry target changed before admission.',
@@ -710,6 +711,7 @@ export async function publishManagedAtoms(engine: BrainEngine, session: ManagedA
     }
     inputs.push({ slug: atom.slug, pageId: target.pageId, intent: { kind: 'managed_atom_page', runKey: key, origin,
       ...advance,
+      ...(ownershipKey ? { generationKey: ownershipKey } : {}),
       ...(target.revision ? { expected_revision: target.revision } : {}), content, links: atom.links,
       ...(heldVis ? { requested_visibility: heldVis } : {}) } as AtomIntent });
   }

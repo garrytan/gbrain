@@ -7,8 +7,9 @@ import { frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
 import { hasReaders, NOBODY, normalizeReaders } from '../access/principals.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, type Visibility } from '../search/private-visibility.ts';
 import { frontmatterTrustCaps } from '../trust/channel.ts';
-import { holdPrivacyLabels, labelGuardTier, recordAgentPageLowering, type HeldPrivacyLabels } from '../trust/page-write.ts';
-import { OWNER_TIER_FLOOR, compareTrust, isTrustTier, maxTrust, minTrust, storedTrustTier, type TrustTier, type WriteTrust } from '../trust/tier.ts';
+import { heldPrivacyLabels, holdPrivacyLabels, labelGuardTier, recordAgentPageLowering, type HeldPrivacyLabels } from '../trust/page-write.ts';
+import { pendingTrustProposalsFor, transitionTrustProposal } from '../trust/proposals.ts';
+import { OWNER_TIER_FLOOR, compareTrust, isTrustTier, maxTrust, minTrust, storedTrustTier, trustRankSql, type TrustTier, type WriteTrust } from '../trust/tier.ts';
 import { DERIVED_RETIRED_BY } from './derived-retirement-hold.ts';
 import type { WriteRequest } from './model.ts';
 import type { GenerationKey } from '../generations/contract.ts';
@@ -304,23 +305,66 @@ export async function persistAtomGuardLowering(
     tx.readStoredPageTier(row.source_id, row.slug),
   ]);
   if (!afterSnap || !rawAfterTier) return null;
+  const pageId = Number(afterSnap.page.id);
   const afterTier = storedTrustTier(rawAfterTier);
   const afterFm = asRecord(afterSnap.page.frontmatter);
   const priorFm = asRecord(priorFrontmatter);
   const tierDropped = loweredIds.length > 0 || (compareTrust(afterTier, priorTier) < 0 && !alreadyRecordedLowering);
   const implicitBefore = priorTier === 'unknown' ? minTrust(OWNER_TIER_FLOOR, ...frontmatterTrustCaps(priorFm)) : priorTier;
   const implicitAfter = afterTier === 'unknown' ? minTrust(OWNER_TIER_FLOOR, ...frontmatterTrustCaps(afterFm)) : afterTier;
-  const implicitGuardDropped = guardTier !== null && compareTrust(implicitAfter, implicitBefore) < 0;
+  const implicitGuardDropped = !alreadyRecordedLowering && guardTier !== null && compareTrust(implicitAfter, implicitBefore) < 0;
   const labelsNeedRecord = heldLabels !== null && !alreadyHeldLabels;
-  if (!tierDropped && !implicitGuardDropped && !labelsNeedRecord) return null;
+  const revisionChanged = !alreadyRecordedLowering && afterSnap.revision !== priorRevision;
   const effectivePrior = guardTier ? maxTrust(priorTier, guardTier) : priorTier;
-  return recordAgentPageLowering(
-    tx,
-    row,
-    { tier: effectivePrior, revision: priorRevision, pageTier: priorTier },
-    proposer,
-    heldLabels,
-  );
+
+  let proposal: { proposal_ref: string } | null = null;
+  if (tierDropped || implicitGuardDropped || labelsNeedRecord) {
+    if (!(alreadyHeldLabels && heldLabels === null)) {
+      proposal = await recordAgentPageLowering(
+        tx,
+        row,
+        { tier: effectivePrior, revision: priorRevision, pageTier: priorTier },
+        proposer,
+        heldLabels,
+      );
+    }
+  } else if (revisionChanged) {
+    const pending = (await pendingTrustProposalsFor(tx, 'pages', pageId))
+      .find(p => p.action === 'lower_page' && p.target_table === 'pages' && p.target_id === pageId);
+    if (pending) {
+      const pageTier = pending.before_state.page_tier;
+      const isLabelsOnly = heldPrivacyLabels(pending.after_state) !== null
+        && isTrustTier(pageTier)
+        && pageTier !== 'unknown'
+        && compareTrust(pageTier, OWNER_TIER_FLOOR) < 0;
+      if (isLabelsOnly) {
+        await transitionTrustProposal(tx, pending.id, 'pending', 'superseded', {
+          after: { ...pending.after_state, tier: afterTier, revision: afterSnap.revision, resolution: 'labels_withdrawn' },
+        });
+      } else {
+        proposal = await recordAgentPageLowering(
+          tx,
+          row,
+          { tier: priorTier, revision: priorRevision, pageTier: priorTier },
+          proposer,
+          null,
+        );
+      }
+    }
+  }
+
+  if (guardTier && compareTrust(effectivePrior, priorTier) > 0 && (proposal !== null || alreadyRecordedLowering)) {
+    await tx.executeRaw(
+      `UPDATE trust_proposals
+          SET before_state = jsonb_set(before_state, '{prior_tier}', to_jsonb($3::text)), updated_at = now()
+        WHERE source_id = $1 AND target_table = 'pages' AND target_id = $2
+          AND action = 'lower_page' AND status = 'pending'
+          AND ${trustRankSql("COALESCE(before_state->>'prior_tier', 'unknown')")} < ${trustRankSql('$3::text')}`,
+      [row.source_id, pageId, effectivePrior],
+    );
+  }
+
+  return proposal;
 }
 
 /**
@@ -420,11 +464,9 @@ export interface SerializeExtractedAtomInput {
   writeTrust?: WriteTrust;
 }
 
-/** Builds extracted atom frontmatter while preserving existing ACLs and editorial/locator metadata on upsert. */
 /**
- * True when `sourcePath` or `slug` belongs to the transcript generation identified by `generationKey`
- * (matching either the live generation's `locator`, the immediately superseded generation's `locator`
- * for `activationId`, or recorded live item membership in `derived_generation_items`).
+ * Recorded transcript generation locators and active item keys for ownership verification
+ * across live and activating-superseded generations.
  */
 export interface TranscriptGenerationOwnership {
   locators: readonly string[];

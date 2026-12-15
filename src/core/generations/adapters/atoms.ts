@@ -15,6 +15,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import type { BrainEngine, LinkBatchInput } from '../../engine.ts';
+import { parseMarkdownHead } from '../../markdown.ts';
 import { opError } from '../../ops/contract.ts';
 import {
   extractMarkdownVisibility,
@@ -105,11 +106,17 @@ async function resolveTranscriptOwnership(
   return { liveLocator: owned.locators[0] ?? null, liveItemKeys: owned.itemKeys };
 }
 
+function extractMarkdownSourcePath(content: string): string | null {
+  const sp = parseMarkdownHead(content).frontmatter.source_path;
+  return typeof sp === 'string' && sp.length > 0 ? sp : null;
+}
+
 function assertAtomTargetWritable(
   slug: string,
   page: { type: string; deleted_at?: Date | string | null; frontmatter: Record<string, unknown> },
   origin: Origin,
   transcriptOwnership?: TranscriptOwnership,
+  releaseSourcePath?: string | null,
 ): void {
   if (isUserDeletedTombstone(page)) {
     throw opError('page_identity_changed', `atom identity conflict for ${slug}: existing page was deleted by the user; refusing to revive it`,
@@ -131,7 +138,7 @@ function assertAtomTargetWritable(
       `Page ${slug} is bound to a different source; nothing was overwritten.`);
   }
   if (page.frontmatter.source_path != null) {
-    const allowedPaths = [origin.value, transcriptOwnership?.liveLocator ?? null].filter((v): v is string => typeof v === 'string' && v.length > 0);
+    const allowedPaths = [origin.value, transcriptOwnership?.liveLocator ?? null, releaseSourcePath ?? null].filter((v): v is string => typeof v === 'string' && v.length > 0);
     const ownedInLive = transcriptOwnership?.liveItemKeys?.has(slug) === true;
     if (typeof page.frontmatter.source_path !== 'string' || (!allowedPaths.includes(page.frontmatter.source_path) && !ownedInLive)) {
       throw opError('page_identity_changed', `atom identity conflict for ${slug}: existing page is bound to a different source; refusing to overwrite it`,
@@ -175,7 +182,8 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     for (const item of items) {
       const existing = await db.readPageSnapshot(item.key, { sourceId: key.sourceId, includeDeleted: true });
       if (existing) {
-        assertAtomTargetWritable(item.key, existing.page, origin, transcriptOwnership);
+        const releaseSourcePath = opts?.releaseHeld && origin.field === 'source_path' && origin.value === null ? extractMarkdownSourcePath(item.content) : null;
+        assertAtomTargetWritable(item.key, existing.page, origin, transcriptOwnership, releaseSourcePath);
         const guardTier = await ownerPrivacyGuardTier(db, key.sourceId, existing.page, taint!.trust, { managed: opts?.managed === true });
         const content = preserveAtomMarkdownMetadata(item.content, existing.page.frontmatter, { guardedPrivate: guardTier !== null });
         if (content !== item.content) {
@@ -199,7 +207,8 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     await withWriteTrust(tx, taint.trust, async () => {
       for (const item of items) {
         const existing = await tx.readPageSnapshot(item.key, { sourceId: key.sourceId, includeDeleted: true });
-        if (existing) assertAtomTargetWritable(item.key, existing.page, origin, transcriptOwnership);
+        const releaseSourcePath = opts?.releaseHeld && origin.field === 'source_path' && origin.value === null ? extractMarkdownSourcePath(item.content) : null;
+        if (existing) assertAtomTargetWritable(item.key, existing.page, origin, transcriptOwnership, releaseSourcePath);
         const priorTier = existing ? await storedPageTier(tx, key.sourceId, item.key) : null;
         const guardTier = isPreservableExistingAtom(existing)
           ? await ownerPrivacyGuardTier(tx, key.sourceId, existing!.page, taint.trust, { managed: false })

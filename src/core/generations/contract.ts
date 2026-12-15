@@ -60,10 +60,10 @@ export interface GenerationAdapter<C = unknown> {
   legacyEvidence(engine: BrainEngine, key: GenerationKey, rows: readonly ItemRow[]): Promise<Set<string>>;
   /** Optionally validates and preserves proposed items against stored rows before planning and hashing. */
   prepareItems?(db: BrainEngine, key: GenerationKey, items: readonly ProposedItem[], context?: C,
-    opts?: { managed?: boolean; liveLocator?: string | null; liveItemKeys?: ReadonlySet<string> }): Promise<readonly ProposedItem[]>;
+    opts?: { managed?: boolean; liveLocator?: string | null; liveItemKeys?: ReadonlySet<string>; releaseHeld?: boolean }): Promise<readonly ProposedItem[]>;
   /** Writes new and changed items inside the activation transaction. */
   publishItems(tx: BrainEngine, key: GenerationKey, items: readonly ProposedItem[], context: C | undefined,
-    opts?: { liveLocator?: string | null; liveItemKeys?: ReadonlySet<string>; rawItems?: ReadonlyMap<string, ProposedItem> }): Promise<void>;
+    opts?: { liveLocator?: string | null; liveItemKeys?: ReadonlySet<string>; rawItems?: ReadonlyMap<string, ProposedItem>; releaseHeld?: boolean }): Promise<void>;
   /** Marks the generation's items complete (an atom's `source_hash` flip); skipped for a partial generation. */
   completeItems?(tx: BrainEngine, key: GenerationKey, itemKeys: readonly string[], context: C | undefined): Promise<void>;
   /** Versions, soft-deletes and stamps items the new generation no longer has. */

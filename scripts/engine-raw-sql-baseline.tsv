@@ -760,7 +760,7 @@ src/core/persistence/admin-lock.ts	execute_raw	7
 src/core/persistence/administration.ts	execute_raw	8
 src/core/persistence/applied-watermark.ts	execute_raw	3
 src/core/persistence/atom-maintenance.ts	execute_raw	32	GST-4061: the managed atom origin reads the newest world withdrawal of the page's claims for its run key, beside the origin's generation read; GST-4135 / #10886: reuseManagedAtomCompletion pins the page and verifies its newest managed completion, live atoms, generation items and optional pre-upgrade receipt before recording the reused completion under the new drain key and contentHash; #10922: managed_atom_delete locks sibling/rename replacement slugs and verifies live settled replacement atoms under locks (generationReplacementReady, liveGenerationReplacementReady)
-src/core/persistence/atom-preservation.ts	execute_raw	2	GST-6951: readTranscriptGenerationOwnership consolidates live/superseded derived_generations and derived_generation_items reads for relocated transcript atom ownership across extract-atoms-generation, adapters/atoms, and atom-maintenance (replacing extract-atoms-generation's dropped site)
+src/core/persistence/atom-preservation.ts	execute_raw	3	GST-6951: readTranscriptGenerationOwnership (2) plus atomic before_state.prior_tier promotion in persistAtomGuardLowering (1) preserving authoritative guard tier when preparePageMutation recorded an unknown prior_tier in the same transaction
 src/core/persistence/authority.ts	execute_raw	4
 src/core/persistence/blocking-effects.ts	execute_raw	2
 src/core/persistence/bounded-reads.ts	execute_raw	10

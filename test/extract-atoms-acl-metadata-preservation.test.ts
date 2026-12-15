@@ -22,7 +22,8 @@ import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/privat
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { withCoordinatedWrite, withTrustBackfill } from '../src/core/persistence/context.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
-import { managedAtomSession, prepareManagedAtomMutation, publishManagedAtomGeneration, publishManagedAtoms, readAtomOrigin } from '../src/core/persistence/atom-maintenance.ts';
+import { managedAtomSession, prepareManagedAtomMutation, publishManagedAtomGeneration, publishManagedAtoms, readAtomOrigin, type AtomIntent } from '../src/core/persistence/atom-maintenance.ts';
+import { retryManagedAtomBatch } from '../src/core/persistence/atom-retry.ts';
 import { admitWrite, claimNextWrite, completeWrite } from '../src/core/persistence/journal.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey } from '../src/core/generations/adapters/atoms.ts';
@@ -30,6 +31,7 @@ import { extractorOwnedAtomSql, isExtractorOwnedAtom, isUserDeletedTombstone, pr
 import { DERIVED_RETIRED_BY } from '../src/core/persistence/derived-retirement-hold.ts';
 import { raisePageLabelGuard } from '../src/core/trust/page-write.ts';
 import { decideTrustProposal } from '../src/core/trust/decide.ts';
+import { confirmPage } from '../src/core/trust/page-handlers.ts';
 import { itemSetHash } from '../src/core/generations/publish.ts';
 import { planManagedGeneration } from '../src/core/generations/managed.ts';
 import { markdownItem, pageIdentityHash } from '../src/core/generations/adapters/page.ts';
@@ -2402,6 +2404,303 @@ for (const backend of testBackends()) {
 
         const decided = await decideTrustProposal(engine, Number(tpBefore!.id), 'accept', { confirmation: { via: 'tty' } });
         expect(decided.status).toBe('accepted');
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }), 120_000);
+
+    test('[p1-fix] managed external_untrusted lowering of unknown-tier private atom promotes before_state.prior_tier to operator_curated and resists Pass 2 widening', () => withBrain(backend, async (engine) => {
+      const originSlug = 'meetings/2026-07-13-untrusted-unknown-guard';
+      const date = '2026-07-13';
+      const writeOrigin = async (vis: 'private' | 'world', tier: 'external_untrusted' | 'operator_curated', tag: string) => {
+        await importFromContent(engine, originSlug, [
+          '---', 'type: meeting', 'title: Untrusted Unknown Origin', `date: ${date}`, `visibility: ${vis}`, '---', '',
+          `Synthetic origin body ${tag} testing unknown-tier guard promotion under external_untrusted lowering. `.repeat(3), '',
+        ].join('\n'), { noEmbed: true, sourceId: SRC });
+        await setTrustTier(engine, SRC, originSlug, tier);
+      };
+
+      await writeOrigin('world', 'external_untrusted', 'v1');
+      const slugWorld = deterministicSlug('Unknown Private World Origin', date, originSlug);
+      const slugPriv = deterministicSlug('Unknown Private Priv Origin', date, originSlug);
+      for (const [slug, title] of [[slugWorld, 'Unknown Private World Origin'], [slugPriv, 'Unknown Private Priv Origin']] as const) {
+        await importFromContent(engine, slug, [
+          '---', 'type: atom', `title: ${title}`, `date: ${date}`, `source_slug: ${originSlug}`, 'visibility: private', '---', '',
+          'Legacy unknown-tier private atom v0.', '',
+        ].join('\n'), { noEmbed: true, sourceId: SRC });
+        await setTrustTier(engine, SRC, slug, 'unknown');
+      }
+
+      await setupManaged(engine);
+      const session1 = (await managedAtomSession(engine, SRC))!;
+      const orig1 = (await engine.getPage(originSlug, { sourceId: SRC }))!;
+      const atomOrigin1 = await readAtomOrigin(engine, session1, { kind: 'page', slug: originSlug, content: orig1.compiled_truth, contentHash: orig1.content_hash! });
+      const genKey = { sourceId: SRC, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'page', slug: originSlug }) };
+      const pass1 = await publishManagedAtomGeneration(engine, session1, atomOrigin1, [
+        {
+          slug: slugWorld,
+          content: atomMarkdown({ title: 'Unknown Private World Origin', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Pass 1 untrusted world.', visibility: 'world', managed: true, extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true }),
+          links: [],
+        },
+        {
+          slug: slugPriv,
+          content: atomMarkdown({ title: 'Unknown Private Priv Origin', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Pass 1 untrusted private.', visibility: 'private', managed: true, extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true }),
+          links: [],
+        },
+      ], { key: genKey, content: atomOrigin1.contentHash, context: { postCommit: [] } });
+      await disposePersistenceConsumer(engine);
+      expect(pass1.state).toBe('admitted');
+
+      const props1 = await engine.executeRaw<{ id: number; slug: string; prior_tier: string; has_labels: boolean }>(
+        `SELECT tp.id, p.slug, tp.before_state->>'prior_tier' AS prior_tier, (tp.after_state ? 'labels') AS has_labels
+           FROM trust_proposals tp JOIN pages p ON p.id = tp.target_id
+          WHERE tp.source_id = $1 AND tp.action = 'lower_page' AND tp.status = 'pending' AND p.slug = ANY($2::text[])
+          ORDER BY p.slug`,
+        [SRC, [slugWorld, slugPriv]],
+      );
+      expect(props1).toHaveLength(2);
+      for (const p of props1) expect(p.prior_tier).toBe('operator_curated');
+      expect(props1.find(p => p.slug === slugWorld)?.has_labels).toBe(true);
+
+      // Even after rejecting Pass 1's proposal, Pass 2 (operator_curated/world origin -> agent_written) must stay private
+      const tpWorld = props1.find(p => p.slug === slugWorld)!;
+      const rej = await decideTrustProposal(engine, Number(tpWorld.id), 'reject', { confirmation: { via: 'tty' } });
+      expect(rej.status).toBe('rejected');
+
+      // Update the origin body via put_page and confirm it to user_confirmed so Pass 2 has a fresh content_hash and derives at agent_written (> unknown, < operator_curated)
+      const origSnap0 = (await engine.readPageSnapshot(originSlug, { sourceId: SRC }))!;
+      await operationsByName.put_page!.handler(
+        { engine, remote: false, dryRun: false, sourceId: SRC, config: { engine: engine.kind, embedding_disabled: true } as never, logger: { info() {}, warn() {}, error() {} } },
+        {
+          slug: originSlug, source_id: SRC, expected_revision: origSnap0.revision, request_id: randomUUID(), wait_ms: 30_000,
+          content: [
+            '---', 'type: meeting', 'title: Untrusted Unknown Origin', `date: ${date}`, 'visibility: world', '---', '',
+            'Synthetic origin body v2 testing unknown-tier guard promotion under external_untrusted lowering. '.repeat(3), '',
+          ].join('\n'),
+        },
+      );
+      await disposePersistenceConsumer(engine);
+      const origSnap1 = (await engine.readPageSnapshot(originSlug, { sourceId: SRC }))!;
+      await confirmPage(engine, { sourceId: SRC, slug: originSlug, expectedRevision: origSnap1.revision, confirmation: { via: 'tty' } });
+      await disposePersistenceConsumer(engine);
+      // Also test a direct local agent_written put_page trying to widen slugWorld after Pass 1 rejection
+      const worldSnap = (await engine.readPageSnapshot(slugWorld, { sourceId: SRC }))!;
+      const directPut = await operationsByName.put_page!.handler(
+        { engine, remote: false, dryRun: false, sourceId: SRC, config: { engine: engine.kind, embedding_disabled: true } as never, logger: { info() {}, warn() {}, error() {} } },
+        {
+          slug: slugWorld, source_id: SRC, expected_revision: worldSnap.revision, request_id: randomUUID(), wait_ms: 30_000,
+          content: atomMarkdown({ title: 'Unknown Private World Origin', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Direct local put_page widening attempt.', visibility: 'world', managed: true, extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true }),
+        },
+      ) as Record<string, any>;
+      await disposePersistenceConsumer(engine);
+      expect(directPut.privacy_labels_kept?.keys).toContain('visibility');
+      expect((await engine.getPage(slugWorld, { sourceId: SRC }))!.frontmatter?.visibility).toBe('private');
+      const session2 = (await managedAtomSession(engine, SRC))!;
+      const orig2 = (await engine.getPage(originSlug, { sourceId: SRC }))!;
+      const atomOrigin2 = await readAtomOrigin(engine, session2, { kind: 'page', slug: originSlug, content: orig2.compiled_truth, contentHash: orig2.content_hash! });
+      const pass2 = await publishManagedAtomGeneration(engine, session2, atomOrigin2, [
+        {
+          slug: slugWorld,
+          content: atomMarkdown({ title: 'Unknown Private World Origin', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Pass 2 agent_written world.', visibility: 'world', managed: true, extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true }),
+          links: [],
+        },
+        {
+          slug: slugPriv,
+          content: atomMarkdown({ title: 'Unknown Private Priv Origin', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Pass 2 agent_written world.', visibility: 'world', managed: true, extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true }),
+          links: [],
+        },
+      ], { key: genKey, content: atomOrigin2.contentHash, context: { postCommit: [] } });
+      await disposePersistenceConsumer(engine);
+      expect(pass2.state).toBe('admitted');
+      expect((await engine.getPage(slugWorld, { sourceId: SRC }))!.frontmatter?.visibility).toBe('private');
+      expect((await engine.getPage(slugPriv, { sourceId: SRC }))!.frontmatter?.visibility).toBe('private');
+    }), 120_000);
+
+    test('[p1-fix] unmanaged Pass 2 content updates keep pending lower_page proposals fresh and supersede withdrawn labels_only proposals', () => withBrain(backend, async (engine) => {
+      const originSlug = 'meetings/2026-07-13-unmanaged-pass2-sync';
+      const date = '2026-07-13';
+      const writeOrigin = async (vis: 'private' | 'world', tag: string) => {
+        await importFromContent(engine, originSlug, [
+          '---', 'type: meeting', 'title: Unmanaged Pass2 Sync Origin', `date: ${date}`, `visibility: ${vis}`, '---', '',
+          `Synthetic origin body ${tag} testing unmanaged Pass 2 pending proposal revision sync. `.repeat(3), '',
+        ].join('\n'), { noEmbed: true, sourceId: SRC });
+        await setTrustTier(engine, SRC, originSlug, 'operator_curated');
+      };
+
+      await writeOrigin('world', 'v1');
+      const ownerAtomSlug = deterministicSlug('Owner Tier Pass2 Atom', date, originSlug);
+      const labelGuardAtomSlug = deterministicSlug('Label Guard Only Pass2 Atom', date, originSlug);
+      await importFromContent(engine, ownerAtomSlug, atomMarkdown({
+        title: 'Owner Tier Pass2 Atom', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`],
+        body: 'Owner atom v0.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, ownerAtomSlug, 'operator_curated');
+
+      await importFromContent(engine, labelGuardAtomSlug, atomMarkdown({
+        title: 'Label Guard Only Pass2 Atom', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`],
+        body: 'Agent guarded atom v0.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, labelGuardAtomSlug, 'agent_written');
+      await raisePageLabelGuard(engine, SRC, labelGuardAtomSlug);
+
+      const key = { sourceId: SRC, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'page', slug: originSlug }) };
+      const pass1 = await publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        input: (await atomGenerationAdapter.readInput(engine, key, undefined))!,
+        items: [
+          markdownItem(ownerAtomSlug, atomMarkdown({ title: 'Owner Tier Pass2 Atom', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Owner atom v1.', visibility: 'world', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true })),
+          markdownItem(labelGuardAtomSlug, atomMarkdown({ title: 'Label Guard Only Pass2 Atom', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Agent guarded atom v1.', visibility: 'world', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true })),
+        ],
+        context: { links: [], requestedVisibility: 'world' },
+      });
+      expect(pass1.state).toBe('published');
+
+      // Pass 2: origin reverts world -> private and updates both bodies before proposals are reviewed
+      await writeOrigin('private', 'v2');
+      const pass2 = await publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        input: (await atomGenerationAdapter.readInput(engine, key, undefined))!,
+        items: [
+          markdownItem(ownerAtomSlug, atomMarkdown({ title: 'Owner Tier Pass2 Atom', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Owner atom v2.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true })),
+          markdownItem(labelGuardAtomSlug, atomMarkdown({ title: 'Label Guard Only Pass2 Atom', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Agent guarded atom v2.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true })),
+        ],
+        context: { links: [], requestedVisibility: 'private' },
+      });
+      expect(pass2.state).toBe('published');
+
+      // Owner-tier proposal stayed fresh (matching live revision after completeItems) with withdrawn labels cleared -> confirm succeeds
+      const [ownerProp] = await engine.executeRaw<{ id: number; status: string; has_labels: boolean; after_rev: string }>(
+        `SELECT tp.id, tp.status, (tp.after_state ? 'labels') AS has_labels, tp.after_state->>'revision' AS after_rev
+           FROM trust_proposals tp JOIN pages p ON p.id = tp.target_id
+          WHERE tp.source_id = $1 AND p.slug = $2 AND tp.action = 'lower_page' ORDER BY tp.id DESC LIMIT 1`,
+        [SRC, ownerAtomSlug],
+      );
+      expect(ownerProp?.status).toBe('pending');
+      expect(ownerProp?.has_labels).toBe(false);
+      expect(ownerProp?.after_rev).toBe((await engine.readPageSnapshot(ownerAtomSlug, { sourceId: SRC }))!.revision);
+      const decided = await decideTrustProposal(engine, Number(ownerProp!.id), 'accept', { confirmation: { via: 'tty' } });
+      expect(decided.status).toBe('accepted');
+
+      // Labels-only proposal was superseded on withdrawal (never escalates agent_written -> user_confirmed), and Pass 3 world write is still held private
+      const [labelProp] = await engine.executeRaw<{ status: string }>(
+        `SELECT tp.status FROM trust_proposals tp JOIN pages p ON p.id = tp.target_id
+          WHERE tp.source_id = $1 AND p.slug = $2 AND tp.action = 'lower_page' ORDER BY tp.id DESC LIMIT 1`,
+        [SRC, labelGuardAtomSlug],
+      );
+      expect(labelProp?.status).toBe('superseded');
+
+      await writeOrigin('world', 'v3');
+      const pass3 = await publishGeneration(engine, atomGenerationAdapter, {
+        key,
+        input: (await atomGenerationAdapter.readInput(engine, key, undefined))!,
+        items: [
+          markdownItem(ownerAtomSlug, atomMarkdown({ title: 'Owner Tier Pass2 Atom', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Owner atom v3.', visibility: 'world', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true })),
+          markdownItem(labelGuardAtomSlug, atomMarkdown({ title: 'Label Guard Only Pass2 Atom', sourceSlug: originSlug, extraFrontmatter: [`date: ${date}`], body: 'Agent guarded atom v3.', visibility: 'world', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true })),
+        ],
+        context: { links: [], requestedVisibility: 'world' },
+      });
+      expect(pass3.state).toBe('published');
+      expect((await engine.getPage(labelGuardAtomSlug, { sourceId: SRC }))!.frontmatter?.visibility).toBe('private');
+    }), 120_000);
+
+    test('[p1-fix] unmanaged transcript release-held without context succeeds over pre-ledger atom, and managed retry preserves requested_visibility and generationKey', () => withBrain(backend, async (engine) => {
+      // 1. Unmanaged transcript release-held (no context, no live generation yet) succeeds on pre-ledger extractor-owned transcript atom
+      const tmp = mkdtempSync(join(tmpdir(), 'gbrain-p1-fix-tx-'));
+      try {
+        const txPath = join(tmp, '2026-07-13-held-transcript.txt');
+        writeFileSync(txPath, 'Synthetic transcript for unmanaged release-held ownership check. '.repeat(4));
+        const txTitle = 'Pre Ledger Transcript Atom';
+        const txSlug = deterministicSlug(txTitle, '2026-07-13');
+        await importFromContent(engine, txSlug, atomMarkdown({
+          title: txTitle, sourcePath: txPath, extraFrontmatter: ['date: 2026-07-13'],
+          body: 'Pre-ledger transcript atom v0.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true,
+        }), { noEmbed: true, sourceId: SRC });
+
+        const txKey = { sourceId: SRC, kind: ATOM_KIND, ownerKey: `transcript:${createHash('sha256').update(txPath).digest('hex').slice(0, 16)}` };
+        // Publish as release-held without context or input (mirrors repair.ts:329 release-held) when no live generation exists yet
+        const relRes = await publishGeneration(engine, atomGenerationAdapter, {
+          key: txKey,
+          items: [markdownItem(txSlug, atomMarkdown({
+            title: txTitle, sourcePath: txPath, extraFrontmatter: ['date: 2026-07-13'],
+            body: 'Released held transcript atom v1.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true,
+          }))],
+          runId: 'release:test-hold-1',
+          release: { holdId: 'test-hold-1', reason: 'shrunk' },
+        });
+        expect(relRes.state).toBe('published');
+        expect((await engine.getPage(txSlug, { sourceId: SRC }))!.compiled_truth).toContain('Released held transcript atom v1.');
+
+        // 2. publishManagedAtoms stamps retainedGenerationKey onto managed_atom_page intent, and retryManagedAtomBatch preserves requested_visibility + generationKey
+        const retryOrigin = 'meetings/2026-07-13-managed-retry';
+        await importFromContent(engine, retryOrigin, [
+          '---', 'type: meeting', 'title: Managed Retry Origin', 'date: 2026-07-13', 'visibility: world', '---', '',
+          'Synthetic origin testing managed retry requested_visibility and generationKey preservation. '.repeat(3), '',
+        ].join('\n'), { noEmbed: true, sourceId: SRC });
+        await setTrustTier(engine, SRC, retryOrigin, 'operator_curated');
+
+        const retryTitle = 'Managed Retry Guarded Atom';
+        const retrySlug = deterministicSlug(retryTitle, '2026-07-13', retryOrigin);
+        await importFromContent(engine, retrySlug, atomMarkdown({
+          title: retryTitle, sourceSlug: retryOrigin, extraFrontmatter: ['date: 2026-07-13'],
+          body: 'Managed retry atom v0.', visibility: 'private', extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true,
+        }), { noEmbed: true, sourceId: SRC });
+        await setTrustTier(engine, SRC, retrySlug, 'operator_curated');
+
+        await setupManaged(engine);
+        const session = (await managedAtomSession(engine, SRC))!;
+        const origRow = (await engine.getPage(retryOrigin, { sourceId: SRC }))!;
+        const origin = await readAtomOrigin(engine, session, { kind: 'page', slug: retryOrigin, content: origRow.compiled_truth, contentHash: origRow.content_hash! });
+        const retryGenKey = { sourceId: SRC, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'page', slug: retryOrigin }) };
+        const beforeSnap = (await engine.readPageSnapshot(retrySlug, { sourceId: SRC }))!;
+
+        // Simulate a failed managed batch whose admitted managed_atom_page intent had pre-preserved private content + requested_visibility: 'world' + generationKey
+        const failedRunKey = `failed-retry-${randomUUID().slice(0, 8)}`;
+        const failedAtomReqId = randomUUID();
+        const failedCompleteReqId = randomUUID();
+        const preservedRetryContent = atomMarkdown({
+          title: retryTitle, sourceSlug: retryOrigin, extraFrontmatter: ['date: 2026-07-13'],
+          body: 'Managed retry atom v1.', visibility: 'private', managed: true, extractedBy: 'extract_atoms-v0.41.2.1', dreamGenerated: true,
+        });
+        const atomIntent: AtomIntent = {
+          kind: 'managed_atom_page', runKey: failedRunKey, origin, expected_revision: beforeSnap.revision,
+          content: preservedRetryContent, links: [], requested_visibility: 'world', generationKey: retryGenKey,
+        };
+        const admittedAtom = await admitWrite(engine, {
+          principal: session.authority.principal, authority: session.authority, operation: 'submit_job',
+          sourceId: SRC, sourceIncarnation: session.incarnation, slug: retrySlug, pageId: beforeSnap.page.id,
+          requestId: failedAtomReqId, callerIntent: atomIntent, intent: atomIntent,
+        });
+        await engine.transaction(tx => completeWrite(tx, admittedAtom, 'failed', {}, { code: 'storage_error', message: 'simulated failure before apply' }));
+        const completeIntent: AtomIntent = {
+          kind: 'managed_atom_complete', runKey: failedRunKey, origin, children: [admittedAtom.id], retainedGenerationKey: retryGenKey,
+        };
+        const admittedComplete = await admitWrite(engine, {
+          principal: session.authority.principal, authority: session.authority, operation: 'submit_job',
+          sourceId: SRC, sourceIncarnation: session.incarnation, slug: '__managed_atom_complete__', pageId: null,
+          requestId: failedCompleteReqId, callerIntent: completeIntent, intent: completeIntent,
+        });
+        await engine.transaction(tx => completeWrite(tx, admittedComplete, 'failed', {}, { code: 'storage_error', message: 'simulated batch failure' }));
+
+        const retried = await retryManagedAtomBatch(engine, SRC, failedCompleteReqId, randomUUID());
+        await disposePersistenceConsumer(engine);
+        expect(retried.status).toBe('completed');
+        expect((await engine.getPage(retrySlug, { sourceId: SRC }))!.frontmatter?.visibility).toBe('private');
+
+        // Verify admitted retry intent carried generationKey + requested_visibility and filed the held-visibility lower_page proposal
+        const [retriedReq] = await engine.executeRaw<{ intent: AtomIntent }>(
+          `SELECT intent FROM persistence_requests WHERE source_id = $1 AND slug = $2 AND state = 'committed' ORDER BY created_at DESC LIMIT 1`,
+          [SRC, retrySlug],
+        );
+        expect(retriedReq?.intent?.generationKey).toEqual(retryGenKey);
+        expect(retriedReq?.intent?.requested_visibility).toBe('world');
+        const [retryProp] = await engine.executeRaw<{ has_labels: boolean; prior_tier: string }>(
+          `SELECT (tp.after_state ? 'labels') AS has_labels, tp.before_state->>'prior_tier' AS prior_tier
+             FROM trust_proposals tp JOIN pages p ON p.id = tp.target_id
+            WHERE tp.source_id = $1 AND p.slug = $2 AND tp.action = 'lower_page' AND tp.status = 'pending'`,
+          [SRC, retrySlug],
+        );
+        expect(retryProp?.has_labels).toBe(true);
+        expect(retryProp?.prior_tier).toBe('operator_curated');
       } finally {
         rmSync(tmp, { recursive: true, force: true });
       }
