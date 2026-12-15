@@ -39,7 +39,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-errors.ts", "bc4e2f02912802fb4d9d3952fdb700493decb7004c62d8922c4e167c0c7dc5c2"],
 
-  ["store-members/access-identity.ts", "faefcaafee14925167adf9663824dcc149fa8ff35cf32afbcc51174bc4086f5b"],
+  ["store-members/access-identity.ts", "26953ca73d0319d469363d059e91150398ceb9990836793e8c9d9a62f5907ffb"],
 
   ["store-members/access-policy-mutations.ts", "893681c52d5f1cfb8f166c777af45b854d2312863ff0c1bad38c1f911b8efb14"],
 

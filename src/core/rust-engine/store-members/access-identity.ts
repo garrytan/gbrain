@@ -25,7 +25,7 @@ import type { LinkedMemberRow } from '../../engine-sql/access-members.ts';
 import type { StoreBrain } from '../store.ts';
 import { withDates } from '../store-codec.ts';
 import { refuseMember, storeCall, takeOptions, type StoreMember } from './common.ts';
-import { refuseSeededFolderRules } from './private-provenance.ts';
+import { refuseSeededFolderRules, storeNativeCached } from './private-provenance.ts';
 
 /** Whether a page sits under a folder rule or a pending prefix; `timeoutMs` is not read (the store has no statement deadline). */
 export const isFolderRestricted: StoreMember<[sourceId: string, slug: string, opts?: { timeoutMs?: number }], boolean> = async (brain, sourceId, slug, opts) => {
