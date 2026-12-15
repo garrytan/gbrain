@@ -1,7 +1,8 @@
 # harness-check (GBRA-108, GBRA-156): the keyless check of this pull request's gbrain commit against harness-evals' harness
 # machinery (garrytan/harness-evals, scripts/gbrain-check.ts; docs/gbrain-arm.md, "Checking a gbrain commit"). The job clones
 # harness-evals at HARNESS_EVALS_PIN, builds the gbrain sidecar image for the pull request's head commit with
-# scripts/build-gbrain-image.sh (keyword target: keyword brains and the install bundle, no key), runs the keyless rungs of
+# scripts/build-gbrain-image.sh (--target keyword-keyless: the 4 keyless brains and /install, skipping 5 unused brains with
+# fail-closed missing-brain guards, no key), runs the keyless rungs of
 # gbrain-check.ts against that image (the fake harness through the real runner and the world's gbrain tap: one trial per
 # surface, one gbrain-docs mount, one company-brain trial under scope "sources" with two members, plus the direct source_ids
 # probe of the company brain), and fails only when the cross-scope page count is not zero: a page or row returned to a member
@@ -21,8 +22,8 @@
 # branches of this repository; a pull request from a fork has no such commit, and the first step refuses it before the
 # secret check (a fork run gets no secrets either way).
 #
-# Bumping the pin: HARNESS_EVALS_PIN is a commit on harness-evals main. Pick the new main head
-# (git ls-remote https://github.com/garrytan/harness-evals refs/heads/main), set it below, and run the same steps once by hand
+# Bumping the pin: HARNESS_EVALS_PIN is a commit on harness-evals public-main. Pick the new public-main head
+# (git ls-remote https://github.com/garrytan/harness-evals refs/heads/public-main), set it below, and run the same steps once by hand
 # (docs/ci-event-parity.md#harness-check) against master before merging the bump, so a change on the harness-evals side
 # shows up in a sample run and not in every gbrain pull request. Actions are pinned to commit SHAs; Bun to the version
 # harness-evals' own ci.yml pins.
@@ -41,7 +42,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  HARNESS_EVALS_PIN: 7e8d872edb6d121cc7376b1ce415bd04ad1f3bfe
+  HARNESS_EVALS_PIN: 331dbc3f037e74d1963b74496ce54cd119493dd7
 
 jobs:
   # Event parity: docs/ci-event-parity.md#classification (harness-check.yml): a fork head is refused, a missing token skips.
@@ -187,7 +188,7 @@ jobs:
           GBRAIN_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          scripts/build-gbrain-image.sh --gbrain "$GBRAIN_SHA" --tag "harness-eval/gbrain:check-${GBRAIN_SHA::12}" --out /tmp/gbrain-build
+          scripts/build-gbrain-image.sh --gbrain "$GBRAIN_SHA" --target keyword-keyless --tag "harness-eval/gbrain:check-${GBRAIN_SHA::12}-keyless" --out /tmp/gbrain-build
       - name: Keyless check (gbrain-check.ts, no key, no paid trial)
         id: check
         if: steps.gate.outputs.run == 'true'
@@ -196,7 +197,7 @@ jobs:
         env:
           GBRAIN_SHA: ${{ github.event.pull_request.head.sha }}
           GBRAIN_CHECK_DIR: /tmp/gbrain-check
-        run: bun scripts/gbrain-check.ts --gbrain "$GBRAIN_SHA" --image "harness-eval/gbrain:check-${GBRAIN_SHA::12}" --no-build
+        run: bun scripts/gbrain-check.ts --gbrain "$GBRAIN_SHA" --image "harness-eval/gbrain:check-${GBRAIN_SHA::12}-keyless" --no-build
       - name: Job summary
         if: always() && steps.gate.outputs.run == 'true'
         env:
@@ -219,15 +220,20 @@ jobs:
               + ([ (.evidence.scoped.trial.calls // [])[]
                    | select((.source_ids_requested == null) and (.outcome == "ok") and (.tool == "gbrain.search" or .tool == "gbrain.query"))
                    | ((.sources // []) - ($g[.grant // ""] // [])) | length ] | add // 0)' "$check")
-          scoped=$(jq -r 'if .evidence.scoped == null then "absent" elif .evidence.scoped.probe == null then "probe missing" else "present" end' "$check")
+          scoped=$(jq -r 'if .evidence.scoped == null then "absent" elif .evidence.scoped.probe == null then "probe missing" elif .evidence.scoped.trial == null then "trial missing" else "present" end' "$check")
+          missing_brain=$(jq -r '[(.failures // [])[], (.evidence.scoped.probe_error // empty), (.evidence.scoped.trial.error // empty)] | map(select(test("missing brain|keyword-keyless"; "i"))) | length' "$check")
           fails=$(jq -r '.failures | length' "$check")
           passed=$(jq -r '.passed | length' "$check")
           diffs=$(jq -r '.pin_diffs | length' "$check")
-          echo "harness-check: cross-scope pages $cross (scoped evidence $scoped); $passed assertion(s) passed, $fails failed (warnings), $diffs pin diff(s)"
+          echo "harness-check: cross-scope pages $cross (scoped evidence $scoped, missing-brain errors $missing_brain); $passed assertion(s) passed, $fails failed (warnings), $diffs pin diff(s)"
           jq -r '.failures[]' "$check" | while IFS= read -r line; do echo "::warning::$line"; done
           jq -r '.pin_diffs[]' "$check" | while IFS= read -r line; do echo "::notice::PIN DIFF: $line"; done
+          if [ "$missing_brain" != 0 ]; then
+            echo "::error::harness-check: $missing_brain missing-brain guard error(s) under --target keyword-keyless; rebuild with --target keyword or fix the omitted-brain reference"
+            exit 1
+          fi
           if [ "$scoped" != present ]; then
-            echo "::error::harness-check: the scoped probe did not run, so the cross-scope count is not a measurement"
+            echo "::error::harness-check: scoped evidence is $scoped, so the cross-scope count is not a complete measurement"
             exit 1
           fi
           if [ "$cross" != 0 ]; then

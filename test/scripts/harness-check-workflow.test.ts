@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
 
 type Step = { id?: string; name?: string; if?: string; uses?: string; run?: string; env?: Record<string, string>; with?: Record<string, unknown> };
-type Workflow = { jobs: { keyless: { 'runs-on': string; steps: Step[] } } };
+type Workflow = { env?: Record<string, string>; jobs: { keyless: { 'runs-on': string; steps: Step[] } } };
 
 const REPO = join(import.meta.dir, '../..');
 const text = readFileSync(join(REPO, '.github/workflows/harness-check.yml'), 'utf8');
@@ -70,6 +70,95 @@ describe('harness-check workflow public base-image cache safety invariants', () 
     expect(prepStep!.run).not.toContain('harness-eval/gbrain');
     expect(prepStep!.run).not.toContain('harness-eval/fake');
     expect(prepStep!.run).not.toContain('/brains');
+  });
+
+  test('pins HARNESS_EVALS_PIN to a post-keyword-keyless SHA and builds/checks matching -keyless image in order', () => {
+    const pin = wf.env?.HARNESS_EVALS_PIN ?? '';
+    expect(pin).toMatch(/^[0-9a-f]{40}$/);
+    expect(pin).not.toBe('7e8d872edb6d121cc7376b1ce415bd04ad1f3bfe');
+
+    const buildIdx = steps.findIndex(s => /build-gbrain-image\.sh/.test(s.run ?? ''));
+    const checkIdx = steps.findIndex(s => /scripts\/gbrain-check\.ts/.test(s.run ?? ''));
+    expect(buildIdx).toBeGreaterThan(-1);
+    expect(checkIdx).toBeGreaterThan(buildIdx);
+
+    const buildStep = steps[buildIdx]!;
+    const checkStep = steps[checkIdx]!;
+    expect(buildStep.env?.GBRAIN_SHA).toBeDefined();
+    expect(buildStep.env?.GBRAIN_SHA).toBe(checkStep.env?.GBRAIN_SHA);
+
+    const buildRun = buildStep.run!;
+    const checkRun = checkStep.run!;
+    expect(buildRun).toContain('--target keyword-keyless');
+    const tag = /--tag\s+"([^"]+)"/.exec(buildRun)?.[1];
+    const image = /--image\s+"([^"]+)"/.exec(checkRun)?.[1];
+    expect(tag).toMatch(/:check-\$\{GBRAIN_SHA::12\}-keyless$/);
+    expect(tag).not.toEndWith(':dev');
+    expect(image).toBe(tag);
+    expect(checkRun).toContain('--no-build');
+  });
+
+  describe('gate step fails closed on cross-scope rows, missing scoped trial/probe, and keyword-keyless missing-brain errors', () => {
+    const gateStep = steps.find(s => s.name === 'Gate on the cross-scope page count')!;
+    const runGate = (checkJson: Record<string, unknown>) => {
+      const dir = mkdtempSync(join(tmpdir(), 'harness-gate-'));
+      try {
+        mkdirSync(join(dir, 'keyless'), { recursive: true });
+        writeFileSync(join(dir, 'keyless', 'check.json'), JSON.stringify(checkJson));
+        const script = gateStep.run!.replaceAll('/tmp/gbrain-check', dir);
+        const res = spawnSync('bash', ['-e', '-c', script], {
+          cwd: dir,
+          encoding: 'utf8',
+          env: { PATH: process.env.PATH! },
+        });
+        return { status: res.status, stdout: res.stdout, stderr: res.stderr };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const passingCheck = () => ({
+      passed: ['ok starter', 'ok scoped'],
+      failures: [] as string[],
+      pin_diffs: [] as string[],
+      evidence: {
+        scoped: {
+          grants: { alice: ['s1'] },
+          probe: { outside: [] },
+          probe_error: null as string | null,
+          trial: { termination: 'ok', calls: [{ grant: 'alice', tool: 'gbrain.search', outcome: 'ok', source_ids_requested: null, sources: ['s1'] }] },
+        },
+      },
+    });
+
+    test('passes when scoped probe and trial are present with zero cross-scope rows and no missing-brain error', () => {
+      const res = runGate(passingCheck());
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect(res.stdout).toContain('gate passed (cross-scope pages 0)');
+    });
+
+    test('fails closed when a missing-brain or keyword-keyless error appears in failures even with cross-scope 0', () => {
+      const payload = passingCheck();
+      payload.failures = ["HE-GBRAIN-008 missing brain 'heldout-member' in image: built with --target keyword-keyless"];
+      const res = runGate(payload);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout + res.stderr).toContain('missing-brain');
+    });
+
+    test('fails closed when scoped trial evidence is absent even if scoped probe succeeded', () => {
+      const payload = passingCheck();
+      (payload.evidence.scoped as Record<string, unknown>).trial = null;
+      const res = runGate(payload);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout + res.stderr).toContain('scoped');
+    });
+
+    test('fails closed when cross-scope rows are non-zero', () => {
+      const payload = passingCheck();
+      payload.evidence.scoped.probe.outside = [{ member: 'alice', source_id: 's2' }] as unknown as never[];
+      const res = runGate(payload);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout + res.stderr).toContain('cross-scope');
+    });
   });
 
   describe('base-images step executes cleanly on fixture Dockerfiles and rejects non-allowlisted refs', () => {
