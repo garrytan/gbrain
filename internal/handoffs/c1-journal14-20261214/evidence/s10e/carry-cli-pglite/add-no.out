@@ -1,0 +1,19 @@
+{
+  "id": "contactsno",
+  "name": "contactsno",
+  "config": {
+    "kind": "apple-contacts",
+    "ac_record": "database",
+    "federated": false,
+    "owner_only": true,
+    "ac_token_file": "/var/tmp/p10e-home-0njM/tok.json",
+    "ac_helper_host": "127.0.0.1"
+  },
+  "operation": "add",
+  "source_id": "contactsno",
+  "source_incarnation": "c6cce47a-be72-4419-8392-583320949987",
+  "invalidated_requests": 0,
+  "request_id": "68aecd2b-915a-403e-b5ab-3ddb673534b2",
+  "state": "committed",
+  "retry_after_ms": null
+}

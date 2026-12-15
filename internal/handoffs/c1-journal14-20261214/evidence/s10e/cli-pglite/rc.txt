@@ -1,0 +1,8 @@
+init rc=0
+add rc=0
+add-no rc=0
+list rc=0
+serves rc=0
+audience rc=1
+whoami rc=0
+HOME=/var/tmp/p10e-home-CDTr

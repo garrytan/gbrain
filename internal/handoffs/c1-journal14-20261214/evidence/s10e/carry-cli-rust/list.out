@@ -1,0 +1,40 @@
+{
+  "sources": [
+    {
+      "id": "default",
+      "name": "default",
+      "local_path": null,
+      "federated": true,
+      "mirror_read_only": false,
+      "strategy": null,
+      "pull_strategy": "rebase",
+      "page_count": 0,
+      "last_sync_at": null,
+      "archived": false
+    },
+    {
+      "id": "contacts",
+      "name": "contacts",
+      "local_path": null,
+      "federated": true,
+      "mirror_read_only": false,
+      "strategy": null,
+      "pull_strategy": "rebase",
+      "page_count": 0,
+      "last_sync_at": null,
+      "archived": false
+    },
+    {
+      "id": "contactsno",
+      "name": "contactsno",
+      "local_path": null,
+      "federated": false,
+      "mirror_read_only": false,
+      "strategy": null,
+      "pull_strategy": "rebase",
+      "page_count": 0,
+      "last_sync_at": null,
+      "archived": false
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "sources": [
+    {
+      "id": "default",
+      "name": "default",
+      "local_path": null,
+      "federated": true,
+      "mirror_read_only": false,
+      "strategy": null,
+      "pull_strategy": "rebase",
+      "page_count": 0,
+      "last_sync_at": null,
+      "archived": false
+    }
+  ]
+}

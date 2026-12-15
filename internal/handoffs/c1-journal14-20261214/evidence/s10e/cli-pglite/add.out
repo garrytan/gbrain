@@ -1,0 +1,19 @@
+{
+  "id": "contacts",
+  "name": "contacts",
+  "config": {
+    "kind": "apple-contacts",
+    "ac_record": "database",
+    "federated": true,
+    "owner_only": true,
+    "ac_token_file": "/var/tmp/p10e-home-CDTr/tok.json",
+    "ac_helper_host": "127.0.0.1"
+  },
+  "operation": "add",
+  "source_id": "contacts",
+  "source_incarnation": "d4d5a571-c12c-4f5d-b2c0-0e68a2521a83",
+  "invalidated_requests": 0,
+  "request_id": "37dc0b4e-e98c-4b67-9e59-8ccd9c4c92ce",
+  "state": "committed",
+  "retry_after_ms": null
+}

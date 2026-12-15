@@ -1,0 +1,40 @@
+{
+  "sources": [
+    {
+      "id": "default",
+      "name": "default",
+      "local_path": "/var/tmp/p10e-home-0njM/.gbrain/content/d66eec9a-73c2-42c5-974f-cc675cce26d7/default",
+      "federated": true,
+      "mirror_read_only": false,
+      "strategy": null,
+      "pull_strategy": "rebase",
+      "page_count": 0,
+      "last_sync_at": null,
+      "archived": false
+    },
+    {
+      "id": "contacts",
+      "name": "contacts",
+      "local_path": null,
+      "federated": true,
+      "mirror_read_only": false,
+      "strategy": null,
+      "pull_strategy": "rebase",
+      "page_count": 0,
+      "last_sync_at": null,
+      "archived": false
+    },
+    {
+      "id": "contactsno",
+      "name": "contactsno",
+      "local_path": null,
+      "federated": false,
+      "mirror_read_only": false,
+      "strategy": null,
+      "pull_strategy": "rebase",
+      "page_count": 0,
+      "last_sync_at": null,
+      "archived": false
+    }
+  ]
+}

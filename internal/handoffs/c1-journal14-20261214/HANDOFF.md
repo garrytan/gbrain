@@ -1,4 +1,9 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e)
+
+-70 update: `vorflux/c1-journal` is now at `98bb1091ce` (tree e911c7dfbf), one FF commit on 0da47c6fd2, test only: the
+facts backstop refuses an OAuth client later bound to an empty slug prefix list (-69 condition 1). Step 10e (-70 A) adds
+no journal code; it names Rust stop 17, records facts 1-4, one named difference and a strict merged-tree check. See
+"Step 10e" below.
 
 Step 10c update: `vorflux/c1-journal` is now at `0da47c6fd2` (tree c2b76f571c), two FF commits on cfb351690d.
 f04005574e (test only) makes the links test header name the true reasons for its two Rust pins. 0da47c6fd2 moves the
@@ -103,7 +108,8 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 50097a0d68 | Step 10f condition: input-end case (unreadable input page gets no entry), test only | reported (CHECKPOINT -67) |
 | cfb351690d | Step 10g' B: readHeldCoverageRows served to remote owner-IPC callers; readHeldHitRows stays owner-local | reported (CHECKPOINT -67) |
 | f04005574e | Step 10c commit 1 (-68 A1+A2 order): links test header names the coalesce fallback and the fetchSourceRow stop, test only | reported (CHECKPOINT -69) |
-| 0da47c6fd2 | Step 10c: facts backstop reads hasPendingFactsExtraction / hasCompletedFactsExtraction / readOAuthClientReceiptGrant | reported (CHECKPOINT -69) |
+| 0da47c6fd2 | Step 10c: facts backstop reads hasPendingFactsExtraction / hasCompletedFactsExtraction / readOAuthClientReceiptGrant | accepted -69 (2 conditions) |
+| 98bb1091ce | -69 condition 1: a client later bound to an empty prefix list gets permission_denied from authorizeFactsBackstop, test only | reported (DECISION -71) |
 
 ## Gate
 
@@ -145,7 +151,14 @@ every check rc 0, overall rc=0, "receipt: clean", tree start = end = c2b76f571c 
 (`evidence/s10c/gate/`); jsonb-pattern and jsonb-params rc 0; targeted 93 files, 1652 pass / 6 fail: the same 5 known
 failures plus test/managed-sync-drain.test.ts (the cluster-xmin case, flaky since 10b B), which passed 4 / 0 alone on the
 same tree (`evidence/s10c/drain-rerun.txt`, `evidence/s10c/targeted-fails.txt`). Commit f04005574e (comment only) was not
-gated alone. Runners: `evidence/runners/`. Targeted tests carry 5 known
+gated alone. 98bb1091ce (test only, -69 said no separate gate): its file alone on the three arms, 15 pass / 0 fail, Rust
+tally 3 compared / 0 refused (`evidence/s70/arms2.txt`); typecheck, check:test-names, check:test-fragment-reads,
+check:test-isolation, check:test-placeholders, check:silent-read-catches, check-jsonb-pattern.sh and
+check-jsonb-params.mjs rc 0; both generators (`bun scripts/build-adapter-digests.ts`, `bun test/engine-parity/coverage.ts
+--write`) left the tree unchanged. Known flake, not one of the 5 known failures: test/managed-sync-drain.test.ts "a
+transaction open elsewhere in the cluster, holding back the cluster xmin, does not keep the drain from folding its stamp
+into the last import". Cause guess: the cluster xmin depends on timing when other connections run at the same time in the
+parallel targeted run. Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -319,6 +332,12 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 
 ## Mutant record
 
+- -69 condition 1 (`evidence/s70/`, one change in a scratch worktree, removed after): M-empty-is-unbound (authority.ts
+  authorizeWrite treats an empty bound_slug_prefixes list as unbound): the new case fails on PGLite and Postgres (13 pass
+  / 2 fail; received "The current writer grant is confined.", so the receipt check still refuses). KILLED. Named survivor
+  M-drop-authorizeWrite (delete the `authorizeWrite(... 'extract_facts' ...)` line in authorizeFactsBackstop): 15 / 0,
+  because authorizeStoredRequest runs the same authorizeWrite check for the stored operation first. Equivalent for this
+  case, not a test gap.
 - Step 10c (`evidence/s10c/mutants/`, script mut10c.sh.txt, one change per run in effect-facts.ts): MA1-drop-check
   (`if (false) throw` for the bound-prefix fence): 10 pass / 2 fail (the client check on PGLite and Postgres), KILLED.
   MP-false and MP-true (hasPendingFactsExtraction answers false / true): 10 pass / 2 fail each (the completed case on
@@ -449,6 +468,9 @@ members. Carry moved on to 3151f916ec after this ask; the same command there als
 - 0d10 (coalesceOnIdempotencyKey, jobs.ts:276-277 fallback): if it works on Rust, facts.extraction_enabled=false can leave
   the links cases.
 - Carry's 3 embed reads: readSegmentedEmbedPage, readPageIndexingState, readPageEmbeddingBudget.
+- Merged-tree check, STRICT (-70): on a one-person Rust brain, a no-choice folder add must federate and print exactly
+  what SQL prints. Printing the source_not_in_default_search notice is a FAIL and a named difference to fix, not a pass.
+  Also run a no-choice apple-contacts add and compare the stored row and the output to SQL.
 - Merged-tree check (carry relay EMBER-c1-123, carry 2af1efc918): carry infers the c1-owner-only-links.test.ts
   sources-remove pin becomes `after: { present: true, rows: [] }` after the carry+journal merge. Not edited on journal;
   check it in the merged-tree run.
@@ -507,6 +529,7 @@ Journal ef8e1f9fa3 (addon d938fc48): init 0, import 0, search 1, query 1, get 1,
 | getUnverifiedExtractionPageIds, getContentFlagsByPageIds refuse (private-provenance.ts:562) | MCP search; 10b A': for a widened caller the refusal now reaches the caller (hybrid.ts:149/190 rethrow); anonymous and reader-identity callers are served since 10b C | master-origin (#9730); journal 10b C, A' |
 | listFactsForRelevance refuses (facts-trust.ts:18) | MCP recall --question fails | master-origin (#11311), UNASSIGNED |
 | listPoolUnbackedKeys refuses (pool-pairs.ts:19) | MCP put_page (swallowed; put_page succeeds) | master-origin (#11311), UNASSIGNED |
+| Stop 17 (-70): on journal Rust every unmanaged `sources add` (folder, git, apple-contacts) stops at sources-ops.ts:559, the pre-flight collision read through executeRaw (engine_capability_missing); nothing is written. Carry's sources-add-api.ts serves it. | `gbrain sources add` (`evidence/s10e/probe.txt`, `evidence/s10e/cli-rust/`) | carry (sources-add-api.ts) |
 | 10a CLEARED at engine level: held-reads.ts:82 readHeldPages and :201 stampHeldHits executeRaw | ops/pages.ts:218 get/get_page (`.catch(() => null)`) and search stamps (caught, couldAffect null); reachable once carry's readPageTrustRows lands | JOURNAL family (trunk 'persistence_journal'); step 9 DECISION |
 
 Carry 77f3f54510 (carry addon built from it): init, import, search, query, get, recall, recall-question 0; remember 1;
@@ -872,7 +895,47 @@ three arms: persistence-facts-backstop 37 / 0, managed-facts-backstop 17 / 0, e2
 facts-absorb-publish-wait-6778 4 / 0, e2e typed-preparation-reads-guard-postgres 48 / 0, typed-preparation-read-members
 37 / 0, c1-facts-backstop-dispatch 8 / 0, c1-facts-backstop-job-page 5 / 0 (`evidence/s10c/rel-*.txt`).
 
+## Step 10e
+
+-70 ruling: A (no journal code; this HANDOFF record). B (an apple-contacts early return at source-default-search.ts:35)
+no. C recorded off-lane below. Probes (`evidence/s10e/`): an engine probe file zz-10e-probe.test.ts on the three arms on
+the journal tree (`probe.txt`) and on carry b254b26508 (`probe-carry.txt`, carry addon), and a real CLI on a fresh
+`init --pglite|--rust` brain (`cli.sh.txt` -> `cli-pglite/`, `cli-rust/`; `cli-carry.sh.txt` -> `carry-cli-pglite/`,
+`carry-cli-rust/`). The probe file was scratch only and is not committed to the branch (copy:
+`evidence/s10e/zz-10e-probe.test.ts.txt`).
+
+Facts:
+1. Row identity: withDefaultSearchChoice (source-default-search.ts:35) has no apple-contacts early return; the joins check
+   only moves opts.federated between undefined and true, and appleContactsSourceConfig (apple-contacts/source-add.ts:34)
+   stores `federated ?? true`. The PGLite and Postgres rows are equal: config {kind, ac_record, federated: true,
+   owner_only: true, ac_token_file, ac_helper_host} (`probe.txt`).
+2. Journal Rust: brainServes (serves.ts:30) is served (serves "one", from "members"). classifyBrainAudience reaches
+   readClientOpUsage (mcp-usage.ts:138, through writeback-audience.ts:79); that read refuses (executeRaw) and
+   source-default-search.ts:17 swallows the refusal, so joins is false on Rust and true on SQL. Then `gbrain sources add
+   ... --kind apple-contacts` exits 1 with engine_capability_missing at sources-ops.ts:559 (stop 17); nothing is written
+   (`probe.txt`, `cli-rust/rc.txt`, `cli-rust/add.err`).
+3. Carry Rust: serves.ts:30 refuses (listActiveAccessMembers) and the refusal is swallowed, so joins is false. The add
+   succeeds through sources-add-api.ts and prints {federated: true} with no hint line (`probe-carry.txt`,
+   `carry-cli-rust/`).
+4. NAMED DIFFERENCE (not a limit): on carry Rust a no-choice folder or git add stays out of default search and prints
+   source_not_in_default_search, where SQL federates it and prints the one-person hint. Cause: readClientOpUsage
+   (mcp-usage.ts:138) through writeback-audience.ts:79 refuses and source-default-search.ts:17 swallows it. Same site as
+   carry's writeback-audience named limit. Journal does not fix it (carry-side file). Evidence: joins false on carry Rust
+   (`probe-carry.txt`) and the notice path in source-default-search.ts; no folder-add CLI run was made.
+
+Merged-tree check: see "Carry items and journal test changes" (STRICT).
+
+Follow-ups for trunk (lead holds; not journal, not an owner ask now):
+- C: reportAddOutcome (sources-add-next.ts:99-101) prints "this brain serves one person, so a new source joins default
+  search" for every no-choice apple-contacts add, even on a several-person brain, because the connector stores
+  federated: true.
+
 ## Losses
+
+- -70: the new empty-prefix case first expected "The current writer grant is confined." and failed on PGLite and
+  Postgres (`evidence/s70/arms-first.txt`): authorizeWrite refuses an empty list first, with "The current operation or slug
+  grant excludes this write.". The test now pins that message; fixed before the commit.
+- -70: my 10e DECISION (sent as -70) crossed the -69 ruling; the lead numbered the 10h + 10i sizing report -71.
 
 - 10c: the first full gate (tree 7c106ef5d3) was RED: gate 3090 pass / 3 fail (test/export-surface-golden.test.ts x2,
   stale export goldens; test/rust-owner-ipc-confirming-reads.test.ts, the two new members were forwarded writes with no
@@ -927,4 +990,4 @@ facts-absorb-publish-wait-6778 4 / 0, e2e typed-preparation-reads-guard-postgres
 - Postgres docker at 127.0.0.1:55432 (trust auth): gbrain_test, gbrain_test_g0..g3, gbrain_test_mut.
 - Addons: journal /var/tmp/addons/gbrain_engine.d938fc48.node; carry /var/tmp/addons/gbrain_engine.carry77f3.node
   (`bun rust/scripts/build.ts` at 77f3f54510).
-- Lane 14 compaction count at handoff: 30. No subagents used.
+- Lane 14 compaction count at handoff: 31. No subagents used.

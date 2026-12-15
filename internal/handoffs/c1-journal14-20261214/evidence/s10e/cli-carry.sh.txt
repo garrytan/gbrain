@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# 10e: apple-contacts add with no federated choice, CLI, PGLite vs Rust. Worktree wt-10c (b648600762 + probe-only files).
+set -u
+export PATH=$HOME/.bun/bin:$PATH
+W=/var/tmp/j14/wt-10e-carry
+for eng in pglite rust; do
+O=/var/tmp/j14/ev/s10e/carry-cli-$eng; rm -rf $O; mkdir -p $O
+H=$(mktemp -d /var/tmp/p10e-home-XXXX)
+( export HOME=$H GBRAIN_HOME=$H GBRAIN_RUST_ENGINE_ADDON=/var/tmp/addons/gbrain_engine.d938fc48.node GBRAIN_INIT_SKIP_FIRST_RUN=1 TMPDIR=/var/tmp GBRAIN_NO_UPDATE_CHECK=1 GBRAIN_DISABLE_UPDATE_CHECK=1
+  unset DATABASE_URL GBRAIN_DATABASE_URL OPENAI_API_KEY ANTHROPIC_API_KEY VOYAGE_API_KEY
+  cd $H; printf '{"accessToken":"x"}' > $H/tok.json; chmod 600 $H/tok.json
+  leg() { local name=$1; shift; ( timeout 180 bun --no-env-file $W/src/cli.ts "$@" ) > "$O/$name.out" 2> "$O/$name.err"; echo "$name rc=$?" >> "$O/rc.txt"; }
+  : > $O/rc.txt
+  leg init init --$eng --no-embedding --non-interactive --json
+  leg add sources add contacts --kind apple-contacts --helper-host 127.0.0.1 --token-file $H/tok.json --record database --json
+  leg add-no sources add contactsno --kind apple-contacts --helper-host 127.0.0.1 --token-file $H/tok.json --record database --no-federated --json
+  leg list sources list --json
+  leg serves access serves --json
+  leg audience config get brain.audience
+  leg whoami whoami --json
+  echo "HOME=$H" >> $O/rc.txt )
+done

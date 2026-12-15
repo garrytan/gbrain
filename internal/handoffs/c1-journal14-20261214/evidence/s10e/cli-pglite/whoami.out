@@ -1,0 +1,152 @@
+{
+  "transport": "local",
+  "scopes": [],
+  "features": {
+    "room": true,
+    "known_names_v1": true
+  },
+  "shared": false,
+  "access": {
+    "member": null,
+    "groups": [],
+    "may_act_for": null,
+    "bound_by": "none",
+    "note": "The local CLI reads every page; pass --as <member> to preview what a member can read."
+  },
+  "readiness": [
+    {
+      "capability": "embeddings",
+      "tier": "config",
+      "http_visible": true,
+      "state": "disabled_by_choice",
+      "reason": "embedding_disabled",
+      "why": "This brain was set up keyless (`--no-embedding`): search is keyword-only by choice.",
+      "fix": {
+        "argv": [
+          "gbrain",
+          "init",
+          "--force",
+          "--embedding-model",
+          "voyage:voyage-4",
+          "--embedding-dimensions",
+          "1024",
+          "--path",
+          "/var/tmp/p10e-home-CDTr/.gbrain/brain.pglite"
+        ],
+        "consent": [
+          "credentials",
+          "paid"
+        ],
+        "actor": "user",
+        "why": "Embeddings are off, so search is keyword-only, and no configured embedding key fits this brain. Once the key is set this turns on voyage:voyage-4 (1024d) for the PGLite brain at /var/tmp/p10e-home-CDTr/.gbrain/brain.pglite. Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.",
+        "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
+        "verify": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "embeddings",
+            "--json"
+          ]
+        },
+        "docs": "docs/guides/search-modes.md",
+        "requires_exclusive": true,
+        "inputs": [
+          {
+            "name": "VOYAGE_API_KEY",
+            "how": "Ask the user for an API key for Voyage AI; store it with `gbrain config set voyage_api_key <key>` (every gbrain process reads it), or export VOYAGE_API_KEY in the environment of every gbrain process. Then run the command."
+          }
+        ]
+      }
+    },
+    {
+      "capability": "chat_llm",
+      "tier": "config",
+      "http_visible": true,
+      "state": "missing",
+      "reason": "not_configured",
+      "why": "No chat model key is configured: memory comes from agent-authored facts and explicit writes; automatic extraction, enrichment and synthesis are off.",
+      "fix": {
+        "argv": [
+          "gbrain",
+          "providers",
+          "list"
+        ],
+        "consent": [
+          "credentials",
+          "paid"
+        ],
+        "actor": "user",
+        "requires_exclusive": false,
+        "why": "Adding one chat provider key (for example ANTHROPIC_API_KEY or OPENAI_API_KEY) turns on automatic extraction; `gbrain providers list` shows which keys each provider needs.",
+        "user_message": "Automatic fact extraction needs a chat model API key (Anthropic or OpenAI, for example). Want to add one? It costs a little per page processed.",
+        "verify": {
+          "argv": [
+            "gbrain",
+            "doctor",
+            "--only",
+            "facts_extraction_health",
+            "--json"
+          ]
+        }
+      }
+    },
+    {
+      "capability": "writeback",
+      "tier": "config",
+      "http_visible": false,
+      "state": "missing",
+      "reason": "not_configured",
+      "why": "Ambient memory writeback has not been chosen; facts are saved only when asked.",
+      "fix": {
+        "argv": [
+          "gbrain",
+          "config",
+          "set",
+          "memory.auto_writeback",
+          "salient"
+        ],
+        "consent": [],
+        "actor": "user",
+        "requires_exclusive": false,
+        "why": "Ambient writeback lets the agent save salient facts without being asked; it is opt-in, so the user decides.",
+        "user_message": "Should I save important facts from our conversations automatically (ambient writeback, \"salient\" mode)? You can turn it off any time.",
+        "verify": {
+          "argv": [
+            "gbrain",
+            "config",
+            "get",
+            "memory.auto_writeback"
+          ]
+        },
+        "docs": "docs/guides/ambient-writeback.md"
+      }
+    },
+    {
+      "capability": "tool_surface",
+      "tier": "config",
+      "http_visible": true,
+      "state": "ok",
+      "reason": "surface_full",
+      "why": "gbrain serve exposes every operation by default."
+    },
+    {
+      "capability": "harness_wiring",
+      "tier": "config",
+      "http_visible": false,
+      "state": "missing",
+      "reason": "no_harness_detected",
+      "why": "No agent harness was detected.",
+      "fix": {
+        "consent": [
+          "persistent_install"
+        ],
+        "actor": "user",
+        "requires_exclusive": false,
+        "docs": "docs/protocol/MEMORY_VERBS_v1.md#install-the-4-command-quickstart",
+        "why": "For Claude Code or Codex, run `gbrain setup claude-code` or `gbrain setup codex` (it registers serve behind gbrain's launcher, so the session directory's bunfig.toml and .env never load). For any other host, register `<absolute path to gbrain> serve --surface starter --advertise verbs` as a stdio MCP server in your agent host; the install section lists the exact command per harness (Claude Code, Codex, Grok Build, opencode, OpenClaw).",
+        "user_message": "Which agent app should get gbrain memory? The install guide has a one-line command for each."
+      }
+    }
+  ]
+}

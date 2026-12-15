@@ -1,0 +1,41 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-10e-probe.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+PROBE pglite {"serves":"{\"serves\":\"one\",\"from\":\"members\",\"enabled_members\":[],\"since\":null}","members":"[]","joins":"true","audience":"{\"audience\":\"personal\",\"reasons\":[\"no shared declaration; 0 non-automation client(s) active in 30d, 0 people (0 member(s), 0 unbound client(s))\"]}","add":"{\"federated\":true,\"owner_only\":true,\"keys\":[\"ac_helper_host\",\"ac_record\",\"ac_token_file\",\"federated\",\"kind\",\"owner_only\"]}","addNo":"{\"federated\":false}","row":"{\"name\":\"contacts\",\"local_path\":null,\"config\":{\"kind\":\"apple-contacts\",\"ac_record\":\"database\",\"federated\":true,\"owner_only\":true,\"ac_token_file\":\"/var/tmp/j14/none-token\",\"ac_helper_host\":\"127.0.0.1\"}}"}
+PROBE postgres {"serves":"{\"serves\":\"one\",\"from\":\"members\",\"enabled_members\":[],\"since\":null}","members":"[]","joins":"true","audience":"{\"audience\":\"personal\",\"reasons\":[\"no shared declaration; 0 non-automation client(s) active in 30d, 0 people (0 member(s), 0 unbound client(s))\"]}","add":"{\"federated\":true,\"owner_only\":true,\"keys\":[\"ac_helper_host\",\"ac_record\",\"ac_token_file\",\"federated\",\"kind\",\"owner_only\"]}","addNo":"{\"federated\":false}","row":"{\"name\":\"contacts\",\"local_path\":null,\"config\":{\"kind\":\"apple-contacts\",\"ac_record\":\"database\",\"federated\":true,\"owner_only\":true,\"ac_token_file\":\"/var/tmp/j14/none-token\",\"ac_helper_host\":\"127.0.0.1\"}}"}
+PROBE rust {"serves":"THROW engine_capability_missing This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran. @     at opError (/var/tmp/j14/wt-10e-carry/src/core/ops/contract.ts:206:17) <-     at refuse (/var/tmp/j14/wt-10e-carry/src/core/rust-engine.ts:913:29) <-     at brainServes (/var/tmp/j14/wt-10e-carry/src/core/access/serves.ts:30:33)","members":"THROW engine_capability_missing This brain's engine does not support listActiveAccessMembers yet (it needs the raw_sql capability), so nothing ran. @     at opError (/var/tmp/j14/wt-10e-carry/src/core/ops/contract.ts:206:17) <-     at refuse (/var/tmp/j14/wt-10e-carry/src/core/rust-engine.ts:913:29)","joins":"false","audience":"{\"audience\":\"personal\",\"reasons\":[\"no shared declaration; 0 non-automation client(s) active in 30d, 0 people (0 member(s), 0 unbound client(s))\"]}","add":"{\"federated\":true,\"owner_only\":true,\"keys\":[\"ac_helper_host\",\"ac_record\",\"ac_token_file\",\"federated\",\"kind\",\"owner_only\"]}","addNo":"{\"federated\":false}","row":"{\"name\":\"contacts\",\"local_path\":null,\"config\":{\"kind\":\"apple-contacts\",\"ac_record\":\"database\",\"federated\":true,\"owner_only\":true,\"ac_token_file\":\"/var/tmp/j14/none-token\",\"ac_helper_host\":\"127.0.0.1\"}}"}
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "probe",
+-   "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "caughtRefusals": 4,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at checkRustArm (/var/tmp/j14/wt-10e-carry/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/var/tmp/j14/wt-10e-carry/test/engine-parity/harness.ts:426:19)
+(fail) probe 10e > probe [325.34ms]
+[pglite arm] test/engine-parity/zz-10e-probe.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-10e-probe.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-10e-probe.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 1 fail
+ 4 expect() calls
+Ran 1 test across 1 file. [8.78s]

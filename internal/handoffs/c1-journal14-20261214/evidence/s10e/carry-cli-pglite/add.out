@@ -1,0 +1,19 @@
+{
+  "id": "contacts",
+  "name": "contacts",
+  "config": {
+    "kind": "apple-contacts",
+    "ac_record": "database",
+    "federated": true,
+    "owner_only": true,
+    "ac_token_file": "/var/tmp/p10e-home-0njM/tok.json",
+    "ac_helper_host": "127.0.0.1"
+  },
+  "operation": "add",
+  "source_id": "contacts",
+  "source_incarnation": "5a862728-4166-43e2-9cdf-5deb7f714656",
+  "invalidated_requests": 0,
+  "request_id": "f4cf8d4a-2887-4f6b-a498-462c37d23a34",
+  "state": "committed",
+  "retry_after_ms": null
+}

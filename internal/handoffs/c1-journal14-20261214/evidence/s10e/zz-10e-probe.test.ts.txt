@@ -1,0 +1,27 @@
+import { describe } from 'bun:test';
+import type { BrainEngine } from '../../src/core/engine.ts';
+import { parityArms } from './harness.ts';
+import { addSource } from '../../src/core/sources-ops.ts';
+import { brainServes } from '../../src/core/access/serves.ts';
+import { newSourceJoinsDefaultSearch } from '../../src/core/source-default-search.ts';
+import { testBackends } from '../helpers/test-backends.ts';
+
+const { parityTest } = parityArms(testBackends());
+const tryIt = async (f: () => Promise<unknown>) => { try { return JSON.stringify(await f()); } catch (e) { return `THROW ${(e as { code?: string }).code} ${(e as Error).message.slice(0, 200)} @ ${((e as Error).stack ?? '').split('\n').filter(l => l.includes('src/core')).slice(0, 5).join(' <- ')}`; } };
+
+describe('probe 10e', () => {
+  parityTest('probe', { methods: ['getSource'] }, async (engine: BrainEngine, backend) => {
+    const out: Record<string, unknown> = {
+      serves: await tryIt(() => brainServes(engine)),
+      members: await tryIt(() => engine.listActiveAccessMembers()),
+      joins: await tryIt(() => newSourceJoinsDefaultSearch(engine)),
+      audience: await tryIt(async () => (await import('../../src/core/facts/writeback-audience.ts')).classifyBrainAudience(engine)),
+    };
+    out.add = await tryIt(async () => { const r = await addSource(engine, { id: 'contacts', appleContacts: { helperHost: '127.0.0.1', tokenFile: '/var/tmp/j14/none-token', record: 'database' } } as never); return { federated: r.config?.federated, owner_only: r.config?.owner_only, keys: Object.keys(r.config ?? {}).sort() }; });
+    out.addNo = await tryIt(async () => { const r = await addSource(engine, { id: 'contactsno', federated: false, appleContacts: { helperHost: '127.0.0.1', tokenFile: '/var/tmp/j14/none-token', record: 'database' } } as never); return { federated: r.config?.federated }; });
+    out.row = await tryIt(async () => { const s = await engine.getSource('contacts'); return { name: s?.name, local_path: s?.local_path, config: s?.config }; });
+    out.list = await tryIt(async () => (await engine.listSources?.())?.map((s: { id: string; config?: Record<string, unknown> }) => `${s.id}:${s.config?.federated}`));
+    console.log(`PROBE ${backend} ${JSON.stringify(out)}`);
+    return { add: out.add, addNo: out.addNo };
+  });
+});

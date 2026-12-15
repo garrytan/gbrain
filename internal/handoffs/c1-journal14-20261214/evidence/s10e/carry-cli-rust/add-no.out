@@ -1,0 +1,7 @@
+{
+  "id": "contactsno",
+  "kind": "apple-contacts",
+  "record": "database",
+  "local_path": null,
+  "federated": false
+}

@@ -1,0 +1,3 @@
+UPGRADE_AVAILABLE 0.60.840.0 0.60.844.0
+Error [engine_capability_missing]: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+Fix: Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.

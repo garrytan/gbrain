@@ -1,0 +1,55 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-facts-backstop-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) facts backstop reads > a metadata-only rewrite of an eligible page queues extraction while none completed [221.51ms]
+(pass) facts backstop reads > with no job the extraction reads answer false for a page id or its text [93.89ms]
+(pass) facts backstop reads > the stored-write client read returns deleted, empty-prefix, unbound and missing clients as stored [108.49ms]
+(pass) facts backstop reads > the Rust arm compares every parity case of this file, refusing none [0.10ms]
+(pass) facts backstop on pglite > a waiting extraction is pending by page_id text and state, and a metadata-only rewrite still queues [64.71ms]
+(pass) facts backstop on pglite > a completed extraction makes a metadata-only rewrite body_unchanged unless another is pending [72.45ms]
+(pass) facts backstop on pglite > a client bound to slug prefixes after the write gets permission_denied [78.51ms]
+155 |       const row = { authority, principal_kind: 'oauth_client', principal_id: id, source_id: 'default', source_incarnation: incarnation,
+156 |         slug: 'notes/plan', operation: 'put_page', request_id: 'c1-facts-backstop', intent: null, outcome: null } as unknown as WriteRequest;
+157 |       const outcome = () => authorizeFactsBackstop(engine, row).then(() => 'ok', (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`);
+158 |       expect(await outcome()).toBe('ok');
+159 |       await engine.executeRaw('UPDATE oauth_clients SET bound_slug_prefixes=$2::text[] WHERE client_id=$1', [id, bound]);
+160 |       expect(await outcome()).toBe(`permission_denied: ${denied}`);
+                                    ^
+error: expect(received).toBe(expected)
+
+Expected: "permission_denied: The current operation or slug grant excludes this write."
+Received: "permission_denied: The current writer grant is confined."
+
+      at <anonymous> (/var/tmp/j14/wt-70mut/test/engine-parity/c1-facts-backstop-reads.test.ts:160:31)
+(fail) facts backstop on pglite > a client bound to an empty prefix list after the write gets permission_denied [65.39ms]
+(pass) facts backstop on postgres > a waiting extraction is pending by page_id text and state, and a metadata-only rewrite still queues [50.05ms]
+(pass) facts backstop on postgres > a completed extraction makes a metadata-only rewrite body_unchanged unless another is pending [42.06ms]
+(pass) facts backstop on postgres > a client bound to slug prefixes after the write gets permission_denied [35.49ms]
+155 |       const row = { authority, principal_kind: 'oauth_client', principal_id: id, source_id: 'default', source_incarnation: incarnation,
+156 |         slug: 'notes/plan', operation: 'put_page', request_id: 'c1-facts-backstop', intent: null, outcome: null } as unknown as WriteRequest;
+157 |       const outcome = () => authorizeFactsBackstop(engine, row).then(() => 'ok', (e: { code?: string; message?: string }) => `${e.code}: ${e.message}`);
+158 |       expect(await outcome()).toBe('ok');
+159 |       await engine.executeRaw('UPDATE oauth_clients SET bound_slug_prefixes=$2::text[] WHERE client_id=$1', [id, bound]);
+160 |       expect(await outcome()).toBe(`permission_denied: ${denied}`);
+                                    ^
+error: expect(received).toBe(expected)
+
+Expected: "permission_denied: The current operation or slug grant excludes this write."
+Received: "permission_denied: The current writer grant is confined."
+
+      at <anonymous> (/var/tmp/j14/wt-70mut/test/engine-parity/c1-facts-backstop-reads.test.ts:160:31)
+(fail) facts backstop on postgres > a client bound to an empty prefix list after the write gets permission_denied [41.82ms]
+(pass) facts backstop on rust > a waiting extraction is pending by page_id text and state, and a metadata-only rewrite still queues [43.88ms]
+(pass) facts backstop on rust > a client bound to slug prefixes after the write gets permission_denied [28.90ms]
+(pass) facts backstop on rust > a client bound to an empty prefix list after the write gets permission_denied [33.34ms]
+[pglite arm] test/engine-parity/c1-facts-backstop-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-facts-backstop-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-facts-backstop-reads.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 13 pass
+ 2 fail
+ 50 expect() calls
+Ran 15 tests across 1 file. [5.37s]

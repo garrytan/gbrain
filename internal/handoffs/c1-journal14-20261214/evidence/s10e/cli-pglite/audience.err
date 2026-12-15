@@ -1,0 +1,2 @@
+[config] brain.audience is a known key with no value set, so its built-in default applies (gbrain config set brain.audience <value> overrides it).
+Config key not found: brain.audience
