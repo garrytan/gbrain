@@ -228,9 +228,12 @@ describe('c1 carry: the duplicate-decision and company-link step of a sync', () 
 
   // EMBER-c1-116 B: an apply whose expectRevision is stale writes nothing and says stale, even when one of its
   // decisions also has a bad decided_at. Postgres checks the revision first (engine-sql/identity-decisions.ts:142).
-  // Known red on Rust until INIT: the carry store validates the upsert first and throws invalid_argument; part 8
-  // (PR 11810) fixes the order.
-  parityTest('a stale apply with a bad decided_at says stale and writes nothing', { methods: ['putPage', 'applyIdentityDecisions', 'listIdentityDecisions'], timeout: 60000 }, async (raw) => {
+  // Known gap on Rust until INIT: the carry store validates the upsert first and throws invalid_argument; part 8
+  // (PR 11810, 6ebbcd9e5f) checks the revision first. rustKnownGap pins that one error and fails once Rust passes.
+  parityTest('a stale apply with a bad decided_at says stale and writes nothing', {
+    methods: ['putPage', 'applyIdentityDecisions', 'listIdentityDecisions'], timeout: 60000,
+    rustKnownGap: { reason: 'INIT: part 8 (PR 11810) checks the revision before it validates decided_at', error: /^\[rust\] applyIdentityDecisions: decided_at is not a timestamp: not-a-date$/ },
+  }, async (raw) => {
     const errors: Refusal[] = [];
     const engine = strict(raw, errors);
     for (const slug of ['people/alice-example', 'people/bob-example', 'people/carol-example']) {
@@ -261,8 +264,8 @@ describe('c1 carry: the duplicate-decision and company-link step of a sync', () 
 
 // Three cases are compared on Rust: the sync reconciles, links and fills on every arm, the direct reads match row
 // for row, and number and capital tokens match the same pages. A dedupe adapter that is reverted or starts refusing
-// makes a case stop or fail, and changes this pin. The fourth case (EMBER-c1-116 B, stale apply) fails on Rust until
-// INIT brings part 8's fix; then it is compared too and this pin becomes 4.
+// makes a case stop or fail, and changes this pin. The fourth case (EMBER-c1-116 B, stale apply) is a rustKnownGap until
+// INIT brings part 8's fix; then its marker comes off, it is compared too, and this pin becomes 4.
 test('the Rust arm compares all three dedupe cases', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-dedupe.test.ts');
