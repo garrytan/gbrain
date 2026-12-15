@@ -42,7 +42,7 @@ import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { activationSuppressedSql, projectionEligibleSql, rederiveHiddenSql } from '../../src/core/eligibility/sql.ts';
 import { boundedBodyPrefixSql } from '../../src/core/page-window/bounded-lead.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { parityArms, type EngineMethod, type ParityBackend, type ParityContext } from './harness.ts';
+import { parityArms, type EngineMethod, type ParityBackend, type ParityContext, type ParityScenario } from './harness.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -80,6 +80,39 @@ async function withReopenStore<T>(backend: ParityBackend, ctx: ParityContext, ru
     await opened.engine.disconnect();
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** `engine` with every member call (also on the handles its transactions pass in) added to `calls`. */
+function tracked(engine: BrainEngine, calls: Set<string>): BrainEngine {
+  return new Proxy(engine, {
+    get(target, prop, receiver) {
+      const value: unknown = Reflect.get(target, prop, receiver);
+      if (typeof prop !== 'string' || typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        calls.add(prop);
+        const [first, ...rest] = args;
+        const passed = prop === 'transaction' && typeof first === 'function'
+          ? [(tx: BrainEngine) => (first as (tx: BrainEngine) => unknown)(tracked(tx, calls)), ...rest]
+          : args;
+        return (value as (...a: unknown[]) => unknown).apply(target, passed);
+      };
+    },
+  });
+}
+
+/**
+ * A case built for each read path. coverage.ts reads a case's `methods` only as an inline literal, so these cases declare
+ * the members every path calls there, and this wrapper fails the case when its path's own members (`members`) were not
+ * called, on the case's engine or on the engine `ctx` opens, the same check the harness makes for `methods`.
+ */
+function perPath<T>(members: readonly EngineMethod[], scenario: ParityScenario<T>): ParityScenario<T> {
+  return async (engine, backend, ctx) => {
+    const calls = new Set<string>();
+    const opened: ParityContext = { unconnectedEngine: () => { const out = ctx.unconnectedEngine(); return { ...out, engine: tracked(out.engine, calls) }; } };
+    const value = await scenario(tracked(engine, calls), backend, opened);
+    expect({ backend, pathMembersNotCalled: members.filter((m) => !calls.has(m)) }).toEqual({ backend, pathMembersNotCalled: [] });
+    return value;
+  };
 }
 
 /** One write inside a transaction whose trust context carries `origin`. */
@@ -352,14 +385,14 @@ describe('engine parity: a 128-deep write origin read back out of every Rust sto
       const origin = originText(depth, KEYS[keyName]);
       const fits = depth <= (path.shape === 'object' ? 127 : 126);
       parityTest(`${path.label}: a write origin nested ${depth} deep under ${keyName === 'plain' ? 'a plain key' : 'the reserved key'} comes back as the same object${fits ? ' (control: fits the Rust limit)' : ''}`,
-        { methods: path.methods }, async (engine, backend) => {
+        { methods: ['transaction', 'applyTransactionSettings', 'putPage'] }, perPath(path.methods, async (engine, backend) => {
           const seeded = await path.seed(engine, origin);
           const view = observed(await path.read(engine, backend, seeded), backend, path.label);
           expect(view.originType).toBe('object');
           expect(view.origin).toBe(origin);
           if (depth === 128) expect({ bytes: view.originBytes, sha256: view.originSha256 }).toEqual(STORED_128[keyName]);
           return view;
-        });
+        }));
     }
   }
 
@@ -367,13 +400,13 @@ describe('engine parity: a 128-deep write origin read back out of every Rust sto
   for (const path of PATHS.filter((p) => p.maxStored < 128)) {
     const origin = originText(path.maxStored, KEYS.plain);
     parityTest(`${path.label}: the deepest write origin the Rust store keeps on this record (${path.maxStored}) comes back as the same object (control)`,
-      { methods: path.methods }, async (engine, backend) => {
+      { methods: ['transaction', 'applyTransactionSettings', 'putPage'] }, perPath(path.methods, async (engine, backend) => {
         const seeded = await path.seed(engine, origin);
         const view = observed(await path.read(engine, backend, seeded), backend, path.label);
         expect(view.originType).toBe('object');
         expect(view.origin).toBe(origin);
         return view;
-      });
+      }));
   }
 
   // (b) The write ran once: exactly one record survives a full close and reopen, whatever the read returned, and that
@@ -382,7 +415,7 @@ describe('engine parity: a 128-deep write origin read back out of every Rust sto
     const depth = path.maxStored;
     const origin = originText(depth, KEYS.plain);
     parityTest(`${path.label}: a ${depth}-deep write origin leaves exactly one record, also after the store is closed and reopened, and the record keeps the same origin bytes`,
-      { methods: [...path.methods, path.countMethod, 'reconnect'] }, async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+      { methods: ['transaction', 'applyTransactionSettings', 'putPage', 'reconnect'] }, perPath([...path.methods, path.countMethod], async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
         const seeded = await path.seed(engine, origin);
         // One call, no retry; its own result is the (a) case's concern. For createVersion the call is the write itself.
         await settled(() => path.read(engine, backend, seeded));
@@ -393,7 +426,7 @@ describe('engine parity: a 128-deep write origin read back out of every Rust sto
         const view = { afterCall, afterReopen, originAfterReopen };
         expect(view).toEqual({ afterCall: 1, afterReopen: 1, originAfterReopen: origin });
         return view;
-      }));
+      })));
   }
 });
 
@@ -410,13 +443,13 @@ describe('engine parity: DEEP-STORE-127, a 127- or 128-deep write origin on a fa
   for (const path of PATHS.filter((p) => p.maxStored < 128)) {
     for (const depth of [127, 128]) {
       parityTest(`DEEP-STORE-127 ${path.label}: a write origin nested ${depth} deep is accepted and comes back as the same object`,
-        { methods: path.methods }, async (engine, backend) => {
+        { methods: ['transaction', 'applyTransactionSettings', 'putPage'] }, perPath(path.methods, async (engine, backend) => {
           const origin = originText(depth, KEYS.plain);
           const seeded = await path.seed(engine, origin);
           const view = observed(await path.read(engine, backend, seeded), backend, path.label);
           expect({ type: view.originType, origin: view.origin }).toEqual({ type: 'object', origin });
           return view;
-        });
+        }));
     }
   }
 });
@@ -425,8 +458,8 @@ describe('engine parity: DEEP-STORE-127 refusal is typed and leaves no record, a
   for (const path of PATHS.filter((p) => p.maxStored < 128)) {
     for (const depth of [127, 128]) {
       parityTest(`DEEP-STORE-127 refusal ${path.label}: a ${depth}-deep write origin is refused on Rust with invalid_argument and leaves 0 records after a reopen; PGLite and Postgres keep 1`,
-        { methods: [...path.methods.filter((m) => m !== 'listFactsByEntity'), path.countMethod, 'reconnect'] },
-        async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+        { methods: ['transaction', 'applyTransactionSettings', 'putPage', 'reconnect'] },
+        perPath([...path.methods.filter((m) => m !== 'listFactsByEntity'), path.countMethod], async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
           const out = await path.seed(engine, originText(depth, KEYS.plain)).then(() => ({ kept: true as const }), (error: unknown) => ({ error }));
           const afterCall = await path.count(engine);
           await engine.reconnect();
@@ -441,7 +474,7 @@ describe('engine parity: DEEP-STORE-127 refusal is typed and leaves no record, a
           }
           // The arms differ on purpose and each is pinned above: one verdict is compared.
           return `DEEP-STORE-127 at ${depth}: refused and nothing kept on Rust, kept once on PGLite and Postgres`;
-        }));
+        })));
     }
   }
 });
@@ -464,7 +497,7 @@ describe.skipIf(!PROBES)('conversion-only: a 128-deep write origin in a row of e
     const cases: Array<[number, KeyName]> = [[126, 'plain'], [128, 'plain'], [128, 'reserved']];
     for (const [depth, keyName] of cases) {
       parityTest(`conversion-only ${path.label}: a row of this shape with a ${depth}-deep origin under ${keyName === 'plain' ? 'a plain key' : 'the reserved key'} converts to the same object${depth < 128 ? ' (control)' : ''}`,
-        { methods: path.methods }, async (engine, backend) => {
+        { methods: ['transaction', 'applyTransactionSettings', 'putPage'] }, perPath(path.methods, async (engine, backend) => {
           // The row shape, from the engine's own answer at a shallow origin (every arm makes the same calls).
           const template = { ...(await path.read(engine, backend, await path.seed(engine, originText(1, KEYS.plain)))) };
           delete template.write_origin;
@@ -479,7 +512,7 @@ describe.skipIf(!PROBES)('conversion-only: a 128-deep write origin in a row of e
           const { write_origin: _origin, ...rest } = row;
           expect(JSON.stringify(rest)).toBe(JSON.stringify(template));
           return 'conversion-only: the Rust binding';
-        });
+        }));
     }
   }
 });
@@ -494,12 +527,12 @@ describe.skipIf(!PROBES)('conversion-only: a 128-deep write origin in a row of e
 describe('engine parity: PREC-NULL-1, a shallow timeline or take trust row (red: Rust answers precedence null, SQL leaves it out)', () => {
   for (const path of PATHS.filter((p) => PREC_NULL_1.has(p.label))) {
     parityTest(`PREC-NULL-1 ${path.label}: a shallow trust row is the same row on every engine, precedence included`,
-      { methods: path.methods }, async (engine, backend) => {
+      { methods: ['transaction', 'applyTransactionSettings', 'putPage'] }, perPath(path.methods, async (engine, backend) => {
         const seeded = await path.seed(engine, originText(1, KEYS.plain));
         const row = await path.read(engine, backend, seeded);
         const { write_origin: origin, ...rest } = row;
         return { origin: JSON.stringify(origin), row: JSON.stringify(canonical(rest)), hasPrecedence: 'precedence' in rest, precedence: rest.precedence ?? 'absent' };
-      });
+      }));
   }
 });
 
@@ -529,7 +562,7 @@ describe('engine parity: a result too large to convert still rejects on Rust (gu
   // rejects on Rust as too many values (not too deep) while PGLite and Postgres return it whole.
   for (const path of PATHS.filter((p) => p.maxStored >= 128)) {
     parityTest(`${path.label}: a write origin holding over 1,000,000 JSON values is returned by PGLite and Postgres and rejected by Rust as too many values, not too deep`,
-      { methods: path.methods }, async (engine, backend) => {
+      { methods: ['transaction', 'applyTransactionSettings', 'putPage'] }, perPath(path.methods, async (engine, backend) => {
         const seeded = await path.seed(engine, WIDE_ORIGIN);
         const out = await path.read(engine, backend, seeded).then((row) => ({ row }), (error: unknown) => ({ error }));
         if (backend === 'rust') {
@@ -543,7 +576,7 @@ describe('engine parity: a result too large to convert still rejects on Rust (gu
         }
         // The arms differ on purpose (Rust refuses the size, the SQL engines have no such limit): one verdict is compared.
         return 'too many values: a rejection on Rust only';
-      });
+      }));
   }
 
   parityTest('listPages: a list of pages holding over 1,000,000 JSON values is served by PGLite and Postgres and rejected by Rust as too many values, not too deep',
@@ -637,13 +670,13 @@ describe('engine parity: 128-deep write origins of more shapes read back out of 
     for (const [shape, value] of DEEP_SHAPES) {
       const origin = JSON.stringify(value);
       parityTest(`${path.label}: a 128-deep write origin with ${shape} comes back as the same object`,
-        { methods: path.methods }, async (engine, backend) => {
+        { methods: ['transaction', 'applyTransactionSettings', 'putPage'] }, perPath(path.methods, async (engine, backend) => {
           expect(depthOf(value)).toBe(128);
           const seeded = await path.seed(engine, origin);
           const view = observed(await path.read(engine, backend, seeded), backend, path.label);
           expect({ type: view.originType, origin: view.origin }).toEqual({ type: 'object', origin });
           return view;
-        });
+        }));
     }
   }
 });
@@ -662,7 +695,7 @@ describe('engine parity: a result both too deep and too wide rejects on Rust as 
   for (const path of PATHS.filter((p) => p.maxStored >= 128)) {
     for (const [order, origin] of DEEP_AND_WIDE) {
       parityTest(`${path.label}: a 128-deep write origin holding over 1,000,000 JSON values, ${order}, is returned by PGLite and Postgres and rejected by Rust as too many values`,
-        { methods: path.methods }, async (engine, backend) => {
+        { methods: ['transaction', 'applyTransactionSettings', 'putPage'] }, perPath(path.methods, async (engine, backend) => {
           const seeded = await path.seed(engine, origin);
           const out = await path.read(engine, backend, seeded).then((row) => ({ row }), (error: unknown) => ({ error }));
           if (backend === 'rust') {
@@ -676,7 +709,7 @@ describe('engine parity: a result both too deep and too wide rejects on Rust as 
           }
           // The arms differ on purpose (Rust refuses the size, the SQL engines have no such limit): one verdict is compared.
           return `too many values in either key order (${order}): a rejection on Rust only`;
-        });
+        }));
     }
   }
 });
@@ -726,8 +759,8 @@ describe('engine parity: a page record too deep to store is refused with one tex
   for (const origin of [null, SHALLOW_ORIGIN]) {
     const how = origin ? 'with a shallow write origin' : 'with no write origin';
     parityTest(`putPage ${how}: frontmatter nested 127 deep is refused on Rust with invalid_argument and the depth text, and leaves 0 pages after a reopen; PGLite and Postgres keep 1`,
-      { methods: [...(origin ? ['transaction', 'applyTransactionSettings'] as const : []), 'putPage', 'listPages', 'reconnect'] },
-      async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
+      { methods: ['putPage', 'listPages', 'reconnect'] },
+      perPath(origin ? ['transaction', 'applyTransactionSettings'] as const : [], async (_engine, backend, ctx) => withReopenStore(backend, ctx, async (engine) => {
         const page = { ...NOTE, frontmatter: DEEP_FRONTMATTER };
         const write = origin ? () => withOrigin(engine, origin, (tx) => tx.putPage(SLUG, page)) : () => engine.putPage(SLUG, page);
         const out = await write().then(() => ({ kept: true as const }), (error: unknown) => ({ error }));
@@ -744,6 +777,6 @@ describe('engine parity: a page record too deep to store is refused with one tex
         }
         // The arms differ on purpose and each is pinned above: one verdict is compared.
         return `record too deep ${how}: refused with the depth text on Rust, kept once on PGLite and Postgres`;
-      }));
+      })));
   }
 });
