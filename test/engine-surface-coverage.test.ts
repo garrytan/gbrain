@@ -175,8 +175,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // The per-source sync anchor read, guard read and directory write (engine-sql/sync-anchor.ts; pinned by test/sync-anchor-sql-pin.test.ts)
   'countArchivedEmbeddingWork', 'countEmbedPendingProjections', 'listEmbedPendingProjections', 'listEmbedProjectionRepairPages', 'readPageIsSegmented',
   // Pending-projection reads of `embed --stale` (engine-sql/embedding-readiness-reads.ts; pinned by test/embed-stale-reads-sql-pin.test.ts)
-  'findCrossEntityExactCandidates',
-  // Exact candidates of remember's cross-entity duplicate notice (engine-sql/cross-entity-duplicate.ts; pinned by test/cross-entity-duplicate-sql-pin.test.ts)
+  'findCrossEntityExactCandidates', 'readFactEmbeddingForDuplicate', 'findCrossEntitySemanticCandidates',
+  // Exact and near-identical candidates of remember's cross-entity duplicate notice (engine-sql/cross-entity-duplicate.ts; pinned by test/cross-entity-duplicate-sql-pin.test.ts)
   'listPendingSegmentedProjections', 'selectProjectionWindowJobs',
   // Projection queue selections of the housekeeping pass (engine-sql/projection-queue.ts; pinned by test/engine-parity/c1-carry-projection-queue-reads.test.ts)
   'rotateLocalWriterRow', 'clearStalePageGateReceipts',

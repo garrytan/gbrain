@@ -1535,6 +1535,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'listEmbedProjectionRepairPages': OOS.embedStaleReads,
   'readPageIsSegmented': OOS.embedStaleReads,
   'findCrossEntityExactCandidates': OOS.crossEntityDuplicate,
+  'readFactEmbeddingForDuplicate': OOS.crossEntityDuplicate,
+  'findCrossEntitySemanticCandidates': OOS.crossEntityDuplicate,
   'listPendingSegmentedProjections': OOS.c1ProjectionQueue,
   'selectProjectionWindowJobs': OOS.c1ProjectionQueue,
   'rotateLocalWriterRow': OOS.c1RotateWriterGateReceipts,

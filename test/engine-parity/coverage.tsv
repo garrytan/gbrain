@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1534/1714
+# covered: 1536/1716
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -296,7 +296,7 @@
 # source_add: 6/6
 # sync_anchor: 3/3
 # embed_stale_reads: 5/5
-# cross_entity_duplicate: 1/1
+# cross_entity_duplicate: 3/3
 # import_guards: 10/12
 # cycle_locks: 6/9
 # catalog: 3/3
@@ -1765,6 +1765,8 @@ listEmbedPendingProjections	embed_stale_reads	yes	1	no	yes	yes	serves
 listEmbedProjectionRepairPages	embed_stale_reads	yes	1	no	yes	yes	serves
 readPageIsSegmented	embed_stale_reads	yes	1	no	yes	yes	serves
 findCrossEntityExactCandidates	cross_entity_duplicate	yes	6	no	yes	yes	serves
+readFactEmbeddingForDuplicate	cross_entity_duplicate	yes	1	no	yes	yes	serves
+findCrossEntitySemanticCandidates	cross_entity_duplicate	yes	1	no	yes	yes	serves
 ownsSchemaTables	import_guards	no	0	no	-	-	-
 readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	1	no	yes	yes	serves

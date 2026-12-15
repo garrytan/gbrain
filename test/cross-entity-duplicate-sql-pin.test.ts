@@ -1,13 +1,15 @@
 /**
  * `remember`'s cross-entity duplicate lookup (src/core/facts/cross-entity-duplicate.ts) reads its exact candidates
- * through the typed member `findCrossEntityExactCandidates` (src/core/engine-sql/cross-entity-duplicate.ts) so a Rust
- * brain can answer it. On PGLite and Postgres that member sends the statement and binds the lookup sent through
- * `executeRaw` before it was a member, and the semantic stage still sends its old statement. A drift here changes a
- * query plan or a result on one engine alone, which parity cannot see.
+ * through the typed member `findCrossEntityExactCandidates`, and its semantic stage through `readFactEmbeddingForDuplicate`
+ * and `findCrossEntitySemanticCandidates` (src/core/engine-sql/cross-entity-duplicate.ts), so a Rust brain can answer
+ * them. On PGLite and Postgres those members send the statements and binds the lookup sent through `executeRaw` before
+ * they were members. A drift here changes a query plan or a result on one engine alone, which parity cannot see.
  *
  * Protects: for every lookup shape (world, private, member page, slug prefixes, an empty prefix list, trust floor and
  * flag suppression, remote callers) the exact and semantic statements and binds equal the ones rendered before the
- * member existed (test/fixtures/cross-entity-duplicate-master-sql.json), and PGLite sends the same exact statement.
+ * member existed (test/fixtures/cross-entity-duplicate-master-sql.json), the saved row's embedding read is the old
+ * statement (EMBEDDING_READ, copied from facts/cross-entity-duplicate.ts at c337cedde6), and PGLite sends the same exact
+ * statement.
  * Fails when the member reorders a clause, renumbers a placeholder, drops a filter, stops trimming the claim, or binds
  * a value differently. Postgres runs on the recording fake (no database); PGLite runs a real engine with `executeRaw`
  * recorded.
@@ -26,6 +28,10 @@ const MASTER = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/cross-ent
   shapes: Record<string, { exact: Statement; semantic: Statement }>;
 };
 const SURVIVOR = 'AS withdrawal_covers_survivor';
+/** The saved row's embedding read, as facts/cross-entity-duplicate.ts sent it through `executeRaw` (c337cedde6:132-137). */
+const EMBEDDING_READ = `SELECT embedding, embedding_model FROM facts
+       WHERE id = $1 AND source_id = $2
+         AND expired_at IS NULL AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until > now())`;
 
 const SHAPES = [
   { name: 'local world', opts: { sourceId: 'src-a', savedId: 41, fact: '  Prefers tea  ', entitySlug: 'people/alice-example', visibility: 'world', remote: false } },
@@ -51,6 +57,8 @@ for (const shape of SHAPES) {
     await findCrossEntityDuplicates(engine, shape.opts as never);
     const sent = fake.statements().filter(s => s.text.includes(SURVIVOR)).map(s => ({ text: s.text, params: s.params }));
     expect(sent).toEqual([MASTER.shapes[shape.name]!.exact, MASTER.shapes[shape.name]!.semantic]);
+    const reads = fake.statements().filter(s => s.text.startsWith('SELECT embedding, embedding_model FROM facts')).map(s => ({ text: s.text, params: s.params }));
+    expect(reads).toEqual([{ text: EMBEDDING_READ, params: [41, 'src-a'] }]);
   });
 }
 

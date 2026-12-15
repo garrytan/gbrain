@@ -358,6 +358,8 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPageTrustForFenceAppend',
   'readSourceIdAndPath', 'listOtherSourcePaths', 'readAddedSourceRow', 'readClientOpUsageRows', 'readSourceSyncAnchor', 'readSourceAnchorPath',
   'findCrossEntityExactCandidates',
+  'readFactEmbeddingForDuplicate',
+  'findCrossEntitySemanticCandidates',
   'readSourceWriteRow',
   'listUnattributedFacts',
   'listFenceRetireCandidates',
