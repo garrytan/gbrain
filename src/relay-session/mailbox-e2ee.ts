@@ -228,7 +228,7 @@ export function encryptMailboxE2eeV1(opts: EncryptMailboxE2eeV1Opts): RelayV2E2e
   const cek = Buffer.from(
     hkdfSync('sha256', sharedSecret, aadShaBuf, Buffer.from(RELAY_V2_E2EE_CEK_INFO, 'utf8'), 32),
   );
-  const cipher = createCipheriv('aes-256-gcm', cek, nonce);
+  const cipher = createCipheriv('aes-256-gcm', cek, nonce, { authTagLength: 16 });
   cipher.setAAD(aadBuf);
   const ct = Buffer.concat([cipher.update(Buffer.from(JSON.stringify(opts.plaintext), 'utf8')), cipher.final()]);
   const tag = cipher.getAuthTag();
@@ -390,7 +390,7 @@ export function decryptMailboxE2eeV1(opts: DecryptMailboxE2eeV1Opts): Record<str
   const ct = rawCtAndTag.subarray(0, rawCtAndTag.length - 16);
   const tag = rawCtAndTag.subarray(rawCtAndTag.length - 16);
 
-  const decipher = createDecipheriv('aes-256-gcm', cek, nonceBuf);
+  const decipher = createDecipheriv('aes-256-gcm', cek, nonceBuf, { authTagLength: 16 });
   decipher.setAAD(aadBuf);
   decipher.setAuthTag(tag);
   const plaintextStr = Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');

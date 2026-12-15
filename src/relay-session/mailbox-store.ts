@@ -43,9 +43,14 @@ function canonicalizeValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalizeValue);
   if (value && typeof value === 'object') {
     const src = value as Record<string, unknown>;
-    const out: Record<string, unknown> = {};
+    const out: Record<string, unknown> = Object.create(null);
     for (const k of Object.keys(src).sort()) {
-      out[k] = canonicalizeValue(src[k]);
+      Object.defineProperty(out, k, {
+        value: canonicalizeValue(src[k]),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
     return out;
   }
@@ -171,14 +176,37 @@ export function createMailboxRoute(
   const nowIso = (input.now ?? new Date()).toISOString();
   const pairs: Array<[string, string]> = input.bidirectional && from !== to ? [[from, to], [to, from]] : [[from, to]];
 
+  const requestedRequireE2ee = Boolean(input.require_e2ee);
+  const requestedPrefix = input.allowed_thread_prefix ?? null;
+  const requestedRetention = input.retention_seconds ?? null;
+
   return store.runInImmediateTx(() => {
-    const out: RelayV2MailboxRouteRecord[] = [];
+    const existingByPair = new Map<string, RelayV2MailboxRouteRecord>();
     for (const [src, dst] of pairs) {
-      const existing = store
+      const existingRow = store
         .prepareStatement('SELECT * FROM relay_v2_mailbox_routes WHERE from_principal_id = ? AND to_principal_id = ? AND revoked_at IS NULL LIMIT 1')
         .get(src, dst) as Record<string, unknown> | null;
+      if (existingRow) {
+        const mapped = mapRouteRow(existingRow);
+        if (
+          mapped.require_e2ee !== requestedRequireE2ee ||
+          mapped.allowed_thread_prefix !== requestedPrefix ||
+          mapped.retention_seconds !== requestedRetention
+        ) {
+          throw new MailboxBadRequestError(
+            `Active mailbox route ${mapped.route_id} (${src} -> ${dst}) already exists with conflicting policy (require_e2ee=${mapped.require_e2ee}, allowed_thread_prefix=${String(mapped.allowed_thread_prefix)}, retention_seconds=${String(mapped.retention_seconds)}); revoke it before recreating with different options.`,
+            'route_policy_conflict',
+          );
+        }
+        existingByPair.set(`${src}\0${dst}`, mapped);
+      }
+    }
+
+    const out: RelayV2MailboxRouteRecord[] = [];
+    for (const [src, dst] of pairs) {
+      const existing = existingByPair.get(`${src}\0${dst}`);
       if (existing) {
-        out.push(mapRouteRow(existing));
+        out.push(existing);
         continue;
       }
       const routeId = 'rt_' + randomUUID().replace(/-/g, '');

@@ -6,7 +6,7 @@ export const RELAY_V2_FORBIDDEN_IMPORTS_CLEAN: boolean = true;
 export const RELAY_V2_BIDIRECTIONAL_ISOLATION_CLEAN: boolean = true;
 
 export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
-  ["src/commands/relay-v2-mailbox.ts", "e6b70ced9adfebca0c5d7b14718a3e8d19c4ce40ec450dd388d42128537bb70a"],
+  ["src/commands/relay-v2-mailbox.ts", "9fa476de59a5c37405ac22ba291968a802b03835533ce63d9876d9f280748491"],
   ["src/commands/relay-v2-webhook.ts", "c0991aa4324702b99701a7615180a07f531f186194ef8e538b04f403d6832ca0"],
   ["src/commands/relay-v2-worker.ts", "c7fc57ebf73589bf8c40177b5285174c77ec6fbb7df4b0b38c858d5b94717a8a"],
   ["src/commands/relay-v2.ts", "1497a87d23c3432a714d5a195dc8e2637cbeee8577bdfccb27e4b2f83b97f3e0"],
@@ -53,9 +53,9 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/handoff-stage.ts", "bf1acd38e3e77185658dfb14fa563f627da3cb09d07505e5eedeb5747854eae3"],
   ["src/relay-session/handoff-worker.ts", "e5e9a3f17cb98cd6ebe983debdbb8fa7e4d2d4f65c954ae4d9f7f22500565569"],
   ["src/relay-session/handoff.ts", "c1d886c0e11b7c45a72701ece50912f00a902fd987789498701326ad306294d7"],
-  ["src/relay-session/mailbox-e2ee.ts", "ef2a8ed3cb4724e55823f2eed499326264843f05cfe6b14164b90fbdd8d033cd"],
-  ["src/relay-session/mailbox-server.ts", "1c749249426fc6a15e5c3b5f9e73d7986b65022bb57bd25e976c95e6705ad3ad"],
-  ["src/relay-session/mailbox-store.ts", "4b4e95ded1559f45a36e900f852b8e5dcf8a3058bda3c6f49bde07e9bff63fe7"],
+  ["src/relay-session/mailbox-e2ee.ts", "4f9fa3509d1ea4931b22c3a968b908d629c60dee1ff35738247283e6ae40f128"],
+  ["src/relay-session/mailbox-server.ts", "64bc552f6fd0f8fe4e3ccbbfe30cebbd9de09ed41596d85bba5f6d0e1fabb0c8"],
+  ["src/relay-session/mailbox-store.ts", "bb906dccf7d79dc71ed025819dccd74028166877526db61fbbd8bdaad543a5b6"],
   ["src/relay-session/mcp-server.ts", "af4c3bc4ce353ab79758a3f02d5e38f49e185e6919e71a393a2506fef1b3a65c"],
   ["src/relay-session/net-guard-v2.ts", "dcd36d3971b3fe8b349f8e656462c5a9f701c16f979ca2fdb7269ba2bdada1fc"],
   ["src/relay-session/operations.ts", "6b869a4c8841fee03d0e395a106ae7edaf78e6f5457abca46a781cc22c2e2ef5"],

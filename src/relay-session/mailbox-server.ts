@@ -644,6 +644,7 @@ export class RelayV2MailboxServer {
 
           const pump = async () => {
             try {
+              let sentInitialFlush = false;
               while (!closed && !combinedSignal.aborted) {
                 const nowTick = nowFn();
                 if (!isGrantActive(store, grant.grant_id, nowTick)) {
@@ -666,6 +667,11 @@ export class RelayV2MailboxServer {
                     closeClean();
                     return;
                   }
+                }
+
+                if (!sentInitialFlush) {
+                  sentInitialFlush = true;
+                  if (!enqueueFrame(':connected\n\n')) return;
                 }
 
                 const items = readMailboxEventsForSse(store, {

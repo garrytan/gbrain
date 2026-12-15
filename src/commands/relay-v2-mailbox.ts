@@ -5,20 +5,6 @@
  * mode-0600 RelayV2Store (`<GBRAIN_HOME>/relay/relay-v2.sqlite`). Never imports
  * src/relay/ or BrainEngine.
  */
-import { randomBytes } from 'node:crypto';
-import {
-  chmodSync,
-  closeSync,
-  constants as fsConstants,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { dirname, resolve } from 'node:path';
 import { setCliExitVerdict, writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { generateRelayV2X25519Keypair } from '../relay-session/mailbox-e2ee.ts';
 import {
@@ -27,7 +13,7 @@ import {
   purgeMailboxMessages,
   revokeMailboxRoute,
 } from '../relay-session/mailbox-store.ts';
-import { resolveDefaultRelayV2DbPath } from '../relay-session/paths.ts';
+import { resolveDefaultRelayV2DbPath, writePrivateTokenFile } from '../relay-session/paths.ts';
 import { openRelayV2Store } from '../relay-session/store.ts';
 
 function hasFlag(args: readonly string[], flag: string): boolean {
@@ -75,30 +61,9 @@ function parseOptionalInt(raw: string | undefined, name: string): number | undef
   return n;
 }
 
-function writePrivateKeyFileAtomic(filePath: string, content: string): string {
-  const abs = resolve(filePath);
-  const dir = dirname(abs);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const dirStat = lstatSync(dir);
-  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-    throw new Error(`Refusing symlink or non-directory parent for key file: ${dir}`);
-  }
-  const tmp = `${abs}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
-  const noFollow = typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0;
-  const fd = openSync(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | noFollow, 0o600);
-  try {
-    writeFileSync(fd, content.endsWith('\n') ? content : content + '\n', 'utf8');
-  } finally {
-    closeSync(fd);
-  }
-  if (process.platform !== 'win32') chmodSync(tmp, 0o600);
-  try {
-    renameSync(tmp, abs);
-  } catch (err) {
-    try { unlinkSync(tmp); } catch { /* silent-read-ok */ }
-    throw err;
-  }
-  return abs;
+function writePrivateKeyFileAtomic(filePath: string, content: string, overwrite: boolean): string {
+  const body = content.endsWith('\n') ? content : content + '\n';
+  return writePrivateTokenFile(filePath, body, { overwrite });
 }
 
 async function emitOutput(jsonMode: boolean, doc: unknown, human: string): Promise<void> {
@@ -114,7 +79,7 @@ async function printMailboxHelp(): Promise<void> {
       '',
       'Subcommands:',
       '  keygen                       Generate an X25519 keypair for e2ee_v1 mailbox payloads',
-      '                               [--out-key-file <path>] [--json]',
+      '                               [--out-key-file <path>] [--force] [--json]',
       '  route create                 Allow directed (or bidirectional) messaging between peer principals',
       '                               --from <principal> --to <principal> [--bidirectional] [--require-e2ee]',
       '                               [--allowed-thread-prefix <prefix>] [--retention-seconds <n>] [--db-path <path>] [--json]',
@@ -250,9 +215,10 @@ export async function runRelayV2Mailbox(args: string[]): Promise<void> {
 
   if (sub === 'keygen') {
     const outKeyFile = readFlagValue(rest, '--out-key-file');
+    const overwrite = hasFlag(rest, '--force');
     const kp = generateRelayV2X25519Keypair();
     if (outKeyFile) {
-      const savedPath = writePrivateKeyFileAtomic(outKeyFile, kp.privateKeyPem);
+      const savedPath = writePrivateKeyFileAtomic(outKeyFile, kp.privateKeyPem, overwrite);
       await emitOutput(
         jsonMode,
         { ok: true, x25519_pubkey_b64url: kp.publicKeyB64Url, key_file: savedPath },
