@@ -122,3 +122,19 @@ export function cutoffAsOfDay(bounds?: Pick<DateBounds, 'beforeDate' | 'beforeDa
   const ms = cutoffTimestampMs(bounds);
   return ms === undefined ? undefined : new Date(ms).toISOString().slice(0, 10);
 }
+
+/** Extract and validate `since`/`until` op params into resolved SQL bounds and optional cutoff policy. */
+export function resolveOpDateBounds(p: Record<string, unknown>): {
+  since?: string;
+  until?: string;
+  dateBounds: DateBounds;
+  cutoff: Pick<DateBounds, 'beforeDate' | 'beforeDateInclusive'>;
+} {
+  const since = typeof p.since === 'string' ? p.since : undefined;
+  const until = typeof p.until === 'string' ? p.until : undefined;
+  const dateBounds = resolveSearchDateBounds({ since, until });
+  const cutoff = dateBounds.beforeDate
+    ? { beforeDate: dateBounds.beforeDate, beforeDateInclusive: dateBounds.beforeDateInclusive }
+    : {};
+  return { since, until, dateBounds, cutoff };
+}

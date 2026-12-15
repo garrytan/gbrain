@@ -17,7 +17,7 @@ import { KEYWORD_SEARCH_TELEMETRY_MODE, recordLookupTelemetry } from '../search/
 import { anchorOpResults } from '../search/entity-anchor.ts';
 import { applyQueryArms } from '../search/query-arms.ts';
 import { factRowOutput } from '../search/facts-arm.ts';
-import { resolveSearchDateBounds } from '../search/date-bounds.ts';
+import { resolveOpDateBounds, type DateBounds } from '../search/date-bounds.ts';
 import { loadSearchModeConfig, parseBoolKnob, resolveSearchMode, SOURCE_BOOSTS_KEY } from '../search/mode.ts';
 import { looksConceptShaped, classifyQueryShape } from '../search/query-intent.ts';
 import { gradeRetrievalConfidence, shouldEscalateRetrieval, confidenceRank, type CragMetaBlock } from '../search/crag.ts';
@@ -744,11 +744,7 @@ const search: Operation = {
     const setup = <T>(work: () => Promise<T>) => timings.stage('setup', work);
     const queryText = p.query as string;
     const limit = (p.limit as number) > 0 ? p.limit as number : 20;
-    const dateBounds = resolveSearchDateBounds({
-      since: typeof p.since === 'string' ? p.since : undefined,
-      until: typeof p.until === 'string' ? p.until : undefined,
-    });
-    const cutoff = dateBounds.beforeDate ? { beforeDate: dateBounds.beforeDate, beforeDateInclusive: dateBounds.beforeDateInclusive } : {};
+    const { since, until, dateBounds, cutoff } = resolveOpDateBounds(p);
     const paging = parseSearchPaging(ctx, p);
     const ops = parseAndValidateQueryOperators(queryText, 'search', { sourceId: typeof p.source_id === 'string' ? p.source_id : undefined });
     emitQueryOperatorNotices(ctx, ops);
@@ -846,8 +842,7 @@ const search: Operation = {
       // #4415: agent-explicit recency + salience (same posture as `query`).
       salience: p.salience as 'off' | 'on' | 'strong' | undefined,
       recency: p.recency as 'off' | 'on' | 'strong' | undefined,
-      since: typeof p.since === 'string' ? p.since : undefined,
-      until: typeof p.until === 'string' ? p.until : undefined,
+      since, until,
       decide: { remote: ctx.remote !== false },
       ...(plan?.rankCut ? { pageRankCut: plan.rankCut } : {}),
       _timings: timings,
@@ -885,7 +880,7 @@ const search: Operation = {
 
 /** GST-2762: the query op's stages after retrieval, run over the rows without the keyless fill (first, with its notices) and again with them (queryFillPage). */
 function queryOpStages(ctx: OperationContext, p: Record<string, unknown>, queryText: string, { pageCap, timings, querySourceScope, excludePrivate, types, where, plan, queryEmbedding, resolving, operators, dateBounds }: { pageCap: Parameters<typeof capVectorOnlyPages>[1];
-  timings: SearchTimings; querySourceScope: SourceScope; excludePrivate: boolean; types?: string[]; where?: ReturnType<typeof whereOpParam>; plan: EvidencePlan | null; queryEmbedding: Float32Array | null; resolving: ReturnType<typeof startEntityResolution>; operators: ParsedQueryOperators; dateBounds: ReturnType<typeof resolveSearchDateBounds> }) {
+  timings: SearchTimings; querySourceScope: SourceScope; excludePrivate: boolean; types?: string[]; where?: ReturnType<typeof whereOpParam>; plan: EvidencePlan | null; queryEmbedding: Float32Array | null; resolving: ReturnType<typeof startEntityResolution>; operators: ParsedQueryOperators; dateBounds: DateBounds }) {
   const cutoff = dateBounds.beforeDate ? { beforeDate: dateBounds.beforeDate, beforeDateInclusive: dateBounds.beforeDateInclusive } : {};
   return async (hits: SearchResult[], first: boolean) => {
     const { rows: primaryRows, meta: pageCapMeta } = capVectorOnlyPages(hits, pageCap);
@@ -1005,10 +1000,7 @@ const query: Operation = {
     // Image-similarity branch: bypasses the text-only hybridSearch, embeds the
     // image via embedMultimodal and searches the embedding_image column.
     if (imageData) {
-      const dates = resolveSearchDateBounds({
-        since: typeof p.since === 'string' ? p.since : undefined,
-        until: typeof p.until === 'string' ? p.until : undefined,
-      });
+      const { dateBounds: dates, cutoff: imageCutoff } = resolveOpDateBounds(p);
       if (types) {
         types = (await setup(() => expandEngineTypeFilters(ctx.engine, { types, ...querySourceScope }))).types;
         if (types?.length === 0) return [];
@@ -1048,7 +1040,6 @@ const query: Operation = {
       return timings.stage('response', async () => {
         const labeled = await stampPageTrust(ctx.engine, results, querySourceScope.minTrust, undefined, worldOnlyFacts(ctx.remote));
         imageMeta.retrieved_count = labeled.length; const operatorMeetings = await loadOperatorMeetings(ctx.engine, labeled); // GST-4961
-        const imageCutoff = dates.beforeDate ? { beforeDate: dates.beforeDate, beforeDateInclusive: dates.beforeDateInclusive } : {};
         return searchOutput(ctx, p, labeled, { ...await buildRetrievalResponseMeta(ctx, querySourceScope, queryText ?? '', labeled, imageMeta, { types, operatorMeetings, ...imageCutoff }), ...(plan && (plan.unit !== 'auto' || plan.explicitUnit) ? { delivery: unsupportedDelivery(plan, 'image_query_unsupported') } : {}) }, snippetCap, timings, undefined, operatorMeetings);
       });
     }
@@ -1078,11 +1069,7 @@ const query: Operation = {
     emitQueryOperatorNotices(ctx, ops);
     const typeFilter = await setup(() => reconcileTypeFilter(ctx, querySourceScope, excludePrivate, types));
     types = typeFilter.types;
-    const dateBounds = resolveSearchDateBounds({
-      since: typeof p.since === 'string' ? p.since : undefined,
-      until: typeof p.until === 'string' ? p.until : undefined,
-    });
-    const cutoff = dateBounds.beforeDate ? { beforeDate: dateBounds.beforeDate, beforeDateInclusive: dateBounds.beforeDateInclusive } : {};
+    const { since, until, dateBounds, cutoff } = resolveOpDateBounds(p);
     let capturedMeta: HybridSearchMeta | null = null; let queryEmbedding: Float32Array | null = null; const resolving = startEntityResolution(ctx, ops.cleanQuery, { ...querySourceScope, excludePrivate, ...cutoff }), searchDone = Promise.withResolvers<void>(), keywordCount = ops.ftsExclusionsOmitted ? null : timings.overlap('keyword_count', startKeywordCount(ctx.engine, ops.compiledWebsearchQuery, types, { excludePrivate, requireSafeChunks: ctx.remote !== false, ...querySourceScope, ...queryKeywordCountFilters(p, where) }, searchDone.promise));
     const [explainPrep, pageCap] = await setup(() => Promise.all([prepareExplainTarget(ctx, p, querySourceScope, excludePrivate, 'query'), remotePageCap(ctx, p)]));
     // v0.32.x search-lite: route the query op through hybridSearchCached so
@@ -1118,8 +1105,7 @@ const query: Operation = {
       // v0.29.1 — agent-explicit recency + salience. Omitted = heuristic defaults.
       salience: p.salience as 'off' | 'on' | 'strong' | undefined,
       recency: p.recency as 'off' | 'on' | 'strong' | undefined,
-      since: typeof p.since === 'string' ? p.since : undefined,
-      until: typeof p.until === 'string' ? p.until : undefined,
+      since, until,
       // v0.32.x search-lite: token budget + cache opt-outs.
       tokenBudget: !plan && typeof p.token_budget === 'number' ? (p.token_budget as number) : undefined,
       ...(plan?.rankCut ? { pageRankCut: plan.rankCut } : {}),

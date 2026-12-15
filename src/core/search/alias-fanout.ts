@@ -85,16 +85,8 @@ async function filterRefsByCutoff(
   scope: Scope,
 ): Promise<Set<string> | null> {
   if (!scope.beforeDate || refs.length === 0) return null;
-  const op = scope.beforeDateInclusive ? '<=' : '<';
-  const rows = await engine.executeRaw<{ source_id: string; slug: string }>(
-    `SELECT p.source_id, p.slug FROM pages p
-     JOIN unnest($1::text[], $2::text[]) AS refs(source_id, slug)
-       ON p.source_id = refs.source_id AND p.slug = refs.slug
-     WHERE p.deleted_at IS NULL
-       AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${op} $3::text::timestamptz`,
-    [refs.map(r => r.source_id), refs.map(r => r.slug), scope.beforeDate],
-  );
-  return new Set(rows.map(r => `${r.source_id}\0${r.slug}`));
+  const dates = await engine.getEffectiveDates([...refs], scope);
+  return new Set([...dates.keys()].map(k => k.replace('::', '\0')));
 }
 
 export interface ResolvedEntity { pages: Array<{ slug: string; source_id: string }>; tokens: [number, number] }

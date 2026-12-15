@@ -16,10 +16,8 @@
  */
 import type { Notice } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
-import { pageReadFilter } from './read-policy-sql.ts';
 
 export interface FilterHintInput {
   op: 'search' | 'query';
@@ -93,11 +91,7 @@ export async function packTypeNames(engine: BrainEngine, sourceId: string | unde
 /** Whether the caller can see any page of this type: one listing row under the caller's own source, private-page, and temporal cutoff scope. */
 export async function callerHasType(engine: BrainEngine, type: string, scope: { sourceId?: string; sourceIds?: string[]; excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<boolean> {
   if (scope.beforeDate) {
-    if (lacksRawSql(engine)) return false;
-    const params: unknown[] = [type];
-    const filter = pageReadFilter('p', scope, params, true);
-    const rows = await engine.executeRaw<{ one: number }>(`SELECT 1 AS one FROM pages p WHERE p.type = $1 AND ${filter} LIMIT 1`, params);
-    return rows.length > 0;
+    return (await engine.probePageTypes([[type]], scope)).present[0] === true;
   }
   return (await engine.listPages({ type, limit: 1, listColumnsOnly: true, ...scope })).length > 0;
 }
