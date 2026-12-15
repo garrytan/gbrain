@@ -194,5 +194,33 @@ for (const kind of testBackends()) {
       expect(ddl).toEqual(['DROP INDEX CONCURRENTLY IF EXISTS idx_facts_fts_old', 'DROP INDEX CONCURRENTLY IF EXISTS idx_facts_fts_old']);
       expect(await states()).toEqual({ idx_facts_fts: `valid:${LANG}`, idx_facts_fts_next: 'missing', idx_facts_fts_old: 'missing' });
     });
+
+    test.skipIf(kind !== 'postgres')('an actively building _next on Postgres is never dropped before buildIndexOnline reports it', async () => {
+      for (const liveLang of ['simple', LANG]) {
+        await dropAll();
+        await createAs('idx_facts_fts', liveLang);
+        await createAs('idx_facts_fts_next', LANG);
+        await engine.executeRaw(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'idx_facts_fts_next'::regclass`);
+        const ddl: string[] = [];
+        const raw = engine.executeRaw.bind(engine);
+        const run = engine.runMigration.bind(engine);
+        engine.executeRaw = (async <T>(sql: string, params?: unknown[]) => {
+          const rows = await raw<T>(sql, params);
+          if (sql.includes('pg_stat_progress_create_index') && params?.[0] === 'idx_facts_fts_next') {
+            return rows.map(r => ({ ...(r as Record<string, unknown>), building: true })) as T[];
+          }
+          return rows;
+        }) as BrainEngine['executeRaw'];
+        engine.runMigration = async (version: number, sql: string) => { ddl.push(sql); return run(version, sql); };
+        try {
+          await expect(ensure()).rejects.toThrow('idx_facts_fts_next is being built by another session');
+        } finally {
+          engine.executeRaw = raw;
+          engine.runMigration = run;
+        }
+        expect(ddl).toEqual([]);
+        expect((await states()).idx_facts_fts_next).toBe(`invalid:${LANG}`);
+      }
+    });
   });
 }

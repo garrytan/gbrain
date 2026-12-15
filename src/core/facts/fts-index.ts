@@ -23,11 +23,20 @@ const OLD = 'idx_facts_fts_old';
 
 export type FactsFtsSwapStep = 'built' | 'renamed';
 
-async function indexState(engine: BrainEngine, name: string, lang: string): Promise<'missing' | 'current' | 'stale'> {
-  const [row] = await engine.executeRaw<{ valid: boolean; def: string }>(
-    'SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS def FROM pg_index i WHERE i.indexrelid = to_regclass($1)', [name]);
+async function indexState(engine: BrainEngine, name: string, lang: string): Promise<'missing' | 'current' | 'stale' | 'invalid' | 'building'> {
+  const [row] = await engine.executeRaw<{ valid: boolean; def: string; building?: boolean }>(
+    engine.kind === 'postgres'
+      ? `SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS def,
+           EXISTS (SELECT 1 FROM pg_stat_progress_create_index p
+                   WHERE p.relid = i.indrelid AND p.index_relid IN (i.indexrelid, 0)) AS building
+           FROM pg_index i WHERE i.indexrelid = to_regclass($1)`
+      : 'SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS def FROM pg_index i WHERE i.indexrelid = to_regclass($1)',
+    [name],
+  );
   if (!row) return 'missing';
-  return row.valid && row.def.includes(`to_tsvector('${lang}'::regconfig`) && row.def.includes('entity_slug')
+  if (row.building) return 'building';
+  if (!row.valid) return 'invalid';
+  return row.def.includes(`to_tsvector('${lang}'::regconfig`) && row.def.includes('entity_slug')
     && row.def.includes('ts_delete(') && row.def.includes('tsvector_to_array(') ? 'current' : 'stale';
 }
 
@@ -41,12 +50,16 @@ export async function ensureFactsFtsIndex(
   opts: { lang: string; version: number; notice?: (line: string) => void; onStep?: (step: FactsFtsSwapStep) => Promise<void> },
 ): Promise<'present' | 'swapped'> {
   const { lang, version } = opts;
-  if (await indexState(engine, FACTS_FTS_INDEX, lang) === 'current') {
-    await dropIndex(engine, version, NEXT);
+  const liveState = await indexState(engine, FACTS_FTS_INDEX, lang);
+  if (liveState === 'building') throw new Error(`${FACTS_FTS_INDEX} is being built by another session; rerun once it finishes`);
+  const nextState = await indexState(engine, NEXT, lang);
+  if (nextState === 'building') throw new Error(`${NEXT} is being built by another session; rerun once it finishes`);
+  if (liveState === 'current') {
+    if (nextState !== 'missing') await dropIndex(engine, version, NEXT);
     await dropIndex(engine, version, OLD);
     return 'present';
   }
-  if (await indexState(engine, NEXT, lang) === 'stale') await dropIndex(engine, version, NEXT);
+  if (nextState === 'stale' || (nextState === 'invalid' && engine.kind !== 'postgres')) await dropIndex(engine, version, NEXT);
   const built = await buildIndexOnline(engine, version, { name: NEXT, table: 'facts', sql: factsFtsIndexSql(NEXT, lang) }, { notice: opts.notice, reportBuilding: true });
   if (built === 'building') throw new Error(`${NEXT} is being built by another session; rerun once it finishes`);
   await opts.onStep?.('built');
