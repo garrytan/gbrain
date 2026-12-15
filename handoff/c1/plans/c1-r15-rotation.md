@@ -168,8 +168,12 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 ### Merge must-do: key_registry (EMBER-c1-159)
 - `cargo test -p gbrain-store --test key_registry` on carry 7035e0d451 (own target dir): rc=101, 1 passed / 1 failed. `the_scan_sees_the_kinds_it_exists_to_tell_apart` FAILED at crates/gbrain-store/tests/key_registry.rs:200:13, "the scan found no declaration of keys::FACT 0x12". Log /var/tmp/c1/r2e/key-registry-703.log.
 - Cause: `mod single_snapshot_tests;` at facts.rs:117, added by cb7f780e47 (part 8, 2026-12-12) only; carry did not add it. Not fixed on carry. At the merge, key_registry must be green on the merged-tree census.
+- Accepted EMBER-c1-160: one expected failure, inherited from part 8 cb7f780e47; stays a merge must-do.
 
-### Row 2c-3 (name variants; local 0400a98621 red, 4078bf16e0 fix, c22d4951bf registries, f20b460244 test; push held for the cap DECISION)
+### Merge must-do: journal conflict list (EMBER-c1-160)
+- `git merge-tree --write-tree --name-only <carry> a0b3f66058` gives 28 conflicted files at f20b460244 (27 at 7035e0d451). The new one, test/fixtures/goldens/rls-scope-inventory.json, is generated: regenerate it (`GBRAIN_TEST_UPDATE_GOLDENS=1 env -u DATABASE_URL -u GBRAIN_DATABASE_URL bun test test/postgres-rls-scope-inventory.test.ts`), do not hand-merge it.
+
+### Row 2c-3 (name variants; 0400a98621 red, 4078bf16e0 fix, c22d4951bf registries, f20b460244 test; EMBER-c1-160 a=yes pending Ember's byte-copy check; review branch vorflux/c1-carry-2c3-review = f20b460244; carry push waits for Ember)
 - Byte copies of main 31dafce26a (delete at the merge, take main's homes): engine-sql/c1-name-variants.ts = main entity-reads.ts:371-466 minus the card block; listNameVariantCardCandidates (main :427-447) lives in engine-sql/c1-entity-card-rows.ts beside ENTITY_CARD_COLUMNS_SQL (check:engine-sql-dynamic refuses an imported constant). verbs/entity-variants.ts = main's, import split.
 - Allowances left (c1-carry-name-variants.test.ts, Rust arm only): VARIANT_CASE and RETIRED_CASE (reach mentions/referrers.ts readTargetReferences:466, row 2c-2), RANK_CASE (reaches mentions/stale.ts previewMentionPass:25 and mentions/pass.ts countIndexDuePages:139, mention-pass reads outside every 2c row). Each refusal is checked as engine_capability_missing / raw_sql / executeRaw. card-rows: all four remain.
 
