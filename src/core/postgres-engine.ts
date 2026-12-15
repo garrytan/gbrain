@@ -118,7 +118,7 @@ import { traceSqlOptions } from './sql-trace.ts';
 import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { hasPostgresCancellationCapability, postgresCancellationUnavailable, reserveWithCancellation } from './postgres-engine/cancellation.ts';
 import { runBoundedStatement, runDeadlineRead } from './postgres-engine/bounded-statement.ts';
-import { hnswScanSettings, needsJitOff, runJitOffStatement, runLocalSettingsStatement } from './postgres-engine/jit-off-statement.ts';
+import { hnswScanSettings, needsJitOff, probeVectorIterativeScan, runJitOffStatement, runLocalSettingsStatement } from './postgres-engine/jit-off-statement.ts';
 import { retrySchemaReplayOnDeadlock, schemaDiagnosticConnection, withSchemaLockTimeout } from './postgres-engine/schema-lock-timeout.ts';
 export { hasPostgresCancellationCapability } from './postgres-engine/cancellation.ts';
 import type {
@@ -3619,12 +3619,12 @@ export class PostgresEngine implements BrainEngine {
     // SYNCHRONOUSLY on a pre-aborted signal, which would skip a chained
     // .finally and leak the counter.
     throwIfRequestAborted();
-    const hnsw = opts?.hnswScan ? hnswScanSettings(opts.hnswScan, await this.vectorIterativeScanSupported().catch(() => false)) : undefined;
+    if (opts?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
     this.checkoutGauge.acquire('raw');
     try {
-      if (hnsw || opts?.jitOff || (opts?.timeoutMs !== undefined && !this._pageTransaction)) return await holdSearchConnection(async () => {
+      if (opts?.hnswScan || opts?.jitOff || (opts?.timeoutMs !== undefined && !this._pageTransaction)) return await holdSearchConnection(async () => {
         // #6278/#11243: pipeline SET LOCAL jit = off + statement_timeout (+ HNSW scan settings) directly without an unbounded needsJitOff probe.
-        if (hnsw) return await runLocalSettingsStatement<T>(this.sql, this._pageTransaction, sql, params, opts!, hnsw, (c, s, p, o) => this.runUnsafe(c, s, p, o), () => this.checkoutGauge.checkedOut());
+        if (opts?.hnswScan) return await runLocalSettingsStatement<T>(this.sql, this._pageTransaction, sql, params, opts, hnswScanSettings(opts.hnswScan, await probeVectorIterativeScan((this[ENGINE_ROOT] as PostgresEngine).sql, opts, () => this.checkoutGauge.checkedOut())), (c, s, p, o) => this.runUnsafe(c, s, p, o), () => this.checkoutGauge.checkedOut());
         if (opts!.timeoutMs !== undefined && !this._pageTransaction) return await runBoundedStatement<T>(this.sql, sql, params, { ...opts!, timeoutMs: opts!.timeoutMs }, () => this.checkoutGauge.checkedOut());
         if (opts!.jitOff && await needsJitOff(this.sql, this._pageTransaction)) return await runJitOffStatement<T>(this.sql, this._pageTransaction, sql, params, opts!, (c, s, p, o) => this.runUnsafe(c, s, p, o), () => this.checkoutGauge.checkedOut());
         return await retryReadOnlyAutocommit(this.sql, c => this.runUnsafe<T>(c, sql, params, opts));

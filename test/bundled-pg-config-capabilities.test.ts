@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadConfig, toEngineConfig, type GBrainConfig } from '../src/core/config.ts';
+import { constructEngine } from '../src/core/engine-construct.ts';
 import type { EngineConfig } from '../src/core/types.ts';
 import {
   ENGINE_CAPABILITIES,
@@ -123,5 +124,9 @@ describe('opt-in bundled-pg config & capability types', () => {
       identity: `bundled-pg:${resolve('/tmp/example/pgdata')}`,
     });
     expect(brainIdentity({ engine: 'bundled-pg' })).toBeNull();
+  });
+
+  test('constructEngine fails closed for bundled-pg until its runtime ships', async () => {
+    await expect(constructEngine({ engine: 'bundled-pg' })).rejects.toThrow('not available in this build yet');
   });
 });

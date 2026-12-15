@@ -469,10 +469,19 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
       };
 
       // Capture live SQL from all 6 production functions directly (never hand-copied)
-      const cap1 = await captureExecuteRaw(engine, s => s.includes('c.expired_at IS NOT NULL') && s.includes('FETCH FIRST'), () =>
+      // Site 1 queries expired_at IS NOT NULL (excluded from partial idx_facts_embedding_hnsw), so it runs
+      // directly with the #6960/#11350 lateral fingerprint + cosine floor plan and zero hasMore double-scan.
+      const cap1All = await captureExecuteRaw(engine, s => s.includes('FROM facts'), () =>
         requeueWithdrawnAnchorsNear(engine, SOURCE_PLAN, anchorId));
+      expect(cap1All.captured.length).toBe(1);
+      const cap1 = {
+        result: cap1All.result,
+        captured: cap1All.captured.filter(c => c.sql.includes('c.expired_at IS NOT NULL') && c.sql.includes('FETCH FIRST')),
+      };
       expect(cap1.captured.length).toBe(1);
-      expect(cap1.captured[0]!.opts?.hnswScan).toBeDefined();
+      expect(cap1.captured[0]!.opts?.hnswScan).toBeUndefined();
+      expect(cap1.captured[0]!.sql).toContain('gbrain_fact_fingerprint');
+      expect(cap1.captured[0]!.sql).toContain('(1 - (c.embedding <=> n.embedding)) >= $3');
 
       await engine.executeRaw('DELETE FROM decide_review_queue WHERE source_id = $1', [SOURCE_PLAN]);
       await engine.executeRaw(
@@ -919,5 +928,104 @@ for (const backend of testBackends()) describe(`[${backend}] HNSW ORDER BY plan 
     });
     expect(rUnderfill).toEqual([{ id: 7 }, { id: 8 }]);
     expect(calls).toEqual(['INDEXED', 'HAS_MORE', 'EXACT']);
+
+    // Case 4: exactParams overrides params for exactSql when placeholder counts differ
+    const bound: unknown[][] = [];
+    const rawParams = async <R>(sql: string, params?: unknown[]) => {
+      bound.push(params ?? []);
+      if (sql === 'INDEXED') return [] as unknown as R[];
+      if (sql === 'HAS_MORE') return [{ x: 1 }] as unknown as R[];
+      return [{ id: 11 }] as unknown as R[];
+    };
+    const rExactParams = await runHnswFactLookup(rawParams, {
+      indexedSql: 'INDEXED', exactSql: 'EXACT', params: [1, 2, 3, 4, 5, 5], exactParams: [1, 2, 3, 4, 5], limit: 2,
+      hasMore: { sql: 'HAS_MORE', params: () => [1, []] },
+    });
+    expect(rExactParams).toEqual([{ id: 11 }]);
+    expect(bound).toEqual([[1, 2, 3, 4, 5, 5], [1, []], [1, 2, 3, 4, 5]]);
   });
+
+  test('live underfill fallback and engine executeRaw({ hnswScan }) parity across all 5 active-fact callers', async () => {
+    const src = `${SOURCE_PARITY}-underfill`;
+    await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [src]);
+    await engine.executeRaw('DELETE FROM facts WHERE source_id = $1', [src]);
+    try {
+      const anchor = await insertTestFact({
+        sourceId: src, entitySlug: 'people/uf-example',
+        fact: 'Uses PostgreSQL 16 for production analytics', embedding: unitVecAtAngle(dims, 1.0, 4, 5),
+      });
+      const sameMatch = await insertTestFact({
+        sourceId: src, entitySlug: 'people/uf-example',
+        fact: 'Runs PostgreSQL 16 for production analytics workloads', embedding: unitVecAtAngle(dims, 0.94, 4, 5),
+      });
+      const crossMatch = await insertTestFact({
+        sourceId: src, entitySlug: 'projects/uf-other-example',
+        fact: 'Uses PostgreSQL 16 for production analytics too', embedding: unitVecAtAngle(dims, 0.95, 4, 5),
+      });
+
+      // Verify executeRaw({ hnswScan }) sets local HNSW GUCs and restores cleanly in nested transactions
+      const topGucs = await engine.executeRaw<{ ef: string; iter: string }>(
+        `SELECT current_setting('hnsw.ef_search') AS ef, current_setting('hnsw.iterative_scan') AS iter`,
+        [],
+        { hnswScan: { limit: 200, mode: 'strict_order', maxScanTuples: 20_000 } },
+      );
+      expect(topGucs[0]!.ef).toBe('200');
+      expect(topGucs[0]!.iter).toBe('strict_order');
+
+      await engine.transaction(async tx => {
+        const txGucs = await tx.executeRaw<{ ef: string; iter: string }>(
+          `SELECT current_setting('hnsw.ef_search') AS ef, current_setting('hnsw.iterative_scan') AS iter`,
+          [],
+          { hnswScan: { limit: 200, mode: 'strict_order', maxScanTuples: 20_000 } },
+        );
+        expect(txGucs[0]!.ef).toBe('200');
+        expect(txGucs[0]!.iter).toBe('strict_order');
+        const restored = await tx.executeRaw<{ ef: string }>(`SELECT current_setting('hnsw.ef_search') AS ef`);
+        expect(restored[0]!.ef).toBe('40');
+      });
+
+      // Pre-aborted signal fails fast before any SQL
+      const ac = new AbortController();
+      ac.abort();
+      await expect(engine.executeRaw('SELECT 1', [], { signal: ac.signal, hnswScan: { limit: 200 } })).rejects.toMatchObject({ name: 'AbortError' });
+
+      // Simulate HNSW underfill (empty FETCH FIRST result) so every active-fact caller exercises hasMore + exactSql live!
+      let exactFallbacks = 0;
+      const orig = engine.executeRaw;
+      const underfillRaw = async <R>(sql: string, params?: unknown[], opts?: Parameters<BrainEngine['executeRaw']>[2]) => {
+        if (sql.includes('FETCH FIRST') && sql.includes('<=>')) return [] as unknown as R[];
+        if (sql.includes('+ 0')) exactFallbacks++;
+        return orig.call(engine, sql, params, opts) as Promise<R[]>;
+      };
+
+      // Site 4 (listSimilarActiveFacts): 6-param indexedSql vs 5-param exactSql must bind cleanly!
+      const s4 = await listSimilarActiveFacts(underfillRaw, {
+        sourceId: src, factId: anchor, remote: false, excludePrivate: false, minCosine: CONFLICT_MIN_COSINE, limit: 5,
+      });
+      expect(s4.rows.map(r => Number(r.id))).toEqual([sameMatch]);
+
+      // Sites 3, 5, 6 through an engine proxy whose executeRaw simulates underfill on FETCH FIRST
+      engine.executeRaw = underfillRaw as BrainEngine['executeRaw'];
+      try {
+        const s3 = await conflictNeighbours(engine, anchor, src, { min: CONFLICT_MIN_COSINE, max: null });
+        expect(s3.map(r => Number(r.id))).toEqual([sameMatch]);
+
+        const s5 = await similarActiveAfterForget(engine, {
+          sourceId: src, factId: anchor, remote: false, committed: true, semanticReview: false,
+        });
+        expect(s5.candidates.map(c => Number(c.fact_id))).toEqual([sameMatch]);
+
+        const s6 = await findCrossEntityDuplicates(engine, {
+          sourceId: src, savedId: anchor, fact: 'Uses PostgreSQL 16 for production analytics',
+          entitySlug: 'people/uf-example', visibility: 'world', remote: false,
+        });
+        expect(s6.map(m => m.id)).toEqual([crossMatch]);
+      } finally {
+        engine.executeRaw = orig;
+      }
+      expect(exactFallbacks).toBe(4);
+    } finally {
+      await engine.executeRaw('DELETE FROM facts WHERE source_id = $1', [src]);
+    }
+  }, 60_000);
 });

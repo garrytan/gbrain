@@ -31,7 +31,7 @@ import { resolveSlotPolicy, type SlotPolicy } from './policy.ts';
 import { writeReceipts } from './receipts.ts';
 import { reviewWithdrawOn } from '../../facts/withdrawal.ts';
 import { withdrawalCoversFactSql } from '../../access/member-facts.ts';
-import { isWithdrawnFactSql } from '../../facts/withdrawal-join-sql.ts';
+import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../../facts/withdrawal-join-sql.ts';
 import { runHnswFactLookup } from '../../engine-sql/hnsw-fact-scan.ts';
 import { flushDecideWrites, hmacRef, listCalibrations, receiptSalt, recentResolvedModels } from './store.ts';
 import { DecideError, partialOf, type ChoiceAnswer, type DecideQuestion, type EvidenceItem } from './types.ts';
@@ -154,65 +154,33 @@ async function deferQueue(engine: BrainEngine, row: QueueRow, reason: string): P
  * compares them against their current neighbours (pair dedup skips old pairs).
  */
 export async function requeueWithdrawnAnchorsNear(engine: BrainEngine, sourceId: string, factId: number): Promise<number> {
-  const withdrawnPred = isWithdrawnFactSql({ factAlias: 'c', subjectSql: "(w.subject = '*' OR w.subject = c.entity_slug)" });
-  const candidates = await runHnswFactLookup<{ id: number | string; meets_min: boolean }>(
-    (sql, params, opts) => engine.executeRaw(sql, params, opts),
-    {
-      indexedSql: `SELECT nearest.id, ((1 - nearest.distance) >= $3) AS meets_min
-        FROM facts n
-        CROSS JOIN LATERAL (
-          SELECT c.id, (c.embedding <=> n.embedding) AS distance
-            FROM facts c
-           WHERE c.source_id = n.source_id
-             AND c.entity_slug = n.entity_slug
-             AND c.visibility = n.visibility
-             AND c.id <> n.id
-             AND c.expired_at IS NOT NULL
-             AND c.embedding IS NOT NULL
-             AND c.embedding_model = n.embedding_model
-             AND CASE WHEN ${withdrawnPred} THEN true ELSE false END
-           ORDER BY c.embedding <=> n.embedding
-           FETCH FIRST 2 ROWS WITH TIES
-        ) nearest
-       WHERE n.id = $1 AND n.source_id = $2 AND n.embedding IS NOT NULL
-       ORDER BY nearest.distance, nearest.id
-       LIMIT 2`,
-      exactSql: `SELECT c.id, ((1 - (c.embedding <=> n.embedding)) >= $3) AS meets_min
-        FROM facts n
-        JOIN facts c
-          ON c.source_id = n.source_id
-         AND c.entity_slug = n.entity_slug
-         AND c.visibility = n.visibility
-         AND c.id <> n.id
-         AND c.expired_at IS NOT NULL
-         AND c.embedding IS NOT NULL
-         AND c.embedding_model = n.embedding_model
-         AND ${withdrawnPred}
-       WHERE n.id = $1 AND n.source_id = $2 AND n.embedding IS NOT NULL
-       ORDER BY (c.embedding <=> n.embedding) + 0, c.id
-       LIMIT 2`,
-      params: [factId, sourceId, CONFLICT_MIN_COSINE],
-      limit: 2,
-      hasMore: {
-        sql: `SELECT 1
-          FROM facts n
-          JOIN facts c
-            ON c.source_id = n.source_id
-           AND c.entity_slug = n.entity_slug
-           AND c.visibility = n.visibility
-           AND c.id <> n.id
-           AND c.expired_at IS NOT NULL
-           AND c.embedding IS NOT NULL
-           AND c.embedding_model = n.embedding_model
-           AND ${withdrawnPred}
-         WHERE n.id = $1 AND n.source_id = $2 AND n.embedding IS NOT NULL
-           AND c.id <> ALL($3::bigint[])
-         LIMIT 1`,
-        params: rows => [factId, sourceId, rows.map(r => Number(r.id))],
-      },
-    },
+  // idx_facts_embedding_hnsw is partial (expired_at IS NULL), so expired-fact lookups keep the
+  // #6960/#11350 lateral fingerprint + cosine floor plan while preserving single-key inner ORDER BY
+  // for non-partial HNSW indexes without paying iterative-scan or underfill-probe overhead.
+  const rows = await engine.executeRaw<{ id: number | string }>(
+    `SELECT nearest.id
+       FROM facts n
+       CROSS JOIN LATERAL (
+         SELECT c.id, (c.embedding <=> n.embedding) AS distance
+           FROM facts c
+           ${factFingerprintsLateralSql('c', 'fp')}
+          WHERE c.source_id = n.source_id
+            AND c.entity_slug = n.entity_slug
+            AND c.visibility = n.visibility
+            AND c.id <> n.id
+            AND c.expired_at IS NOT NULL
+            AND c.embedding IS NOT NULL
+            AND c.embedding_model = n.embedding_model
+            AND (1 - (c.embedding <=> n.embedding)) >= $3
+            AND ${isWithdrawnFactSql({ factAlias: 'c', subjectSql: "(w.subject = '*' OR w.subject = c.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })}
+          ORDER BY c.embedding <=> n.embedding
+          FETCH FIRST 2 ROWS WITH TIES
+       ) nearest
+      WHERE n.id = $1 AND n.source_id = $2 AND n.embedding IS NOT NULL
+      ORDER BY nearest.distance, nearest.id
+      LIMIT 2`,
+    [factId, sourceId, CONFLICT_MIN_COSINE],
   );
-  const rows = candidates.filter(r => r.meets_min);
   for (const r of rows) {
     await engine.executeRaw(`INSERT INTO decide_review_queue(kind,source_id,a_ref) VALUES ('withdraw',$1,$2)
       ON CONFLICT (kind, source_id, a_ref, b_ref) DO UPDATE SET next_attempt_at = LEAST(decide_review_queue.next_attempt_at, now())`, [sourceId, String(r.id)]);

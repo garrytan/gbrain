@@ -10790,7 +10790,7 @@
           "ensureDecideState: (key: string, value: string) => Promise<string | null>",
           "ensureDreamMapConfigRow: (key: string) => Promise<void>",
           "ensureFactsKeywordIndex: (lang: string, notice?: ((line: string) => void) | undefined) => Promise<\"present\" | \"swapped\">",
-          "executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; }) => Promise<T[]>",
+          "executeRaw: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; hnswScan?: { limit: number; mode?: \"relaxed_order\" | \"strict_order\"; maxScanTuples?: number; }; }) => Promise<T[]>",
           "executeRawDirect: <T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { signal?: AbortSignal; }) => Promise<T[]>",
           "expireAndDetachFact: (sourceId: string, id: number | string) => Promise<void>",
           "expireApprovedFacts: (sourceId: string, factIds: readonly number[]) => Promise<number[]>",

@@ -220,6 +220,7 @@ export async function listSimilarActiveFacts(raw: EngineRawRead, opts: { sourceI
     indexedSql: indexed.text,
     exactSql: exact.text,
     params: indexed.params,
+    exactParams: exact.params,
     limit: opts.limit,
     hasMore: found => {
       const seenIds = found.map(r => Number(r.id));

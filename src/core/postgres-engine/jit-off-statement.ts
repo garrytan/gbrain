@@ -22,23 +22,37 @@
  * provider and ignores the option.
  */
 import type postgres from '#postgres';
-import { hnswEfSearchFor } from '../vector-index.ts';
+import { hnswEfSearchFor, supportsHnswIterativeScan } from '../vector-index.ts';
 import { VECTOR_SETTING_DEFAULTS } from '../search/vector-settings.ts';
+import { VECTOR_EXTENSION_VERSION_SQL } from '../search/vector-statement.ts';
+import { ReadDeadlineError } from '../read-deadline.ts';
 import { runBoundedStatement, type RunStatement } from './bounded-statement.ts';
 
 type Sql = ReturnType<typeof postgres>;
 
-const serverJit = new WeakMap<object, Promise<boolean>>();
+interface PoolCapsEntry {
+  jitOff?: Promise<boolean>;
+  iterativePromise?: Promise<boolean>;
+  iterativeValue?: boolean;
+}
+const poolCaps = new WeakMap<object, PoolCapsEntry>();
+
+function poolCapsEntry(pool: object): PoolCapsEntry {
+  let entry = poolCaps.get(pool);
+  if (!entry) { entry = {}; poolCaps.set(pool, entry); }
+  return entry;
+}
 
 /** Whether a statement on this pool needs the JIT-off envelope; a failed read counts as on, since the envelope is always correct. */
 // engine-sql-ok: jit is a Postgres server setting; PGLite has no JIT provider
 export function needsJitOff(pool: Sql, nested: boolean): Promise<boolean> {
   if (nested) return Promise.resolve(true);
-  let known = serverJit.get(pool);
+  const entry = poolCapsEntry(pool);
+  let known = entry.jitOff;
   if (!known) {
     known = pool.unsafe(`SELECT current_setting('jit') AS jit`).then(rows => (rows[0] as { jit?: string } | undefined)?.jit !== 'off');
-    serverJit.set(pool, known);
-    known.catch(() => { if (serverJit.get(pool) === known) serverJit.delete(pool); });
+    entry.jitOff = known;
+    known.catch(() => { if (entry.jitOff === known) entry.jitOff = undefined; });
   }
   return known.catch(() => true);
 }
@@ -72,7 +86,67 @@ export interface LocalHnswSettings {
   map: Record<string, string>;
 }
 
-// engine-sql-ok: pgvector HNSW GUC SET LOCAL statements are Postgres-only session settings; PGLite ignores hnswScan
+function isCallerCancelledOrTimeout(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (err instanceof ReadDeadlineError) return true;
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: string };
+  return e.name === 'AbortError' || e.code === '57014';
+}
+
+// engine-sql-ok: pg_extension vector version probe is a Postgres server capability check on the root pool
+export async function probeVectorIterativeScan(
+  rootSql: Sql,
+  opts: { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number } | undefined,
+  onReserved: () => void,
+  seed?: boolean,
+): Promise<boolean> {
+  if (opts?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+  const entry = poolCapsEntry(rootSql);
+  if (seed !== undefined) entry.iterativeValue = seed;
+  if (entry.iterativeValue !== undefined) return entry.iterativeValue;
+  const hasBound = opts?.timeoutMs !== undefined || opts?.deadlineAt !== undefined || opts?.signal !== undefined;
+  if (!hasBound) {
+    entry.iterativePromise ??= rootSql.unsafe(VECTOR_EXTENSION_VERSION_SQL)
+      .then(rows => {
+        const ok = supportsHnswIterativeScan((rows[0] as { extversion?: string } | undefined)?.extversion);
+        entry.iterativeValue = ok;
+        return ok;
+      });
+    const probe = entry.iterativePromise;
+    try { return await probe; }
+    catch {
+      if (entry.iterativePromise === probe) entry.iterativePromise = undefined;
+      return false;
+    }
+  }
+  if (opts?.deadlineAt !== undefined && Date.now() >= opts.deadlineAt) throw new ReadDeadlineError();
+  const effectiveTimeoutMs = opts?.timeoutMs !== undefined
+    ? opts.timeoutMs
+    : opts?.deadlineAt !== undefined
+      ? Math.max(1, Math.ceil(opts.deadlineAt - Date.now()))
+      : undefined;
+  try {
+    const rows = typeof rootSql.reserve === 'function'
+      ? await runBoundedStatement<{ extversion?: string }>(
+        rootSql,
+        VECTOR_EXTENSION_VERSION_SQL,
+        undefined,
+        { signal: opts?.signal, timeoutMs: effectiveTimeoutMs, deadlineAt: opts?.deadlineAt },
+        onReserved,
+      )
+      : await (rootSql.unsafe(VECTOR_EXTENSION_VERSION_SQL) as unknown as Promise<Array<{ extversion?: string }>>);
+    const ok = supportsHnswIterativeScan(rows[0]?.extversion);
+    entry.iterativeValue = ok;
+    entry.iterativePromise = Promise.resolve(ok);
+    return ok;
+  } catch (err) {
+    if (isCallerCancelledOrTimeout(err, opts?.signal)) throw err;
+    return false;
+  }
+}
+
+// engine-sql-ok: pgvector HNSW GUC SET LOCAL statements are Postgres/PGLite session settings
 export function hnswScanSettings(scan: HnswScanOpts, iterative: boolean): LocalHnswSettings {
   const ef = hnswEfSearchFor(scan.limit);
   const map: Record<string, string> = { 'hnsw.ef_search': String(ef) };

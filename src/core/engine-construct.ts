@@ -44,7 +44,7 @@ export async function constructEngine(config: EngineConfig): Promise<BrainEngine
     default: {
       const unknownEngine: string = engineType;
       throw new Error(
-        `Unknown engine type: "${unknownEngine}". Supported engines: postgres, pglite, rust, bundled-pg.` +
+        `Unknown engine type: "${unknownEngine}". Supported engines: postgres, pglite, rust.` +
         (unknownEngine === 'sqlite' ? ' SQLite is not supported. Use pglite instead.' : '')
       );
     }

@@ -21,6 +21,8 @@ export interface HnswFactLookupOpts<T> {
   /** Exact fallback query breaking HNSW order (`+ 0`) when the indexed pass underfills and `hasMore` finds unseen rows. */
   exactSql: string;
   params: unknown[];
+  /** Optional parameter list for `exactSql` when its placeholder count differs from `indexedSql` (defaults to `params`). */
+  exactParams?: unknown[];
   /** Candidate budget N (inner `FETCH FIRST N ROWS WITH TIES` and outer `LIMIT N`). */
   limit: number;
   /** Cheap existence check run ONLY on underfill (`rows.length < limit`). Returning 0 rows skips the exact fallback. */
@@ -57,7 +59,7 @@ export async function runHnswFactLookup<T>(
     });
     if (more.length === 0) return rows;
   }
-  return raw<T>(opts.exactSql, opts.params, {
+  return raw<T>(opts.exactSql, opts.exactParams ?? opts.params, {
     jitOff: opts.jitOff ?? true,
     ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
   });
