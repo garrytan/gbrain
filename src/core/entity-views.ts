@@ -19,7 +19,7 @@ import { canonicalClaimAttribute, entityNames, hasCompetingSubject, headingMatch
 import { claimKeySql } from './questions/contradictions.ts';
 import { CONVERSATION_SLOT_SQL } from './chronicle/ontology.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from './facts/gone-page-facts.ts';
-import { quarantineFilterFragment, quarantinedProvenanceFilterFragment } from './quarantine.ts';
+import { quarantineFilterFragment } from './quarantine.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateTimelineEventFilterForCaller } from './search/private-visibility.ts';
 import { ENDED_FACT_SQL } from './search/fact-relevance.ts';
 import { projectionEligibleSql } from './eligibility/sql.ts';
@@ -103,8 +103,8 @@ async function resolveEntity(engine: BrainEngine, slug: string, o: ViewReadOpts)
   if (page) return { id: Number(page.id), slug, source_id: page.source_id, title: page.title, names: entityNames(slug, page.title, page.aliases) };
   const facts = await engine.executeRaw<{ source_id: string; source_markdown_slug: string | null }>(
     `SELECT f.source_id, f.source_markdown_slug FROM facts f WHERE f.entity_slug = $1 AND ($2::text[] IS NULL OR f.source_id = ANY($2::text[])) AND f.expired_at IS NULL
-       AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
-     ORDER BY COALESCE(array_position($2::text[], f.source_id), 0), f.source_id, f.id LIMIT ${VIEWS_MAX_FACTS}`, [slug, o.sourceIds]);
+       AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
+     ORDER BY COALESCE(array_position($2::text[], f.source_id), 0), f.source_id, f.id LIMIT ${VIEWS_MAX_FACTS}`, [slug, o.sourceIds], o.excludePrivate ? { jitOff: true } : undefined);
   const fact = facts.find(f => factAllowed(f, o));
   return fact ? { id: null, slug, source_id: fact.source_id, title: null, names: entityNames(slug) } : null;
 }
@@ -133,8 +133,8 @@ export async function entityConflicts(engine: BrainEngine, slug: string, o: View
     claim_key: string | null; claim_value: number | null; event_ts: unknown }>(
     `SELECT f.id, f.fact, f.source_markdown_slug, f.dimension, f.value, ${claimKeySql('f')} AS claim_key, f.claim_value, COALESCE(f.valid_from, f.created_at) AS event_ts
      FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND f.expired_at IS NULL AND f.superseded_by IS NULL
-       AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
-     ORDER BY f.id DESC LIMIT ${VIEWS_MAX_FACTS}`, [e.source_id, e.slug]);
+       AND (f.valid_until IS NULL OR f.valid_until > now()) AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
+     ORDER BY f.id DESC LIMIT ${VIEWS_MAX_FACTS}`, [e.source_id, e.slug], o.excludePrivate ? { jitOff: true } : undefined);
   const groups = new Map<string, { kind: EntityConflict['kind']; values: Map<string, ConflictValue> }>();
   const add = (kind: EntityConflict['kind'], attribute: string, key: string, display: string, changeCue: boolean, citation: ViewCitation) => {
     const group = groups.get(attribute) ?? { kind, values: new Map<string, ConflictValue>() };
@@ -222,9 +222,9 @@ export async function entityTimeline(engine: BrainEngine, slug: string, o: ViewR
        f.valid_from AS event_ts, f.superseded_by IS NOT NULL AS superseded, (f.valid_until IS NOT NULL AND f.valid_until <= now()) AS ended
      FROM facts f WHERE f.source_id = $1 AND f.entity_slug = $2 AND (f.expired_at IS NULL OR (${timelineSupersededFactSql(o, '$5::text[]')})) AND f.valid_from IS NOT NULL
        AND ($5::text[] IS NULL OR f.source_markdown_slug IS NULL OR f.source_markdown_slug LIKE ANY($5::text[]))
-       AND ${quarantinedProvenanceFilterFragment('f')} AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
+       AND ${projectionEligibleSql('facts', 'f', undefined)} ${factGate('f', o)}
        AND ($3::date IS NULL OR f.valid_from >= $3::date) AND ($4::date IS NULL OR f.valid_from < ($4::date + 1))
-     ORDER BY f.valid_from DESC, f.id DESC LIMIT ${factRowLimit}`, [e.source_id, e.slug, o.after ?? null, o.before ?? null, sqlFence]);
+     ORDER BY f.valid_from DESC, f.id DESC LIMIT ${factRowLimit}`, [e.source_id, e.slug, o.after ?? null, o.before ?? null, sqlFence], o.excludePrivate ? { jitOff: true } : undefined);
   const visibleFacts = facts.filter(f => factAllowed({ source_markdown_slug: f.origin_slug }, o));
   const allowedTimeline = timeline.filter(t => !o.pageAllowed || o.pageAllowed(t.slug));
   const directCount = allowedTimeline.filter(t => t.direct).length;

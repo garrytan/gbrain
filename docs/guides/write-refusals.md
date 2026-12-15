@@ -638,7 +638,12 @@ syncing it is accepted and waits for the refresh instead of being refused `workt
 - The caller gets a pending receipt at once: the CLI exits 10 (`write_pending`); MCP answers
   `isError: false` with `status: "pending"`, `request_id`, `receipt` (state `queued`),
   `deferred: { refresh_id }` and `next` (`get_write_request` / `gbrain write-request <id>`).
-  Replaying the same request ID returns the same receipt.
+  Replaying the same request ID returns the same receipt. Polling the receipt
+  (`get_write_request` / `list_write_requests` / `gbrain write-request <id>`) adds
+  `deferred.refresh_state`, `deferred.refresh_released`, and (when recorded)
+  `deferred.refresh_resumed: true` when the linked refresh can be read, and can report
+  `diagnostic` as `blocked` / `writer_busy` while unreleased
+  ([receipt states and errors](concurrent-writes.md#receipt-states-and-errors)).
 - When the refresh ends, the owner publishes the write in arrival order. If the refresh changed a file
   the write would publish, the write ends `conflict` with `revision_conflict` naming the refresh and
   the files, and nothing is applied: a refreshed page is never overwritten. Read the page again and
