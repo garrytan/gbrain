@@ -1,0 +1,447 @@
+HEAD 63be3830d3d4519a549fd4b41a8a362617d6c46f
+TREE 9ad97f2851f0e239b9ae12e6821ddb7031a290e9
+=== pg17 test/engine-parity/c1-carry-embedding-budget.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-embedding-budget.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: the page embedding ledger read > readPageEmbeddingBudget answers nulls for a missing page and the hold marker alone for a page with no ledger row [199.95ms]
+(pass) C1 carry: the page embedding ledger read > readPageEmbeddingBudget answers a held row, then the grant it opens, then the settled spend [82.41ms]
+(pass) C1 carry: the page embedding ledger read > readPageEmbeddingBudget keeps spent and reserved amounts that are not finite [74.70ms]
+(pass) the Rust arm compares every ledger read case, refusing none [0.11ms]
+[pglite arm] test/engine-parity/c1-carry-embedding-budget.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-embedding-budget.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+
+ 4 pass
+ 0 fail
+ 20 expect() calls
+Ran 4 tests across 1 file. [3.44s]
+=== pg17 test/engine-parity/c1-carry-embedding-held.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-embedding-held.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) embedding held count applies held and capped rows but excludes stale size and embed_skip rows [337.95ms]
+(pass) embedding held count preserves single multi empty source and page filters [144.02ms]
+(pass) embedding held count preserves all type term returned image and exact-top relevance [142.82ms]
+(pass) embedding held count returns zero on an empty brain and null when embeddings are disabled [81.87ms]
+[pglite arm] test/engine-parity/c1-carry-embedding-held.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-embedding-held.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+
+ 4 pass
+ 0 fail
+ 92 expect() calls
+Ran 4 tests across 1 file. [3.84s]
+=== pg17 test/engine-parity/c1-carry-size-states.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-size-states.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-c1-size-states-BTfxCr/first-pglite...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-size-states-BTfxCr/first-pglite strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+
+Import complete (0.1s):
+  3 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  3 chunks created
+[gbrain phase] sync.fullsync.import done 164ms imported=3 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-c1-size-states-BTfxCr/first-postgres...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-size-states-BTfxCr/first-postgres strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+
+Import complete (0.1s):
+  3 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  3 chunks created
+[gbrain phase] sync.fullsync.import done 88ms imported=3 skipped=0 errors=0
+(pass) c1 carry: the size-state read of a sync on a brain without managed storage > a first sync of an added folder reports its embed_skip pages and leaves the ordinary page out [575.06ms]
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-c1-size-states-BTfxCr/incremental-pglite...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-size-states-BTfxCr/incremental-pglite strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.1s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 67ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1
+[sync.imports] 2/2 (100%) alpha.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-c1-size-states-BTfxCr/incremental-postgres...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-size-states-BTfxCr/incremental-postgres strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=2
+Found 2 markdown files
+[import.files] start
+[import.files] 2/2 (100%) imported=2 skipped=0 errors=0
+[import.files] 2/2 (100%) done
+
+Import complete (0.0s):
+  2 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  2 chunks created
+[gbrain phase] sync.fullsync.import done 48ms imported=2 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 2 file(s), concurrency 1 · pool max=4 checked_out=0 waiters=0
+[sync.imports] 2/2 (100%) alpha.md
+[sync.imports] 2/2 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+(pass) c1 carry: the size-state read of a sync on a brain without managed storage > an incremental sync reports only the embed_skip page it added [655.93ms]
+(pass) c1 carry: the size-state read of a sync on a brain without managed storage > readPageSizeStates maps stored pages, held, capped and open budgets and an empty list, and reads inside a transaction [242.26ms]
+(pass) c1 carry: the size-state read of a sync on a brain without managed storage > size states come in the database order on Postgres and in byte order on PGLite and Rust [90.05ms]
+(pass) the Rust arm compares the direct, order and both sync cases [0.11ms]
+[pglite arm] test/engine-parity/c1-carry-size-states.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-size-states.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+
+ 5 pass
+ 0 fail
+ 40 expect() calls
+Ran 5 tests across 1 file. [4.69s]
+=== pg17 test/engine-parity/c1-carry-incremental-sync.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-incremental-sync.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-c1-incremental-5VMX0W/incremental-pglite...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-incremental-5VMX0W/incremental-pglite strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+
+Import complete (0.1s):
+  3 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  3 chunks created
+[gbrain phase] sync.fullsync.import done 153ms imported=3 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 4 file(s), concurrency 1
+[sync.imports] 4/4 (100%) alpha.md
+[sync.imports] 4/4 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-c1-incremental-5VMX0W/incremental-postgres...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-c1-incremental-5VMX0W/incremental-postgres strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=3
+Found 3 markdown files
+[import.files] start
+[import.files] 3/3 (100%) imported=3 skipped=0 errors=0
+[import.files] 3/3 (100%) done
+
+Import complete (0.1s):
+  3 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  3 chunks created
+[gbrain phase] sync.fullsync.import done 97ms imported=3 skipped=0 errors=0
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 4 file(s), concurrency 1 · pool max=4 checked_out=0 waiters=0
+[sync.imports] 4/4 (100%) alpha.md
+[sync.imports] 4/4 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+(pass) c1 carry: the checkpoint of an incremental sync on a brain without managed storage > an incremental sync imports a changed and an added file and reports the same size states [1068.59ms]
+(pass) c1 carry: the checkpoint of an incremental sync on a brain without managed storage > the checkpoint helpers load, append, replace and clear an op checkpoint [103.44ms]
+(pass) the Rust arm compares the helper case and the sync case [0.11ms]
+[pglite arm] test/engine-parity/c1-carry-incremental-sync.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-incremental-sync.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+
+ 3 pass
+ 0 fail
+ 20 expect() calls
+Ran 3 tests across 1 file. [4.33s]
+=== pg17 test/engine-parity/c1-carry-chunk-windows-private.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-chunk-windows-private.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: chunk windows for a remote caller under excludePrivate > getChunkWindows withholds each page the caller may not read and shows it to its reader, on every arm [372.65ms]
+(pass) C1 carry: a lineage window read for a remote member > getChunkWindows for a member reading with lineage hides every page the member may not read, on every arm [168.71ms]
+(pass) the Rust arm compares the caller case of this file and refuses only the lineage read [0.16ms]
+[pglite arm] test/engine-parity/c1-carry-chunk-windows-private.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-chunk-windows-private.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+
+ 3 pass
+ 0 fail
+ 12 expect() calls
+Ran 3 tests across 1 file. [3.65s]
+=== pg17 test/engine-parity/search-private-fence.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/search-private-fence.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) protected fence text and the search members > a page the default put wrote never returns its fenced secret from searchKeyword under excludePrivate [238.83ms]
+(pass) protected fence text and the search members > searchKeywordChunks under excludePrivate never returns the fenced secret of a default-put page [108.57ms]
+(pass) protected fence text and the search members > searchKeywordPages under excludePrivate never returns the fenced secret of a default-put page [114.30ms]
+(pass) protected fence text and the search members > searchTitles under excludePrivate never returns the fenced secret of a default-put page [111.07ms]
+(pass) protected fence text and the search members > getChunkWindows under excludePrivate never returns the fenced secret of a default-put page [116.17ms]
+[pglite arm] test/engine-parity/search-private-fence.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/search-private-fence.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+
+ 5 pass
+ 0 fail
+ 36 expect() calls
+Ran 5 tests across 1 file. [3.74s]
+=== pg17 test/engine-parity/c1-carry-caller-page-reads.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-caller-page-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: page reads for a remote caller with readers > resolveAliases, searchKeyword and searchTitles keep every page the caller may not read hidden, on every arm [634.15ms]
+(pass) C1 carry: a lineage read for a remote member > resolveAliases for a member reading with lineage hides every page the member may not read, on every arm [205.93ms]
+(pass) C1 carry: a lineage read for a remote member > searchKeyword for a member reading with lineage hides every page the member may not read, on every arm [177.35ms]
+(pass) C1 carry: a lineage read for a remote member > searchTitles for a member reading with lineage hides every page the member may not read, on every arm [162.44ms]
+(pass) the Rust arm compares every caller case of this file and refuses only the lineage reads [0.14ms]
+[pglite arm] test/engine-parity/c1-carry-caller-page-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-caller-page-reads.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+
+ 5 pass
+ 0 fail
+ 120 expect() calls
+Ran 5 tests across 1 file. [4.35s]
+=== pg17 test/engine-parity/c1-carry-fence-row-trust.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-fence-row-trust.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: the fence-row trust of recall and synthesize > mcp: recall with a query labels a fence chunk by its rows' newest live facts: lowest tier, a flag and a pending supersede proposal [635.50ms]
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+(pass) C1 carry: the fence-row trust of recall and synthesize > mcp: keyless synthesize over a page with fence rows answers the protocol error unavailable with a suggestion [420.29ms]
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+(pass) C1 carry: the fence-row trust of recall and synthesize > mcp: synthesize sends the fence chunk to the model under its rows' current trust labels [399.30ms]
+(pass) C1 carry: the fence-row trust of recall and synthesize > cli: recall with a query labels a fence chunk by its rows' newest live facts: lowest tier, a flag and a pending supersede proposal [235.87ms]
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+(pass) C1 carry: the fence-row trust of recall and synthesize > cli: keyless synthesize over a page with fence rows answers the protocol error unavailable with a suggestion [239.55ms]
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+[think] question embed failed: OpenAI embedding requires OPENAI_API_KEY.
+(pass) C1 carry: the fence-row trust of recall and synthesize > cli: synthesize sends the fence chunk to the model under its rows' current trust labels [224.84ms]
+(pass) C1 carry: the fence-row trust of recall and synthesize > listFenceRowTrust reads the newest live fact at each fence row: its tier, its activation flag and its pending supersede proposal [195.32ms]
+(pass) C1 carry: the fence-row trust of recall and synthesize > listFenceRowTrust: a fence row holds one fact, live or expired, so its "highest id wins" order never has two candidates [183.11ms]
+(pass) C1 carry: the fence-row trust of recall and synthesize > listFenceRowTrust: a row number that is not an integer fails on every engine (the SQL int[] bind rejects it; the store refuses by name) [54.75ms]
+[pglite arm] test/engine-parity/c1-carry-fence-row-trust.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-fence-row-trust.test.ts: 9 served, 0 typed refusals, 0 capability exclusions
+
+ 9 pass
+ 0 fail
+ 66 expect() calls
+Ran 9 tests across 1 file. [5.77s]
+=== pg17 test/engine-parity/c1-carry-entity-card-rows.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-entity-card-rows.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: the entity card candidates and the verbs that read them > mcp: entity answers a card by name and by slug, keeps a private page from a remote caller, and suggests nothing for an unknown name [1213.89ms]
+(pass) C1 carry: the entity card candidates and the verbs that read them > mcp: context_pack packs the card, its edges and its facts, and leaves out an unknown name [697.27ms]
+(pass) C1 carry: the entity card candidates and the verbs that read them > cli: entity answers a card by name and by slug, keeps a private page from a remote caller, and suggests nothing for an unknown name [340.14ms]
+(pass) C1 carry: the entity card candidates and the verbs that read them > cli: context_pack packs the card, its edges and its facts, and leaves out an unknown name [495.90ms]
+(pass) C1 carry: the entity card candidates and the verbs that read them > readEntityCardRows reads the card candidates: the folded title, the exact slugs, the slug LIKE pattern and the hydrate slugs, with the bounded body prefix [169.49ms]
+(pass) C1 carry: the entity card candidates and the verbs that read them > readEntityCardRows reports when a card page was last retrieved, and null for a page never retrieved [75.72ms]
+(pass) the Rust arm compares the two member cases and stops exactly the allowed verb cases on their typed refusal [0.11ms]
+[pglite arm] test/engine-parity/c1-carry-entity-card-rows.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-entity-card-rows.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+
+ 7 pass
+ 0 fail
+ 76 expect() calls
+Ran 7 tests across 1 file. [6.23s]
+=== pg17 test/engine-parity/c1-carry-entity-card-reads.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-entity-card-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: the entity card backlink count, incoming edges and active-fact count > countInboundLinks: same-source live referrers, mentions left out, origins live and readable [304.56ms]
+(pass) C1 carry: the entity card backlink count, incoming edges and active-fact count > readEntityInboundEdges: the links countInboundLinks counts, by link id, with the scope relationship's temporal columns [276.49ms]
+(pass) C1 carry: the entity card backlink count, incoming edges and active-fact count > countInboundLinks under excludePrivate applies a caller's reader identity and private-readable grant [187.62ms]
+(pass) C1 carry: the entity card backlink count, incoming edges and active-fact count > countInboundLinks under excludePrivate drops an owner-only source's referrers and origins, and under the closed form every referrer while one exists [246.21ms]
+(pass) C1 carry: the entity card backlink count, incoming edges and active-fact count > countWorldFacts counts unexpired entity facts, hiding deleted and quarantined pages [133.47ms]
+(pass) C1 carry: the entity card backlink count, incoming edges and active-fact count > countWorldFacts under a trust floor drops a fact below the floor [69.12ms]
+(pass) C1 carry: the entity card backlink count, incoming edges and active-fact count > countWorldFacts with excludePrivate applies a caller's reader identity and private-readable grant [516.98ms]
+(pass) C1 carry: the entity card backlink count, incoming edges and active-fact count > countWorldFacts with excludePrivate drops facts of a private-provenance page [106.13ms]
+(pass) the Rust arm compares every case of this file and refuses none [0.14ms]
+[pglite arm] test/engine-parity/c1-carry-entity-card-reads.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-entity-card-reads.test.ts: 8 served, 0 typed refusals, 0 capability exclusions
+
+ 9 pass
+ 0 fail
+ 76 expect() calls
+Ran 9 tests across 1 file. [4.96s]
+=== pg17 test/engine-parity/c1-carry-name-variants.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-name-variants.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 carry: the name-variant reads > entity answers a name with several variants found:false with the same suggestions, and hides a private one from a remote caller [314.69ms]
+(pass) C1 carry: the name-variant reads > entity resolves a name that has no page to its one name variant, for a local and a remote caller [201.50ms]
+(pass) C1 carry: the name-variant reads > entity follows a retired name variant to the live page it names [189.77ms]
+(pass) C1 carry: the name-variant reads > rank_entities lists title-prefixed person duplicates and names no private one to a remote caller [229.96ms]
+(pass) C1 carry: the name-variant reads > listNameVariantCandidates matches probes case-insensitively, most hits first, then the shortest title [123.84ms]
+(pass) C1 carry: the name-variant reads > each name-variant row names its own page: title and type read back by slug, under both page policies [181.18ms]
+(pass) the Rust arm compares the other cases and stops exactly the allowed verb cases on their typed refusal [0.11ms]
+[pglite arm] test/engine-parity/c1-carry-name-variants.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-name-variants.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+
+ 7 pass
+ 0 fail
+ 56 expect() calls
+Ran 7 tests across 1 file. [4.41s]
+=== pg17 test/engine-parity/c1-carry-mention-coverage.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-mention-coverage.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) engine parity: mention coverage for a caller that may not read private pages > a source with no status row: the remote caller counts the live pages it may read, the same as with no private page [255.51ms]
+(pass) engine parity: mention coverage for a caller that may not read private pages > a saved count of 0: a private page written since then leaves the remote caller complete, the same as with no private page [12167.45ms]
+(pass) engine parity: mention coverage for a caller that may not read private pages > a saved count above 0: the remote caller gets the due pages it may read, and the saved count is not changed [12183.38ms]
+(pass) engine parity: mention coverage for a caller that may not read private pages > a row another binary counted: the recount saves the whole-source count as before, and the remote caller gets its own count [12151.03ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) engine parity: mention coverage for a caller that may not read private pages > get_backlinks, the entity card, entity-names and search emit no mention_index notice for a remote caller when only private pages are due [13092.59ms]
+[pglite arm] test/engine-parity/c1-carry-mention-coverage.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-mention-coverage.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+
+ 5 pass
+ 0 fail
+ 30 expect() calls
+Ran 5 tests across 1 file. [52.99s]
+=== pg17 test/engine-parity/c1-carry-entity-saved-facts.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-entity-saved-facts.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) engine parity: the saved facts of the entity a search names > a search that names a person shows its saved facts: the local CLI with the private ones, a remote caller without them [622.47ms]
+(pass) engine parity: the saved facts of the entity a search names > a refusal of the entity facts read is rethrown, not shown as no facts [116.12ms]
+(pass) engine parity: the saved facts of the entity a search names > a remote caller whose private-facts grant names the source reads the private fact on SQL and is refused by name on Rust [236.94ms]
+(pass) the Rust arm compares the search and refusal cases and refuses only the grant-widened one [0.13ms]
+[pglite arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+
+ 4 pass
+ 0 fail
+ 18 expect() calls
+Ran 4 tests across 1 file. [4.13s]
+=== pg17 test/engine-parity/c1-carry-retrieval-state.test.ts
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-carry-retrieval-state.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) mention coverage reads typed source status without losing pending pages [170.64ms]
+(pass) buffered access reads use raw SQL on SQL engines and typed members on Rust, with direct typed insert and prune parity [66.21ms]
+(pass) mention recount is conditional and covers current and outdated status rows [95.70ms]
+(pass) access retention keeps newest ids and removes old rows without losing current reads [75.41ms]
+[pglite arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-carry-retrieval-state.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+
+ 4 pass
+ 0 fail
+ 44 expect() calls
+Ran 4 tests across 1 file. [3.48s]

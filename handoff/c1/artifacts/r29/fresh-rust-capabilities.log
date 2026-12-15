@@ -1,0 +1,15 @@
+bun test v1.4.4 (38afee6c8)
+
+test/c1-carry-fresh-rust-capabilities.test.ts:
+(pass) C1 carry: a fresh Rust brain tells its MCP agent what a fresh db-only PGLite brain does > the initialize instructions are byte-identical on all three fresh shapes [0.49ms]
+(pass) C1 carry: a fresh Rust brain tells its MCP agent what a fresh db-only PGLite brain does > the readiness list equals db-only PGLite entry by entry, with facts_drain the one named difference [0.20ms]
+(pass) C1 carry: a fresh Rust brain tells its MCP agent what a fresh db-only PGLite brain does > scopes equal db-only PGLite: no stdio writer is registered on a database-only brain [0.04ms]
+(pass) C1 carry: a fresh Rust brain tells its MCP agent what a fresh db-only PGLite brain does > against a default --pglite brain, Rust shows no backup entry, sync not_applicable and no write scopes [0.09ms]
+(pass) C1 carry: a fresh Rust brain tells its MCP agent what a fresh db-only PGLite brain does > gbrain import reads a directory on the fresh Rust brain with no content directory, as on db-only PGLite [1581.17ms]
+[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+(pass) C1 carry: a fresh Rust brain tells its MCP agent what a fresh db-only PGLite brain does > a source bound to a local path counts for sync on Rust as on db-only PGLite, and the backup entries match [323.54ms]
+
+ 6 pass
+ 0 fail
+ 20 expect() calls
+Ran 6 tests across 1 file. [10.92s]

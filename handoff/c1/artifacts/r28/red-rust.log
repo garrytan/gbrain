@@ -1,0 +1,103 @@
+=== rust test/engine-parity/c1-carry-entity-saved-facts.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-entity-saved-facts.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+461 |         } finally {
+462 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+463 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+464 |         }
+465 |         const missing = opts.methods.filter((m) => !calls.has(m));
+466 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "readEntityNewestFacts",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:466:73)
+(fail) engine parity: the saved facts of the entity a search names > a search that names a person shows its saved facts: the local CLI with the private one, a remote caller world only [450.17ms]
+75 |       if (key === 'readEntityNewestFacts') return async () => { throw Object.assign(new Error('readEntityNewestFacts refused'), { code: 'engine_capability_missing' }); };
+76 |       const value = Reflect.get(target, key, target);
+77 |       return typeof value === 'function' ? value.bind(target) : value;
+78 |     } });
+79 |     const got = await entitySavedFacts(refusing, entity, { remote: false, excludePrivate: false }).then(f => ({ facts: shown(f) }), (e: { code?: string }) => ({ code: e.code }));
+80 |     expect(got).toEqual({ code: 'engine_capability_missing' });
+                     ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+-   "code": "engine_capability_missing",
++   "facts": [
++     "Keeps a spare key under the mat.",
++     "Owns a small sailing boat.",
++     "Prefers green tea in the morning.",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 5
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-entity-saved-facts.test.ts:80:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:457:25)
+(fail) engine parity: the saved facts of the entity a search names > a refusal of the entity facts read is rethrown, not shown as no facts [81.89ms]
+461 |         } finally {
+462 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+463 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+464 |         }
+465 |         const missing = opts.methods.filter((m) => !calls.has(m));
+466 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "pglite",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "readEntityNewestFacts",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:466:73)
+(fail) engine parity: the saved facts of the entity a search names > a remote caller whose private-facts grant names the source reads the private fact on SQL and is refused by name on Rust [154.80ms]
+103 | });
+104 | 
+105 | test('the Rust arm compares the search and refusal cases and refuses only the grant-widened one', () => {
+106 |   if (!rustArmRequested()) return;
+107 |   const tally = rustArmTally('test/engine-parity/c1-carry-entity-saved-facts.test.ts');
+108 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 2,
++   "compared": 0,
+    "diverged": 0,
+-   "refused": 1,
++   "refused": 0,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-entity-saved-facts.test.ts:108:90)
+(fail) the Rust arm compares the search and refusal cases and refuses only the grant-widened one [0.25ms]
+[pglite arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 4 fail
+ 9 expect() calls
+Ran 4 tests across 1 file. [2.96s]

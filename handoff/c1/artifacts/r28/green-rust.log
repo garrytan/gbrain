@@ -1,0 +1,17 @@
+=== rust test/engine-parity/c1-carry-entity-saved-facts.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-entity-saved-facts.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) engine parity: the saved facts of the entity a search names > a search that names a person shows its saved facts: the local CLI with the private one, a remote caller world only [529.25ms]
+(pass) engine parity: the saved facts of the entity a search names > a refusal of the entity facts read is rethrown, not shown as no facts [109.47ms]
+(pass) engine parity: the saved facts of the entity a search names > a remote caller whose private-facts grant names the source reads the private fact on SQL and is refused by name on Rust [214.68ms]
+(pass) the Rust arm compares the search and refusal cases and refuses only the grant-widened one [0.10ms]
+[pglite arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 19 expect() calls
+Ran 4 tests across 1 file. [3.16s]

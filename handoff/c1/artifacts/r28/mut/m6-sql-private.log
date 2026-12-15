@@ -1,0 +1,87 @@
+=== rust test/engine-parity/c1-carry-entity-saved-facts.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-entity-saved-facts.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+65 |     for (const [who, isRemote] of [['local', false], ['remote', true]] as const) {
+66 |       const meta: Record<string, unknown> = {};
+67 |       await operations.find(o => o.name === 'search')!.handler(ctxFor(engine, meta, isRemote), { query: 'Alice Example' });
+68 |       out[who] = shown((meta.retrieval as { saved_facts?: unknown } | undefined)?.saved_facts);
+69 |     }
+70 |     expect(out).toEqual({ local: [BOAT, DIARY_FACT, SECRET, TEA].sort(), remote: [BOAT, TEA].sort() });
+                     ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+    "local": [
+      "Keeps a spare key under the mat.",
+      "Owns a small sailing boat.",
+      "Prefers green tea in the morning.",
+      "Walks the dog at dawn.",
+    ],
+    "remote": [
+      "Owns a small sailing boat.",
+      "Prefers green tea in the morning.",
++     "Walks the dog at dawn.",
+    ],
+  }
+
+- Expected  - 0
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-entity-saved-facts.test.ts:70:17)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:457:25)
+(fail) engine parity: the saved facts of the entity a search names > a search that names a person shows its saved facts: the local CLI with the private ones, a remote caller without them [494.12ms]
+(pass) engine parity: the saved facts of the entity a search names > a refusal of the entity facts read is rethrown, not shown as no facts [133.96ms]
+92 |     await seed(engine);
+93 |     const entity = (await resolveQueryEntities(engine, 'Alice Example', { sourceId: 'default', excludePrivate: false }))[0]!;
+94 |     const access = { ...(await remoteCallerAccess(engine, undefined, [], 'stdio')), privateFactSources: ['default'] };
+95 |     const read = () => withCallerAccess(access, () => entitySavedFacts(engine, entity, { remote: true, excludePrivate: true }));
+96 |     if (backend !== 'rust') {
+97 |       expect(shown(await read())).toEqual([BOAT, SECRET, TEA].sort());
+                                       ^
+error: [pglite] expect(received).toEqual(expected)
+
+  [
+    "Keeps a spare key under the mat.",
+    "Owns a small sailing boat.",
+    "Prefers green tea in the morning.",
++   "Walks the dog at dawn.",
+  ]
+
+- Expected  - 0
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-entity-saved-facts.test.ts:97:35)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:457:25)
+(fail) engine parity: the saved facts of the entity a search names > a remote caller whose private-facts grant names the source reads the private fact on SQL and is refused by name on Rust [181.78ms]
+108 | });
+109 | 
+110 | test('the Rust arm compares the search and refusal cases and refuses only the grant-widened one', () => {
+111 |   if (!rustArmRequested()) return;
+112 |   const tally = rustArmTally('test/engine-parity/c1-carry-entity-saved-facts.test.ts');
+113 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 2,
++   "compared": 1,
+    "diverged": 0,
+-   "refused": 1,
++   "refused": 0,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-entity-saved-facts.test.ts:113:90)
+(fail) the Rust arm compares the search and refusal cases and refuses only the grant-widened one [0.27ms]
+[pglite arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 3 fail
+ 12 expect() calls
+Ran 4 tests across 1 file. [3.13s]

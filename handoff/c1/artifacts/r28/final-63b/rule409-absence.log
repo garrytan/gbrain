@@ -1,0 +1,13 @@
+HEAD 63be3830d3d4519a549fd4b41a8a362617d6c46f
+TREE 9ad97f2851f0e239b9ae12e6821ddb7031a290e9
+bun test v1.4.4 (38afee6c8)
+
+test/part5-rule409-surface-absence.test.ts:
+(pass) Rule409 historical surface fixture is complete, unique, and sorted [0.46ms]
+(pass) Rule409 historical additions exactly match the implemented C1a and Part 6 allow-lists [67.18ms]
+
+ 2 pass
+ 0 fail
+ 4 expect() calls
+Ran 2 tests across 1 file. [588.00ms]
+rc=0

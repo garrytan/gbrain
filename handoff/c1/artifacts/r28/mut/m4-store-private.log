@@ -1,0 +1,66 @@
+=== rust test/engine-parity/c1-carry-entity-saved-facts.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-entity-saved-facts.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+65 |     for (const [who, isRemote] of [['local', false], ['remote', true]] as const) {
+66 |       const meta: Record<string, unknown> = {};
+67 |       await operations.find(o => o.name === 'search')!.handler(ctxFor(engine, meta, isRemote), { query: 'Alice Example' });
+68 |       out[who] = shown((meta.retrieval as { saved_facts?: unknown } | undefined)?.saved_facts);
+69 |     }
+70 |     expect(out).toEqual({ local: [BOAT, DIARY_FACT, SECRET, TEA].sort(), remote: [BOAT, TEA].sort() });
+                     ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "local": [
+      "Keeps a spare key under the mat.",
+      "Owns a small sailing boat.",
+      "Prefers green tea in the morning.",
+      "Walks the dog at dawn.",
+    ],
+    "remote": [
+      "Owns a small sailing boat.",
+      "Prefers green tea in the morning.",
++     "Walks the dog at dawn.",
+    ],
+  }
+
+- Expected  - 0
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-entity-saved-facts.test.ts:70:17)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:531:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:433:19)
+(fail) engine parity: the saved facts of the entity a search names > a search that names a person shows its saved facts: the local CLI with the private ones, a remote caller without them [573.08ms]
+(pass) engine parity: the saved facts of the entity a search names > a refusal of the entity facts read is rethrown, not shown as no facts [130.07ms]
+(pass) engine parity: the saved facts of the entity a search names > a remote caller whose private-facts grant names the source reads the private fact on SQL and is refused by name on Rust [231.90ms]
+108 | });
+109 | 
+110 | test('the Rust arm compares the search and refusal cases and refuses only the grant-widened one', () => {
+111 |   if (!rustArmRequested()) return;
+112 |   const tally = rustArmTally('test/engine-parity/c1-carry-entity-saved-facts.test.ts');
+113 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 2,
++   "compared": 1,
+    "diverged": 0,
+    "refused": 1,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-carry-entity-saved-facts.test.ts:113:90)
+(fail) the Rust arm compares the search and refusal cases and refuses only the grant-widened one [0.23ms]
+[pglite arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-entity-saved-facts.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 2 fail
+ 16 expect() calls
+Ran 4 tests across 1 file. [3.22s]

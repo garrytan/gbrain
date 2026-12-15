@@ -1,0 +1,46 @@
+bun test v1.4.4 (38afee6c8)
+
+test/c1-carry-serve-vector-refusal.test.ts:
+182 |     const whoami = await mcp.tool('whoami', {});
+183 |     const alive = mcp.alive();
+184 |     const { code, stderr } = await mcp.stop();
+185 |     const stop = { isError: true, code: 'engine_capability_missing', member: 'readPageTrustRows' };
+186 |     expect({ first: refusal(first), again: refusal(again), whoami: whoami?.result?.isError ?? (whoami ? false : 'no reply'), alive, unhandled: stderr.includes('[unhandledRejection]'), code })
+187 |       .toEqual({ first: stop, again: stop, whoami: false, alive: true, unhandled: false, code: 0 });
+             ^
+error: expect(received).toEqual(expected)
+
+  {
+    "again": {
+-     "code": "engine_capability_missing",
+-     "isError": true,
+-     "member": "readPageTrustRows",
++     "code": null,
++     "isError": false,
++     "member": null,
+    },
+    "alive": true,
+    "code": 0,
+    "first": {
+-     "code": "engine_capability_missing",
+-     "isError": true,
+-     "member": "readPageTrustRows",
++     "code": null,
++     "isError": false,
++     "member": null,
+    },
+    "unhandled": false,
+    "whoami": false,
+  }
+
+- Expected  - 6
++ Received  + 6
+
+      at <anonymous> (/code/garrytan/gbrain/test/c1-carry-serve-vector-refusal.test.ts:187:8)
+(fail) C1 carry: serve stays up after a refused query > a fresh Rust brain: each query answers the page trust refusal, the next call is answered, and serve exits 0 [1956.80ms]
+(pass) C1 carry: serve stays up after a refused query > a fresh PGLite brain built the same way answers both queries with results [5284.64ms]
+
+ 1 pass
+ 1 fail
+ 6 expect() calls
+Ran 2 tests across 1 file. [7.40s]

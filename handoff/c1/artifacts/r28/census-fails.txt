@@ -1,0 +1,5 @@
+(fail) #3697 — remediation text resolves against the live CLI surface > changelog.d fragments: every gbrain verb resolves
+(fail) R8 — only reviewed temporal and user-retraction writers may write valid_until > every src/ TypeScript file that writes valid_until is on the allow-list
+(fail) every open-state list of write requests either names deferred or is a recorded decision
+(fail) rename write paths rethrow an unrelated schema error (1.1) > moveSlugBindings: a missing column on facts throws; missing facts / page_aliases tables are skipped
+(fail) write attribution inventory > every direct writer is either attributed or listed as unattributed until Foundations 2

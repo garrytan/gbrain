@@ -1,0 +1,647 @@
+bun test v1.4.4 (38afee6c8)
+
+test/config-search-registry.test.ts:
+(pass) KNOWN_CONFIG_KEYS search.* rows mirror what the code reads (#4605) > the three dead snake_case spellings are gone [0.31ms]
+(pass) KNOWN_CONFIG_KEYS search.* rows mirror what the code reads (#4605) > every key mode.ts reads is registered [0.11ms]
+(pass) KNOWN_CONFIG_KEYS search.* rows mirror what the code reads (#4605) > every directly-read search.* singleton is registered [0.13ms]
+(pass) KNOWN_CONFIG_KEYS search.* rows mirror what the code reads (#4605) > every registered search.* key has a reader (mode knob or listed singleton) [0.22ms]
+(pass) KNOWN_CONFIG_KEYS search.* rows mirror what the code reads (#4605) > no duplicate search.* rows [0.14ms]
+(pass) KNOB_CONFIG_KEY is the single knob→config-key map > SEARCH_MODE_CONFIG_KEYS is derived from it, 1:1, all under search. [0.09ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.80ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [3.56ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.32ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [816.30ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.08ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.05ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [2.74ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.51ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.83ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.49ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.55ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [0.94ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.65ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): upsertChronicleRow [0.92ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.76ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [2.88ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [6.35ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [4.69ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [1.28ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [7.57ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.61ms]
+
+test/search-transcript-quote-coverage.test.ts:
+  Setting up brain schema (v350)...
+[gbrain] embeddings are off on this brain by choice (embedding_disabled), so search is keyword-only and no query text is sent to an embedding provider. If the user wants semantic search, `gbrain doctor --json` names the enable command; turning it on needs their consent.
+[backup] checked 1 asset(s): 1 without a git remote (computed_by=serve)
+(pass) third-party text is quoted on every read path (pglite) > remote MCP search: every chat page type is quoted, the note is not [301.95ms]
+(pass) third-party text is quoted on every read path (pglite) > remote MCP query: every chat page type is quoted, the note is not [133.87ms]
+(pass) third-party text is quoted on every read path (pglite) > remote MCP query: a conversation-derived fact row is quoted, a remembered fact row is not [108.70ms]
+(pass) third-party text is quoted on every read path (pglite) > remote MCP query: a fact row derived from a synced chat page is quoted, one derived from a note is not [124.59ms]
+(pass) third-party text is quoted on every read path (pglite) > search saved_facts: the conversation-derived fact is quoted, the remembered one is not [114.89ms]
+(pass) third-party text is quoted on every read path (pglite) > a failed fact source lookup withholds saved_facts and recall facts with a degraded stage, never unquoted [174.79ms]
+(pass) third-party text is quoted on every read path (pglite) > remote MCP assemble_evidence: every chat page type is quoted, the note is not [35.77ms]
+(pass) third-party text is quoted on every read path (pglite) > remote MCP recall: page results and the conversation-derived fact are quoted [65.09ms]
+(pass) third-party text is quoted on every read path (pglite) > remote MCP get_page: body, content and windows of every chat page type are quoted; the note is not [86.34ms]
+(pass) third-party text is quoted on every read path (pglite) > trusted local get_page returns the stored body raw [2.94ms]
+(pass) third-party text is quoted on every read path (pglite) > remote get_page → put_page round trip stores the edited body, never the fence [228.59ms]
+(pass) third-party text is quoted on every read path (pglite) > remote put_page keeps a note's own text that looks like a quote fence [360.03ms]
+(pass) third-party text is quoted on every read path (pglite) > remote put_page with a mixed-case slug still writes the body, never the fence [105.21ms]
+(pass) third-party text is quoted on every read path (pglite) > a retried remote put_page that retypes a chat page replays and stores the body, never the fence [199.12ms]
+(pass) third-party text is quoted on every read path (pglite) > a thin client pages a large chat page whole, equal to the stored markdown [539.33ms]
+(pass) third-party text is quoted on every read path (pglite) > remote MCP fetch: a chat page is quoted, the note is not [22.08ms]
+(pass) third-party text is quoted on every read path (pglite) > think's prompt quotes every chat page block, not the note (remote false) [55.19ms]
+(pass) third-party text is quoted on every read path (pglite) > think's prompt quotes every chat page block, not the note (remote true) [125.45ms]
+(pass) third-party text is quoted on every read path (pglite) > remote MCP delta: the conversation-derived fact is quoted, the remembered one is not [30.65ms]
+(pass) third-party text is quoted on every read path (pglite) > MCP hot memory: the conversation-derived fact is quoted, the remembered one is not [20.86ms]
+  Setting up brain schema (v350)...
+(pass) third-party text is quoted in recorded page reads (pglite) > remote get_page known_as_of, get_versions include_body and its known_as_of diff quote a chat page; a note is not [2239.97ms]
+
+test/recall-collapse-duplicates-7043.test.ts:
+  Setting up brain schema (v350)...
+(pass) pglite > recall collapses copies before the limit, so distinct facts are not crowded out [346.74ms]
+(pass) pglite > a remote caller sees only world rows, collapsed among themselves [348.49ms]
+(pass) pglite > recall with a question ranks one row per claim [299.70ms]
+(pass) pglite > recall by entity collapses the entity's copies [294.03ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) pglite > search saved_facts carry one row per claim and visibility [357.64ms]
+
+test/search-saved-facts-match.test.ts:
+  Setting up brain schema (v350)...
+(pass) search saved facts: stem-aware whole-word matching > the post comes back for every wording through its word forms; partial matches do not [445.04ms]
+(pass) search saved facts: stem-aware whole-word matching > a query word matches whole words only [71.99ms]
+(pass) search saved facts: stem-aware whole-word matching > newest first among equal matches [75.24ms]
+(pass) search saved facts: stem-aware whole-word matching > a question's framing words ("count") do not keep out the fact that states the figure [147.89ms]
+(pass) search saved facts: stem-aware whole-word matching > a long natural question finds the short earlier correction that answers it [68.50ms]
+(pass) search saved facts: stem-aware whole-word matching > a fact the remote caller may not read never comes back [127.17ms]
+(pass) search.saved_facts_supersede on > on by default: with the key unset the correction comes back ahead of the fact it corrects [102.19ms]
+(pass) search.saved_facts_supersede on > the correction comes back ahead of the fact it corrects, which is labelled, for every wording [100.59ms]
+(pass) search.saved_facts_supersede on > an acknowledgement that adds no figure relabels nothing [117.66ms]
+(pass) search.saved_facts_supersede on > an acknowledgement saved after a correction does not crowd it out [48.25ms]
+(pass) search.saved_facts_supersede on > a reply reporting a correction, or acknowledging it on a named date, relabels nothing [31.50ms]
+(pass) search.saved_facts_supersede on > a newer fact with no correction cue relabels nothing [30.73ms]
+(pass) saved facts: config spellings and CJK words > every off spelling of search.saved_facts_supersede returns no correction and no label [123.90ms]
+(pass) saved facts: config spellings and CJK words > a CJK query word matches inside a fact that has no word breaks [195.03ms]
+(pass) search.saved_facts_supersede: the five-fact cap > a corrector that is itself corrected outranks the fact it corrects, so no label names a fact the cap cut [435.02ms]
+(pass) search.saved_facts_supersede: which cue facts can correct > a cue fact past the first 200 full matches still comes back as the correction [26787.05ms]
+(pass) search.saved_facts_supersede: which cue facts can correct > a cue fact about another entity, or of lower trust than the fact it names, does not correct [1475.59ms]
+(pass) search.saved_facts_supersede: a chain of corrections under the cap > the newest corrections stay ahead, so every label names a returned fact [1969.90ms]
+(pass) search.saved_facts_supersede: what a correction must share > a correction naming another entity does not label a fact on the same two words [925.74ms]
+(pass) search.saved_facts_supersede: what a correction must share > an acknowledgement with no figure does not correct the fact that states one [714.64ms]
+(pass) search.saved_facts_supersede: what a correction must share > a search that resolves the entity keeps the label on the entity copy [609.46ms]
+(pass) search.saved_facts_supersede: entity facts and the five-fact cap > a claim whose corrector the cap cut does not come back through the entity facts [1949.20ms]
+(pass) search.saved_facts_supersede: entity facts and the five-fact cap > a claim the cap cut but the entity facts return is labelled with its returned corrector [1747.60ms]
+(pass) search.saved_facts_supersede: entity facts and the five-fact cap > dropping an entity fact whose corrector the cap cut also drops the entity fact it corrects [2731.29ms]
+(pass) search.saved_facts_supersede: a corrected fact follows its correction > a labelled entity fact comes after the matched fact correcting it, in _meta and in the reply text [1039.05ms]
+(pass) search.saved_facts_supersede: figures, withdrawals and names > Pemberly: an acknowledgement restating the figure in another format relabels nothing [917.40ms]
+(pass) search.saved_facts_supersede: figures, withdrawals and names > Quintavo: an acknowledgement restating the figure in another format relabels nothing [851.55ms]
+(pass) search.saved_facts_supersede: figures, withdrawals and names > a withdrawal that states no figure still corrects the fact it withdraws [792.07ms]
+(pass) search.saved_facts_supersede: figures, withdrawals and names > a name the query writes in another word form still keeps out a correction about another name [808.84ms]
+(pass) saved facts: a failed match read > returns no facts and warns with the SQLSTATE [0.68ms]
+(pass) isolated module import order (GST-5272) > importing ./src/core/search/saved-facts-match.ts first in a fresh process does not hit a circular-import TDZ ReferenceError [145.08ms]
+(pass) isolated module import order (GST-5272) > importing ./src/core/search/entity-facts.ts first in a fresh process does not hit a circular-import TDZ ReferenceError [135.62ms]
+(pass) isolated module import order (GST-5272) > importing ./src/core/search/slot-ends.ts first in a fresh process does not hit a circular-import TDZ ReferenceError [97.18ms]
+(pass) isolated module import order (GST-5272) > importing ./src/core/search/fact-relevance.ts first in a fresh process does not hit a circular-import TDZ ReferenceError [95.40ms]
+
+test/cli-search-saved-facts-render.test.ts:
+(pass) CLI search prints the saved facts the op matched > empty page result: the saved fact is printed, not a bare No results [0.85ms]
+(pass) CLI search prints the saved facts the op matched > page rows and saved facts: both are printed [0.54ms]
+(pass) CLI search prints the saved facts the op matched > --json keeps stdout the row array and prints the saved facts on stderr [0.23ms]
+(pass) CLI search prints the saved facts the op matched > --room prints no saved facts, since the room marks none of them [0.17ms]
+(pass) CLI search prints the saved facts the op matched > --explain output keeps the saved facts after the rows [0.50ms]
+(pass) CLI search prints the saved facts the op matched > no saved facts: output unchanged [0.07ms]
+
+test/search-entity-facts-eligibility.test.ts:
+  Setting up brain schema (v350)...
+(pass) entity facts hide quarantined-page and needs_rederive facts > search and query entity facts, local and remote [516.09ms]
+(pass) entity facts hide quarantined-page and needs_rederive facts > search entity facts apply the caller trust floor, as saved_facts does [110.80ms]
+(pass) entity facts hide quarantined-page and needs_rederive facts > trajectory, entity card count and local CLI recall [288.59ms]
+[recall] no facts for entity 'the'; matched 1 fact(s) by text — use --grep to force text matching.
+(pass) entity facts hide quarantined-page and needs_rederive facts > every other local CLI recall arm [44.03ms]
+(pass) entity facts hide quarantined-page and needs_rederive facts > a pinned question gathers no hidden fact, take or timeline row as evidence [31.42ms]
+  Setting up brain schema (v350)...
+(pass) consolidate never promotes a hidden fact into a take > quarantined-page and needs_rederive facts stay unconsolidated (PGLite) [72.01ms]
+
+test/mcp-notice-ceilings.test.ts:
+(pass) saved facts notice: 1,500 characters, whole facts > constants [0.18ms]
+(pass) saved facts notice: 1,500 characters, whole facts > under the ceiling the block is unchanged [0.23ms]
+(pass) saved facts notice: 1,500 characters, whole facts > a block of exactly 1,500 characters keeps every fact [0.12ms]
+(pass) saved facts notice: 1,500 characters, whole facts > one character over drops the whole last fact and counts it [0.06ms]
+(pass) saved facts notice: 1,500 characters, whole facts > a first fact alone over the ceiling is shown whole; the ceiling applies from the second [11.04ms]
+(pass) saved facts notice: 1,500 characters, whole facts > shown facts are never cut: every line is a complete rendered fact [0.26ms]
+(pass) other names notice: 400 characters, whole pairs > under the ceiling the block is unchanged [0.10ms]
+(pass) other names notice: 400 characters, whole pairs > exactly 400 characters before the closing period keeps every pair [0.08ms]
+(pass) other names notice: 400 characters, whole pairs > one character over drops the whole last pair and counts it [0.04ms]
+(pass) other names notice: 400 characters, whole pairs > a first pair alone over the ceiling is shown whole [0.03ms]
+
+test/facts-future-valid-from-gst3170.test.ts:
+  Setting up brain schema (v350)...
+(pass) [pglite] far-future valid_from does not hold the head of newest-first fact reads (GST-3170) > fact lists and the entity card keep the honest facts; a past-dated scheduled fact ranks at its date [1661.52ms]
+
+test/facts-slot-windows-gbra574.test.ts:
+  Setting up brain schema (v350)...
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > storage > the unmanaged publication stores dimension, value, value_hash and dim_status; a fact without a slot stores none [449.36ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > storage > a page batch that repeats a slot key keeps both facts and the slot on the first only [320.91ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > storage > --force re-extraction twice never fails, and leaves one active slot row [399.42ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > storage > a re-extraction that expires a referenced slot row clears its slot, so the new row keeps it [435.78ms]
+(pass) pglite > --dry-run price > the estimate prices each segment at the extraction model's table rate [145.56ms]
+(pass) pglite > --dry-run price > the output side covers a full segment at the measured rate with slots on (10 facts at about 200 tokens a fact) [164.23ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > retention purge > a purge of the page expires its slot rows and clears their slots; an ontology observation sourced there stays [323.08ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > read-time windows in the facts block > two values on one page chain: the first ends where the second starts; the latest stays open [456.02ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > read-time windows in the facts block > across pages, a change cue in the newer fact chains [518.47ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > read-time windows in the facts block > across pages without a change cue both values stay open, with no label (G4) [549.48ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-c: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > read-time windows in the facts block > a restatement continues the stint: both rows of the first value end at the change [608.10ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > read-time windows in the facts block > a stored valid_until wins over a derived end [551.85ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > read-time windows in the facts block > a successor whose stored valid_until has passed still ends the earlier value [504.39ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-c: 3 facts inserted across 1 segments entity_resolution_counts={"exact_page":3}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-c: 3 facts inserted across 1 segments entity_resolution_counts={"exact_page":3}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > read-time windows in the facts block > ingest order does not change the block [840.85ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > read-time windows in the facts block > a remote caller: a private slot row never ends a world row [951.41ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > read-time windows in the facts block > a withdrawn fact never appears and never ends a window [786.51ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > read-time windows in the facts block > facts without slots render as before, and a cue on a fact without a slot ends nothing [575.18ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > read-time slot ends (GST-3170) > an employer change across pages: the old employer reads as ended, or is dropped where only current facts show [736.83ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > read-time slot ends (GST-3170) > R94: the owner's credential sees the local owner's ends; a member never sees an end from a private row it cannot read [2738.11ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > read-time slot ends (GST-3170) > a flagged later employer row that hot memory withholds never ends the earlier one there [617.93ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > read-time slot ends (GST-3170) > R94: a private-marked fact without a slot reads for the owner exactly as before [1991.27ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-0: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > read-time slot ends (GST-3170) > an ended employer never shortens a limited read, and the card counts only current facts [799.28ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > read-time slot ends (GST-3170) > local recall groups the entity's fact keys the way the recall op does [516.83ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > read-time slot ends (GST-3170) > the paged --since-last-run read marks an ended employer without dropping it [464.36ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-c: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-d: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 2 facts inserted across 1 segments entity_resolution_counts={"exact_page":2}
+(pass) pglite > read-time slot ends (GST-3170) > facts without slots and the facts block read exactly as before [930.67ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > ontology paths ignore conversation slots > a proposal with the same value keeps its own row across a forced re-extraction [353.59ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > ontology paths ignore conversation slots > a proposal with a new value never closes the conversation fact [344.51ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > ontology paths ignore conversation slots > the ontology-facts repair and its doctor count list no conversation slot [301.04ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > ontology paths ignore conversation slots > a newer conversation slot does not change the ontology read or the dimension census [309.54ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > ontology paths ignore conversation slots > a proposal on the exact key a conversation slot holds is stored, and the conversation fact gives up its slot [342.07ms]
+(pass) pglite > ontology paths ignore conversation slots > a re-key keeps the ontology observation over a colliding conversation slot [166.31ms]
+[import] WARNING: people/dan-example-2 shares content_hash with people/dan-example (76829882) but not its frontmatter.id. Indexing both.
+(pass) pglite > ontology paths ignore conversation slots > a twin merge over two colliding conversation slots completes and keeps both facts [366.26ms]
+(pass) pglite > ontology paths ignore conversation slots > a retention purge keeps the value of a fenced ontology observation filed on the page [158.43ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > ontology paths ignore conversation slots > a return to an earlier value keeps the restated value open [612.23ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-c: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-d: skipped 1 fact(s) an active fact of the source already states (#7043)
+[extract-conversation-facts] meetings/chat-d: 0 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > ontology paths ignore conversation slots > a return to an earlier value said again in the same words is published, so the earlier value reopens [694.25ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-b: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > ontology paths ignore conversation slots > a return to an earlier value with no event date is published and stays undated [686.28ms]
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] meetings/chat-a: 1 facts inserted across 1 segments entity_resolution_counts={"exact_page":1}
+(pass) pglite > ontology paths ignore conversation slots > an ontology observation never ends a conversation window [409.50ms]
+(pass) pglite > ontology paths ignore conversation slots > a rename that collides two conversation slots keeps both facts and clears the losing slot [155.02ms]
+(pass) pglite > findOntologyConflicts > keeps its output for ontology rows and ignores conversation rows [186.06ms]
+  Setting up brain schema (v350)...
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request 828fa378-1e5f-402f-af19-1399c3f95a78 (1 committed, 0 skipped, 0 blocked)
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request 8b4b90dd-2fb3-4319-af7b-259ef5b612d5 (1 committed, 0 skipped, 0 blocked)
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request a66e7c62-44f0-424b-ad33-764d324bcd15 (1 committed, 0 skipped, 0 blocked)
+(pass) managed brain > pglite: the receipted batch stores the slot; a repeated key and --force twice never fail [2108.64ms]
+  Setting up brain schema (v350)...
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request b466dd34-c5d8-4a45-afa4-f2bd88e6fad5 (1 committed, 0 skipped, 0 blocked)
+(pass) managed brain > pglite: a slot from the tagging call rides the receipted batch [1937.37ms]
+
+test/f6-incremental-extraction.test.ts:
+  Setting up brain schema (v350)...
+[import] WARNING: conversations/2026-10-12/off-empty shares content_hash with conversations/2026-10-12/off-unset (319959d6) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/cap-empty shares content_hash with conversations/2026-10-12/cap-unset (d186d5d8) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/batch-empty shares content_hash with conversations/2026-10-12/batch-unset (e85d9d87) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/off-0 shares content_hash with conversations/2026-10-12/off-unset (319959d6) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/cap-0 shares content_hash with conversations/2026-10-12/cap-unset (d186d5d8) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/batch-0 shares content_hash with conversations/2026-10-12/batch-unset (e85d9d87) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/off-false shares content_hash with conversations/2026-10-12/off-unset (319959d6) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/cap-false shares content_hash with conversations/2026-10-12/cap-unset (d186d5d8) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/batch-false shares content_hash with conversations/2026-10-12/batch-unset (e85d9d87) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/off-off shares content_hash with conversations/2026-10-12/off-unset (319959d6) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/cap-off shares content_hash with conversations/2026-10-12/cap-unset (d186d5d8) but not its frontmatter.id. Indexing both.
+[import] WARNING: conversations/2026-10-12/batch-off shares content_hash with conversations/2026-10-12/batch-unset (e85d9d87) but not its frontmatter.id. Indexing both.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-f6-unmanaged-2RVovo/repo-off...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-f6-unmanaged-2RVovo/repo-off strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 40ms imported=1 skipped=0 errors=0
+(pass) pglite: GBRAIN_F6 unset or falsy makes zero LLM calls across incremental writes [2882.11ms]
+  Setting up brain schema (v350)...
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/sess-01: 1 facts inserted across 1 segments entity_resolution_counts={}
+(pass) pglite: GBRAIN_F6=1 extracts inline on put_page (local stdio MCP), query finds it immediately, unchanged body skips re-extraction, and no receipt page pollutes pages [1985.94ms]
+  Setting up brain schema (v350)...
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/editable: 1 facts inserted across 1 segments entity_resolution_counts={}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/editable: 1 facts inserted across 1 segments entity_resolution_counts={}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/editable: 1 facts inserted across 1 segments entity_resolution_counts={}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/captured: 1 facts inserted across 1 segments entity_resolution_counts={}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/batch-1: 1 facts inserted across 1 segments entity_resolution_counts={}
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/batch-2: 1 facts inserted across 1 segments entity_resolution_counts={}
+(pass) pglite: GBRAIN_F6=1 extracts on edit_page, append_page, capture, and put_pages [2196.60ms]
+  Setting up brain schema (v350)...
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Full-sync dry run (strategy=markdown): 1 file(s) would be imported from /tmp/gbrain-f6-unmanaged-vRzJVM/repo-sync @ 1ce3bc5c.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gbrain-f6-unmanaged-vRzJVM/repo-sync...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gbrain-f6-unmanaged-vRzJVM/repo-sync strategy=markdown
+[gbrain phase] import.collect_files done 2ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.0s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 57ms imported=1 skipped=0 errors=0
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/sync-1: 1 facts inserted across 1 segments entity_resolution_counts={}
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) conversations/2026-10-12/sync-2.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+[sync.imports] start
+[sync] imports start: 1 file(s), concurrency 1
+[sync.imports] 1/1 (100%) conversations/2026-10-12/sync-3.md
+[sync.imports] 1/1 (100%) done
+Text imported. Run 'gbrain embed --stale' to generate embeddings.
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/sync-3: 1 facts inserted across 1 segments entity_resolution_counts={}
+(pass) pglite: GBRAIN_F6=1 extracts on unmanaged incremental git sync and respects noExtract / dryRun / no-op sync [2263.12ms]
+  Setting up brain schema (v350)...
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request 638dc50f-7206-4078-a1de-b853d15e4d6b (1 committed, 0 skipped, 0 blocked)
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] published 1 page(s) in batch request 6d361cfe-ff6d-4bc5-a4c1-b8da7ef38847 (1 committed, 0 skipped, 0 blocked)
+(pass) pglite: GBRAIN_F6=1 extracts on managed git-backed brain for CLI put_page and managed incremental sync, while managed local_stdio skips without LLM calls [2596.31ms]
+  Setting up brain schema (v350)...
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/llm-error failed (provider_error) and stays unfinished; retry: gbrain extract-conversation-facts --source-id default --slug conversations/2026-10-12/llm-error
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+(pass) pglite: fail-open on LLM error, keyless chat unavailable, spend cap exhaustion, and kill-switch without losing page writes [1977.47ms]
+  Setting up brain schema (v350)...
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/private-sync: 1 facts inserted across 1 segments entity_resolution_counts={}
+(pass) pglite: trust boundaries and page exclusions block untrusted remote HTTP, confined writers, subagents, excluded pages, and tighten private page visibility [2243.91ms]
+  Setting up brain schema (v350)...
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/unmanaged-stdio: 1 facts inserted across 1 segments entity_resolution_counts={}
+  Setting up brain schema (v350)...
+(pass) pglite: unmanaged unconfined local_stdio extracts inline, while prepareMaintenanceMutation keeps refusing remote local_stdio on managed brains [3246.47ms]
+  Setting up brain schema (v350)...
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/cap-slug-1: 1 facts inserted across 1 segments entity_resolution_counts={}
+(pass) pglite: respects exhausted wait budget and GBRAIN_F6_INCREMENTAL_MAX_SYNC_SLUGS cap [1876.71ms]
+  Setting up brain schema (v350)...
+[f6-incremental] skipped (default): invalid GBRAIN_F6_EXTRACT_CAP_USD
+[conversation-parser] pattern=bold-name-no-time assumed UTC for time-only timestamps; add 'timezone: <IANA>' to page frontmatter for accurate facts
+[extract-conversation-facts] conversations/2026-10-12/rev-check: 1 facts inserted across 1 segments entity_resolution_counts={}
+  Setting up brain schema (v350)...
+(pass) pglite: Astra security/correctness invariants (sidecar block, stale revision, guest source, malformed cap, CLI sync grant, noEmbed, budget cost, managed dry-run preflight) [3736.53ms]
+
+test/access-room.test.ts:
+  Setting up brain schema (v350)...
+(pass) room-aware results (pglite, repo-less) > rule 1: a room never refuses, shortens, reorders or fails a read, whatever the room or the caller [1652.09ms]
+(pass) room-aware results (pglite, repo-less) > rule 2: with no room the answer carries no room key, mark or notice [38.31ms]
+(pass) room-aware results (pglite, repo-less) > the owner reads everything; each item says whether the room could have read it, and why not [36.03ms]
+(pass) room-aware results (pglite, repo-less) > readable: true means exactly what an on_behalf_of read of the same room returns [1113.65ms]
+(pass) room-aware results (pglite, repo-less) > injected argument text naming a smaller room changes nothing but the notice [32.94ms]
+(pass) room-aware results (pglite, repo-less) > who may ask: the owner needs no may_act_for, a member needs it, an unbound connection gets no marks [19.59ms]
+(pass) room-aware results (pglite, repo-less) > rule 3: the owner's room exemption never lets an on_behalf_of read through [1.21ms]
+(pass) room-aware results (pglite, repo-less) > the room argument never reaches a handler: a write with one succeeds, stores nothing of it and marks its own fact [178.18ms]
+(pass) room-aware results (pglite, repo-less) > the audit row counts what entered the room and never names it [8.93ms]
+(pass) room-aware results (pglite, repo-less) > remember and put_page mark their own result; a write the room cannot judge is unknown and never stamped degraded [365.85ms]
+(pass) room-aware results (pglite, repo-less) > a think answer is marked at the strictest class of all its evidence, and the evidence never leaves the process [22.19ms]
+(pass) room-aware results (pglite, repo-less) > think through dispatch carries its evidence to the marks [84.03ms]
+(pass) room-aware results (pglite, repo-less) > think's graph pages keep their own source, so a same-slug page elsewhere never stands in for one the room cannot read [94.39ms]
+(pass) room-aware results (pglite, repo-less) > the trusted local CLI marks the owner view; with no owner it is unbound and the fix names gbrain access owner set [6.68ms]
+(pass) room-aware results (pglite, repo-less) > a client that reached no marking brain marks every item unknown and writes no audit row [0.24ms]
+[gbrain] content-sanity warn: notes/wide-owner-plan (295289 bytes) — exceeds warn threshold; stored and searchable, no action needed
+(pass) room-aware results (pglite, repo-less) > rule 1 at the response cap: marks that would push a read over the cap are dropped, never the read [188.64ms]
+(pass) room-aware results (pglite, repo-less) > saved facts in a search answer are marked too, in _meta.retrieval and in the block the model reads [43.67ms]
+(pass) room-aware results (pglite, repo-less) > rule 1 at the deadline: when marking cannot finish in time the read goes out whole, on time, with the degraded stamp [100.42ms]
+(pass) room-aware results (pglite, repo-less) > a room never borrows the caller's private-pages grant: a private page stays above a one-member room [10.23ms]
+(pass) room-aware results (pglite, repo-less) > a link, a timeline row and an entity card are judged on every page that gates them, not only the one they hang on [137.05ms]
+(pass) room-aware results (pglite, repo-less) > a page in the owner's personal source is above any room holding someone else, and readable to the owner alone [21.32ms]
+(pass) room-aware results (pglite, repo-less) > if marking itself throws, the read still goes out whole, flagged mark_failed [0.26ms]
+(pass) room-aware results (pglite, repo-less) > whoami advertises room support [6.44ms]
+
+test/strict-background-writers-gst2492.test.ts:
+  Setting up brain schema (v350)...
+(pass) [pglite] background fact writers on a strict source (GST-2492 PR 2) > writeSingleFact (the loops writer) holds a commitment for a counterparty with no page in Git, with or without a holding page yet [2152.30ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+[gbrain phase] sync.resolve_repo
+[gbrain phase] sync.load_active_pack
+[gbrain phase] sync.validate_repo_state
+[gbrain phase] sync.discover_git_root
+[gbrain phase] sync.detect_head
+Running full import of /tmp/gst2492-writers-rebuild-QiClo6/content...
+[gbrain phase] sync.fullsync.import start strategy=markdown
+[gbrain phase] import.collect_files start dir=/tmp/gst2492-writers-rebuild-QiClo6/content strategy=markdown
+[gbrain phase] import.collect_files done 1ms files=1
+Found 1 markdown files
+[import.files] start
+[import.files] 1/1 (100%) imported=1 skipped=0 errors=0
+[import.files] 1/1 (100%) done
+
+Import complete (0.1s):
+  1 pages imported
+  0 pages skipped (0 unchanged, 0 errors, 0 malformed filenames)
+  1 chunks created
+[gbrain phase] sync.fullsync.import done 64ms imported=1 skipped=0 errors=0
+(pass) [pglite] background fact writers on a strict source (GST-2492 PR 2) > the managed entity-facts writer gives a fact with no entity, and one for an entity with no page, a row in Git that a rebuild keeps [4664.59ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] background fact writers on a strict source (GST-2492 PR 2) > the managed writer appends to a holding page that already carries held rows [2107.38ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] background fact writers on a strict source (GST-2492 PR 2) > an owner release of a held fact with no entity or no entity page commits it to Git (holding page absent) [2302.28ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] background fact writers on a strict source (GST-2492 PR 2) > an owner release of a held fact with no entity or no entity page commits it to Git (holding page present) [2393.27ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] background fact writers on a strict source (GST-2492 PR 2) > an entity under a folder access rule is never named on the shared holding page: its fact is held on its folder's [2400.25ms]
+  Setting up brain schema (v350)...
+(pass) [pglite] background fact writers on a strict source (GST-2492 PR 2) > a source that is not strict keeps these facts database-only, as before [2290.48ms]
+
+test/facts-slot-tagging-widened-gst4795.test.ts:
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > SLOT_DIMENSIONS and TAGGED_SLOT_DIMENSIONS cover all 10 single-valued slots plus scoped lead and vendor [0.14ms]
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > normalizeSlot maps HQ aliases to location, normalizes scoped lead/vendor idempotently, and rejects multi-valued dims [0.51ms]
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > deriveSlotEnds closes same-scope lead/vendor/HQ transitions without auto-ending concurrent functions [0.46ms]
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > slotHistoryDimension and isTemporalHistoryQuery recognize HQ, lead/ops_lead, and vendor without firing on present-tense queries [1.08ms]
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > GST-4871 DIMENSION_CUES matches run/ran/running operations, plural who have led/run, and supplied/supplies without S1 false positives [0.57ms]
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > GST-4871 CHANGE_CUE matches natural role transitions and explicit corrections while keeping static biography open [4.46ms]
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > isFactEntityPage honors explicit document types and rejects nested docs under new entity dirs [0.16ms]
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > GST-4949 CHANGE_CUE closes verbatim self-corrections (Scratch <VAL>, that was my mistake;) with zero false positives [0.24ms]
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > GST-4949 DIMENSION_CUES matches as-of/as-known employer work queries and epistemic who-led/running clauses without false positives [1.09ms]
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > GST-4949 LIST_CUE ignores passive event venue "being held" while preserving historical stint "held" [0.27ms]
+(pass) GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds > GST-5061 DIMENSION_CUES guards idiomatic work-as phrases and present-tense deal renewal queries [0.22ms]
+  Setting up brain schema (v350)...
+(pass) pglite > tagSlots batches person, company, project, team, and unbacked entities with types in one call while skipping notes and world-on-private [7.13ms]
+(pass) pglite > tagSlots accepts all 10 base SLOT_DIMENSIONS across person/org/product/private-on-private and honors SLOT_TAG_MAX_FACTS [5.83ms]
+(pass) pglite > end-to-end extraction, readSlotHistory, point-in-time queries, and applySlotEnds across non-person entities and scoped predicates [1658.95ms]
+(pass) pglite > GST-4871 Gap 1 & Gap 2: run-operations / who-have-led / who-has-supplied stay on Tier 1 past 16 newer facts, and entity dir words never leak into extractTopicStems [116.94ms]
+(pass) pglite > GST-4871 Gap 2: entity directory words (project, company) never leak into extractTopicStems while preserving genuine non-entity topic stems [279.75ms]
+(pass) pglite > GST-4949 live readSlotHistory: 20-distractor non-eviction for S6/S7 employer & lead, in-charge-of scope isolation, fact cues, and being-held veto [470.10ms]
+(pass) pglite > GST-5061 Gap 1: stripping entity between led/leading/headed/ran and temporal prepositions preserves lead routing with false-positive guards [256.80ms]
+(pass) pglite > GST-5061 Gap 2: unslotted role cues match works/working/work as while vetoing idiomatic works-as-expected phrases [61.85ms]
+(pass) pglite > GST-5061 Gap 3: deal renewal price paraphrases route to pricing and match renewal stems without duration/date/in-charge false positives [225.57ms]
+(pass) pglite > GST-5061 review regression guards: role work-as-before, determiner+entity team/project/employer parity, and employer/location work-stem filtering [234.71ms]
+
+test/search/term-evidence.test.ts:
+(pass) extractQueryContentTerms (pure) > strips English stopwords, contractions, punctuation, and skips empty/stopword-only queries [18.93ms]
+(pass) extractQueryContentTerms (pure) > strips Chinese, Japanese, and Korean stopwords/particles while keeping content terms and Ext-B Han [0.95ms]
+(pass) extractQueryContentTerms (pure) > preserves whole-query and embedded identifiers from identifier-query.ts [0.74ms]
+(pass) extractQueryContentTerms (pure) > skips websearch exclusion terms (-word) and caps deduplicated content terms at 12 [0.42ms]
+(pass) computeTermEvidence (pure) > omits term_evidence on clean hits when explain is false; reports breakdown when explain is true [0.20ms]
+(pass) computeTermEvidence (pure) > joint coverage across multiple rows omits top-level term_evidence, while explain shows per-row misses [0.18ms]
+(pass) computeTermEvidence (pure) > partial and total missing terms populate missing_from_results without touching slug prefixes [0.14ms]
+(pass) computeTermEvidence (pure) > identifier matching uses identifier-query.ts format invariance (phone, URL, code) [0.48ms]
+(pass) computeTermEvidence (pure) > matches English inflections and diacritics without folding Japanese dakuten [7.56ms]
+(pass) computeTermEvidence (pure) > delegates exclusion/path stripping to single-AST query-operators while keeping literals positive, bounds bytes, and skips evidence_omitted rows [7.48ms]
+(pass) computeTermEvidence (pure) > leanRetrievalMeta preserves active term_evidence and drops empty non-explain term_evidence [0.10ms]
+  Setting up brain schema (v350)...
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > MCP search: clean hit omits term_evidence and per-row missing_terms (0 extra tokens) [284.19ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > MCP search: partial missing terms populate _meta.retrieval.term_evidence.missing_from_results without overwriting coverage [86.91ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > MCP search: empty 0-row response and stopword-only query omit term_evidence; explain: true reports breakdown [124.00ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > MCP search: explain: true emits per-row missing_terms and query_terms/matched_in_results [68.26ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > MCP search: identifier preservation end-to-end and zero private-page existence leak [140.17ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > MCP query: clean hit omits term_evidence and per-row missing_terms (0 extra tokens) [161.28ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > MCP query: partial missing terms populate _meta.retrieval.term_evidence.missing_from_results without overwriting coverage [47.23ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > MCP query: empty 0-row response and stopword-only query omit term_evidence; explain: true reports breakdown [90.79ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > MCP query: explain: true emits per-row missing_terms and query_terms/matched_in_results [36.63ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > MCP query: identifier preservation end-to-end and zero private-page existence leak [112.37ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > CLI JSON and stderr: clean hit omits term_evidence; miss shows stderr + --timings JSON; --explain JSON shows per-row missing_terms [143.42ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > keyword-only search (match: "keyword") emits term_evidence on misses and omits on clean hits [56.38ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > quoted-row fence banners never pollute matching and snippet_chars truncation is reflected honestly [157.38ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > secret redaction: fail closed on redacted responses, isolate query redaction, and prevent hidden-evidence oracles [627.04ms]
+(pass) search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB queries) > preserves _meta.retrieval.coverage alongside term_evidence without overwriting it [51.27ms]
+  Setting up brain schema (v350)...
+(pass) hybrid vector-only semantic miss (PGLite) > vector-only semantic hit with 0 literal query terms populates total missing_from_results on search and query [263.82ms]
+
+test/search/query-operators.test.ts:
+(pass) parseQueryOperators (pure single-AST) > normalizes NFKC full-width operators and curly double quotes while keeping en/em dashes literal [0.56ms]
+(pass) parseQueryOperators (pure single-AST) > parses Unicode letter/underscore negative terms, strips trailing punctuation, and deduplicates [0.32ms]
+(pass) parseQueryOperators (pure single-AST) > keeps numeric, flag, tag, handle, lone dash, interior hyphen, quoted, URL, YAML path:, and file: strictly literal [16.26ms]
+(pass) parseQueryOperators (pure single-AST) > distributes exclusions across OR branches and normalizes degenerate OR with a notice [0.31ms]
+(pass) parseQueryOperators (pure single-AST) > guards stopword-only branches and CJK tokens when compiling websearch_to_tsquery [0.11ms]
+(pass) parseQueryOperators (pure single-AST) > compiles keyless OR-fallback preserving exclusions when safe and returns null when unsafe [0.20ms]
+(pass) parseQueryOperators (pure single-AST) > refuses path: / -path: in Wave 1 (allowPathGlobs: false) and parses normalized globs when allowed [0.22ms]
+(pass) parseQueryOperators (pure single-AST) > refuses operator-only queries and enforces all bounds caps [0.49ms]
+(pass) matchesNegativeFilter & rowMatchesNegativeFilter (O(N), authored text only) > enforces Unicode word boundaries for Latin/Cyrillic, substring for CJK, and whitespace-folded phrases [0.47ms]
+(pass) matchesNegativeFilter & rowMatchesNegativeFilter (O(N), authored text only) > matches authored title/subject/chunk_text separately without bridging or touching slugs/synthetic labels [0.29ms]
+(pass) matchesNegativeFilter & rowMatchesNegativeFilter (O(N), authored text only) > stays linear-time on 64 KiB text with 16 exclusions (no ReDoS) [0.29ms]
+  Setting up brain schema (v350)...
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > PGLite websearch_to_tsquery honors compiled literals, OR distribution, and stopword guard [15.62ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > hybrid search embeds cleanQuery ("auth", never "auth -oauth") and vetoes highest-cosine OAuth doc [145.70ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > query op filters facts-arm on raw authored c.fact, filters alias-fanout, and checks expanded evidence-delivery blocks [179.34ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > keyless OR-fallback, degenerate OR normalization, and exact-lookup respect exclusions [52.09ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > CJK hybrid exclusions work while CJK match:"keyword" with exclusions refuses with hybrid readFix [30.94ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > Wave 1 refuses path: / -path: on search, query, and recall with actionable find_pages readFix [1.57ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > recall obeys inline exclusions across ranked facts, entity facts, hybrid pages, and keyless CJK pages (Decision E1) [106.29ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > preserves raw non-NFKC characters (full-width, ligatures, subscripts, half-width katakana) on PGLite FTS & CJK LIKE [66.19ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > internal hybridSearch and hybridSearchCached free-text inputs never throw invalid_params [69.75ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > bypasses SemanticQueryCache when hasOperators is true and keeps lean _meta.retrieval.operators [0.26ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > filter-hint and term-evidence receive cleanQuery (no excluded terms hinted or flagged missing) [0.29ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > R51 waiver hardening: bounds-before-compile DoS, zero secret echo in notice why, non-English FTS guard, stray quotes, CJK alias/egress consent, keyword evidence_omitted, and crag_think skip [50.15ms]
+(pass) live PGLite websearch_to_tsquery parity + hybrid/search/query/recall integration > Capy review hardening: stopword-only entity alias, >4096-char alias overflow refusal, and positive-only keyword_total suppression [107.54ms]
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+(pass) sb2-09 PR 2: zero-existence-oracle two-principal equivalence and secret fail-closed meta > remote reader sees byte-identical search output with or without private excluded pages, and secret queries fail-closed [331.03ms]
+
+test/search/stage-timings-ops.test.ts:
+  Setting up brain schema (v350)...
+(pass) timings ride every search and query response > hybrid search (embed, vector, fusion, rerank and op-layer stages), degraded by a keyless reranker [86.58ms]
+(pass) timings ride every search and query response > query adds the facts arm and expansion stages [81.04ms]
+[gbrain] 1/1 query embeds failed (salvaging survivors): provider_error
+(pass) timings ride every search and query response > a keyless brain: degraded keyword-only responses carry the fields [70.16ms]
+(pass) timings ride every search and query response > empty responses carry the fields [51.14ms]
+(pass) timings ride every search and query response > the search.mcp_keyword_only path carries the fields [17.44ms]
+(pass) critical-path accounting > the parallel lexical arms stay parallel: one delay of lexical time, both arms overlapped [350.41ms]
+(pass) critical-path accounting > the query embed runs alongside the lexical arms: one delay of wall time, not two [346.31ms]
+[gbrain] searchKeyword arm failed (fail-open, keyword candidates skipped): provider_error
+(pass) critical-path accounting > degraded stamps keep the sequential order when the vector side fails first [116.88ms]
+(pass) critical-path accounting > an alias fan-out's keyword search is booked under alias_fanout, outside lexical and the arms [340.63ms]
+(pass) critical-path accounting > timings stay out of MCP content blocks, omit by default on lean MCP, and ride _meta.retrieval with include_meta: true [261.36ms]
+
+test/search/saved-facts-probe.test.ts:
+  Setting up brain schema (v350)...
+(pass) saved-fact match probe > the probe reads only the facts table; the scan keeps the page-eligibility filters [156.25ms]
+(pass) saved-fact match probe > without a CJK word the scan can use idx_facts_fts [5269.74ms]
+(pass) saved-fact match probe > a remote caller still gets only the fact whose provenance page it may read [150.67ms]
+(pass) saved-fact match probe > a local caller sees the private-sourced fact; the quarantined page still hides its fact [61.34ms]
+(pass) saved-fact match probe > when only ineligible facts exist, the match is empty [132.06ms]
+
+ 280 pass
+ 0 fail
+ 3545 expect() calls
+Ran 280 tests across 18 files. [173.49s]

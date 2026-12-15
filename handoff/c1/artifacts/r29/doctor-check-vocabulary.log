@@ -1,0 +1,12 @@
+bun test v1.4.4 (38afee6c8)
+
+test/c1-carry-doctor-check-vocabulary.test.ts:
+(pass) C1 carry: engine_db_checks is not a doctor check name > the registry lists the note where the run reports it, but the --only and ops vocabularies do not [0.64ms]
+(pass) C1 carry: engine_db_checks is not a doctor check name > MCP run_doctor: an unknown name refuses without listing the note, and the note itself is unknown [0.95ms]
+(pass) C1 carry: engine_db_checks is not a doctor check name > a PGLite brain: --only engine_db_checks refuses as master does, and a budget-expired ops run names no note [4618.24ms]
+(pass) C1 carry: engine_db_checks is not a doctor check name > a Rust brain: no full-report entry manufactures engine_db_checks [3265.00ms]
+
+ 4 pass
+ 0 fail
+ 15 expect() calls
+Ran 4 tests across 1 file. [8.58s]

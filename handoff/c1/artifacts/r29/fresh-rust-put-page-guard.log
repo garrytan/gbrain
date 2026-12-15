@@ -1,0 +1,11 @@
+bun test v1.4.4 (38afee6c8)
+
+test/c1-carry-fresh-rust-put-page-guard.test.ts:
+(pass) C1 carry: put_page on a fresh Rust brain runs the large-page guard as on db-only PGLite > a forced put_page without expected_revision answers revision_required, byte-identical to db-only PGLite [0.58ms]
+(pass) C1 carry: put_page on a fresh Rust brain runs the large-page guard as on db-only PGLite > a put_page under half the stored body answers page_shrink_refused, byte-identical to db-only PGLite [0.14ms]
+(pass) C1 carry: put_page on a fresh Rust brain runs the large-page guard as on db-only PGLite > nothing was written on either shape: the stored page keeps its size [117.66ms]
+
+ 3 pass
+ 0 fail
+ 7 expect() calls
+Ran 3 tests across 1 file. [6.35s]

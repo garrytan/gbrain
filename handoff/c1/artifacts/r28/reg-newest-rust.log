@@ -1,0 +1,47 @@
+=== rust test/engine-parity/newest-facts-direct.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/newest-facts-direct.test.ts:
+  Setting up brain schema (v350)...
+(pass) newest entity facts filter source and slug and sort effective dates [154.51ms]
+(pass) newest entity facts exclude expired rows and absent sources or entity lists [101.98ms]
+[pglite arm] test/engine-parity/newest-facts-direct.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/newest-facts-direct.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 0 fail
+ 18 expect() calls
+Ran 2 tests across 1 file. [2.47s]
+=== rust test/engine-parity/c1-carry-saved-facts.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-saved-facts.test.ts:
+  Setting up brain schema (v350)...
+(pass) C1 carry: saved facts match > a dated correction moves the fact it corrects below it on every arm [201.28ms]
+(pass) C1 carry: saved facts match > a correction saved undated corrects an older dated fact on every arm [123.49ms]
+(pass) C1 carry: saved facts match > an undated fact ranks by when it was saved, between dated ones, on every arm [118.51ms]
+(pass) C1 carry: saved facts match > saved facts caller preserves mixed microsecond ordering on every arm [109.28ms]
+(pass) the Rust arm compares every case of this file, refusing none [0.16ms]
+[pglite arm] test/engine-parity/c1-carry-saved-facts.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-saved-facts.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 0 fail
+ 45 expect() calls
+Ran 5 tests across 1 file. [2.73s]
+=== rust test/engine-parity/c1-carry-saved-facts-world-only.test.ts
+bun test v1.4.5 (a7733435c)
+
+test/engine-parity/c1-carry-saved-facts-world-only.test.ts:
+  Setting up brain schema (v350)...
+(pass) a remote world-only match reads world facts only for a caller with no grant on the queried sources [290.24ms]
+(pass) a remote caller's saved-facts block holds the world fact and never the private one [140.11ms]
+(pass) a grant naming a queried source widens the match on SQL and is refused by name on Rust [148.81ms]
+(pass) the Rust arm compares the world-only cases and refuses only the grant-widened one [0.18ms]
+[pglite arm] test/engine-parity/c1-carry-saved-facts-world-only.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-carry-saved-facts-world-only.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 0 fail
+ 28 expect() calls
+Ran 4 tests across 1 file. [2.79s]

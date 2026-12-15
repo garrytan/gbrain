@@ -1,0 +1,12 @@
+$ bun scripts/check-postgres-lane-coverage.ts
+FAIL [postgres_arm_list_invalid]: test/postgres-unit-arms.txt:211: test/engine-parity/c1-carry-mention-coverage.test.ts is out of sorted order (insert it after the last path that sorts before it)
+  Why: unit-postgres-arms and the race hunt read every row; a bad row drops or duplicates an arm.
+  Fix: correct that line of test/postgres-unit-arms.txt
+  Docs: docs/TESTING.md#postgres-arm-lanes
+FAIL [postgres_arm_list_invalid]: test/postgres-unit-arms.txt:212: test/engine-parity/c1-carry-entity-card-rows.test.ts is out of sorted order (insert it after the last path that sorts before it)
+  Why: unit-postgres-arms and the race hunt read every row; a bad row drops or duplicates an arm.
+  Fix: correct that line of test/postgres-unit-arms.txt
+  Docs: docs/TESTING.md#postgres-arm-lanes
+
+2 Postgres-arm lane problem(s).
+error: script "check:postgres-lanes" exited with code 1

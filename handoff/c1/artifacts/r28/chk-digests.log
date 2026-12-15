@@ -1,0 +1,1 @@
+src/shadow/adapter-digests.generated.ts is stale (an adapter file changed). Run: bun scripts/build-adapter-digests.ts

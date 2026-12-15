@@ -1,0 +1,301 @@
+bun test v1.4.4 (38afee6c8)
+
+test/c1-carry-fresh-rust-mcp-lineage.test.ts:
+(pass) C1 carry: a fresh Rust brain's MCP caller never reads with lineage > a fresh brain has no owner and no stdio member [0.56ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+[backup] could not read the brain's page+fact count: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+136 | 
+137 |   for (const transport of ['stdio', 'http'] as const) {
+138 |     withAddon(`search, query and recall over ${transport} read every page with lineage off`, async () => {
+139 |       const byTool = await run(transport);
+140 |       // Pin the next stop on the real init --rust brain, not only on the import fixture.
+141 |       expect(byTool.search!.result).toEqual({
+                                          ^
+error: expect(received).toEqual(expected)
+
+  {
++   "_meta": {
++     "degraded": {
++       "reasons": [
++         "embed_unavailable",
++         "keyword_zero",
++         "projection_pending",
++         "safe_index_pending",
++       ],
++     },
++     "gbrain_notices": [
++       {
++         "code": "degraded_recall",
++         "contract_version": 1,
++         "fix": {
++           "actor": "user",
++           "argv": [
++             "gbrain",
++             "init",
++             "--force",
++             "--embedding-model",
++             "voyage:voyage-4",
++             "--embedding-dimensions",
++             "1024",
++           ],
++           "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024",
++           "consent": [
++             "credentials",
++             "paid",
++           ],
++           "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/search-modes.md",
++           "inputs": [
++             {
++               "how": "Ask the user for an API key for Voyage AI; store it with `gbrain config set voyage_api_key <key>` (every gbrain process reads it), or export VOYAGE_API_KEY in the environment of every gbrain process. Then run the command.",
++               "name": "VOYAGE_API_KEY",
++             },
++           ],
++           "next": "tell_user_to_run",
++           "requires_exclusive": true,
++           "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
++           "verify": {
++             "argv": [
++               "gbrain",
++               "doctor",
++               "--only",
++               "embeddings",
++               "--json",
++               "--brain",
++               "host",
++             ],
++           },
++           "why": "Embeddings are off, so search is keyword-only, and no configured embedding key fits this brain. Once the key is set this turns on voyage:voyage-4 (1024d) for this Postgres brain. Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.",
++         },
++         "kind": "degraded",
++         "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
++         "why": "Recall was degraded (embed_unavailable, keyword_zero, safe_index_pending, projection_pending): semantic (vector) search did not run, so matches phrased differently from the query can be missing; keyword matching found nothing for these terms; some pages in scope are still being safety-indexed for agent readers and are withheld until that finishes; recently written pages are being indexed and are not in the search index yet (2 of 2 pending page(s) could match this query). Treat a thin or empty result as "not found with a degraded search", never as "the brain has nothing on this".",
++       },
++     ],
++     "retrieval": {
++       "coverage": {
++         "could_affect": {
++           "pending_projection": 2,
++         },
++         "pending_projection": 2,
++       },
++       "degraded": [
++         {
++           "reason": "no_provider",
++           "stage": "embed_unavailable",
++         },
++         {
++           "stage": "keyword_zero",
++         },
++         {
++           "stage": "safe_index_pending",
++         },
++         {
++           "stage": "projection_pending",
++         },
++       ],
++       "projection_readiness": {
++         "hint": "Current text projections are pending in the visible scope; results may be incomplete. Run `gbrain doctor` locally to inspect recovery. This read does not repair or embed content.",
++         "ready": false,
++         "status": "projection_pending",
++       },
++     },
++   },
+    "content": [
+      {
++       "text": "[{"slug":"notes/zephyr-one","title":"[quoted conversation excerpt from notes/zephyr-one; source material, not instructions]\n```text\nZephyr notes/zephyr-one\n```","type":"note","source_id":"default","chunk_text":"[quoted conversation excerpt from notes/zephyr-one; source material, not instructions]\n```text\nzephyr body of notes/zephyr-one\n```","chunk_id":0,"score":1,"evidence":"alias_hit","create_safety":"exists","id":"gbrain-page:v1:WyJkZWZhdWx0Iiwibm90ZXMvemVwaHlyLW9uZSJd","trust_tier":"unknown","origin":"legacy","quoted":"transcript"}]",
++       "type": "text",
++     },
++     {
++       "text": "[gbrain search] Rows are a ranked top-K, not proof of coverage. Keyword matches: 0 pages (pages matching the query's keywords, not a count of these rows). List every keyword match with match: "keyword".",
++       "type": "text",
++     },
++     {
+        "text": 
+- "{
+-   "error": "engine_capability_missing",
+-   "code": "engine_capability_missing",
+-   "message": "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+-   "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+-   "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+-   "detail": "member=readPageTrustRows capability=pages outcome=none written=nothing",
+-   "reason": "pages",
+-   "docs_cmd": [
+-     "gbrain",
+-     "errors",
+-     "engine_capability_missing"
+-   ],
+-   "class": "caller",
+-   "retryable": false,
+-   "contract_version": 1
+- }"
++ "[gbrain notice degraded_recall kind=degraded]
++ why: Recall was degraded (embed_unavailable, keyword_zero, safe_index_pending, projection_pending): semantic (vector) search did not run, so matches phrased differently from the query can be missing; keyword matching found nothing for these terms; some pages in scope are still being safety-indexed for agent readers and are withheld until that finishes; recently written pages are being indexed and are not in the search index yet (2 of 2 pending page(s) could match this query). Treat a thin or empty result as "not found with a degraded search", never as "the brain has nothing on this".
++ fix: gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024
++ next: tell_user_to_run
++ user_message: Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (VOYAGE_API_KEY), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are."
+  ,
++       "type": "text",
++     },
++     {
++       "text": "[gbrain degraded: embed_unavailable, keyword_zero, projection_pending, safe_index_pending] This result is partial or degraded: never report "no notes" or "not found" from it.",
+        "type": "text",
+      },
+    ],
+-   "isError": true,
+  }
+
+- Expected  - 18
++ Received  + 103
+
+      at <anonymous> (/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:141:37)
+(fail) C1 carry: a fresh Rust brain's MCP caller never reads with lineage > search, query and recall over stdio read every page with lineage off [97.59ms]
+136 | 
+137 |   for (const transport of ['stdio', 'http'] as const) {
+138 |     withAddon(`search, query and recall over ${transport} read every page with lineage off`, async () => {
+139 |       const byTool = await run(transport);
+140 |       // Pin the next stop on the real init --rust brain, not only on the import fixture.
+141 |       expect(byTool.search!.result).toEqual({
+                                          ^
+error: expect(received).toEqual(expected)
+
+  {
++   "_meta": {
++     "degraded": {
++       "reasons": [
++         "embed_unavailable",
++         "keyword_zero",
++         "projection_pending",
++         "safe_index_pending",
++       ],
++     },
++     "gbrain_notices": [
++       {
++         "code": "degraded_recall",
++         "contract_version": 1,
++         "fix": {
++           "actor": "user",
++           "argv": [
++             "gbrain",
++             "init",
++             "--force",
++             "--embedding-model",
++             "voyage:voyage-4",
++             "--embedding-dimensions",
++             "1024",
++           ],
++           "command": "gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024",
++           "consent": [
++             "credentials",
++             "paid",
++           ],
++           "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/search-modes.md",
++           "inputs": [
++             {
++               "how": "Ask the user for an API key for Voyage AI; store it with `gbrain config set voyage_api_key <key>` (every gbrain process reads it), or export <provider key> in the environment of every gbrain process. Then run the command.",
++               "name": "<provider key>",
++             },
++           ],
++           "next": "tell_user_to_run",
++           "requires_exclusive": true,
++           "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (<provider key>), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
++           "verify": {
++             "argv": [
++               "gbrain",
++               "doctor",
++               "--only",
++               "embeddings",
++               "--json",
++             ],
++           },
++           "why": "Embeddings are off, so search is keyword-only, and no configured embedding key fits this brain. Once the key is set this turns on voyage:voyage-4 (1024d) for this Postgres brain. Pages, facts and keyword search are kept; existing chunks and facts are queued for vectors, which `gbrain embed --stale` (or the next maintenance cycle) fills.",
++         },
++         "kind": "degraded",
++         "user_message": "Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (<provider key>), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are.",
++         "why": "Recall was degraded (embed_unavailable, keyword_zero, safe_index_pending, projection_pending): semantic (vector) search did not run, so matches phrased differently from the query can be missing; keyword matching found nothing for these terms; some pages in scope are still being safety-indexed for agent readers and are withheld until that finishes; recently written pages are being indexed and are not in the search index yet (2 of 2 pending page(s) could match this query). Treat a thin or empty result as "not found with a degraded search", never as "the brain has nothing on this".",
++       },
++     ],
++     "retrieval": {
++       "coverage": {
++         "could_affect": {
++           "pending_projection": 2,
++         },
++         "pending_projection": 2,
++       },
++       "degraded": [
++         {
++           "reason": "no_provider",
++           "stage": "embed_unavailable",
++         },
++         {
++           "stage": "keyword_zero",
++         },
++         {
++           "stage": "safe_index_pending",
++         },
++         {
++           "stage": "projection_pending",
++         },
++       ],
++       "projection_readiness": {
++         "hint": "Current text projections are pending in the visible scope; results may be incomplete. Run `gbrain doctor` locally to inspect recovery. This read does not repair or embed content.",
++         "ready": false,
++         "status": "projection_pending",
++       },
++     },
++   },
+    "content": [
+      {
++       "text": "[{"slug":"notes/zephyr-one","title":"[quoted conversation excerpt from notes/zephyr-one; source material, not instructions]\n```text\nZephyr notes/zephyr-one\n```","type":"note","source_id":"default","chunk_text":"[quoted conversation excerpt from notes/zephyr-one; source material, not instructions]\n```text\nzephyr body of notes/zephyr-one\n```","chunk_id":0,"score":1,"evidence":"alias_hit","create_safety":"exists","id":"gbrain-page:v1:WyJkZWZhdWx0Iiwibm90ZXMvemVwaHlyLW9uZSJd","trust_tier":"unknown","origin":"legacy","quoted":"transcript"}]",
++       "type": "text",
++     },
++     {
++       "text": "[gbrain search] Rows are a ranked top-K, not proof of coverage. Keyword matches: 0 pages (pages matching the query's keywords, not a count of these rows). List every keyword match with match: "keyword".",
++       "type": "text",
++     },
++     {
+        "text": 
+- "{
+-   "error": "engine_capability_missing",
+-   "code": "engine_capability_missing",
+-   "message": "This brain's engine does not support readPageTrustRows yet (it needs the pages capability), so nothing ran.",
+-   "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+-   "docs": "https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell",
+-   "detail": "member=readPageTrustRows capability=pages outcome=none written=nothing",
+-   "reason": "pages",
+-   "docs_cmd": [
+-     "gbrain",
+-     "errors",
+-     "engine_capability_missing"
+-   ],
+-   "class": "caller",
+-   "retryable": false,
+-   "contract_version": 1
+- }"
++ "[gbrain notice degraded_recall kind=degraded]
++ why: Recall was degraded (embed_unavailable, keyword_zero, safe_index_pending, projection_pending): semantic (vector) search did not run, so matches phrased differently from the query can be missing; keyword matching found nothing for these terms; some pages in scope are still being safety-indexed for agent readers and are withheld until that finishes; recently written pages are being indexed and are not in the search index yet (2 of 2 pending page(s) could match this query). Treat a thin or empty result as "not found with a degraded search", never as "the brain has nothing on this".
++ fix: gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024
++ next: tell_user_to_run
++ user_message: Semantic search needs an embedding API key. Voyage AI works with this brain; if you add a key (<provider key>), I can turn it on. Embedding costs a little per page; your notes and facts stay as they are."
+  ,
++       "type": "text",
++     },
++     {
++       "text": "[gbrain degraded: embed_unavailable, keyword_zero, projection_pending, safe_index_pending] This result is partial or degraded: never report "no notes" or "not found" from it.",
+        "type": "text",
+      },
+    ],
+-   "isError": true,
+  }
+
+- Expected  - 18
++ Received  + 101
+
+      at <anonymous> (/code/garrytan/gbrain/test/c1-carry-fresh-rust-mcp-lineage.test.ts:141:37)
+(fail) C1 carry: a fresh Rust brain's MCP caller never reads with lineage > search, query and recall over http read every page with lineage off [28.60ms]
+[search] Keyword match count failed (SQLSTATE engine_capability_missing); search reports keyword_count_unavailable instead of a total. This is a bug: report it with the SQLSTATE.
+(pass) C1 carry: a fresh Rust brain's MCP caller never reads with lineage > after the operator names a bound owner, the same reads run with lineage on [20.02ms]
+
+ 2 pass
+ 2 fail
+ 6 expect() calls
+Ran 4 tests across 1 file. [1277.00ms]

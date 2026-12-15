@@ -1,0 +1,20 @@
+HEAD 63be3830d3d4519a549fd4b41a8a362617d6c46f
+TREE 9ad97f2851f0e239b9ae12e6821ddb7031a290e9
+bun test v1.4.4 (38afee6c8)
+
+test/page-purge-text-sweep-parity.test.ts:
+(pass) the statements are page-purge.ts's own text [0.77ms]
+  Setting up brain schema (v350)...
+(pass) the page purge's segment-text statements on every engine > small chunks, one form: PGLite keeps every named text and deletes only loose ones [0.38ms]
+(pass) the page purge's segment-text statements on every engine > one chunk, two forms: PGLite keeps every named text and deletes only loose ones [0.09ms]
+(skip) the page purge's segment-text statements on every engine > Postgres against PGLite > small chunks, one form: postgres returns, deletes and keeps what PGLite does
+(skip) the page purge's segment-text statements on every engine > Postgres against PGLite > one chunk, two forms: postgres returns, deletes and keeps what PGLite does
+(pass) the page purge's segment-text statements on every engine > the Rust store against PGLite > small chunks, one form: rust returns, deletes and keeps what PGLite does [0.09ms]
+(pass) the page purge's segment-text statements on every engine > the Rust store against PGLite > one chunk, two forms: rust returns, deletes and keeps what PGLite does [0.05ms]
+
+ 5 pass
+ 2 skip
+ 0 fail
+ 39 expect() calls
+Ran 7 tests across 1 file. [2.64s]
+rc=0
