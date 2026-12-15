@@ -118,15 +118,18 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
     return new Map(rows.map(row => [row.slug, pageItemRow(row, origin.value !== null && row.frontmatter?.[origin.field] === origin.value
       && row.frontmatter?.imported_from == null)]));
   },
-  async prepareItems(db, key, items, context) {
+  async prepareItems(db, key, items, context, opts) {
     const origin = originOf(key, context);
+    const taint = items.length
+      ? await deriveTrust(db, origin.field === 'source_slug' && origin.value ? [{ table: 'pages', sourceId: key.sourceId, slug: origin.value }] : [], { channel: 'derive:atoms' })
+      : null;
     let changed = false;
     const out: ProposedItem[] = [];
     for (const item of items) {
       const existing = await db.readPageSnapshot(item.key, { sourceId: key.sourceId, includeDeleted: true });
       if (existing) {
         assertAtomTargetWritable(item.key, existing.page, origin);
-        const guardedPrivate = await isOwnerPrivacyGuardedAtom(db, key.sourceId, existing.page);
+        const guardedPrivate = await isOwnerPrivacyGuardedAtom(db, key.sourceId, existing.page, taint!.trust, { managed: opts?.managed === true });
         const content = preserveAtomMarkdownMetadata(item.content, existing.page.frontmatter, { guardedPrivate });
         if (content !== item.content) {
           changed = true;
@@ -149,7 +152,7 @@ export const atomGenerationAdapter: GenerationAdapter<AtomGenerationContext> = {
       const existing = await tx.readPageSnapshot(item.key, { sourceId: key.sourceId, includeDeleted: true });
       if (existing) assertAtomTargetWritable(item.key, existing.page, origin);
       const content = isPreservableExistingAtom(existing)
-        ? preserveAtomMarkdownMetadata(item.content, existing!.page.frontmatter, { guardedPrivate: await isOwnerPrivacyGuardedAtom(tx, key.sourceId, existing!.page) })
+        ? preserveAtomMarkdownMetadata(item.content, existing!.page.frontmatter, { guardedPrivate: await isOwnerPrivacyGuardedAtom(tx, key.sourceId, existing!.page, taint.trust) })
         : item.content;
       await importPageItem(tx, key.sourceId, item.key, content, { writeGate: derivedGateInput(taint.trust),
         ...(context?.embed ? { noEmbed: false, onPostCommitEmbedding: complete => { context.postCommit?.push(complete); } } : {}) });

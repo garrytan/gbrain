@@ -59,7 +59,7 @@ export interface GenerationAdapter<C = unknown> {
   /** Of these unrecorded owned rows, the keys whose retained producer evidence shows them unedited at their identity. */
   legacyEvidence(engine: BrainEngine, key: GenerationKey, rows: readonly ItemRow[]): Promise<Set<string>>;
   /** Optionally validates and preserves proposed items against stored rows before planning and hashing. */
-  prepareItems?(db: BrainEngine, key: GenerationKey, items: readonly ProposedItem[], context?: C): Promise<readonly ProposedItem[]>;
+  prepareItems?(db: BrainEngine, key: GenerationKey, items: readonly ProposedItem[], context?: C, opts?: { managed?: boolean }): Promise<readonly ProposedItem[]>;
   /** Writes new and changed items inside the activation transaction. */
   publishItems(tx: BrainEngine, key: GenerationKey, items: readonly ProposedItem[], context: C | undefined): Promise<void>;
   /** Marks the generation's items complete (an atom's `source_hash` flip); skipped for a partial generation. */

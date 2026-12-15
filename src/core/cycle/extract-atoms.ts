@@ -70,6 +70,7 @@ import { derivedWriteThrough, reportDerivedWriteThrough } from './derived-write-
 import { emptySessionSourceRouting, keepSessionSourceTranscripts, withSessionSourceRouting } from './synthesize-source-routing.ts';
 import { serializeMarkdown } from '../markdown.ts';
 import { buildExtractedAtomFrontmatter, extractorOwnedAtomSql, isExtractorOwnedAtom, isUserDeletedTombstone } from '../persistence/atom-preservation.ts';
+import { deriveTrust } from '../trust/taint.ts';
 import { DEFAULT_EXTRACT_MAX_INPUT_CHARS, extractAtomsInput, inputTruncatedLine, recordPartialDisposition, releasePartialDispositions, resolveExtractAtomsInputCap, stampTranscriptTombstone, type ExtractAtomsInput, type ExtractAtomsItem } from './extract-atoms-input.ts';
 import { commitExtractionPlan, readPageWatermark } from '../extraction-watermark.ts';
 import { claudeCliSelfSessionIds } from '../ai/providers/claude-cli-scratch.ts';
@@ -1204,6 +1205,9 @@ export async function runPhaseExtractAtoms(
         // pages, so there is no from-endpoint to link.
         const provenanceLinks: LinkBatchInput[] = [];
         const undatedDate = sourcePage?.created_at ? utcDate(new Date(sourcePage.created_at)) : 'undated';
+        const originTrust = atoms.length
+          ? (await deriveTrust(engine, item.kind === 'page' ? [{ table: 'pages', sourceId, slug: item.slug }] : [], { channel: 'derive:atoms' })).trust
+          : undefined;
         for (const atom of atoms) {
           const srcRef = item.kind === 'transcript' ? item.filePath : item.slug;
           const slug =
@@ -1253,7 +1257,7 @@ export async function runPhaseExtractAtoms(
           // survives the round-trip. sourceId stays threaded (v0.41.2.1 D9 #1)
           // so atoms still land in the source they were discovered from.
           const atomFrontmatter = await buildExtractedAtomFrontmatter(engine, sourceId, slug, {
-            atom, originFrontmatter, contentDate, hash16, visibility, managed: Boolean(origin), quoteFields,
+            atom, originFrontmatter, contentDate, hash16, visibility, managed: Boolean(origin), quoteFields, writeTrust: originTrust,
           });
           const md = serializeMarkdown(atomFrontmatter, atom.body, '', { type: 'atom', title: atom.title, tags: [] });
           if (managed) managedAtoms.push({ slug, content: md, links: [] });

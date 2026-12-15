@@ -96,7 +96,7 @@ export async function planManagedGeneration<C>(engine: BrainEngine, adapter: Gen
   const initialSetHash = requestSetHash(planned);
   const stopped = await exhaustedHold(engine, planned as PublishRequest<unknown>, config, initialSetHash);
   if (stopped?.state === 'held') return { kind: 'held', outcome: stopped };
-  const { input, rows, plan, proposal } = await planPublication(engine, adapter, planned, config, live);
+  const { input, rows, plan, proposal } = await planPublication(engine, adapter, planned, config, live, [], { managed: true });
   const effectivePlanned = proposal === planned.items ? planned : { ...planned, items: proposal };
   const setHash = proposal === planned.items ? initialSetHash : requestSetHash(effectivePlanned);
   if (setHash !== initialSetHash) {

@@ -230,12 +230,12 @@ export async function exhaustedHold(db: BrainEngine, request: PublishRequest<unk
 
 /** Reads the input, the items and the valve and plans the result (plan.ts); under the key lock for a publication, unlocked for a managed preview. */
 export async function planPublication<C>(db: BrainEngine, adapter: GenerationAdapter<C>, request: PublishRequest<C>, config: GenerationsConfig,
-  live: LiveGeneration | null, extraKeys: readonly string[] = [], opts: { prepared?: boolean } = {}): Promise<{ input: InputState | null; rows: Map<string, ItemRow>; plan: Plan; proposal: readonly ProposedItem[] }> {
+  live: LiveGeneration | null, extraKeys: readonly string[] = [], opts: { prepared?: boolean; managed?: boolean } = {}): Promise<{ input: InputState | null; rows: Map<string, ItemRow>; plan: Plan; proposal: readonly ProposedItem[] }> {
   const { key } = request;
   const itemKeys = [...new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? []), ...(live?.items.keys() ?? []), ...extraKeys])];
   const named = new Set([...request.items.map(item => item.key), ...(request.approved?.retire ?? [])]);
   const input = await adapter.readInput(db, key, request.context);
-  const proposal = !opts.prepared && adapter.prepareItems ? await adapter.prepareItems(db, key, request.items, request.context) : request.items;
+  const proposal = !opts.prepared && adapter.prepareItems ? await adapter.prepareItems(db, key, request.items, request.context, { managed: opts.managed }) : request.items;
   const rows = await adapter.readItems(db, key, itemKeys, request.context);
   const unrecorded = [...rows.values()].filter(row => row.owned && row.live && !live?.items.has(row.key) && !named.has(row.key));
   const evidence = unrecorded.length ? await adapter.legacyEvidence(db, key, unrecorded) : new Set<string>();

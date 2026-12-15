@@ -5,7 +5,7 @@ import { frontmatterBodyOffset, parseMarkdownHead } from '../markdown.ts';
 import { hasReaders, NOBODY, normalizeReaders } from '../access/principals.ts';
 import { PRIVACY_ALIASES, privacyAliasSql, type Visibility } from '../search/private-visibility.ts';
 import { labelGuardTier } from '../trust/page-write.ts';
-import { storedTrustTier, type WriteTrust } from '../trust/tier.ts';
+import { compareTrust, isTrustTier, storedTrustTier, type WriteTrust } from '../trust/tier.ts';
 import { DERIVED_RETIRED_BY } from './derived-retirement-hold.ts';
 
 /**
@@ -177,13 +177,15 @@ const DERIVED_ATOM_TRUST: WriteTrust = { tier: 'agent_written', origin: null };
 /**
  * True when an existing private atom carries a database-backed privacy label guard (e.g. from
  * `gbrain repair visibility`, an owner-curated `trust_tier`, or a prior `lower_page` proposal)
- * above the derived extractor tier (`agent_written`). Fast-paths without DB reads unless the
- * atom is labelled `visibility: private` and lacks frontmatter-only privacy markers.
+ * above the derivation's write tier (defaulting to `agent_written`). Fast-paths without DB reads
+ * unless the atom is labelled `visibility: private` and lacks frontmatter-only privacy markers.
  */
 export async function isOwnerPrivacyGuardedAtom(
   engine: BrainEngine,
   sourceId: string,
   page: { id: number; slug: string; frontmatter?: Record<string, unknown> | null } | null | undefined,
+  writeTrust: WriteTrust = DERIVED_ATOM_TRUST,
+  opts: { managed?: boolean } = {},
 ): Promise<boolean> {
   if (!page) return false;
   const fm = asRecord(page.frontmatter);
@@ -191,7 +193,15 @@ export async function isOwnerPrivacyGuardedAtom(
   if (vis !== 'private' || hasExplicitAtomPrivacyRestriction(fm)) return false;
   const rawStored = await engine.readStoredPageTier(sourceId, page.slug);
   if (!rawStored) return false;
-  const tier = await labelGuardTier(engine, DERIVED_ATOM_TRUST, page, storedTrustTier(rawStored));
+  const stored = storedTrustTier(rawStored);
+  // On unmanaged brains, privacyLabelGuard does not run on import; allow an unclassified
+  // unknown-tier source to declassify its own unknown-tier atom (GST-4020) unless an
+  // explicit DB label guard or prior lower_page proposal sits above the write tier.
+  if (!opts.managed && stored === 'unknown' && writeTrust.tier === 'unknown') {
+    const guard = await engine.readLabelGuardTiers(Number(page.id));
+    return [guard.owner_set, ...guard.priors].filter(isTrustTier).some(t => compareTrust(writeTrust.tier, t) < 0);
+  }
+  const tier = await labelGuardTier(engine, writeTrust, page, stored);
   return tier !== null;
 }
 
@@ -284,6 +294,7 @@ export interface SerializeExtractedAtomInput {
   visibility: Visibility;
   managed: boolean;
   quoteFields: Record<string, unknown>;
+  writeTrust?: WriteTrust;
 }
 
 /** Builds extracted atom frontmatter while preserving existing ACLs and editorial/locator metadata on upsert. */
@@ -293,7 +304,7 @@ export async function buildExtractedAtomFrontmatter(
   slug: string,
   input: SerializeExtractedAtomInput,
 ): Promise<Record<string, unknown>> {
-  const { atom, originFrontmatter, contentDate, hash16, visibility, managed, quoteFields } = input;
+  const { atom, originFrontmatter, contentDate, hash16, visibility, managed, quoteFields, writeTrust } = input;
   const frontmatter: Record<string, unknown> = {
     atom_type: atom.atom_type,
     ...originFrontmatter,
@@ -312,7 +323,7 @@ export async function buildExtractedAtomFrontmatter(
   };
   const existing = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
   if (isPreservableExistingAtom(existing)) {
-    const guardedPrivate = await isOwnerPrivacyGuardedAtom(engine, sourceId, existing!.page);
+    const guardedPrivate = await isOwnerPrivacyGuardedAtom(engine, sourceId, existing!.page, writeTrust, { managed });
     preserveAtomFrontmatter(frontmatter, existing!.page.frontmatter, { guardedPrivate });
   }
   return frontmatter;

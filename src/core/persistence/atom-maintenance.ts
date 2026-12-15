@@ -362,6 +362,9 @@ export type ManagedAtomPublication =
  */
 export async function publishManagedAtomGeneration(engine: BrainEngine, session: ManagedAtomSession, origin: AtomOrigin,
   atoms: Array<{ slug: string; content: string; links: LinkBatchInput[] }>, generation: ManagedAtomGeneration): Promise<ManagedAtomPublication> {
+  const originTrust = atoms.length
+    ? (await deriveTrust(engine, origin.kind === 'page' && origin.pageId !== null ? [{ table: 'pages', id: origin.pageId }] : [], { channel: 'derive:atoms' })).trust
+    : undefined;
   const preparedAtoms: Array<{ slug: string; content: string; links: LinkBatchInput[] }> = [];
   for (const atom of atoms) {
     const snapshot = await engine.readPageSnapshot(atom.slug, { sourceId: session.sourceId, includeDeleted: true });
@@ -373,7 +376,7 @@ export async function publishManagedAtomGeneration(engine: BrainEngine, session:
         { fix: pageFix(session.sourceId, atom.slug) });
     }
     preparedAtoms.push(isPreservableExistingAtom(snapshot)
-      ? { ...atom, content: preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter, { guardedPrivate: await isOwnerPrivacyGuardedAtom(engine, session.sourceId, snapshot!.page) }) }
+      ? { ...atom, content: preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter, { guardedPrivate: await isOwnerPrivacyGuardedAtom(engine, session.sourceId, snapshot!.page, originTrust, { managed: true }) }) }
       : atom);
   }
   const context: AtomGenerationContext = { ...generation.context, ...(origin.kind === 'transcript' ? { locator: origin.locator, verifyFile: true } : {}) };
@@ -677,6 +680,9 @@ export async function publishManagedAtoms(engine: BrainEngine, session: ManagedA
   const claim = atomClaim(session, origin);
   const key = claim.runKey;
   const advance = claim.checkpointKey ? { checkpointKey: claim.checkpointKey, expectedCheckpoint: claim.expectedCheckpoint ?? null } : {};
+  const originTrust = atoms.length
+    ? (await deriveTrust(engine, origin.kind === 'page' && origin.pageId !== null ? [{ table: 'pages', id: origin.pageId }] : [], { channel: 'derive:atoms' })).trust
+    : undefined;
   const inputs: Array<{ slug: string; pageId: number | null; intent: AtomIntent }> = [];
   for (const atom of atoms) {
     await authorizeWrite(engine, session.authority, 'put_page', atom.slug);
@@ -695,7 +701,7 @@ export async function publishManagedAtoms(engine: BrainEngine, session: ManagedA
         { fix: pageFix(session.sourceId, atom.slug) });
     }
     const content = isPreservableExistingAtom(snapshot)
-      ? preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter, { guardedPrivate: await isOwnerPrivacyGuardedAtom(engine, session.sourceId, snapshot!.page) })
+      ? preserveAtomMarkdownMetadata(atom.content, snapshot!.page.frontmatter, { guardedPrivate: await isOwnerPrivacyGuardedAtom(engine, session.sourceId, snapshot!.page, originTrust, { managed: true }) })
       : atom.content;
     inputs.push({ slug: atom.slug, pageId: target.pageId, intent: { kind: 'managed_atom_page', runKey: key, origin,
       ...advance,
@@ -946,15 +952,15 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
       `Atom slug ${row.slug} in source ${row.source_id} is held by a page atom extraction does not own; nothing was written.`,
       { fix: pageFix(row.source_id, row.slug) });
   }
+  // #5575 I2: the extractor read only the origin (a page, or a transcript file of the user's own sessions); the page write carries the declaration.
+  const derivation = await deriveTrust(engine, p.origin.kind === 'page' && p.origin.pageId !== null ? [{ table: 'pages', id: p.origin.pageId }] : [],
+    { channel: 'derive:atoms', requestId: row.id });
   const guardedBefore = isPreservableExistingAtom(existingSnapshot)
-    ? await isOwnerPrivacyGuardedAtom(engine, row.source_id, existingSnapshot!.page)
+    ? await isOwnerPrivacyGuardedAtom(engine, row.source_id, existingSnapshot!.page, derivation.trust, { managed: true })
     : false;
   const preservedContent = typeof p.content === 'string' && isPreservableExistingAtom(existingSnapshot)
     ? preserveAtomMarkdownMetadata(p.content, existingSnapshot!.page.frontmatter, { guardedPrivate: guardedBefore })
     : p.content;
-  // #5575 I2: the extractor read only the origin (a page, or a transcript file of the user's own sessions); the page write carries the declaration.
-  const derivation = await deriveTrust(engine, p.origin.kind === 'page' && p.origin.pageId !== null ? [{ table: 'pages', id: p.origin.pageId }] : [],
-    { channel: 'derive:atoms', requestId: row.id });
   const prepared = await preparePageMutation(engine, { ...row, operation: 'put_page', intent: { ...p, ...(preservedContent !== undefined ? { content: preservedContent } : {}), derivation: declareDerivation(derivation.trust, derivation.inputs) } },
     config, undefined, undefined, { allowMissingFile: true });
   return { ...prepared, trust: derivation.trust, additionalPageKeys, validate: async tx => {
@@ -966,10 +972,12 @@ export async function prepareManagedAtomMutation(engine: BrainEngine, row: Write
         `Atom slug ${row.slug} in source ${row.source_id} changed to a page atom extraction does not own; nothing was written.`,
         { fix: pageFix(row.source_id, row.slug) });
     }
+    const derivationNow = await deriveTrust(tx, p.origin.kind === 'page' && p.origin.pageId !== null ? [{ table: 'pages', id: p.origin.pageId }] : [],
+      { channel: 'derive:atoms', requestId: row.id });
     const guardedNow = isPreservableExistingAtom(liveNow)
-      ? await isOwnerPrivacyGuardedAtom(tx, row.source_id, liveNow!.page)
+      ? await isOwnerPrivacyGuardedAtom(tx, row.source_id, liveNow!.page, derivationNow.trust, { managed: true })
       : false;
-    if ((liveNow?.page.id ?? null) !== (existingSnapshot?.page.id ?? null) || (liveNow?.revision ?? null) !== (existingSnapshot?.revision ?? null) || guardedNow !== guardedBefore) {
+    if ((liveNow?.page.id ?? null) !== (existingSnapshot?.page.id ?? null) || (liveNow?.revision ?? null) !== (existingSnapshot?.revision ?? null) || guardedNow !== guardedBefore || derivationNow.trust.tier !== derivation.trust.tier) {
       throw opError('revision_conflict', 'The atom target changed during publication preparation.',
         `Atom slug ${row.slug} in source ${row.source_id} changed before publication; retrying against its current metadata.`,
         { fix: pageFix(row.source_id, row.slug) });

@@ -27,6 +27,7 @@ import { admitWrite, claimNextWrite, completeWrite } from '../src/core/persisten
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey } from '../src/core/generations/adapters/atoms.ts';
 import { extractorOwnedAtomSql, isExtractorOwnedAtom, isUserDeletedTombstone, preserveAtomFrontmatter } from '../src/core/persistence/atom-preservation.ts';
+import { DERIVED_RETIRED_BY } from '../src/core/persistence/derived-retirement-hold.ts';
 import { raisePageLabelGuard } from '../src/core/trust/page-write.ts';
 import { itemSetHash } from '../src/core/generations/publish.ts';
 import { planManagedGeneration } from '../src/core/generations/managed.ts';
@@ -49,7 +50,7 @@ const SAMPLE_SHA = 'a'.repeat(64);
 const SAMPLE_SHA_2 = 'b'.repeat(64);
 const SOURCE_BODY = 'Synthetic private note content explaining governance cadence and quarterly milestones in detail for atom extraction verification.';
 
-async function setTrustTier(engine: BrainEngine, sourceId: string, slug: string, tier: 'agent_written' | 'operator_curated'): Promise<void> {
+async function setTrustTier(engine: BrainEngine, sourceId: string, slug: string, tier: 'external_untrusted' | 'unknown' | 'agent_written' | 'operator_curated'): Promise<void> {
   await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => withTrustBackfill(tx, () => tx.executeRaw(
     'UPDATE pages SET trust_tier = $3 WHERE source_id = $1 AND slug = $2', [sourceId, slug, tier])), TEST_WRITE_ATTRIBUTION));
 }
@@ -1664,6 +1665,176 @@ for (const backend of testBackends()) {
       expect(settledCurated.state).toBe('conflict');
       expect(settledCurated.error_code).toBe('page_identity_changed');
       expect((await engine.getPage(raceSlug, { sourceId: SRC }))!.compiled_truth).toContain('Concurrently curated by owner.');
+    }), 120_000);
+
+    test('external_untrusted source preserves agent_written plain visibility:private atom across unmanaged overwrite, managed overwrite, and managed revival (atom-preservation:175)', () => withBrain(backend, async (engine) => {
+      const longSource = 'Synthetic external feed note with thorough governance details, milestones, and technical context for atom extraction verification. '.repeat(4);
+
+      // 1. Unmanaged overwrite: external_untrusted world source must not widen agent_written plain private atom (also verified via remote=true)
+      const originUnmanaged = 'meetings/2026-07-01-untrusted-source';
+      await importFromContent(engine, originUnmanaged, [
+        '---',
+        'type: meeting',
+        'title: Untrusted Feed Note',
+        'date: 2026-07-01',
+        'visibility: world',
+        '---',
+        '',
+        longSource,
+        '',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, originUnmanaged, 'external_untrusted');
+
+      const titleUnmanaged = 'Agent Written Private Atom';
+      const slugUnmanaged = deterministicSlug(titleUnmanaged, '2026-07-01', originUnmanaged);
+      await importFromContent(engine, slugUnmanaged, atomMarkdown({
+        title: titleUnmanaged,
+        sourceSlug: originUnmanaged,
+        extraFrontmatter: ['date: 2026-07-01'],
+        body: 'PRIVATE_AGENT_ATOM_CANARY_175',
+        visibility: 'private',
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, slugUnmanaged, 'agent_written');
+
+      await publishGeneration(engine, atomGenerationAdapter, {
+        key: { sourceId: SRC, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'page', slug: originUnmanaged }) },
+        items: [markdownItem(slugUnmanaged, atomMarkdown({
+          title: titleUnmanaged,
+          sourceSlug: originUnmanaged,
+          extraFrontmatter: ['date: 2026-07-01'],
+          body: 'PRIVATE_AGENT_ATOM_REEXTRACTED_175',
+          visibility: 'world',
+          extractedBy: 'extract_atoms-v0.41.2.1',
+          dreamGenerated: true,
+        }))],
+        context: { links: [] },
+      });
+
+      const afterUnmanaged = (await engine.getPage(slugUnmanaged, { sourceId: SRC }))!;
+      expect(afterUnmanaged.frontmatter?.visibility).toBe('private');
+      const canRemoteRead = await setupRemoteReaders(engine);
+      await engine.executeRaw("UPDATE access_tokens SET private_pages = 'none' WHERE name = 'reader-other'");
+      expect(await canRemoteRead('owner', slugUnmanaged, 'PRIVATE_AGENT_ATOM_REEXTRACTED_175')).toBe(true);
+      expect(await canRemoteRead('other', slugUnmanaged, 'PRIVATE_AGENT_ATOM_REEXTRACTED_175')).toBe(false);
+
+      // 2. Managed overwrite: ledger identity_hash stays in sync with live private atom with zero held privacy labels
+      const originManaged = 'meetings/2026-07-02-untrusted-managed';
+      await importFromContent(engine, originManaged, [
+        '---',
+        'type: meeting',
+        'title: Untrusted Managed Note',
+        'date: 2026-07-02',
+        'visibility: world',
+        '---',
+        '',
+        longSource,
+        '',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, originManaged, 'external_untrusted');
+
+      const titleManaged = 'Managed Agent Private Atom';
+      const slugManaged = deterministicSlug(titleManaged, '2026-07-02', originManaged);
+      await importFromContent(engine, slugManaged, atomMarkdown({
+        title: titleManaged,
+        sourceSlug: originManaged,
+        extraFrontmatter: ['date: 2026-07-02'],
+        body: 'Initial private managed atom body.',
+        visibility: 'private',
+        managed: true,
+        extractedBy: 'extract_atoms-v0.41.2.1',
+        dreamGenerated: true,
+      }), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, slugManaged, 'agent_written');
+
+      // 3. Managed revival: reviving a derived-retired agent_written plain private atom commits cleanly without generation_live_conflict
+      const originRevival = 'meetings/2026-07-03-untrusted-revival';
+      await importFromContent(engine, originRevival, [
+        '---',
+        'type: meeting',
+        'title: Untrusted Revival Note',
+        'date: 2026-07-03',
+        'visibility: world',
+        '---',
+        '',
+        longSource,
+        '',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, originRevival, 'external_untrusted');
+
+      const titleRevival = 'Revived Agent Private Atom';
+      const slugRevival = deterministicSlug(titleRevival, '2026-07-03', originRevival);
+      await importFromContent(engine, slugRevival, [
+        '---',
+        'type: atom',
+        `title: ${titleRevival}`,
+        'atom_type: insight',
+        `source_slug: ${originRevival}`,
+        'date: 2026-07-03',
+        'visibility: private',
+        'managed_extraction: true',
+        'extracted_by: extract_atoms-v0.41.2.1',
+        'dream_generated: true',
+        `retired_by: ${DERIVED_RETIRED_BY[0]}`,
+        '---',
+        '',
+        'Previously derived-retired private atom body.',
+        '',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, slugRevival, 'agent_written');
+      await engine.softDeletePages([slugRevival], { sourceId: SRC });
+
+      const managedSourcePage = (await engine.getPage(originManaged, { sourceId: SRC }))!;
+      const revivalSourcePage = (await engine.getPage(originRevival, { sourceId: SRC }))!;
+      await setupManaged(engine);
+
+      const overwritePhase = await runPhaseExtractAtoms(engine, {
+        sourceId: SRC,
+        _transcripts: [],
+        _pages: [{ slug: originManaged, content: managedSourcePage.compiled_truth, contentHash: managedSourcePage.content_hash! }],
+        _chat: makeChat([{ title: titleManaged, atom_type: 'insight', body: 'Re-extracted managed body from untrusted origin.' }]),
+      });
+      await disposePersistenceConsumer(engine);
+      expect(overwritePhase.status).toBe('ok');
+
+      const afterManaged = (await engine.getPage(slugManaged, { sourceId: SRC }))!;
+      expect(afterManaged.frontmatter?.visibility).toBe('private');
+      const liveManagedHash = pageIdentityHash({ ...afterManaged, tags: [] });
+      const managedItems = await engine.executeRaw<{ identity_hash: string }>(
+        "SELECT i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id WHERE g.source_id = $1 AND g.state = 'live' AND i.item_key = $2",
+        [SRC, slugManaged],
+      );
+      expect(managedItems[0]?.identity_hash).toBe(liveManagedHash);
+      const managedProposals = await engine.executeRaw<{ after_state: Record<string, unknown> | null }>(
+        "SELECT after_state FROM trust_proposals WHERE source_id = $1 AND target_id = $2 AND action = 'lower_page'",
+        [SRC, afterManaged.id],
+      );
+      expect(managedProposals[0]?.after_state?.labels).toBeUndefined();
+
+      const revivalPhase = await runPhaseExtractAtoms(engine, {
+        sourceId: SRC,
+        _transcripts: [],
+        _pages: [{ slug: originRevival, content: revivalSourcePage.compiled_truth, contentHash: revivalSourcePage.content_hash! }],
+        _chat: makeChat([{ title: titleRevival, atom_type: 'insight', body: 'Revived managed body from untrusted origin.' }]),
+      });
+      await disposePersistenceConsumer(engine);
+      expect(revivalPhase.status).toBe('ok');
+
+      const afterRevival = await engine.getPage(slugRevival, { sourceId: SRC });
+      expect(afterRevival).not.toBeNull();
+      expect(afterRevival!.frontmatter?.visibility).toBe('private');
+      const liveRevivalHash = pageIdentityHash({ ...afterRevival!, tags: [] });
+      const revivalItems = await engine.executeRaw<{ identity_hash: string }>(
+        "SELECT i.identity_hash FROM derived_generation_items i JOIN derived_generations g ON g.id = i.generation_id WHERE g.source_id = $1 AND g.state = 'live' AND i.item_key = $2",
+        [SRC, slugRevival],
+      );
+      expect(revivalItems[0]?.identity_hash).toBe(liveRevivalHash);
+      const revivalReqs = await engine.executeRaw<{ error_code: string | null }>(
+        'SELECT error_code FROM persistence_requests WHERE source_id = $1 AND slug = $2',
+        [SRC, slugRevival],
+      );
+      expect(revivalReqs.some(r => r.error_code === 'generation_live_conflict')).toBe(false);
     }), 120_000);
   });
 }
