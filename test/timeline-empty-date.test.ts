@@ -15,7 +15,7 @@ test('explicit empty window dates are invalid_params, not a dropped filter', asy
   await engine.putPage(slug, { type: 'note', title: 'Regatta', compiled_truth: 'Calendar' });
   await engine.addTimelineEntry(slug, { date: '2026-03-01', summary: 'Training' });
   const read = timelineOperations.find(op => op.name === 'get_timeline')!.handler;
-  const ctx = { engine, remote: false, sourceId: 'default', config: {} } as Parameters<typeof read>[0];
+  const ctx = { engine, remote: false, sourceId: 'default', config: {} } as unknown as Parameters<typeof read>[0];
   const params = { slug, since: '2026-04-03' };
   expect(await read(ctx, params)).toEqual([]);
   for (const name of ['after', 'before', 'since', 'until']) {
