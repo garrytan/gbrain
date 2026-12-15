@@ -142,3 +142,22 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 - Known unrelated: test/rust-cli-parity.serial.test.ts whoami 8 fails (embedding fix argv on Rust) also fail at bbd84298c9.
 
 ## Next rows (EMBER-c1-155 b): 2c-1 card reads (~163), 2c-3 name variants (~188), 2c-4 coverage (~75), 2c-2 referrers (~375), then 2b.
+
+## Row 2c-1 merge note (card reads; EMBER-c1-156; local carry 74d891a58b, tree 14a4157052, push held for the cap DECISION)
+- Commits on 34ff9e20dd: red a8093b820a (pglite 1/8, each `engine.<member> is not a function`), fix bb0b4fecf9, registries 74d891a58b.
+- New carry-owned files (byte copies of main 31dafce26a; delete at the part 8 / main merge and take main's homes):
+  - src/core/engine-sql/c1-entity-card-reads.ts:15-66 = main engine-sql/link-reads.ts:217-268 (countInboundLinks, EntityInboundEdgeRow, readEntityInboundEdges); :68-93 = main facts-cycle.ts:310-335 (EntityFactCountOpts, countWorldFacts). diff: 0 changed lines.
+  - src/core/rust-engine/store-members/c1-entity-card-reads.ts: main store-members/link-queries.ts:542-559, facts-cycle.ts:80-91 and alias-fanout-reads.ts:50-62 (readEntityAliasRows, identical). Difference: carry's async storePagePolicy/storePrivacyPolicy(brain, ...) + `await refuseUnmodelledLineage(brain, member, policy)` (as readEntityCardRows), and countWorldFacts wraps Number().
+  - src/core/engine-members/c1-entity-card-reads.ts (C1EntityCardReadsMembers); test/engine-parity/fact-callers.ts (byte copy).
+- entity-card.ts: assembleCard and readAka now equal main except factEntitySlugs `title: row.title` (left out on purpose). Open loops call readEntityOpenLoops; aka calls readEntityAliasRows (members.ts: raw_sql -> pages; coverage.tsv refuses:raw_sql -> serves).
+- Wiring: engine.ts, pglite/postgres facade-members (link reads on the unscoped executor, as row 2), member-access READ_MEMBERS, members.ts, owner-ipc routes.ts OWNER_IPC_REMOTE_READS (3 members). readEntityAliasRows stays local-only (confirming-reads.ts:333), so an owner-IPC remote card can still refuse on aliases.
+- Baselines: silent-read-catches assembleCard capability_refusal_swallowed row deleted (main has none).
+- Merge-tree vs part 8 3014436d18: same 112 lines as 8efa93f051 (no new conflicted file). Shared with part 8 since dfa5fca286: status.md, digests, coverage.tsv, postgres facade-members (already conflicts, as row 2), store-members/index.ts (keep both spreads), entity-card.ts (auto-merges). Journal a0b3f66058: 27 files, unchanged set.
+- Scratch S7 = local vorflux/c1-r6-scratch 93717e39a6 (tree e2049da6f7), parents S6 a8385535f5 + carry 74d891a58b. index.ts resolved by keeping both spreads; generated files regenerated. Not pushed.
+- Allowances left (c1-carry-entity-card-rows.test.ts): all four verb cases. On Rust the card still reaches raw sites in entity-variants (2c-3), mentions/coverage (2c-4) and mentions/referrers (2c-2). The allowed cases' 'unknown' and 'private' sub-calls are still not compared on Rust; they are compared again when byName/bySlug serve.
+
+## whoami (rust-cli-parity.serial, 8 cases) - not carry's
+- Cause: src/core/readiness.ts:205 RUST_EMBEDDING_UPGRADE_UNAVAILABLE / rustEnablement() from 04a27c56ab (shared base of carry, part 8 and journal; not on master). Rust gives consent [] and requires_exclusive false; PGLite gives the init --force argv.
+- carry 74d891a58b: 0/8 (readiness.ts blob 80aebc9756, last commit dd05a26921). journal c3ea888b54: same blob; its addon build failed (64 rustc errors in gbrain-napi at that head), so not run.
+- part 8 3014436d18: 8/0 (blob c2054c4a17, 270b0802af removed it). master ad5a50d13a: 8/0 (same blob, e36cf723f5).
+- Action: none on carry. At the part 8 merge, take part 8's readiness.ts; the 8 cases then pass. Part 8 owner: no action needed beyond keeping 270b0802af.
