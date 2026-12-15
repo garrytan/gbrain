@@ -226,6 +226,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           REPO: ${{ github.repository }}
@@ -270,12 +271,19 @@ jobs:
               fi
             fi
           fi
-          linux='{"target":"linux-x64-glibc","runner":"ubuntu-latest"}'
+          linux_runner='ubuntu-latest'
+          if [ "$REPO" = 'garrytan/gbrain' ] && {
+            [ "$EVENT" = push ] || [ "$EVENT" = workflow_dispatch ] \
+            || { [ "$EVENT" = pull_request ] && [ "${HEAD_REPO:-}" = 'garrytan/gbrain' ]; }
+          }; then
+            linux_runner='ubicloud-standard-8-ubuntu-2404'
+          fi
+          linux="{\"target\":\"linux-x64-glibc\",\"runner\":\"$linux_runner\"}"
           # Unverified before the first CI run: the dylib name (libgbrain_napi.dylib) and Bun
           # loading an unsigned .node with process.dlopen.
           darwin='{"target":"darwin-arm64","runner":"macos-26"}'
           if [ "$macos" = true ]; then targets="[$linux,$darwin]"; else targets="[$linux]"; fi
-          echo "scope: event=$EVENT rust=$rust macos=$macos checks=$checks"
+          echo "scope: event=$EVENT rust=$rust macos=$macos checks=$checks linux_runner=$linux_runner"
           { echo "rust=$rust"; echo "checks=$checks"; echo "targets=$targets"; } >> "$GITHUB_OUTPUT"
 
   checks:
@@ -440,8 +448,9 @@ jobs:
       # rust-toolchain.toml, build.rs, the napi crate, rust/scripts/build.ts) is a new tree id and a new build. The key
       # also holds the two build inputs outside rust/: the `rust:build` scripts in package.json, and this workflow
       # file (the Bun version, the toolchain step, any build environment), so an edit to either builds again.
-      # Pull requests read caches saved on master and on their own earlier runs. The addon job's Linux cell saves
-      # this key, after its smoke test passes.
+      # Pull requests read caches saved on master and on their own earlier runs. Both this job (for GitHub's
+      # cache backend) and the addon job's Linux cell (for Ubicloud's separate cache backend on trusted runs)
+      # save this key only after the Bun smoke test passes.
       - name: Name the built addon from the rust/ tree
         id: addonkey
         shell: bash
@@ -611,6 +620,28 @@ jobs:
             ~/.cargo/git
             rust/target
           key: ${{ steps.cachename.outputs.value }}
+      # Co-located reuse cache save: addon / linux-x64-glibc runs on Ubicloud's separate Actions cache backend
+      # for trusted runs, which ubuntu-latest cannot read. Smoke-test freshly built addons here (continue-on-error
+      # so addon remains the authoritative smoke gate) and save the reuse key to GitHub's cache only if smoke passes.
+      - name: Smoke test freshly built Linux addon before caching on GitHub cache
+        id: smokecheck
+        if: steps.addoncache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GBRAIN_RUST_ENGINE_ADDON="$PWD/rust/target/addon/gbrain_engine.linux-x64-glibc.node"
+          test -f "$GBRAIN_RUST_ENGINE_ADDON"
+          bun rust/smoke/run.ts
+      - name: Keep the addon for linux-addon runs with the same rust/ tree
+        if: steps.addoncache.outputs.cache-hit != 'true' && steps.smokecheck.outcome == 'success'
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ steps.addonkey.outputs.value }}
 
   # Event parity (docs/TESTING.md#event-parity): the scope job picks the cells (named exception in
   # the header); the schedule runs only `checks`. macOS minutes cost more than Linux.
@@ -621,7 +652,10 @@ jobs:
     name: Addon and Bun smoke / ${{ matrix.target }}
     needs: [scope, linux-addon]
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' }}
-    runs-on: ${{ matrix.runner }}
+    # Trusted garrytan/gbrain runs (push, workflow_dispatch, same-repo pull_request) route linux-x64-glibc
+    # onto ubicloud-standard-8-ubuntu-2404; external fork PRs, deleted forks, fork repos and unknown events
+    # fail closed onto free ubuntu-latest. The Darwin cell stays on macos-26.
+    runs-on: ${{ matrix.target == 'darwin-arm64' && 'macos-26' || (github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest') }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1012,7 +1046,9 @@ jobs:
     name: Shadow seed and follow with the Rust addon and PGLite
     needs: linux-addon
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    # Trusted garrytan/gbrain runs use ubicloud-standard-8-ubuntu-2404; external fork PRs, deleted forks,
+    # fork repos and unknown events fail closed onto free ubuntu-latest.
+    runs-on: ${{ github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - id: checkout
@@ -1076,7 +1112,9 @@ jobs:
     name: Shadow seed and follow with the Rust addon and PostgreSQL
     needs: linux-addon
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-latest
+    # Trusted garrytan/gbrain runs use ubicloud-standard-8-ubuntu-2404; external fork PRs, deleted forks,
+    # fork repos and unknown events fail closed onto free ubuntu-latest.
+    runs-on: ${{ github.repository == 'garrytan/gbrain' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'garrytan/gbrain')) && 'ubicloud-standard-8-ubuntu-2404' || 'ubuntu-latest' }}
     timeout-minutes: 40
     services:
       postgres:
