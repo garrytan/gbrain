@@ -75,3 +75,15 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 - MCP get mask: effective_date, ingested_at, knowledge_revision, text_projection_revision differ between PGLite A and B on every get call (leg-get and 3 get_page calls), except CLI get_page ingested_at, which is null on A, B and Rust. No field is equal on A and B and different on Rust, so no named byte difference.
 - Master moved after fd183a15de: 3a346bd513 (v0.60.851.0 release, https://github.com/garrytan/gbrain/pull/11862), then 39e0f8d379 (long-prompt pricing tiers, https://github.com/garrytan/gbrain/pull/11588). Not merged into carry or the handoff.
 - Ask b table (read-only): the serving code for all 4 stops is on rust-engine/main 31dafce26a (and the dead-end part9-9.1-9.4 2116e58b24), first added 2026-11-18..23 in 4e4f533ed7, 86f7e1905c, 6998ccdaf2, 03999ee7b4, d4e27c5fb8; it is on no branch of the master line (master, part 8, part 9 85e94d0649, carry, journal). The rust/ side of each stop is already on carry, part 8, part 9 and journal: each fix is TS only.
+
+## EMBER-c1-152 row 4 merge note (carry red c15ab94ddb, fix 5b5c5174bc; base part 8 3014436d18)
+- File: src/core/rust-engine/store-members/chunk-queries.ts (last part 8 commit 6c20f712be). Part 8 holds the old body; carry's hunk in getChunkWindows:
+  - takeOptions list: `['sourceId', 'sourceIds', 'chunkSources', 'maxRows', 'excludePrivate', 'requireSafeChunks']`
+  - added: `const excludePrivate = await storePagePolicy(brain, 'getChunkWindows', options.excludePrivate, { callerReaders: true });`
+  - added: `await refuseUnmodelledLineage(brain, 'getChunkWindows', excludePrivate as StorePrivacyPolicy | undefined);`
+  - call: `brain.getChunkWindows(wire, { ...options, maxRows, excludePrivate: excludePrivate ?? null, requireSafeChunks: requiresSafeChunks(opts) })`
+  - comments: header line 2-3 and the UNREAD_SCOPE comment.
+- `git merge-tree 5b5c5174bc 3014436d18`: chunk-queries.ts merges clean; the conflict list is the same 110 lines as for d69e66ccea (no new conflict). Part 8 storePagePolicy/refuseUnmodelledLineage keep the async carry signatures (private-provenance.ts:406/:600).
+- Take carry's side. Keep main 31dafce26a's getChunkPage refusal as is (row 4 is getChunkWindows only).
+- Tests: test/engine-parity/c1-carry-chunk-windows-private.test.ts (new), search-private-fence.test.ts getChunkWindows case (now served on Rust, control page added).
+- Gates on 5b5c5174bc (tree cae3b0e897), /var/tmp/c1/d/final/: all rc=0; census 2808/5 (known 5), +2 Rust page-purge cases run separately: 2/0; Rule409 absence 2/0, reachable pg17 2/0, pg16 2/0. Scratch S4 = local vorflux/c1-r4-scratch 57d5d94809 (tree 98109fe318) = merge of S2 9f77fb2d58 + carry 5b5c5174bc, addon-p8j. Local only.
