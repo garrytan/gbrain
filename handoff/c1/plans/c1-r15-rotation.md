@@ -61,3 +61,11 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 - delta .dropped_count 5 (PGLite) vs 6 (Rust); get_page of the conformance entity differs (chars, compiled_truth) after the failed forget.
 - test/part7-exact21-caller-output-capture.test.ts 15/1 on S2: S2's facts/write-single.ts:304 expireSuperseded is part 8/master's (Promise<boolean>) with no maintenanceTransaction linkSupersededFact; journal 882832852e's version has it. Named merge item.
 - test/pregate-allowlist-cache-keys.test.ts 65/0; test/part7b-74-b-callers.test.ts 16/0.
+- Census on S2 (clean tree, addon-p8j): 2815 pass / 17 fail / 53 skip / 47 todo, rc=123, log /var/tmp/c1/i/s2-census.log. +2 Rust page-purge cases run separately: 2/0 (/var/tmp/c1/i/s2-purge-rust.log, GBRAIN_TEST_RUST_ARM=1). Of the known 5 only write-attribution-legacy fails (canonical-projections 5->8, memory-prepare 1->2). Merge items from the other 16:
+  - S2 MERGE DEFECT: src/core/engine-sql/facts-recall.ts:163 has journal/carry's `SELECT DISTINCT f.source_id, f.entity_slug` with part 8's `ORDER BY ... COLLATE "C"` (master fd183a15de:54 and part 8 :152 select with COLLATE "C"). PGLite: "for SELECT DISTINCT, ORDER BY expressions must appear in select list" -> recall facts_read_failed. Fails fix-wave-5-integration #5731, operations-source-isolation-matrix ISOLATED memory_recall, remote-privacy-sweep memory_recall [scalar]/[federated]. Fix in the real merge: COLLATE "C" on both select columns, keep includeEnded. The c1bar run did not hit it.
+  - part7-exact21 expireSuperseded/linkSupersededFact (above).
+  - auto-link-targeted-probe-2544: source-scoped publication probes 0, expected 1.
+  - canonical-writer-inventory: engine-sql/facts-trust.ts 10 write refs, ceiling 9.
+  - persistence-consumer-idle (JOURNAL): first full tick 9 statements, expected 10.
+  - scripts/sql-move-check x7: wanted-links (2), takes (2), timeline (2) copies not byte-equal to origin, + the one-character-change case.
+  - test-reads-source-smell: journal-owned test/engine-parity/c1-take-match.test.ts:74 and c1-brain-maturity.test.ts:47,51 need test-reads-source-ok tags.
