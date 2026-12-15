@@ -190,6 +190,7 @@ export function structuralAtomRefusal(error: unknown): string | null {
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 export interface ExtractAtomsDrainResult {
+  gnosis?: ReturnType<typeof import('../gnosis/status.ts').maintenanceSummary>;
   phase: 'extract_atoms';
   /**
    * issue #3218: 'provider_failure' when any batch reported `providerFailure`
@@ -534,6 +535,14 @@ export async function runExtractAtomsDrainForSource(
   const { MaintenanceWriteWait } = await import('../persistence/maintenance-wait.ts');
 
   const extractionSourceId = opts.sourceId ?? 'default';
+  const { atomProfile } = await import('./atom-profile.ts');
+  const marker = await atomProfile(engine, extractionSourceId);
+  if (marker != null) {
+    const { inactiveReason, maintenanceSummary } = await import('../gnosis/status.ts');
+    const gnosis = maintenanceSummary(await inactiveReason(engine, extractionSourceId, marker), extractionSourceId, crypto.randomUUID());
+    return { phase: 'extract_atoms', status: 'ok', stopped: 'no_progress', extracted: 0, skipped: 0, remaining: 0,
+      batches: 0, failure_count: 0, failures: [], omitted_failure_count: 0, last_error: gnosis.why, gnosis };
+  }
   const lockId = cycleLockIdFor(opts.sourceId);
   // #5856/#5854: one call is one attempt; its batches share one BudgetTracker
   // (the per-run cap holds for the whole attempt) and one publish wait.

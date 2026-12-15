@@ -166,6 +166,7 @@ describe('PGLiteEngine#applyForwardReferenceBootstrap', () => {
         -- The v283 folder-rule stamp trigger fires on UPDATE OF source_id; a
         -- pre-v0.18 brain predates it too (v283 recreates it).
         DROP TRIGGER IF EXISTS pages_access_stamp_folder_rules ON pages;
+        DROP TRIGGER IF EXISTS gnosis_track_origin ON pages;
         ALTER TABLE pages DROP COLUMN IF EXISTS source_id;
         DROP TABLE IF EXISTS sources CASCADE;
       `);
@@ -226,6 +227,7 @@ describe('PGLiteEngine#applyForwardReferenceBootstrap', () => {
         -- The v283 folder-rule stamp trigger fires on UPDATE OF source_id; a
         -- pre-v0.18 brain predates it too (v283 recreates it).
         DROP TRIGGER IF EXISTS pages_access_stamp_folder_rules ON pages;
+        DROP TRIGGER IF EXISTS gnosis_track_origin ON pages;
         ALTER TABLE pages DROP COLUMN IF EXISTS source_id;
         DROP TABLE IF EXISTS sources CASCADE;
         ALTER TABLE links DROP CONSTRAINT IF EXISTS links_resolution_type_check;

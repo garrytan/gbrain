@@ -179,6 +179,58 @@
       "git_canonical_brain.git_canonical_brain_pkey": "p PRIMARY KEY (singleton)",
       "git_canonical_brain.git_canonical_brain_singleton_check": "c CHECK ((singleton = 1))",
       "git_canonical_brain.git_canonical_brain_strict_sources_check": "c CHECK ((strict_sources >= 0))",
+      "gnosis_actions.gnosis_actions_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE",
+      "gnosis_actions.gnosis_actions_pkey": "p PRIMARY KEY (actor, request_id)",
+      "gnosis_actions.gnosis_actions_work_id_fkey": "f FOREIGN KEY (work_id) REFERENCES gnosis_work(id) ON DELETE CASCADE",
+      "gnosis_annotations.gnosis_annotations_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE",
+      "gnosis_annotations.gnosis_annotations_pin_key": "u UNIQUE (pin)",
+      "gnosis_annotations.gnosis_annotations_pkey": "p PRIMARY KEY (actor, request_id)",
+      "gnosis_attempts.gnosis_attempts_input_ref_key": "u UNIQUE (input_ref)",
+      "gnosis_attempts.gnosis_attempts_pkey": "p PRIMARY KEY (work_id, stage, target)",
+      "gnosis_attempts.gnosis_attempts_stage_check": "c CHECK ((stage = ANY (ARRAY['extract'::text, 'rewrite'::text, 'rate'::text])))",
+      "gnosis_attempts.gnosis_attempts_state_check": "c CHECK ((state = ANY (ARRAY['reserved'::text, 'sent'::text, 'replied'::text, 'completed'::text, 'skipped'::text, 'failed'::text, 'unknown'::text])))",
+      "gnosis_attempts.gnosis_attempts_work_id_fkey": "f FOREIGN KEY (work_id) REFERENCES gnosis_work(id) ON DELETE CASCADE",
+      "gnosis_generation_heads.gnosis_generation_heads_idea_id_key": "u UNIQUE (idea_id)",
+      "gnosis_generation_heads.gnosis_generation_heads_incarnation_fkey": "f FOREIGN KEY (incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE",
+      "gnosis_generation_heads.gnosis_generation_heads_origin_ref_key": "u UNIQUE (origin_ref)",
+      "gnosis_generation_heads.gnosis_generation_heads_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE",
+      "gnosis_generation_heads.gnosis_generation_heads_pkey": "p PRIMARY KEY (page_id)",
+      "gnosis_grants.gnosis_grants_budget_check": "c CHECK ((budget >= 0))",
+      "gnosis_grants.gnosis_grants_check": "c CHECK (((reserved + spent) <= budget))",
+      "gnosis_grants.gnosis_grants_grant_id_key": "u UNIQUE (grant_id)",
+      "gnosis_grants.gnosis_grants_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE",
+      "gnosis_grants.gnosis_grants_pkey": "p PRIMARY KEY (page_id)",
+      "gnosis_grants.gnosis_grants_reserved_check": "c CHECK ((reserved >= 0))",
+      "gnosis_grants.gnosis_grants_spent_check": "c CHECK ((spent >= 0))",
+      "gnosis_history.gnosis_history_actor_request_id_key": "u UNIQUE (actor, request_id)",
+      "gnosis_history.gnosis_history_page_id_pin_fkey": "f FOREIGN KEY (page_id, pin) REFERENCES gnosis_previews(page_id, pin) ON DELETE CASCADE",
+      "gnosis_history.gnosis_history_pin_key": "u UNIQUE (pin)",
+      "gnosis_history.gnosis_history_pkey": "p PRIMARY KEY (page_id, generation)",
+      "gnosis_idea_policies.gnosis_idea_policies_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE",
+      "gnosis_idea_policies.gnosis_idea_policies_pkey": "p PRIMARY KEY (idea_id)",
+      "gnosis_idea_policies.gnosis_idea_policies_policy_ref_key": "u UNIQUE (policy_ref)",
+      "gnosis_previews.gnosis_previews_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE",
+      "gnosis_previews.gnosis_previews_page_id_pin_key": "u UNIQUE (page_id, pin)",
+      "gnosis_previews.gnosis_previews_pkey": "p PRIMARY KEY (pin)",
+      "gnosis_previews.gnosis_previews_work_id_fkey": "f FOREIGN KEY (work_id) REFERENCES gnosis_work(id) ON DELETE CASCADE",
+      "gnosis_profiles.gnosis_profiles_budget_check": "c CHECK (((budget >= 1) AND (budget <= 10000)))",
+      "gnosis_profiles.gnosis_profiles_capacity_check": "c CHECK (((capacity >= 1) AND (capacity <= 1000)))",
+      "gnosis_profiles.gnosis_profiles_incarnation_fkey": "f FOREIGN KEY (incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE",
+      "gnosis_profiles.gnosis_profiles_pkey": "p PRIMARY KEY (incarnation)",
+      "gnosis_scans.gnosis_scans_incarnation_fkey": "f FOREIGN KEY (incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE",
+      "gnosis_scans.gnosis_scans_pkey": "p PRIMARY KEY (profile)",
+      "gnosis_source_readers.gnosis_source_readers_incarnation_fkey": "f FOREIGN KEY (incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE",
+      "gnosis_source_readers.gnosis_source_readers_pkey": "p PRIMARY KEY (incarnation)",
+      "gnosis_span_readers.gnosis_span_readers_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE",
+      "gnosis_span_readers.gnosis_span_readers_pkey": "p PRIMARY KEY (page_id, revision, start_byte, end_byte, quote_hash)",
+      "gnosis_work.gnosis_work_check": "c CHECK ((((state = 'proposed'::text) IS NOT TRUE) OR (payload IS NOT NULL)))",
+      "gnosis_work.gnosis_work_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE",
+      "gnosis_work.gnosis_work_pkey": "p PRIMARY KEY (id)",
+      "gnosis_work.gnosis_work_retry_of_fkey": "f FOREIGN KEY (retry_of) REFERENCES gnosis_work(id) ON DELETE CASCADE",
+      "gnosis_work.gnosis_work_retry_of_key": "u UNIQUE (retry_of)",
+      "gnosis_work.gnosis_work_state_check": "c CHECK ((state = ANY (ARRAY['pending'::text, 'leased'::text, 'sent'::text, 'held'::text, 'proposed'::text, 'complete_zero'::text, 'accepted'::text, 'rejected'::text])))",
+      "gnosis_work.gnosis_work_target_fkey": "f FOREIGN KEY (target) REFERENCES gnosis_idea_policies(idea_id) ON DELETE CASCADE",
+      "gnosis_work.gnosis_work_work_key_key": "u UNIQUE (work_key)",
       "guest_marks.guest_marks_page_id_fkey": "f FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE",
       "guest_marks.guest_marks_pkey": "p PRIMARY KEY (page_id)",
       "guest_promotions.guest_promotions_guest_page_id_fkey": "f FOREIGN KEY (guest_page_id) REFERENCES pages(id) ON DELETE CASCADE",
@@ -741,6 +793,12 @@
       "gbrain_stamp_version_attribution()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=1f8fcf3492a9276c52541f6d353d6c709a123b6db4c84bb9a60d77a82fa1672f",
       "gbrain_stamp_write_attribution()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=e2dbafe65571fedcadc0441415f58fb5b5209b4c9cefa50e4855f58f0452327c",
       "gbrain_try_jsonb(input text)": "RETURNS jsonb kind=f lang=plpgsql volatility=i secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=11b96a0400158fcb3dbd84255985cd11e473688c53fff64ebf92602fceccbedf",
+      "gnosis_fence_classic()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=8ec773b5631fdd324164e1ce19c500676d45ada2f7b0fad5e4367ba994235d40",
+      "gnosis_refuse_rewrite()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=d8b2dd1bac42379b2b03022b824cf1dc22f7dd875550331a6088b8a71a8814a0",
+      "gnosis_track_grant()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=e567e212d9876e0b7aa57d414cfc8acc89284ae4ad0cf0bf090fb3d273436aa0",
+      "gnosis_track_origin()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=45e1621bf597dd04049fb04c4af9476e2cc8cffb39f01b1e5912419fc05fa548",
+      "gnosis_track_policy()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=805f1f07503bbaad179c25cba05a23c3563aef81ade9c68ceb1aaea4749bd796",
+      "gnosis_track_readers()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=056a3e291a612afb5bec007c5d0963e29ce1af1d13294e2adc154191e177f4a4",
       "notify_minion_job_change()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=17f7c36408688409c80befd0a9ef9314e597d78a195418d1b94426e3d0b662f8",
       "update_chunk_search_vector()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=3ffbe1c80104ca23fb2581cfdb67541b31769cc5af9dcd1c8b84f8c3844275f4",
       "update_page_search_vector()": "RETURNS trigger kind=f lang=plpgsql volatility=v secdef=false config=[search_path=pg_catalog, public, pg_temp] body_sha256=17f46ae9b759422e14ac02baa9cd3756687c2591b297cc941e8a6d3f7c8b1088"
@@ -957,6 +1015,45 @@
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "git_canonical_brain": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_actions": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_annotations": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_attempts": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_generation_heads": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_grants": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_history": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_idea_policies": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_previews": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_profiles": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_scans": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_source_readers": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_span_readers": [
+        "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
+      ],
+      "gnosis_work": [
         "<current_role> -> <current_role> WITH GRANT OPTION: DELETE,INSERT,REFERENCES,SELECT,TRIGGER,TRUNCATE,UPDATE"
       ],
       "guest_marks": [
@@ -1505,6 +1602,40 @@
       "files_storage_path_key": "CREATE UNIQUE INDEX files_storage_path_key ON public.files USING btree (storage_path)",
       "gbrain_cycle_locks_pkey": "CREATE UNIQUE INDEX gbrain_cycle_locks_pkey ON public.gbrain_cycle_locks USING btree (id)",
       "git_canonical_brain_pkey": "CREATE UNIQUE INDEX git_canonical_brain_pkey ON public.git_canonical_brain USING btree (singleton)",
+      "gnosis_actions_page": "CREATE INDEX gnosis_actions_page ON public.gnosis_actions USING btree (page_id)",
+      "gnosis_actions_pkey": "CREATE UNIQUE INDEX gnosis_actions_pkey ON public.gnosis_actions USING btree (actor, request_id)",
+      "gnosis_actions_work": "CREATE INDEX gnosis_actions_work ON public.gnosis_actions USING btree (work_id)",
+      "gnosis_annotations_page": "CREATE INDEX gnosis_annotations_page ON public.gnosis_annotations USING btree (page_id)",
+      "gnosis_annotations_pin_key": "CREATE UNIQUE INDEX gnosis_annotations_pin_key ON public.gnosis_annotations USING btree (pin)",
+      "gnosis_annotations_pkey": "CREATE UNIQUE INDEX gnosis_annotations_pkey ON public.gnosis_annotations USING btree (actor, request_id)",
+      "gnosis_attempts_input_ref_key": "CREATE UNIQUE INDEX gnosis_attempts_input_ref_key ON public.gnosis_attempts USING btree (input_ref)",
+      "gnosis_attempts_pkey": "CREATE UNIQUE INDEX gnosis_attempts_pkey ON public.gnosis_attempts USING btree (work_id, stage, target)",
+      "gnosis_generation_heads_idea_id_key": "CREATE UNIQUE INDEX gnosis_generation_heads_idea_id_key ON public.gnosis_generation_heads USING btree (idea_id)",
+      "gnosis_generation_heads_incarnation": "CREATE INDEX gnosis_generation_heads_incarnation ON public.gnosis_generation_heads USING btree (incarnation)",
+      "gnosis_generation_heads_origin_ref_key": "CREATE UNIQUE INDEX gnosis_generation_heads_origin_ref_key ON public.gnosis_generation_heads USING btree (origin_ref)",
+      "gnosis_generation_heads_pkey": "CREATE UNIQUE INDEX gnosis_generation_heads_pkey ON public.gnosis_generation_heads USING btree (page_id)",
+      "gnosis_grants_grant_id_key": "CREATE UNIQUE INDEX gnosis_grants_grant_id_key ON public.gnosis_grants USING btree (grant_id)",
+      "gnosis_grants_pkey": "CREATE UNIQUE INDEX gnosis_grants_pkey ON public.gnosis_grants USING btree (page_id)",
+      "gnosis_history_actor_request_id_key": "CREATE UNIQUE INDEX gnosis_history_actor_request_id_key ON public.gnosis_history USING btree (actor, request_id)",
+      "gnosis_history_pin_key": "CREATE UNIQUE INDEX gnosis_history_pin_key ON public.gnosis_history USING btree (pin)",
+      "gnosis_history_pkey": "CREATE UNIQUE INDEX gnosis_history_pkey ON public.gnosis_history USING btree (page_id, generation)",
+      "gnosis_idea_policies_page": "CREATE INDEX gnosis_idea_policies_page ON public.gnosis_idea_policies USING btree (page_id)",
+      "gnosis_idea_policies_pkey": "CREATE UNIQUE INDEX gnosis_idea_policies_pkey ON public.gnosis_idea_policies USING btree (idea_id)",
+      "gnosis_idea_policies_policy_ref_key": "CREATE UNIQUE INDEX gnosis_idea_policies_policy_ref_key ON public.gnosis_idea_policies USING btree (policy_ref)",
+      "gnosis_previews_page_id_pin_key": "CREATE UNIQUE INDEX gnosis_previews_page_id_pin_key ON public.gnosis_previews USING btree (page_id, pin)",
+      "gnosis_previews_pkey": "CREATE UNIQUE INDEX gnosis_previews_pkey ON public.gnosis_previews USING btree (pin)",
+      "gnosis_previews_work": "CREATE INDEX gnosis_previews_work ON public.gnosis_previews USING btree (work_id)",
+      "gnosis_profiles_pkey": "CREATE UNIQUE INDEX gnosis_profiles_pkey ON public.gnosis_profiles USING btree (incarnation)",
+      "gnosis_scans_incarnation": "CREATE INDEX gnosis_scans_incarnation ON public.gnosis_scans USING btree (incarnation)",
+      "gnosis_scans_pkey": "CREATE UNIQUE INDEX gnosis_scans_pkey ON public.gnosis_scans USING btree (profile)",
+      "gnosis_source_readers_pkey": "CREATE UNIQUE INDEX gnosis_source_readers_pkey ON public.gnosis_source_readers USING btree (incarnation)",
+      "gnosis_span_readers_pkey": "CREATE UNIQUE INDEX gnosis_span_readers_pkey ON public.gnosis_span_readers USING btree (page_id, revision, start_byte, end_byte, quote_hash)",
+      "gnosis_work_active": "CREATE INDEX gnosis_work_active ON public.gnosis_work USING btree (page_id, created_at) WHERE (state = ANY (ARRAY['pending'::text, 'sent'::text, 'leased'::text, 'proposed'::text]))",
+      "gnosis_work_page": "CREATE INDEX gnosis_work_page ON public.gnosis_work USING btree (page_id, epoch)",
+      "gnosis_work_pkey": "CREATE UNIQUE INDEX gnosis_work_pkey ON public.gnosis_work USING btree (id)",
+      "gnosis_work_retry_of_key": "CREATE UNIQUE INDEX gnosis_work_retry_of_key ON public.gnosis_work USING btree (retry_of)",
+      "gnosis_work_target": "CREATE INDEX gnosis_work_target ON public.gnosis_work USING btree (target)",
+      "gnosis_work_work_key_key": "CREATE UNIQUE INDEX gnosis_work_work_key_key ON public.gnosis_work USING btree (work_key)",
       "guest_marks_audience_saved_idx": "CREATE INDEX guest_marks_audience_saved_idx ON public.guest_marks USING btree (audience_member, saved_at)",
       "guest_marks_pkey": "CREATE UNIQUE INDEX guest_marks_pkey ON public.guest_marks USING btree (page_id)",
       "guest_promotions_guest_page_idx": "CREATE INDEX guest_promotions_guest_page_idx ON public.guest_promotions USING btree (guest_page_id)",
@@ -3132,6 +3263,187 @@
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
+      "gnosis_actions": {
+        "columns": [
+          "1 page_id bigint/int8 NOT NULL",
+          "2 actor text/text NOT NULL",
+          "3 request_id uuid/uuid NOT NULL",
+          "4 kind text/text NOT NULL",
+          "5 pin text/text NOT NULL",
+          "6 work_id uuid/uuid NOT NULL",
+          "7 recorded_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_annotations": {
+        "columns": [
+          "1 page_id bigint/int8 NOT NULL",
+          "2 actor text/text NOT NULL",
+          "3 request_id uuid/uuid NOT NULL",
+          "4 pin text/text NOT NULL",
+          "5 epoch bigint/int8 NOT NULL",
+          "6 revision uuid/uuid NOT NULL",
+          "7 attestation jsonb/jsonb NOT NULL",
+          "8 recorded_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_attempts": {
+        "columns": [
+          "1 work_id uuid/uuid NOT NULL",
+          "2 stage text/text NOT NULL",
+          "3 target text/text NOT NULL",
+          "4 input_hash text/text NOT NULL",
+          "5 input_ref uuid/uuid NOT NULL DEFAULT gen_random_uuid()",
+          "6 state text/text NOT NULL",
+          "7 receipt jsonb/jsonb NULL",
+          "8 response jsonb/jsonb NULL",
+          "9 updated_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_generation_heads": {
+        "columns": [
+          "1 page_id bigint/int8 NOT NULL",
+          "2 incarnation uuid/uuid NOT NULL",
+          "3 idea_id uuid/uuid NOT NULL DEFAULT gen_random_uuid()",
+          "4 origin_ref uuid/uuid NOT NULL DEFAULT gen_random_uuid()",
+          "5 source_policy_ref uuid/uuid NOT NULL DEFAULT gen_random_uuid()",
+          "6 attestation jsonb/jsonb NULL",
+          "7 annotation_pin text/text NULL",
+          "8 processing_actor text/text NULL",
+          "9 generation integer/int4 NOT NULL DEFAULT 0",
+          "10 page_readers ARRAY/_text NOT NULL DEFAULT '{}'::text[]",
+          "11 reader_epoch bigint/int8 NOT NULL DEFAULT 1",
+          "12 last_tick timestamp with time zone/timestamptz NULL",
+          "13 last_result text/text NULL",
+          "14 last_correlation uuid/uuid NULL",
+          "15 reviewer text/text NULL",
+          "16 process_allowed boolean/bool NOT NULL DEFAULT false",
+          "17 idea_allowed boolean/bool NOT NULL DEFAULT false",
+          "18 policy_version bigint/int8 NOT NULL DEFAULT 1"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_grants": {
+        "columns": [
+          "1 page_id bigint/int8 NOT NULL",
+          "2 enabled boolean/bool NOT NULL DEFAULT false",
+          "3 purpose text/text NOT NULL",
+          "4 classification text/text NOT NULL",
+          "5 grant_id uuid/uuid NOT NULL DEFAULT gen_random_uuid()",
+          "6 intent_epoch bigint/int8 NOT NULL DEFAULT 1",
+          "7 profile_version uuid/uuid NOT NULL",
+          "8 profile text/text NOT NULL",
+          "9 recipe_hash text/text NOT NULL",
+          "10 schema_hash text/text NOT NULL",
+          "11 vectors_hash text/text NOT NULL",
+          "12 route_hash text/text NOT NULL",
+          "13 expires_at timestamp with time zone/timestamptz NOT NULL",
+          "14 budget integer/int4 NOT NULL",
+          "15 reserved integer/int4 NOT NULL DEFAULT 0",
+          "16 spent integer/int4 NOT NULL DEFAULT 0"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_history": {
+        "columns": [
+          "1 page_id bigint/int8 NOT NULL",
+          "2 generation integer/int4 NOT NULL",
+          "3 pin text/text NOT NULL",
+          "4 epoch bigint/int8 NOT NULL",
+          "5 actor text/text NOT NULL",
+          "6 request_id uuid/uuid NOT NULL",
+          "7 decided_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_idea_policies": {
+        "columns": [
+          "1 page_id bigint/int8 NOT NULL",
+          "2 idea_id uuid/uuid NOT NULL DEFAULT gen_random_uuid()",
+          "3 policy_ref uuid/uuid NOT NULL DEFAULT gen_random_uuid()",
+          "4 readers ARRAY/_text NOT NULL DEFAULT '{}'::text[]",
+          "5 permitted boolean/bool NOT NULL DEFAULT false",
+          "6 policy_version bigint/int8 NOT NULL DEFAULT 1"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_previews": {
+        "columns": [
+          "1 pin text/text NOT NULL",
+          "2 page_id bigint/int8 NOT NULL",
+          "3 revision uuid/uuid NOT NULL",
+          "4 work_id uuid/uuid NULL",
+          "5 expected_head integer/int4 NOT NULL",
+          "6 restore_of integer/int4 NULL",
+          "7 payload jsonb/jsonb NOT NULL",
+          "8 reviewed boolean/bool NOT NULL",
+          "9 grant_pin text/text NOT NULL"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_profiles": {
+        "columns": [
+          "1 incarnation uuid/uuid NOT NULL",
+          "2 actor text/text NOT NULL",
+          "3 binding_hash text/text NOT NULL",
+          "4 enabled boolean/bool NOT NULL",
+          "5 capacity integer/int4 NOT NULL",
+          "6 budget integer/int4 NOT NULL",
+          "7 version uuid/uuid NOT NULL DEFAULT gen_random_uuid()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_scans": {
+        "columns": [
+          "1 profile text/text NOT NULL",
+          "2 incarnation uuid/uuid NULL",
+          "3 cursor_id bigint/int8 NOT NULL DEFAULT 0",
+          "4 high_water bigint/int8 NOT NULL DEFAULT 0"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_source_readers": {
+        "columns": [
+          "1 incarnation uuid/uuid NOT NULL",
+          "2 readers ARRAY/_text NOT NULL DEFAULT '{}'::text[]"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_span_readers": {
+        "columns": [
+          "1 page_id bigint/int8 NOT NULL",
+          "2 revision text/text NOT NULL",
+          "3 start_byte integer/int4 NOT NULL",
+          "4 end_byte integer/int4 NOT NULL",
+          "5 quote_hash text/text NOT NULL",
+          "6 readers ARRAY/_text NOT NULL DEFAULT '{}'::text[]"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
+      "gnosis_work": {
+        "columns": [
+          "1 id uuid/uuid NOT NULL DEFAULT gen_random_uuid()",
+          "2 page_id bigint/int8 NOT NULL",
+          "3 work_key text/text NOT NULL",
+          "4 epoch bigint/int8 NOT NULL",
+          "5 revision uuid/uuid NOT NULL",
+          "6 input_hash text/text NOT NULL",
+          "7 grant_pin text/text NOT NULL",
+          "8 expected_head integer/int4 NOT NULL",
+          "9 target uuid/uuid NULL",
+          "10 base_digest text/text NULL",
+          "11 retry_of uuid/uuid NULL",
+          "12 state text/text NOT NULL",
+          "13 reason text/text NULL",
+          "14 lease_token uuid/uuid NULL",
+          "15 lease_until timestamp with time zone/timestamptz NULL",
+          "16 payload jsonb/jsonb NULL",
+          "17 created_at timestamp with time zone/timestamptz NOT NULL DEFAULT now()"
+        ],
+        "flags": "relkind=r rls=true force_rls=false"
+      },
       "guest_marks": {
         "columns": [
           "1 page_id integer/int4 NOT NULL",
@@ -4145,7 +4457,8 @@
           "56 folder_rule_ids ARRAY/_text NULL",
           "57 version_history_gap_at timestamp with time zone/timestamptz NULL",
           "58 content_author text/text NULL",
-          "59 content_author_hash text/text NULL"
+          "59 content_author_hash text/text NULL",
+          "60 body_change_epoch bigint/int8 NOT NULL DEFAULT 1"
         ],
         "flags": "relkind=r rls=true force_rls=false"
       },
@@ -5324,6 +5637,17 @@
       "facts.managed_writer_guard": "CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.facts FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer()",
       "facts.trust_generation_update": "CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON public.facts DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN ((old.trust_tier IS DISTINCT FROM new.trust_tier)) EXECUTE FUNCTION gbrain_bump_trust_generation()",
       "facts.trust_tier_stamp": "CREATE TRIGGER trust_tier_stamp BEFORE INSERT OR UPDATE ON public.facts FOR EACH ROW EXECUTE FUNCTION gbrain_stamp_trust_tier()",
+      "gnosis_actions.gnosis_immutable_action": "CREATE TRIGGER gnosis_immutable_action BEFORE UPDATE ON public.gnosis_actions FOR EACH ROW EXECUTE FUNCTION gnosis_refuse_rewrite()",
+      "gnosis_annotations.gnosis_immutable_annotation": "CREATE TRIGGER gnosis_immutable_annotation BEFORE UPDATE ON public.gnosis_annotations FOR EACH ROW EXECUTE FUNCTION gnosis_refuse_rewrite()",
+      "gnosis_generation_heads.gnosis_page_acl": "CREATE TRIGGER gnosis_page_acl BEFORE UPDATE OF page_readers ON public.gnosis_generation_heads FOR EACH ROW WHEN ((new.page_readers IS DISTINCT FROM old.page_readers)) EXECUTE FUNCTION gnosis_track_readers()",
+      "gnosis_generation_heads.gnosis_track_policy": "CREATE TRIGGER gnosis_track_policy BEFORE UPDATE OF reviewer, process_allowed, idea_allowed, processing_actor, attestation, annotation_pin ON public.gnosis_generation_heads FOR EACH ROW WHEN (((new.reviewer IS DISTINCT FROM old.reviewer) OR (new.process_allowed IS DISTINCT FROM old.process_allowed) OR (new.idea_allowed IS DISTINCT FROM old.idea_allowed) OR (new.processing_actor IS DISTINCT FROM old.processing_actor) OR (new.attestation IS DISTINCT FROM old.attestation) OR (new.annotation_pin IS DISTINCT FROM old.annotation_pin))) EXECUTE FUNCTION gnosis_track_policy()",
+      "gnosis_grants.gnosis_track_grant": "CREATE TRIGGER gnosis_track_grant BEFORE UPDATE OF enabled, purpose, classification, profile, profile_version, recipe_hash, schema_hash, vectors_hash, route_hash, expires_at, budget, intent_epoch ON public.gnosis_grants FOR EACH ROW EXECUTE FUNCTION gnosis_track_grant()",
+      "gnosis_history.gnosis_immutable_event": "CREATE TRIGGER gnosis_immutable_event BEFORE UPDATE ON public.gnosis_history FOR EACH ROW EXECUTE FUNCTION gnosis_refuse_rewrite()",
+      "gnosis_idea_policies.gnosis_idea_policy": "CREATE TRIGGER gnosis_idea_policy BEFORE UPDATE OF permitted, policy_ref, readers ON public.gnosis_idea_policies FOR EACH ROW WHEN (((new.permitted IS DISTINCT FROM old.permitted) OR (new.policy_ref IS DISTINCT FROM old.policy_ref) OR (new.readers IS DISTINCT FROM old.readers))) EXECUTE FUNCTION gnosis_track_policy()",
+      "gnosis_previews.gnosis_immutable_preview": "CREATE TRIGGER gnosis_immutable_preview BEFORE UPDATE ON public.gnosis_previews FOR EACH ROW EXECUTE FUNCTION gnosis_refuse_rewrite()",
+      "gnosis_source_readers.gnosis_source_acl": "CREATE TRIGGER gnosis_source_acl AFTER INSERT OR DELETE OR UPDATE ON public.gnosis_source_readers FOR EACH ROW EXECUTE FUNCTION gnosis_track_readers()",
+      "gnosis_span_readers.gnosis_span_acl": "CREATE TRIGGER gnosis_span_acl AFTER INSERT OR DELETE OR UPDATE ON public.gnosis_span_readers FOR EACH ROW EXECUTE FUNCTION gnosis_track_readers()",
+      "gnosis_work.gnosis_immutable_proposal": "CREATE TRIGGER gnosis_immutable_proposal BEFORE UPDATE ON public.gnosis_work FOR EACH ROW WHEN (((old.payload IS NOT NULL) AND ((old.payload IS DISTINCT FROM new.payload) OR (old.page_id IS DISTINCT FROM new.page_id) OR (old.expected_head IS DISTINCT FROM new.expected_head) OR (old.revision IS DISTINCT FROM new.revision) OR (old.grant_pin IS DISTINCT FROM new.grant_pin) OR (old.epoch IS DISTINCT FROM new.epoch)))) EXECUTE FUNCTION gnosis_refuse_rewrite()",
       "guest_marks.guest_marks_immutable": "CREATE TRIGGER guest_marks_immutable BEFORE UPDATE ON public.guest_marks FOR EACH ROW EXECUTE FUNCTION gbrain_guard_guest_records()",
       "guest_sources.guest_source_database_only": "CREATE TRIGGER guest_source_database_only BEFORE INSERT OR UPDATE OF source_id ON public.guest_sources FOR EACH ROW EXECUTE FUNCTION gbrain_guard_guest_records()",
       "minion_jobs.minion_job_notify": "CREATE TRIGGER minion_job_notify AFTER INSERT OR UPDATE OF status ON public.minion_jobs FOR EACH ROW EXECUTE FUNCTION notify_minion_job_change()",
@@ -5342,6 +5666,7 @@
       "pages.bump_page_generation_clock_trg": "CREATE TRIGGER bump_page_generation_clock_trg AFTER INSERT OR DELETE OR UPDATE ON public.pages FOR EACH STATEMENT EXECUTE FUNCTION bump_page_generation_clock_fn()",
       "pages.bump_page_generation_trg": "CREATE TRIGGER bump_page_generation_trg BEFORE INSERT OR UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION bump_page_generation_fn()",
       "pages.gbrain_owner_only_row_deleted_trg": "CREATE TRIGGER gbrain_owner_only_row_deleted_trg BEFORE DELETE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_owner_only_row_deleted()",
+      "pages.gnosis_track_origin": "CREATE TRIGGER gnosis_track_origin BEFORE UPDATE ON public.pages FOR EACH ROW WHEN (((new.body_change_epoch IS DISTINCT FROM old.body_change_epoch) OR (new.body_generation IS DISTINCT FROM old.body_generation) OR (new.deleted_at IS DISTINCT FROM old.deleted_at) OR (new.source_id IS DISTINCT FROM old.source_id) OR (new.compiled_truth IS DISTINCT FROM old.compiled_truth))) EXECUTE FUNCTION gnosis_track_origin()",
       "pages.managed_writer_guard": "CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer()",
       "pages.pages_access_derive_readers": "CREATE TRIGGER pages_access_derive_readers BEFORE INSERT OR UPDATE OF frontmatter, page_readers ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_access_derive_page_readers()",
       "pages.pages_access_mark_restricted": "CREATE TRIGGER pages_access_mark_restricted AFTER INSERT OR UPDATE OF frontmatter ON public.pages FOR EACH ROW WHEN ((new.frontmatter ? 'readable_by'::text)) EXECUTE FUNCTION gbrain_access_mark_restricted()",
@@ -5373,6 +5698,7 @@
       "sources.git_canonical_sources_count_delete": "CREATE TRIGGER git_canonical_sources_count_delete AFTER DELETE ON public.sources FOR EACH ROW WHEN (((old.config ->> 'canonical'::text) = 'git'::text)) EXECUTE FUNCTION gbrain_count_git_canonical_sources()",
       "sources.git_canonical_sources_count_insert": "CREATE TRIGGER git_canonical_sources_count_insert AFTER INSERT ON public.sources FOR EACH ROW WHEN (((new.config ->> 'canonical'::text) = 'git'::text)) EXECUTE FUNCTION gbrain_count_git_canonical_sources()",
       "sources.git_canonical_sources_count_update": "CREATE TRIGGER git_canonical_sources_count_update AFTER UPDATE ON public.sources FOR EACH ROW WHEN (((old.config ->> 'canonical'::text) IS DISTINCT FROM (new.config ->> 'canonical'::text))) EXECUTE FUNCTION gbrain_count_git_canonical_sources()",
+      "sources.gnosis_fence_classic": "CREATE TRIGGER gnosis_fence_classic BEFORE UPDATE OF config ON public.sources FOR EACH ROW WHEN (((old.config ->> 'gnosis_profile'::text) IS DISTINCT FROM (new.config ->> 'gnosis_profile'::text))) EXECUTE FUNCTION gnosis_fence_classic()",
       "sources.guest_source_database_only": "CREATE TRIGGER guest_source_database_only BEFORE UPDATE OF local_path ON public.sources FOR EACH ROW EXECUTE FUNCTION gbrain_guard_guest_records()",
       "sources.managed_writer_guard": "CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.sources FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer()",
       "tags.managed_writer_guard": "CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.tags FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer()",

@@ -371,7 +371,7 @@ export async function runAutopilotDaemon(engine: BrainEngine, args: string[]): P
     }
 
     const tick = useMinionsDispatch
-      ? await dispatchAutopilotTick(engine, state, { repoPath, baseInterval, jsonMode })
+      ? await dispatchAutopilotTick(engine, state, { repoPath, baseInterval, jsonMode, signal: shutdownAbort.signal })
       : { cycleOk: await runInlineCycle(engine, state, repoPath, shutdownAbort, jsonMode) };
 
     if (configurationBlocked()) continue;

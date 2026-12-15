@@ -76,6 +76,7 @@ import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/
 import type { MaintenanceWriteWait } from '../persistence/maintenance-wait.ts';
 import { connectorAtomExclusionSql } from './connector-atoms.ts';
 import { SOURCE_ATOM_OPT_OUT_SQL, SOURCE_ATOM_OPTED_OUT_SQL, sourceAtomPolicySkip } from './source-atom-policy.ts';
+import { atomProfile, CLASSIC_PROFILE_SQL } from './atom-profile.ts';
 import { resolveExtractAtomsCostGate, resolveEmbedModelForCostGate, settleExtractAtomsCostGate } from './extract-atoms-cost-gate.ts';
 import { writeReceipt } from '../extract/receipt-writer.ts';
 import { classifyRunStop, providerHaltReason, upsertExtractRollup } from '../extract/rollup-writer.ts';
@@ -203,6 +204,7 @@ async function resolveExtractableTypes(): Promise<string[]> {
 }
 
 export interface ExtractAtomsOpts {
+  gnosis?: import('../gnosis/tick.ts').SyntheticTick;
   _managedRetry?: { requestId: string; retryId: string };
   brainDir?: string;
   sourceId?: string;
@@ -426,7 +428,7 @@ export async function discoverExtractablePages(
   const cols = `p.id, p.knowledge_revision, (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation, p.slug, p.content_hash, EXTRACT(EPOCH FROM p.updated_at)::double precision AS updated_ms`;
   const where = `p.source_id = $1 AND p.type = ANY($2::text[]) AND p.deleted_at IS NULL AND p.content_hash IS NOT NULL
       AND COALESCE(p.frontmatter->>'imported_from', '') <> 'markdown-greenfield' AND COALESCE(p.frontmatter->>'dream_generated', '') <> 'true'
-      ${RAW_SOURCE_HOLDER_EXCLUSION_SQL} AND ${minCompiledTruthChars('$3')}
+      ${RAW_SOURCE_HOLDER_EXCLUSION_SQL} ${CLASSIC_PROFILE_SQL} AND ${minCompiledTruthChars('$3')}
       AND ((TRUE ${MANAGED_ATOM_DISCOVERY_SQL} ${PAGE_SCAN_STATE_EXCLUSION_SQL} ${PAGE_ATOMS_CURRENT_EXCLUSION_SQL}) OR ${renamedPrivateReofferSql()})
       ${connectorExclusion} ${SOURCE_ATOM_OPT_OUT_SQL} ${heldAtomInputExclusionSql('$5')} ${hasFilter ? 'AND p.slug = ANY($6::text[])' : ''}`;
   // #10486: two bounded LIMIT subqueries interleave newest and oldest pages without starving older backlog or scanning with ROW_NUMBER().
@@ -487,7 +489,7 @@ export async function countExtractAtomsBacklog(
     const scoped = sourceId !== undefined;
     const connectorExclusion = await connectorAtomExclusionSql(engine);
     const holdIds = await currentHoldIds(engine, 'atom');
-    const sourcePolicy = opts.sourcePolicy === 'excluded' ? SOURCE_ATOM_OPTED_OUT_SQL : SOURCE_ATOM_OPT_OUT_SQL;
+    const sourcePolicy = `${CLASSIC_PROFILE_SQL} ${opts.sourcePolicy === 'excluded' ? SOURCE_ATOM_OPTED_OUT_SQL : SOURCE_ATOM_OPT_OUT_SQL}`;
     const renamed = renamedPrivateReofferSql();
     const sql = scoped
       ? `SELECT COUNT(*) AS cnt FROM pages p
@@ -688,6 +690,8 @@ export async function runPhaseExtractAtoms(
   const policySkip = await sourceAtomPolicySkip(engine, sourceId);
   if (policySkip) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: ${policySkip.summary}`, details: policySkip.details };
   if (await (await import('../storage-manifest/door.ts')).isStorageManifestSource(engine, sourceId)) return { phase: 'extract_atoms', status: 'skipped', duration_ms: 0, summary: `extract_atoms: source ${sourceId} is the storage shelf, which holds archive records, not pages to extract atoms from`, details: { reason: 'storage_manifest_source' } };
+  const marker = await atomProfile(engine, sourceId);
+  if (marker != null) return (await import('../gnosis/phase.ts')).profilePhase(engine, sourceId, marker, opts);
   const chat = opts._chat ?? gatewayChat;
   const batchRun = await startAtomBatchRun(engine, sourceId, { dryRun: opts.dryRun || opts._managedRetry !== undefined, replayOnly: opts.batchReplayOnly, deps: opts._batchDeps, signal: opts.signal }); // #9820: an explicit retry reruns the model now
   const managed = await managedAtomSession(engine, sourceId, opts._managedRetry, opts.attempt?.writeWait, opts.signal);

@@ -381,6 +381,20 @@ src/core/generations/adapters/page.ts	preimageMarkdown	field	NONE	reads the body
 src/core/generations/adapters/page.ts	readPageRows	sql	INLINE	reads derived page items (atoms) with body_storage; a segmented row is marked segmented and held segmented_unsupported, with no preimage
 src/core/generations/adapters/single-page.ts	publishSinglePage	field	NONE	hashes the writer's proposed content for the item identity; no stored page body is read
 src/core/generations/adapters/single-page.ts	singlePageAdapter	field	NONE	restoreItem reads the body field of a ledger preimage JSON copy; segmented and oversize pages have no preimage
+src/core/gnosis/authority.ts	primaryPage	sql	INLINE	SQL predicate explicitly restricts selection to inline pages (body_storage = 'inline' AND compiled_truth IS NOT NULL)
+src/core/gnosis/decision.ts	reviewedWork	field	INLINE	reads snapshot.page.compiled_truth only after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/decision.ts	validateSet	field	INLINE	validates quote byte offsets against snapshot.page.compiled_truth after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/decision.ts	verifySnapshot	field	INLINE	verifies content_hash/length on snapshot.page.compiled_truth after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/recovery.ts	operatorStatus	field	INLINE	verifies attestation against snapshot.page.compiled_truth after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/recovery.ts	resolveAttempt	field	INLINE	reconciles quote offsets against snapshot.page.compiled_truth after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/recovery.ts	uncertain	field	INLINE	hashes snapshot.page.compiled_truth after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/review.ts	annotate	field	INLINE	validates annotation byte spans against snapshot.page.compiled_truth after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/review.ts	rebind	field	INLINE	revalidates proposal spans against snapshot.page.compiled_truth after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/review.ts	selection	field	INLINE	verifies selected proposal spans against snapshot.page.compiled_truth after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/review.ts	stageUpgrade	field	INLINE	hashes snapshot.page.compiled_truth after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/schema.ts	GNOSIS_PRIVATE_SCHEMA_SQL	sql	META	BEFORE UPDATE ON pages trigger WHEN clause only detects changes to compiled_truth and never reads segmented bodies
+src/core/gnosis/work.ts	underGrant	field	INLINE	reads snapshot.page.compiled_truth only after authorizedOrigin enforces primaryPage (body_storage = 'inline')
+src/core/gnosis/work.ts	underGrant	sql	INLINE	SQL predicate explicitly enforces primaryPage (body_storage = 'inline' AND compiled_truth IS NOT NULL)
 src/core/generations/adapters/single-page.ts	writePage	call:putPage	SEGW	writes a single-item derived page (dream summary, think synthesis, drift report) from the writer's proposed content or a ledger preimage; a segmented live page is held segmented_unsupported by the generation before any write
 src/core/generations/adapters/single-page.ts	writePage	field	INLINE	passes the proposed content's compiled_truth to putPage; no stored page body is read (the prior page is versioned by createVersion)
 src/core/generations/fence-evidence.ts	factsFenceHeld	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL); a segmented version has none, is not read, and marks the evidence incomplete

@@ -68,6 +68,7 @@ const EXEMPT = {
   'src/core/identity/speaker-backfill.ts': 'stamps speaker_owner frontmatter on preview-approved connector-owned Google or iMessage pages; skips core pages (fm.core) and connectors never set core marking',
   'src/core/cycle/extract-facts.ts': 'fence reconcile and deleted-page expiry write fact rows only; page text is unchanged',
   'src/core/cycle/extract-takes.ts': 'takes reextract writes take rows only; page text is unchanged',
+  'src/core/gnosis/decision.ts': 'writes only to isolated gnosis_* private tables; never mutates pages or core memory',
   'src/core/persistence/upload-streamed.ts': 'an upload over the single-string ceiling refuses when the page is or would become always-loaded core (the guard renders it whole); smaller uploads go through preparePageMutation',
   'src/core/persistence/page-edit.ts': 'segmented edit_page splices through page-append.ts prepareSegmentedSpliceMutation, which declines an always-loaded core page to preparePageMutation; the splice never changes frontmatter',
   'src/core/trust/release-publish.ts': 'append mode publishes the page write prepareFenceFactAppend builds with preparePageMutation (core guard and exclusiveSources spread into the result); index-existing indexes a fence row the file already holds and changes no page text',

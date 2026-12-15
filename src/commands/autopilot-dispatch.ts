@@ -42,9 +42,11 @@ import { cooldownMinForCount, resolveFailureCooldownOpts } from './autopilot-fan
 export async function dispatchAutopilotTick(
   engine: BrainEngine,
   state: AutopilotDaemonState,
-  { repoPath, baseInterval, jsonMode }: { repoPath: string; baseInterval: number; jsonMode: boolean },
-): Promise<{ cycleOk: boolean; health?: BrainHealth | null }> {
+  { repoPath, baseInterval, jsonMode, gnosis, signal }: { repoPath: string; baseInterval: number; jsonMode: boolean; signal?: AbortSignal;
+    gnosis?: import('../core/gnosis/tick.ts').SyntheticTick },
+): Promise<{ cycleOk: boolean; health?: BrainHealth | null; gnosis?: ReturnType<typeof import('../core/gnosis/status.ts').maintenanceSummary>[] }> {
   let cycleOk = true;
+  let blocked: ReturnType<typeof import('../core/gnosis/status.ts').maintenanceSummary>[] = [];
   let health: BrainHealth | null | undefined;
   // v0.36+ brain-health-100 wave (T8): targeted-submit loop.
   //
@@ -81,6 +83,41 @@ export async function dispatchAutopilotTick(
 
     await dispatchFreshnessSyncs(engine, queue, { baseInterval, slot, timeoutMs, jsonMode, freshnessHeads: state.freshnessHeads });
     await dispatchAutoDrain(engine, queue, { timeoutMs, jsonMode });
+    switch (engine.kind) {
+      case 'postgres':
+        if (gnosis && !state.stopping && !signal?.aborted) {
+          const { runSyntheticTick } = await import('../core/gnosis/tick.ts');
+          const limit = Number(await engine.getConfig('autopilot.auto_drain.max_usd_per_day') ?? '2');
+          const used = await autoDrainUnitsToday(engine, new Date().toISOString().slice(0, 10));
+          const { maintenanceSummary } = await import('../core/gnosis/status.ts');
+          const report: typeof gnosis.report = (status, summary) => {
+            if (jsonMode) process.stderr.write(JSON.stringify(summary) + '\n');
+            gnosis.report(status, summary);
+          };
+          if (!Number.isFinite(limit) || used >= Math.floor(limit / AUTO_DRAIN_UNIT_USD)) report('daily_limit', maintenanceSummary('daily_limit', null, crypto.randomUUID()));
+          else {
+            const deadline = AbortSignal.timeout(Math.min(timeoutMs, 20_000));
+            const task = runSyntheticTick(engine, { ...gnosis, report }, signal ? AbortSignal.any([signal, deadline]) : deadline, true);
+            state.inflightInlineCycle = task;
+            try { await task; }
+            finally { if (state.inflightInlineCycle === task) state.inflightInlineCycle = null; }
+          }
+        } else if (!gnosis && !state.stopping && !signal?.aborted &&
+            await engine.getConfig('cycle.gnosis.enabled') === 'true') {
+          const { dormantSummaries } = await import('../core/gnosis/status.ts');
+          blocked = await dormantSummaries(engine, signal ?? AbortSignal.timeout(20_000));
+          if (jsonMode) for (const summary of blocked) process.stderr.write(JSON.stringify(summary) + '\n');
+        }
+        break;
+      case 'pglite':
+      case 'rust':
+        break;
+      default: {
+        const unreachable: never = engine.kind;
+        void unreachable;
+      }
+    }
+    if (signal?.aborted || state.stopping) return { cycleOk };
     const autopilotPlan = await computeAutopilotPlan(engine, repoPath, jsonMode);
     health = autopilotPlan.health;
     const { score, plan, estTotal } = autopilotPlan;
@@ -257,7 +294,7 @@ export async function dispatchAutopilotTick(
       }
     }
   } catch (e) { logError('dispatch', e); cycleOk = false; }
-  return { cycleOk, health };
+  return { cycleOk, health, ...(blocked.length ? { gnosis: blocked } : {}) };
 }
 
 const connectorNoticePrinted = new Set<string>();
@@ -670,6 +707,7 @@ async function dispatchAutoDrain(
 
 /** #5856: the source kind the auto-drain offers the next free slot to; alternates across ticks and days. */
 export const AUTO_DRAIN_NEXT_KIND_KEY = 'autopilot.auto_drain.next_kind';
+const AUTO_DRAIN_UNIT_USD = 0.3;
 type AutoDrainKind = 'checkout' | 'connector';
 
 /**
@@ -728,8 +766,7 @@ export async function submitAutoDrains(
   // Each drain attempt runs under one BudgetTracker capped at ~$0.30
   // (cycle.extract_atoms.budget_usd); bound the brain-wide daily attempt
   // count instead of a real-time spend ledger.
-  const PER_RUN_USD = 0.3;
-  const maxJobsToday = Math.max(0, Math.floor(maxUsdPerDay / PER_RUN_USD));
+  const maxJobsToday = Math.max(0, Math.floor(maxUsdPerDay / AUTO_DRAIN_UNIT_USD));
   const utcDay = new Date(now()).toISOString().slice(0, 10);
 
   let submittedToday = 0;

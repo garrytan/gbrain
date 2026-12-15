@@ -49,6 +49,9 @@ cp "$REPO_ROOT/test/fixtures/conversation-formats/all.jsonl" "$REPO_ROOT/test/fi
 # The fingerprint probe embeds the PGLite fixture it compares a primary with (src/shadow/fingerprints.ts).
 mkdir -p "$BUILD_DIR/rust/crates/gbrain-store/tests/fixtures"
 cp "$REPO_ROOT/rust/crates/gbrain-store/tests/fixtures/fact_fingerprints.json" "$BUILD_DIR/rust/crates/gbrain-store/tests/fixtures/"
+# Gnosis contract pins embed the v1 schema and vectors (src/core/gnosis/records.ts).
+mkdir -p "$BUILD_DIR/docs/contracts/gnosis/v1"
+cp "$REPO_ROOT/docs/contracts/gnosis/v1/schema.json" "$REPO_ROOT/docs/contracts/gnosis/v1/vectors.json" "$BUILD_DIR/docs/contracts/gnosis/v1/"
 cp "$REPO_ROOT/package.json" "$BUILD_DIR/package.json"
 cp "$REPO_ROOT/LICENSE" "$BUILD_DIR/LICENSE"
 cp "$REPO_ROOT/scripts/pglite-embedded-smoketest.ts" "$BUILD_DIR/scripts/pglite-embedded-smoketest.ts"

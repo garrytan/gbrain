@@ -674,7 +674,7 @@ describe('the data fence and the scratch location (lane owner ruling)', () => {
     const lossy = fakeComparer(dir, { imported: (rows) => ({ imported: rows, unmapped_columns: ['trust_level'] }) });
     await settle(lossy, [withPage]);
     expect(lossy.counts()).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { preimage_not_loaded: 1 } });
-    const expected = fakeComparer(tmp(), { imported: (rows) => ({ imported: rows, unmapped_columns: ['generation'] }) });
+    const expected = fakeComparer(tmp(), { imported: (rows) => ({ imported: rows, unmapped_columns: ['body_change_epoch', 'generation'] }) });
     await settle(expected, [withPage]);
     expect(expected.counts()).toMatchObject({ comparable: 1, uncomparable: 0 });
   });

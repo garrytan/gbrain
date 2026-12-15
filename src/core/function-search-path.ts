@@ -50,6 +50,7 @@ export const PINNED_FUNCTION_NAMES = [
   'gbrain_refuse_purged_take', 'gbrain_refuse_purging_derivation', 'gbrain_release_refresh_barrier', 'gbrain_require_managed_writer',
   'gbrain_require_persistence_protocol', 'gbrain_snapshot_version_trust', 'gbrain_stamp_revision_attribution',
   'gbrain_stamp_trust_tier', 'gbrain_stamp_version_attribution', 'gbrain_stamp_write_attribution', 'gbrain_try_jsonb',
+  'gnosis_fence_classic', 'gnosis_refuse_rewrite', 'gnosis_track_grant', 'gnosis_track_origin', 'gnosis_track_policy', 'gnosis_track_readers',
   'notify_minion_job_change', 'update_chunk_search_vector', 'update_page_search_vector',
 ] as const;
 
