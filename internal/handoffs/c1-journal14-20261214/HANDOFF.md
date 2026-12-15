@@ -1,6 +1,9 @@
 # HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a, 10a' and 10d record)
 
-Step 10b B update: `vorflux/c1-journal` is now at `0b5f8f3dcb` (tree 7b9a758653). Step B lets Rust recall read the
+Step 10b B conditions update: `vorflux/c1-journal` is now at `543c096846`. It adds the empty-source-list pin to
+c1-world-fact-reads (a pin, not a regression) and corrects the test header; see "Step 10b B conditions" below.
+
+Step 10b B update: `vorflux/c1-journal` was at `0b5f8f3dcb` (tree 7b9a758653). Step B lets Rust recall read the
 relevance facts, the uncomparable-fact count and an entity's newest facts for a remote caller under the world-only rule,
 with the same rows as SQL; a caller widened by a private-facts grant still refuses by name. See "Step 10b B" below.
 Stops: journal head: CLI remember stops at withdrawal.ts:222 (carry R7), MCP remember at page-body/projection.ts:235
@@ -79,7 +82,8 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 594afce625 | Step 10b C: page read scope passes callerReaders, so remote search keeps the page marks on Rust | accepted -61 |
 | eb0547be88 | Step 10b A: world-only fact pools served on Rust for a plain-world caller; widened callers refuse by name | accepted -62 |
 | feeeade66c | Step 10b A': search stamps let a capability refusal through, so a widened Rust caller's search refuses by name | accepted -63 |
-| 0b5f8f3dcb | Step 10b B: Rust recall reads world facts (relevance, uncomparable count, entity newest) for a remote caller; poolArgs moves to fact-pool.ts | reported -64 |
+| 0b5f8f3dcb | Step 10b B: Rust recall reads world facts (relevance, uncomparable count, entity newest) for a remote caller; poolArgs moves to fact-pool.ts | accepted -64 (2 conditions) |
+| 543c096846 | Step 10b B conditions: empty source list pin (MB6 killed, MB7 named survivor); header names the raw-SQL callers | reported (CHECKPOINT after 10f) |
 
 ## Gate
 
@@ -103,7 +107,10 @@ guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = e
 failures, no new ones. 10b B: 212 files (extras.txt 43 lines, adds test/engine-parity/c1-world-fact-reads.test.ts),
 3071 pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean",
 tree start = end = commit tree 7b9a758653 (`evidence/s10b-b/gate/`); jsonb-pattern and jsonb-params rc 0; targeted 91
-files, 1643 pass / 5 fail, the same 5 known failures, no new ones. Runners: `evidence/runners/`. Targeted tests carry 5 known
+files, 1643 pass / 5 fail, the same 5 known failures, no new ones. 10b B conditions: the same 212 files, 3072 pass / 0
+fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end
+b1fb383ca7 (`evidence/s10b-bc/gate/`); jsonb-pattern and jsonb-params rc 0; targeted 91 files, 1644 pass / 5 fail, the
+same 5 known failures, no new ones. Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -232,6 +239,8 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 
 ## Mutant record
 
+- Step 10b B conditions (`evidence/s10b-bc/mutants/`): MB5 survives (the early return runs first), MB6 KILLED (2 / 1),
+  MB7 SURVIVES (the store reads nothing for an empty list; named survivor, accepted -64). See "Step 10b B conditions".
 - Step 10b B (`evidence/s10b-b/mutants/`, rerun on the final file): MB1 puts back the listFactsForRelevance world-only
   refusal: both cases fail (0 / 2). MB2 removes the readEntityNewestFacts grant refusal: the widened case fails (1 / 1).
   MB3 sends worldOnly false to readEntityNewestFacts: the served case fails (1 / 1). MB4 sends worldOnly false to
@@ -610,10 +619,7 @@ c1-world-pool-reads).
 | Anonymous remote caller: keyword and entity arms, uncomparable count, entity newest; empty source list counts nothing | world rows of the default source only | same as PGLite |
 | Private-facts-grant caller | widened rows | refuses: "visibility widened by member pages or grants" (pool reads), "visibility widened by a private-facts grant" (readEntityNewestFacts) |
 
-Side effect (not separately tested): listFactsForRelevance on Rust now reads an empty `sourceIds` list as no sources,
-as the SQL pool predicate does (engine-sql/facts-trust.ts:77 `FALSE`); before, Rust read the default source.
-
-Correction to the test header (fixed in the next commit, comment only): on journal, fact-relevance.ts:379
+Correction to the test header (fixed at 543c096846, comment only): on journal, fact-relevance.ts:379
 countUncomparableFacts and question-recall.ts:254 run their own raw SQL; the engine member has no production caller on
 journal yet. listFactsForRelevance is called at fact-relevance.ts:316 and :348.
 
@@ -632,6 +638,25 @@ Stops: journal head: CLI remember stops at withdrawal.ts:222 (carry R7), MCP rem
 b254b26508 + journal eb0547be88): remember, search, recall and get exit 0 with V2/V3 silent, and the only refusals left
 are carry V1a/V1b. access/members.ts:124 getMember is a NAMED GAP (widened callers are built at engine level through
 withCallerAccess). The end-to-end proof comes in the merged-tree run after carry lands those reads.
+
+## Step 10b B conditions
+
+Commit 543c096846 (test only; no src change, adapter digest unchanged). test/engine-parity/c1-world-fact-reads.test.ts
+gets a third case, "an empty source list reads no relevance facts on every arm": the keyword arm ('cancelled') and the
+entity arm, `sourceIds: []`, for a local read and for an anonymous stdio record; non-vacuous because the local read with
+no `sourceIds` returns rows. Generated: test/engine-parity/coverage.tsv (`bun test/engine-parity/coverage.ts --write`;
+listFactsForRelevance 8 -> 9, insertFacts 103 -> 104). The header now says countUncomparableFacts and
+readEntityNewestFacts have no production caller on journal (fact-relevance.ts:379 and question-recall.ts:254 count with
+their own raw SQL; search/entity-facts.ts is not on this branch).
+
+The case is a PIN, not a regression (-64 ruling): Rust already answered no rows before B. The member returns early for
+an empty list (facts-trust.ts:16, since #11311 e36cf723f5), and the pre-B poolArgs already tested `Array.isArray`. Red
+run at feeeade66c: the new case passes, the 2 older cases fail (`evidence/s10b-bc/red-feeeade66c.txt`). The earlier
+"side effect" paragraph and its PR-body item were wrong and are removed.
+
+Mutants (`evidence/s10b-bc/mutants/`): MB5 (poolArgs reads `scope.sourceIds?.length` only) survives, because the early
+return runs first. MB6 (early return dropped plus a default-source fallback in poolArgs) is KILLED (2 / 1). MB7 (early
+return dropped only) SURVIVES, because the store reads nothing for an empty list; the lead accepts this named survivor.
 
 ## Losses
 

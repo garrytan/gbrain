@@ -1,0 +1,12 @@
+diff --git a/src/core/rust-engine/store-members/facts-trust.ts b/src/core/rust-engine/store-members/facts-trust.ts
+index ae0a1a0ff9..b8ac09a2aa 100644
+--- a/src/core/rust-engine/store-members/facts-trust.ts
++++ b/src/core/rust-engine/store-members/facts-trust.ts
+@@ -13,7 +13,6 @@ import { grantedPrivateFactSql } from '../../access/member-facts.ts';
+ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A,R> : never;
+ export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (brain,q) => {
+   const member = 'listFactsForRelevance';
+-  if (Array.isArray(q.scope.sourceIds) && q.scope.sourceIds.length === 0) return [];
+   if (q.arm === 'entity_ended') refuseMember(member,'the history arm reads a withdrawal ledger policy not yet ported');
+   if (q.arm === 'keyword' && getFtsLanguage() !== 'english') refuseMember(member,'a non-English FTS configuration');
+   if (q.vector && q.vector.type !== 'halfvec') refuseMember(member,'a vector-typed facts embedding column');

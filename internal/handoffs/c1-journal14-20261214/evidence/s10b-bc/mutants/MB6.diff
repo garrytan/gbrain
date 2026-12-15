@@ -1,0 +1,25 @@
+diff --git a/src/core/rust-engine/store-members/fact-pool.ts b/src/core/rust-engine/store-members/fact-pool.ts
+index d63c278a5b..325ecc2e7d 100644
+--- a/src/core/rust-engine/store-members/fact-pool.ts
++++ b/src/core/rust-engine/store-members/fact-pool.ts
+@@ -20,7 +20,7 @@ export async function poolArgs(brain: StoreBrain, member: string, scope: FactPoo
+   const grep = filters?.grep?.trim();
+   const excludePrivate = await storePrivacyPolicy(brain, member, scope.excludePrivate, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true });
+   return {
+-    sourceIds: [...new Set(Array.isArray(scope.sourceIds) ? scope.sourceIds : [scope.sourceId ?? 'default'])],
++    sourceIds: [...new Set(scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'])],
+     worldOnly: scope.worldOnly,
+     ...(widen ? { widen } : {}),
+     // A caller with a reader identity and a private-readable grant is served (`callerReaders`).
+diff --git a/src/core/rust-engine/store-members/facts-trust.ts b/src/core/rust-engine/store-members/facts-trust.ts
+index ae0a1a0ff9..b8ac09a2aa 100644
+--- a/src/core/rust-engine/store-members/facts-trust.ts
++++ b/src/core/rust-engine/store-members/facts-trust.ts
+@@ -13,7 +13,6 @@ import { grantedPrivateFactSql } from '../../access/member-facts.ts';
+ type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A,R> : never;
+ export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (brain,q) => {
+   const member = 'listFactsForRelevance';
+-  if (Array.isArray(q.scope.sourceIds) && q.scope.sourceIds.length === 0) return [];
+   if (q.arm === 'entity_ended') refuseMember(member,'the history arm reads a withdrawal ledger policy not yet ported');
+   if (q.arm === 'keyword' && getFtsLanguage() !== 'english') refuseMember(member,'a non-English FTS configuration');
+   if (q.vector && q.vector.type !== 'halfvec') refuseMember(member,'a vector-typed facts embedding column');

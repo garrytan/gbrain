@@ -1,0 +1,17 @@
+gate rc=0
+guards rc=0
+typecheck rc=0
+check:silent-read-catches rc=0
+check:regen-all rc=0
+check:engine-raw-sql-ratchet rc=0
+check:module-size rc=0
+check:function-size rc=0
+check:engine-sql-ratchet rc=0
+verify rc=0
+overall rc=0
+start_tree b1fb383ca7c52dba2fb5fd32cc318ccd06705885
+end_tree b1fb383ca7c52dba2fb5fd32cc318ccd06705885
+receipt: clean
+FILES 212 TOTALS {'pass': 3072, 'fail': 0, 'skip': 10, 'todo': 1} NONZERO []
+ 624 pass
+ 0 fail

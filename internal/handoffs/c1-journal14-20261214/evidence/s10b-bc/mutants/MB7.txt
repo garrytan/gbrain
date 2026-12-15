@@ -1,0 +1,17 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-world-fact-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) world fact reads serve an anonymous remote caller and keep private and other-source facts hidden [432.59ms]
+(pass) an empty source list reads no relevance facts on every arm [153.70ms]
+(pass) world fact reads keep a named refusal on Rust for a caller widened by a private-facts grant [251.43ms]
+[pglite arm] test/engine-parity/c1-world-fact-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-world-fact-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-world-fact-reads.test.ts: 2 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 3 pass
+ 0 fail
+ 47 expect() calls
+Ran 3 tests across 1 file. [5.21s]

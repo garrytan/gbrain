@@ -1,0 +1,57 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-world-fact-reads.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) world fact reads serve an anonymous remote caller and keep private and other-source facts hidden [431.03ms]
+112 |     local: { keyword: facts(await strict(local.keyword)), entity: facts(await strict(local.entity)) },
+113 |     world: await withCallerAccess(record, async () => ({ keyword: facts(await strict(world.keyword)), entity: facts(await strict(world.entity)) })),
+114 |   };
+115 |   // Not vacuous: the same local scope with the default source named reads rows on every arm.
+116 |   expect(facts(await strict(() => engine.listFactsForRelevance({ arm: 'keyword', scope: LOCAL, vector: null, limit: 10, terms: 'cancelled' }))).length).toBeGreaterThan(0);
+117 |   expect(seen).toEqual({ local: { keyword: [], entity: [] }, world: { keyword: [], entity: [] } });
+                     ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "local": {
+-     "entity": [],
+-     "keyword": [],
++     "entity": [
++       "Alice Example joined Widget Co as head of research.",
++       "Alice Example moved to a private role; the meeting was cancelled.",
++     ],
++     "keyword": [
++       "Acme Example moved its office; the launch was cancelled.",
++       "Alice Example moved to a private role; the meeting was cancelled.",
++     ],
+    },
+    "world": {
+-     "entity": [],
+-     "keyword": [],
++     "entity": [
++       "Alice Example joined Widget Co as head of research.",
++     ],
++     "keyword": [
++       "Acme Example moved its office; the launch was cancelled.",
++     ],
+    },
+  }
+
+- Expected  - 4
++ Received  + 14
+
+      at <anonymous> (/code/garrytan/gbrain/test/engine-parity/c1-world-fact-reads.test.ts:117:16)
+      at async checkRustArm (/code/garrytan/gbrain/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/code/garrytan/gbrain/test/engine-parity/harness.ts:426:19)
+(fail) an empty source list reads no relevance facts on every arm [171.86ms]
+(pass) world fact reads keep a named refusal on Rust for a caller widened by a private-facts grant [279.97ms]
+[pglite arm] test/engine-parity/c1-world-fact-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-world-fact-reads.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-world-fact-reads.test.ts: 1 equal to PGLite, 1 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 1 fail
+ 43 expect() calls
+Ran 3 tests across 1 file. [5.36s]
