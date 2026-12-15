@@ -12263,6 +12263,8 @@
           "detail?: \"low\" | \"medium\" | \"high\" | undefined",
           "hits: FrozenHit[]",
           "query?: string | undefined",
+          "redactHits?: ((rows: SearchResult[]) => Promise<SearchResult[]>) | undefined",
+          "redactor?: HiddenCitationRedactor | undefined",
           "return_unit: \"auto\" | \"window\" | \"chunk\" | \"section\" | \"page\"",
           "return_window?: number | undefined"
         ],
@@ -12333,6 +12335,7 @@
           "liveHits?: boolean | undefined",
           "longPages?: LongPageSelection | undefined",
           "query?: string | undefined",
+          "redactor?: HiddenCitationRedactor | undefined",
           "timeoutMs?: number | undefined"
         ],
         "name": "DeliverOptions"
