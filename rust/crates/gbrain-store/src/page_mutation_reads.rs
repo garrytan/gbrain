@@ -76,10 +76,18 @@ impl Store {
     }
 
     /// The five live stored columns used by the publication transaction's valid-time advisory, without overlays.
-    pub fn read_valid_time_advisory_row(&self, source_id: &str, slug: &str) -> Result<Option<Value>> {
+    pub fn read_valid_time_advisory_row(
+        &self,
+        source_id: &str,
+        slug: &str,
+    ) -> Result<Option<Value>> {
         let read = self.read()?;
-        let Some(record) = read_page(&*read, source_id, slug)? else { return Ok(None); };
-        if record.deleted_at_us.is_some() { return Ok(None); }
+        let Some(record) = read_page(&*read, source_id, slug)? else {
+            return Ok(None);
+        };
+        if record.deleted_at_us.is_some() {
+            return Ok(None);
+        }
         let (body_storage, _) = crate::page_body::body_storage_columns(&*read, record.id)?;
         Ok(Some(json!({
             "frontmatter": crate::jsonb::order_map((*record.frontmatter).clone()),

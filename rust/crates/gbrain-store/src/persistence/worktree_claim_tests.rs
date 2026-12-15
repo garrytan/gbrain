@@ -564,7 +564,11 @@ fn the_recovery_scan_lists_due_recoveries_on_owned_worktrees_in_id_order() {
         listed(&HOST.to_uppercase(), None, 10.0),
         vec![a.clone(), b.clone()]
     );
-    assert_eq!(listed(HOST, Some(&a), 10.0), vec![b.clone()], "after a cursor");
+    assert_eq!(
+        listed(HOST, Some(&a), 10.0),
+        vec![b.clone()],
+        "after a cursor"
+    );
     assert_eq!(
         listed(HOST, Some(&format!(" +{a} ")), 10.0),
         vec![b.clone()],

@@ -583,14 +583,20 @@ impl crate::Store {
 
     /// Stored link effect states and outcomes for a UUID set in this read view.
     pub fn read_link_effect_states(&self, request_ids: &[String]) -> Result<Vec<Value>> {
-        for id in request_ids { uuid_cast(id)?; }
+        for id in request_ids {
+            uuid_cast(id)?;
+        }
         let read = self.read()?;
         let mut rows = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for id in request_ids {
-            if !seen.insert(id.to_lowercase()) { continue; }
+            if !seen.insert(id.to_lowercase()) {
+                continue;
+            }
             for effect in request_effects(&*read, id)? {
-                if effect.kind == "links" { rows.push(json!({ "state": effect.state, "outcome": effect.outcome.map(crate::jsonb::order) })); }
+                if effect.kind == "links" {
+                    rows.push(json!({ "state": effect.state, "outcome": effect.outcome.map(crate::jsonb::order) }));
+                }
             }
         }
         Ok(rows)
