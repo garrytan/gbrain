@@ -936,7 +936,7 @@ issueOauthTokens	issue_tokens_direct	yes	6	no	yes	yes	serves
 matchSavedFacts	saved_match_direct	yes	8	no	yes	yes	serves
 countUncomparableFacts	uncomparable_facts_direct	yes	2	no	yes	yes	serves
 readLinkRelationshipEvidence	link_evidence_direct	yes	4	no	yes	yes	serves
-readEntityNewestFacts	newest_facts_direct	yes	2	no	yes	yes	serves
+readEntityNewestFacts	newest_facts_direct	yes	4	no	yes	yes	serves
 listFenceFactRows	fence_facts_direct	yes	2	no	yes	yes	serves
 listQuotedTakeRows	quoted_takes_direct	yes	2	no	yes	yes	serves
 listVectorlessChunkIndexes	vectorless_chunks_direct	yes	2	no	yes	yes	serves
@@ -1463,7 +1463,7 @@ getPage	pages	yes	151	yes	yes	yes	serves
 readPageSnapshot	pages	yes	43	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	634	yes	yes	yes	serves
+putPage	pages	yes	637	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1706,7 +1706,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	87	yes	yes	yes	serves
-insertFacts	facts	yes	108	no	yes	yes	serves
+insertFacts	facts	yes	111	no	yes	yes	serves
 deleteFactsForPage	facts	yes	7	no	yes	yes	serves
 expireFact	facts	yes	38	no	yes	yes	serves
 listFactsByEntity	facts	yes	38	yes	yes	yes	serves

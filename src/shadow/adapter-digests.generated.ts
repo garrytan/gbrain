@@ -193,7 +193,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-trust-reads.ts", "48475aebe209d2bc02e65e411e875e5d4b6b2cb0e3cebc16641c8e7fed553615"],
 
-  ["store-members/facts-trust.ts", "26cb260a82ec416e8dfa185d57776e90ed1763ad310a2fd372f5657622758fbe"],
+  ["store-members/facts-trust.ts", "0d3dba74de2811c506c39d84d8ed85674941ae483d4afe1105651cdb5a75b66e"],
 
   ["store-members/facts-write-path.ts", "45b7557546ad67014dc83f45f65fa4fd64378634c8081057ebcd1f796cf51808"],
 
