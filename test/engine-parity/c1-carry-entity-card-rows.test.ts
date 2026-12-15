@@ -17,14 +17,16 @@
  *  - Seam: none. Real engines; pages, links, aliases and facts come from typed members. Times and latency are replaced
  *    by markers before the compare.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { maintenanceTransaction } from '../../src/core/persistence/attribution.ts';
 import { dispatchToolCall, type DispatchOpts } from '../../src/mcp/dispatch.ts';
 import { operationsByName } from '../../src/core/operations.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
-import { createSource, parityArms, sorted } from './harness.ts';
+import { createSource, parityArms, rustArmTally, sorted } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
+import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 
 const { parityTest } = parityArms(testBackends());
 const tail = ' tail';
@@ -75,18 +77,53 @@ async function cardSeed(engine: BrainEngine) {
 const remote: DispatchOpts = { remote: true, takesHoldersAllowList: ['world'], sourceId: 'default' };
 type Surface = 'mcp' | 'cli';
 const SURFACES: readonly Surface[] = ['mcp', 'cli'];
+const ENTITY_CASE = (surface: Surface) => `${surface}: entity answers a card by name and by slug, keeps a private page from a remote caller, and suggests nothing for an unknown name`;
+const PACK_CASE = (surface: Surface) => `${surface}: context_pack packs the card, its edges and its facts, and leaves out an unknown name`;
+
+/**
+ * EMBER-c1-155 (a): the one allowance in this file, until rows 2c-1..2c-4 land. On the Rust arm only, these four verb
+ * cases may end on the typed refusal the card's remaining raw-SQL reads raise (`engine_capability_missing`, capability
+ * `raw_sql`, member `executeRaw`); call() asserts that code, capability and member, then re-raises it so the harness
+ * counts the case as refused. Any other error, arm, case, code or capability returns to the strict compare. Each 2c row
+ * removes the cases it turns green; after 2c-2 the set is empty and goes. Remaining: all four.
+ */
+const RUST_RAW_SQL_REFUSAL_ALLOWED = new Set<string>([ENTITY_CASE('mcp'), ENTITY_CASE('cli'), PACK_CASE('mcp'), PACK_CASE('cli')]);
+type Allowance = { backend: string; caseName: string };
+
+/** The refusal re-raised for an allowed case, after its code, capability and member are asserted. */
+function reraiseAllowedRefusal(allow: Allowance | undefined, code: unknown, capability: unknown, member: unknown, original?: unknown): void {
+  if (allow?.backend !== 'rust' || !RUST_RAW_SQL_REFUSAL_ALLOWED.has(allow.caseName) || code !== 'engine_capability_missing') return;
+  expect({ code, capability, member }).toEqual({ code: 'engine_capability_missing', capability: 'raw_sql', member: 'executeRaw' });
+  throw original ?? capabilityMissing('raw_sql', 'executeRaw');
+}
+
+/** `member=<m> capability=<c>` from a capability refusal's detail. */
+function refusalDetail(detail: unknown): { member: string | null; capability: string | null } {
+  const text = typeof detail === 'string' ? detail : '';
+  return { member: /member=(\S+)/.exec(text)?.[1] ?? null, capability: /capability=(\S+)/.exec(text)?.[1] ?? null };
+}
+
 /** One verb call: over MCP as a remote world-only caller, or through the CLI's operation handler (`remote: false`). */
-async function call(engine: BrainEngine, name: string, params: Record<string, unknown>, surface: Surface) {
+async function call(engine: BrainEngine, name: string, params: Record<string, unknown>, surface: Surface, allow?: Allowance) {
   if (surface === 'mcp') {
     const res = await dispatchToolCall(engine, name, params, remote);
-    return { isError: res.isError === true, body: JSON.parse(res.content[0]!.text) as Record<string, unknown> };
+    const body = JSON.parse(res.content[0]!.text) as Record<string, unknown>;
+    if (res.isError === true) {
+      const err = (typeof body.error === 'object' && body.error !== null ? body.error : body) as Record<string, unknown>;
+      const code = typeof body.error === 'string' ? body.error : err.code;
+      const { member, capability } = refusalDetail(err.detail ?? body.detail);
+      reraiseAllowedRefusal(allow, code, capability ?? err.reason ?? body.reason, member);
+    }
+    return { isError: res.isError === true, body };
   }
   const ctx = { engine, config: {}, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} },
     emitResponseMeta: () => {}, emitNotice: () => {} } as unknown as OperationContext;
   try {
     return { isError: false, body: JSON.parse(JSON.stringify(await operationsByName[name]!.handler(ctx, params))) as Record<string, unknown> };
   } catch (error) {
-    const e = error as { code?: string; message?: string };
+    const e = error as { code?: string; message?: string; reason?: string; detail?: string };
+    const { member, capability } = refusalDetail(e.detail);
+    reraiseAllowedRefusal(allow, e.code, capability ?? e.reason, member, error);
     return { isError: true, body: { error: e.code ?? null, message: e.message ?? null } as Record<string, unknown> };
   }
 }
@@ -99,15 +136,16 @@ function stable(value: unknown): unknown {
 
 describe('C1 carry: the entity card candidates and the verbs that read them', () => {
   for (const surface of SURFACES) {
-    parityTest(`${surface}: entity answers a card by name and by slug, keeps a private page from a remote caller, and suggests nothing for an unknown name`, {
+    parityTest(ENTITY_CASE(surface), {
       methods: ['putPage', 'addLink', 'setPageAliases', 'insertFacts', 'readEntityCardRows'],
-    }, async (engine) => {
+    }, async (engine, backend) => {
       await cardSeed(engine);
+      const allow = { backend, caseName: ENTITY_CASE(surface) };
       const out = stable({
-        byName: await call(engine, 'entity', { name: 'Alice Example' }, surface),
-        bySlug: await call(engine, 'entity', { name: 'people/alice-example' }, surface),
-        unknown: await call(engine, 'entity', { name: 'zzz-no-such-entity' }, surface),
-        private: await call(engine, 'entity', { name: 'Hidden Example' }, surface),
+        byName: await call(engine, 'entity', { name: 'Alice Example' }, surface, allow),
+        bySlug: await call(engine, 'entity', { name: 'people/alice-example' }, surface, allow),
+        unknown: await call(engine, 'entity', { name: 'zzz-no-such-entity' }, surface, allow),
+        private: await call(engine, 'entity', { name: 'Hidden Example' }, surface, allow),
       }) as Record<string, { isError: boolean; body: Record<string, unknown> }>;
       expect(Object.values(out).map(r => r.isError)).toEqual([false, false, false, false]);
       const card = out.byName.body.card as Record<string, unknown>;
@@ -120,12 +158,13 @@ describe('C1 carry: the entity card candidates and the verbs that read them', ()
       return out;
     });
 
-    parityTest(`${surface}: context_pack packs the card, its edges and its facts, and leaves out an unknown name`, {
+    parityTest(PACK_CASE(surface), {
       methods: ['putPage', 'addLink', 'setPageAliases', 'insertFacts', 'readEntityCardRows'],
-    }, async (engine) => {
+    }, async (engine, backend) => {
       await cardSeed(engine);
       const out = stable(await call(engine, 'context_pack',
-        { budget_tokens: 500, entities: 'people/alice-example,people/hidden-example,zzz-no-such-entity' }, surface)) as { isError: boolean; body: Record<string, unknown> };
+        { budget_tokens: 500, entities: 'people/alice-example,people/hidden-example,zzz-no-such-entity' }, surface,
+        { backend, caseName: PACK_CASE(surface) })) as { isError: boolean; body: Record<string, unknown> };
       expect(out.isError).toBe(false);
       const cards = out.body.cards as Array<{ slug: string; backlink_count: number }>;
       expect(cards.map(c => ({ slug: c.slug, backlinks: c.backlink_count }))).toEqual([{ slug: 'people/alice-example', backlinks: 1 }]);
@@ -192,4 +231,12 @@ describe('C1 carry: the entity card candidates and the verbs that read them', ()
       expect(out).toEqual([{ slug: 'people/never', retrieved: 'null' }, { slug: 'people/retrieved', retrieved: 'at the bump' }]);
       return out;
     });
+});
+
+test('the Rust arm compares the two member cases and stops exactly the allowed verb cases on their typed refusal', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/c1-carry-entity-card-rows.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
+    .toEqual({ compared: 2, refused: RUST_RAW_SQL_REFUSAL_ALLOWED.size, diverged: 0 });
+  expect(RUST_RAW_SQL_REFUSAL_ALLOWED.size).toBe(4);
 });
