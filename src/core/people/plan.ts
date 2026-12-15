@@ -32,7 +32,7 @@ import { brainIsPersonal } from '../owned-folder/destination.ts';
 import { ownerOnlyFactSql, ownerOnlyForm, ownerOnlyPageSql, sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { recordSchemaVersionIfKnown, schemaVersionSeen } from '../migrate-pending.ts';
 import { guestSourceVerdict } from '../guests/note.ts';
-import { findCandidate, type CandidateFact, type DiscoveryPath, type PeopleCandidate } from './candidates.ts';
+import { findCandidate, readCandidateFacts, type CandidateFact, type DiscoveryPath, type PeopleCandidate } from './candidates.ts';
 import { PEOPLE_DOCS } from './access.ts';
 
 export type PromoteVisibility = 'private' | 'world';
@@ -255,16 +255,19 @@ export async function worldCreateEligibilityBlock(
  * a credential that reads private pages in this source; or a contributing conversation page with narrower readers or
  * folder/pending rules than the target page.
  */
-export async function readersWiden(engine: BrainEngine, sourceId: string, target: string, targetPrivate: boolean, facts: ReadonlyArray<Pick<CandidateFact, 'id' | 'visibility' | 'page'>>): Promise<string | null> {
+export async function readersWiden(engine: BrainEngine, sourceId: string, target: string, targetPrivate: boolean, facts: ReadonlyArray<Pick<CandidateFact, 'id' | 'page'> & { visibility?: CandidateFact['visibility'] }>): Promise<string | null> {
   if (!facts.length) return null;
   const pages = [...new Set(facts.map(f => f.page))];
   const factIds = [...new Set(facts.map(f => f.id))];
-  const { privatePages, missingPages, ownerOnlyFactIds } = await worldPrivateEvidence(engine, sourceId, pages, factIds);
+  const { privatePages, deletedPages, missingPages, ownerOnlyFactIds, nonWorldFactIds } = await worldPrivateEvidence(engine, sourceId, pages, factIds);
+  const anyPrivate = facts.some(f => f.visibility === 'private' || privatePages.has(f.page)) || privatePages.size > 0 || ownerOnlyFactIds.length > 0 || nonWorldFactIds.length > 0;
+  if (anyPrivate && !targetPrivate) return `${target} is not private, so readers who cannot read private facts, restricted conversations, or owner-only lineage would read names taken from them`;
   if (!targetPrivate && missingPages.size) {
     return `conversation page(s) ${[...missingPages].sort().join(', ')} are missing, so their privacy cannot be verified for non-private target ${target}`;
   }
-  const anyPrivate = facts.some(f => f.visibility === 'private' || privatePages.has(f.page)) || ownerOnlyFactIds.length > 0;
-  if (anyPrivate && !targetPrivate) return `${target} is not private, so readers who cannot read private facts, restricted conversations, or owner-only lineage would read names taken from them`;
+  if (!targetPrivate && deletedPages.size) {
+    return `conversation page(s) ${[...deletedPages].sort().join(', ')} were deleted, so facts from them cannot move onto non-private target ${target}`;
+  }
   if (anyPrivate) {
     const [cred] = await engine.executeRaw<{ label: string }>(`SELECT 'token ' || name AS label FROM access_tokens WHERE revoked_at IS NULL
         AND private_pages = 'granted_sources'
@@ -276,14 +279,102 @@ export async function readersWiden(engine: BrainEngine, sourceId: string, target
     if (cred) return `${cred.label} reads private pages in source ${sourceId} but no credential reads chat facts, so it would read names taken from private facts`;
   }
   const [narrow] = await engine.executeRaw<{ slug: string }>(`SELECT s.slug
-      FROM unnest($2::text[]) AS s(slug)
+      FROM (
+        SELECT u.slug FROM unnest($2::text[]) AS u(slug)
+        UNION
+        SELECT f.source_markdown_slug AS slug FROM facts f
+          WHERE f.source_id = $1 AND f.id = ANY($4::bigint[]) AND f.source_markdown_slug IS NOT NULL
+      ) AS s
       LEFT JOIN pages p ON p.source_id = $1 AND p.slug = s.slug
       WHERE (p.id IS NOT NULL AND (p.page_readers IS NOT NULL OR (p.frontmatter ? 'readable_by')))
         OR NOT COALESCE(gbrain_access_folder_rules($1, s.slug), '{}') <@ COALESCE(gbrain_access_folder_rules($1, $3), '{}')
         OR gbrain_access_pending_covers($1, s.slug)
         OR (SELECT gbrain_access_state_unreadable())
-      ORDER BY s.slug LIMIT 1`, [sourceId, pages, target]);
+      ORDER BY s.slug LIMIT 1`, [sourceId, pages, target, factIds]);
   return narrow ? `conversation ${narrow.slug} has narrower readers (readable_by or a folder rule) than ${target}` : null;
+}
+
+/**
+ * Canonical runtime precondition verifier shared by promote.ts (before page and before move) AND moves.ts:applyMoves
+ * (inside the move transaction under row/page locks, covering both unmanaged transactions and managed coordinator requests).
+ */
+export async function verifyPromotePreconditions(
+  engine: BrainEngine,
+  sourceId: string,
+  plan: Pick<PromotePlan, 'mode' | 'target' | 'target_private' | 'moves' | 'ineligible'>,
+  opts: {
+    receiptId: string;
+    what: string;
+    beforePage: boolean;
+    checkMoveRevisions?: boolean;
+    requireLiveTarget?: boolean;
+    fileCfg?: GBrainConfig | null;
+  },
+): Promise<void> {
+  const refuseNow = (reason: string, message: string, suggestion: string) =>
+    opError('people_promote_refused', message, suggestion, { reason, docs: `${PEOPLE_DOCS}#promote` });
+  if (opts.requireLiveTarget) {
+    const snap = await engine.readPageSnapshot(plan.target, { sourceId });
+    if (!snap || snap.page.deleted_at) {
+      throw refuseNow('target_missing', `${plan.target} is no longer a live page.`, `Release this promote with gbrain people undo ${opts.receiptId}.`);
+    }
+    if ((String(snap.page.frontmatter?.visibility ?? '').toLowerCase() === 'private') !== plan.target_private) {
+      throw opError('preview_changed', `${plan.target} changed its visibility since the preview, so nothing was moved onto it.`,
+        `Release this promote with gbrain people undo ${opts.receiptId}, then preview again.`, { docs: `${PEOPLE_DOCS}#promote` });
+    }
+  }
+  const moveIds = plan.moves.map(m => m.id);
+  let checkItems: Array<Pick<CandidateFact, 'id' | 'page'> & { visibility?: CandidateFact['visibility'] }>;
+  if (plan.mode === 'create' && !plan.target_private) {
+    const worldBlock = await worldCreateEligibilityBlock(engine, sourceId, opts.fileCfg);
+    if (worldBlock) throw refuseNow(worldBlock.reason, `Promote stopped before ${opts.what}: ${worldBlock.message}`, `Release this promote with gbrain people undo ${opts.receiptId}.`);
+    const allIds = [...new Set([...moveIds, ...plan.ineligible.map(i => i.id)])];
+    const liveAll = await readCandidateFacts(engine, sourceId, allIds);
+    const pages = [...new Set([...plan.moves.map(m => m.page), ...liveAll.map(f => f.page)])];
+    const ev = await worldPrivateEvidence(engine, sourceId, pages, allIds);
+    if (ev.nonWorldFactIds.length) {
+      throw refuseNow('world_requires_world_facts', `Promote stopped before ${opts.what}: selected fact(s) ${ev.nonWorldFactIds.join(', ')} are no longer world.`,
+        `Release this promote with gbrain people undo ${opts.receiptId}.`);
+    }
+    if (ev.privatePages.size) {
+      throw refuseNow('world_requires_world_facts', `Promote stopped before ${opts.what}: conversation page(s) ${[...ev.privatePages].sort().join(', ')} are now private, restricted, or owner-only.`,
+        `Release this promote with gbrain people undo ${opts.receiptId}.`);
+    }
+    if (ev.missingPages.size) {
+      throw refuseNow('world_requires_world_facts', `Promote stopped before ${opts.what}: conversation page(s) ${[...ev.missingPages].sort().join(', ')} are missing.`,
+        `Release this promote with gbrain people undo ${opts.receiptId}.`);
+    }
+    if (ev.ownerOnlyFactIds.length) {
+      throw refuseNow('world_requires_world_facts', `Promote stopped before ${opts.what}: selected fact(s) ${ev.ownerOnlyFactIds.join(', ')} carry owner-only lineage.`,
+        `Release this promote with gbrain people undo ${opts.receiptId}.`);
+    }
+    if (ev.missingFactIds.length) {
+      throw opError('preview_changed', `Selected fact row(s) ${ev.missingFactIds.join(', ')} no longer exist since the preview, so nothing was moved.`,
+        `Release this promote with gbrain people undo ${opts.receiptId}, then preview again.`, { docs: `${PEOPLE_DOCS}#promote` });
+    }
+    if (ev.deletedPages.size) {
+      throw opError('preview_changed', `Conversation page(s) ${[...ev.deletedPages].sort().join(', ')} were deleted since the preview, so nothing was moved.`,
+        `Release this promote with gbrain people undo ${opts.receiptId}, then preview again.`, { docs: `${PEOPLE_DOCS}#promote` });
+    }
+    const liveById = new Map(liveAll.map(f => [f.id, f]));
+    if (opts.checkMoveRevisions) {
+      for (const m of plan.moves) {
+        const cur = liveById.get(m.id);
+        if (!cur || cur.revision !== m.revision) {
+          throw opError('preview_changed', `Fact row ${m.id} changed since the preview of this promote, so nothing was ${opts.beforePage ? 'written' : 'moved'}.`,
+            `Release this promote with gbrain people undo ${opts.receiptId}, then preview again.`, { docs: `${PEOPLE_DOCS}#promote` });
+        }
+      }
+    }
+    checkItems = plan.moves.map(m => liveById.get(m.id) ?? { id: m.id, page: m.page });
+  } else {
+    const liveMoveFacts = await readCandidateFacts(engine, sourceId, moveIds);
+    const liveById = new Map(liveMoveFacts.map(f => [f.id, f]));
+    // Never drop planned rows from soft-deleted conversations: pass every planned move id and page into readersWiden.
+    checkItems = plan.moves.map(m => liveById.get(m.id) ?? { id: m.id, page: m.page });
+  }
+  const widen = await readersWiden(engine, sourceId, plan.target, plan.target_private, checkItems);
+  if (widen) throw refuseNow('readers_widen', `Promote stopped before ${opts.what}: ${widen}.`, `Release this promote with gbrain people undo ${opts.receiptId}.`);
 }
 
 /** Whether a page at `slug` titled `title` with `aliases` would be found for `key` by name: its basename, title or an alias is the key. */

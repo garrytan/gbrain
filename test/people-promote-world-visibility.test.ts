@@ -27,8 +27,11 @@ import { runExtractConversationFactsCore } from '../src/commands/extract-convers
 import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { candidateId } from '../src/core/people/candidates.ts';
+import { recordPeopleVerdict } from '../src/core/people/decisions.ts';
+import { applyMoves, PEOPLE_MOVE_ANCHOR, PEOPLE_MOVE_INTENT } from '../src/core/people/moves.ts';
 import { worldCreateEligibilityBlock } from '../src/core/people/plan.ts';
 import { promote, readReceipt, undoPromote } from '../src/core/people/promote.ts';
+import { maintenancePreflight, submitDatabaseMaintenanceIntent } from '../src/core/persistence/prepared-maintenance.ts';
 import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { runPeople } from '../src/commands/people.ts';
 import { BRAIN_AUDIENCE_KEY } from '../src/core/facts/writeback-audience.ts';
@@ -710,17 +713,24 @@ for (const backend of testBackends()) {
       const personalCfg = { engine: engine.kind, brain: { audience: 'personal' } } as never;
       const wResumed = await quiet(() => promote(sharedCtx, { sourceId: SRC, candidate: id, visibility: 'world', config: personalCfg, expect: wp.digest }));
       expect([wResumed.status, wResumed.resumed, wResumed.page, wResumed.moved.length]).toEqual(['promoted', true, 'created', 9]);
+      const wSnap = await engine.readPageSnapshot('people/alice-example', { sourceId: SRC });
+      expect(wSnap!.page.deleted_at).toBeNull();
+      expect(wSnap!.page.frontmatter).toMatchObject({ visibility: 'world', promoted_from_candidate: id });
+      expect((await facts(`entity_slug = 'people/alice-example'`)).length).toBe(9);
+      expect(await readReceipt(engine, '0000000000000051')).toMatchObject({ state: 'committed', step: 'done' });
 
-      // Simulate crash after moves committed, before settle('committed'): resuming from step='moves' finishes cleanly!
+      // Simulate crash after moves committed, before settle('committed'): resuming from step='moves' finishes cleanly and keeps DB rows intact!
       await engine.executeRaw(`UPDATE people_promotion_receipts SET state = 'pending', step = 'moves' WHERE id = '0000000000000051'`);
       const wResumedAfterMoves = await quiet(() => promote(sharedCtx, { sourceId: SRC, candidate: id, visibility: 'world', config: personalCfg, expect: wp.digest }));
       expect([wResumedAfterMoves.status, wResumedAfterMoves.resumed, wResumedAfterMoves.moved.length]).toEqual(['promoted', true, 9]);
+      expect(await readReceipt(engine, '0000000000000051')).toMatchObject({ state: 'committed', step: 'done' });
+      expect((await facts(`entity_slug = 'people/alice-example'`)).length).toBe(9);
 
       // Undo so Alice's facts return for into:world x resume test.
       await quiet(() => undoPromote(ctx(), '0000000000000051'));
       await engine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
 
-      // 2. into:world x resume (from step='page' and after page aliases added at step='moves').
+      // 2. into:world x resume (from step='page' AND from step='moves' with aliases already added).
       await engine.putPage('people/alice-example-world', {
         type: 'person' as never, title: 'Alice Example World', compiled_truth: '# Alice', timeline: '', frontmatter: {},
       }, { sourceId: SRC });
@@ -735,6 +745,17 @@ for (const backend of testBackends()) {
       });
       const iwResumed = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, into: 'people/alice-example-world', expect: iwp.digest }));
       expect([iwResumed.status, iwResumed.resumed, iwResumed.page, iwResumed.moved.length]).toEqual(['promoted', true, 'aliases_added', 9]);
+      const iwSnap = await engine.readPageSnapshot('people/alice-example-world', { sourceId: SRC });
+      expect(iwSnap!.page.deleted_at).toBeNull();
+      expect(iwSnap!.page.frontmatter?.aliases).toEqual(['Alice Example']);
+      expect((await facts(`entity_slug = 'people/alice-example-world'`)).length).toBe(9);
+      expect(await readReceipt(engine, '0000000000000052')).toMatchObject({ state: 'committed', step: 'done' });
+      // Also verify into:world resume from step='moves' (aliases already present on page, moves pending).
+      await engine.executeRaw(`UPDATE people_promotion_receipts SET state = 'pending', step = 'moves' WHERE id = '0000000000000052'`);
+      const iwResumedMoves = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, into: 'people/alice-example-world', expect: iwp.digest }));
+      expect([iwResumedMoves.status, iwResumedMoves.resumed, iwResumedMoves.page, iwResumedMoves.moved.length]).toEqual(['promoted', true, 'aliases_added', 9]);
+      expect(await readReceipt(engine, '0000000000000052')).toMatchObject({ state: 'committed', step: 'done' });
+      expect((await facts(`entity_slug = 'people/alice-example-world'`)).length).toBe(9);
 
       // 3. into:private x resume on sister candidate flipped to private facts.
       const sisterFacts = await facts(`fact LIKE 'My sister%'`);
@@ -756,6 +777,11 @@ for (const backend of testBackends()) {
       });
       const ipResumed = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: sisterId, into: 'people/dana-private', expect: ipp.digest }));
       expect([ipResumed.status, ipResumed.resumed, ipResumed.moved.length]).toEqual(['promoted', true, 5]);
+      const ipSnap = await engine.readPageSnapshot('people/dana-private', { sourceId: SRC });
+      expect(ipSnap!.page.deleted_at).toBeNull();
+      expect(ipSnap!.page.frontmatter?.visibility).toBe('private');
+      expect((await facts(`entity_slug = 'people/dana-private'`)).length).toBe(5);
+      expect(await readReceipt(engine, '0000000000000053')).toMatchObject({ state: 'committed', step: 'done' });
     });
 
     test('refuses --visibility world when facts are all-private, mixed, or include a private non-user-attributed fact; allows --facts narrowed to world only', async () => {
@@ -1005,6 +1031,176 @@ for (const backend of testBackends()) {
         .rejects.toMatchObject({ code: 'preview_changed' });
       expect(await facts(`entity_slug = 'people/alice-example'`)).toEqual([]);
     });
+
+    test('Pass 1 security & cross-cutting regressions: soft-deleted private into:world, step=moves create:world rollback, atomic applyMoves TOCTOU, concurrent purge rollback, and held-key rollback', async () => {
+      await buildChatBrain('world');
+      await engine.setConfig(BRAIN_AUDIENCE_KEY, 'personal');
+      const id = candidateId(SRC, 'alice-example');
+
+      // 1. into:world pending receipt + conversation flipped to private AND soft-deleted MUST refuse readers_widen (no alias leak, 0 facts moved).
+      await engine.putPage('people/alice-world-target', {
+        type: 'person' as never, title: 'Alice World Target', compiled_truth: '# Alice', timeline: '', frontmatter: {},
+      }, { sourceId: SRC });
+      const iwPrev = await promote(ctx(), { sourceId: SRC, candidate: id, into: 'people/alice-world-target', aliases: ['Alice Example'], dryRun: true });
+      const iwp = iwPrev.plan!;
+      await engine.insertPeoplePromotionReceipt({
+        id: '0000000000000061', source_id: SRC, source_incarnation: iwp.source_incarnation, candidate_id: id,
+        digest: iwp.digest, mode: 'into', target_slug: iwp.target, plan: {
+          candidate_id: iwp.candidate_id, key: iwp.key, held: iwp.held, mode: iwp.mode, target: iwp.target, target_revision: iwp.target_revision,
+          target_private: iwp.target_private, title: iwp.title, type: iwp.type, aliases: iwp.aliases, moves: iwp.moves, ineligible: iwp.ineligible,
+        } as unknown as Record<string, unknown>,
+      });
+      await engine.transaction(tx => withCoordinatedWrite(tx, [SRC], async () => {
+        await tx.executeRaw(`UPDATE pages SET frontmatter = jsonb_set(COALESCE(frontmatter, '{}'::jsonb), '{visibility}', '"private"'::jsonb), deleted_at = now() WHERE source_id = $1 AND slug = 'conversations/2026-03-04/chat-b'`, [SRC]);
+      }, TEST_WRITE_ATTRIBUTION));
+      await expect(promote(ctx(), { sourceId: SRC, candidate: id, into: 'people/alice-world-target', expect: iwp.digest }))
+        .rejects.toMatchObject({ code: 'people_promote_refused', reason: 'readers_widen' });
+      const targetAfterSoftDel = await engine.readPageSnapshot('people/alice-world-target', { sourceId: SRC });
+      expect(targetAfterSoftDel!.page.frontmatter?.aliases).toBeUndefined();
+      expect(await facts(`entity_slug = 'people/alice-world-target'`)).toEqual([]);
+
+      // Also: world soft-deleted conversation whose fact flipped to visibility='private' refuses readers_widen (nonWorldFactIds caught even when conversation is soft-deleted).
+      const chatBFacts = await engine.executeRaw<{ id: number }>(`SELECT id FROM facts WHERE source_id = $1 AND source_markdown_slug = 'conversations/2026-03-04/chat-b' AND entity_slug = 'alice-example'`, [SRC]);
+      await engine.transaction(tx => withCoordinatedWrite(tx, [SRC], async () => {
+        await tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) - 'visibility' WHERE source_id = $1 AND slug = 'conversations/2026-03-04/chat-b'`, [SRC]);
+        await tx.executeRaw(`UPDATE facts SET visibility = 'private' WHERE source_id = $1 AND id = $2`, [SRC, Number(chatBFacts[0]!.id)]);
+      }, TEST_WRITE_ATTRIBUTION));
+      await expect(promote(ctx(), { sourceId: SRC, candidate: id, into: 'people/alice-world-target', expect: iwp.digest }))
+        .rejects.toMatchObject({ code: 'people_promote_refused', reason: 'readers_widen' });
+      expect((await engine.readPageSnapshot('people/alice-world-target', { sourceId: SRC }))!.page.frontmatter?.aliases).toBeUndefined();
+      // Restore chat-b and undo the pending into receipt.
+      await engine.transaction(tx => withCoordinatedWrite(tx, [SRC], async () => {
+        await tx.executeRaw(`UPDATE pages SET deleted_at = NULL WHERE source_id = $1 AND slug = 'conversations/2026-03-04/chat-b'`, [SRC]);
+        await tx.executeRaw(`UPDATE facts SET visibility = 'world' WHERE source_id = $1 AND id = $2`, [SRC, Number(chatBFacts[0]!.id)]);
+      }, TEST_WRITE_ATTRIBUTION));
+      await quiet(() => undoPromote(ctx(), '0000000000000061'));
+
+      // 2. step='moves' create:world resume rolls back live world page when access.serves flips to 'several' before resume; step='page' with no page stays pending.
+      const wPrev = await promote(ctx(), { sourceId: SRC, candidate: id, visibility: 'world', dryRun: true });
+      const wp = wPrev.plan!;
+      const storedWorld = {
+        candidate_id: wp.candidate_id, key: wp.key, held: wp.held, mode: wp.mode, target: wp.target, target_revision: wp.target_revision,
+        target_private: wp.target_private, title: wp.title, type: wp.type, aliases: wp.aliases, moves: wp.moves, ineligible: wp.ineligible,
+      };
+      // 2a. step='page' with NO created page: stays pending when verifyBefore refuses.
+      await engine.insertPeoplePromotionReceipt({
+        id: '0000000000000062', source_id: SRC, source_incarnation: wp.source_incarnation, candidate_id: id,
+        digest: wp.digest, mode: 'create', target_slug: wp.target, plan: storedWorld as unknown as Record<string, unknown>,
+      });
+      await engine.setConfig(SERVES_KEY, 'several');
+      await expect(promote(ctx(), { sourceId: SRC, candidate: id, visibility: 'world', expect: wp.digest }))
+        .rejects.toMatchObject({ code: 'people_promote_refused', reason: 'world_requires_personal_brain' });
+      expect((await readReceipt(engine, '0000000000000062'))!.state).toBe('pending');
+      await engine.unsetConfig(SERVES_KEY);
+      await quiet(() => undoPromote(ctx(), '0000000000000062'));
+
+      // 2b. step='moves' with live created world page: verifyBefore('writing anything', true) rolls back DB page AND marks receipt undone!
+      const wPrev2 = await promote(ctx(), { sourceId: SRC, candidate: id, visibility: 'world', dryRun: true });
+      let pausedOnce = false;
+      let settledMoves = false;
+      const engPause = new Proxy(engine, {
+        get(target, prop) {
+          if (prop === 'patchPeoplePromotionReceipt') {
+            return async (rid: string, patch: Record<string, unknown>) => {
+              const res = await target.patchPeoplePromotionReceipt(rid, patch as never);
+              if (patch.step === 'moves') settledMoves = true;
+              return res;
+            };
+          }
+          if (prop === 'transaction') {
+            return async (fn: (tx: BrainEngine) => Promise<unknown>) => {
+              if (settledMoves && !pausedOnce) {
+                return target.transaction(async (tx: BrainEngine) => {
+                  const wrappedTx = new Proxy(tx, {
+                    get(txTarget, txProp) {
+                      if (txProp === 'executeRaw') {
+                        return async (sql: string, params?: unknown[]) => {
+                          if (!pausedOnce && sql.includes('FROM facts') && sql.includes('FOR UPDATE')) {
+                            pausedOnce = true;
+                            throw opError('write_pending', 'Paused after page creation.', 'Retry.');
+                          }
+                          return txTarget.executeRaw(sql, params);
+                        };
+                      }
+                      const tv = Reflect.get(txTarget, txProp);
+                      return typeof tv === 'function' ? tv.bind(txTarget) : tv;
+                    },
+                  });
+                  return fn(wrappedTx);
+                });
+              }
+              return target.transaction(fn as never);
+            };
+          }
+          const value = Reflect.get(target, prop);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      await expect(quiet(() => promote(ctx(engPause), { sourceId: SRC, candidate: id, visibility: 'world', expect: wPrev2.digest })))
+        .rejects.toMatchObject({ code: 'write_pending' });
+      expect(await livePageCount(engine, 'people/alice-example')).toBe(1);
+      const [pausedRec] = await engine.executeRaw<{ id: string }>(`SELECT id FROM people_promotion_receipts WHERE digest = $1 ORDER BY created_at DESC LIMIT 1`, [wPrev2.digest]);
+
+      // 3. Atomic applyMoves TOCTOU check under tx: flipping access.serves='several' or target visibility='private' refuses inside applyMoves with 0 facts moved!
+      await engine.setConfig(SERVES_KEY, 'several');
+      await expect(engine.transaction(tx => withCoordinatedWrite(tx, [SRC], () =>
+        applyMoves(tx, SRC, { receipt_id: pausedRec!.id, target: 'people/alice-example', direction: 'promote', moves: wPrev2.plan!.moves }), TEST_WRITE_ATTRIBUTION)))
+        .rejects.toMatchObject({ code: 'people_promote_refused', reason: 'world_requires_personal_brain' });
+      expect(await facts(`entity_slug = 'people/alice-example'`)).toEqual([]);
+
+      // Now resume the paused step='moves' receipt while access.serves='several': verifyBefore rolls back the live world page and marks receipt undone!
+      await expect(quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, visibility: 'world', expect: wPrev2.digest })))
+        .rejects.toMatchObject({ code: 'people_promote_refused', reason: 'world_requires_personal_brain' });
+      expect(await livePageCount(engine, 'people/alice-example')).toBe(0);
+      expect((await readReceipt(engine, pausedRec!.id))!.state).toBe('undone');
+      await engine.unsetConfig(SERVES_KEY);
+
+      // 4. Concurrent purge invalidating receipt between publishPage and verifyBefore('moving any row', false) STILL deletes the created world page!
+      const wPrev3 = await promote(ctx(), { sourceId: SRC, candidate: id, visibility: 'world', dryRun: true });
+      const purgeFactId = wPrev3.plan!.moves[0]!.id;
+      const engPurge = withPostPageHook(engine, async () => {
+        await engine.transaction(tx => withCoordinatedWrite(tx, [SRC], async () => {
+          await tx.executeRaw(`UPDATE people_promotion_receipts SET state = 'invalidated', plan = '{}'::jsonb, invalidated_reason = 'fact_purged' WHERE digest = $1 AND state = 'pending'`, [wPrev3.digest]);
+          await tx.executeRaw(`DELETE FROM facts WHERE source_id = $1 AND id = $2`, [SRC, purgeFactId]);
+        }, TEST_WRITE_ATTRIBUTION));
+      });
+      await expect(quiet(() => promote(ctx(engPurge), { sourceId: SRC, candidate: id, visibility: 'world', expect: wPrev3.digest })))
+        .rejects.toMatchObject({ code: 'preview_changed' });
+      expect(await livePageCount(engine, 'people/alice-example')).toBe(0);
+
+      // 5. Post-publishPage target_adopts_held_key rollback on a held create:world candidate with a pre-existing fact on target (exercises forceDeleteUnchanged: true).
+      await quiet(() => recordPeopleVerdict(ctx(), SRC, id, 'mixed_name'));
+      const remainingAlice = await facts(`entity_slug = 'alice-example'`);
+      const pickIds = remainingAlice.map(f => Number(f.id));
+      // Preview with slug people/alice-other (does not adopt key 'alice-example' at plan time), then seed a pre-existing fact on target + alias match right after publishPage.
+      const heldPrev = await promote(ctx(), { sourceId: SRC, candidate: id, visibility: 'world', slug: 'people/alice-other', name: 'Alice Other', facts: pickIds, dryRun: true });
+      expect(heldPrev.plan!.blocked).toBeNull();
+      await engine.transaction(tx => withCoordinatedWrite(tx, [SRC], () =>
+        tx.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, source_markdown_slug, source, visibility)
+          VALUES ($1, 'people/alice-other', 'Preexisting fact holding slug', 'conversations/2026-03-01/chat-a', 'test:seed', 'world')`, [SRC]), TEST_WRITE_ATTRIBUTION));
+      let injectedAlias = false;
+      const engHeldRace = new Proxy(engine, {
+        get(target, prop) {
+          if (prop === 'resolveAliases') {
+            return async (aliases: string[], opts?: unknown) => {
+              if (!injectedAlias && await livePageCount(target, 'people/alice-other') === 1) {
+                injectedAlias = true;
+                await target.executeRaw(`INSERT INTO page_aliases (source_id, slug, alias_norm) VALUES ($1, 'people/alice-other', 'alice-example') ON CONFLICT DO NOTHING`, [SRC]);
+              }
+              return target.resolveAliases(aliases, opts as never);
+            };
+          }
+          const value = Reflect.get(target, prop);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      await expect(quiet(() => promote(ctx(engHeldRace), { sourceId: SRC, candidate: id, visibility: 'world', slug: 'people/alice-other', name: 'Alice Other', facts: pickIds, expect: heldPrev.digest })))
+        .rejects.toMatchObject({ code: 'people_promote_refused', reason: 'target_adopts_held_key' });
+      expect(injectedAlias).toBe(true);
+      expect(await livePageCount(engine, 'people/alice-other')).toBe(0);
+      const [heldRec] = await engine.executeRaw<{ state: string }>(`SELECT state FROM people_promotion_receipts WHERE digest = $1 ORDER BY created_at DESC LIMIT 1`, [heldPrev.digest]);
+      expect(heldRec!.state).toBe('undone');
+    });
   });
 }
 
@@ -1063,10 +1259,59 @@ describe('managed git-backed brain: durable Git HEAD create, undo, and post-page
       expect(await livePageCount(db, 'people/alice-example')).toBe(0);
       expect(existsSync(mdPath)).toBe(false);
       expect(await gitHeadHasFile(root, rel)).toBe(false);
+      // Verify red-team#2: pre-move verifyBefore & atomic slot_conflict rollbacks submitted ZERO no-op undo move requests.
+      const undoMoves = await db.executeRaw<{ id: string }>(
+        `SELECT id::text AS id FROM persistence_requests WHERE source_id = $1 AND intent->>'kind' = $2 AND intent->>'direction' = 'undo'`,
+        [SRC, PEOPLE_MOVE_INTENT]);
+      expect(undoMoves).toEqual([]);
       await db.transaction(tx => withCoordinatedWrite(tx, [SRC], async () => {
         await tx.executeRaw(`UPDATE facts SET dimension = NULL, value_hash = NULL, valid_from = NULL WHERE source_id = $1 AND id = ANY($2::bigint[])`, [SRC, slotIds]);
         await tx.executeRaw(`UPDATE facts SET entity_slug = 'alice-example' WHERE source_id = $1 AND id = $2`, [SRC, slotIds[1]!]);
       }, TEST_WRITE_ATTRIBUTION));
+
+      // 3b. Managed step='moves' resume rollback in DB + durable Git HEAD + managed coordinator preparePeopleMove atomic TOCTOU rejection.
+      const prev3 = await promote(managed, { sourceId: SRC, candidate: id, visibility: 'world', dryRun: true });
+      let threwPendingManaged = false;
+      const hookedPendingManaged = new Proxy(db, {
+        get(target, prop) {
+          if (prop === 'patchPeoplePromotionReceipt') {
+            return async (rid: string, patch: Record<string, unknown>) => {
+              if (patch.move_request_id && !threwPendingManaged) {
+                threwPendingManaged = true;
+                throw opError('write_pending', 'Managed move pending.', 'Retry.');
+              }
+              return target.patchPeoplePromotionReceipt(rid, patch as never);
+            };
+          }
+          const value = Reflect.get(target, prop);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      await expect(quiet(() => promote({ ...managed, engine: hookedPendingManaged }, { sourceId: SRC, candidate: id, visibility: 'world', expect: prev3.digest })))
+        .rejects.toMatchObject({ code: 'write_pending' });
+      await settleManagedGitEffects(db);
+      expect(await livePageCount(db, 'people/alice-example')).toBe(1);
+      expect(await gitHeadHasFile(root, rel)).toBe(true);
+      const [managedRec] = await db.executeRaw<{ id: string }>(`SELECT id FROM people_promotion_receipts WHERE digest = $1 ORDER BY created_at DESC LIMIT 1`, [prev3.digest]);
+
+      // Flip access.serves='several' and submit managed_maintenance_people_move directly through coordinator: preparePeopleMove -> applyMoves MUST refuse atomically!
+      await db.setConfig(SERVES_KEY, 'several');
+      const auth = (await maintenancePreflight(db, SRC))!;
+      const coordErr = await submitDatabaseMaintenanceIntent(db, auth, PEOPLE_MOVE_ANCHOR, {
+        kind: PEOPLE_MOVE_INTENT, expected_revision: null, receipt_id: managedRec!.id, target: 'people/alice-example', direction: 'promote', moves: prev3.plan!.moves,
+      }, '00000000-0000-4000-8000-000000000099').catch(e => e);
+      expect(coordErr).toMatchObject({ code: 'people_promote_refused' });
+      expect(await facts(`entity_slug = 'people/alice-example'`)).toEqual([]);
+
+      // Now resume the paused managed step='moves' receipt while access.serves='several': rolls back BOTH DB AND durable Git HEAD!
+      await expect(quiet(() => promote(managed, { sourceId: SRC, candidate: id, visibility: 'world', expect: prev3.digest })))
+        .rejects.toMatchObject({ code: 'people_promote_refused', reason: 'world_requires_personal_brain' });
+      await settleManagedGitEffects(db);
+      expect(await livePageCount(db, 'people/alice-example')).toBe(0);
+      expect(existsSync(mdPath)).toBe(false);
+      expect(await gitHeadHasFile(root, rel)).toBe(false);
+      expect((await readReceipt(db, managedRec!.id))!.state).toBe('undone');
+      await db.unsetConfig(SERVES_KEY);
 
       // 4. Clean personal brain --visibility world commits to durable Git HEAD and undo removes it from Git HEAD.
       const preview = await promote(managed, { sourceId: SRC, candidate: id, visibility: 'world', dryRun: true });

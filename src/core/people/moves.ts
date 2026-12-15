@@ -17,12 +17,14 @@
  * and every conversation page's key (preparePeopleMove); an unmanaged brain in one maintenance transaction.
  */
 import type { BrainEngine } from '../engine.ts';
+import type { GBrainConfig } from '../config.ts';
 import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 import { opError } from '../ops/contract.ts';
 import { authorizeWrite } from '../persistence/authority.ts';
 import { FACT_REVISION_SQL } from './candidates.ts';
 import { PEOPLE_DOCS } from './access.ts';
+import { verifyPromotePreconditions, type PromotePlan } from './plan.ts';
 
 export const PEOPLE_MOVE_INTENT = 'managed_maintenance_people_move';
 /** The request slug: a dot-led segment no page can hold; the target's and the conversation pages' keys are locked with it. */
@@ -52,7 +54,7 @@ async function slotConflicts(tx: BrainEngine, sourceId: string, rows: Array<{ id
 }
 
 /** Applies one batch in the caller's transaction. */
-export async function applyMoves(tx: BrainEngine, sourceId: string, batch: MoveBatch): Promise<MoveResult> {
+export async function applyMoves(tx: BrainEngine, sourceId: string, batch: MoveBatch, fileCfg?: GBrainConfig | null): Promise<MoveResult> {
   const ids = batch.moves.map(m => m.id);
   const locked = new Map((await tx.executeRaw<Locked>(`SELECT f.id, f.entity_slug, f.context, ${FACT_REVISION_SQL} AS revision,
       (f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())) AS live
@@ -70,6 +72,21 @@ export async function applyMoves(tx: BrainEngine, sourceId: string, batch: MoveB
       pending.push(m);
     }
     if (!pending.length) return result;
+    const receipt = await tx.readPeoplePromotionReceipt({ id: batch.receipt_id, sourceId });
+    const storedPlan = receipt && receipt.state === 'pending' && 'moves' in receipt.plan
+      ? receipt.plan as Pick<PromotePlan, 'mode' | 'target' | 'target_private' | 'moves' | 'ineligible'>
+      : null;
+    if (!storedPlan || storedPlan.target !== batch.target || typeof storedPlan.target_private !== 'boolean') {
+      throw opError('preview_changed', `Receipt ${batch.receipt_id} is no longer active or does not record its target visibility, so nothing was moved.`,
+        'Preview again with gbrain people promote <candidate> --dry-run and pass the new --expect.', { docs: `${PEOPLE_DOCS}#promote` });
+    }
+    await verifyPromotePreconditions(tx, sourceId, storedPlan, {
+      receiptId: batch.receipt_id,
+      what: 'moving any row',
+      beforePage: false,
+      requireLiveTarget: true,
+      fileCfg,
+    });
     const moving = pending.map(m => m.id);
     const slots = await slotConflicts(tx, sourceId, moving.map(id => ({ id, entity: batch.target })));
     if (slots.length) throw refused('slot_conflict', `Fact row(s) ${slots.join(', ')} would take an observation slot another row of ${batch.target} holds, so nothing was moved.`,
@@ -112,7 +129,7 @@ const isMoveRow = (r: unknown): r is MoveRow => {
 };
 
 /** Preparer for `managed_maintenance_people_move`: one batch, database-only, holding the target's and the conversation pages' keys. */
-export async function preparePeopleMove(engine: BrainEngine, row: WriteRequest): Promise<PreparedMutation> {
+export async function preparePeopleMove(engine: BrainEngine, row: WriteRequest, config?: GBrainConfig | null): Promise<PreparedMutation> {
   const intent = row.intent as Partial<MoveBatch> | null;
   if (row.slug !== PEOPLE_MOVE_ANCHOR || typeof intent?.receipt_id !== 'string' || typeof intent.target !== 'string'
     || (intent.direction !== 'promote' && intent.direction !== 'undo') || !Array.isArray(intent.moves) || !intent.moves.length || !intent.moves.every(isMoveRow)) {
@@ -127,5 +144,5 @@ export async function preparePeopleMove(engine: BrainEngine, row: WriteRequest):
   };
   await authorize(engine);
   return { observedRevision: null, noop: true, additionalPageKeys: pages.map(slug => ({ sourceId: row.source_id, slug })), validate: authorize,
-    apply: async tx => ({ status: 'completed', target: batch.target, ...await applyMoves(tx, row.source_id, batch) }) };
+    apply: async tx => ({ status: 'completed', target: batch.target, ...await applyMoves(tx, row.source_id, batch, config) }) };
 }
