@@ -2,22 +2,26 @@
  * C1 journal reads on the timeline-add and forget paths: a timeline entry reads its source's kind
  * (persistence/semantic-pages.ts, to mark the bullet on a page a connector regenerates), an edit of a page with a
  * takes fence checks its new rows against the stored takes (persistence/canonical-projections.ts, the collision
- * pre-check), and a forget reads its source's write row (persistence/memory-mutations.ts submitForgetMutation).
+ * pre-check) and clears the grade of a take whose claim it changes in place (the same file, in publication), and a
+ * forget reads its source's write row (persistence/memory-mutations.ts submitForgetMutation).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm a timeline entry on a page in a connector-kind source stores the materialized marker
  *    above its bullet and a plain source stores the bare bullet; the same entry again is a skipped duplicate. An edit
  *    whose takes fence gives a stored database-only take another claim refuses with take_row_collision and leaves the
- *    take and the page unchanged; an edit that keeps the stored take passes. A forget of an unknown id is not_found
+ *    take and the page unchanged; an edit that keeps the stored take passes. A page created with a takes fence is
+ *    stored; after both takes are graded in the database, an edit that changes take 1's claim in place drops take 1's
+ *    grade and take 2 (same claim) keeps its grade. A forget of an unknown id is not_found
  *    with the same message and suggestion, and a forget on an archived source is refused
- *    as inactive (sourceInactive: source_changed, the same message and suggestion). None of the three reads reaches
- *    executeRaw (nor does the held-fence check the collision edit makes first).
+ *    as inactive (sourceInactive: source_changed, the same message and suggestion). None of these reads or the grade
+ *    clear reaches executeRaw from a persistence module (nor does the held-fence check the collision edit makes first).
  *  - Regression: the three reads were raw statements (`engine.executeRaw`), which the Rust engine refuses: a timeline
- *    entry stopped in preparation with engine_capability_missing, and a forget of any id answered unavailable
- *    (raw_sql) where the SQL engines answered not_found.
+ *    entry stopped in preparation with engine_capability_missing, a page created with a takes fence stopped in
+ *    publication at the grade clear, and a forget of any id answered unavailable (raw_sql) where the SQL engines
+ *    answered not_found.
  *  - Why existing coverage misses it: source-write-row-direct.test.ts and c1-take-match.test.ts prove the members
- *    (readSourceWriteRow, matchTakeRows), not the writes that call them, and those writes still sent their own
- *    statements.
+ *    (readSourceWriteRow, matchTakeRows) and take-resolution-writes-direct.test.ts proves clearChangedTakeResolutions,
+ *    not the writes that call them, and those writes still sent their own statements.
  *  - Seam: none. Real engines and the real persistence consumer; a database-only source on every arm, so the
  *    write-through answer is the same database-only answer everywhere. Generated ids and times are left out.
  *
@@ -25,8 +29,9 @@
  * Rust arm pins with its exact message. A negative control proves the `sent` filter still sees a raw read whose
  * direct caller is a persistence module.
  *
- * Named stop (Rust, journal): the keep edit versions the prior page with createVersion's preimage option, which
- * journal's Rust member does not take; carry's store-members/versions.ts does, so it is rechecked on the merged tree.
+ * Named stop (Rust, journal): the keep edit and the claim edit version the prior page with createVersion's preimage
+ * option, which journal's Rust member does not take; carry's store-members/versions.ts does, so both are rechecked on
+ * the merged tree. On Rust the grade clear is reached by the create only; its clearing is proven at member level.
  *
  * Named gaps (Rust, journal): the newest-timeline-entry read a flagged entry makes (semantic-pages.ts, gate verdict
  * 'flag' only), forget's file-backed page check (behind facts/withdrawal.ts planFactWithdrawal, which still refuses),
@@ -41,6 +46,7 @@ import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { submitPageMutation } from '../../src/core/persistence/page-mutations.ts';
 import { submitForgetMutation } from '../../src/core/persistence/memory-mutations.ts';
 import { liveRevision } from '../../src/core/persistence/sync-page-fault.ts';
+import { maintenanceTransaction } from '../../src/core/persistence/attribution.ts';
 import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { configureGateway, resetGateway } from '../../src/core/ai/gateway.ts';
@@ -54,7 +60,8 @@ const BACKENDS = [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM === '1
 
 /** The statements these writes sent through executeRaw before they used the typed members. */
 const RAW = ["SELECT config->>'kind' AS kind FROM sources WHERE id=$1", "SELECT incarnation,archived,local_path,config->>'kind' AS kind,config->>'role' AS role FROM sources WHERE id=$1", 'JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text)',
-  "SELECT 1 FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason='fence_absent'"];
+  "SELECT 1 FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason='fence_absent'",
+  'AND k.resolved_at IS NOT NULL AND k.claim IS DISTINCT FROM n.claim'];
 
 const SELF = basename(import.meta.path);
 /** The prior-take read an edit makes when the prior takes fence does not parse (a raw statement still, named below). */
@@ -82,10 +89,12 @@ async function onArm<T>(backend: string, sourceId: string, scenario: (ctx: Opera
     logger: { info() {}, warn() {}, error() {} } } as unknown as OperationContext;
   // A typed member on the SQL engines sends the same text through executeRaw from engine-sql/, so a statement counts as
   // sent by the write only when its direct caller (the first frame with a file after this spy) is under persistence/.
+  // A statement a persistence arrow returns as a tail call to pipelined() (page-state/transactions.ts) has no frame of
+  // its own, so pipelined's frames are passed over and its caller counts.
   const texts: string[] = [];
   const real = engine.executeRaw;
   const raw = spyOn(engine, 'executeRaw').mockImplementation(function (this: BrainEngine, ...args: Parameters<BrainEngine['executeRaw']>) {
-    const caller = (new Error().stack ?? '').split('\n').slice(1).find(line => line.includes('(/') && !line.includes(SELF));
+    const caller = (new Error().stack ?? '').split('\n').slice(1).find(line => line.includes('(/') && !line.includes(SELF) && !line.includes('/src/core/page-state/transactions.ts:'));
     if (caller?.includes('/src/core/persistence/')) texts.push(String(args[0]));
     return real.apply(this, args);
   } as BrainEngine['executeRaw']);
@@ -166,6 +175,31 @@ for (const backend of BACKENDS) {
     expect(out.sent).toEqual([]);
     // canonical-projections.ts reads the prior page's stored take rows only when its takes fence does not parse: never here.
     expect(out.unparsedPrior).toBe(0);
+  }, 120_000);
+
+  test(`graded take claim edit ${backend}: a claim changed in place drops its grade and a same-claim row keeps it${backend === 'rust' ? ', up to the named stop' : ''}`, async () => {
+    const fence = (first: string) => ['<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source |',
+      '|---|-------|------|-----|--------|-------|--------|', `| 1 | ${first} | bet | brain | 0.6 | 2026-07 | manual |`,
+      '| 2 | A second graded take | bet | brain | 0.4 | 2026-07 | manual |', '<!--- gbrain:takes:end -->'].join('\n');
+    const page = (first: string) => `---\ntitle: Graded\ntype: concept\n---\nGraded takes.\n\n${fence(first)}\n`;
+    const out = await onArm(backend, 'default', async (ctx, engine) => {
+      const create = await settle(async () => status(await put(ctx, 'default', 'concepts/graded', page('The first graded take'))));
+      const id = (await engine.readPageSnapshot('concepts/graded', { sourceId: 'default' }))!.page.id;
+      for (const row of [1, 2]) await maintenanceTransaction(engine, tx => tx.resolveTake(id, row, { quality: 'correct', source: 'grader note', resolvedBy: 'system' }));
+      const takes = async () => (await engine.listTakes({ page_id: id } as never)).sort((a, b) => a.row_num - b.row_num).map(t => ({ row_num: t.row_num, claim: t.claim,
+        quality: t.resolved_quality, source: t.resolved_source, by: t.resolved_by }));
+      const edit = await (backend === 'rust' ? settleStop : settle)(async () => status(await put(ctx, 'default', 'concepts/graded', page('The first take, edited'))));
+      return { create, edit, takes: await takes() };
+    });
+    const graded = { quality: 'correct' as const, source: 'grader note', by: 'system' };
+    const second = { row_num: 2, claim: 'A second graded take', ...graded };
+    expect(out).toEqual({ sent: [], unparsedPrior: 0, value: {
+      create: { ok: { status: 'created_or_updated', reason: null } },
+      // Named stop (Rust, journal): the edit versions the prior page with createVersion's preimage option, as the keep
+      // edit above does; nothing is written, so both grades stay.
+      ...backend === 'rust' ? { edit: { stop: KEEP_STOP }, takes: [{ row_num: 1, claim: 'The first graded take', ...graded }, second] }
+        : { edit: { ok: { status: 'created_or_updated', reason: null } },
+          takes: [{ row_num: 1, claim: 'The first take, edited', quality: null, source: null, by: null }, second] } } });
   }, 120_000);
 
   test(`forget ${backend}: an unknown id is not_found and an archived source is refused as inactive`, async () => {

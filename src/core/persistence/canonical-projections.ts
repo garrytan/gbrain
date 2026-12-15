@@ -782,10 +782,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
     // the guard decided before any of these statements run (W1 #6783 §6.2).
     const fenceResolved = projectedTakes.filter(take => take.resolvedAt !== undefined || take.resolvedQuality !== undefined);
     const claims = JSON.stringify(projectedTakes.map(take => ({ row_num: take.rowNum, claim: take.claim })));
-    const clearChangedResolutions = () => projectedTakes.length ? tx.executeRaw(`UPDATE takes k SET resolved_at=NULL,resolved_quality=NULL,
-        resolved_outcome=NULL,resolved_source=NULL,resolved_value=NULL,resolved_unit=NULL,resolved_by=NULL
-      FROM jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text)
-      WHERE k.page_id=$1 AND k.row_num=n.row_num AND k.resolved_at IS NOT NULL AND k.claim IS DISTINCT FROM n.claim`, [id, claims]) : Promise.resolve([]);
+    const clearChangedResolutions = () => projectedTakes.length ? tx.clearChangedTakeResolutions(id, claims) : Promise.resolve();
     const resolutions = JSON.stringify(fenceResolved.map(take => ({ row_num: take.rowNum, resolved_at: take.resolvedAt ?? null,
       resolved_quality: take.resolvedQuality ?? null,
       resolved_outcome: take.resolvedQuality === 'correct' ? true : take.resolvedQuality === 'incorrect' ? false : null,
