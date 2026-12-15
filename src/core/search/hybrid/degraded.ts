@@ -38,4 +38,6 @@ export function pushDegraded(
 export function stampBudgetStage(list: DegradedStageEntry[], meta: TokenBudgetMeta): void {
   if (meta.truncated) pushDegraded(list, 'budget_truncated', 'first_result_truncated');
   else if (meta.kept === 0 && meta.dropped > 0) pushDegraded(list, 'budget_dropped_all');
+  // Rows were cut from a page that still has some: without a mark, the next offset page skips them unseen.
+  else if (meta.dropped > 0) pushDegraded(list, 'budget_truncated');
 }
