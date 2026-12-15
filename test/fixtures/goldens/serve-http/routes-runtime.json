@@ -842,6 +842,7 @@
           "handlers": [
             "<anonymous>",
             "<anonymous>",
+            "bearerOrScoped",
             "mcpForegroundMiddleware",
             "<anonymous>",
             "<anonymous>"
@@ -1752,6 +1753,7 @@
           "handlers": [
             "<anonymous>",
             "<anonymous>",
+            "bearerOrScoped",
             "mcpForegroundMiddleware",
             "<anonymous>",
             "<anonymous>"
