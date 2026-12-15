@@ -5,43 +5,50 @@
  * Bun 1.4.4 forbids `--bytecode --format=esm` without `--compile`, and gbrain
  * requires ESM (top-level await) and forbids package.json lifecycle scripts
  * (GST-2732). On POSIX `bun install -g` installs, the first source-mode CLI
- * invocation schedules a single-flight detached background compile of
- * `src/cli.ts` + `src/core/skills/resolver/hook-worker.ts` with
- * `autoloadBunfig: false`, verifies codesign (on macOS) and `--version` output,
- * and atomically swaps `<BUN_INSTALL>/bin/gbrain` to the compiled binary inside
+ * invocation (after `runCliPreflight()`) schedules a single-flight detached
+ * background compile of `src/cli.ts` + `src/core/skills/resolver/hook-worker.ts`
+ * with `autoloadBunfig: false`, verifies codesign (on macOS via `/usr/bin/codesign`)
+ * and `--version` output, and atomically swaps `<BUN_INSTALL>/bin/gbrain` to
  * `<pkgRoot>/.gbrain-bytecode/gbrain`.
  *
  * Reversibility & safety:
  *  - `GBRAIN_NO_BYTECODE=1` disables scheduling and transparently passes through
- *    compiled bun-global invocations to `bun --config=/dev/null <pkgRoot>/src/cli.ts`
- *    (ignoring values planted by an untrusted cwd `.env`).
- *  - Any error (read-only fs, <1 GiB free disk, compile error, codesign/smoke
- *    failure, concurrent upgrade) leaves `bin/gbrain -> src/cli.ts` untouched and
- *    latches the failure for the current fingerprint so it never retries in a loop.
+ *    compiled bun-global invocations to `bun --no-env-file --config=/dev/null <pkgRoot>/src/cli.ts`
+ *    with async signal forwarding (ignoring values planted by an untrusted cwd `.env`).
+ *  - Detached worker runs with a minimal allowlisted env (no `BUN_OPTIONS`, `LD_*`, `DYLD_*`).
+ *  - Bounded crash latch (`status: 'attempting'` persisted before compile) prevents
+ *    infinite OOM/SIGKILL loops; checks both >=1 GiB free disk and >=2.5 GiB available RAM.
+ *  - Any error leaves `bin/gbrain -> src/cli.ts` intact and latches the failure for that fingerprint.
  *  - `bun remove -g gbrain` deletes `node_modules/gbrain/.gbrain-bytecode/` cleanly.
- *  - `bun src/cli.ts`, `bun link` checkouts, and Windows are completely untouched.
+ *  - `bun src/cli.ts`, `bun link` checkouts, `bunx`, project-local installs, and Windows are untouched.
  */
 import { randomBytes } from 'node:crypto';
 import {
+  accessSync,
   chmodSync,
   closeSync,
+  constants as fsConstants,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
   rmSync,
   statfsSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { constants as osConstants, freemem, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseCwdDotenv } from '../core/env-trust.ts';
-import { execFileSync, spawn, spawnSync } from '../core/spawn.ts';
+import { cwdDotenvAssignsKey, quarantineCwdDotenv } from '../core/env-trust.ts';
+import { noteJsonDocumentDelegated } from '../core/json-document-delegation.ts';
+import { bunSpawn, execFileSync, spawn } from '../core/spawn.ts';
 import {
   BYTECODE_BIN_NAME,
   BYTECODE_DIR_NAME,
@@ -49,38 +56,71 @@ import {
   BYTECODE_STATE_NAME,
   bunGlobalPackageRootFromCliEntry,
   bunGlobalPackageRootFromExecPath,
+  bunInstallRootFromPackage,
   computeBunGlobalPackageFingerprint,
   findBunGlobalBinLink,
+  findDanglingBytecodeBinLink,
   isBunRuntimeExec,
   isBunVirtualEntry,
   resolveHostBunExecutable,
 } from './bun-global-bytecode-paths.ts';
 
-export const MIN_FREE_DISK_BYTES = 1024n * 1024n * 1024n; // 1 GiB free required before compiling
+export const MIN_FREE_DISK_BYTES = 1024n * 1024n * 1024n; // 1 GiB free disk required
+export const MIN_AVAILABLE_MEMORY_BYTES = 2_500n * 1024n * 1024n; // 2.5 GiB RAM/cgroup headroom required
 export const LOCK_STALE_MS = 10 * 60 * 1000;
+export const MAX_BUILD_ATTEMPTS = 2;
+const LOCK_FRESH_GRACE_MS = 5_000;
+const SPAWN_DEBOUNCE_MS = 5_000;
+const SPAWN_STAMP_NAME = '.spawn.stamp';
+const TMP_ORPHAN_AGE_MS = 5 * 60 * 1000;
+const DARWIN_CODESIGN_BIN = '/usr/bin/codesign';
+
+const WORKER_ENV_ALLOWLIST: readonly string[] = [
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'TMPDIR', 'TEMP', 'TMP',
+  'BUN_INSTALL', 'BUN_INSTALL_BIN', 'BUN_INSTALL_CACHE_DIR',
+  'LANG', 'LC_ALL', 'TZ', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+];
 
 export interface BytecodeBuildState {
-  status: 'ready' | 'failed';
+  status: 'ready' | 'failed' | 'attempting';
   fingerprint: string;
   version: string;
   bunVersion: string;
   platform: string;
   arch: string;
   updatedAt: string;
+  attempts?: number;
   reason?: string;
   durationMs?: number;
+  bunBinaryMtimeMs?: number;
 }
 
 export type BytecodeBuildOutcome =
   | { status: 'ready' | 'reused'; binPath: string; fingerprint: string; durationMs: number }
-  | { status: 'locked' | 'read_only' | 'low_disk' | 'invalid_layout' | 'compile_failed' | 'codesign_failed' | 'smoke_failed' | 'stale_fingerprint' | 'swap_failed'; detail?: string };
+  | {
+      status:
+        | 'locked'
+        | 'read_only'
+        | 'low_disk'
+        | 'low_memory'
+        | 'invalid_layout'
+        | 'failed_latched'
+        | 'compile_failed'
+        | 'codesign_failed'
+        | 'smoke_failed'
+        | 'stale_fingerprint'
+        | 'swap_failed';
+      detail?: string;
+    };
 
 interface LockPayload { pid: number; startedAt: number }
 
 function readState(cacheDir: string): BytecodeBuildState | null {
   try {
     const parsed = JSON.parse(readFileSync(join(cacheDir, BYTECODE_STATE_NAME), 'utf8')) as BytecodeBuildState;
-    return parsed && typeof parsed.fingerprint === 'string' && (parsed.status === 'ready' || parsed.status === 'failed')
+    return parsed
+      && typeof parsed.fingerprint === 'string'
+      && (parsed.status === 'ready' || parsed.status === 'failed' || parsed.status === 'attempting')
       ? parsed
       : null;
   } catch { // silent-read-ok: missing or corrupted state.json is treated as no cached build state
@@ -109,32 +149,69 @@ function isPidAlive(pid: number): boolean {
 }
 
 function isLockLive(lockPath: string, nowMs: number = Date.now()): boolean {
+  let mtimeMs = 0;
+  try {
+    mtimeMs = statSync(lockPath).mtimeMs;
+  } catch { // silent-read-ok: absent lockfile is not live
+    return false;
+  }
   try {
     const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<LockPayload>;
     if (typeof raw.startedAt === 'number' && nowMs - raw.startedAt > LOCK_STALE_MS) return false;
     return typeof raw.pid === 'number' && isPidAlive(raw.pid);
-  } catch { // silent-read-ok: missing or unreadable lockfile is treated as not actively held
-    return false;
+  } catch { // silent-read-ok: freshly created lockfile that is unreadable/empty is treated as live during grace window
+    return nowMs - mtimeMs < LOCK_FRESH_GRACE_MS;
   }
 }
 
 function acquireBuildLock(lockPath: string): boolean {
+  const dir = dirname(lockPath);
+  const payload = JSON.stringify({ pid: process.pid, startedAt: Date.now() } satisfies LockPayload);
   for (let attempt = 0; attempt < 2; attempt++) {
+    const tmpLock = join(dir, `${BYTECODE_LOCK_NAME}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`);
     try {
-      const fd = openSync(lockPath, 'wx', 0o644);
-      try {
-        writeFileSync(fd, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
-      } finally {
-        closeSync(fd);
-      }
+      writeFileSync(tmpLock, payload, { mode: 0o644 });
+      linkSync(tmpLock, lockPath);
       return true;
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') return false;
       if (isLockLive(lockPath)) return false;
       rmSync(lockPath, { force: true });
+    } finally {
+      rmSync(tmpLock, { force: true });
     }
   }
   return false;
+}
+
+function releaseBuildLock(lockPath: string): void {
+  try {
+    const raw = JSON.parse(readFileSync(lockPath, 'utf8')) as Partial<LockPayload>;
+    if (raw.pid === process.pid) rmSync(lockPath, { force: true });
+  } catch { // silent-read-ok: lockfile already gone or replaced by another owner
+  }
+}
+
+function sweepOrphanedTempBinaries(cacheDir: string, nowMs: number = Date.now()): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(cacheDir);
+  } catch { // silent-read-ok: unreadable cache dir simply skips orphan sweep
+    return;
+  }
+  const prefix = `${BYTECODE_BIN_NAME}.tmp.`;
+  for (const name of entries) {
+    if (!name.startsWith(prefix)) continue;
+    const full = join(cacheDir, name);
+    try {
+      const pidPart = Number(name.slice(prefix.length).split('.')[0]);
+      const st = statSync(full);
+      const stale = nowMs - st.mtimeMs > TMP_ORPHAN_AGE_MS;
+      const deadOwner = Number.isInteger(pidPart) && pidPart > 0 && !isPidAlive(pidPart);
+      if (stale || deadOwner) rmSync(full, { force: true });
+    } catch { // silent-read-ok: file disappeared concurrently
+    }
+  }
 }
 
 function readPackageVersion(pkgRoot: string): string | null {
@@ -153,6 +230,95 @@ function defaultFreeBytes(dir: string): bigint | null {
   } catch { // silent-read-ok: statfs unavailable on exotic filesystems; treat as unknown rather than crashing
     return null;
   }
+}
+
+function readLinuxCgroupAvailableBytes(): bigint | null {
+  try {
+    const maxRaw = readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim();
+    if (maxRaw && maxRaw !== 'max') {
+      const limit = BigInt(maxRaw);
+      const current = BigInt(readFileSync('/sys/fs/cgroup/memory.current', 'utf8').trim());
+      return limit > current ? limit - current : 0n;
+    }
+  } catch { // silent-read-ok: not running under cgroup v2 memory limits
+  }
+  try {
+    const limit = BigInt(readFileSync('/sys/fs/cgroup/memory/memory.limit_in_bytes', 'utf8').trim());
+    // Ignore sentinel values (~2^63) meaning unlimited in cgroup v1.
+    if (limit > 0n && limit < (1n << 50n)) {
+      const usage = BigInt(readFileSync('/sys/fs/cgroup/memory/memory.usage_in_bytes', 'utf8').trim());
+      return limit > usage ? limit - usage : 0n;
+    }
+  } catch { // silent-read-ok: not running under cgroup v1 memory limits
+  }
+  return null;
+}
+
+function readLinuxMemAvailableBytes(): bigint | null {
+  try {
+    const info = readFileSync('/proc/meminfo', 'utf8');
+    const m = /^MemAvailable:\s+(\d+)\s+kB$/m.exec(info);
+    if (m) return BigInt(m[1]!) * 1024n;
+  } catch { // silent-read-ok: /proc/meminfo unavailable on non-Linux hosts
+  }
+  return null;
+}
+
+/**
+ * Available RAM headroom before launching `Bun.build({ compile: true })` (~1.8 GiB peak RSS).
+ * Respects Linux cgroup v2/v1 memory ceilings so small containers skip cleanly instead of OOMing.
+ */
+export function defaultAvailableMemoryBytes(platform: NodeJS.Platform = process.platform): bigint | null {
+  if (platform === 'linux') {
+    const hostAvail = readLinuxMemAvailableBytes();
+    const cgAvail = readLinuxCgroupAvailableBytes();
+    if (hostAvail !== null && cgAvail !== null) return hostAvail < cgAvail ? hostAvail : cgAvail;
+    if (cgAvail !== null) return cgAvail;
+    if (hostAvail !== null) return hostAvail;
+  }
+  try {
+    // On macOS os.freemem() excludes purgeable/reclaimable file cache and often reads low;
+    // return null on darwin rather than false-blocking healthy Macs.
+    if (platform === 'darwin') return null;
+    return BigInt(freemem());
+  } catch { // silent-read-ok: freemem unavailable
+    return null;
+  }
+}
+
+function isDirWritable(dir: string): boolean {
+  try {
+    accessSync(dir, fsConstants.W_OK);
+    return true;
+  } catch { // silent-read-ok: unwritable directory fails closed
+    return false;
+  }
+}
+
+function readBunBinaryMtimeMs(execPath: string, env?: NodeJS.ProcessEnv): number | undefined {
+  const bunBin = resolveHostBunExecutable(execPath, { env });
+  if (!bunBin) return undefined;
+  try {
+    return statSync(bunBin).mtimeMs;
+  } catch { // silent-read-ok: host bun stat unavailable
+    return undefined;
+  }
+}
+
+/**
+ * Build a strictly allowlisted environment for the detached bytecode compiler so
+ * no untrusted loader, preload, or runtime-hijack variable (`BUN_OPTIONS`, `LD_*`,
+ * `DYLD_*`, `NODE_OPTIONS`) can ever cross into the background builder.
+ */
+export function buildSafeWorkerEnv(sourceEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const key of WORKER_ENV_ALLOWLIST) {
+    const val = sourceEnv[key];
+    if (typeof val === 'string') clean[key] = val;
+  }
+  clean.GBRAIN_INTERNAL_BYTECODE_BUILD = '1';
+  clean.GBRAIN_SKIP_STARTUP_HOOKS = '1';
+  return clean;
 }
 
 /**
@@ -219,12 +385,12 @@ async function defaultCompileBunGlobal(pkgRoot: string, outfile: string): Promis
 function verifyDarwinCodesign(binPath: string, platform: NodeJS.Platform): boolean {
   if (platform !== 'darwin') return true;
   try {
-    execFileSync('codesign', ['--verify', '--strict', binPath], { stdio: 'ignore', timeout: 10_000 });
+    execFileSync(DARWIN_CODESIGN_BIN, ['--verify', '--strict', binPath], { stdio: 'ignore', timeout: 10_000 });
     return true;
   } catch {
     try {
-      execFileSync('codesign', ['--force', '--sign', '-', binPath], { stdio: 'ignore', timeout: 15_000 });
-      execFileSync('codesign', ['--verify', '--strict', binPath], { stdio: 'ignore', timeout: 10_000 });
+      execFileSync(DARWIN_CODESIGN_BIN, ['--force', '--sign', '-', binPath], { stdio: 'ignore', timeout: 15_000 });
+      execFileSync(DARWIN_CODESIGN_BIN, ['--verify', '--strict', binPath], { stdio: 'ignore', timeout: 10_000 });
       return true;
     } catch {
       return false;
@@ -259,12 +425,28 @@ function verifyLinkStillTargets(binLink: string, expectedTarget: string): boolea
   }
 }
 
+function verifyLinkTargetsAny(binLink: string, targets: string[]): boolean {
+  return targets.some((t) => verifyLinkStillTargets(binLink, t));
+}
+
 function atomicSwapSymlink(binLink: string, targetPath: string): boolean {
   const linkDir = dirname(binLink);
-  const relTarget = relative(linkDir, targetPath);
+  let realLinkDir: string;
+  let realTarget: string;
+  try {
+    realLinkDir = realpathSync(linkDir);
+    realTarget = realpathSync(targetPath);
+  } catch { // silent-read-ok: missing link directory or target fails closed before creating symlink
+    return false;
+  }
+  const relTarget = relative(realLinkDir, realTarget);
   const tmpLink = join(linkDir, `.gbrain-link.tmp.${process.pid}.${randomBytes(4).toString('hex')}`);
   try {
     symlinkSync(relTarget, tmpLink);
+    if (realpathSync(tmpLink) !== realTarget) {
+      rmSync(tmpLink, { force: true });
+      return false;
+    }
     renameSync(tmpLink, binLink);
     return true;
   } catch {
@@ -279,16 +461,19 @@ export interface BuildBytecodeOptions {
   platform?: NodeJS.Platform;
   arch?: string;
   bunVersion?: string;
+  execPath?: string;
   compileFn?: (outfile: string) => Promise<{ ok: true } | { ok: false; detail: string }>;
   freeBytesFn?: (dir: string) => bigint | null;
+  availableMemoryBytesFn?: (platform: NodeJS.Platform) => bigint | null;
   smokeFn?: (binPath: string, expectedVersion: string) => boolean;
   codesignFn?: (binPath: string, platform: NodeJS.Platform) => boolean;
 }
 
 /**
  * Compile (or verify and reuse) the ESM bytecode binary for a POSIX `bun install -g`
- * package and atomically swing `binLink` to it. Never throws; every failure mode
- * leaves `binLink -> src/cli.ts` intact.
+ * package and atomically swing `binLink` to it (or atomically refresh `finalBin`
+ * when host `bun` upgraded). Never throws; every failure mode leaves a working
+ * `binLink` intact.
  */
 export async function buildBunGlobalBytecode(opts: BuildBytecodeOptions): Promise<BytecodeBuildOutcome> {
   const started = Date.now();
@@ -296,36 +481,57 @@ export async function buildBunGlobalBytecode(opts: BuildBytecodeOptions): Promis
   const arch = opts.arch ?? process.arch;
   const bunVersion = opts.bunVersion ?? (typeof Bun !== 'undefined' ? Bun.version : 'unknown');
   const cliPath = join(opts.pkgRoot, 'src', 'cli.ts');
+  const cacheDir = join(opts.pkgRoot, BYTECODE_DIR_NAME);
+  const finalBin = join(cacheDir, BYTECODE_BIN_NAME);
+  const allowedTargets = existsSync(finalBin) ? [cliPath, finalBin] : [cliPath];
   const version = readPackageVersion(opts.pkgRoot);
   const fingerprint = computeBunGlobalPackageFingerprint(opts.pkgRoot, { bunVersion, platform, arch });
-  if (!version || !fingerprint || !verifyLinkStillTargets(opts.binLink, cliPath)) {
+  if (!version || !fingerprint || !verifyLinkTargetsAny(opts.binLink, allowedTargets)) {
     return { status: 'invalid_layout' };
   }
 
-  const cacheDir = join(opts.pkgRoot, BYTECODE_DIR_NAME);
   try {
     mkdirSync(cacheDir, { recursive: true, mode: 0o755 });
   } catch (err) {
     return { status: 'read_only', detail: err instanceof Error ? err.message : String(err) };
   }
+  if (!isDirWritable(cacheDir) || !isDirWritable(dirname(opts.binLink))) {
+    return { status: 'read_only', detail: 'cache or bin directory is not writable' };
+  }
 
   const lockPath = join(cacheDir, BYTECODE_LOCK_NAME);
   if (!acquireBuildLock(lockPath)) return { status: 'locked' };
 
-  const finalBin = join(cacheDir, BYTECODE_BIN_NAME);
   const tmpBin = join(cacheDir, `${BYTECODE_BIN_NAME}.tmp.${process.pid}.${randomBytes(4).toString('hex')}`);
   const smoke = opts.smokeFn ?? smokeCheckBinary;
   const codesign = opts.codesignFn ?? verifyDarwinCodesign;
-  const recordFail = (reason: string) => writeStateAtomic(cacheDir, {
-    status: 'failed', fingerprint, version, bunVersion, platform, arch, updatedAt: new Date().toISOString(), reason,
+  const bunBinaryMtimeMs = readBunBinaryMtimeMs(opts.execPath ?? process.execPath ?? '');
+  const recordFail = (reason: string, attempts?: number) => writeStateAtomic(cacheDir, {
+    status: 'failed', fingerprint, version, bunVersion, platform, arch, updatedAt: new Date().toISOString(), reason, ...(attempts !== undefined ? { attempts } : {}),
   });
 
   try {
+    sweepOrphanedTempBinaries(cacheDir);
     const prior = readState(cacheDir);
+    if (prior?.fingerprint === fingerprint && prior.status === 'failed') {
+      return { status: 'failed_latched', detail: prior.reason };
+    }
+    if (prior?.fingerprint === fingerprint && prior.status === 'attempting' && (prior.attempts ?? 1) >= MAX_BUILD_ATTEMPTS) {
+      recordFail('crashed_attempts', prior.attempts ?? 1);
+      return { status: 'failed_latched', detail: 'crashed_attempts' };
+    }
+
     if (prior?.status === 'ready' && prior.fingerprint === fingerprint && existsSync(finalBin)) {
       if (codesign(finalBin, platform) && smoke(finalBin, version)) {
-        if (!verifyLinkStillTargets(opts.binLink, cliPath)) return { status: 'stale_fingerprint' };
-        if (!atomicSwapSymlink(opts.binLink, finalBin)) return { status: 'swap_failed' };
+        if (!verifyLinkTargetsAny(opts.binLink, [cliPath, finalBin])) return { status: 'stale_fingerprint' };
+        if (!verifyLinkStillTargets(opts.binLink, finalBin) && !atomicSwapSymlink(opts.binLink, finalBin)) {
+          recordFail('swap_failed');
+          return { status: 'swap_failed' };
+        }
+        writeStateAtomic(cacheDir, {
+          status: 'ready', fingerprint, version, bunVersion, platform, arch, updatedAt: new Date().toISOString(),
+          durationMs: Date.now() - started, ...(bunBinaryMtimeMs !== undefined ? { bunBinaryMtimeMs } : {}),
+        });
         return { status: 'reused', binPath: finalBin, fingerprint, durationMs: Date.now() - started };
       }
     }
@@ -336,41 +542,65 @@ export async function buildBunGlobalBytecode(opts: BuildBytecodeOptions): Promis
       return { status: 'low_disk' };
     }
 
+    const availMem = (opts.availableMemoryBytesFn ?? defaultAvailableMemoryBytes)(platform);
+    if (availMem !== null && availMem < MIN_AVAILABLE_MEMORY_BYTES) {
+      recordFail('low_memory');
+      return { status: 'low_memory' };
+    }
+
+    const attempts = prior?.fingerprint === fingerprint && prior.status === 'attempting' ? (prior.attempts ?? 1) + 1 : 1;
+    writeStateAtomic(cacheDir, {
+      status: 'attempting', fingerprint, version, bunVersion, platform, arch, updatedAt: new Date().toISOString(), attempts,
+    });
+
     const compile = opts.compileFn ?? ((outfile: string) => defaultCompileBunGlobal(opts.pkgRoot, outfile));
     const compiled = await compile(tmpBin);
     if (!compiled.ok) {
-      recordFail('compile_failed');
+      recordFail('compile_failed', attempts);
       return { status: 'compile_failed', detail: compiled.detail };
     }
     chmodSync(tmpBin, 0o755);
 
     if (!codesign(tmpBin, platform)) {
-      recordFail('codesign_failed');
+      recordFail('codesign_failed', attempts);
       return { status: 'codesign_failed' };
     }
     if (!smoke(tmpBin, version)) {
-      recordFail('smoke_failed');
+      recordFail('smoke_failed', attempts);
       return { status: 'smoke_failed' };
     }
 
     const currentFp = computeBunGlobalPackageFingerprint(opts.pkgRoot, { bunVersion, platform, arch });
-    if (currentFp !== fingerprint || !verifyLinkStillTargets(opts.binLink, cliPath)) {
+    const currentAllowed = existsSync(finalBin) ? [cliPath, finalBin] : [cliPath];
+    if (currentFp !== fingerprint || !verifyLinkTargetsAny(opts.binLink, currentAllowed)) {
       return { status: 'stale_fingerprint' };
     }
 
+    const alreadyPointingToFinal = existsSync(finalBin) && verifyLinkStillTargets(opts.binLink, finalBin);
     renameSync(tmpBin, finalBin);
-    if (!atomicSwapSymlink(opts.binLink, finalBin)) {
-      recordFail('swap_failed');
+    if (!alreadyPointingToFinal) {
+      if (!atomicSwapSymlink(opts.binLink, finalBin)) {
+        rmSync(finalBin, { force: true });
+        recordFail('swap_failed', attempts);
+        return { status: 'swap_failed' };
+      }
+    } else if (!verifyLinkStillTargets(opts.binLink, finalBin)) {
+      recordFail('swap_failed', attempts);
       return { status: 'swap_failed' };
     }
     const durationMs = Date.now() - started;
     writeStateAtomic(cacheDir, {
-      status: 'ready', fingerprint, version, bunVersion, platform, arch, updatedAt: new Date().toISOString(), durationMs,
+      status: 'ready', fingerprint, version, bunVersion, platform, arch, updatedAt: new Date().toISOString(),
+      durationMs, ...(bunBinaryMtimeMs !== undefined ? { bunBinaryMtimeMs } : {}),
     });
     return { status: 'ready', binPath: finalBin, fingerprint, durationMs };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    recordFail('unexpected_error');
+    return { status: 'compile_failed', detail };
   } finally {
     rmSync(tmpBin, { force: true });
-    rmSync(lockPath, { force: true });
+    releaseBuildLock(lockPath);
   }
 }
 
@@ -385,6 +615,23 @@ export function revertBunGlobalBytecodeSymlink(pkgRoot: string, binLink: string)
   return atomicSwapSymlink(binLink, cliPath);
 }
 
+/**
+ * Repair a dangling global `bin/gbrain` symlink left pointing into a deleted
+ * `<pkgRoot>/.gbrain-bytecode/gbrain` (for example after `bun update`).
+ * Returns true if a dangling bytecode symlink was repaired back to `src/cli.ts`.
+ */
+export function repairDanglingBunGlobalBinLink(
+  pkgRoot: string,
+  opts: { env?: NodeJS.ProcessEnv; whichGbrain?: string | null } = {},
+): boolean {
+  const cliPath = join(pkgRoot, 'src', 'cli.ts');
+  if (!existsSync(cliPath)) return false;
+  const dangling = findDanglingBytecodeBinLink(pkgRoot, opts);
+  if (!dangling) return false;
+  if (verifyLinkStillTargets(dangling, cliPath)) return false;
+  return atomicSwapSymlink(dangling, cliPath);
+}
+
 export interface ScheduleCheckOptions {
   platform?: NodeJS.Platform;
   arch?: string;
@@ -393,11 +640,29 @@ export interface ScheduleCheckOptions {
   argv1?: string;
   env?: NodeJS.ProcessEnv;
   whichGbrain?: string | null;
+  availableMemoryBytesFn?: (platform: NodeJS.Platform) => bigint | null;
 }
 
 export type ScheduleDecision =
   | { ok: true; pkgRoot: string; binLink: string; cliPath: string; fingerprint: string }
   | { ok: false; reason: string };
+
+function isSpawnDebounced(cacheDir: string, nowMs: number = Date.now()): boolean {
+  try {
+    const st = statSync(join(cacheDir, SPAWN_STAMP_NAME));
+    return nowMs - st.mtimeMs < SPAWN_DEBOUNCE_MS;
+  } catch { // silent-read-ok: no recent spawn stamp
+    return false;
+  }
+}
+
+function touchSpawnDebounce(cacheDir: string): void {
+  try {
+    mkdirSync(cacheDir, { recursive: true, mode: 0o755 });
+    writeFileSync(join(cacheDir, SPAWN_STAMP_NAME), String(Date.now()), { mode: 0o644 });
+  } catch { // silent-read-ok: best-effort debounce stamp
+  }
+}
 
 /** Pure gating decision for whether the current CLI invocation should trigger background bytecode compilation. */
 export function shouldScheduleBunGlobalBytecode(opts: ScheduleCheckOptions = {}): ScheduleDecision {
@@ -416,6 +681,14 @@ export function shouldScheduleBunGlobalBytecode(opts: ScheduleCheckOptions = {})
   if (!pkgRoot) return { ok: false, reason: 'not_bun_global' };
   const binLink = findBunGlobalBinLink(pkgRoot, { env, whichGbrain: opts.whichGbrain });
   if (!binLink) return { ok: false, reason: 'no_matching_symlink' };
+  const cacheDir = join(pkgRoot, BYTECODE_DIR_NAME);
+  if (!isDirWritable(existsSync(cacheDir) ? cacheDir : pkgRoot) || !isDirWritable(dirname(binLink))) {
+    return { ok: false, reason: 'read_only' };
+  }
+  const availMem = (opts.availableMemoryBytesFn ?? defaultAvailableMemoryBytes)(platform);
+  if (availMem !== null && availMem < MIN_AVAILABLE_MEMORY_BYTES) {
+    return { ok: false, reason: 'low_memory' };
+  }
   const fingerprint = computeBunGlobalPackageFingerprint(pkgRoot, {
     bunVersion: opts.bunVersion,
     platform,
@@ -423,12 +696,14 @@ export function shouldScheduleBunGlobalBytecode(opts: ScheduleCheckOptions = {})
   });
   if (!fingerprint) return { ok: false, reason: 'fingerprint_unreadable' };
 
-  const cacheDir = join(pkgRoot, BYTECODE_DIR_NAME);
   const state = readState(cacheDir);
-  if (state && state.fingerprint === fingerprint && state.status === 'failed') {
-    return { ok: false, reason: 'previously_failed' };
+  if (state && state.fingerprint === fingerprint) {
+    if (state.status === 'failed') return { ok: false, reason: 'previously_failed' };
+    if (state.status === 'attempting' && (state.attempts ?? 1) >= MAX_BUILD_ATTEMPTS) {
+      return { ok: false, reason: 'previously_failed' };
+    }
   }
-  if (isLockLive(join(cacheDir, BYTECODE_LOCK_NAME))) {
+  if (isLockLive(join(cacheDir, BYTECODE_LOCK_NAME)) || isSpawnDebounced(cacheDir)) {
     return { ok: false, reason: 'build_in_progress' };
   }
   return { ok: true, pkgRoot, binLink, cliPath: join(pkgRoot, 'src', 'cli.ts'), fingerprint };
@@ -437,11 +712,13 @@ export function shouldScheduleBunGlobalBytecode(opts: ScheduleCheckOptions = {})
 /**
  * Best-effort, zero-latency trigger: spawns a detached background worker to compile
  * the current `bun install -g` package when eligible. Never throws or blocks.
+ * Runs with a strictly allowlisted env so untrusted variables never cross into the child.
  */
 export function maybeScheduleBunGlobalBytecode(opts?: ScheduleCheckOptions): boolean {
   try {
     const decision = shouldScheduleBunGlobalBytecode(opts);
     if (!decision.ok) return false;
+    touchSpawnDebounce(join(decision.pkgRoot, BYTECODE_DIR_NAME));
     const child = spawn(
       opts?.execPath ?? process.execPath,
       ['--no-env-file', '--config=/dev/null', decision.cliPath],
@@ -449,11 +726,7 @@ export function maybeScheduleBunGlobalBytecode(opts?: ScheduleCheckOptions): boo
         cwd: decision.pkgRoot,
         detached: true,
         stdio: 'ignore',
-        env: {
-          ...(opts?.env ?? process.env),
-          GBRAIN_INTERNAL_BYTECODE_BUILD: '1',
-          GBRAIN_SKIP_STARTUP_HOOKS: '1',
-        },
+        env: buildSafeWorkerEnv(opts?.env ?? process.env),
       },
     );
     child.on('error', () => {});
@@ -464,52 +737,209 @@ export function maybeScheduleBunGlobalBytecode(opts?: ScheduleCheckOptions): boo
   }
 }
 
+/**
+ * Zero-spawn steady-state host-Bun upgrade check for a running bun-global compiled
+ * binary: compares host `bun` binary mtime against `state.json.bunBinaryMtimeMs`.
+ * Only when `bun upgrade` actually replaced host `bun` does this schedule a
+ * detached background recompile with the new Bun runtime.
+ */
+export function maybeRefreshStaleBunGlobalBytecode(opts: {
+  platform?: NodeJS.Platform;
+  execPath?: string;
+  env?: NodeJS.ProcessEnv;
+  whichBun?: string | null;
+  availableMemoryBytesFn?: (platform: NodeJS.Platform) => bigint | null;
+} = {}): boolean {
+  try {
+    const platform = opts.platform ?? process.platform;
+    if (platform === 'win32') return false;
+    const env = opts.env ?? process.env;
+    if (env.GBRAIN_NO_BYTECODE === '1' || env.GBRAIN_INTERNAL_BYTECODE_BUILD === '1') return false;
+    const suppressed = Boolean(env.CI || env.NODE_ENV === 'test' || env.GBRAIN_SKIP_STARTUP_HOOKS === '1');
+    if (suppressed && env.GBRAIN_BYTECODE_WARM !== '1') return false;
+    const execPath = opts.execPath ?? process.execPath ?? '';
+    const pkgRoot = bunGlobalPackageRootFromExecPath(execPath);
+    if (!pkgRoot) return false;
+    const cacheDir = join(pkgRoot, BYTECODE_DIR_NAME);
+    const state = readState(cacheDir);
+    if (!state || state.status !== 'ready' || typeof state.bunBinaryMtimeMs !== 'number') return false;
+    const hostBun = resolveHostBunExecutable(execPath, { env, whichBun: opts.whichBun });
+    if (!hostBun) return false;
+    let mtimeMs: number;
+    try {
+      mtimeMs = statSync(hostBun).mtimeMs;
+    } catch { // silent-read-ok: unreadable host bun skips refresh
+      return false;
+    }
+    if (Math.abs(mtimeMs - state.bunBinaryMtimeMs) < 1) return false;
+    if (!isDirWritable(cacheDir)) return false;
+    const availMem = (opts.availableMemoryBytesFn ?? defaultAvailableMemoryBytes)(platform);
+    if (availMem !== null && availMem < MIN_AVAILABLE_MEMORY_BYTES) return false;
+    if (isLockLive(join(cacheDir, BYTECODE_LOCK_NAME)) || isSpawnDebounced(cacheDir)) return false;
+    const cliPath = join(pkgRoot, 'src', 'cli.ts');
+    if (!existsSync(cliPath)) return false;
+    touchSpawnDebounce(cacheDir);
+    const child = spawn(
+      hostBun,
+      ['--no-env-file', '--config=/dev/null', cliPath],
+      {
+        cwd: pkgRoot,
+        detached: true,
+        stdio: 'ignore',
+        env: buildSafeWorkerEnv(env),
+      },
+    );
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch { // silent-read-ok: best-effort background refresh never blocks CLI execution
+    return false;
+  }
+}
+
+/** Resolve host bun command + derived BUN_INSTALL env for `gbrain upgrade`. */
+export function resolveUpgradeBunCommand(
+  env: NodeJS.ProcessEnv,
+  bunGlobalRoot?: string,
+  execPath: string = process.execPath ?? '',
+): { bunCmd: string; bunEnv: NodeJS.ProcessEnv } {
+  const bunEnv: NodeJS.ProcessEnv = { ...env };
+  if (!bunEnv.BUN_INSTALL && bunGlobalRoot) {
+    const derived = bunInstallRootFromPackage(join(bunGlobalRoot, 'node_modules', 'gbrain'));
+    if (derived) bunEnv.BUN_INSTALL = derived;
+  }
+  const onPath = typeof Bun !== 'undefined' ? Bun.which('bun', { PATH: bunEnv.PATH ?? '' }) : null;
+  const bunCmd = onPath ? 'bun' : (resolveHostBunExecutable(execPath, { env: bunEnv }) ?? 'bun');
+  return { bunCmd, bunEnv };
+}
+
+/** Revert an active bytecode symlink back to `src/cli.ts` right before `bun update`. */
+export function revertActiveBytecodeBeforeUpgrade(pkgRoot: string, env: NodeJS.ProcessEnv): boolean {
+  const link = findBunGlobalBinLink(pkgRoot, { targetPath: join(pkgRoot, BYTECODE_DIR_NAME, BYTECODE_BIN_NAME), env });
+  return link ? revertBunGlobalBytecodeSymlink(pkgRoot, link) : false;
+}
+
+/** After a bun upgrade, repair any dangling bytecode symlink and return its path if it STILL fails to resolve. */
+export function checkAndRepairPostUpgradeBinLink(pkgRoot: string): string | null {
+  repairDanglingBunGlobalBinLink(pkgRoot);
+  const dangling = findDanglingBytecodeBinLink(pkgRoot);
+  return dangling && !existsSync(dangling) ? dangling : null;
+}
+
 export interface PassThroughOptions {
   env?: NodeJS.ProcessEnv;
   execPath?: string;
   cwd?: string;
   whichBun?: string | null;
-  spawnFn?: (cmd: string, args: string[], env: NodeJS.ProcessEnv) => { status: number | null; signal: NodeJS.Signals | null };
+  spawnFn?: (
+    cmd: string,
+    args: string[],
+    env: NodeJS.ProcessEnv,
+  ) => Promise<{ status: number | null; signal: string | null }> | { status: number | null; signal: string | null };
 }
 
-function cwdDotenvAssignsKey(cwd: string, key: string): boolean {
+function hasControllingTerminal(): boolean {
+  if (process.platform === 'win32') {
+    return Boolean(process.stdin.isTTY || process.stdout.isTTY || process.stderr.isTTY);
+  }
   try {
-    return parseCwdDotenv(cwd).some(([k]) => k === key);
-  } catch { // silent-read-ok: unreadable cwd means no .env assignment can be confirmed
+    closeSync(openSync('/dev/tty', fsConstants.O_RDONLY | fsConstants.O_NOCTTY));
+    return true;
+  } catch { // silent-read-ok: ENXIO means no controlling terminal
     return false;
   }
+}
+
+async function spawnForwardingSignals(
+  cmd: string,
+  args: string[],
+  env: Record<string, string>,
+): Promise<{ status: number | null; signal: string | null }> {
+  let child: ReturnType<typeof Bun.spawn> | null = null;
+  const forward = (sig: NodeJS.Signals) => () => {
+    try { child?.kill(sig); } catch { // silent-read-ok: child already exited
+    }
+  };
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) process.removeAllListeners(sig);
+  process.on('SIGTERM', forward('SIGTERM'));
+  process.on('SIGHUP', forward('SIGHUP'));
+  process.on('SIGINT', hasControllingTerminal() ? () => {} : forward('SIGINT'));
+  child = bunSpawn([cmd, ...args], {
+    env,
+    stdio: ['inherit', 'inherit', 'inherit'],
+  });
+  const code = await child.exited;
+  return { status: child.signalCode ? null : code, signal: child.signalCode };
 }
 
 /**
  * Reversible kill switch: when `GBRAIN_NO_BYTECODE=1` is genuinely exported in the
  * caller's environment (never planted by a cwd `.env` file) and this process is a
- * bun-global compiled binary, execute `bun --config=/dev/null <pkgRoot>/src/cli.ts`
- * and return its exit code; otherwise return null to continue normally.
+ * bun-global compiled binary, execute `bun --no-env-file --config=/dev/null <pkgRoot>/src/cli.ts`
+ * with full async signal forwarding and return its exit code; otherwise return null.
  */
-export function maybePassThroughNoBytecode(
+export async function maybePassThroughNoBytecode(
   argv: string[] = process.argv.slice(2),
   opts: PassThroughOptions = {},
-): number | null {
-  const env = opts.env ?? process.env;
-  if (env.GBRAIN_NO_BYTECODE !== '1') return null;
+): Promise<number | null> {
+  const sourceEnv = opts.env ?? process.env;
+  if (sourceEnv.GBRAIN_NO_BYTECODE !== '1') return null;
   const execPath = opts.execPath ?? process.execPath ?? '';
   const pkgRoot = bunGlobalPackageRootFromExecPath(execPath);
   if (!pkgRoot) return null;
   const cwd = opts.cwd ?? process.cwd();
-  if (cwdDotenvAssignsKey(cwd, 'GBRAIN_NO_BYTECODE')) return null;
+  if (cwdDotenvAssignsKey('GBRAIN_NO_BYTECODE', cwd)) return null;
 
   const cliPath = join(pkgRoot, 'src', 'cli.ts');
   if (!existsSync(cliPath)) return null;
-  const bunBin = resolveHostBunExecutable(execPath, { env, whichBun: opts.whichBun });
+
+  const childEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sourceEnv)) {
+    if (typeof v === 'string') childEnv[k] = v;
+  }
+  // Defense-in-depth if called without prior runCliPreflight(): quarantine cwd .env protected keys.
+  quarantineCwdDotenv(childEnv, cwd, { warn: () => {} });
+
+  const bunBin = resolveHostBunExecutable(execPath, { env: childEnv, whichBun: opts.whichBun });
   if (!bunBin) {
     process.stderr.write('[gbrain] GBRAIN_NO_BYTECODE=1 requested source mode, but `bun` was not found; continuing with compiled binary.\n');
     return null;
   }
-  const run = opts.spawnFn ?? ((cmd: string, args: string[], childEnv: NodeJS.ProcessEnv) =>
-    spawnSync(cmd, args, { stdio: ['inherit', 'inherit', 'inherit'], env: childEnv }));
-  const res = run(bunBin, ['--config=/dev/null', cliPath, ...argv], env);
-  if (typeof res.status === 'number') return res.status;
+
+  const runArgs = ['--no-env-file', '--config=/dev/null', cliPath, ...argv];
+  const res = opts.spawnFn
+    ? await opts.spawnFn(bunBin, runArgs, childEnv)
+    : await spawnForwardingSignals(bunBin, runArgs, childEnv);
+  if (res.signal) {
+    const signals = osConstants.signals as Record<string, number | undefined>;
+    return 128 + (signals[res.signal] ?? 1);
+  }
+  if (typeof res.status === 'number') {
+    noteJsonDocumentDelegated();
+    return res.status;
+  }
   return 1;
+}
+
+/**
+ * Post-preflight CLI hook (registered by `src/cli.ts` after `runCliPreflight()`
+ * has quarantined untrusted cwd `.env` variables and loaded `~/.gbrain/.env`):
+ * handles `GBRAIN_NO_BYTECODE=1` pass-through, first-run background compilation,
+ * and post-`bun upgrade` background refresh.
+ */
+export async function handleBunGlobalBytecodeAfterPreflight(): Promise<void> {
+  if (process.env.GBRAIN_NO_BYTECODE === '1' && bunGlobalPackageRootFromExecPath() !== null) {
+    const code = await maybePassThroughNoBytecode();
+    if (code !== null) process.exit(code);
+    return;
+  }
+  if (bunGlobalPackageRootFromCliEntry(process.argv[1]) !== null) {
+    maybeScheduleBunGlobalBytecode();
+    return;
+  }
+  if (bunGlobalPackageRootFromExecPath() !== null) {
+    maybeRefreshStaleBunGlobalBytecode();
+  }
 }
 
 /**
@@ -518,7 +948,7 @@ export function maybePassThroughNoBytecode(
  * environment variables — so an untrusted environment cannot steer compilation.
  */
 export async function runBunGlobalBytecodeBuildFromEnv(): Promise<number> {
-  if (cwdDotenvAssignsKey(process.cwd(), 'GBRAIN_INTERNAL_BYTECODE_BUILD')) return 0;
+  if (cwdDotenvAssignsKey('GBRAIN_INTERNAL_BYTECODE_BUILD', process.cwd())) return 0;
   if (process.env.GBRAIN_NO_BYTECODE === '1' || process.platform === 'win32') return 0;
   let selfCli: string;
   try {
@@ -528,7 +958,8 @@ export async function runBunGlobalBytecodeBuildFromEnv(): Promise<number> {
   }
   const pkgRoot = bunGlobalPackageRootFromCliEntry(selfCli);
   if (!pkgRoot) return 0;
-  const binLink = findBunGlobalBinLink(pkgRoot);
+  const binLink = findBunGlobalBinLink(pkgRoot)
+    ?? findBunGlobalBinLink(pkgRoot, { targetPath: join(pkgRoot, BYTECODE_DIR_NAME, BYTECODE_BIN_NAME) });
   if (!binLink) return 0;
   await buildBunGlobalBytecode({ pkgRoot, binLink });
   return 0;

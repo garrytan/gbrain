@@ -23,7 +23,7 @@ import { exitCliError } from '../cli/cli-error.ts';
 import { autopilotNoRepoRefusal, autopilotPgliteRefusal } from './autopilot-refusals.ts';
 import { readGlobalMaintenanceVerdict } from '../core/minions/global-maintenance-stall.ts';
 import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
-import { bunRuntimeBinDir } from '../cli/bun-global-bytecode-paths.ts';
+import { bunRuntimeBinDir, stableGbrainExecPath } from '../cli/bun-global-bytecode-paths.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
@@ -265,7 +265,7 @@ export function resolveGbrainCliPath(): string {
       if (which) return which;
     } catch { /* not on $PATH - fall through */ }
   }
-  const exec = process.execPath ?? '';
+  const exec = stableGbrainExecPath(process.execPath ?? '');
   if (exec.endsWith('/gbrain') || exec.endsWith('\\gbrain.exe')) {
     return exec;
   }

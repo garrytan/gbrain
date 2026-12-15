@@ -33,6 +33,7 @@ import {
 } from 'fs';
 import { join, dirname, relative, isAbsolute, sep } from 'path';
 import { execFileSync, execSync } from './spawn.ts';
+import { stableGbrainExecPath } from '../cli/bun-global-bytecode-paths.ts';
 import { execFileBounded } from './bounded-child-exec.ts';
 import {
   GIT_ENV, divergenceSafePull, detectDefaultBranch, pushProbe,
@@ -129,7 +130,7 @@ function resolveGbrainCliPath(): string {
     }).trim();
     if (which) return which;
   } catch { /* not on PATH */ }
-  const exec = process.execPath ?? '';
+  const exec = stableGbrainExecPath(process.execPath ?? '');
   if (exec.endsWith('/gbrain') || exec.endsWith('\\gbrain.exe')) return exec;
   const arg1 = process.argv[1] ?? '';
   if (arg1.endsWith('/gbrain') || arg1.endsWith('\\gbrain.exe')) return arg1;

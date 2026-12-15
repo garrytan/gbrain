@@ -35,7 +35,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/relay-session/combined-server.ts", "55fd055bca91fdd4b80f685b8de291a90fe2f35cb22e94923319c04b510d858e"],
   ["src/relay-session/compact.ts", "1d43abc66a4b7d08a8809dccb5e82b9ebb4b271070b4aff8f52aed7bf44a70b3"],
   ["src/relay-session/drivers/acp-stdio.ts", "8942cb0a3e7070e8b7676f4ed398b53cddc8f767c07dc2206f880a93c8cc095f"],
-  ["src/relay-session/drivers/claude-channel-bridge.ts", "b4b8f0bdf15fff59e492a2f96234a9919f1a91208b8f68679aa2482467bf68b0"],
+  ["src/relay-session/drivers/claude-channel-bridge.ts", "5710c525ef4230daba13e70cab9478bcc4a18f1166bb7d1f6cc9fdc8ee67f08c"],
   ["src/relay-session/drivers/claude-cli.ts", "aaf5fb0fd8934f140ac7572fffbec311da0d42abe6d2ad61aaa24bde689dc92a"],
   ["src/relay-session/drivers/codex-app-server.ts", "b48fc7ae587dfe96e81f8d39c1bab449d67f9238be5416ff75ecaa3c39f09d00"],
   ["src/relay-session/drivers/codex-protocol.ts", "e4463798ec51ec33caffee28eb6d9773a373e5b47d9d713ba68af846e21e16b3"],

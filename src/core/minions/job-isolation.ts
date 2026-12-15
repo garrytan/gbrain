@@ -44,6 +44,7 @@ import { SpendGroupRefusedError, type SpendRefusalEnvelope } from './spend-autho
 import { LocalConfigurationError, isLocalConfigurationError } from './configuration-error.ts';
 import { basename, delimiter, resolve, win32 } from 'node:path';
 import { readProcessRss } from './proc-rss.ts';
+import { stableGbrainExecPath } from '../../cli/bun-global-bytecode-paths.ts';
 
 /** Grace between group-SIGTERM and group-SIGKILL on abort. Deliberately
  *  inside the worker's 30s force-evict window so the evict path stays a
@@ -432,7 +433,7 @@ export function resolveChildCliInvocation(
     return { cmd: override, argsPrefix: [] };
   }
   if (execPath && !['bun', 'bun.exe', 'node', 'node.exe'].includes(basename(execPath))) {
-    return { cmd: execPath, argsPrefix: [] };
+    return { cmd: stableGbrainExecPath(execPath, { env }), argsPrefix: [] };
   }
   if (argv1 && (argv1.endsWith('/cli.ts') || argv1.endsWith('\\cli.ts') || argv1 === 'cli.ts')) {
     return { cmd: execPath, argsPrefix: [argv1] };

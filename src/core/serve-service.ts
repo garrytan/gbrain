@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { gbrainPath } from './config.ts';
 import { shellQuote } from './mcp-registration.ts';
+import { stableGbrainExecPath } from '../cli/bun-global-bytecode-paths.ts';
 import type { ExecutionEnvironment } from './execution-env.ts';
 import type { CommandResult, CommandRunner } from './tailscale.ts';
 
@@ -148,9 +149,10 @@ export function resolveServeGbrainCommand(deps: ResolveGbrainCommandDeps = {}): 
   const arg1 = deps.argv1 ?? process.argv[1] ?? '';
   const metaUrl = deps.metaUrl ?? import.meta.url;
   const fileExists = deps.fileExists ?? ((p: string) => { try { return existsSync(p); } catch { return false; } });
+  const stableExec = exec ? stableGbrainExecPath(exec) : '';
   const compiled = VIRTUAL_ENTRY_RE.test(metaUrl) || (!!exec && !BUN_RUNTIME_RE.test(exec) && (!arg1 || VIRTUAL_ENTRY_RE.test(arg1)));
-  if (compiled && exec) return [exec];
-  if (exec.endsWith('/gbrain') || exec.endsWith('\\gbrain.exe')) return [exec];
+  if (compiled && stableExec) return [stableExec];
+  if (stableExec.endsWith('/gbrain') || stableExec.endsWith('\\gbrain.exe')) return [stableExec];
   if (arg1.endsWith('/gbrain') || arg1.endsWith('\\gbrain.exe')) return [arg1];
   let cliTs: string | null = null;
   try { cliTs = resolvePath(dirname(fileURLToPath(metaUrl)), '..', 'cli.ts'); } catch { cliTs = null; }

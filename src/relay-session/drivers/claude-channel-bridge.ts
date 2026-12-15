@@ -896,7 +896,18 @@ export function resolveDefaultClaudeHookCommand(bridgeClientConfigPath: string):
     } catch { // silent-read-ok: fallback to compiled execPath launcher
     }
   }
-  return `${shellSingleQuote(process.execPath)} relay hook-bridge --config ${shellSingleQuote(bridgeClientConfigPath)}`;
+  const execPath = process.execPath;
+  const norm = execPath.replace(/\\/g, '/');
+  const suffix = '/install/global/node_modules/gbrain/.gbrain-bytecode/gbrain';
+  let stableExec = execPath;
+  if (norm.endsWith(suffix)) {
+    const candidate = join(norm.slice(0, -suffix.length), 'bin', 'gbrain');
+    try {
+      if (lstatSync(candidate).isSymbolicLink() && existsSync(candidate)) stableExec = candidate;
+    } catch { // silent-read-ok: fall back to process.execPath when bin/gbrain symlink is absent
+    }
+  }
+  return `${shellSingleQuote(stableExec)} relay hook-bridge --config ${shellSingleQuote(bridgeClientConfigPath)}`;
 }
 
 /**

@@ -222,6 +222,17 @@ import { noteJsonDocumentDelegated } from './json-document-delegation.ts';
  */
 export const CWD_ENV_QUARANTINED_MARKER = 'GBRAIN_CWD_ENV_QUARANTINED';
 
+let postPreflightHook: (() => Promise<void> | void) | null = null;
+
+/**
+ * Register a one-shot CLI entrypoint hook that runs right after `runCliPreflight()`
+ * has quarantined untrusted cwd `.env` variables and loaded `~/.gbrain/.env`.
+ * Only `src/cli.ts` calls this inside `import.meta.main`.
+ */
+export function registerPostPreflightHook(hook: (() => Promise<void> | void) | null): void {
+  postPreflightHook = hook;
+}
+
 interface HopMarker {
   /** The caller's directory the re-run must switch back to. */
   cwd: string;
@@ -595,5 +606,10 @@ export async function runCliPreflight(): Promise<void> {
       console.error(`guardrails: ${(err as Error)?.message ?? String(err)}`);
       process.exit(1);
     }
+  }
+  if (postPreflightHook) {
+    const hook = postPreflightHook;
+    postPreflightHook = null;
+    await hook();
   }
 }

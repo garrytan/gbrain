@@ -1,6 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
 import { configDir, type GBrainConfig } from '../config.ts';
 import { checkedRoot, confinedPath, sha256, privateWrite, readFileConfigState } from '../agent-install/state.ts';
@@ -10,7 +9,7 @@ import { isMissingSchemaObject } from '../utils.ts';
 import { createSharedSkillsAdapter, type SharedSkillsToolCaller } from '../shared-skills/adapter.ts';
 import { verifyLocalWriter, withVerifiedLocalRegistration, type LocalRegistration } from '../persistence/identity.ts';
 import { renderAgentLauncher } from '../agent-install/launcher.ts';
-import { stableGbrainExecPath } from '../../cli/bun-global-bytecode-paths.ts';
+import { bunGlobalHostBunDir, resolveSourceCliFromModule, stableGbrainExecPath } from '../../cli/bun-global-bytecode-paths.ts';
 import { resolveSourceWithTier, ALL_SOURCES } from '../source-resolver.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
@@ -189,9 +188,9 @@ export async function installSharedBrainBridge(options: {
     ...plan, reason: 'memory_only', next_action: 'Shared following is disabled. Memory and unrelated native skills are unchanged.',
   };
   const launcher = confinedPath(root, 'gbrain');
-  const sourceCli = fileURLToPath(new URL('../../cli.ts', import.meta.url));
+  const sourceCli = resolveSourceCliFromModule(import.meta.url, '../../cli.ts');
   const content = renderAgentLauncher({ root: home, sourceId: source.source_id, bunPath: stableGbrainExecPath(process.execPath),
-    cliPath: sourceCli.includes('$bunfs') ? undefined : sourceCli });
+    cliPath: sourceCli, extraPathDir: bunGlobalHostBunDir(process.execPath) });
   const actual = existsSync(launcher) ? sha256(readFileSync(launcher)) : null;
   if (actual !== null && ![prior.launcher_hash, prior.pending_hash].includes(actual)) return pending('local_conflict', 'The installation-bound launcher was edited or is unowned. Preserve it before retrying.');
   let registration: LocalRegistration;

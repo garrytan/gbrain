@@ -23,6 +23,7 @@ import { cronLineBelongsToBrain, plistPath, scriptWrapperPath, systemdUnitPath }
 import { readSupervisorBuild, readSupervisorPid } from '../core/minions/supervisor-pid.ts';
 import { parseEtimeToMs, readWorkers } from '../core/minions/worker-registry.ts';
 import { installedVersion, runtimeInstallRoot } from '../core/runtime-build.ts';
+import { stableGbrainExecPath } from '../cli/bun-global-bytecode-paths.ts';
 import { VERSION } from '../version.ts';
 import { compareWriterVersions } from '../core/persistence/writer-versions.ts';
 import { resolveQuietHoursWindow, resolveSelfUpgradeMode } from '../core/self-upgrade.ts';
@@ -141,7 +142,10 @@ function installOf(command: string, cwd?: string | null): { root: string | null;
   try {
     const found = entry.includes('/') ? (isAbsolute(entry) ? entry : undefined) : (process.env.PATH ?? '').split(delimiter).map(dir => join(dir, entry)).find(path => existsSync(path));
     if (!found) return { root: null, version: null };
-    let dir = dirname(realpathSync(found));
+    let dir: string;
+    try { dir = dirname(realpathSync(found)); } catch { // silent-read-ok: deleted .gbrain-bytecode/gbrain after package swap still sits under the package root
+      dir = dirname(found);
+    }
     for (let i = 0; i < 4; i++, dir = dirname(dir)) {
       const version = installedVersion(dir);
       if (version) return { root: dir, version };
@@ -262,7 +266,7 @@ async function hostSources(withHeartbeats = true): Promise<{ sources: ProcessSou
 function selfInvocation(): string[] {
   const entry = process.argv[1];
   if (!entry) return ['gbrain'];
-  return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [process.execPath] : [process.execPath, ...process.execArgv, entry];
+  return /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(entry) ? [stableGbrainExecPath(process.execPath)] : [process.execPath, ...process.execArgv, entry];
 }
 
 /** The real executor for restart steps; `pidFile` is the default supervisor PID file. */

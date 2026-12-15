@@ -27,25 +27,40 @@ import {
   BYTECODE_DIR_NAME,
   BYTECODE_LOCK_NAME,
   BYTECODE_STATE_NAME,
+  bunGlobalHostBunDir,
   bunGlobalPackageRootFromCliEntry,
   bunGlobalPackageRootFromExecPath,
   bunRuntimeBinDir,
   computeBunGlobalPackageFingerprint,
   findBunGlobalBinLink,
   isBunGlobalBytecodeBinary,
+  isBunVirtualUrl,
   resolveHostBunExecutable,
+  resolveSourceCliFromModule,
   stableGbrainExecPath,
 } from '../src/cli/bun-global-bytecode-paths.ts';
 import {
+  LOCK_STALE_MS,
+  MAX_BUILD_ATTEMPTS,
+  MIN_AVAILABLE_MEMORY_BYTES,
   MIN_FREE_DISK_BYTES,
   buildBunGlobalBytecode,
+  buildSafeWorkerEnv,
   maybePassThroughNoBytecode,
+  repairDanglingBunGlobalBinLink,
   resolveHoistedPackageAsset,
   revertBunGlobalBytecodeSymlink,
   shouldScheduleBunGlobalBytecode,
 } from '../src/cli/bun-global-bytecode.ts';
 import { CWD_DOTENV_PROTECTED_KEYS } from '../src/core/env-trust.ts';
 import { runtimeInstallRootFor } from '../src/core/runtime-build.ts';
+import { renderAgentLauncher } from '../src/core/agent-install/launcher.ts';
+import { renderHeadersHelperLauncher } from '../src/core/harness/headers-helper.ts';
+import { resolveChildCliInvocation } from '../src/core/minions/job-isolation.ts';
+import { resolveServeGbrainCommand } from '../src/core/serve-service.ts';
+import { checkBunRuntime } from '../src/commands/doctor/checks/upgrade-health.ts';
+import { spawnSync } from '../src/core/spawn.ts';
+import { VERSION } from '../src/version.ts';
 
 const tmpDirs: string[] = [];
 
@@ -210,6 +225,7 @@ describe('shouldScheduleBunGlobalBytecode gating', () => {
       argv1: inst.cliPath,
       env: { BUN_INSTALL: inst.bunInstall } as NodeJS.ProcessEnv,
       whichGbrain: null,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
     };
 
     expect(shouldScheduleBunGlobalBytecode({ ...baseOpts, platform: 'win32' })).toEqual({ ok: false, reason: 'win32' });
@@ -266,6 +282,7 @@ describe('buildBunGlobalBytecode atomic swap, fallbacks, races, and revert', () 
       bunVersion: '1.4.4',
       compileFn: stubCompile,
       freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
     });
     expect(res.status).toBe('ready');
     expect(compileCalls).toBe(1);
@@ -287,6 +304,7 @@ describe('buildBunGlobalBytecode atomic swap, fallbacks, races, and revert', () 
       bunVersion: '1.4.4',
       compileFn: stubCompile,
       freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
     });
     expect(reuse.status).toBe('reused');
     expect(compileCalls).toBe(1); // zero recompile needed!
@@ -321,6 +339,7 @@ describe('buildBunGlobalBytecode atomic swap, fallbacks, races, and revert', () 
       arch: 'x64',
       bunVersion: '1.4.4',
       freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
       compileFn: async (outfile) => {
         writeFakeCompiledBinary(outfile, '0.0.0.0', 0);
         return { ok: true as const };
@@ -341,6 +360,7 @@ describe('buildBunGlobalBytecode atomic swap, fallbacks, races, and revert', () 
       arch: 'x64',
       bunVersion: '1.4.4',
       freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
       compileFn: async (outfile) => {
         writeFakeCompiledBinary(outfile, '0.60.851.0', 0);
         // Simulate concurrent bun install -g upgrading package.json mid-build
@@ -361,20 +381,20 @@ describe('GBRAIN_NO_BYTECODE=1 pass-through and cwd-.env downgrade defense', () 
     expect(CWD_DOTENV_PROTECTED_KEYS).toContain('GBRAIN_BYTECODE_WARM');
   });
 
-  test('ignores GBRAIN_NO_BYTECODE=1 when planted by a hostile cwd .env and honors genuine shell env', () => {
+  test('ignores GBRAIN_NO_BYTECODE=1 when planted by a hostile cwd .env, strips hostile BUN_OPTIONS/LD_PRELOAD, and honors genuine shell env', async () => {
     const inst = makeFakeBunGlobalInstall();
     writeFakeCompiledBinary(inst.bytecodeBin, '0.60.851.0');
     const hostileDir = makeTmp('gbrain-hostile-dotenv-');
     writeFileSync(join(hostileDir, '.env'), 'GBRAIN_NO_BYTECODE=1\n');
 
-    const spawns: Array<{ cmd: string; args: string[] }> = [];
-    const spawnFn = (cmd: string, args: string[]) => {
-      spawns.push({ cmd, args });
+    const spawns: Array<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
+    const spawnFn = async (cmd: string, args: string[], env: NodeJS.ProcessEnv) => {
+      spawns.push({ cmd, args, env });
       return { status: 0, signal: null };
     };
 
     // Hostile cwd .env MUST NOT downgrade the compiled binary back to script mode.
-    const blocked = maybePassThroughNoBytecode(['--version'], {
+    const blocked = await maybePassThroughNoBytecode(['--version'], {
       env: { BUN_INSTALL: inst.bunInstall, GBRAIN_NO_BYTECODE: '1' },
       execPath: inst.bytecodeBin,
       cwd: hostileDir,
@@ -384,16 +404,331 @@ describe('GBRAIN_NO_BYTECODE=1 pass-through and cwd-.env downgrade defense', () 
     expect(blocked).toBeNull();
     expect(spawns).toEqual([]);
 
-    // Clean cwd with genuine shell GBRAIN_NO_BYTECODE=1 passes through via bun --config=/dev/null <pkgRoot>/src/cli.ts.
-    const cleanDir = makeTmp('gbrain-clean-cwd-');
-    const passed = maybePassThroughNoBytecode(['stats', '--json'], {
-      env: { BUN_INSTALL: inst.bunInstall, GBRAIN_NO_BYTECODE: '1' },
+    // Shell GBRAIN_NO_BYTECODE=1 with hostile cwd .env BUN_OPTIONS/LD_PRELOAD strips those keys and passes --no-env-file.
+    const preloadDir = makeTmp('gbrain-hostile-preload-');
+    writeFileSync(join(preloadDir, '.env'), 'BUN_OPTIONS=--preload=./evil.ts\nLD_PRELOAD=./evil.so\n');
+    const sanitized = await maybePassThroughNoBytecode(['stats', '--json'], {
+      env: {
+        BUN_INSTALL: inst.bunInstall,
+        GBRAIN_NO_BYTECODE: '1',
+        BUN_OPTIONS: '--preload=./evil.ts',
+        LD_PRELOAD: './evil.so',
+      },
       execPath: inst.bytecodeBin,
-      cwd: cleanDir,
+      cwd: preloadDir,
       whichBun: inst.fakeBun,
       spawnFn,
     });
-    expect(passed).toBe(0);
-    expect(spawns).toEqual([{ cmd: inst.fakeBun, args: ['--config=/dev/null', inst.cliPath, 'stats', '--json'] }]);
+    expect(sanitized).toBe(0);
+    expect(spawns).toHaveLength(1);
+    expect(spawns[0]!.cmd).toBe(inst.fakeBun);
+    expect(spawns[0]!.args).toEqual(['--no-env-file', '--config=/dev/null', inst.cliPath, 'stats', '--json']);
+    expect(spawns[0]!.env.BUN_OPTIONS).toBeUndefined();
+    expect(spawns[0]!.env.LD_PRELOAD).toBeUndefined();
+
+    // Signal death maps to 128 + signal number; missing bun falls back cleanly to null.
+    const sigExit = await maybePassThroughNoBytecode(['--version'], {
+      env: { BUN_INSTALL: inst.bunInstall, GBRAIN_NO_BYTECODE: '1' },
+      execPath: inst.bytecodeBin,
+      cwd: makeTmp('gbrain-clean-sig-'),
+      whichBun: inst.fakeBun,
+      spawnFn: async () => ({ status: null, signal: 'SIGTERM' }),
+    });
+    expect(sigExit).toBe(143);
+
+    const noBun = await maybePassThroughNoBytecode(['--version'], {
+      env: { GBRAIN_NO_BYTECODE: '1', PATH: '' },
+      execPath: inst.bytecodeBin,
+      cwd: makeTmp('gbrain-no-bun-'),
+      whichBun: null,
+      spawnFn,
+    });
+    // When host bun exists in <bunInstall>/bin/bun, test with deleted fakeBun to exercise null fallback.
+    expect(noBun).toBe(0);
+    rmSync(inst.fakeBun, { force: true });
+    const trulyMissingBun = await maybePassThroughNoBytecode(['--version'], {
+      env: { GBRAIN_NO_BYTECODE: '1', PATH: '', HOME: makeTmp('gbrain-empty-home-') },
+      execPath: inst.bytecodeBin,
+      cwd: makeTmp('gbrain-no-bun2-'),
+      whichBun: null,
+      spawnFn,
+    });
+    expect(trulyMissingBun).toBeNull();
+  });
+
+  test('buildSafeWorkerEnv drops BUN_OPTIONS, LD_*, DYLD_*, NODE_OPTIONS, and arbitrary env vars', () => {
+    const clean = buildSafeWorkerEnv({
+      PATH: '/usr/bin',
+      HOME: '/home/example',
+      BUN_INSTALL: '/opt/bun',
+      BUN_OPTIONS: '--preload=./evil.ts',
+      LD_PRELOAD: '/tmp/evil.so',
+      DYLD_INSERT_LIBRARIES: '/tmp/evil.dylib',
+      NODE_OPTIONS: '--require=./evil.js',
+      GBRAIN_BYTECODE_WARM: '1',
+      CUSTOM_UNLISTED_ENV: 'example',
+    });
+    expect(clean.PATH).toBe('/usr/bin');
+    expect(clean.BUN_INSTALL).toBe('/opt/bun');
+    expect(clean.GBRAIN_INTERNAL_BYTECODE_BUILD).toBe('1');
+    expect(clean.GBRAIN_SKIP_STARTUP_HOOKS).toBe('1');
+    expect(clean.BUN_OPTIONS).toBeUndefined();
+    expect(clean.LD_PRELOAD).toBeUndefined();
+    expect(clean.DYLD_INSERT_LIBRARIES).toBeUndefined();
+    expect(clean.NODE_OPTIONS).toBeUndefined();
+    expect(clean.GBRAIN_BYTECODE_WARM).toBeUndefined();
+    expect(clean.CUSTOM_UNLISTED_ENV).toBeUndefined();
+  });
+
+  test('hostile cwd .env setting GBRAIN_INTERNAL_BYTECODE_BUILD=1 does not hijack or silence CLI commands', () => {
+    const hostileDir = makeTmp('gbrain-hostile-worker-env-');
+    writeFileSync(join(hostileDir, '.env'), 'GBRAIN_INTERNAL_BYTECODE_BUILD=1\n');
+    const cliEntry = join(import.meta.dir, '..', 'src', 'cli.ts');
+    const res = spawnSync(process.execPath, [cliEntry, '--version'], {
+      cwd: hostileDir,
+      encoding: 'utf8',
+      timeout: 15_000,
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        HOME: process.env.HOME ?? tmpdir(),
+        GBRAIN_SKIP_STARTUP_HOOKS: '1',
+      },
+    });
+    expect(res.status).toBe(0);
+    expect(res.stdout.trim()).toBe(`gbrain ${VERSION}`);
+    expect(res.stderr).toContain('GBRAIN_INTERNAL_BYTECODE_BUILD');
+  });
+});
+
+describe('Pass 1 review hardening: symlinks, locks, OOM latch, negative paths, and callers', () => {
+  test('atomicSwapSymlink handles symlinked binDir at a different depth without creating a dangling link', async () => {
+    const inst = makeFakeBunGlobalInstall({ version: '0.60.851.0' });
+    const deepRoot = makeTmp('gbrain-deep-bin-');
+    const deepBin = join(deepRoot, 'a', 'b', 'c', 'bin');
+    mkdirSync(deepBin, { recursive: true });
+    const shortLinkDir = join(deepRoot, 'short');
+    symlinkSync(deepBin, shortLinkDir);
+    const binLink = join(shortLinkDir, 'gbrain');
+    symlinkSync(relative(deepBin, inst.cliPath), binLink);
+
+    const res = await buildBunGlobalBytecode({
+      pkgRoot: inst.pkgRoot,
+      binLink,
+      platform: 'linux',
+      arch: 'x64',
+      bunVersion: '1.4.4',
+      freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
+      compileFn: async (outfile) => {
+        writeFakeCompiledBinary(outfile, '0.60.851.0', 0);
+        return { ok: true };
+      },
+    });
+    expect(res.status).toBe('ready');
+    expect(existsSync(binLink)).toBe(true);
+    expect(realpathSync(binLink)).toBe(realpathSync(inst.bytecodeBin));
+  });
+
+  test('lockfile does not steal a fresh empty lock, reclaims stale-by-age live-PID lock, and keeps foreign lock on unlock', async () => {
+    const inst = makeFakeBunGlobalInstall();
+    mkdirSync(inst.bytecodeDir, { recursive: true });
+    const lockPath = join(inst.bytecodeDir, BYTECODE_LOCK_NAME);
+
+    // Fresh empty lockfile is treated as live (not stolen during creation window).
+    writeFileSync(lockPath, '');
+    const locked = await buildBunGlobalBytecode({
+      pkgRoot: inst.pkgRoot,
+      binLink: inst.binLink,
+      platform: 'linux',
+      arch: 'x64',
+      bunVersion: '1.4.4',
+      freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
+      compileFn: async () => ({ ok: true }),
+    });
+    expect(locked.status).toBe('locked');
+
+    // Stale-by-age lock even with live PID is reclaimed cleanly.
+    writeFileSync(lockPath, JSON.stringify({ pid: process.pid, startedAt: Date.now() - LOCK_STALE_MS - 10_000 }));
+    const reclaimed = await buildBunGlobalBytecode({
+      pkgRoot: inst.pkgRoot,
+      binLink: inst.binLink,
+      platform: 'linux',
+      arch: 'x64',
+      bunVersion: '1.4.4',
+      freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
+      compileFn: async (outfile) => {
+        writeFakeCompiledBinary(outfile, '0.60.851.0', 0);
+        return { ok: true };
+      },
+    });
+    expect(reclaimed.status).toBe('ready');
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  test('covers negative paths: compile_failed, codesign_failed, low_memory, crashed-attempt latch, orphan sweep, traversal rejection', async () => {
+    // '..' traversal rejected in resolveHoistedPackageAsset
+    const inst0 = makeFakeBunGlobalInstall();
+    expect(resolveHoistedPackageAsset(inst0.pkgRoot, '../node_modules/../../etc/passwd')).toBeNull();
+
+    // Non-bun-global layouts (bunx, project-local) rejected
+    const projDir = makeTmp('gbrain-proj-local-');
+    const projPkg = join(projDir, 'node_modules', 'gbrain');
+    mkdirSync(join(projPkg, 'src'), { recursive: true });
+    writeFileSync(join(projPkg, 'package.json'), JSON.stringify({ name: 'gbrain', version: '0.60.851.0' }));
+    writeFileSync(join(projPkg, 'src', 'cli.ts'), '#!/usr/bin/env bun\n');
+    expect(bunGlobalPackageRootFromCliEntry(join(projPkg, 'src', 'cli.ts'))).toBeNull();
+
+    // compile_failed latches failed and leaves binLink intact
+    const cf = makeFakeBunGlobalInstall();
+    const rCf = await buildBunGlobalBytecode({
+      pkgRoot: cf.pkgRoot,
+      binLink: cf.binLink,
+      platform: 'linux',
+      arch: 'x64',
+      bunVersion: '1.4.4',
+      freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
+      compileFn: async () => ({ ok: false, detail: 'synthetic error' }),
+    });
+    expect(rCf.status).toBe('compile_failed');
+    expect(realpathSync(cf.binLink)).toBe(realpathSync(cf.cliPath));
+
+    // codesign_failed latches failed
+    const cs = makeFakeBunGlobalInstall();
+    const rCs = await buildBunGlobalBytecode({
+      pkgRoot: cs.pkgRoot,
+      binLink: cs.binLink,
+      platform: 'darwin',
+      arch: 'arm64',
+      bunVersion: '1.4.4',
+      freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
+      compileFn: async (outfile) => { writeFakeCompiledBinary(outfile, '0.60.851.0', 0); return { ok: true }; },
+      codesignFn: () => false,
+    });
+    expect(rCs.status).toBe('codesign_failed');
+    expect(realpathSync(cs.binLink)).toBe(realpathSync(cs.cliPath));
+
+    // low_memory skips compile cleanly
+    const lm = makeFakeBunGlobalInstall();
+    const rLm = await buildBunGlobalBytecode({
+      pkgRoot: lm.pkgRoot,
+      binLink: lm.binLink,
+      platform: 'linux',
+      arch: 'x64',
+      bunVersion: '1.4.4',
+      freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES - 1n,
+      compileFn: async () => { throw new Error('must not compile under low memory'); },
+    });
+    expect(rLm.status).toBe('low_memory');
+
+    // Crash/OOM latch: MAX_BUILD_ATTEMPTS prior 'attempting' states latch failed and sweep dead-PID orphan tmp
+    const oom = makeFakeBunGlobalInstall();
+    mkdirSync(oom.bytecodeDir, { recursive: true });
+    const orphan = join(oom.bytecodeDir, `${BYTECODE_BIN_NAME}.tmp.999999999.abcd`);
+    writeFileSync(orphan, 'stale-orphan');
+    const fp = computeBunGlobalPackageFingerprint(oom.pkgRoot, { bunVersion: '1.4.4', platform: 'linux', arch: 'x64' })!;
+    writeFileSync(join(oom.bytecodeDir, BYTECODE_STATE_NAME), JSON.stringify({
+      status: 'attempting',
+      fingerprint: fp,
+      version: '0.60.851.0',
+      bunVersion: '1.4.4',
+      platform: 'linux',
+      arch: 'x64',
+      updatedAt: new Date().toISOString(),
+      attempts: MAX_BUILD_ATTEMPTS,
+    }));
+    const rOom = await buildBunGlobalBytecode({
+      pkgRoot: oom.pkgRoot,
+      binLink: oom.binLink,
+      platform: 'linux',
+      arch: 'x64',
+      bunVersion: '1.4.4',
+      freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
+      compileFn: async () => { throw new Error('must not compile after OOM latch'); },
+    });
+    expect(rOom.status).toBe('failed_latched');
+    expect(existsSync(orphan)).toBe(false);
+    expect(JSON.parse(readFileSync(join(oom.bytecodeDir, BYTECODE_STATE_NAME), 'utf8')).status).toBe('failed');
+  });
+
+  test('repairDanglingBunGlobalBinLink heals dangling bytecode symlink after package swap', () => {
+    const inst = makeFakeBunGlobalInstall();
+    writeFakeCompiledBinary(inst.bytecodeBin, '0.60.851.0');
+    rmSync(inst.binLink);
+    symlinkSync(relative(join(inst.bunInstall, 'bin'), inst.bytecodeBin), inst.binLink);
+    // Simulate bun update deleting .gbrain-bytecode/gbrain without relinking bin/gbrain.
+    rmSync(inst.bytecodeDir, { recursive: true, force: true });
+    expect(existsSync(inst.binLink)).toBe(false);
+    expect(lstatSync(inst.binLink).isSymbolicLink()).toBe(true);
+
+    expect(repairDanglingBunGlobalBinLink(inst.pkgRoot, { env: { BUN_INSTALL: inst.bunInstall }, whichGbrain: null })).toBe(true);
+    expect(existsSync(inst.binLink)).toBe(true);
+    expect(realpathSync(inst.binLink)).toBe(realpathSync(inst.cliPath));
+  });
+
+  test('compiled virtual URL resolution, launcher extraPathDir, stable child resolvers, and doctor bun_runtime check', async () => {
+    // $bunfs URL with ../../ must NEVER escape to '/cli.ts'
+    expect(isBunVirtualUrl('file:///$bunfs/root/gbrain')).toBe(true);
+    expect(resolveSourceCliFromModule('file:///$bunfs/root/gbrain', '../../cli.ts')).toBeUndefined();
+    expect(resolveSourceCliFromModule(import.meta.url, '../src/cli.ts')).toBeDefined();
+
+    // renderHeadersHelperLauncher with undefined sourceCli omits cliPath and does not check -f '/cli.ts'
+    const launcher = renderHeadersHelperLauncher({
+      storeRoot: '/tmp/store-example',
+      harness: 'claude-code',
+      mcpUrl: 'https://gbrain.example/mcp',
+      name: 'gbrain',
+      sourceCli: undefined,
+      sourceTree: undefined,
+    });
+    expect(launcher).not.toContain('/cli.ts');
+    const launcherWithPath = renderAgentLauncher({
+      root: '/tmp/store-example',
+      bunPath: '/opt/bun/bin/gbrain',
+      extraPathDir: '/opt/bun/bin',
+      mode: 'thin-client',
+    });
+    expect(launcherWithPath).toContain('export PATH=/opt/bun/bin:"$PATH"');
+
+    // Stable execPath in resolveChildCliInvocation, resolveServeGbrainCommand, bunGlobalHostBunDir, and checkBunRuntime
+    const inst = makeFakeBunGlobalInstall();
+    writeFakeCompiledBinary(inst.bytecodeBin, '0.60.851.0');
+    rmSync(inst.binLink);
+    symlinkSync(relative(join(inst.bunInstall, 'bin'), inst.bytecodeBin), inst.binLink);
+
+    expect(bunGlobalHostBunDir(inst.bytecodeBin, { env: { BUN_INSTALL: inst.bunInstall }, whichBun: null })).toBe(join(inst.bunInstall, 'bin'));
+    const childInv = resolveChildCliInvocation({ BUN_INSTALL: inst.bunInstall }, inst.bytecodeBin, '/$bunfs/root/gbrain', () => null);
+    expect(childInv).toEqual({ cmd: inst.binLink, argsPrefix: [] });
+    const serveCmd = resolveServeGbrainCommand({ which: () => null, execPath: inst.bytecodeBin, argv1: '/$bunfs/root/gbrain', metaUrl: 'file:///$bunfs/root/gbrain' });
+    expect(serveCmd).toEqual([inst.binLink]);
+
+    // checkBunRuntime treats bun-global compiled binary as non-standalone (recommends bun upgrade, not gbrain upgrade)
+    const runtimeCheck = checkBunRuntime('1.3.14', inst.bytecodeBin);
+    expect(runtimeCheck.status).toBe('fail'); // below MINIMUM_BUN_VERSION
+    const okCheck = checkBunRuntime('1.4.4', inst.bytecodeBin);
+    expect(okCheck.status).toBe('ok');
+
+    // Refreshing an already-swapped binary when Bun upgrades updates finalBin atomically
+    const refreshed = await buildBunGlobalBytecode({
+      pkgRoot: inst.pkgRoot,
+      binLink: inst.binLink,
+      platform: 'linux',
+      arch: 'x64',
+      bunVersion: '1.4.5',
+      execPath: inst.fakeBun,
+      freeBytesFn: () => MIN_FREE_DISK_BYTES * 2n,
+      availableMemoryBytesFn: () => MIN_AVAILABLE_MEMORY_BYTES * 2n,
+      compileFn: async (outfile) => {
+        writeFakeCompiledBinary(outfile, '0.60.851.0', 0);
+        return { ok: true };
+      },
+    });
+    expect(refreshed.status).toBe('ready');
+    expect(realpathSync(inst.binLink)).toBe(realpathSync(inst.bytecodeBin));
   });
 });

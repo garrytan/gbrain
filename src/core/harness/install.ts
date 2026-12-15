@@ -2,14 +2,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, mkdirSync, lstatSync, statSync, unlinkSync, readdirSync, rmdirSync, rmSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { atomicWriteTextFile } from '../bootstrap/atomic-write.ts';
 import { acquireBootstrapLock } from '../bootstrap/lock.ts';
 import { claudeUserMcpConfigPath, codexConfigPath, opencodeGlobalConfigPath, opencodeGlobalSiblingPath, CODEX_TOML_BLOCK_BEGIN } from '../bootstrap/host-specs.ts';
 import { writeCodexHttpServerBlock, removeCodexHttpServerBlock, codexToolPolicy, codexToolsOutsideBlock } from '../bootstrap/codex-toml.ts';
 import { writeOpencodeMcpEntry, removeOpencodeMcpEntry, parseOpencodeConfig } from '../bootstrap/opencode-json.ts';
 import { renderAgentLauncher } from '../agent-install/launcher.ts';
-import { stableGbrainExecPath } from '../../cli/bun-global-bytecode-paths.ts';
+import { bunGlobalHostBunDir, isBunVirtualEntry, resolveSourceCliFromModule, stableGbrainExecPath } from '../../cli/bun-global-bytecode-paths.ts';
 import { isValidName, shellQuote } from '../mcp-registration.ts';
 import { GBRAIN_MCP_INSTRUCTIONS } from '../../mcp/instructions.ts';
 import { harnessAdapter } from './registry.ts';
@@ -289,8 +288,8 @@ async function prepareHeadersHelperStore(p: {
     }
     restoreSnapshot(snapshots);
   };
-  const sourceCli = fileURLToPath(new URL('../../cli.ts', import.meta.url));
-  const sourceTree = dirname(dirname(sourceCli));
+  const sourceCli = resolveSourceCliFromModule(import.meta.url, '../../cli.ts');
+  const sourceTree = sourceCli ? dirname(dirname(sourceCli)) : undefined;
   const launcherText = renderHeadersHelperLauncher({
     storeRoot, harness: p.harness, mcpUrl: p.c.mcp_url, name: p.name, sourceCli, sourceTree,
   });
@@ -1015,8 +1014,8 @@ function renderThinClientFiles(p: {
   config: Record<string, unknown>;
   c: HarnessCredentials;
   opts: InstallOptions;
-  sourceCli: string;
-  sourceTree: string;
+  sourceCli?: string;
+  sourceTree?: string;
   brainFirst: string;
   skillLoading: SkillLoading;
 }): Array<{ path: string; text: string; mode: number }> {
@@ -1026,8 +1025,8 @@ function renderThinClientFiles(p: {
   const instructionsHead = `${p.brainFirst === 'declined' ? '' : renderBrainFirstSnippet(p.opts.harness, { kind: 'cli', launcher }, 're-run gbrain connect with --no-instructions')}${skillsIndex}`;
   return [
     { path: '.gbrain/config.json', text: `${JSON.stringify(p.config, null, 2)}\n`, mode: 0o600 },
-    { path: 'bin/gbrain', text: renderAgentLauncher({ root: p.root, bunPath: stableGbrainExecPath(process.execPath), cliPath: p.sourceCli.includes('$bunfs') ? undefined : p.sourceCli, mode: 'thin-client',
-      dependencies: !p.sourceCli.includes('$bunfs') && existsSync(join(p.sourceTree, 'bun.lock')) && existsSync(join(p.sourceTree, 'node_modules')) ? p.sourceTree : undefined,
+    { path: 'bin/gbrain', text: renderAgentLauncher({ root: p.root, bunPath: stableGbrainExecPath(process.execPath), cliPath: p.sourceCli && !isBunVirtualEntry(p.sourceCli) && !p.sourceCli.includes('$bunfs') ? p.sourceCli : undefined, extraPathDir: bunGlobalHostBunDir(process.execPath), mode: 'thin-client',
+      dependencies: p.sourceCli && !isBunVirtualEntry(p.sourceCli) && !p.sourceCli.includes('$bunfs') && p.sourceTree && existsSync(join(p.sourceTree, 'bun.lock')) && existsSync(join(p.sourceTree, 'node_modules')) ? p.sourceTree : undefined,
       repairHint: `Reinstall GBrain in this environment, then repeat: gbrain connect ${shellQuote(p.c.mcp_url)} --harness ${shellQuote(p.opts.harness)} --credentials-file <private-handoff-file> --root ${shellQuote(p.root)} --install` }), mode: 0o700 },
     { path: 'GBRAIN-INSTRUCTIONS.md', text: `${instructionsHead ? `${instructionsHead}\n` : ''}${GBRAIN_MCP_INSTRUCTIONS}\n\nRun commands with the absolute launcher: ${launcher}\nThis is a hosted connection. The host grant controls sources and permissions.\n`, mode: 0o600 },
   ];
@@ -1038,8 +1037,8 @@ async function verifyCandidateInStaging(p: {
   config: Record<string, unknown>;
   c: HarnessCredentials;
   opts: InstallOptions;
-  sourceCli: string;
-  sourceTree: string;
+  sourceCli?: string;
+  sourceTree?: string;
   brainFirst: string;
   skillLoading: SkillLoading;
   timeoutMs: number;
@@ -1093,8 +1092,8 @@ async function installThinClient(c: HarnessCredentials, opts: InstallOptions, co
     const needsPrincipalCleanup = Boolean((opts.replace && isPrincipalChange) || priorPendingCleanup);
     const config = { engine: 'postgres', remote_mcp: { issuer_url: c.issuer_url, mcp_url: c.mcp_url,
       oauth_client_id: c.client_id, oauth_client_secret: c.client_secret } };
-    const sourceCli = fileURLToPath(new URL('../../cli.ts', import.meta.url));
-    const sourceTree = dirname(dirname(sourceCli));
+    const sourceCli = resolveSourceCliFromModule(import.meta.url, '../../cli.ts');
+    const sourceTree = sourceCli ? dirname(dirname(sourceCli)) : undefined;
     const launcher = join(root, 'bin', 'gbrain');
     const brainFirst = resolveBrainFirstDecision(opts.instructions, prior.brain_first_instructions === 'declined' ? { status: 'declined' } : undefined).value;
     const skillLoading = opts.remove || brainFirst === 'declined' ? 'off' : resolveSkillLoading(opts.skillLoading, isSkillLoading(prior.skill_loading) ? { mode: prior.skill_loading } : undefined).value;

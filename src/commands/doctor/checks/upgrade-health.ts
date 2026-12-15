@@ -11,6 +11,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import { gbrainPath } from '../../../core/config.ts';
 import { LATEST_VERSION } from '../../../core/migrate.ts';
 import { MINIMUM_BUN_VERSION, SECURE_BUN_VERSION, bunVersionMeets, unsupportedBunMessage } from '../../../core/runtime-version.ts';
+import { isBunGlobalBytecodeBinary } from '../../../cli/bun-global-bytecode-paths.ts';
 import { isNewerVersion, isValidVersionString } from '../../../core/semver.ts';
 import type { SelfUpgradeAction } from '../../../core/self-upgrade.ts';
 import type { SelfUpgradeAuditEvent } from '../../../core/audit/self-upgrade-audit.ts';
@@ -284,7 +285,7 @@ export function checkBunRuntime(version = typeof Bun === 'undefined' ? '' : Bun.
   const refusal = unsupportedBunMessage(version);
   if (refusal) return { name: 'bun_runtime', status: 'fail', message: refusal.replaceAll('\n', ' ') };
   if (bunVersionMeets(version, SECURE_BUN_VERSION)) return { name: 'bun_runtime', status: 'ok', message: `Bun ${version} (minimum ${MINIMUM_BUN_VERSION})` };
-  const standalone = !/^bun(-[\w.-]+)?(\.exe)?$/i.test(executable.split(/[\\/]/).pop() ?? '');
+  const standalone = !isBunGlobalBytecodeBinary(executable) && !/^bun(-[\w.-]+)?(\.exe)?$/i.test(executable.split(/[\\/]/).pop() ?? '');
   return {
     name: 'bun_runtime',
     status: 'warn',

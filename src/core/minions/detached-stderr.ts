@@ -23,6 +23,7 @@ import { spawn } from '../spawn.ts';
 import { closeSync, mkdirSync, openSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { resolveAuditDir } from '../audit/audit-writer.ts';
+import { stableGbrainExecPath } from '../../cli/bun-global-bytecode-paths.ts';
 
 export interface DetachedStderrSink {
   /** fd to pass as the child's stdio[2]; 'ignore' when nothing could be opened. */
@@ -84,7 +85,8 @@ export function spawnDetachedSupervisor(
   childArgs: string[],
 ): { pid: number | undefined; stderrPath: string | null } {
   const sink = openDetachedStderrSink();
-  const child = spawn(execPath, supervisorArgv(execPath, cliScript, childArgs), {
+  const stableExec = stableGbrainExecPath(execPath);
+  const child = spawn(stableExec, supervisorArgv(stableExec, cliScript, childArgs), {
     detached: true,
     stdio: ['ignore', 'ignore', sink.fd],
     env: process.env,

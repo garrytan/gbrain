@@ -6,7 +6,7 @@ import { AGENT_ENV_SHELL_PATTERN } from './environment.ts';
  * tree whose own node_modules the CLI resolves from (#9665): a host restore that drops it gets a restore command, not a
  * module-resolution error.
  */
-export function renderAgentLauncher(p: { root: string; bunPath: string; cliPath?: string; sourceId?: string; repairHint?: string; mode?: 'local' | 'thin-client'; dependencies?: string }): string {
+export function renderAgentLauncher(p: { root: string; bunPath: string; cliPath?: string; sourceId?: string; repairHint?: string; mode?: 'local' | 'thin-client'; dependencies?: string; extraPathDir?: string }): string {
   const missing = `! -x ${shellQuote(p.bunPath)}` + (p.cliPath ? ` || ! -f ${shellQuote(p.cliPath)}` : '');
   const invocation = shellQuote(p.bunPath) + (p.cliPath ? ` --no-env-file ${shellQuote(p.cliPath)}` : '');
   const repair = p.repairHint ?? 'Restore the runtime used by this launcher, then repeat this installation.';
@@ -37,6 +37,6 @@ ${p.mode === 'thin-client' ? 'export GBRAIN_LAUNCHER_ROOT="$(pwd -P)"\n' : ''}if
   printf '%s\\n' ${shellQuote(`GBrain runtime is missing. ${repair}`)} >&2
   exit 1
 fi
-${dependencies}exec ${invocation}${brainArg} "$@"
+${p.extraPathDir ? `export PATH=${shellQuote(p.extraPathDir)}:"$PATH"\n` : ''}${dependencies}exec ${invocation}${brainArg} "$@"
 `;
 }

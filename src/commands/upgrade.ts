@@ -29,7 +29,8 @@ import {
 } from '../core/bun-floor.ts';
 import { askBunForBinDir, bunShimDir, moveAsideOrphanedShim, shimLinked } from './upgrade-windows-shim.ts';
 import { printAlphaBinaryFailure, printStableBinaryFailure } from './upgrade-binary-hints.ts';
-import { isBunVirtualEntry, resolveHostBunExecutable } from '../cli/bun-global-bytecode-paths.ts';
+import { bunGlobalPackageRootFromExecPath, isBunVirtualEntry, resolveHostBunExecutable } from '../cli/bun-global-bytecode-paths.ts';
+import { checkAndRepairPostUpgradeBinLink, repairDanglingBunGlobalBinLink, resolveUpgradeBunCommand, revertActiveBytecodeBeforeUpgrade } from '../cli/bun-global-bytecode.ts';
 export { binaryKeyRecoveryHint } from './upgrade-binary-hints.ts';
 
 const GBRAIN_GITHUB_REPO = 'garrytan/gbrain';
@@ -120,19 +121,14 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
     case 'bun': {
       console.log('Upgrading via bun...');
       const bunGlobalRoot = resolveBunGlobalRoot();
-      const pinned = await replacePinnedInstall(bunGlobalRoot, opts.targetVersion ?? null, { oldVersion, upgradeEnv, checkBunFloor, recovery, phase: 'pinned-reinstall' });
+      const { bunCmd, bunEnv } = resolveUpgradeBunCommand(upgradeEnv, bunGlobalRoot);
+      const pinned = await replacePinnedInstall(bunGlobalRoot, opts.targetVersion ?? null, { oldVersion, upgradeEnv: bunEnv, checkBunFloor, recovery, phase: 'pinned-reinstall' });
       if (pinned) { if (pinned === 'current') writeSwapReceipt({ outcome: 'not_installed', from: oldVersion, installed: oldVersion }); if (pinned === 'refused' || pinned === 'current') return; upgraded = pinned === 'installed'; break; }
       if (checkBunFloor && refuseForBunFloor(await readPackageTarget(globalGbrainSpec(bunGlobalRoot)), opts.targetVersion)) return;
-      try {
-        execFileSync('bun', ['update', BUN_BACKEND, 'gbrain'], { cwd: bunGlobalRoot, env: upgradeEnv, stdio: 'inherit', timeout: 120_000 });
-        upgraded = true;
-      } catch {
-        if (installedDespiteFailure(oldVersion, method)) upgraded = true;
-        else {
-          console.error('Upgrade failed. Try running manually:');
-          console.error(`  cd ${bunGlobalRoot} && bun update ${BUN_BACKEND} gbrain`);
-        }
-      }
+      const pkgRoot = join(bunGlobalRoot, 'node_modules', 'gbrain'); revertActiveBytecodeBeforeUpgrade(pkgRoot, bunEnv);
+      try { execFileSync(bunCmd, ['update', BUN_BACKEND, 'gbrain'], { cwd: bunGlobalRoot, env: bunEnv, stdio: 'inherit', timeout: 120_000 }); upgraded = true; }
+      catch { if (installedDespiteFailure(oldVersion, method)) upgraded = true; else { console.error('Upgrade failed. Try running manually:'); console.error(`  cd ${bunGlobalRoot} && bun update -g ${BUN_BACKEND} gbrain`); } }
+      finally { repairDanglingBunGlobalBinLink(pkgRoot, { env: bunEnv }); }
       break;
     }
 
@@ -165,7 +161,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
     default:
       console.error('Could not detect installation method.');
       console.log('Try one of:');
-      console.log(`  bun update ${BUN_BACKEND} gbrain`);
+      console.log(`  bun update -g ${BUN_BACKEND} gbrain`);
       console.log('  Download from https://github.com/garrytan/gbrain/releases');
   }
 
@@ -401,7 +397,8 @@ async function installStableRelease(method: string, target: { version: string; c
     setCliExitVerdict(1);
     return 'refused';
   }
-  const bun = (bunArgs: string[]) => execFileSync('bun', bunArgs, { env: ctx.upgradeEnv, stdio: cliChildStdio(), timeout: 300_000 });
+  const { bunCmd, bunEnv } = resolveUpgradeBunCommand(ctx.upgradeEnv, resolveBunGlobalRoot());
+  const bun = (bunArgs: string[]) => execFileSync(bunCmd, bunArgs, { env: bunEnv, stdio: cliChildStdio(), timeout: 300_000 });
   // #10538: on Windows the running gbrain.exe launcher survives `bun remove -g` and blocks every `bun add -g` with EEXIST.
   const shimDir = bunShimDir(ctx.upgradeEnv, process.platform === 'win32' ? () => askBunForBinDir(ctx.upgradeEnv) : undefined);
   let removed = false;
@@ -410,6 +407,7 @@ async function installStableRelease(method: string, target: { version: string; c
     removed = true;
     moveAsideOrphanedShim(shimDir);
     bun(['add', '-g', BUN_BACKEND, spec]);
+    repairDanglingBunGlobalBinLink(join(resolveBunGlobalRoot(), 'node_modules', 'gbrain'), { env: bunEnv });
     return 'installed';
   } catch {
     const linked = process.platform !== 'win32' || shimLinked(shimDir);
@@ -481,9 +479,8 @@ function installedGbrain(method: string): [string, ...string[]] {
   if (method === 'binary') return [process.execPath && existsSync(process.execPath) ? process.execPath : 'gbrain'];
   const root = method === 'bun' ? join(resolveBunGlobalRoot(), 'node_modules', 'gbrain') : method === 'bun-link' ? detectBunLink()?.repoRoot : undefined;
   const entry = root ? join(root, 'src', 'cli.ts') : undefined;
-  if (!entry || !existsSync(entry)) return ['gbrain'];
-  const bunBin = resolveHostBunExecutable(process.execPath);
-  return bunBin ? [bunBin, entry] : ['gbrain'];
+  const bunBin = entry && existsSync(entry) ? resolveHostBunExecutable(process.execPath) : null;
+  return bunBin && entry ? [bunBin, entry] : ['gbrain'];
 }
 
 /**
@@ -492,6 +489,8 @@ function installedGbrain(method: string): [string, ...string[]] {
  * exits non-zero; nothing is rolled back automatically.
  */
 function postSwapSmoke(newVersion: string, r: SmokeRecovery): boolean {
+  const dangling = r.method === 'bun' ? checkAndRepairPostUpgradeBinLink(join(resolveBunGlobalRoot(), 'node_modules', 'gbrain')) : null;
+  if (dangling) { console.error(`gbrain ${newVersion || '(new version)'} was installed, but the global symlink at ${dangling} is dangling.`); recordUpgradeError({ phase: 'post-swap-smoke', fromVersion: r.oldVersion, toVersion: newVersion || 'unknown', error: `global symlink ${dangling} is dangling after bun upgrade`, recover: bunReinstallCommand('') }); setCliExitVerdict(1); return false; }
   const [gbrain, ...entry] = installedGbrain(r.method);
   const run = spawnSync(gbrain, [...entry, '--help'], {
     encoding: 'utf-8',
@@ -726,8 +725,9 @@ function isBunGlobalRoot(dir: string): boolean {
 
 function findBunInstallRootFromArgv(): string | null {
   try {
-    const argv1 = process.argv[1];
-    if (!argv1) return null;
+    const execPkg = bunGlobalPackageRootFromExecPath(process.execPath);
+    if (execPkg && isBunGlobalRoot(dirname(dirname(execPkg)))) return dirname(dirname(execPkg));
+    const argv1 = process.argv[1]; if (!argv1 || isBunVirtualEntry(argv1)) return null;
 
     let dir = dirname(realpathSync(argv1));
     for (let i = 0; i < 10; i++) {
