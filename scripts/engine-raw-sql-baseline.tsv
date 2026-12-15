@@ -443,7 +443,6 @@ src/core/facts/purge-verify.ts	execute_raw	2
 src/core/facts/purge.ts	execute_raw	40	GBRA-574 F #9674 (opened before this ratchet): +1 the purge plan reads whether a fact sits on an unbacked name tag
 src/core/facts/retire.ts	execute_raw	1
 src/core/facts/similar-active.ts	execute_raw	2
-src/core/facts/withdrawal-discovery.ts	execute_raw	4
 src/core/facts/withdrawal.ts	execute_raw	6
 src/core/facts/writeback-audience.ts	execute_raw	1	reads access_tokens.member_id and oauth_clients.member_id to count people, not credentials, for the brain audience (GST-3180); no typed engine method exists yet
 src/core/facts/writeback-settings.ts	execute_raw	1

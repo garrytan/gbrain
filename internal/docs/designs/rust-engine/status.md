@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**1551 of 1747 members (88.8%)** run on the Rust engine: 62 lifecycle members the engine class handles itself and 1489 served by the store. 195 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**1553 of 1748 members (88.8%)** run on the Rust engine: 62 lifecycle members the engine class handles itself and 1491 served by the store. 194 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -18,7 +18,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 |---|---:|---:|---|
 | access_control | 70 | 70 | yes |
 | belief_ledger | 25 | 33 | no |
-| chunks | 24 | 24 | yes |
+| chunks | 25 | 25 | yes |
 | code_edges | 5 | 8 | no |
 | config | 15 | 15 | yes |
 | contradictions | 5 | 5 | yes |
@@ -26,7 +26,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | embeddings | 29 | 29 | yes |
 | entity_identities | 1 | 1 | yes |
 | eval_capture | 43 | 43 | yes |
-| facts | 244 | 247 | no |
+| facts | 245 | 248 | no |
 | files | 20 | 20 | yes |
 | graph | 9 | 9 | yes |
 | health | 21 | 22 | no |
@@ -41,7 +41,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | pages | 222 | 319 | no |
 | persistence_journal | 281 | 310 | no |
 | raw_data | 2 | 2 | yes |
-| raw_sql | 1 | 37 | no |
+| raw_sql | 1 | 36 | no |
 | salience | 5 | 5 | yes |
 | schema | 9 | 9 | yes |
 | session_state | 7 | 7 | yes |

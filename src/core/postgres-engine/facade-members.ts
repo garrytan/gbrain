@@ -20,6 +20,7 @@ import type {RelationshipKey} from '../link-relationships.ts';
 import * as linkTemporalImpl from '../engine-sql/link-temporal.ts';
 import * as trustFenceImpl from '../engine-sql/trust-fence.ts';
 import * as fenceProjectionImpl from '../engine-sql/fence-projection.ts';
+import * as withdrawalDiscoveryImpl from '../engine-sql/withdrawal-discovery.ts';
 import * as pageSpendImpl from '../engine-sql/page-spend.ts';
 import * as pagesImpl from '../engine-sql/pages.ts';
 import * as accessGrantsImpl from '../engine-sql/access-grants.ts';
@@ -655,6 +656,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     detachFenceFactRows(ids: readonly number[]) { return trustFenceImpl.detachFenceFactRows(this, ids); }
     moveGuardedFenceRows(moves: readonly trustFenceImpl.FenceRowMove[]) { return trustFenceImpl.moveGuardedFenceRows(this, moves); }
     clearChangedTakeResolutions(pageId: number, claims: string) { return fenceProjectionImpl.clearChangedTakeResolutions(this, pageId, claims); }
+    listWithdrawalChunks(sourceId: string, keys: withdrawalDiscoveryImpl.WithdrawalChunkKey[], opts: { after: number; limit: number; subjects: string[] | null }) { return withdrawalDiscoveryImpl.listWithdrawalChunks(this, sourceId, keys, opts); }
     writeFenceTakeResolutions(pageId: number, resolutions: string) { return fenceProjectionImpl.writeFenceTakeResolutions(this, pageId, resolutions); }
     listHeldRows(q: trustFenceImpl.HeldRowsQuery) { return trustFenceImpl.listHeldRows(unscopedExecutor(this.engineSql, 'fence guard: held-row read ran unscoped through executeRaw'), q); }
     listGuardedTakeRows(q: trustFenceImpl.GuardedTakeRowsQuery) { return trustFenceImpl.listGuardedTakeRows(unscopedExecutor(this.engineSql, 'fence guard: batch take guard ran unscoped through executeRaw'), q); }

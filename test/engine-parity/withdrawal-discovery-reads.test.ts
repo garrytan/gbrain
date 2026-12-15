@@ -8,8 +8,8 @@
  *    fact's of its visibility by fingerprint, then v1 fingerprint, else null); `claim_matches` the candidates a key
  *    matches by visibility, subject and either fingerprint; `split_fence_slots` the open slots grouped by page,
  *    region and open start with their bytes; `target_pages` and `sample_slugs` the slug, id and revision of given
- *    page ids. The provenance, inline-fence and segment-fence shortlists carry the page-visibility filter and stay
- *    at their call site in this slice.
+ *    page ids. The provenance, inline-fence and segment-fence shortlists and the chunk scan are covered by
+ *    test/engine-parity/c1-withdrawal-discovery.test.ts.
  *  - Regression: `gbrain forget` withdraws a claim from every page that carries it; an engine that drops a clause
  *    leaves a stale copy on a page, or rewrites a page the claim never reached.
  *  - Why existing coverage misses it: the reads were raw SQL inside withdrawal-discovery.ts, so no engine arm ran them.

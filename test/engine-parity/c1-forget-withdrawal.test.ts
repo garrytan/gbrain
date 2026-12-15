@@ -17,9 +17,9 @@
  *  - Seam: none. Real engines and the real persistence consumer on a database-only source; spyOn records the members'
  *    arguments without replacing them. Generated ids, request ids and times are left out.
  *
- * Named stop (Rust, journal): after the claim read the forget stops in discovery (facts/withdrawal-discovery.ts reads
- * the claim keys through readWithdrawalDiscovery, which journal's Rust class still routes to raw SQL). Nothing is
- * written; the claim stays rememberable.
+ * Named stop (Rust, journal): discovery is served; the CLI forget stops at memory-mutations.ts:546 (the file-backed
+ * page read) and the direct leg at people/purge.ts:39 (the label table probe), both raw_sql. Nothing is written; the
+ * claim stays rememberable.
  */
 import { afterAll, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -161,13 +161,16 @@ for (const backend of BACKENDS) {
       } });
       return;
     }
-    // Named stop (Rust, journal): each forget stops in discovery after the claim read; nothing is written.
-    const STOP = { error: { code: 'engine_capability_missing', message: "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran." } };
+    // Named stop (Rust, journal): discovery runs; the CLI forget then stops at memory-mutations.ts:546 (the file-backed
+    // page read) and the direct leg, after its withdrawal insert, at people/purge.ts:39 (the label table probe). The
+    // transaction rolls back, so nothing is written.
+    const STOP = { error: { code: 'engine_capability_missing', message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." } };
     expect(result).toEqual({ sent: [], value: { remembered: ['inserted', 'inserted'], first: STOP, again: STOP, direct: STOP, commitMeta: { expiredIds: undefined }, withdrawn: [false, false] },
       calls: {
-        readFactWithdrawalClaim: { count: 3, distinct: [claim('a'), claim('b')] },
+        readFactWithdrawalClaim: { count: 4, distinct: [claim('a'), claim('b'), claim('b', true)] },
         hasCoveringFactWithdrawal: { count: 3, distinct: [covering(HASH_A, FACT), covering(HASH_B, DIRECT)] },
         lockSourceRow: { count: 1, distinct: [['default']] },
+        insertFactWithdrawal: { count: 1, distinct: [['default', 'world', DIRECT, ENTITY, null]] },
       } });
   }, 120_000);
 }

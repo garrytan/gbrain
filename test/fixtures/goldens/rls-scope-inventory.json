@@ -4699,6 +4699,7 @@
         "listWaitingByQueue": "none",
         "listWakeWatches": "none",
         "listWantedPages": "none",
+        "listWithdrawalChunks": "none",
         "listWriteGateHoldRows": "none",
         "listWriteGateReceiptsFor": "none",
         "listWriteRequestRows": "none",

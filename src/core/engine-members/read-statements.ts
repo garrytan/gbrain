@@ -56,6 +56,8 @@ export interface ReadStatementMembers {
   listHeldRows(q: HeldRowsQuery): Promise<Array<{ id: number; trust_tier: string }>>;
   writeFenceTakeResolutions(pageId: number, resolutions: string): Promise<void>;
   clearChangedTakeResolutions(pageId: number, claims: string): Promise<void>;
+  /** The chunk scan of withdrawal discovery: chunks after `after` by id whose lowered text matches every pattern of a key of their page. */
+  listWithdrawalChunks(sourceId: string, keys: import('../engine-sql/withdrawal-discovery.ts').WithdrawalChunkKey[], opts: { after: number; limit: number; subjects: string[] | null }): Promise<import('../engine-sql/withdrawal-discovery.ts').WithdrawalChunkRow[]>;
   moveGuardedFenceRows(moves: readonly import('../engine-sql/trust-fence.ts').FenceRowMove[]): Promise<void>;
   detachFenceFactRows(ids: readonly number[]): Promise<void>;
   refreshFenceFactFields(sourceId: string, slug: string, fieldRows: string): Promise<void>;

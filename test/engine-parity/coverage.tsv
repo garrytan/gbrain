@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1576/1745
+# covered: 1577/1746
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -276,7 +276,7 @@
 # pages: 45/49
 # search: 7/7
 # search_reads: 11/11
-# chunks: 28/33
+# chunks: 29/34
 # extraction: 15/15
 # links: 35/37
 # tags: 5/5
@@ -1459,16 +1459,16 @@ disconnect	lifecycle	yes	1	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	5	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	147	no	yes	yes	serves
+transaction	lifecycle	yes	150	no	yes	yes	serves
 transactionDirect	lifecycle	yes	6	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
-getPage	pages	yes	131	yes	yes	yes	serves
+getPage	pages	yes	135	yes	yes	yes	serves
 readValidTimeAdvisoryRow	pages	yes	3	no	yes	yes	serves
 readPageSnapshot	pages	yes	41	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	595	yes	yes	yes	serves
+putPage	pages	yes	600	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1530,7 +1530,7 @@ slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
 pagesLinkingTo	search_reads	yes	2	no	yes	yes	serves
-upsertChunks	chunks	yes	35	yes	yes	yes	serves
+upsertChunks	chunks	yes	37	yes	yes	yes	serves
 sealChunks	chunks	yes	73	no	yes	yes	serves
 getChunks	chunks	yes	48	yes	yes	yes	serves
 getChunkPage	chunks	yes	10	no	yes	yes	serves
@@ -1563,6 +1563,7 @@ lockEmbeddingSwitch	chunks	yes	1	no	yes	yes	serves
 installChunkEmbeddings	chunks	yes	1	no	yes	yes	serves
 hasUnsealedPages	chunks	yes	1	no	yes	yes	serves
 getChunksWithEmbeddings	chunks	yes	2	no	yes	yes	serves
+listWithdrawalChunks	chunks	yes	2	no	yes	yes	serves
 countStalePagesForExtraction	extraction	yes	4	yes	yes	yes	serves
 listStalePagesForExtraction	extraction	yes	3	yes	yes	yes	serves
 markPagesExtractedBatch	extraction	yes	5	yes	yes	yes	serves
@@ -1716,7 +1717,7 @@ sweepContradictionCache	contradictions	yes	1	no	yes	yes	serves
 listLiveChunksByIds	contradictions	yes	1	no	yes	yes	serves
 listLiveTakesByIds	contradictions	no	0	no	-	-	-
 insertFact	facts	yes	81	yes	yes	yes	serves
-insertFacts	facts	yes	104	no	yes	yes	serves
+insertFacts	facts	yes	106	no	yes	yes	serves
 deleteFactsForPage	facts	yes	2	no	yes	yes	serves
 expireFact	facts	yes	32	no	yes	yes	serves
 listFactsByEntity	facts	yes	37	yes	yes	yes	serves
@@ -1729,18 +1730,18 @@ findCandidateDuplicates	facts	yes	6	yes	yes	yes	serves
 consolidateFact	facts	yes	4	no	yes	yes	serves
 findTrajectory	facts	yes	5	yes	yes	yes	serves
 getFactsHealth	facts	yes	2	yes	yes	yes	serves
-allocateBodyOccurrenceIds	segmented_body	yes	23	no	yes	yes	serves
-stageSegmentTexts	segmented_body	yes	24	no	yes	yes	serves
+allocateBodyOccurrenceIds	segmented_body	yes	25	no	yes	yes	serves
+stageSegmentTexts	segmented_body	yes	26	no	yes	yes	serves
 readSegmentTexts	segmented_body	yes	4	no	yes	yes	serves
-stageManifestRows	segmented_body	yes	25	no	yes	yes	serves
+stageManifestRows	segmented_body	yes	27	no	yes	yes	serves
 readManifest	segmented_body	yes	7	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	no	0	no	-	-	-
 stageSegmentChunks	segmented_body	yes	9	no	yes	yes	serves
-createSegmentedPageShell	segmented_body	yes	32	no	yes	yes	serves
-flipBodyGeneration	segmented_body	yes	38	no	yes	yes	serves
+createSegmentedPageShell	segmented_body	yes	34	no	yes	yes	serves
+flipBodyGeneration	segmented_body	yes	40	no	yes	yes	serves
 sealSegmentedPage	segmented_body	yes	7	no	yes	yes	serves
-openBodyStaging	segmented_body	yes	26	no	yes	yes	serves
-setBodyStagingState	segmented_body	yes	23	no	yes	yes	serves
+openBodyStaging	segmented_body	yes	28	no	yes	yes	serves
+setBodyStagingState	segmented_body	yes	25	no	yes	yes	serves
 sweepSegments	segmented_body	yes	1	no	yes	yes	refuses:page_body
 readSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
 upsertSegmentDerivations	segmented_body	yes	2	no	yes	yes	serves
@@ -1784,7 +1785,7 @@ readLocalWriterRow	import_guards	yes	3	no	yes	yes	serves
 localWriterReceiptGrant	import_guards	no	0	no	-	-	-
 insertLocalWriterRow	import_guards	yes	14	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	8	no	yes	yes	serves
-applyTransactionSettings	import_guards	yes	37	no	yes	yes	serves
+applyTransactionSettings	import_guards	yes	39	no	yes	yes	serves
 readLedgerSource	import_guards	yes	15	no	yes	yes	serves
 isFolderRestricted	import_guards	yes	1	no	yes	yes	serves
 beginSnapshotRead	import_guards	no	0	no	-	-	-
@@ -1910,7 +1911,7 @@ listAmendmentsNotApplied	trust_tier_reads	no	0	no	-	-	-
 readPageVersionEdition	trust_tier_reads	no	0	no	-	-	-
 readCursorEdition	trust_tier_reads	no	0	no	-	-	-
 pageAwaitsRederive	trust_tier_reads	yes	3	no	yes	yes	serves
-readWithdrawalDiscovery	withdrawal_discovery	yes	4	no	yes	yes	refuses:raw_sql
+readWithdrawalDiscovery	withdrawal_discovery	yes	9	no	yes	yes	serves
 listCoveredSources	belief_reads	yes	1	no	yes	yes	serves
 countSearchVectorRows	search_vector	no	0	no	-	-	-
 upsertOpenLoop	open_loops	yes	14	no	yes	yes	serves

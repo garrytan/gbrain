@@ -18,6 +18,8 @@ export const SELF_ADMITTED_MEMBERS: ReadonlySet<string> = new Set(['transaction'
 
 /** Served members that only read: they never wait for an open transaction. */
 export const READ_MEMBERS: ReadonlySet<string> = new Set([
+  // Withdrawal discovery (engine-sql/withdrawal-discovery.ts): its reads and its chunk scan.
+  'readWithdrawalDiscovery', 'listWithdrawalChunks',
   // C1 retrieval-state members.
   'readMentionIndexStatus', 'countMentionDueSince', 'countIndexDuePagesTyped',
   'getChunkReuseRows', 'readStoredBodyBytes', 'readLinkEffectStates', 'readRequestEffects',

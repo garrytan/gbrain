@@ -193,6 +193,7 @@ export const RUST_ENGINE_MEMBERS = {
   getTags: 'tags',
   // chunks
   deleteChunksExcept: 'chunks',
+  listWithdrawalChunks: 'chunks',
   setChunkerVersion: 'chunks',
   writeTextProjectionSeal: 'chunks',
   moveChunkIndexes: 'chunks',
@@ -265,6 +266,7 @@ export const RUST_ENGINE_MEMBERS = {
   findOrphanPages: 'graph',
   // facts
   pageCollapseFacts: 'facts',
+  readWithdrawalDiscovery: 'facts',
   insertFact: 'facts',
   insertFacts: 'facts',
   deleteFactsForPage: 'facts',
@@ -400,7 +402,6 @@ export const RUST_ENGINE_MEMBERS = {
   readExportWithdrawalLedgerBytes: 'raw_sql',
   readSegmentedVersionBodyBytes: 'raw_sql',
   listVersionReasonWriters: 'raw_sql',
-  readWithdrawalDiscovery: 'raw_sql',
   // Queue health reads (engine-sql/jobs-health.ts), answered from the store's job rows (rust/crates/gbrain-store/src/jobs/health.rs).
   listPrivateQueueHealth: 'minion_queue',
   listQueueWedgeCounts: 'minion_queue',

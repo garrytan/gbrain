@@ -11,6 +11,7 @@ import { mapChunkWindowRows, type ChunkWindowOpts, type ChunkWindowPage, type Ch
 import type { Chunk, ChunklessPageRow, PageReadScope } from '../../types.ts';
 import type { SegmentRegionHit, SegmentRegionRow } from '../../engine-sql/segmented-regions.ts';
 import type { FrozenHitKey, FrozenHitRow } from '../../engine-sql/chunk-reads.ts';
+import type { WithdrawalChunkKey, WithdrawalChunkRow } from '../../engine-sql/withdrawal-discovery.ts';
 import { requiresSafeChunks } from '../../search/safe-chunks.ts';
 import { TrustFloorError } from '../../engine-errors.ts';
 import { refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
@@ -123,3 +124,13 @@ export const countPageChunks: StoreMember<[pageId: number], PageChunkCounts> = a
   const counts: { total: number | string; embedded: number | string } = await storeCall({ member: 'countPageChunks' }, () => brain.countPageChunks(pageId));
   return { total: Number(counts.total), embedded: Number(counts.embedded) };
 };
+
+/** Withdrawal discovery's chunk scan (engine-sql/withdrawal-discovery.ts); the store reads only each key's subject and patterns. */
+export const listWithdrawalChunks: StoreMember<[sourceId: string, keys: WithdrawalChunkKey[], opts: { after: number; limit: number; subjects: string[] | null }], WithdrawalChunkRow[]> =
+  async (brain, sourceId, keys, opts) => {
+    if (!Number.isSafeInteger(opts.after) || !Number.isSafeInteger(opts.limit)) refuseMember('listWithdrawalChunks', 'an after or limit that is not an integer');
+    const rows: WithdrawalChunkRow[] = await storeCall({ member: 'listWithdrawalChunks' }, () => brain.listWithdrawalChunks({
+      sourceId, keys: keys.map(k => ({ subject: k.subject, patterns: k.patterns })), after: opts.after, limit: Math.max(0, opts.limit), subjects: opts.subjects,
+    }));
+    return rows.map(r => ({ ...r, id: Number(r.id), page_id: Number(r.page_id) }));
+  };

@@ -5,7 +5,7 @@
 export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["chunk-input.ts", "7faf5c358291715fd190f275ce34c6665622dd8161bbb2f857129d8d012ce909"],
 
-  ["members.ts", "1380b6a0bc01c1427d61811915fb972cf4d86c5e2656b7b7a506bd602539ac8c"],
+  ["members.ts", "e70fc428f4773a45d81680b7aed5e69dc8d86bda745700e6c651bc15d00e67ba"],
 
   ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
 
@@ -89,7 +89,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/chronicle-reads.ts", "8a5bfa0d8f5f584841f3c0eb1d13f6f9464e429e5e6d5a3dadc4a0c625f621fe"],
 
-  ["store-members/chunk-queries.ts", "9c1cb3639e394c9cd0ac2e68e4927ae829bf23d997063e7c891d2cf610a75a4c"],
+  ["store-members/chunk-queries.ts", "89462bbf7adbcaa2f9a20cb9b88bb58df7b464ac4830e29e3761043a34b45857"],
 
   ["store-members/chunks.ts", "ebf7d0397d9586b6a2b6731d5df155798c5ef18ecdaed33fa12382a5bd163a55"],
 
@@ -219,7 +219,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/import-members.ts", "0c05dbcc19481b26fa90c677f9d27b766a11f7e5a2a26d58ad5b67897002d270"],
 
-  ["store-members/index.ts", "b19249f9e9bb1ee848c4a3b8b9f4327a141291dfacf3d8f654d6d53fd16eeb50"],
+  ["store-members/index.ts", "44bf57b8d82ca44b2cb0411bb11490c125e73df00260c4804419a64f18a69265"],
 
   ["store-members/jobs-access-tokens.ts", "ab8bbbbc9818a0d1206caaea809a992fffac7ad3f72e20a2e2dceaec6c488ceb"],
 
@@ -468,6 +468,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/wake-reads.ts", "487e99ece5b6169a012491df04d8516e170fa70ebdc41c4773c9cabc1ae7f9ef"],
 
   ["store-members/wanted-links.ts", "ded80bcb89f6a8c23ab09549442f9d26b34100a9234d6140095546f331031426"],
+
+  ["store-members/withdrawal-discovery.ts", "3f03ec4d43bd006a0b9f284f48a992c069754d3916ac7b0d243aa20823df34fd"],
 
   ["store-members/write-context.ts", "682d4a80986bcfce1165443eb4281904f65adad0d7adf28787998018e688775c"],
 
