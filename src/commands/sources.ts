@@ -38,6 +38,7 @@ import { ensureLocalGitExclude } from '../cli/local-git-exclude.ts';
 import { join } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
+import { lacksRawSql } from '../core/engine-capabilities.ts';
 import {
   assessDestructiveImpact,
   checkDestructiveConfirmation,
@@ -130,11 +131,29 @@ const parseConfig = parseSourceConfig;
 const isFederated = isSourceFederated;
 
 async function fetchSource(engine: BrainEngine, id: string): Promise<SourceRow | null> {
-  // getSource also returns the retrieval and trust columns; only these seven reach the subcommands' output.
-  const row = await engine.getSource(id);
-  if (!row) return null;
-  const { name, local_path, last_commit, last_sync_at, config, created_at } = row;
-  return { id: row.id, name, local_path, last_commit, last_sync_at, config, created_at };
+  if (lacksRawSql(engine)) {
+    // The Rust engine has no SQL: getSource also returns the retrieval and trust columns; only these seven reach the
+    // subcommands' output.
+    const row = await engine.getSource(id);
+    if (!row) return null;
+    const { name, local_path, last_commit, last_sync_at, config, created_at } = row;
+    return { id: row.id, name, local_path, last_commit, last_sync_at, config, created_at };
+  }
+  const rows = await engine.executeRaw<SourceRow>(
+    `SELECT id, name, local_path, last_commit, last_sync_at, config, created_at
+       FROM sources WHERE id = $1`,
+    [id],
+  );
+  return rows[0] ?? null;
+}
+
+async function countPages(engine: BrainEngine, sourceId: string): Promise<number> {
+  if (lacksRawSql(engine)) return engine.countSourcePages(sourceId);
+  const rows = await engine.executeRaw<{ n: number }>(
+    `SELECT COUNT(*)::int AS n FROM pages WHERE source_id = $1 AND deleted_at IS NULL`,
+    [sourceId],
+  );
+  return rows[0]?.n ?? 0;
 }
 
 // ── Subcommand: add ─────────────────────────────────────────
@@ -142,7 +161,8 @@ async function fetchSource(engine: BrainEngine, id: string): Promise<SourceRow |
 /**
  * The active source that already syncs `account` for an overlapping slice of `services` (and `overlap`, the shared
  * services in order), or null. Two calendar sources pointing at DIFFERENT calendars never collide — one calendar per
- * source is how secondary calendars are ingested. Read through the typed listAllSources, which every engine serves.
+ * source is how secondary calendars are ingested. PGLite and Postgres send master's statement; the Rust engine, which
+ * has no SQL, reads the same active rows through the typed listAllSources.
  * @internal Exported for test/engine-parity/doctor-callers-typed.test.ts.
  */
 export async function findDuplicateGoogleSource(
@@ -151,8 +171,11 @@ export async function findDuplicateGoogleSource(
   services: readonly string[],
   calendarId: string,
 ): Promise<{ id: string; overlap: string } | null> {
-  for (const row of await engine.listAllSources()) {
-    const c = (row.config ?? {}) as Record<string, unknown>;
+  const rows: Array<{ id: string; config: unknown }> = lacksRawSql(engine)
+    ? await engine.listAllSources()
+    : await engine.executeRaw<{ id: string; config: unknown }>(`SELECT id, config FROM sources WHERE archived IS NOT TRUE`, []);
+  for (const row of rows) {
+    const c = typeof row.config === 'string' ? (JSON.parse(row.config) as Record<string, unknown>) : ((row.config ?? {}) as Record<string, unknown>);
     if (c.kind !== 'google' || c.g_account !== account) continue;
     const existingServices =
       typeof c.g_services === 'string'
@@ -721,7 +744,7 @@ async function runList(engine: BrainEngine, args: string[]): Promise<void> {
 
   const entries: SourceListEntry[] = [];
   for (const r of rows) {
-    const pageCount = await engine.countSourcePages(r.id);
+    const pageCount = await countPages(engine, r.id);
     entries.push({
       id: r.id,
       name: r.name,
