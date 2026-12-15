@@ -922,7 +922,10 @@ describe('Scoped MCP 8-tool rescope: exact allowlist, policy validation, and PGL
       grant: slowGrant,
     }, async () => {
       observedSignal = requestSignal();
-      await new Promise(resolve => setTimeout(resolve, 250));
+      await new Promise<void>(resolve => {
+        if (observedSignal?.aborted) { resolve(); return; }
+        observedSignal?.addEventListener('abort', () => resolve(), { once: true });
+      });
       return { content: [{ type: 'text', text: '{}' }] };
     });
     expect(slowOut.isError).toBe(true);
