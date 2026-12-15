@@ -50,7 +50,7 @@ function openaiResponsesOk(text: string, inputTokens: number, outputTokens: numb
   return {
     status: 200,
     body: {
-      id: 'resp_fake', object: 'response', created_at: 1765000000, status: 'completed', model,
+      id: 'resp_fake', object: 'response', created_at: Math.floor(Date.UTC(2026, 0, 1) / 1000), status: 'completed', model,
       output: [{ id: 'm1', type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] }],
       usage: { input_tokens: inputTokens, input_tokens_details: { cached_tokens: 0 }, output_tokens: outputTokens, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: inputTokens + outputTokens },
     },
@@ -61,7 +61,7 @@ function openaiCompatOk(text: string, inputTokens: number, outputTokens: number,
   return {
     status: 200,
     body: {
-      id: 'cmpl_fake', object: 'chat.completion', created: 1765000000, model,
+      id: 'cmpl_fake', object: 'chat.completion', created: Math.floor(Date.UTC(2026, 0, 1) / 1000), model,
       choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
       usage: { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: inputTokens + outputTokens },
     },
@@ -100,12 +100,12 @@ function installOfflineGateway() {
   gw.__setGenerateTextTransportForTests(null);
   gw.configureGateway({
     env: {
-      OPENAI_API_KEY: 'sk-offline-fake-openai',
+      OPENAI_API_KEY: '[redacted]',
       ANTHROPIC_API_KEY: '[redacted]',
       OPENAI_BASE_URL: 'http://fake-offline.invalid/openai/v1',
       ANTHROPIC_BASE_URL: 'http://fake-offline.invalid/anthropic/v1',
-      OPENROUTER_API_KEY: 'sk-or-offline-fake',
-      LITELLM_API_KEY: 'sk-lite-offline-fake',
+      OPENROUTER_API_KEY: '[redacted]',
+      LITELLM_API_KEY: '[redacted]',
     },
     base_urls: {
       ollama: 'http://fake-offline.invalid/ollama/v1',
