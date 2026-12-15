@@ -728,7 +728,8 @@
     {
       "handlers": [
         "ipLimit",
-        "withBearerScopeHint(requireBearerAuth({ verifier : resourceVerifier , resourceMetadataUrl }), [ 'read' , 'write' ])",
+        "scopedPreAuth",
+        "bearerOrScoped",
         "mcpForegroundMiddleware",
         "tokenLimit",
         "<inline>"
