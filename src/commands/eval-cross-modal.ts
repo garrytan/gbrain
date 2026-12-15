@@ -32,14 +32,20 @@ import { runWithLimit } from '../core/worker-pool.ts';
 import { resolveCycleDefault, cycleDefaultSuffix } from '../core/eval/cycle-default.ts';
 import {
   CROSS_MODAL_OPENAI_FRONTIER_MODEL,
+  crossModalCapFloorMicros,
   DEFAULT_DIMENSIONS,
   DEFAULT_SLOTS,
+  ESTIMATED_INPUT_TOKENS,
   estimateCost,
+  estimateCrossModalPromptTokens,
   estimateSlotCallMicros,
+  priceCrossModalCallMicros,
   runEval,
 } from '../core/cross-modal-eval/runner.ts';
+import type { PricingOverrides } from '../core/budget/reservation-cost.ts';
 import type {
   ProgressEvent,
+  RunEvalOpts,
   RunEvalResult,
   SlotConfig,
 } from '../core/cross-modal-eval/runner.ts';
@@ -450,6 +456,7 @@ async function resolveAvailableDefaultSlots(
  */
 export interface RunCrossModalOpts {
   runEval?: typeof runEval;
+  pricingOverrides?: PricingOverrides;
   /**
    * #5872: the caller already configured the gateway from its brain (the
    * nightly probe inside the autopilot daemon). Skip configureGatewayForCli(),
@@ -565,7 +572,8 @@ export async function runEvalCrossModal(args: string[], opts: RunCrossModalOpts 
   });
 
   // Cost estimate (T11=B).
-  const cost = estimateCost(slots, cycles, maxTokens);
+  const inputTokens = Math.max(ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTokens(parsed.task, dimensions, outputContent));
+  const cost = estimateCost(slots, cycles, maxTokens, inputTokens, opts.pricingOverrides);
   process.stderr.write(
     `[eval cross-modal] estimated cost: ~$${cost.perCycleUSD.toFixed(2)}/cycle, ` +
       `~$${cost.perRunMaxUSD.toFixed(2)} max for ${cycles} cycle(s)${cycleDefaultSuffix(cycleDef)}.\n`,
@@ -871,41 +879,72 @@ function readBatchRows(path: string): BatchReadResult {
   return { rows, upstream_errors, malformed_count };
 }
 
+function quoteBatchRow(
+  row: BatchRow, dimensions: string[], slots: SlotConfig[], cycles: number, maxTokens: number, overrides?: PricingOverrides,
+) {
+  const task = row.answer
+    ? `${row.question}\n\nExpected answer (gold label from the benchmark dataset): ${row.answer}`
+    : row.question;
+  const inputTokens = Math.max(ESTIMATED_INPUT_TOKENS, estimateCrossModalPromptTokens(task, dimensions, row.hypothesis));
+  const cost = estimateCost(slots, cycles, maxTokens, inputTokens, overrides);
+  const effectiveCycles = Math.min(3, Math.max(1, Math.floor(cycles)));
+  const calls = slots.map(slot => estimateSlotCallMicros(slot, maxTokens, inputTokens, overrides));
+  const exactMicros = calls.reduce<number>((sum, call) => sum + (call ?? 0) * effectiveCycles, 0);
+  const enforcedMicros = Math.max(Math.round(cost.perRunMaxUSD * 1e6), exactMicros);
+  return { task, inputTokens, exactMicros, enforcedMicros, unpriced: calls.includes(null), notes: cost.notes };
+}
+
+type BatchQuote = ReturnType<typeof quoteBatchRow>;
+type BatchHooks = Pick<RunEvalOpts, 'canDispatch' | 'canRetry' | 'onCallSettled'>;
+
 /**
  * Gate batch correction retries against the remaining --max-usd headroom when
  * --yes was not passed so a malformed slot retry cannot push spend above cap.
  * Uses unrounded integer microdollars for both baseline and retries and denies
  * retries when the retrying slot or any baseline slot is unpriced.
  */
-function makeBatchRetryBudgetGate(
-  maxUsd: number,
-  slots: SlotConfig[],
-  rowsCount: number,
-  cycles: number,
-  maxTokens: number,
-): (slot: SlotConfig) => boolean {
-  if (!Number.isFinite(maxUsd) || maxUsd <= 0) return () => false;
-  const maxMicros = Math.floor(maxUsd * 1_000_000 + 1e-6);
-  let baselinePerCycleMicros = 0;
-  for (const s of slots) {
-    const micros = estimateSlotCallMicros(s, maxTokens);
-    if (micros === null) return () => false;
-    baselinePerCycleMicros += micros;
-  }
-  const effectiveCycles = Math.min(3, Math.max(1, Math.floor(cycles)));
-  let remainingMicros = Math.max(0, maxMicros - baselinePerCycleMicros * effectiveCycles * rowsCount);
-  return (slot: SlotConfig) => {
-    const retryMicros = estimateSlotCallMicros(slot, maxTokens);
-    if (retryMicros === null || retryMicros > remainingMicros) return false;
-    remainingMicros -= retryMicros;
-    return true;
-  };
+function makeBatchBudgetGate(
+  maxMicros: number, quotes: BatchQuote[], maxTokens: number, overrides?: PricingOverrides,
+): (rowInputTokens: number) => BatchHooks {
+  const baselineMicros = quotes.reduce((total, q) => total + q.exactMicros, 0);
+  const unpriced = quotes.some(q => q.unpriced);
+  let remainingMicros = Math.max(0, maxMicros - baselineMicros);
+  return rowInputTokens => ({
+    canDispatch(slot, context) {
+      if (remainingMicros < 0) return false;
+      if (context.inputTokens <= rowInputTokens) return true;
+      const needed = estimateSlotCallMicros(slot, maxTokens, context.inputTokens, overrides);
+      const base = estimateSlotCallMicros(slot, maxTokens, rowInputTokens, overrides);
+      if (needed === null || base === null) return false;
+      const delta = Math.max(0, needed - base);
+      if (delta > remainingMicros) return false;
+      remainingMicros -= delta;
+      return true;
+    },
+    canRetry(slot, context) {
+      if (unpriced) return false;
+      const micros = estimateSlotCallMicros(slot, maxTokens, context?.correctionInputTokens ?? rowInputTokens, overrides);
+      if (micros === null || micros > remainingMicros) return false;
+      remainingMicros -= micros;
+      return true;
+    },
+    onCallSettled({ slot, usage, reservedInputTokens, unknownUsage, unbilled, error }) {
+      const reserved = estimateSlotCallMicros(slot, maxTokens, reservedInputTokens, overrides);
+      if (reserved === null) return;
+      const settled = error !== undefined
+        ? crossModalCapFloorMicros(slot, maxTokens, reservedInputTokens, usage, overrides, error)
+        : unknownUsage
+          ? (unbilled ? 0 : crossModalCapFloorMicros(slot, maxTokens, reservedInputTokens, usage, overrides))
+          : priceCrossModalCallMicros(slot.model, usage, overrides);
+      if (settled !== null && settled > reserved) remainingMicros -= settled - reserved;
+    },
+  });
 }
 
 async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promise<number> {
   // Defaults specific to batch mode.
   const DEFAULT_BATCH_LIMIT = 10;
-  let limit = parsed.limit ?? DEFAULT_BATCH_LIMIT;
+  const limit = parsed.limit ?? DEFAULT_BATCH_LIMIT;
   const concurrent = parsed.concurrent ?? 3;
   const cycles = parsed.cycles ?? 1; // default 1 in batch to bound cost
   const dimensions = parsed.dimensions ?? DEFAULT_DIMENSIONS;
@@ -978,38 +1017,33 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   // Pre-flight cost estimate. When --limit and --yes are both omitted, fit the
   // implicit batch size under --max-usd (keeping the $5 default guard intact,
   // while explicit --limit and --yes runs such as the nightly probe keep 10).
-  const perQuestion = estimateCost(slots, cycles, maxTokens);
-  if (parsed.limit === undefined && !parsed.yes && perQuestion.perRunMaxUSD > 0) {
-    const perQMicros = Math.round(perQuestion.perRunMaxUSD * 1e6);
-    const maxMicros = Math.floor(maxUsd * 1e6 + 1e-6);
-    let budgetFit = Number.isFinite(maxMicros) && perQMicros > 0
-      ? Math.min(limit, Math.floor(maxMicros / perQMicros))
-      : limit;
-    while (budgetFit > 0 && Math.round(budgetFit * perQuestion.perRunMaxUSD * 1e6) / 1e6 > maxUsd) {
-      budgetFit--;
+  const maxMicros = Math.floor(maxUsd * 1e6 + 1e-6);
+  const quotes: BatchQuote[] = [];
+  let enforcedTotalMicros = 0;
+  for (const row of rows.slice(0, limit)) {
+    const quote = quoteBatchRow(row, dimensions, slots, cycles, maxTokens, opts.pricingOverrides);
+    if (parsed.limit === undefined && !parsed.yes && quotes.length && enforcedTotalMicros + quote.enforcedMicros > maxMicros) {
+      process.stderr.write(
+        `[eval cross-modal batch] capping implicit --limit from ${limit} to ${quotes.length} to fit --max-usd $${maxUsd.toFixed(2)} ` +
+        `(pass --limit ${limit} --yes or raise --max-usd to score all ${Math.min(limit, rows.length)}).\n`,
+      );
+      break;
     }
-    if (budgetFit >= 1 && budgetFit < limit) {
-      if (rows.length > budgetFit) {
-        process.stderr.write(
-          `[eval cross-modal batch] capping implicit --limit from ${limit} to ${budgetFit} to fit --max-usd $${maxUsd.toFixed(2)} ` +
-          `(pass --limit ${limit} --yes or raise --max-usd to score all ${Math.min(limit, rows.length)}).\n`,
-        );
-      }
-      limit = budgetFit;
-    }
+    enforcedTotalMicros += quote.enforcedMicros;
+    quotes.push(quote);
   }
-  if (limit < rows.length) rows = rows.slice(0, limit);
+  rows = rows.slice(0, quotes.length);
 
-  const estTotal = Math.round(perQuestion.perRunMaxUSD * rows.length * 1e6) / 1e6;
+  const estTotal = Math.round(enforcedTotalMicros) / 1e6;
   process.stderr.write(
     `[eval cross-modal batch] estimated cost: ~$${estTotal.toFixed(2)} ` +
     `for ${rows.length} questions x ${cycles} cycle(s) x 3 slots ` +
-    `(per-question ~$${perQuestion.perRunMaxUSD.toFixed(2)}, concurrent=${concurrent})\n`,
+    `(per-question ~$${(estTotal / Math.max(1, rows.length)).toFixed(2)}, concurrent=${concurrent})\n`,
   );
-  for (const note of perQuestion.notes) {
+  for (const note of quotes[0]?.notes ?? []) {
     process.stderr.write(`[eval cross-modal batch] note: ${note}\n`);
   }
-  if (estTotal > maxUsd && !parsed.yes) {
+  if (enforcedTotalMicros > maxMicros && !parsed.yes) {
     process.stderr.write(
       `Error: estimated cost $${estTotal.toFixed(2)} exceeds --max-usd $${maxUsd.toFixed(2)}; ` +
       `pass --yes to proceed or lower --limit / --cycles.\n`,
@@ -1021,7 +1055,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   // end of the batch (per D10 — keeps ~/.gbrain/eval-receipts/ clean).
   const batchTempDir = mkdtempSync(join(tmpdir(), 'gbrain-batch-receipts-'));
   const runEvalFn = opts.runEval ?? runEval;
-  const canRetry = parsed.yes ? undefined : makeBatchRetryBudgetGate(maxUsd, slots, rows.length, cycles, maxTokens);
+  const gate = parsed.yes ? undefined : makeBatchBudgetGate(maxMicros, quotes, maxTokens, opts.pricingOverrides);
 
   try {
     const results = await runWithLimit({
@@ -1032,9 +1066,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
         return await runEvalFn({
           // With a gold answer the judges can actually verify correctness;
           // without one they see only {question, hypothesis} and cannot.
-          task: row.answer
-            ? `${row.question}\n\nExpected answer (gold label from the benchmark dataset): ${row.answer}`
-            : row.question,
+          task: quotes[idx]!.task,
           output: row.hypothesis,
           slug: row.question_id,
           dimensions,
@@ -1042,7 +1074,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
           cycles,
           receiptDir: batchTempDir,
           maxTokens,
-          ...(canRetry ? { canRetry } : {}),
+          ...gate?.(quotes[idx]!.inputTokens),
         });
       },
     });
