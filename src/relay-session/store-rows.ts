@@ -94,6 +94,7 @@ export function mapGrantRow(row: Record<string, unknown>): RelayV2GrantRecord {
     role: row.role as RelayV2Role,
     token_sha256: row.token_sha256 ? String(row.token_sha256) : null,
     ed25519_pubkey_b64url: row.ed25519_pubkey_b64url ? String(row.ed25519_pubkey_b64url) : null,
+    x25519_pubkey_b64url: row.x25519_pubkey_b64url ? String(row.x25519_pubkey_b64url) : null,
     require_route: row.require_route as RelayV2RequireRoute,
     allowed_tailnet_node_id: row.allowed_tailnet_node_id ? String(row.allowed_tailnet_node_id) : null,
     allowed_tailnet_tag: row.allowed_tailnet_tag ? String(row.allowed_tailnet_tag) : null,

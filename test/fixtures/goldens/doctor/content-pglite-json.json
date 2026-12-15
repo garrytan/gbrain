@@ -1509,7 +1509,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1463 column(s) verified against live schema",
+          "message": "1465 column(s) verified against live schema",
           "name": "schema_columns",
           "priority": "hygiene",
           "status": "ok"
@@ -1517,7 +1517,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 204 table(s) the applied migrations create exist.",
+          "message": "All 205 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"
