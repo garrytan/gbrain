@@ -32,6 +32,7 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import { basename, dirname, join } from 'node:path';
 import { canonicalizeExperienceTimestamp, isHiddenReasoningBlock, isInternalPromptEntry, type RawObservableRecord } from '../experience/schema.ts';
 import { isPathContained } from '../path-confine.ts';
+import { StorageNotPrivateError } from '../storage.ts';
 import { detectWslMountRoot, translateWindowsPath } from '../wsl-paths.ts';
 import { stripPastedContent } from './pasted-content.ts';
 import { claudeProjectsDir, type HostSpecTarget } from '../bootstrap/host-specs.ts';
@@ -1051,16 +1052,51 @@ function readConfinedFileNoFollow(filePath: string, cap: number): string | null 
   }
 }
 
+function readMainClaudeFileNoFollow(filePath: string, cap: number): { text: string; size: number } {
+  const pre = lstatSync(filePath);
+  if (pre.isSymbolicLink() || !pre.isFile()) {
+    throw new StorageNotPrivateError(filePath, 'refusing symlinked or non-regular Claude transcript input', 'symlink');
+  }
+  const flags = fsConstants.O_RDONLY
+    | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+    | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
+  let fd: number;
+  try {
+    fd = openSync(filePath, flags);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ELOOP') {
+      throw new StorageNotPrivateError(filePath, 'refusing symlinked Claude transcript input (ELOOP)', 'symlink');
+    }
+    throw err;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new StorageNotPrivateError(filePath, 'refusing non-regular Claude transcript input', 'symlink');
+    }
+    if (st.size > cap) {
+      throw new Error('transcript too large for observable capture: ' + st.size + ' bytes (cap ' + cap + ')');
+    }
+    const buf = Buffer.alloc(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const n = readSync(fd, buf, offset, st.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    return { text: buf.subarray(0, offset).toString('utf8'), size: offset };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function parseClaudeObservableSessionFile(
   path: string,
   opts: { maxBytes?: number; repo?: string; includeSubagents?: boolean; transcriptRoot?: string } = {},
 ): ParsedClaudeObservableSession {
   const cap = Math.max(1, Math.floor(opts.maxBytes ?? TRANSCRIPT_HARD_CAP_BYTES));
-  const size = statSync(path).size;
-  if (size > cap) {
-    throw new Error(`transcript too large for observable capture: ${size} bytes (cap ${cap})`);
-  }
-  const main = parseClaudeObservableLines(readFileSync(path, 'utf8'), { filePath: path, repo: opts.repo });
+  const { text: mainText, size } = readMainClaudeFileNoFollow(path, cap);
+  const main = parseClaudeObservableLines(mainText, { filePath: path, repo: opts.repo });
   if (opts.includeSubagents && !main.subagent) {
     const realMain = realpathSync(path);
     const realParent = dirname(realMain);

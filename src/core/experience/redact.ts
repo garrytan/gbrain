@@ -867,8 +867,9 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
     const eventId = input.deriveEventId({ harness: input.harness, sessionIdHash, stream, anchor, dedupKey });
     const canonicalTs = canonicalizeExperienceTimestamp(rec.timestamp);
 
-    if (rec.kind === 'tool_call' && rec.tool_call_id) {
-      toolCallByCallId.set(rec.tool_call_id, { tool_name: rec.tool_name, raw_input: rec.raw_input });
+    const callKey = rec.tool_call_id ? sessionIdHash + '\0' + rec.tool_call_id : undefined;
+    if (rec.kind === 'tool_call' && callKey) {
+      toolCallByCallId.set(callKey, { tool_name: rec.tool_name, raw_input: rec.raw_input });
     }
 
     const state: WalkState = {
@@ -918,7 +919,7 @@ export function redactObservableBatch(input: RedactBatchInput): RedactBatchResul
       if (typeof rec.model === 'string' && rec.model) planLeafString(rec.model, 'model', state, (v) => { event.model = v; });
       if (typeof rec.tool_call_id === 'string' && rec.tool_call_id) planLeafString(rec.tool_call_id, 'tool_call_id', state, (v) => { event.tool_call_id = v; });
 
-      const linkedCall = rec.kind === 'tool_result' && rec.tool_call_id ? toolCallByCallId.get(rec.tool_call_id) : undefined;
+      const linkedCall = rec.kind === 'tool_result' && callKey ? toolCallByCallId.get(callKey) : undefined;
       const explicitToolName = typeof rec.tool_name === 'string' && rec.tool_name && rec.tool_name !== 'unknown_tool'
         ? rec.tool_name
         : undefined;

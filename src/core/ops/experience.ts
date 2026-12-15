@@ -35,17 +35,6 @@ export function hasGuestRequestChannel(guestChannels: OperationContext['guestCha
   return Object.hasOwn(meta, 'guest');
 }
 
-const roomDeclaredContexts = new WeakSet<OperationContext>();
-
-export function markRoomDeclaredContext<T extends OperationContext>(ctx: T): T {
-  roomDeclaredContexts.add(ctx);
-  return ctx;
-}
-
-export function isRoomDeclaredContext(ctx: OperationContext): boolean {
-  return roomDeclaredContexts.has(ctx);
-}
-
 export async function assertExperienceLocalAccess(ctx: OperationContext, opName: string): Promise<void> {
   if (ctx.viaSubagent === true) {
     throw opError(
@@ -68,14 +57,6 @@ export async function assertExperienceLocalAccess(ctx: OperationContext, opName:
       'experience_local_only',
       opName + ' is local owner-only and refuses guest-attributed callers.',
       'Call gbrain experience ' + (opName === 'experience_find' ? 'find' : 'inspect') + ' --json on the brain host.',
-      { reason: 'remote_caller' },
-    );
-  }
-  if (isRoomDeclaredContext(ctx)) {
-    throw opError(
-      'experience_local_only',
-      opName + ' is local owner-only and refuses requests targeting a declared shared room.',
-      'Call gbrain experience ' + (opName === 'experience_find' ? 'find' : 'inspect') + ' --json outside shared rooms on the brain host.',
       { reason: 'remote_caller' },
     );
   }

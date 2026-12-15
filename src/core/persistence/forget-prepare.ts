@@ -188,7 +188,6 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       ...(companionFile ? { file: companionFile } : {}), apply: async () => undefined });
   }
   let pages: string[] = [];
-  let didWithdraw = false;
   const prepared: PreparedMutation = { observedRevision: held ? held.observedRevision : own?.revision ?? null, ...(file ? { file } : {}), ...(companions.length ? { companions } : {}),
     validate: async tx => {
       // Under the publication's locks: the fact is still visible, no more trusted than a remote caller, and reaches no other copy.
@@ -213,7 +212,6 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       prepared.failure = row.operation === 'forget_fact' && !expiredAny
         ? { code: 'fact_already_expired', message: `Fact id ${id} already expired.` }
         : undefined;
-      didWithdraw = commit.withdrawn && !prepared.failure;
       // #9739 / #8638: only annotate rows expired by this transaction so retries never grow facts.context; keeps stored trust tier.
       if (reason && expiredAny) await withTrustKeep(tx, ['facts'], () => tx.executeRaw(`UPDATE facts SET context=concat_ws(' | ',NULLIF(context,''),$3::text)
         WHERE source_id=$1 AND id=ANY($2::bigint[])`, [sourceId, expiredIds, `forgotten: ${reason}`]));
@@ -239,9 +237,9 @@ export async function prepareForgetMutation(engine: BrainEngine, row: WriteReque
       for (let start = 0; start < pages.length; start += 100) {
         await rebuildPendingPageProjections(committed, 100, { pages: { sourceId, slugs: pages.slice(start, start + 100) } }).catch(() => undefined);
       }
-      const purgeSlugs = didWithdraw
-        ? Array.from(new Set([...pages, ...plan.slugs, ...(row.slug ? [row.slug] : []), ...(plan.subject && plan.subject !== '*' ? [plan.subject] : [])]))
-        : [];
+      const purgeSlugs = prepared.failure
+        ? []
+        : Array.from(new Set([...pages, ...plan.slugs, ...(row.slug ? [row.slug] : []), ...(plan.subject && plan.subject !== '*' ? [plan.subject] : [])]));
       if (purgeSlugs.length > 0) {
         const { purgeExperienceCitationsForDbMutation } = await import('../experience/purge.ts');
         for (const slug of purgeSlugs) {

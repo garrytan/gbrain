@@ -765,8 +765,17 @@ export async function drainPendingExperiencePurges(vaultRoot: string): Promise<n
  * Load all active purge tombstones (committed/intent ledger rows plus any pending DB purges).
  * Fails closed with `experience_purge_mirror_corrupt` if either ledger file is corrupt.
  */
-export function loadActiveExperienceTombstonesSync(vaultRoot: string): { tombstones: ExperiencePurgeMatch[]; pendingCount: number } {
-  if (!existsSync(vaultRoot)) return { tombstones: [], pendingCount: 0 };
+export interface ActiveExperienceTombstone {
+  match: ExperiencePurgeMatch;
+  committed: boolean;
+}
+
+export function loadActiveExperienceTombstonesSync(vaultRoot: string): {
+  tombstones: ExperiencePurgeMatch[];
+  metaTombstones: ActiveExperienceTombstone[];
+  pendingCount: number;
+} {
+  if (!existsSync(vaultRoot)) return { tombstones: [], metaTombstones: [], pendingCount: 0 };
   const pendingRows = readPendingExperiencePurges(vaultRoot);
   const ledgerPath = experiencePurgeLedgerPath(vaultRoot);
   const ledger = readExperiencePurgeLedger(ledgerPath);
@@ -777,14 +786,27 @@ export function loadActiveExperienceTombstonesSync(vaultRoot: string): { tombsto
       'Repair or replace experience-vault/v1/purge-events.jsonl before reading or capturing.',
     );
   }
-  const tombstones: ExperiencePurgeMatch[] = [];
+  const committedIds = new Set<string>();
   if (ledger.state === 'ok') {
     for (const line of ledger.lines) {
-      if (line.kind === 'intent') tombstones.push(line.match);
+      if (line.kind === 'committed') committedIds.add(line.request_id);
     }
   }
-  for (const pending of pendingRows) tombstones.push(pending.match);
-  return { tombstones, pendingCount: pendingRows.length };
+  const tombstones: ExperiencePurgeMatch[] = [];
+  const metaTombstones: ActiveExperienceTombstone[] = [];
+  if (ledger.state === 'ok') {
+    for (const line of ledger.lines) {
+      if (line.kind === 'intent') {
+        tombstones.push(line.match);
+        metaTombstones.push({ match: line.match, committed: committedIds.has(line.request_id) });
+      }
+    }
+  }
+  for (const pending of pendingRows) {
+    tombstones.push(pending.match);
+    metaTombstones.push({ match: pending.match, committed: false });
+  }
+  return { tombstones, metaTombstones, pendingCount: pendingRows.length };
 }
 
 export async function applyExperiencePurge(
@@ -1121,7 +1143,8 @@ function validateMirrorAgainstSnapshot(
     if (divergence) {
       return 'External experience purge ledger diverges from in-snapshot ledger (' + divergence + '); restore refused fail-closed.';
     }
-  } else if (inSnap && !verifyInSnapshotPrefixSha(inSnap, ledgerRead)) {
+  }
+  if (inSnap && !verifyInSnapshotPrefixSha(inSnap, ledgerRead)) {
     return 'External experience purge ledger prefix digest does not match in-snapshot watermark tail_sha256; restore refused fail-closed.';
   }
   return null;

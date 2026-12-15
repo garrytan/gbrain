@@ -73,7 +73,6 @@ import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, withReq
 import { fitRefusalNotices, frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
 import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanResponseMeta, resolveDispatchMetaMode, stripResponseMetaParams } from '../core/lean-meta.ts';
 import { withRemoteCaller } from '../core/remote-caller.ts';
-import { markRoomDeclaredContext } from '../core/ops/experience.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
 import { budgetMcpRecallResult } from './recall-inline-budget.ts';
@@ -963,7 +962,7 @@ export function buildOperationContext(
       ? opts.sessionId.slice(0, SESSION_ID_MAX_CHARS)
       : undefined) ?? metaSessionIdFrom(params);
   let render: RenderContext | undefined;
-  const ctx: OperationContext = {
+  return {
     engine,
     config: opts.config ?? loadConfig() ?? { engine: 'postgres' },
     logger: opts.logger || stderrLogger,
@@ -998,8 +997,6 @@ export function buildOperationContext(
     toolAccess: { connection: () => toolConnection(opts), ...(opts.isListed ? { isListed: opts.isListed } : {}), ...(opts.servedToClient ? { servedToClient: opts.servedToClient } : {}) },
     auth: opts.auth,
   };
-  if (opts.roomDeclaration && opts.remote !== false) markRoomDeclaredContext(ctx);
-  return ctx;
 }
 
 const WORLD_ONLY_PACK_OPS = new Set(['context_pack', 'delta']);
@@ -1262,6 +1259,7 @@ async function dispatchResolvedCall(
   if (op.localOnly && opts.transport !== 'stdio') {
     return unknownToolEnvelope(name, opts, undefined, await grantBlockedNotices(engine, opts, true));
   }
+  if (op.localOnly && opts.roomDeclaration && opts.remote !== false) return errorResult(opError('experience_local_only', name + ' is local owner-only and refuses requests targeting a declared shared room.', 'Remove room attribution and run on the owner local stdio session or CLI.', { reason: 'remote_caller' }), opts, { op: name });
   // F5: an owner-only op is never listed on MCP; a call gets the exact CLI command.
   if (op.cliOnly && opts.remote !== false) return errorResult(cliOnlyRefusal(op), opts, { op: name });
 

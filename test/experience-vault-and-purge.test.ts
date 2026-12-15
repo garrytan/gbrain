@@ -85,26 +85,28 @@ afterEach(() => {
 
 describe('private local vault, zstd bomb guard, concurrency, live DB purge, and Mon/Tue/Wed restore replay', () => {
   test('LocalStorage privateMode refuses /tmp, world-writable dirs, and symlinks with structured reasons', () => {
-    try {
-      new LocalStorage('/tmp', { privateMode: true });
-      throw new Error('expected /tmp refusal');
-    } catch (err) {
-      expect(err).toBeInstanceOf(StorageNotPrivateError);
-      expect((err as StorageNotPrivateError).reason).toBe('tmp_root');
-      const rendered = renderCliError(err, { json: true, command: 'experience', tty: false });
-      expect(JSON.parse(rendered.stdout!).code).toBe('storage_not_private');
-    }
-
     const parent = makePrivateHome();
     const worldDir = join(parent, 'world-open');
-    mkdirSync(worldDir, { mode: 0o777 });
-    chmodSync(worldDir, 0o777);
-    try {
-      new LocalStorage(worldDir, { privateMode: true });
-      throw new Error('expected world_writable refusal');
-    } catch (err) {
-      expect(err).toBeInstanceOf(StorageNotPrivateError);
-      expect((err as StorageNotPrivateError).reason).toBe('world_writable');
+    if (process.platform !== 'win32') {
+      try {
+        new LocalStorage('/tmp', { privateMode: true });
+        throw new Error('expected /tmp refusal');
+      } catch (err) {
+        expect(err).toBeInstanceOf(StorageNotPrivateError);
+        expect((err as StorageNotPrivateError).reason).toBe('tmp_root');
+        const rendered = renderCliError(err, { json: true, command: 'experience', tty: false });
+        expect(JSON.parse(rendered.stdout!).code).toBe('storage_not_private');
+      }
+
+      mkdirSync(worldDir, { mode: 0o777 });
+      chmodSync(worldDir, 0o777);
+      try {
+        new LocalStorage(worldDir, { privateMode: true });
+        throw new Error('expected world_writable refusal');
+      } catch (err) {
+        expect(err).toBeInstanceOf(StorageNotPrivateError);
+        expect((err as StorageNotPrivateError).reason).toBe('world_writable');
+      }
     }
 
     if (process.platform !== 'win32') {

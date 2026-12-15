@@ -298,7 +298,7 @@ async function runExportCapyBundle(args: string[], json: boolean): Promise<void>
       if (destStat !== null && (destStat.isSymbolicLink() || destStat.isDirectory())) {
         throw opError('storage_not_private', 'Refusing symlinked or directory --output path: ' + dest, 'Write exported Capy bundles to a regular file path.');
       }
-      await writePrivateDurableFile(dest, Buffer.from(bundle.ndjson, 'utf8'));
+      await writePrivateDurableFile(dest, Buffer.from(bundle.ndjson, 'utf8'), { skipParentChmod: true });
       const doc = {
         ok: true,
         output: dest,
@@ -448,6 +448,8 @@ async function runForget(args: string[], json: boolean): Promise<void> {
       allCutoffIso = new Date(nowMs + 1).toISOString();
       // Keep before_ts capped at now+1ms so one clock-skewed future-dated event (e.g., year 2099)
       // never blocks future capture; purge any future-dated events explicitly by event_id.
+      const slackDay = new Date(nowMs + 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const corruptFutureShards: string[] = [];
       const shards = await listExperienceShards(vaultRoot, { sourceId });
       for (const s of shards) {
         try {
@@ -456,8 +458,16 @@ async function runForget(args: string[], json: boolean): Promise<void> {
             const t = Date.parse(ev.timestamp);
             if (Number.isFinite(t) && t > nowMs) futureEventIds.push(ev.event_id);
           }
-        } catch { // silent-read-ok: unreadable shard skipped while scanning future-dated events for forget --all
+        } catch { // silent-read-ok: shards within before_ts slack fail closed in applyExperiencePurge; future-dated corrupt shards recorded below
+          if (s.day > slackDay) corruptFutureShards.push(s.key);
         }
+      }
+      if (corruptFutureShards.length > 0) {
+        throw opError(
+          'experience_shard_corrupt',
+          'Refusing forget --all fail-closed: ' + corruptFutureShards.length + ' future-dated shard(s) unreadable (' + corruptFutureShards.sort().join(', ') + ').',
+          'Repair or inspect corrupt shards before completing forget --all.',
+        );
       }
     }
     const match: ExperiencePurgeMatch = {

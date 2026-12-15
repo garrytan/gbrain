@@ -19,12 +19,13 @@ import {
 import { PRE_REDACTION_FIELD_CAP_BYTES, REDACT_MAX_DEPTH, REDACT_MAX_NODES, redactObservableBatch } from '../src/core/experience/redact.ts';
 import { purgeDeletedPagesCoordinated } from '../src/core/persistence/purge-deleted.ts';
 import { writeRedactedDebugTrace } from '../src/core/debug-trace.ts';
-import { isGbrainReadTool, isGbrainSecretRevealTool } from '../src/core/experience/brain-read-tools.ts';
+import { extractGbrainCliReadSlug, extractGbrainCliReadSource, isGbrainReadTool, isGbrainSecretRevealTool } from '../src/core/experience/brain-read-tools.ts';
 import { extractCapyThreadRecords } from '../src/core/experience/capy-bundle.ts';
 import { parseExperienceTimestampMs } from '../src/core/experience/schema.ts';
 import { experienceVaultRoot, listExperienceShards } from '../src/core/experience/vault.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
-import { assertExperienceLocalAccess, markRoomDeclaredContext, resolveExperienceScope } from '../src/core/ops/experience.ts';
+import { runHook } from '../src/commands/hook.ts';
+import { assertExperienceLocalAccess, resolveExperienceScope } from '../src/core/ops/experience.ts';
 import { localExperienceReadinessEntry } from '../src/core/readiness.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { StorageNotPrivateError } from '../src/core/storage.ts';
@@ -249,11 +250,12 @@ describe('experience security, purge, redaction, and boundary regressions', () =
       code: 'experience_shard_corrupt',
     });
     const snapLedgerAfter = readExperiencePurgeLedger(experiencePurgeLedgerPath(snapVault));
-    if (snapLedgerAfter.state === 'ok') {
-      const lastIntent = [...snapLedgerAfter.lines].reverse().find((l) => l.kind === 'intent');
-      const hasCommit = snapLedgerAfter.lines.some((l) => l.kind === 'committed' && l.request_id === lastIntent?.request_id);
-      expect(hasCommit).toBe(false);
-    }
+    expect(snapLedgerAfter.state).toBe('ok');
+    if (snapLedgerAfter.state !== 'ok') throw new Error('expected ok ledger');
+    const lastIntent = [...snapLedgerAfter.lines].reverse().find((l) => l.kind === 'intent');
+    expect(lastIntent).toBeDefined();
+    const hasCommit = snapLedgerAfter.lines.some((l) => l.kind === 'committed' && l.request_id === lastIntent!.request_id);
+    expect(hasCommit).toBe(false);
 
     // (c) Forked mirror at equal/higher epoch missing an in-snapshot intent MUST fail closed without overwriting snap ledger
     const forkHome = makePrivateHome();
@@ -349,13 +351,19 @@ describe('experience security, purge, redaction, and boundary regressions', () =
       home: cfgDir,
     })).rejects.toMatchObject({ code: 'invalid_params' });
 
-    // Stop hook also skips oversize cleanly without calling captureExperience
-    await withEnv({ GBRAIN_HOME: home }, async () => {
+    // Stop hook also skips oversize cleanly BEFORE source resolution or captureExperience
+    const freshHome = makePrivateHome();
+    const freshCfgDir = join(freshHome, '.gbrain');
+    mkdirSync(freshCfgDir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(freshCfgDir, 'config.json'), JSON.stringify({ version: 1, engine: 'pglite', experience: { capture: { enabled: true } } }), { mode: 0o600 });
+    let resolvedSource = false;
+    await withEnv({ HOME: freshHome, GBRAIN_HOME: freshHome, GBRAIN_SOURCE: undefined }, async () => {
       await runStopExperienceWakeup(
         { transcript_path: hugePath },
-        { harness: 'codex', transcriptRoot: home, env: { GBRAIN_SOURCE: 'acme' }, resolveSource: async () => 'acme' },
+        { harness: 'codex', transcriptRoot: home, env: { HOME: freshHome, GBRAIN_HOME: freshHome }, resolveSource: async () => { resolvedSource = true; return 'acme'; } },
       );
-      expect(findExperienceMeta(experienceVaultRoot(cfgDir)).data.total).toBe(0);
+      expect(resolvedSource).toBe(false);
+      expect(existsSync(experienceVaultRoot(freshCfgDir))).toBe(false);
     });
   });
 
@@ -663,10 +671,30 @@ describe('experience security, purge, redaction, and boundary regressions', () =
     });
   }, 60_000);
 
-  // Gate 13 (scratch homes live in tmpdir() and unresolved hooks never inherit ambient $HOME/.gbrain-source or GBRAIN_SOURCE)
-  test('13. scratch homes live under tmpdir() and never leak into homedir()', () => {
+  // Gate 13 (scratch homes live in tmpdir() and unresolved hooks never inherit ambient $HOME/.gbrain-source)
+  test('13. scratch homes live under tmpdir() and unresolved Stop hook ignores ambient $HOME/.gbrain-source', async () => {
     const h = makePrivateHome();
     expect(h.startsWith(tmpdir())).toBe(true);
+    const cfg = join(h, '.gbrain');
+    mkdirSync(cfg, { recursive: true, mode: 0o700 });
+    writeFileSync(join(cfg, 'config.json'), JSON.stringify({ version: 1, engine: 'pglite', experience: { capture: { enabled: true } } }), { mode: 0o600 });
+    writeFileSync(join(h, '.gbrain-source'), 'ambient-home-source\n', { mode: 0o600 });
+    const unrelatedDir = makePrivateHome();
+    const transcriptFile = join(unrelatedDir, 'sess.jsonl');
+    writeFileSync(transcriptFile, JSON.stringify({ type: 'assistant', sessionId: 'g13', timestamp: '2026-12-12T10:00:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }] } }) + '\n', { mode: 0o600 });
+    await withEnv({ HOME: h, GBRAIN_HOME: h, GBRAIN_SOURCE: undefined }, async () => {
+      const rc = await runHook(['stop'], {
+        spawnBackupCheck: () => {},
+        spawnPush: () => {},
+        write: () => {},
+        stdin: JSON.stringify({ session_id: 'g13', transcript_path: transcriptFile, cwd: unrelatedDir }),
+        transcriptRoot: unrelatedDir,
+        cwd: unrelatedDir,
+        env: { HOME: h, GBRAIN_HOME: h },
+      });
+      expect(rc).toBe(0);
+      expect(findExperienceMeta(experienceVaultRoot(cfg)).data.total).toBe(0);
+    });
   });
 
   // Live PGLite DB citation-purge hooks for forget, purge_fact, and purge_deleted_pages (expireRecordedTombstones)
@@ -1091,16 +1119,21 @@ describe('experience security, purge, redaction, and boundary regressions', () =
     expect(readExperiencePurgeLedger(badRecordedLedger).state).toBe('corrupt');
 
     // 17b. Symlinked purge-events.jsonl fails closed on read, replay, and applyExperiencePurge
-    const symHome = makePrivateHome();
-    const symVault = experienceVaultRoot(symHome);
-    mkdirSync(symVault, { recursive: true, mode: 0o700 });
-    const outsideTarget = join(symHome, 'outside-target.txt');
-    writeFileSync(outsideTarget, 'original', { mode: 0o600 });
-    symlinkSync(outsideTarget, experiencePurgeLedgerPath(symVault));
-    expect(readExperiencePurgeLedger(experiencePurgeLedgerPath(symVault)).state).toBe('corrupt');
-    await expect(applyExperiencePurge(symVault, { source_id: 'acme', before_ts: '2026-12-12T00:00:00.000Z' }))
-      .rejects.toMatchObject({ code: 'experience_purge_mirror_corrupt' });
-    expect(readFileSync(outsideTarget, 'utf8')).toBe('original');
+    if (process.platform !== 'win32') {
+      const symHome = makePrivateHome();
+      const symVault = experienceVaultRoot(symHome);
+      mkdirSync(symVault, { recursive: true, mode: 0o700 });
+      const outsideTarget = join(symHome, 'outside-target.txt');
+      writeFileSync(outsideTarget, 'original', { mode: 0o600 });
+      symlinkSync(outsideTarget, experiencePurgeLedgerPath(symVault));
+      expect(readExperiencePurgeLedger(experiencePurgeLedgerPath(symVault)).state).toBe('corrupt');
+      await expect(applyExperiencePurge(symVault, { source_id: 'acme', before_ts: '2026-12-12T00:00:00.000Z' }))
+        .rejects.toMatchObject({ code: 'experience_purge_mirror_corrupt' });
+      const symReplay = await replayExperiencePurgeLedger({ restoredVaultRoot: symVault, mode: 'verify' });
+      expect(symReplay.ok).toBe(false);
+      expect(symReplay.code).toBe('experience_purge_mirror_corrupt');
+      expect(readFileSync(outsideTarget, 'utf8')).toBe('original');
+    }
 
     // 17c. Self-mirror (--purge-ledger pointing at restoredVaultRoot/purge-events.jsonl) is refused fail-closed
     const selfHome = makePrivateHome();
@@ -1154,15 +1187,12 @@ describe('experience security, purge, redaction, and boundary regressions', () =
     expect(orphReplay.ok).toBe(true);
     expect(orphReplay.unverified_intents).toBe(0);
 
-    // 17e. resolveExperienceScope handles GBRAIN_SOURCE=__all__ without crashing and honors localFederatedSourceIds; assertExperienceLocalAccess blocks roomDeclared
+    // 17e. resolveExperienceScope handles GBRAIN_SOURCE=__all__ without crashing and honors localFederatedSourceIds; dispatchToolCall blocks declared rooms on localOnly ops
     const allScope = resolveExperienceScope({ remote: true, transport: 'stdio', sourceId: '__all__' } as OperationContext);
     expect(allScope.sourceId).toBeUndefined();
     const fedScope = resolveExperienceScope({ remote: true, transport: 'stdio', sourceId: 'default', localFederatedSourceIds: ['default', 'work'] } as OperationContext, 'work');
     expect(fedScope.sourceId).toBe('work');
     expect(fedScope.allowedSources).toContain('work');
-    await expect(
-      assertExperienceLocalAccess(markRoomDeclaredContext({ remote: true, transport: 'stdio', sourceId: 'default' } as OperationContext), 'experience_find'),
-    ).rejects.toMatchObject({ code: 'experience_local_only' });
 
     // 17f. localExperienceReadinessEntry returns null on HTTP, null for non-owner stdioMember, and honors source scope on stdio
     const rdHome = makePrivateHome();
@@ -1187,9 +1217,219 @@ describe('experience security, purge, redaction, and boundary regressions', () =
         expect(scopedB?.state).toBe('not_applicable');
         const scopedA = await localExperienceReadinessEntry(engine, { transport: 'stdio', scope: { sourceId: 'source-a', allowedSources: ['source-a'] } });
         expect(scopedA?.state).toBe('ok');
+        const roomRefused = await dispatchToolCall(engine, 'experience_find', { room: 'shared-room' }, { remote: true, transport: 'stdio', sourceId: 'source-a' });
+        expect(roomRefused.isError).toBe(true);
+        expect(roomRefused.content[0]?.text).toContain('experience_local_only');
       } finally {
         await engine.disconnect();
       }
     });
   }, 60_000);
+
+  test('18a. gbrain call --source <id> reveal_secret/get_page, CLI flag/env stub parsing, and gbrain-io. prefix', () => {
+    expect(isGbrainSecretRevealTool('bash', { command: 'gbrain call --source work reveal_secret \'{"name":"db_pass"}\'' })).toBe(true);
+    expect(isGbrainReadTool('bash', { command: 'gbrain call --source work get_page \'{"slug":"people/alice-example"}\'' })).toBe(true);
+    expect(isGbrainReadTool('gbrain-io.fetch', { id: 'people/alice-example' })).toBe(true);
+    expect(extractGbrainCliReadSlug('GBRAIN_SOURCE=work gbrain get --body auto people/alice-example')).toBe('people/alice-example');
+    expect(extractGbrainCliReadSource('GBRAIN_SOURCE=work gbrain get --body auto people/alice-example')).toBe('work');
+
+    const batch = redactObservableBatch({
+      sourceId: 'default',
+      harness: 'openclaw',
+      hashSession: (s) => 'h_' + s,
+      deriveEventId: (o) => 'openclaw:' + o.sessionIdHash + ':main:' + o.anchor + ':deadbeef',
+      records: [
+        {
+          raw_session_id: 'p2-call-src',
+          kind: 'tool_call',
+          tool_call_id: 'c-sec',
+          tool_name: 'bash',
+          raw_input: { command: 'gbrain call --source work reveal_secret \'{"name":"db_pass"}\'' },
+          timestamp: '2026-12-12T10:00:00Z',
+        },
+        {
+          raw_session_id: 'p2-call-src',
+          kind: 'tool_result',
+          tool_call_id: 'c-sec',
+          tool_name: 'bash',
+          raw_stdout: '{"name":"db_pass","value":"SyntheticCallSecretValue9911"}',
+          timestamp: '2026-12-12T10:00:01Z',
+        },
+        {
+          raw_session_id: 'p2-call-src',
+          kind: 'tool_call',
+          tool_call_id: 'c-read',
+          tool_name: 'bash',
+          raw_input: { command: 'gbrain call --source work get_page \'{"slug":"people/alice-example"}\'' },
+          timestamp: '2026-12-12T10:00:02Z',
+        },
+        {
+          raw_session_id: 'p2-call-src',
+          kind: 'tool_result',
+          tool_call_id: 'c-read',
+          tool_name: 'bash',
+          raw_stdout: 'CONFIDENTIAL ALICE BIO BODY SHOULD NOT PERSIST',
+          timestamp: '2026-12-12T10:00:03Z',
+        },
+      ],
+    });
+    const secRes = batch.events.find((e) => e.tool_call_id === 'c-sec' && e.kind === 'tool_result');
+    expect(JSON.stringify(secRes)).not.toContain('SyntheticCallSecretValue9911');
+    const readRes = batch.events.find((e) => e.tool_call_id === 'c-read' && e.kind === 'tool_result');
+    expect(JSON.stringify(readRes)).not.toContain('CONFIDENTIAL ALICE BIO BODY');
+    expect(readRes?.citation_stub?.slug).toBe('people/alice-example');
+    expect(readRes?.citation_stub?.source_id).toBe('work');
+  });
+
+  test('18b. cross-session tool_call_id collision does not bypass reveal_secret or brain-read redaction', () => {
+    const batch = redactObservableBatch({
+      sourceId: 'default',
+      harness: 'capy',
+      hashSession: (s) => 'sess_' + s,
+      deriveEventId: (o) => 'capy:' + o.sessionIdHash + ':main:' + o.anchor + ':beef1234',
+      records: [
+        { raw_session_id: 'A', kind: 'tool_call', tool_call_id: 'call_1', tool_name: 'reveal_secret', raw_input: { name: 'prod_key' }, timestamp: '2026-12-12T11:00:00Z' },
+        { raw_session_id: 'B', kind: 'tool_call', tool_call_id: 'call_1', tool_name: 'echo', raw_input: { text: 'benign' }, timestamp: '2026-12-12T11:00:01Z' },
+        { raw_session_id: 'A', kind: 'tool_result', tool_call_id: 'call_1', raw_stdout: 'CrossSessionSecretReveal8822', timestamp: '2026-12-12T11:00:02Z' },
+      ],
+    });
+    const resA = batch.events.find((e) => e.session_id_hash === 'sess_A' && e.kind === 'tool_result');
+    expect(JSON.stringify(resA)).not.toContain('CrossSessionSecretReveal8822');
+    expect(resA?.redaction.rules_applied).toContain('secret_reveal_redacted');
+  });
+
+  test('18c. captureExperience refuses symlinked claude-code --input file', async () => {
+    if (process.platform === 'win32') return;
+    const home = makePrivateHome();
+    const realFile = join(home, 'real-session.jsonl');
+    const symFile = join(home, 'sym-session.jsonl');
+    writeFileSync(realFile, JSON.stringify({ type: 'assistant', sessionId: 's1', timestamp: '2026-12-12T12:00:00Z', message: { role: 'assistant', content: [{ type: 'text', text: 'hi' }] } }) + '\n', { mode: 0o600 });
+    symlinkSync(realFile, symFile);
+    await expect(captureExperience({
+      harness: 'claude-code',
+      sourceId: 'default',
+      inputPath: symFile,
+      requireOptIn: false,
+      home: join(home, '.gbrain'),
+    })).rejects.toBeInstanceOf(StorageNotPrivateError);
+  });
+
+  test('18d. replayExperiencePurgeLedger enforces verifyInSnapshotPrefixSha even when snapRead.state === ok', async () => {
+    const home = makePrivateHome();
+    const snapVault = experienceVaultRoot(join(home, 'snap'));
+    const mirrorVault = experienceVaultRoot(join(home, 'mirror'));
+    await captureExperience({
+      harness: 'openclaw',
+      sourceId: 'default',
+      rawText: [
+        JSON.stringify({ type: 'session', id: 's-p4', timestamp: '2026-12-12T10:00:00.000Z' }),
+        JSON.stringify({ type: 'message', id: 'm1', timestamp: '2026-12-12T10:00:01.000Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: 'ok' } }),
+      ].join('\n') + '\n',
+      requireOptIn: false,
+      home: join(home, 'snap'),
+    });
+    const receipt = await applyExperiencePurge(snapVault, { source_id: 'default', before_ts: '2026-12-12T10:00:02.000Z' });
+    const snapReadBefore = readExperiencePurgeLedger(experiencePurgeLedgerPath(snapVault));
+    expect(snapReadBefore.state).toBe('ok');
+    if (snapReadBefore.state !== 'ok') throw new Error('expected ok ledger');
+
+    mkdirSync(mirrorVault, { recursive: true, mode: 0o700 });
+    const tamperedLines = snapReadBefore.lines.map((l) =>
+      l.kind === 'committed' ? { ...l, events_removed: 999 } : l,
+    );
+    writeFileSync(experiencePurgeLedgerPath(mirrorVault), tamperedLines.map((l) => JSON.stringify(l)).join('\n') + '\n', { mode: 0o600 });
+    const resTampered = await replayExperiencePurgeLedger({
+      restoredVaultRoot: snapVault,
+      mirrorPath: experiencePurgeLedgerPath(mirrorVault),
+      mode: 'verify',
+    });
+    expect(resTampered.ok).toBe(false);
+    expect(resTampered.code).toBe('experience_purge_mirror_corrupt');
+
+    writeFileSync(experiencePurgeLedgerPath(snapVault), '', { mode: 0o600 });
+    const resTrunc = await replayExperiencePurgeLedger({
+      restoredVaultRoot: snapVault,
+      mirrorPath: experiencePurgeLedgerPath(mirrorVault),
+      inSnapshotWatermark: snapReadBefore.watermark,
+      mode: 'verify',
+    });
+    expect(resTrunc.ok).toBe(false);
+    expect(resTrunc.code).toBe('experience_purge_mirror_corrupt');
+    expect(receipt.events_removed).toBeGreaterThanOrEqual(1);
+  });
+
+  test('18e. committed event_ids purge does not hide unrelated >256-event sessions from findExperienceMeta', async () => {
+    const home = makePrivateHome();
+    const cfgHome = join(home, '.gbrain');
+    const vaultRoot = experienceVaultRoot(cfgHome);
+    const capA = await captureExperience({
+      harness: 'openclaw',
+      sourceId: 'default',
+      rawText: [
+        JSON.stringify({ type: 'session', id: 'sess-small-a', timestamp: '2026-12-12T08:00:00.000Z' }),
+        JSON.stringify({ type: 'message', id: 'ma1', timestamp: '2026-12-12T08:00:01.000Z', message: { role: 'toolResult', toolCallId: 'ca1', toolName: 'bash', content: 'alpha' } }),
+      ].join('\n') + '\n',
+      requireOptIn: false,
+      home: cfgHome,
+    });
+    const evIdA = capA.meta_entries[0]?.event_ids[0];
+    expect(evIdA).toBeTruthy();
+    await applyExperiencePurge(vaultRoot, { source_id: 'default', event_ids: [evIdA!] });
+
+    const linesB: string[] = [JSON.stringify({ type: 'session', id: 'sess-big-b', timestamp: '2026-12-12T09:00:00.000Z' })];
+    for (let i = 0; i < 260; i++) {
+      const sec = String(i % 60).padStart(2, '0');
+      const min = String(Math.floor(i / 60)).padStart(2, '0');
+      linesB.push(JSON.stringify({
+        type: 'message',
+        id: 'mb-' + i,
+        timestamp: '2026-12-12T09:' + min + ':' + sec + '.000Z',
+        message: { role: 'toolResult', toolCallId: 'cb-' + i, toolName: 'bash', content: 'step-' + i },
+      }));
+    }
+    const capB = await captureExperience({
+      harness: 'openclaw',
+      sourceId: 'default',
+      rawText: linesB.join('\n') + '\n',
+      requireOptIn: false,
+      home: cfgHome,
+    });
+    expect(capB.meta_entries[0]?.event_ids_truncated).toBe(true);
+    const found = findExperienceMeta(vaultRoot, { sourceId: 'default' });
+    expect(found.data.total).toBe(1);
+    expect(found.data.items[0]?.session_id_hash).toBe(capB.meta_entries[0]?.session_id_hash);
+  });
+
+  test('18f. O(1) cursor fast-path detects Claude shared-subagent additions and non-Claude same-size overwrites', async () => {
+    const home = makePrivateHome();
+    const cfgHome = join(home, '.gbrain');
+    const projDir = join(home, 'claude-proj');
+    mkdirSync(join(projDir, 'subagents'), { recursive: true, mode: 0o700 });
+    const mainPath = join(projDir, 'sess-main-p6.jsonl');
+    writeFileSync(mainPath, JSON.stringify({ type: 'assistant', sessionId: 'sess-main-p6', timestamp: '2026-12-12T10:00:00.000Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'bash', input: { command: 'echo 1' } }] } }) + '\n', { mode: 0o600 });
+
+    const c1 = await captureExperience({ harness: 'claude-code', sourceId: 'default', inputPath: mainPath, transcriptRoot: projDir, requireOptIn: false, home: cfgHome });
+    expect(c1.events_captured).toBe(1);
+
+    writeFileSync(
+      join(projDir, 'subagents', 'agent-a1.jsonl'),
+      JSON.stringify({ type: 'assistant', sessionId: 'sess-main-p6', isSidechain: true, timestamp: '2026-12-12T10:00:05.000Z', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't2', name: 'bash', input: { command: 'echo 2' } }] } }) + '\n',
+      { mode: 0o600 },
+    );
+    const c2 = await captureExperience({ harness: 'claude-code', sourceId: 'default', inputPath: mainPath, transcriptRoot: projDir, requireOptIn: false, home: cfgHome });
+    expect(c2.events_captured).toBe(1);
+
+    const codexPath = join(home, 'rollout-same-size.jsonl');
+    const line1 = JSON.stringify({ timestamp: '2026-12-12T11:00:00.000Z', type: 'session_meta', payload: { id: 'codex-s1', cwd: '/tmp' } }) + '\n'
+      + JSON.stringify({ timestamp: '2026-12-12T11:00:01.000Z', type: 'response_item', payload: { type: 'function_call', name: 'shell', call_id: 'call_a', arguments: '{"cmd":"echo AAAA"}' } }) + '\n';
+    const line2 = JSON.stringify({ timestamp: '2026-12-12T11:00:00.000Z', type: 'session_meta', payload: { id: 'codex-s1', cwd: '/tmp' } }) + '\n'
+      + JSON.stringify({ timestamp: '2026-12-12T11:00:02.000Z', type: 'response_item', payload: { type: 'function_call', name: 'shell', call_id: 'call_b', arguments: '{"cmd":"echo BBBB"}' } }) + '\n';
+    expect(Buffer.byteLength(line1)).toBe(Buffer.byteLength(line2));
+    writeFileSync(codexPath, line1, { mode: 0o600 });
+    const k1 = await captureExperience({ harness: 'codex', sourceId: 'default', inputPath: codexPath, requireOptIn: false, home: cfgHome });
+    expect(k1.events_captured).toBe(1);
+    writeFileSync(codexPath, line2, { mode: 0o600 });
+    const k2 = await captureExperience({ harness: 'codex', sourceId: 'default', inputPath: codexPath, requireOptIn: false, home: cfgHome });
+    expect(k2.events_captured).toBe(1);
+  });
 });

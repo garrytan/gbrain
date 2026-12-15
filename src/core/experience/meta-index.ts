@@ -26,6 +26,7 @@ import {
   hasPendingExperiencePurges,
   isCitationOnlyPurgeMatch,
   loadActiveExperienceTombstonesSync,
+  type ActiveExperienceTombstone,
   type ExperiencePurgeMatch,
 } from './purge.ts';
 import {
@@ -472,10 +473,10 @@ function citationRefMatchesTombstone(ref: ExperienceMetaCitationRef, match: Expe
   return false;
 }
 
-function applyTombstonesToMetaEntry(entry: ExperienceMetaEntryV1, tombstones: readonly ExperiencePurgeMatch[]): ExperienceMetaEntryV1 | null {
+function applyTombstonesToMetaEntry(entry: ExperienceMetaEntryV1, tombstones: readonly ActiveExperienceTombstone[]): ExperienceMetaEntryV1 | null {
   if (tombstones.length === 0) return entry;
   let remainingCitations = entry.citation_refs;
-  for (const match of tombstones) {
+  for (const { match, committed } of tombstones) {
     const isCitationMatch = Boolean(match.citation_slug || (match.citation_content_hashes && match.citation_content_hashes.length > 0));
     if (isCitationMatch) {
       if (!isCitationOnlyPurgeMatch(match) && entry.source_id !== match.source_id) continue;
@@ -498,10 +499,13 @@ function applyTombstonesToMetaEntry(entry: ExperienceMetaEntryV1, tombstones: re
     if (match.session_id_hash && entry.session_id_hash !== match.session_id_hash && !entry.session_id_hash.startsWith(match.session_id_hash)) continue;
     if (match.before_ts && !(compareIsoTimestamps(entry.first_ts, match.before_ts) < 0)) continue;
     if (match.event_ids && match.event_ids.length > 0) {
-      // Conservatively suppress metadata whenever a pending event_ids tombstone overlaps this entry
-      // (or when event_ids were truncated past the 256 cap) so purged event metadata cannot leak via find.
       const hitsAny = entry.event_ids.some((id) => match.event_ids!.includes(id));
-      if (!hitsAny && entry.event_ids_truncated !== true) continue;
+      if (!hitsAny) {
+        if (entry.event_ids_truncated !== true) continue;
+        const entryPrefix = entry.harness + ':' + entry.session_id_hash.slice(0, 16) + ':';
+        const couldBelongToEntry = match.event_ids.some((id) => id.startsWith(entryPrefix) || !id.includes(':'));
+        if (committed || !couldBelongToEntry) continue;
+      }
     }
     if (match.session_id_hash || match.before_ts || (match.event_ids && match.event_ids.length > 0)) {
       return null;
@@ -526,7 +530,7 @@ export function findExperienceMeta(
   // Enforce private root permissions, ownership, and symlink refusal on reads too.
   openExperienceVaultStorage(vaultRoot);
   // Fail closed if purge ledger or pending-purges is corrupt, and filter tombstoned entries.
-  const { tombstones } = loadActiveExperienceTombstonesSync(vaultRoot);
+  const { metaTombstones } = loadActiveExperienceTombstonesSync(vaultRoot);
   const limit = Math.max(1, Math.min(200, query.limit ?? 20));
   const allowedSet = query.allowedSources ? new Set(query.allowedSources) : null;
   const sources = query.sourceId
@@ -551,7 +555,7 @@ export function findExperienceMeta(
       if (!MONTH_RE.test(month)) continue;
       const doc = readMonthlyMetaRaw(vaultRoot, join(metaDir, file), sourceId, month);
       for (const rawEntry of doc.entries) {
-        const entry = applyTombstonesToMetaEntry(rawEntry, tombstones);
+        const entry = applyTombstonesToMetaEntry(rawEntry, metaTombstones);
         if (!entry) continue;
         if (query.harness && entry.harness !== query.harness) continue;
         if (query.sessionIdHash && entry.session_id_hash !== query.sessionIdHash && !entry.session_id_hash.startsWith(query.sessionIdHash)) continue;

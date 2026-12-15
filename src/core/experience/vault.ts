@@ -255,10 +255,19 @@ export async function ensurePrivateExperienceDir(dir: string, vaultRoot?: string
   await ensureSinglePrivateDir(absDir);
 }
 
-/** Atomic durable 0600 write + fsync + directory flush inside an already-verified private dir. */
-export async function writePrivateDurableFile(targetPath: string, content: Buffer | Uint8Array): Promise<void> {
+/** Atomic durable 0600 write + fsync + directory flush inside an already-verified private dir (or external 0600 export when skipParentChmod is set). */
+export async function writePrivateDurableFile(targetPath: string, content: Buffer | Uint8Array, opts?: { skipParentChmod?: boolean }): Promise<void> {
   const dir = dirname(targetPath);
-  await ensurePrivateExperienceDir(dir);
+  if (opts?.skipParentChmod) {
+    const dirStat = tryLstatExperience(dir);
+    if (dirStat === null) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+    } else if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new StorageNotPrivateError(dir, 'refusing symlinked or non-directory export target parent', 'symlink');
+    }
+  } else {
+    await ensurePrivateExperienceDir(dir);
+  }
   // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sibling temp file in verified private directory
   const tmp = join(dir, '.gbrain-exp.' + randomBytes(12).toString('hex') + '.tmp');
   let renamed = false;

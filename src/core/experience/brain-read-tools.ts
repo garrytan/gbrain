@@ -228,10 +228,25 @@ function parseGbrainCliTokens(tokens: string[]): { sub: string; rest: string[] }
   return { sub, rest: tokens.slice(i + 1) };
 }
 
+const CALL_VALUE_FLAGS = new Set(['--source', '-s', '--source-id', '--brain', '-b']);
+
+function extractCallSubcommandTool(rest: readonly string[]): string | undefined {
+  for (let i = 0; i < rest.length; i++) {
+    const tok = rest[i]!;
+    if (tok === '--') return rest[i + 1]?.toLowerCase();
+    if (tok.startsWith('-')) {
+      if (!tok.includes('=') && CALL_VALUE_FLAGS.has(tok.toLowerCase())) i++;
+      continue;
+    }
+    return tok.toLowerCase();
+  }
+  return undefined;
+}
+
 function isGbrainSecretSubcommand(sub: string, rest: string[]): boolean {
   if (BRAIN_CLI_SECRET_SUBCOMMANDS.has(sub)) return true;
   if (sub === 'call') {
-    const op = rest.find((t) => !t.startsWith('-'))?.toLowerCase();
+    const op = extractCallSubcommandTool(rest);
     if (!op) return false;
     return BRAIN_SECRET_REVEAL_TOOL_NAMES.has(op) || op.includes('secret') || op.includes('cred');
   }
@@ -241,7 +256,7 @@ function isGbrainSecretSubcommand(sub: string, rest: string[]): boolean {
 function isGbrainReadSubcommand(sub: string, rest: string[]): boolean {
   if (isGbrainSecretSubcommand(sub, rest)) return true;
   if (sub === 'call') {
-    const op = rest.find((t) => !t.startsWith('-'))?.toLowerCase();
+    const op = extractCallSubcommandTool(rest);
     if (!op) return false;
     return (
       op === 'fetch' ||
@@ -426,6 +441,13 @@ export function extractGbrainCliReadSource(cmd: string, depth = 0): string | und
         }
       }
     }
+    for (let k = idx - 1; k >= 0; k--) {
+      const tok = tokens[k]!;
+      if (tok.startsWith('GBRAIN_SOURCE=')) {
+        const val = tok.slice('GBRAIN_SOURCE='.length).trim();
+        if (val && isValidSourceId(val)) return val;
+      }
+    }
   }
   for (const sub of extractCommandSubstitutions(cmd)) {
     const nested = extractGbrainCliReadSource(sub, depth + 1);
@@ -530,7 +552,8 @@ export function extractGbrainCliReadSlug(cmd: string, depth = 0): string | undef
           break;
         }
         if (tok.startsWith('-')) {
-          if (!tok.includes('=') && CLI_GLOBAL_VALUE_FLAGS.has(tok.toLowerCase())) i++;
+          const low = tok.toLowerCase();
+          if (!tok.includes('=') && (CLI_GLOBAL_VALUE_FLAGS.has(low) || SLUG_SUBCOMMAND_VALUE_FLAGS.has(low))) i++;
           continue;
         }
         return tok.split('#')[0];
@@ -553,9 +576,26 @@ export function normalizeToolLeafName(toolName: string): string {
   return (byDot[byDot.length - 1] ?? tail).toLowerCase();
 }
 
+const SLUG_SUBCOMMAND_VALUE_FLAGS = new Set([
+  '--body', '--around-chunk-id', '--lines', '--revision', '--fields', '--format',
+  '--type', '--types', '--since', '--until', '--limit', '--offset', '--match',
+  '--by', '--explain-target', '--depth', '--max-chars', '--out', '-o', '--output',
+  '--sort', '--filter', '--tag', '--tags', '--status', '--entity', '--section',
+  '--context', '--source', '-s', '--source-id', '--brain', '-b',
+]);
+
 function hasGbrainServerPrefix(toolName: string): boolean {
   const lower = toolName.trim().toLowerCase();
-  return lower.startsWith('mcp__gbrain__') || lower.startsWith('mcp__gbrain-') || lower.startsWith('gbrain:') || lower.startsWith('gbrain.');
+  return (
+    lower.startsWith('mcp__gbrain__') ||
+    lower.startsWith('mcp__gbrain-') ||
+    lower.startsWith('gbrain:') ||
+    lower.startsWith('gbrain.') ||
+    lower.startsWith('gbrain-io.') ||
+    lower.startsWith('gbrain-io:') ||
+    lower.startsWith('gbrain-io/') ||
+    lower.startsWith('gbrain-io__')
+  );
 }
 
 export function isGbrainSecretRevealTool(toolName: string | undefined, rawInput?: unknown): boolean {

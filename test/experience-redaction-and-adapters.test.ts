@@ -310,35 +310,36 @@ recovery=${fakeRecoveryKey}`,
     const hookHome = makePrivateHome();
     const hookConfigDir = join(hookHome, '.gbrain');
     mkdirSync(hookConfigDir, { recursive: true, mode: 0o700 });
-    await withEnv({ GBRAIN_HOME: hookHome, GBRAIN_SOURCE: undefined, GBRAIN_SESSION_AGENT: undefined }, async () => {
+    await withEnv({ HOME: hookHome, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: undefined, GBRAIN_SESSION_AGENT: undefined }, async () => {
+      const hookNoops = { spawnBackupCheck: () => {}, spawnPush: () => {}, write: () => {} };
       const stopPayload = JSON.stringify({ session_id: 'claude-sess-main-1', transcript_path: mainFile, cwd: claudeDir });
-      const rcOff = await runHook(['stop'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: undefined } });
+      const rcOff = await runHook(['stop'], { ...hookNoops, stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, HOME: hookHome, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: undefined } });
       expect(rcOff).toBe(0);
       expect(findExperienceMeta(experienceVaultRoot(hookConfigDir)).data.total).toBe(0);
 
       writeFileSync(join(hookConfigDir, 'config.json'), JSON.stringify({ version: 1, engine: 'pglite', experience: { capture: { enabled: true } } }), { mode: 0o600 });
       // Unresolved workspace (no GBRAIN_SOURCE / .gbrain-source) fails closed across ALL sources (zero captured anywhere).
-      const rcUnresolved = await runHook(['stop'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: undefined } });
+      const rcUnresolved = await runHook(['stop'], { ...hookNoops, stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, HOME: hookHome, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: undefined } });
       expect(rcUnresolved).toBe(0);
       expect(findExperienceMeta(experienceVaultRoot(hookConfigDir)).data.total).toBe(0);
 
       // GBRAIN_SESSION_AGENT=off suppresses both Stop and SessionEnd experience capture even with a pinned source.
-      const rcAgentOff = await runHook(['stop'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: 'workspace-b', GBRAIN_SESSION_AGENT: 'off' } });
+      const rcAgentOff = await runHook(['stop'], { ...hookNoops, stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, HOME: hookHome, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: 'workspace-b', GBRAIN_SESSION_AGENT: 'off' } });
       expect(rcAgentOff).toBe(0);
       expect(findExperienceMeta(experienceVaultRoot(hookConfigDir)).data.total).toBe(0);
 
-      const rcSessionEndOff = await runHook(['session-end'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: 'workspace-b', GBRAIN_SESSION_AGENT: 'off' } });
+      const rcSessionEndOff = await runHook(['session-end'], { ...hookNoops, stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, HOME: hookHome, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: 'workspace-b', GBRAIN_SESSION_AGENT: 'off' } });
       expect(rcSessionEndOff).toBe(0);
       expect(findExperienceMeta(experienceVaultRoot(hookConfigDir)).data.total).toBe(0);
 
       // Pinned non-default source writes strictly to that source, never 'default'.
-      const rcPinned = await runHook(['stop'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: 'workspace-b' } });
+      const rcPinned = await runHook(['stop'], { ...hookNoops, stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, HOME: hookHome, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: 'workspace-b' } });
       expect(rcPinned).toBe(0);
       expect(findExperienceMeta(experienceVaultRoot(hookConfigDir), { sourceId: 'default' }).data.total).toBe(0);
       expect(findExperienceMeta(experienceVaultRoot(hookConfigDir), { sourceId: 'workspace-b' }).data.total).toBeGreaterThanOrEqual(1);
 
       // Real runHook(['session-end']) captures into pinned source workspace-c
-      const rcSessionEndOn = await runHook(['session-end'], { stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: 'workspace-c' } });
+      const rcSessionEndOn = await runHook(['session-end'], { ...hookNoops, stdin: stopPayload, transcriptRoot: claudeDir, cwd: claudeDir, env: { ...process.env, HOME: hookHome, GBRAIN_HOME: hookHome, GBRAIN_SOURCE: 'workspace-c' } });
       expect(rcSessionEndOn).toBe(0);
       expect(findExperienceMeta(experienceVaultRoot(hookConfigDir), { sourceId: 'workspace-c' }).data.total).toBeGreaterThanOrEqual(1);
     });

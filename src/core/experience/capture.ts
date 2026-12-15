@@ -7,8 +7,9 @@
  * kernel-locked monthly .meta.json updates, and post-fsync cursor advancement.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { StorageNotPrivateError } from '../storage.ts';
 import { configDir, loadConfig, type GBrainConfig } from '../config.ts';
 import { opError } from '../ops/contract.ts';
 import { assertValidSourceId as validateSourceId } from '../source-id.ts';
@@ -294,21 +295,83 @@ function bundleEventToRawRecord(ev: ObservableExperienceEventV1, idx: number, re
 
 const HOOK_SYNC_PARSE_MAX_BYTES = 12 * 1024 * 1024;
 
+function sampleRegularFileHeadTailHash(inputPath: string, size: number): string | null {
+  const flags = fsConstants.O_RDONLY
+    | (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0)
+    | (typeof fsConstants.O_NONBLOCK === 'number' ? fsConstants.O_NONBLOCK : 0);
+  let fd: number;
+  try {
+    fd = openSync(inputPath, flags);
+  // silent-read-ok: returning null disables the O(1) stat fast-path and forces a full confined read
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size !== size) return null;
+    const h = createHash('sha256');
+    const win = 4096;
+    const headLen = Math.min(size, win);
+    if (headLen > 0) {
+      const buf = Buffer.allocUnsafe(headLen);
+      const n = readSync(fd, buf, 0, headLen, 0);
+      h.update(buf.subarray(0, n));
+    }
+    if (size > win) {
+      const tailLen = Math.min(size - win, win);
+      const buf = Buffer.allocUnsafe(tailLen);
+      const n = readSync(fd, buf, 0, tailLen, size - tailLen);
+      h.update(buf.subarray(0, n));
+    }
+    return h.digest('hex').slice(0, 16);
+  // silent-read-ok: returning null disables the O(1) stat fast-path and forces a full confined read
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function computeRegularFileStatFingerprint(inputPath: string): { size: number; fingerprint: string } | null {
+  try {
+    const st = lstatSync(inputPath, { bigint: true });
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const size = Number(st.size);
+    const sample = sampleRegularFileHeadTailHash(inputPath, size);
+    if (sample === null) return null;
+    const raw = 'reg:' + st.size + ':' + st.mtimeNs + ':' + st.ctimeNs + ':' + st.ino + ':' + sample;
+    return { size, fingerprint: createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 24) };
+  // silent-read-ok: returning null disables the O(1) stat fast-path and forces a full confined read
+  } catch {
+    return null;
+  }
+}
+
 function computeClaudeStatFingerprint(inputPath: string): { size: number; fingerprint: string } | null {
   try {
-    const st = statSync(inputPath);
-    const parts = ['main:' + st.size + ':' + Math.trunc(st.mtimeMs)];
+    const st = lstatSync(inputPath, { bigint: true });
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    const size = Number(st.size);
+    const mainSample = sampleRegularFileHeadTailHash(inputPath, size);
+    if (mainSample === null) return null;
+    const parts = ['main:' + st.size + ':' + st.mtimeNs + ':' + mainSample];
     const stemDir = inputPath.endsWith('.jsonl') ? inputPath.slice(0, -'.jsonl'.length) : '';
-    const subDir = stemDir ? join(stemDir, 'subagents') : '';
-    if (subDir && existsSync(subDir)) {
-      for (const name of readdirSync(subDir).filter((f) => f.endsWith('.jsonl')).sort()) {
-        try {
-          const sst = statSync(join(subDir, name));
-          parts.push(name + ':' + sst.size + ':' + Math.trunc(sst.mtimeMs));
-        } catch { /* ignore transient subagent stat */ }
+    const subDirs: Array<{ tag: string; dir: string }> = [
+      ...(stemDir ? [{ tag: 'stem', dir: join(stemDir, 'subagents') }] : []),
+      { tag: 'shared', dir: join(dirname(inputPath), 'subagents') },
+    ];
+    for (const { tag, dir } of subDirs) {
+      if (!existsSync(dir)) continue;
+      const dStat = lstatSync(dir);
+      if (dStat.isSymbolicLink() || !dStat.isDirectory()) return null;
+      for (const name of readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort()) {
+        const subPath = join(dir, name);
+        const sst = lstatSync(subPath, { bigint: true });
+        if (sst.isSymbolicLink() || !sst.isFile()) return null;
+        parts.push(tag + ':' + name + ':' + sst.size + ':' + sst.mtimeNs);
       }
     }
-    return { size: st.size, fingerprint: createHash('sha256').update(parts.join('|'), 'utf8').digest('hex').slice(0, 24) };
+    return { size, fingerprint: createHash('sha256').update(parts.join('|'), 'utf8').digest('hex').slice(0, 24) };
   // silent-read-ok: returning null disables the O(1) stat fast-path and forces a full transcript read
   } catch {
     return null;
@@ -331,18 +394,24 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
     openExperienceVaultStorage(vaultRoot);
   }
 
-  const directClaudeFile = input.harness === 'claude-code' && input.rawText === undefined && Boolean(input.inputPath) && !input.inputPath!.endsWith('.zst');
-  const claudeStat = directClaudeFile && input.inputPath ? computeClaudeStatFingerprint(input.inputPath) : null;
+  const directFile = input.rawText === undefined && Boolean(input.inputPath) && !input.inputPath!.endsWith('.zst');
+  const directClaudeFile = input.harness === 'claude-code' && directFile;
+  const fileStat = directFile && input.inputPath
+    ? (directClaudeFile ? computeClaudeStatFingerprint(input.inputPath) : computeRegularFileStatFingerprint(input.inputPath))
+    : null;
 
-  // Fast O(1) cursor check for unchanged input files (including Claude Code via main+subagent stat fingerprint).
+  // Fast O(1) cursor check for unchanged input files (main+subagents for Claude Code; size+mtime+head/tail hash for other harnesses).
   // Always validate vault privacy + purge ledger health + empty pending spool before short-circuiting.
-  if (!input.dryRun && input.rawText === undefined && input.inputPath && !input.inputPath.endsWith('.zst') && existsSync(input.inputPath)) {
+  if (!input.dryRun && directFile && input.inputPath && fileStat) {
     const fileKey = input.cursorKey ?? defaultCursorKey(input.inputPath);
     const cur = readCaptureCursor(vaultRoot, input.sourceId, input.harness);
     const prevFile = cur.files[fileKey];
-    const unchanged = directClaudeFile
-      ? Boolean(prevFile && claudeStat && prevFile.stat_fingerprint && prevFile.stat_fingerprint === claudeStat.fingerprint)
-      : Boolean(prevFile && prevFile.offset_bytes === statSync(input.inputPath).size && prevFile.offset_bytes > 0);
+    const unchanged = Boolean(
+      prevFile &&
+      prevFile.stat_fingerprint &&
+      prevFile.stat_fingerprint === fileStat.fingerprint &&
+      (directClaudeFile || (prevFile.offset_bytes === fileStat.size && prevFile.offset_bytes > 0)),
+    );
     if (unchanged) {
       openExperienceVaultStorage(vaultRoot);
       loadActiveExperienceTombstonesSync(vaultRoot);
@@ -366,9 +435,9 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
 
   // Bounded hook-wakeup latency guard: never start multi-second sync parsing of huge transcripts under a tight hook deadline.
   if (input.deadlineAt !== undefined && !input.dryRun) {
-    const approxSize = directClaudeFile
-      ? (claudeStat?.size ?? 0)
-      : (input.rawText !== undefined ? Buffer.byteLength(input.rawText, 'utf8') : (input.inputPath && existsSync(input.inputPath) ? statSync(input.inputPath).size : 0));
+    const approxSize = directFile
+      ? (fileStat?.size ?? (input.inputPath ? (tryLstatExperience(input.inputPath)?.size ?? 0) : 0))
+      : (input.rawText !== undefined ? Buffer.byteLength(input.rawText, 'utf8') : (input.inputPath ? (tryLstatExperience(input.inputPath)?.size ?? 0) : 0));
     if (Date.now() >= input.deadlineAt || approxSize > HOOK_SYNC_PARSE_MAX_BYTES) {
       return {
         ok: true,
@@ -391,10 +460,17 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
   let text = '';
   let byteLength = 0;
   if (directClaudeFile) {
-    if (!input.inputPath || !existsSync(input.inputPath)) {
+    if (!input.inputPath) {
       throw opError('invalid_params', 'Experience capture requires an existing --input file or --stdin.', 'Pass --input <path> or pipe input via --stdin.');
     }
-    byteLength = claudeStat?.size ?? statSync(input.inputPath).size;
+    const mainSt = tryLstatExperience(input.inputPath);
+    if (mainSt === null) {
+      throw opError('invalid_params', 'Experience capture requires an existing --input file or --stdin.', 'Pass --input <path> or pipe input via --stdin.');
+    }
+    if (mainSt.isSymbolicLink() || !mainSt.isFile()) {
+      throw new StorageNotPrivateError(input.inputPath, 'refusing symlinked or non-regular Claude transcript input', 'symlink');
+    }
+    byteLength = mainSt.size;
     if (byteLength > TRANSCRIPT_HARD_CAP_BYTES) {
       throw opError(
         'invalid_params',
@@ -575,7 +651,7 @@ export async function captureExperience(input: CaptureExperienceInput): Promise<
   if (!input.dryRun && !deadlineExceeded && (input.cursorKey || input.inputPath)) {
     // Cursor advances ONLY after shard fsync + dir flush + meta update succeed (even when an individual event was quarantined).
     const fileKey = input.cursorKey ?? defaultCursorKey(input.inputPath!);
-    await advanceCaptureCursor(vaultRoot, input.sourceId, effectiveHarness, fileKey, byteLength, events.length, claudeStat?.fingerprint);
+    await advanceCaptureCursor(vaultRoot, input.sourceId, effectiveHarness, fileKey, byteLength, events.length, fileStat?.fingerprint);
     cursorAdvanced = true;
   }
 
