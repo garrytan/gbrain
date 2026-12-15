@@ -1,6 +1,10 @@
 # HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record, step 10a, 10a' and 10d record)
 
-Step 10b B conditions update: `vorflux/c1-journal` is now at `543c096846`. It adds the empty-source-list pin to
+Step 10f update: `vorflux/c1-journal` is now at `b648600762` (tree 6833ada84d). On a Rust brain, search for a remote
+caller now keeps the linked-page (adjacency) boost, as PGLite and Postgres do; a lineage reader refuses by name instead
+of losing the boost silently. Named limit 14 (b) is FIXED. See "Step 10f" below.
+
+Step 10b B conditions update: `vorflux/c1-journal` was at `543c096846`. It adds the empty-source-list pin to
 c1-world-fact-reads (a pin, not a regression) and corrects the test header; see "Step 10b B conditions" below.
 
 Step 10b B update: `vorflux/c1-journal` was at `0b5f8f3dcb` (tree 7b9a758653). Step B lets Rust recall read the
@@ -84,6 +88,7 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | feeeade66c | Step 10b A': search stamps let a capability refusal through, so a widened Rust caller's search refuses by name | accepted -63 |
 | 0b5f8f3dcb | Step 10b B: Rust recall reads world facts (relevance, uncomparable count, entity newest) for a remote caller; poolArgs moves to fact-pool.ts | accepted -64 (2 conditions) |
 | 543c096846 | Step 10b B conditions: empty source list pin (MB6 killed, MB7 named survivor); header names the raw-SQL callers | reported (CHECKPOINT after 10f) |
+| b648600762 | Step 10f: getAdjacencyBoosts serves caller records (CALLER_RECORD); graph signals let a capability refusal through | reported (CHECKPOINT) |
 
 ## Gate
 
@@ -110,7 +115,11 @@ tree start = end = commit tree 7b9a758653 (`evidence/s10b-b/gate/`); jsonb-patte
 files, 1643 pass / 5 fail, the same 5 known failures, no new ones. 10b B conditions: the same 212 files, 3072 pass / 0
 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start = end
 b1fb383ca7 (`evidence/s10b-bc/gate/`); jsonb-pattern and jsonb-params rc 0; targeted 91 files, 1644 pass / 5 fail, the
-same 5 known failures, no new ones. Runners: `evidence/runners/`. Targeted tests carry 5 known
+same 5 known failures, no new ones. 10f: 213 files (extras.txt 44 lines, adds
+test/engine-parity/c1-caller-adjacency-boosts.test.ts), 3077 pass / 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 /
+0, every check rc 0, overall rc=0, "receipt: clean", tree start = end = commit tree 6833ada84d (`evidence/s10f/gate/`);
+jsonb-pattern and jsonb-params rc 0; targeted 92 files, 1649 pass / 5 fail, the same 5 known failures, no new ones
+(`evidence/s10f/targeted-fails.txt`). Runners: `evidence/runners/`. Targeted tests carry 5 known
 pre-existing failures (`evidence/runners/targeted-fails-preexisting.txt`).
 
 ## PRIVACY FLAG list and digest chain
@@ -150,8 +159,13 @@ All moves sit inside the single evidence-epoch reset of -24.
   READ, 0d9f9d5c -> 65443e52 (store-members/facts-trust.ts, pool-pairs.ts and the new fact-pool.ts digests). No new
   PRIVACY FLAG: Rust refused these reads before (loud), and now serves only the plain world rule (remote readers through
   privateFactFilterForReader, as trunk); a caller widened by a private-facts grant still refuses by name.
-- Current: generated = runtime = 65443e5260b3e18e82ac0ee254f9082929fe50674712a7c856d7ad630285092e, version
-  -65443e5260b3e18e.rules-7cf5ff9c.
+- Step 10f: getAdjacencyBoosts READ, 65443e52 -> 58933a77 (store-members/link-queries.ts digest). Line: "PRIVACY FLAG
+  (10f): getAdjacencyBoosts now serves caller records (CALLER_RECORD, as getBacklinkCounts). The counts are keyed on the
+  input page ids only, and both link ends are filtered by the caller's page policy: pages.passes(scope) + origin_ok on
+  Rust (rust link_queries.rs:1573) and enrichmentPageFilter in SQL (read-enrichment.ts:273-296). A lineage reader still
+  refuses by name, and graph-signals.ts now lets that refusal through instead of dropping the boost."
+- Current: generated = runtime = 58933a7730d6679f6124faeebc8d6c6153500524860bf2f085911a77395b8bd5, version
+  -58933a7730d6679f.rules-7cf5ff9c.
 
 ## PR body items (from changelog.d/vorflux-c1-journal.md)
 
@@ -171,6 +185,9 @@ All moves sit inside the single evidence-epoch reset of -24.
 - Step 10b B: on Rust, recall for a remote caller reads the relevance facts, the uncomparable-fact count and an entity's
   newest facts under the world-only rule instead of refusing; a caller whose private-facts grant widens what it may see
   still refuses by name.
+- Step 10f: remote search rank on Rust matches SQL on linked brains. On Rust, search for a remote caller (an MCP client)
+  keeps the linked-page boost instead of dropping it without an error; a lineage reader refuses by name.
+- The PRIVACY FLAG (10f) line above, verbatim.
 
 ## Named limits and output differences (-42 to -55; lanes 12 and 13 carry forward)
 
@@ -208,7 +225,7 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
     On a Rust owner-IPC client (second process) readHeldCoverageRows refuses for every remote caller
     (managed_persistence, "cannot run from a second process on this brain"), so a rethrow there failed every such
     brain_search (gate run 1, test/rust-owner-ipc-remote-mark-tools.test.ts). Offered follow-up: on a capability refusal
-    return couldAffect null ("unknown, never zero"). (b) NEW GAP, out of scope: getAdjacencyBoosts (link-queries.ts:311,
+    return couldAffect null ("unknown, never zero"). (b) FIXED at b648600762 (step 10f; see "Step 10f"). Old text: NEW GAP, out of scope: getAdjacencyBoosts (link-queries.ts:311,
     rankingScope :91 through storePagePolicy without callerReaders) refuses for every remote caller record on Rust, and
     graph-signals.ts:349 swallows it (meta.errored, failureWriter.log), so remote Rust search loses the graph boost with
     no error. getBacklinkCounts may share it. Fix order: callerReaders in rankingScope first, then the rethrow. The new
@@ -239,6 +256,9 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
 
 ## Mutant record
 
+- Step 10f (`evidence/s10f/mutants/`): M1-no-rethrow drops the graph-signals.ts rethrow: 3 pass / 2 fail (lineage case
+  and tally), KILLED. M2-no-tier drops CALLER_RECORD from the rankingScope call: 2 pass / 3 fail (member read, folder
+  case, tally), KILLED. Red with the source at 0b5f8f3dcb: 0 pass / 5 fail, all on the Rust arm. Files restored.
 - Step 10b B conditions (`evidence/s10b-bc/mutants/`): MB5 survives (the early return runs first), MB6 KILLED (2 / 1),
   MB7 SURVIVES (the store reads nothing for an empty list; named survivor, accepted -64). See "Step 10b B conditions".
 - Step 10b B (`evidence/s10b-b/mutants/`, rerun on the final file): MB1 puts back the listFactsForRelevance world-only
@@ -600,7 +620,7 @@ Catches left unchanged, one reason each:
 | rank.ts:198/:857/:1083, keyword-only.ts:83/:285/:359/:427, recall-collapse.ts:100, ops/search.ts:254/:255 | Await the stamps with no outer catch; rank.ts:857 is in Promise.all with no try. |
 | facts.ts | Imports stampContentFlags but does not call it. |
 | ops/search.ts:236-237 `pageTrust.catch(() => {})` | Only marks the rejection handled; stampPageTrust awaits it later. |
-| graph-signals.ts:349 | Out of scope: new gap, Named limit 14 (b). |
+| graph-signals.ts:349 | Out of scope then: new gap, Named limit 14 (b). FIXED at b648600762 (step 10f). |
 
 ## Step 10b B
 
@@ -657,6 +677,51 @@ run at feeeade66c: the new case passes, the 2 older cases fail (`evidence/s10b-b
 Mutants (`evidence/s10b-bc/mutants/`): MB5 (poolArgs reads `scope.sourceIds?.length` only) survives, because the early
 return runs first. MB6 (early return dropped plus a default-source fallback in poolArgs) is KILLED (2 / 1). MB7 (early
 return dropped only) SURVIVES, because the store reads nothing for an empty list; the lead accepts this named survivor.
+
+## Step 10f
+
+Commit b648600762. Code: store-members/link-queries.ts getAdjacencyBoosts calls
+`rankingScope(brain, 'getAdjacencyBoosts', opts, CALLER_RECORD)`, as getBacklinkCounts does (the counts are keyed by the
+asked ids only, both link ends under the caller's page policy). Before, it passed no caller tier, so Rust refused every
+remote caller record ("getAdjacencyBoosts (excludePrivate for a caller whose member pages, grants or lineage widen the
+policy)"), and graph-signals.ts failed open (meta.errored, failureWriter.log): remote Rust search lost the boost with no
+error. Measured before: PGLite and Postgres zeta-hub 0.323226 adj=2, Rust 0.307834 with no adjacency.
+search/graph-signals.ts: the adjacency catch now calls rethrowCapabilityRefusal before the fail-open log, so a named
+refusal ends the search; any other failure still fails open. getAdjacencyBoosts and getBacklinkCounts are both in
+OWNER_IPC_REMOTE_READS (owner-ipc/routes.ts:66), so the rethrow does not break owner-IPC search
+(rust-owner-ipc-remote-mark-tools 10/0, remote-scope 6/0, remote 12/0).
+Generated: src/shadow/adapter-digests.generated.ts (`bun scripts/build-adapter-digests.ts`) and
+test/engine-parity/coverage.tsv (`bun test/engine-parity/coverage.ts --write`). Test:
+test/engine-parity/c1-caller-adjacency-boosts.test.ts (5 cases; added to test/postgres-unit-arms.txt in sorted order
+before c1-caller-marker-reads). c1-caller-marker-reads.test.ts header now points to the new test for the boost.
+
+Fixture: people/alpha-hub and people/zeta-hub ('zephyr quartz ledger.'); notes/link-a, link-b -> zeta-hub;
+notes/far-a, far-b, kept-alice (readable_by alice) and secret (private) -> alpha-hub (mentions_of). The widened cases
+add source 'ruledadj' with a folder rule on notes/.
+
+| Case | SQL arms | Rust |
+|---|---|---|
+| getAdjacencyBoosts: unfiltered, stdio record, member (alice) | alpha-hub=4 / =2 / =3, zeta-hub=2 | same as PGLite |
+| hybridSearch 'zephyr' (excludePrivate, graph_signals on): local, stdio record, member | pinned slug, score, adj | same as PGLite (stdio: zeta-hub 0.323226 adj=2) |
+| applyGraphSignals, folder-rules caller | zeta-hub adj=2, the rest adj=- | same as PGLite |
+| applyGraphSignals, lineage caller | stamps as above | refuses: engine_capability_missing, "widen" |
+| Rust arm tally | | compared 3, refused 1, diverged 0 |
+
+Finding: CALLER_RECORD serves a folder-rules caller on a native store; only a lineage reader refuses.
+Honest note: hybridSearch already refused a lineage caller at its backlink stage (same tiers, rethrow at hybrid.ts:588).
+The graph-signals rethrow pins graph signals on their own and is not a new user-visible change; the changelog does not
+claim it. Quirk, not fixed: a direct engine.getAdjacencyBoosts call with an `enabled` option key refuses on Rust
+("getAdjacencyBoosts (option enabled)"); production (hybrid.ts) passes `{ excludePrivate }` only, and the test uses
+the same adjacencyFn.
+
+Evidence: `evidence/s10f/` (green.txt 5 / 0; red-0b5f8f3dcb.txt 0 / 5; search-units.txt 82 / 0 on PGLite; fix.diff;
+.ts files renamed .ts.txt).
+
+Stops: journal head: CLI remember stops at withdrawal.ts:222 (carry R7), MCP remember at page-body/projection.ts:235
+(carry), MCP search and recall at readPageTrustRows (stamp.ts:47/:81, ops/search.ts:236); merged tree (carry r15, carry
+b254b26508 + journal eb0547be88): remember, search, recall and get exit 0 with V2/V3 silent, and the only refusals left
+are carry V1a/V1b. access/members.ts:124 getMember is a NAMED GAP (widened callers are built at engine level through
+withCallerAccess). The end-to-end proof comes in the merged-tree run after carry lands those reads.
 
 ## Losses
 

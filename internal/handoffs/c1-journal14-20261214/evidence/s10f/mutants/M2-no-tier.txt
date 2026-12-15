@@ -1,0 +1,63 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-caller-adjacency-boosts.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+49 | /** A typed refusal from `run` is a parity failure (a parity case counts a refusal as a pass). */
+50 | async function strict<T>(run: () => Promise<T>): Promise<T> {
+51 |   try {
+52 |     return await run();
+53 |   } catch (error) {
+54 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`typed refusal is a parity failure: ${(error as Error).message}`);
+                                                                                                   ^
+error: [rust] typed refusal is a parity failure: This brain's engine does not support getAdjacencyBoosts (excludePrivate for a caller whose member pages, grants or lineage widen the policy) yet (it needs the graph capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:54:95)
+      at async <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:107:26)
+(fail) C1 search rank: adjacency boosts for a remote caller > getAdjacencyBoosts counts no link from a page the caller may not read, on every arm [681.98ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+(pass) C1 search rank: adjacency boosts for a remote caller > search ranks a page linked from two hits the same way for a remote caller, on every arm [755.62ms]
+49 | /** A typed refusal from `run` is a parity failure (a parity case counts a refusal as a pass). */
+50 | async function strict<T>(run: () => Promise<T>): Promise<T> {
+51 |   try {
+52 |     return await run();
+53 |   } catch (error) {
+54 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`typed refusal is a parity failure: ${(error as Error).message}`);
+                                                                                                   ^
+error: [rust] typed refusal is a parity failure: This brain's engine does not support getAdjacencyBoosts (excludePrivate for a caller whose member pages, grants or lineage widen the policy) yet (it needs the graph capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:54:95)
+      at async <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:180:27)
+      at async checkRustArm (/var/tmp/j14/wt-10f/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/harness.ts:426:19)
+(fail) C1 search rank: widened callers > applyGraphSignals for a caller widened by folder rules stamps the same boosts on every arm [496.54ms]
+(pass) C1 search rank: widened callers > applyGraphSignals for a lineage reader refuses by name on Rust instead of dropping the boost [459.70ms]
+202 | // The caller cases are served by the Rust store (strict and the pinned scores fail them otherwise); only the lineage
+203 | // reader refuses.
+204 | test('the Rust arm compares the caller cases of this file and refuses only the lineage reader', () => {
+205 |   if (!rustArmRequested()) return;
+206 |   const tally = rustArmTally('test/engine-parity/c1-caller-adjacency-boosts.test.ts');
+207 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 3,
++   "compared": 0,
+    "diverged": 0,
+-   "refused": 1,
++   "refused": 2,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:207:90)
+(fail) the Rust arm compares the caller cases of this file and refuses only the lineage reader [0.30ms]
+[pglite arm] test/engine-parity/c1-caller-adjacency-boosts.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-caller-adjacency-boosts.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-caller-adjacency-boosts.test.ts: 0 equal to PGLite, 2 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 3 fail
+ 25 expect() calls
+Ran 5 tests across 1 file. [10.07s]

@@ -1,0 +1,290 @@
+diff --git a/changelog.d/vorflux-c1-journal.md b/changelog.d/vorflux-c1-journal.md
+index 3d34a499d6..b6946d94cc 100644
+--- a/changelog.d/vorflux-c1-journal.md
++++ b/changelog.d/vorflux-c1-journal.md
+@@ -66,6 +66,8 @@ On a Rust brain, search for a caller whose folder rules or lineage widen what it
+ 
+ On a Rust brain, recall for a remote caller now reads the relevance facts and the count of facts the vector arm cannot compare under the world-only rule, and an entity's newest facts for a remote caller, instead of refusing. Rust shows the same world facts as PGLite and Postgres and never a private or another source's fact. A caller whose private-facts grant widens the facts it may see still refuses on Rust by name, while PGLite and Postgres show the widened rows.
+ 
++On a Rust brain, search for a remote caller, such as an MCP client, now ranks linked pages as PGLite and Postgres do. The graph-signals boost for a page linked from two or more results applies again, and a link from a page the caller may not read adds nothing. Before, Rust refused that read for any remote caller and search dropped the boost without an error, so the result order could differ from SQL.
++
+ <!-- agent note (owner-only check): the rust-engine/main version of readOwnerOnlySourcesPresent (31dafce26a, store-members/cli-sources.ts:27-31) reads source rows only. After an owner-only source is removed it answers no where PGLite answers yes, so remote reads under search.remote_private_pages=visible stop hiding private pages there. That loosens privacy on the trunk. This branch's version (source rows or the store's held record, fail closed) wins at reconcile. On Rust, `gbrain sources remove` still refuses at source-delete.ts deleteSourceRow (raw SQL), so the source and the answer stay. -->
+ 
+ <!-- agent note (managed hold, owed to the trunk landing): journal exempts 6 upkeep statements from the managed_persistence hold (rust-engine/store-members/persistence-upkeep.ts: lockRearmableEffects, rearmEffect, floorPreparationAttempts, nextScanSlug, effectRecovering, recordSkippedTarget) and 0 topology reads: ownerActivity (persistence/owner-activity.ts) now reads the topology store as rust-engine/main 31dafce26a owner-activity.ts:46 does, so on Rust it ends on the hold (managed_persistence) instead of raw_sql. rust-engine/main lifts the hold for single-host Rust in slice 2; the trunk landing reconciles the two. No user-facing line: the Rust answer stays a typed refusal, and PGLite and Postgres send the same statement text with the same parameters. -->
+diff --git a/src/core/rust-engine/store-members/link-queries.ts b/src/core/rust-engine/store-members/link-queries.ts
+index 32230983c6..f7ee528c46 100644
+--- a/src/core/rust-engine/store-members/link-queries.ts
++++ b/src/core/rust-engine/store-members/link-queries.ts
+@@ -312,7 +312,8 @@ export const getAdjacencyBoosts: StoreMember<[pageIds: number[], opts?: PageRead
+   async (brain, pageIds, opts) => {
+     if (!pageIds.length) return new Map();
+     int32Ids('getAdjacencyBoosts', pageIds, 'readAdjacencyBoosts');
+-    const scope = await rankingScope(brain, 'getAdjacencyBoosts', opts);
++    // Counts keyed by the asked ids only, both link ends under the caller's page policy: served as getBacklinkCounts.
++    const scope = await rankingScope(brain, 'getAdjacencyBoosts', opts, CALLER_RECORD);
+     const rows: Array<{ to_page_id: number; hits: number; cross_source_hits: number }> = await storeCall({ member: 'getAdjacencyBoosts' },
+       () => brain.getAdjacencyBoosts(pageIds, scope));
+     return new Map(rows.map(row => [Number(row.to_page_id), { hits: Number(row.hits), cross_source_hits: Number(row.cross_source_hits) }]));
+diff --git a/src/core/search/graph-signals.ts b/src/core/search/graph-signals.ts
+index 12c1134cc8..d69952685d 100644
+--- a/src/core/search/graph-signals.ts
++++ b/src/core/search/graph-signals.ts
+@@ -44,6 +44,7 @@ import type { BrainEngine } from '../engine.ts';
+ import { hasReadPolicy } from './read-policy-sql.ts';
+ import { createAuditWriter } from '../audit/audit-writer.ts';
+ import { truncateUtf8 } from '../text-safe.ts';
++import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+ 
+ // ===========================================================================
+ // Constants (D14=B halved magnitudes; the score-distribution probe feeds the
+@@ -347,6 +348,8 @@ export async function applyGraphSignals(
+       ? await opts.adjacencyFn(uniquePageIds)
+       : await engine.getAdjacencyBoosts(uniquePageIds, hasReadPolicy(opts) ? opts : undefined);
+   } catch (err) {
++    // A named refusal (a caller the store cannot serve) ends the search instead of silently dropping the boost.
++    rethrowCapabilityRefusal(err);
+     const msg = err instanceof Error ? err.message : String(err);
+     failureWriter.log({
+       error_summary: truncateErrorSummary(msg),
+diff --git a/test/engine-parity/c1-caller-adjacency-boosts.test.ts b/test/engine-parity/c1-caller-adjacency-boosts.test.ts
+new file mode 100644
+index 0000000000..2f4dd2442b
+--- /dev/null
++++ b/test/engine-parity/c1-caller-adjacency-boosts.test.ts
+@@ -0,0 +1,209 @@
++/**
++ * C1 search rank: a remote caller's search on Rust must rank linked pages as SQL ranks them.
++ *
++ * Authoring gate (docs/TESTING.md#authoring-gate):
++ *  - Contract: getAdjacencyBoosts, the graph-signals read hybridSearch makes under its caller policy, answers an
++ *    anonymous remote caller (the MCP stdio record) and a caller whose reader identity names a member with the same
++ *    counts on every arm. A link from a page the caller may not read (a private page, a page kept to named readers)
++ *    adds no count. hybridSearch with graph signals on then returns the same pages, in the same order, with the same
++ *    scores and adjacency stamps on every arm.
++ *  - Regression: the Rust store member judged the caller policy with no caller tier, so every remote caller record
++ *    refused, and graph-signals.ts failed open on that refusal: Rust MCP search lost the adjacency boost and a page
++ *    linked from two hits ranked below a page SQL ranks under it.
++ *    A caller whose folder rules name it (served on a native store, as getBacklinkCounts) stamps the same boosts.
++ *  - Fail closed: a lineage reader still refuses on Rust by name (the store does not model the lineage policy).
++ *    applyGraphSignals now lets that refusal through (it fails open only on a store failure). hybridSearch already
++ *    refused such a caller at its backlink stage, which reads under the same tiers and lets a refusal through, so this
++ *    pins graph signals on its own: it never serves a caller the store cannot model with the boost silently dropped.
++ *  - Why existing coverage misses it: c1-caller-marker-reads.test.ts passes `graph_signals: false` to keep this gap
++ *    out, and test/search/graph-signals.test.ts reads through a stubbed adjacencyFn with no caller record.
++ *  - Seam: the callers are built at engine level through withCallerAccess, because `gbrain access member add` and
++ *    `search --as` stop on Rust at access/members.ts:124 getMember (a named owner multi-user gap). MCP search on Rust
++ *    still stops later, at readPageTrustRows (carry): the end-to-end proof comes in the merged-tree run after carry
++ *    lands those reads. Page ids differ per engine, so every view maps them to slugs. A parity case counts a refusal as
++ *    a pass, so the served member read goes through `strict`, and the search case pins the boosted scores.
++ */
++import { describe, expect, test } from 'bun:test';
++import type { BrainEngine } from '../../src/core/engine.ts';
++import type { SearchResult } from '../../src/core/types.ts';
++import { withEngineScope } from '../../src/core/engine-scope.ts';
++import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
++import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
++import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
++import { remoteCallerAccess } from '../../src/core/access/caller.ts';
++import { hybridSearch } from '../../src/core/search/hybrid.ts';
++import { applyGraphSignals } from '../../src/core/search/graph-signals.ts';
++import { createSource, parityArms, rustArmTally, type ParityBackend } from './harness.ts';
++import { chunk, installChunks } from './chunk-fixtures.ts';
++import { testBackends } from '../helpers/test-backends.ts';
++import { rustArmRequested } from './rust-arm.ts';
++
++const { parityTest, arms } = parityArms(testBackends());
++
++/** Runs `run` in the arm's brain scope, at the latest schema, as a served search does. */
++async function inBrainScope<T>(backend: ParityBackend, run: () => Promise<T>): Promise<T> {
++  const own = arms().find(arm => arm.backend === backend)!.engine;
++  noteSchemaVersion(own, LATEST_SCHEMA_VERSION);
++  return withEngineScope(own, run);
++}
++
++/** A typed refusal from `run` is a parity failure (a parity case counts a refusal as a pass). */
++async function strict<T>(run: () => Promise<T>): Promise<T> {
++  try {
++    return await run();
++  } catch (error) {
++    if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`typed refusal is a parity failure: ${(error as Error).message}`);
++    throw error;
++  }
++}
++
++/**
++ * [slug, frontmatter, text]. Two hubs score the same on 'zephyr'. zeta-hub is linked from two open hits; alpha-hub
++ * from two pages outside the hits plus a page kept to alice and a private page, both hits only for callers that may
++ * read them. alpha-hub has the larger backlink count, so it ranks first unless zeta-hub's adjacency boost applies.
++ */
++const PAGES: Array<[slug: string, frontmatter: Record<string, unknown>, text: string]> = [
++  ['people/alpha-hub', {}, 'zephyr quartz ledger.'],
++  ['people/zeta-hub', {}, 'zephyr quartz ledger.'],
++  ['notes/link-a', {}, 'zephyr note a.'],
++  ['notes/link-b', {}, 'zephyr note b.'],
++  ['notes/far-a', {}, 'unrelated page a.'],
++  ['notes/far-b', {}, 'unrelated page b.'],
++  ['notes/kept-alice', { readable_by: ['member:alice-example'] }, 'zephyr kept note.'],
++  ['notes/secret', { visibility: 'private' }, 'zephyr secret note.'],
++];
++const LINKS: Array<[from: string, to: string]> = [
++  ['notes/link-a', 'people/zeta-hub'], ['notes/link-b', 'people/zeta-hub'],
++  ['notes/far-a', 'people/alpha-hub'], ['notes/far-b', 'people/alpha-hub'],
++  ['notes/kept-alice', 'people/alpha-hub'], ['notes/secret', 'people/alpha-hub'],
++];
++const ALICE = { identity: ['member:alice-example'], hidePrivate: true };
++
++async function fixture(engine: BrainEngine): Promise<Map<number, string>> {
++  const slugs = new Map<number, string>();
++  for (const [slug, frontmatter, text] of PAGES) {
++    const page = await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: text, timeline: '', frontmatter } as never);
++    slugs.set(Number(page.id), slug);
++    await installChunks(engine, slug, [chunk(0, text)]);
++  }
++  for (const [from, to] of LINKS) await engine.addLink(from, to, '', 'mentions_of', 'manual');
++  return slugs;
++}
++
++const search = (engine: BrainEngine, excludePrivate: boolean) =>
++  hybridSearch(engine, 'zephyr', { limit: 10, excludePrivate, recency: 'off', graph_signals: true, useCache: false } as never)
++    .then(rows => rows.map(r => `${r.slug} ${r.score.toFixed(6)} adj=${r.graph_adjacency_hits ?? '-'}`));
++
++describe('C1 search rank: adjacency boosts for a remote caller', () => {
++  parityTest('getAdjacencyBoosts counts no link from a page the caller may not read, on every arm', {
++    methods: ['putPage', 'addLink', 'getAdjacencyBoosts'],
++  }, async (engine, backend) => {
++    const slugs = await fixture(engine);
++    const ids = [...slugs.keys()];
++    // The counts by slug, sorted (the map's order is the store's, not part of the contract).
++    const read = (excludePrivate: boolean) => async () => [...await engine.getAdjacencyBoosts(ids, { excludePrivate })]
++      .map(([id, row]) => `${slugs.get(id)}=${row.hits}`).sort();
++    const answers = await inBrainScope(backend, async () => ({
++      unfiltered: await read(false)(),
++      stdioRecord: await withCallerAccess(await remoteCallerAccess(engine, undefined, [], 'stdio') as never, () => strict(read(true))),
++      member: await withCallerAccess(ALICE as never, () => strict(read(true))),
++    }));
++    expect(answers).toEqual({
++      // Not vacuous: unfiltered, every link counts.
++      unfiltered: ['people/alpha-hub=4', 'people/zeta-hub=2'],
++      stdioRecord: ['people/alpha-hub=2', 'people/zeta-hub=2'],
++      member: ['people/alpha-hub=3', 'people/zeta-hub=2'],
++    });
++    return answers;
++  });
++
++  parityTest('search ranks a page linked from two hits the same way for a remote caller, on every arm', {
++    methods: ['searchKeyword', 'getAdjacencyBoosts'],
++  }, async (engine, backend) => {
++    await fixture(engine);
++    const ranks = await inBrainScope(backend, async () => ({
++      local: await search(engine, false),
++      stdioRecord: await withCallerAccess(await remoteCallerAccess(engine, undefined, [], 'stdio') as never, () => search(engine, true)),
++      member: await withCallerAccess(ALICE as never, () => search(engine, true)),
++    }));
++    expect(ranks).toEqual({
++      // Not vacuous: locally the private and kept pages are hits, so both hubs get the boost.
++      local: ['people/alpha-hub 0.331051 adj=2', 'people/zeta-hub 0.323226 adj=2', 'notes/link-a 0.243171 adj=-',
++        'notes/link-b 0.243171 adj=-', 'notes/kept-alice 0.243171 adj=-', 'notes/secret 0.243171 adj=-'],
++      // The boost moves zeta-hub above alpha-hub; the hidden pages add no hit to alpha-hub.
++      stdioRecord: ['people/zeta-hub 0.323226 adj=2', 'people/alpha-hub 0.307834 adj=-', 'notes/link-a 0.243171 adj=-',
++        'notes/link-b 0.243171 adj=-'],
++      member: ['people/zeta-hub 0.323226 adj=2', 'people/alpha-hub 0.312031 adj=-', 'notes/link-a 0.243171 adj=-',
++        'notes/link-b 0.243171 adj=-', 'notes/kept-alice 0.243171 adj=-'],
++    });
++    return ranks;
++  });
++});
++
++const RULED = 'ruledadj';
++const WIDENED = 'excludePrivate for a caller whose member pages, grants or lineage widen the policy';
++const FOLDER_CALLER = { identity: ['member:alice-example'], hidePrivate: true, satisfiedRuleIds: [`${RULED}:r-ruled`], folderCoverage: [{ source_id: RULED, prefix: 'notes/' }] };
++const LINEAGE_CALLER = { ...ALICE, lineage: true };
++
++/** applyGraphSignals over four fixed hits under `caller`, reading the boosts as hybridSearch does; the stamps by slug. */
++async function graphSignalsCase(engine: BrainEngine, backend: ParityBackend, caller: object): Promise<() => Promise<string[]>> {
++  // A source whose folder rule names alice, so FOLDER_CALLER's rule ids are live (as c1-caller-marker-reads).
++  await createSource(engine, backend, RULED, {});
++  await engine.putPage('notes/ruled', { type: 'note', title: 'notes/ruled', compiled_truth: 'zephyr ruled note.', timeline: '', frontmatter: {} } as never, { sourceId: RULED });
++  await engine.ensureAccessPolicyState(RULED);
++  await engine.applyAccessRuleChanges(RULED, { remove: [], insert: [{ rule_id: 'r-ruled', prefix: 'notes/', readable_by: ['member:alice-example'], covers_derived: true }], pending: ['notes/ruled'], revision: 1, actor: 'owner' });
++  await engine.finishAccessRestamp(RULED);
++  const slugs = await fixture(engine);
++  const id = (slug: string) => [...slugs].find(([, s]) => s === slug)![0];
++  return () => {
++    const hits = ['people/zeta-hub', 'people/alpha-hub', 'notes/link-a', 'notes/link-b', 'notes/kept-alice'].map((slug, i) =>
++      ({ slug, page_id: id(slug), source_id: 'default', score: 1 - i / 10 }) as unknown as SearchResult);
++    return inBrainScope(backend, () => withCallerAccess(caller as never, async () => {
++      await applyGraphSignals(hits, engine, {
++        enabled: true,
++        excludePrivate: true,
++        // As hybridSearch reads it: the read starts early and graph signals awaits it (hybrid.ts adjacencyFn).
++        adjacencyFn: (pageIds: number[]) => engine.getAdjacencyBoosts(pageIds, { excludePrivate: true }),
++      });
++      return hits.map(r => `${r.slug} adj=${r.graph_adjacency_hits ?? '-'}`);
++    }));
++  };
++}
++
++// kept-alice is a hit alice may read, so it adds a hit to alpha-hub (still under the two a boost needs).
++const STAMPED = ['people/zeta-hub adj=2', 'people/alpha-hub adj=-', 'notes/link-a adj=-', 'notes/link-b adj=-', 'notes/kept-alice adj=-'];
++
++describe('C1 search rank: widened callers', () => {
++  parityTest('applyGraphSignals for a caller widened by folder rules stamps the same boosts on every arm', {
++    methods: ['putPage', 'addLink', 'getAdjacencyBoosts', 'applyAccessRuleChanges'],
++  }, async (engine, backend) => {
++    const run = await graphSignalsCase(engine, backend, FOLDER_CALLER);
++    const stamped = await strict(run);
++    expect(stamped).toEqual(STAMPED);
++    return stamped;
++  });
++
++  parityTest('applyGraphSignals for a lineage reader refuses by name on Rust instead of dropping the boost', {
++    methods: ['putPage', 'addLink', 'getAdjacencyBoosts', 'applyAccessRuleChanges'],
++  }, async (engine, backend) => {
++    const run = await graphSignalsCase(engine, backend, LINEAGE_CALLER);
++    if (backend !== 'rust') {
++      const stamped = await run();
++      expect(stamped).toEqual(STAMPED);
++      return stamped;
++    }
++    let refused: unknown;
++    try { await run(); } catch (error) { refused = error; }
++    expect(refused).toMatchObject({ code: 'engine_capability_missing' });
++    expect(String((refused as Error).message)).toContain(WIDENED);
++    throw refused;
++  });
++});
++
++// The caller cases are served by the Rust store (strict and the pinned scores fail them otherwise); only the lineage
++// reader refuses.
++test('the Rust arm compares the caller cases of this file and refuses only the lineage reader', () => {
++  if (!rustArmRequested()) return;
++  const tally = rustArmTally('test/engine-parity/c1-caller-adjacency-boosts.test.ts');
++  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 1, diverged: 0 });
++});
+diff --git a/test/engine-parity/c1-caller-marker-reads.test.ts b/test/engine-parity/c1-caller-marker-reads.test.ts
+index 0fcc247965..44f4c7a558 100644
+--- a/test/engine-parity/c1-caller-marker-reads.test.ts
++++ b/test/engine-parity/c1-caller-marker-reads.test.ts
+@@ -14,8 +14,8 @@
+  *    seeded copy (nativeStore !== true) refuses every caller policy (folder_rules_unseeded) before any marker read.
+  *    The stamps fail open on a store failure but let a capability refusal through, so such a search refuses by name
+  *    instead of serving results without the marks.
+- *  - Gap kept out of the search cases: graph-signals.ts swallows a getAdjacencyBoosts refusal for every remote caller
+- *    record on Rust (rankingScope has no `callerReaders`), so those cases pass `graph_signals: false`; reported, not fixed here.
++ *  - The search cases pass `graph_signals: false`: the adjacency boost for a remote caller is pinned on its own in
++ *    c1-caller-adjacency-boosts.test.ts.
+  *  - Seam: the widened callers are built at engine level through withCallerAccess, because `gbrain access member add`
+  *    and `search --as` stop on Rust at access/members.ts:124 getMember (raw SQL; `access member` is not a C1 verb, a
+  *    named owner multi-user gap). The seeded-copy cases use a recording store handle. Otherwise typed members and the
+diff --git a/test/postgres-unit-arms.txt b/test/postgres-unit-arms.txt
+index 4f3896e23c..2168a9b864 100644
+--- a/test/postgres-unit-arms.txt
++++ b/test/postgres-unit-arms.txt
+@@ -190,6 +190,7 @@ test/engine-parity/belief-tombstones-direct.test.ts
+ test/engine-parity/c1-basename-index.test.ts
+ test/engine-parity/c1-brain-maturity.test.ts
+ test/engine-parity/c1-brain-serves.test.ts
++test/engine-parity/c1-caller-adjacency-boosts.test.ts
+ test/engine-parity/c1-caller-marker-reads.test.ts
+ test/engine-parity/c1-canonical-take-delete.test.ts
+ test/engine-parity/c1-canonical-timeline-insert.test.ts

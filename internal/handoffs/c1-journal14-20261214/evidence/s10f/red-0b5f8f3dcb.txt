@@ -1,0 +1,130 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-caller-adjacency-boosts.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+49 | /** A typed refusal from `run` is a parity failure (a parity case counts a refusal as a pass). */
+50 | async function strict<T>(run: () => Promise<T>): Promise<T> {
+51 |   try {
+52 |     return await run();
+53 |   } catch (error) {
+54 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`typed refusal is a parity failure: ${(error as Error).message}`);
+                                                                                                   ^
+error: [rust] typed refusal is a parity failure: This brain's engine does not support getAdjacencyBoosts (excludePrivate for a caller whose member pages, grants or lineage widen the policy) yet (it needs the graph capability), so nothing ran. (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:54:95)
+      at async <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:107:26)
+(fail) C1 search rank: adjacency boosts for a remote caller > getAdjacencyBoosts counts no link from a page the caller may not read, on every arm [650.51ms]
+[gbrain] vector search unavailable (missing_env) — results are keyword-only. Run `gbrain doctor` to diagnose.
+123 |     const ranks = await inBrainScope(backend, async () => ({
+124 |       local: await search(engine, false),
+125 |       stdioRecord: await withCallerAccess(await remoteCallerAccess(engine, undefined, [], 'stdio') as never, () => search(engine, true)),
+126 |       member: await withCallerAccess(ALICE as never, () => search(engine, true)),
+127 |     }));
+128 |     expect(ranks).toEqual({
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "local": [
+      "people/alpha-hub 0.331051 adj=2",
+      "people/zeta-hub 0.323226 adj=2",
+      "notes/link-a 0.243171 adj=-",
+      "notes/link-b 0.243171 adj=-",
+      "notes/kept-alice 0.243171 adj=-",
+      "notes/secret 0.243171 adj=-",
+    ],
+    "member": [
+-     "people/zeta-hub 0.323226 adj=2",
+      "people/alpha-hub 0.312031 adj=-",
++     "people/zeta-hub 0.307834 adj=-",
+      "notes/link-a 0.243171 adj=-",
+      "notes/link-b 0.243171 adj=-",
+      "notes/kept-alice 0.243171 adj=-",
+    ],
+    "stdioRecord": [
+-     "people/zeta-hub 0.323226 adj=2",
+      "people/alpha-hub 0.307834 adj=-",
++     "people/zeta-hub 0.307834 adj=-",
+      "notes/link-a 0.243171 adj=-",
+      "notes/link-b 0.243171 adj=-",
+    ],
+  }
+
+- Expected  - 2
++ Received  + 2
+ (the case had caught 2 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:128:19)
+      at async checkRustArm (/var/tmp/j14/wt-10f/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/harness.ts:426:19)
+(fail) C1 search rank: adjacency boosts for a remote caller > search ranks a page linked from two hits the same way for a remote caller, on every arm [762.94ms]
+176 |   parityTest('applyGraphSignals for a caller widened by folder rules stamps the same boosts on every arm', {
+177 |     methods: ['putPage', 'addLink', 'getAdjacencyBoosts', 'applyAccessRuleChanges'],
+178 |   }, async (engine, backend) => {
+179 |     const run = await graphSignalsCase(engine, backend, FOLDER_CALLER);
+180 |     const stamped = await strict(run);
+181 |     expect(stamped).toEqual(STAMPED);
+                          ^
+error: [rust] expect(received).toEqual(expected)
+
+  [
+-   "people/zeta-hub adj=2",
++   "people/zeta-hub adj=-",
+    "people/alpha-hub adj=-",
+    "notes/link-a adj=-",
+    "notes/link-b adj=-",
+    "notes/kept-alice adj=-",
+  ]
+
+- Expected  - 1
++ Received  + 1
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:181:21)
+      at async checkRustArm (/var/tmp/j14/wt-10f/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/harness.ts:426:19)
+(fail) C1 search rank: widened callers > applyGraphSignals for a caller widened by folder rules stamps the same boosts on every arm [438.53ms]
+191 |       expect(stamped).toEqual(STAMPED);
+192 |       return stamped;
+193 |     }
+194 |     let refused: unknown;
+195 |     try { await run(); } catch (error) { refused = error; }
+196 |     expect(refused).toMatchObject({ code: 'engine_capability_missing' });
+                          ^
+error: [rust] expect(received).toMatchObject(expected)
+
+Matcher error: received value must be a non-null object
+ (the case had caught 1 typed refusal(s) before this)
+      at <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:196:21)
+      at async checkRustArm (/var/tmp/j14/wt-10f/test/engine-parity/harness.ts:517:32)
+      at async <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/harness.ts:426:19)
+(fail) C1 search rank: widened callers > applyGraphSignals for a lineage reader refuses by name on Rust instead of dropping the boost [379.75ms]
+202 | // The caller cases are served by the Rust store (strict and the pinned scores fail them otherwise); only the lineage
+203 | // reader refuses.
+204 | test('the Rust arm compares the caller cases of this file and refuses only the lineage reader', () => {
+205 |   if (!rustArmRequested()) return;
+206 |   const tally = rustArmTally('test/engine-parity/c1-caller-adjacency-boosts.test.ts');
+207 |   expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 1, diverged: 0 });
+                                                                                               ^
+error: expect(received).toEqual(expected)
+
+  {
+-   "compared": 3,
++   "compared": 0,
+    "diverged": 0,
+-   "refused": 1,
++   "refused": 0,
+  }
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/j14/wt-10f/test/engine-parity/c1-caller-adjacency-boosts.test.ts:207:90)
+(fail) the Rust arm compares the caller cases of this file and refuses only the lineage reader [0.21ms]
+[pglite arm] test/engine-parity/c1-caller-adjacency-boosts.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-caller-adjacency-boosts.test.ts: 4 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-caller-adjacency-boosts.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 5 fail
+ 24 expect() calls
+Ran 5 tests across 1 file. [9.60s]
