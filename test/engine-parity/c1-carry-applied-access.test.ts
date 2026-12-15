@@ -1,11 +1,7 @@
 /**
- * c1 carry: an MCP search by a restricted caller reports the same _meta.access on every engine.
- *
- *  - Contract: appliedAccessSummary (src/core/access/caller.ts) reads the newest applied policy revision of each source
- *    with access state, and dispatch attaches it as _meta.access.policy_rev (src/mcp/dispatch.ts, lean-meta.ts).
- *  - Regression: the read was raw SQL inside a catch, so the Rust engine refused it, policy_rev became null and the
- *    whole _meta.access block was left out of a Rust search.
- *  - Seam: none. Real engines, through the MCP dispatcher.
+ * c1 carry: an MCP search by a restricted caller reports the same _meta.access on every engine. appliedAccessSummary
+ * (src/core/access/caller.ts) read the applied policy revisions with raw SQL inside a catch, so on Rust policy_rev
+ * became null and dispatch left the whole block out. Real engines, through the MCP dispatcher; no seam.
  */
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -14,11 +10,12 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { ACCESS_RESTRICTIONS_KEY } from '../../src/core/search/private-visibility.ts';
+import { listAppliedPolicyRevisions } from '../../src/core/engine-sql/access-policy.ts';
 import { parityArms, resetArm } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 
-const { arms } = parityArms(testBackends());
+const { arms, parityTest } = parityArms(testBackends());
 
 /** A brain with access restrictions, so a remote caller is restricted; revisions 1 and 2 of its policy, only 1 applied. */
 async function seed(engine: BrainEngine): Promise<void> {
@@ -49,3 +46,20 @@ test('MCP search: a restricted caller gets the same _meta.access on every arm', 
     rmSync(home, { recursive: true, force: true });
   }
 }, 120_000);
+
+test('the member sends the raw read caller.ts sent, byte for byte, with no binds', async () => {
+  const calls: unknown[][] = [];
+  await listAppliedPolicyRevisions({ executeRaw: async (...args: unknown[]) => { calls.push(args); return []; } } as never);
+  expect(calls).toEqual([[`SELECT s.source_id, (SELECT r.revision FROM access_policy_revisions r WHERE r.source_id = s.source_id AND r.applied_at IS NOT NULL
+          ORDER BY r.revision DESC LIMIT 1) AS rev FROM access_policy_state s ORDER BY s.source_id`]]);
+});
+
+parityTest('listAppliedPolicyRevisions gives null before an apply and the newest applied revision after', { methods: ['listAppliedPolicyRevisions', 'ensureAccessPolicyState', 'insertAccessPolicyRevision', 'markAccessRevisionsApplied', 'putPage', 'setConfig'] }, async (engine) => {
+  const read = async () => (await engine.listAppliedPolicyRevisions()).map(r => ({ source_id: r.source_id, rev: r.rev === null ? null : Number(r.rev) }));
+  await engine.ensureAccessPolicyState('default');
+  const before = await read();
+  await seed(engine);
+  const seen = { before, after: await read() };
+  expect(seen).toEqual({ before: [{ source_id: 'default', rev: null }], after: [{ source_id: 'default', rev: 1 }] });
+  return seen;
+});

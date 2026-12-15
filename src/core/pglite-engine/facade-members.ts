@@ -804,6 +804,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readAccessPolicyRevisions(query: accessPolicyImpl.AccessRevisionQuery) { return accessPolicyImpl.readAccessPolicyRevisions(this, query); }
     listAccessCoverage(sourceId: string) { return accessPolicyImpl.listAccessCoverage(this, sourceId); }
     readAccessStateUnreadable() { return accessPolicyImpl.readAccessStateUnreadable(this); }
+    listAppliedPolicyRevisions() { return accessPolicyImpl.listAppliedPolicyRevisions(this); }
     hasAccessPolicyState(sourceId: string) { return accessPolicyImpl.hasAccessPolicyState(this, sourceId); }
     readAccessPolicyMarks(sourceId: string, operationId?: string) { return accessPolicyImpl.readAccessPolicyMarks(this, sourceId, operationId); }
     writeAccessStoreConfig(sourceId: string, store: string) { return accessPolicyImpl.writeAccessStoreConfig(this, sourceId, store); }

@@ -41,6 +41,7 @@ import { audienceMemberIds, parseMayActFor } from './members.ts';
 import { stdioBindRoute } from './stdio-bind-route.ts';
 import { labelledOnlyFor } from './labelled-only.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { transientDatabaseFailure, transientInterruption } from '../persistence/transient-retry.ts';
 import { readAudiencePrincipals as readAudiencePrincipalsOver, readLiveMember as readLiveMemberOver, readMayActFor as readMayActForOver, type LiveMemberRow, type MemberBindingVia, type MayActForVia } from '../engine-sql/access-control.ts';
 
@@ -383,12 +384,11 @@ export async function appliedAccessSummary(engine: Pick<BrainEngine, 'executeRaw
   let policyRev: Record<string, number> | null = null;
   if (access.restricted) {
     try {
-      const rows = await engine.executeRaw<{ source_id: string; rev: number | string | null }>(
-        `SELECT s.source_id, (SELECT r.revision FROM access_policy_revisions r WHERE r.source_id = s.source_id AND r.applied_at IS NOT NULL
-          ORDER BY r.revision DESC LIMIT 1) AS rev FROM access_policy_state s ORDER BY s.source_id`);
+      // The typed member, which the Rust store serves; both callers pass a whole engine (ops/sources.ts, mcp/dispatch.ts).
+      const rows = await (engine as Pick<BrainEngine, 'executeRaw' | 'listAppliedPolicyRevisions'>).listAppliedPolicyRevisions();
       const visible = auth ? new Set([auth.sourceId, ...(auth.allowedSources ?? []), ...sourceIds].filter(Boolean)) : null;
       policyRev = Object.fromEntries(rows.filter(r => r.rev !== null && (!visible || visible.has(r.source_id))).map(r => [r.source_id, Number(r.rev)]));
-    } catch { policyRev = null; }
+    } catch (e) { rethrowCapabilityRefusal(e); policyRev = null; } // ops/sources.ts withApplied has no catch of its own
   }
   return {
     member,

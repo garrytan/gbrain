@@ -7,7 +7,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members.ts", "06c45a6589a46efc7133fa0e089b44dd481dde3595fe06acbda4fe9fa3ee7983"],
 
-  ["members/access.ts", "d7e469ac90f62cc85896505f893ed29baa1bb20f15cac461aec61b841e83278d"],
+  ["members/access.ts", "03ac845514eff8ef4c4cd8f08b2afbf04d4672e3dbc6fba2bf107533d3f36811"],
 
   ["members/content.ts", "48fe3d49caa897630a27a1aaa5183ecc1836ce958515edef955f0eab651da6f7"],
 
@@ -43,7 +43,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/access-policy-mutations.ts", "893681c52d5f1cfb8f166c777af45b854d2312863ff0c1bad38c1f911b8efb14"],
 
-  ["store-members/access-policy-reads.ts", "f5399abd51c893e4e12c81be9b89dd65e2e3edd038d10b71b6dc4b2284032f32"],
+  ["store-members/access-policy-reads.ts", "e62137ad028a505a29738d33c1609beb254e3e3f6eabb9127eb806bb7fa91aba"],
 
   ["store-members/access-policy-revisions.ts", "0b689be993a8c64ae4f1b515a16eccceef25251b3d9443d71f149d9234803b32"],
 

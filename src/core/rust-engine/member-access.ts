@@ -266,6 +266,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readAccessPolicyMarks',
   'hasAccessPolicyState',
   'readAccessStateUnreadable',
+  'listAppliedPolicyRevisions',
   'listAccessCoverage',
   'readAccessPolicyRevisions',
   'listAccessRules',

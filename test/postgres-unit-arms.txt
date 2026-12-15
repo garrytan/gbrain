@@ -189,6 +189,7 @@ test/engine-parity/belief-purge-ledger-direct.test.ts
 test/engine-parity/belief-suppressions-direct.test.ts
 test/engine-parity/belief-tombstones-direct.test.ts
 test/engine-parity/c1-carry-access-store.test.ts
+test/engine-parity/c1-carry-applied-access.test.ts
 test/engine-parity/c1-carry-caller-alias-canonicals.test.ts
 test/engine-parity/c1-carry-caller-backlink-counts.test.ts
 test/engine-parity/c1-carry-caller-page-reads.test.ts
