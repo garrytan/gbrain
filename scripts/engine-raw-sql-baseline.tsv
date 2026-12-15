@@ -449,6 +449,7 @@ src/core/facts/purge.ts	execute_raw	39	GBRA-574 F #9674 (opened before this ratc
 src/core/facts/retire.ts	execute_raw	1
 src/core/facts/similar-active.ts	execute_raw	2
 src/core/facts/single-prepare.ts	execute_raw	2
+src/core/facts/unfenced-facts.ts	execute_raw	3	master's three fence-planner statements (sources, unfenced counts, fenceable rows) stay byte for byte on PGLite and Postgres (test/extract-facts-fence-failure-health-8758.test.ts fails the source read; the #3683/#5495 stub engines answer them); the Rust engine uses the typed members
 src/core/facts/withdrawal-discovery.ts	execute_raw	4
 src/core/facts/withdrawal.ts	execute_raw	14
 src/core/facts/writeback-audience.ts	execute_raw	2	reads access_tokens/oauth_clients for audience heuristic (GST-3180) and conditional INSERT ON CONFLICT DO NOTHING for brain.audience auto-stamp (#11372); no typed setConfigIfUnset engine method exists yet
@@ -469,6 +470,7 @@ src/core/generations/adapters/page.ts	execute_raw	2
 src/core/generations/adapters/single-page.ts	execute_raw	1
 src/core/generations/adapters/synthesis.ts	execute_raw	1
 src/core/generations/fence-restore.ts	execute_raw	3
+src/core/generations/fence.ts	execute_raw	1	master's held-fence read stays on executeRaw on PGLite and Postgres (the #3683 and #5495 stub engines answer it); the Rust engine uses the typed member
 src/core/ghost-pages.ts	execute_raw	4
 src/core/git/redact-finish.ts	execute_raw	5	GST-2988 PR 2 publish redaction finish: reads sources.local_path and persistence_host_bindings to find the checkout that owns a pushed root, reads and compare-and-sets sources.last_commit to the rebuilt sha, and lists persistence_effects worktree ids to remap parked effects; branched before the #9641 ratchet; no typed engine method for these source and effect reads exists yet
 src/core/git/untrack-admission.ts	execute_raw	3	came from master #9627 (held private facts, database-only untrack), which landed after this ratchet was cut

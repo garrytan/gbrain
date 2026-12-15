@@ -1,5 +1,6 @@
 /**
- * Contract: the fence callers in `src/core/generations/fence.ts` read through typed members on every engine. The
+ * Contract: the fence callers in `src/core/generations/fence.ts` read through typed members on every engine, except
+ * `listFenceHolds`, which PGLite and Postgres send as master's statement (the cases call `listFenceHoldRows` directly). The
  * origin-gone recheck of a deleted page's write (`readFenceOriginGone`) and the held-fence lists doctor, `get_page` and
  * `gbrain sync status` show (`listFenceHoldRows`, `listOrphanedFenceHoldRows`, `readFenceHoldFiles`) answer the same on
  * PGLite, Postgres and Rust. Each case drives the exported caller, not the member, and runs behind `track`: a typed
@@ -107,7 +108,10 @@ parityTest('a fence write that claims its page is gone rechecks the page under t
   expect(out.unproven).toMatchObject({ state: 'held', reason: 'no_proof' });
   expect(out.deleted).toBe('published');
   expect(holds).toEqual(['g/deleted-unproven:no_proof:absent:1', 'g/live:no_proof:unread:1']);
-  return { live: (out.live as { reason?: string }).reason, unproven: (out.unproven as { reason?: string }).reason, deleted: out.deleted, holds };
+  // PGLite and Postgres answer listFenceHolds with master's statement; the member is the Rust engine's read, asserted on every engine.
+  const heldKeys = [...new Set((await e.listFenceHoldRows([SRC], [FACT_FENCE_KIND])).map(r => r.owner_key))].sort();
+  expect(heldKeys).toEqual(['g/deleted-unproven', 'g/live'].map(fenceOwnerKey));
+  return { heldKeys, live: (out.live as { reason?: string }).reason, unproven: (out.unproven as { reason?: string }).reason, deleted: out.deleted, holds };
 }));
 
 parityTest('held fence entries name each held page with its file flag, and leave out a purged page only when asked', {
@@ -138,6 +142,10 @@ parityTest('held fence entries name each held page with its file flag, and leave
   expect(out.oneSlug).toEqual(['h/filed']);
   expect(out.limited).toBe(1);
   expect(out.otherSource).toEqual([]);
+  // PGLite and Postgres answer listFenceHolds with master's statement; the member is the Rust engine's read, asserted on every engine.
+  const heldKeys = (await e.listFenceHoldRows([SRC], [FACT_FENCE_KIND])).map(r => r.owner_key).sort();
+  const oneKey = (await e.listFenceHoldRows([SRC], [FACT_FENCE_KIND], fenceOwnerKey('h/filed'))).map(r => r.owner_key);
+  expect({ heldKeys, oneKey }).toEqual({ heldKeys: ['h/db-only', 'h/filed', 'h/purged'].map(fenceOwnerKey), oneKey: [fenceOwnerKey('h/filed')] });
   // The database-only page gets the no-file form of the fix; the filed page does not.
   expect(all.find(h => h.slug === 'h/db-only')!.fix).toContain('This page has no file');
   expect(all.find(h => h.slug === 'h/filed')!.fix).not.toContain('This page has no file');

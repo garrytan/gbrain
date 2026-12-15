@@ -96,6 +96,8 @@ import { isOwnedClone } from '../url-clone.ts';
 import { parseSourceConfig } from '../sources-load.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { isRuleSlug } from '../rules/record.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { activationSuppressedSql } from '../eligibility/sql.ts';
 import { withPendingFenceRows } from '../eligibility/fence-overlay.ts';
 import { isTrustTier, minTrust, type TrustTier } from '../trust/tier.ts';
 
@@ -310,7 +312,15 @@ export function unboundRefusedSentence(pages: UnfencedFactsOutcome['unbound_refu
 /** Read the unfenced active rows of one source (or every source) and group the fenceable ones per page. */
 export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: string } = {}): Promise<UnfencedFactsPlan> {
   const managed = await managedPersistenceEnabled(engine);
-  const sources = await engine.listSourceRoutingRows();
+  // PGLite and Postgres (and a stub or transaction handle) send master's three planner statements through executeRaw
+  // (test/extract-facts-fence-failure-health-8758.test.ts fails the source read; the #3683/#5495 stubs answer them); only an
+  // engine without `raw_sql` (the Rust engine) uses the typed members.
+  const typed = lacksRawSql(engine);
+  const sources: Array<{ id: string; local_path: string | null; archived?: boolean; config: unknown }> = typed
+    ? await engine.listSourceRoutingRows()
+    : await engine.executeRaw<{ id: string; local_path: string | null; archived?: boolean; config: unknown }>(
+      'SELECT id, local_path, archived, config FROM sources',
+    );
   const urlClones = new Set(managed ? [] : sources.filter(isOwnedClone).map(s => s.id));
   const mirrors = new Set(managed ? [] : sources.filter(s => parseSourceConfig(s.config).mirror_read_only === true).map(s => s.id));
   const localPathById = new Map(sources.map(s => [s.id, s.local_path] as const));
@@ -321,7 +331,14 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
   };
   // #10005: every serve's maintenance sweep runs this, so the rows that can never be fenced here (no entity, no live
   // page, a skipped source) are counted on the server and only the fenceable ones are transferred.
-  const counts = await engine.countUnfencedFactGroups({ sourceId: opts.sourceId });
+  const unfenced = `row_num IS NULL AND expired_at IS NULL AND dimension IS NULL${opts.sourceId !== undefined ? ' AND source_id = $1' : ''}`;
+  const pageLive = 'EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)';
+  const counts = typed ? await engine.countUnfencedFactGroups({ sourceId: opts.sourceId }) : await engine.executeRaw<{ source_id: string; has_entity: boolean; page_exists: boolean; n: number | string }>(
+    `SELECT source_id, has_entity, page_exists, COUNT(*) AS n
+       FROM (SELECT f.source_id, f.entity_slug IS NOT NULL AS has_entity, ${pageLive} AS page_exists FROM facts f WHERE ${unfenced}) c
+      GROUP BY source_id, has_entity, page_exists`,
+    opts.sourceId !== undefined ? [opts.sourceId] : [],
+  );
   const fenceableSources = new Set<string>();
   for (const count of counts) {
     const n = Number(count.n);
@@ -336,7 +353,17 @@ export async function planUnfencedFacts(engine: BrainEngine, opts: { sourceId?: 
     if (!count.page_exists) { outcome.skipped_no_page += n; continue; }
     fenceableSources.add(count.source_id);
   }
-  const rows = fenceableSources.size === 0 ? [] : await engine.listUnfencedFactRows({ fenceableSourceIds: [...fenceableSources] });
+  const rows = fenceableSources.size === 0 ? [] : typed ? await engine.listUnfencedFactRows({ fenceableSourceIds: [...fenceableSources] }) : await engine.executeRaw<UnfencedFactRow>(
+    `SELECT id, source_id, entity_slug, fact, kind, visibility, notability,
+            context, valid_from, valid_until, source, confidence,
+            claim_metric, claim_value, claim_unit, claim_period, attributed_to,
+            trust_tier, ${activationSuppressedSql('facts', 'f')} AS flagged, TRUE AS page_exists
+       FROM facts f
+      WHERE row_num IS NULL AND expired_at IS NULL AND dimension IS NULL
+        AND source_id = ANY($1::text[]) AND entity_slug IS NOT NULL AND ${pageLive}
+      ORDER BY source_id, entity_slug, id`,
+    [[...fenceableSources]],
+  );
   const groups = new Map<string, UnfencedFactRow[]>();
   for (const row of rows) {
     if (isRuleSlug(row.entity_slug)) { outcome.skipped_rule_page += 1; continue; }
