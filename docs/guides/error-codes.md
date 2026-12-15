@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1008 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1010 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -175,6 +175,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="engine_degraded"></a>[`engine_degraded`](../reference/error-codes-catalog.md#engine_degraded) | unavailable | 1 | The brain database was unreachable (the engine is in degraded mode), so background work such as unattended upkeep skipped this run. |
 | <a id="entity_types_unavailable"></a>[`entity_types_unavailable`](../reference/error-codes-catalog.md#entity_types_unavailable) | unavailable | 1 | A schema pack in scope did not load, so the entity page types are unknown; onboarding's entity_link_coverage and timeline_coverage warn instead of grading the old hardcoded type list. |
 | <a id="eval_suite_unwired"></a>[`eval_suite_unwired`](../reference/error-codes-catalog.md#eval_suite_unwired) | caller | 1 | `gbrain eval run-all` was asked for a suite it does not run in-process (longmemeval or replay); nothing ran. |
+| <a id="experience_shard_corrupt"></a>[`experience_shard_corrupt`](../reference/error-codes-catalog.md#experience_shard_corrupt) | server | 1 | An experience vault shard failed streaming decompression, checksum verification, or schema validation (for example exceeding the 64 MiB or 100:1 zstd guard) and was refused. |
 | <a id="explicit_tasks_conflict"></a>[`explicit_tasks_conflict`](../reference/error-codes-catalog.md#explicit_tasks_conflict) | caller | 1 | SkillOpt was given explicit task lists and a benchmark file; it takes one or the other. |
 | <a id="export_limit"></a>[`export_limit`](../reference/error-codes-catalog.md#export_limit) | caller | 1 | This migration is bounded to 5,000 active pages per source; split or use a reviewed bulk export. |
 | <a id="extract_write_lost"></a>[`extract_write_lost`](../reference/error-codes-catalog.md#extract_write_lost) | retryable | 1 | A link or timeline write lost during extraction (after the engine's own retries) left its pages unstamped, so they stay due; pages whose writes landed were stamped. |
@@ -369,6 +370,7 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="split_bad_ratio"></a>[`split_bad_ratio`](../reference/error-codes-catalog.md#split_bad_ratio) | caller | 1 | Split bad ratio. |
 | <a id="split_unparseable"></a>[`split_unparseable`](../reference/error-codes-catalog.md#split_unparseable) | caller | 1 | Split unparseable. |
 | <a id="storage_error"></a>[`storage_error`](../reference/error-codes-catalog.md#storage_error) | server | 1 | Reading or writing durable storage failed. |
+| <a id="storage_not_private"></a>[`storage_not_private`](../reference/error-codes-catalog.md#storage_not_private) | host_only | 1 | Private local storage refused a base path that is world-writable, under /tmp, symlinked, owned by another user, or cannot enforce private permissions; nothing was written. |
 | <a id="svg_active_content"></a>[`svg_active_content`](../reference/error-codes-catalog.md#svg_active_content) | caller | 1 | The SVG guard refused an SVG containing active or unsafe constructs (DOCTYPE/ENTITY declarations, scripts, event handlers, animations, external references, or disallowed elements), so nothing was written. |
 | <a id="sync_admission_restricted"></a>[`sync_admission_restricted`](../reference/error-codes-catalog.md#sync_admission_restricted) | host_only | 1 | `sync.admission` is not `normal`, so managed sync admits less than it classifies: `imports_only` admits no deletes and no keep_db writes (they wait as `paused_deletes` and `paused_keep_db`), and `classify_only` writes and stamps nothing. |
 | <a id="sync_cursor_replaced"></a>[`sync_cursor_replaced`](../reference/error-codes-catalog.md#sync_cursor_replaced) | caller | 1 | Another sync run of the source replaced the managed-sync cursor before this checkpoint published, so the checkpoint had nothing left to publish. |
