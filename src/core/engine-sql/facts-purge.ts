@@ -65,7 +65,7 @@ export async function planFactPurgeIds(raw: EngineRawRead, sourceId: string, vis
   const { text, params } = renderFragment(sqlFragment`SELECT id FROM facts WHERE source_id=${sourceId} AND visibility=${visibility}
     AND gbrain_fact_fingerprint(fact)=${factHash} AND (${subject}::text='*' OR entity_slug=${subject}::text OR ${trustedSql(unbackedEntitySql('facts'))})
     AND NOT ${trustedSql(outcomeMarkerSql('facts'))} ORDER BY id`);
-  return raw<{ id: number }>(text, params);
+  return (await raw<{ id: number | string | bigint }>(text, params)).map(r => ({ id: Number(r.id) }));
 }
 
 export interface FactsReconcileBacklogRows { rows: Array<{ source_id: string; slug: string; invalid: boolean }>; segmented: number }

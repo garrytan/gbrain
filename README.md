@@ -2,6 +2,8 @@
 
 **GBrain gives your AI agents shared, cited memory over plain Markdown.** Save a decision in Claude Code and retrieve it in Codex, Cursor, or ChatGPT over MCP or the CLI.
 
+> **When a decision changes, can your agent find the correction?** In our [2,160-trial synthetic benchmark](https://github.com/garrytan/gbrain-evals/blob/cd05f6734fbc660307729f6b9e31c799287a9583/docs/benchmarks/2026-12-14-learn-scale-v2.md), on the 36-task evaluation over 100,000 synthetic records, each of three models scored **18 of 36 (50.0%)** with keyword search. Marking outdated records and following citations to corrections in an isolated retrieval harness raised each model to **34 of 36 (94.4%, +44.4 percentage points)**. We tested a research prototype harness, not a released version of GBrain.
+
 **Every time AI gets smarter, your entire past should become more useful.**
 
 A research paper you saved three years ago. An experiment that failed. A conversation you had with a customer before you understood what they were asking for. Good retrieval gives the latest models access to knowledge you’ve spent a lifetime accumulating.
