@@ -152,12 +152,14 @@ export async function livePageIdsAt(exec: LegacyUnscopedRead, refs: Array<{ slug
   return found.map(r => Number(r.id));
 }
 
-/** The pages among `fromIds` with a ranking link to a page in `toIds`. */
-export async function pagesLinkingTo(exec: LegacyUnscopedRead, fromIds: number[], toIds: number[]): Promise<number[]> {
+/** The pages among `fromIds` with a ranking link to a page in `toIds`. Under a policy, both endpoints and the link's origin page must satisfy it. */
+export async function pagesLinkingTo(exec: LegacyUnscopedRead, fromIds: number[], toIds: number[], policy?: PageReadPolicy): Promise<number[]> {
+  const visible = (alias: keyof typeof POLICY_ALIASES) => policy
+    ? readFilter(alias, policy, true) : trustedSql(rederiveHiddenSql('pages', POLICY_ALIASES[alias]));
   const found = await rows<{ id: number }>(exec, sqlFragment`SELECT DISTINCT l.from_page_id AS id FROM links l
-       JOIN pages pf ON pf.id = l.from_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'pf'))}
-       JOIN pages pt ON pt.id = l.to_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'pt'))}
-       WHERE (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id=l.origin_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'o'))}))
+       JOIN pages pf ON pf.id = l.from_page_id AND ${visible('pf')}
+       JOIN pages pt ON pt.id = l.to_page_id AND ${visible('pt')}
+       WHERE (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages origin WHERE origin.id = l.origin_page_id AND ${visible('origin')}))
          AND l.from_page_id = ANY(${fromIds}::int[]) AND l.to_page_id = ANY(${toIds}::int[]) AND ${trustedSql(rankingLinkSql('l'))}`);
   return found.map(r => Number(r.id));
 }

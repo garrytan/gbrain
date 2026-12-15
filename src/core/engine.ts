@@ -1611,7 +1611,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** Ids of the live pages at the given (source id, slug) refs. */
   livePageIdsAt(refs: Array<{ slug: string; source_id: string }>): Promise<number[]>;
   /** The pages among `fromIds` with a ranking link to a page in `toIds`. */
-  pagesLinkingTo(fromIds: number[], toIds: number[]): Promise<number[]>;
+  pagesLinkingTo(fromIds: number[], toIds: number[], policy?: PageReadPolicy): Promise<number[]>;
   /** One brain-wide MCP onboarding count (SQL in engine-sql/health.ts). */
   countOnboardSignal(signal: OnboardSignal, entityTypes: EntityTypeFilter, opts?: { signal?: AbortSignal }): Promise<number>;
   /** The stored link rows and origin page bodies behind returned link contexts, for a world-only caller (eligibility/fence-overlay.ts worldLinkContexts). */

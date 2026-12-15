@@ -37,7 +37,7 @@ import { isTrustTier, type TrustTier } from '../trust/tier.ts';
 import { hasCJK } from '../cjk.ts';
 import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
-import { resolveDateBoundary, resolveSearchDateBounds } from './date-bounds.ts';
+import { isRelativeDateDuration, resolveDateBoundary, resolveSearchDateBounds, type DateBounds } from './date-bounds.ts';
 import { requestSignal, withRequestSignal } from '../request-signal.ts';
 
 export type SearchMatch = 'hybrid' | 'keyword';
@@ -492,12 +492,12 @@ export function startKeywordCount(engine: BrainEngine, query: string, types: str
 }
 
 /** #9412: the `query` op's filters the count shares with its hybrid search (language, symbol kind, dates, frontmatter). */
-export function queryKeywordCountFilters(p: Record<string, unknown>, where: SearchOpts['where']): SearchOpts {
+export function queryKeywordCountFilters(p: Record<string, unknown>, where: SearchOpts['where'], resolvedBounds?: DateBounds): SearchOpts {
   return {
     ...(where ? { where } : {}),
     language: (p.lang as string) || undefined,
     symbolKind: (p.symbol_kind as string) || undefined,
-    ...resolveSearchDateBounds({ since: typeof p.since === 'string' ? p.since : undefined, until: typeof p.until === 'string' ? p.until : undefined }),
+    ...(resolvedBounds ?? resolveSearchDateBounds({ since: typeof p.since === 'string' ? p.since : undefined, until: typeof p.until === 'string' ? p.until : undefined })),
   };
 }
 
@@ -549,11 +549,17 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
   let next: Record<string, unknown> | undefined;
   if (truncated && last) {
     next = { query: queryText, match: 'keyword' };
+    const pinnedSince = isRelativeDateDuration(p.since) && opts.afterDate ? opts.afterDate : undefined;
+    const pinnedUntil = isRelativeDateDuration(p.until) && opts.beforeDate ? opts.beforeDate : undefined;
     for (const key of CARRIED_PARAMS) {
-      const value = carriedParamValue(key, p[key]);
+      const rawValue = key === 'since' && pinnedSince ? pinnedSince : key === 'until' && pinnedUntil ? pinnedUntil : p[key];
+      const value = carriedParamValue(key, rawValue);
       if (value !== undefined) next[key] = value;
     }
-    next.cursor = encodeCursor({ score: last.score, page_id: last.page_id }, start + rows.length, p, names);
+    const cursorParams = pinnedSince || pinnedUntil
+      ? { ...p, ...(pinnedSince ? { since: pinnedSince } : {}), ...(pinnedUntil ? { until: pinnedUntil } : {}) }
+      : p;
+    next.cursor = encodeCursor({ score: last.score, page_id: last.page_id }, start + rows.length, cursorParams, names);
   }
   const counted = 'unavailable' in count ? null : count;
   const degraded = counted ? undefined : keywordCountMeta(count, 0).degraded;

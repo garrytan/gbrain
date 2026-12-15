@@ -160,11 +160,13 @@ async function resolveSeedScoped(
     let r = await resolveEntitySlugWithSource(engine, sid, phrase);
     if (r?.source === 'fallback_slugify' && titleTypes.length) {
       const attendanceMetaClause = titleTypes.includes('meeting')
-        ? " OR (type = 'source' AND (lower(COALESCE(frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(slug) LIKE 'meetings/%' OR lower(slug) LIKE 'meeting/%' OR lower(slug) LIKE 'transcripts/%' OR lower(slug) LIKE 'transcript/%' OR lower(slug) LIKE 'calls/%')) OR (type = 'note' AND lower(COALESCE(frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
+        ? " OR (p.type = 'source' AND (lower(COALESCE(p.frontmatter->>'subtype','')) IN ('meeting','transcript','call') OR lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call') OR lower(p.slug) LIKE 'meetings/%' OR lower(p.slug) LIKE 'meeting/%' OR lower(p.slug) LIKE 'transcripts/%' OR lower(p.slug) LIKE 'transcript/%' OR lower(p.slug) LIKE 'calls/%')) OR (p.type = 'note' AND lower(COALESCE(p.frontmatter->>'legacy_type','')) IN ('meeting','transcript','call'))"
         : '';
+      const titledParams: unknown[] = [sid, titleTypes, phrase.trim()];
+      const titledFilter = pageReadFilter('p', { ...policy, sourceId: undefined, sourceIds: undefined }, titledParams, true);
       const titled = await engine.executeRaw<{ slug: string }>(
-        `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND (type = ANY($2::text[])${attendanceMetaClause})
-           AND lower(title) = lower($3) AND NOT ${retiredPageSql('pages')} LIMIT 2`, [sid, titleTypes, phrase.trim()]);
+        `SELECT p.slug FROM pages p WHERE p.source_id = $1 AND ${titledFilter} AND (p.type = ANY($2::text[])${attendanceMetaClause})
+           AND lower(p.title) = lower($3) AND NOT ${retiredPageSql('p')} LIMIT 2`, titledParams);
       if (titled.length === 1) r = { slug: titled[0].slug, source: 'exact_page' };
     }
     if (!r || r.source === 'fallback_slugify') continue;

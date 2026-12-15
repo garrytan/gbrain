@@ -10,7 +10,7 @@ import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { isIdentityEntity } from '../entities/resolve.ts';
 import { normalizeAlias } from './alias-normalize.ts';
-import { pageSatisfiesDateBounds } from './date-bounds.ts';
+import { pageSatisfiesDateBoundsExact } from './date-bounds.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
@@ -345,7 +345,7 @@ async function fetchAliasCanonical(
   // an untrusted caller can't hop into a `visibility: private` page.
   if (opts.excludePrivate && isPrivatePageForCaller(page)) return null;
   if (await isPageHiddenByRederive(engine, page)) return null;
-  if (!pageSatisfiesDateBounds(page, opts)) return null;
+  if (!(await pageSatisfiesDateBoundsExact(engine, page, opts))) return null;
   return page;
 }
 

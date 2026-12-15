@@ -101,7 +101,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/coverage-pattern.ts", "5f6739a3b5c90118efa0d447ecad4fdb6fc541b8c6eb90941fec861519b72867"],
 
-  ["store-members/coverage-scope.ts", "81548e5b27dfd3c5e13ad9cb22ad619c31d6c00b20eb03b75a99d62d891f4a5b"],
+  ["store-members/coverage-scope.ts", "49375422ab392e765e49e7d1c6267dc7a2d876624fc732fac69fd88b3749ffbd"],
 
   ["store-members/decide-proposals.ts", "b73f0b1a2ef6608170fcf9f23bceefd923a554493eb048629df973dfa0f45187"],
 
@@ -193,7 +193,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/link-evidence.ts", "8f4bcd8ce422bed63f67fd84625b6b19aa06ebed734758ff225f7c1160b05d1d"],
 
-  ["store-members/link-queries.ts", "e21ac8bf974ce5c897ea19671e1b6d25224109e9549cde7a9393dc5b5a60ed0c"],
+  ["store-members/link-queries.ts", "16d7ceb51b27b93c6332bfc1444d4405734b41ffe6797967ff6e7e130416c1e6"],
 
   ["store-members/link-temporal-producers6a.ts", "0034670cf1f1d114dc20db13c100e2d64f53e44a3c21d1b5634af2888acd9740"],
 

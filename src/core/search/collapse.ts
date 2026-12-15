@@ -38,7 +38,7 @@ import { truncateUtf8 } from '../text-safe.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { type IdentityTierOpts, isExcludedIdentity } from './alias-hop.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
-import { pageSatisfiesDateBounds } from './date-bounds.ts';
+import { pageSatisfiesDateBoundsExact } from './date-bounds.ts';
 import { sameImportedFile } from '../duplicate-import-check.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import {
@@ -203,7 +203,7 @@ async function readTarget(engine: BrainEngine, sourceId: string, slug: string, s
   try {
     const page = await engine.getPage(slug, { sourceId, excludePrivate: opts.excludePrivate });
     if (!page || (opts.excludePrivate && isPrivatePageForCaller(page)) || await isPageHiddenByRederive(engine, page)) return null;
-    if (!pageSatisfiesDateBounds(page, opts)) return 'excluded_by_date';
+    if (!(await pageSatisfiesDateBoundsExact(engine, page, opts))) return 'excluded_by_date';
     const lead = await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? sourceId, compiled_truth: await pageLeadSource(engine, page) });
     if (!lead.trim()) return null;
     return {
@@ -211,7 +211,8 @@ async function readTarget(engine: BrainEngine, sourceId: string, slug: string, s
       chunk_text: truncateUtf8(lead, INJECTED_LEAD_CHARS), chunk_source: 'compiled_truth', chunk_id: 0, chunk_index: 0,
       score, base_score: score, stale: false,
     };
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return null;
   }
 }
@@ -287,9 +288,19 @@ export async function collapseResults(
     const raw = fm ?? bodyTarget ?? (REDIRECT_TYPE.test(r.type) ? rows.map(x => x.chunk_text ?? '').join(' ').match(/\[\[[^\]]+\]\]|\[[^\]]*\]\([^)]+\)|`[^`\n\r]+`/)?.[0] : undefined);
     const written = raw ? redirectTargetSlug(raw) : null;
     if (!written || written === r.slug) continue;
-    written_.set(k, written);
-    if (r.exact_lookup === 'slug') continue;
     const target = written.includes('/') ? written : await resolveBareTarget(engine, r.source_id ?? 'default', written, pages);
+    if (r.exact_lookup === 'slug') {
+      if ((opts.beforeDate || opts.afterDate) && target && target !== r.slug) {
+        const targetKey = pageKey({ source_id: r.source_id, slug: target });
+        if (!pages.has(targetKey)) {
+          const probe = await readTarget(engine, r.source_id ?? 'default', target, r.score, opts);
+          if (probe === 'excluded_by_date') continue;
+        }
+      }
+      written_.set(k, written);
+      continue;
+    }
+    written_.set(k, written);
     if (target && target !== r.slug) targets.set(k, target);
   }
   const injected = new Map<string, SearchResult>();

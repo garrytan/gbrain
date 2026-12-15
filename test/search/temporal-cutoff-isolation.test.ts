@@ -32,7 +32,10 @@ import { operations } from '../../src/core/operations.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { allowedOpNames, type McpSurface } from '../../src/mcp/surface.ts';
 import { _resetSupersedeProbeForTests } from '../../src/core/search/hybrid.ts';
-import { resolveSearchDateBounds } from '../../src/core/search/date-bounds.ts';
+import { resolveSearchDateBounds, toEpochMicros } from '../../src/core/search/date-bounds.ts';
+import { applySlotEnds } from '../../src/core/search/slot-ends.ts';
+import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
+import { STORE_MEMBERS } from '../../src/core/rust-engine/store-members/index.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { searchCtx, seedPage } from '../helpers/keyword-paging-fixture.ts';
@@ -188,12 +191,19 @@ async function seedTemporalCorpus(engine: BrainEngine): Promise<{
        ('default', 'companies/acme-example', 'Acme Example cobaltquota limit was 100 units in 2025.', 'fact', 'user_said', 'world', '2025-10-01T00:00:00Z'::timestamptz, '2025-10-01T00:00:00Z'::timestamptz),
        ('default', 'companies/acme-example', 'Actually Acme Example cobaltquota limit is now 999 units in 2026.', 'fact', 'user_said', 'world', '2026-03-01T00:00:00Z'::timestamptz, '2026-03-01T00:00:00Z'::timestamptz)`,
   );
-  // Slotted role stint: pre-cutoff stint must NOT be ended by a post-cutoff role change when querying as of CUTOFF.
+  // Half-open [valid_from, valid_until) next-day midnight boundary: valid through CUTOFF (2026-01-01) and replaced at 2026-01-02T00:00:00Z.
+  await engine.executeRaw(
+    `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, valid_from, valid_until, created_at)
+     VALUES
+       ('default', 'companies/acme-example', 'Acme Example midnighttier quota was 42 units through 2026-01-01.', 'fact', 'user_said', 'world', '2025-05-01T00:00:00Z'::timestamptz, '2026-01-02T00:00:00Z'::timestamptz, '2025-05-01T00:00:00Z'::timestamptz),
+       ('default', 'companies/acme-example', 'Acme Example midnighttier quota became 84 units on 2026-01-02.', 'fact', 'user_said', 'world', '2026-01-02T00:00:00Z'::timestamptz, NULL, '2026-01-02T00:00:00Z'::timestamptz)`,
+  );
+  // Slotted role stint: uses CONVERSATION_FACTS_SOURCE_PREFIX + CHANGE_CUE so unbounded applySlotEnds truly ends the 2025 stint.
   await engine.executeRaw(
     `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, dimension, value, value_hash, valid_from, created_at)
      VALUES
-       ('default', 'people/alice-example', 'Alice Example role is Director of Ops.', 'fact', 'conversation:chat-1', 'world', 'role', 'Director of Ops', md5('director of ops'), '2025-05-01T00:00:00Z'::timestamptz, '2025-05-01T00:00:00Z'::timestamptz),
-       ('default', 'people/alice-example', 'Alice Example role is Chief Operating Officer.', 'fact', 'conversation:chat-2', 'world', 'role', 'Chief Operating Officer', md5('chief operating officer'), '2026-02-15T00:00:00Z'::timestamptz, '2026-02-15T00:00:00Z'::timestamptz)`,
+       ('default', 'people/alice-example', 'Alice Example role is Director of Ops.', 'fact', 'cli:extract-conversation-facts:chat-1', 'world', 'role', 'Director of Ops', md5('director of ops'), '2025-05-01T00:00:00Z'::timestamptz, '2025-05-01T00:00:00Z'::timestamptz),
+       ('default', 'people/alice-example', 'Alice Example role was promoted to Chief Operating Officer.', 'fact', 'cli:extract-conversation-facts:chat-2', 'world', 'role', 'Chief Operating Officer', md5('chief operating officer'), '2026-02-15T00:00:00Z'::timestamptz, '2026-02-15T00:00:00Z'::timestamptz)`,
   );
   await engine.executeRaw(
     `INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, valid_from, created_at, expired_at)
@@ -232,6 +242,53 @@ async function seedTemporalCorpus(engine: BrainEngine): Promise<{
     title: 'Postcut Only Meeting',
     frontmatter: { date: '2026-04-15', status: 'active' },
   });
+
+  // 10. Post-cutoff-only type for reconcileTypeFilter isolation.
+  await seedPage(engine, 'runbooks/postcut-playbook', `Playbook created strictly after cutoff for reconciletypeprobe.`, {
+    type: 'playbook',
+    title: 'Postcut Playbook',
+    frontmatter: { date: '2026-04-20', status: 'active' },
+  });
+
+  // 11. Duplicate meeting titles across cutoff for relational-recall exact-title disambiguation.
+  await seedPage(engine, 'events/summit-2025', `Annual operations review held in 2025.`, {
+    type: 'event',
+    title: 'Shared Summit',
+    frontmatter: { date: '2025-09-10', status: 'active' },
+  });
+  await seedPage(engine, 'events/summit-2026', `Annual operations review held in 2026.`, {
+    type: 'event',
+    title: 'Shared Summit',
+    frontmatter: { date: '2026-04-10', status: 'active' },
+  });
+  await engine.addLink('people/bob-example', 'events/summit-2025', 'attended 2025', 'attended', 'manual');
+  await engine.addLink('people/carol-postcut', 'events/summit-2026', 'attended 2026', 'attended', 'manual');
+
+  // 12. Generated-page demotion with a link authored by a post-cutoff origin_page_id.
+  await seedPage(engine, 'companies/zeta-corp', `Zeta Corp builds optical switches.`, {
+    type: 'company',
+    title: 'Zeta Corp',
+    frontmatter: { date: '2025-06-01', status: 'active' },
+  });
+  await seedPage(engine, 'notes/zeta-primary-pre', `Zeta Corp zetalinktoken primary field report.`, {
+    title: 'Zeta Primary Pre',
+    frontmatter: { date: '2025-06-15', status: 'active' },
+  });
+  await seedPage(engine, 'notes/zeta-dream-pre', `Zeta Corp zetalinktoken automated synthesis.`, {
+    title: 'Zeta Dream Pre',
+    frontmatter: { date: '2025-06-20', status: 'active', dream_generated: true },
+  });
+  await engine.addLink('notes/zeta-primary-pre', 'companies/zeta-corp', 'primary cites zeta', 'references', 'manual');
+  await engine.addLink('notes/zeta-dream-pre', 'companies/zeta-corp', 'post-cutoff dream link', 'references', 'manual', 'notes/origin-author-post');
+
+  // 13. Sub-millisecond (microsecond) timestamp boundary page for exact-lookup / alias-hop / SQL parity.
+  await seedPage(engine, 'notes/micro-boundary', `Microsecond boundary record microboundtoken.`, {
+    title: 'Micro Boundary',
+    frontmatter: { date: '2026-01-01', status: 'active', aliases: ['MicroBoundaryAlias'] },
+  });
+  await engine.executeRaw(
+    `UPDATE pages SET effective_date = '2026-01-01T12:00:00.000500Z'::timestamptz WHERE source_id = 'default' AND slug = 'notes/micro-boundary'`,
+  );
 
   const ids = await engine.executeRaw<{ id: number; slug: string }>(
     `SELECT id, slug FROM pages WHERE source_id = 'default' AND slug = ANY($1::text[])`,
@@ -385,7 +442,26 @@ for (const kind of testBackends()) {
         expect(f.corrected_by).toBeUndefined();
       }
 
-      // Post-cutoff slot-end transition must NOT end/hide pre-cutoff active role fact
+      // Half-open [valid_from, valid_until) next-day midnight boundary: fact valid through CUTOFF stays active.
+      const midnightEntityCtx = searchCtx(engine, false);
+      await queryOp.handler(midnightEntityCtx, { query: 'Acme Example midnighttier quota', until: CUTOFF });
+      const midnightEntityFacts = ((midnightEntityCtx.captured.retrieval ?? {}) as { saved_facts?: Array<{ fact: string }> }).saved_facts ?? [];
+      expect(midnightEntityFacts.some(f => f.fact.includes('42 units through 2026-01-01'))).toBe(true);
+      expect(midnightEntityFacts.some(f => f.fact.includes('84 units on 2026-01-02'))).toBe(false);
+      // Also verify matchingSavedFacts (non-entity query without entity name).
+      const midnightMatchCtx = searchCtx(engine, false);
+      await queryOp.handler(midnightMatchCtx, { query: 'midnighttier quota units', until: CUTOFF });
+      const midnightMatchFacts = ((midnightMatchCtx.captured.retrieval ?? {}) as { saved_facts?: Array<{ fact: string }> }).saved_facts ?? [];
+      expect(midnightMatchFacts.some(f => f.fact.includes('42 units through 2026-01-01'))).toBe(true);
+      expect(midnightMatchFacts.some(f => f.fact.includes('84 units on 2026-01-02'))).toBe(false);
+
+      // Post-cutoff slot-end transition: unbounded positive control drops 'Director of Ops' via applySlotEnds, while until=CUTOFF keeps it.
+      const unboundedSlotCtx = searchCtx(engine, false);
+      await searchOp.handler(unboundedSlotCtx, { query: 'Alice Example role' });
+      const unboundedSlotFacts = ((unboundedSlotCtx.captured.retrieval ?? {}) as { saved_facts?: Array<{ fact: string }> }).saved_facts ?? [];
+      expect(unboundedSlotFacts.some(f => f.fact.includes('Chief Operating Officer'))).toBe(true);
+      expect(unboundedSlotFacts.some(f => f.fact.includes('Director of Ops'))).toBe(false);
+
       const slotCtx = searchCtx(engine, false);
       await queryOp.handler(slotCtx, { query: 'Alice Example role', until: CUTOFF });
       const slotFacts = ((slotCtx.captured.retrieval ?? {}) as { saved_facts?: Array<{ fact: string }> }).saved_facts ?? [];
@@ -472,11 +548,136 @@ for (const kind of testBackends()) {
         expect(badRes.isError).toBe(true);
       }
 
-      // Invalid until on search fails closed explicitly.
-      await expect(searchOp.handler(searchCtx(engine, false), { query: TOKEN, until: '2026-02-30' })).rejects.toThrow(/Invalid until/);
+      // Invalid and non-string since/until fail closed with structured invalid_params (never silently ignored).
+      await expect(searchOp.handler(searchCtx(engine, false), { query: TOKEN, until: '2026-02-30' })).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(searchOp.handler(searchCtx(engine, false), { query: TOKEN, until: 20260101 })).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(queryOp.handler(searchCtx(engine, false), { query: TOKEN, since: { bad: true } })).rejects.toMatchObject({ code: 'invalid_params' });
+    });
+
+    test('Round 1 hardening: type-filter reconciliation, explain_target, exact-slug redirect_to, relational title, provenance-demotion origin, readiness, recency, microsecond boundary, and relative cursor pinning', async () => {
+      // 1. reconcileTypeFilter: post-cutoff-only type ('playbook') must be dropped under --until and excluded from available types.
+      const typeCtx = searchCtx(engine, false);
+      await queryOp.handler(typeCtx, { query: TOKEN, types: ['playbook'], until: CUTOFF });
+      const typeNotice = String(((typeCtx.captured.retrieval ?? {}) as { type_filter_notice?: string }).type_filter_notice ?? '');
+      expect(typeNotice).toContain('No pages have type playbook');
+      expect(typeNotice).not.toContain('meeting');
+
+      // 2. explain_target: post-cutoff slug returns target_not_found_or_not_visible (no existence leak).
+      for (const op of [queryOp, searchOp]) {
+        const expCtx = searchCtx(engine, false);
+        await op.handler(expCtx, { query: TOKEN, until: CUTOFF, explain_target: 'notes/ev-postcut-v3' });
+        const diag = ((expCtx.captured.retrieval ?? {}) as { explain_target?: { code?: string } }).explain_target;
+        expect(diag?.code).toBe('target_not_found_or_not_visible');
+      }
+
+      // 3. Exact-slug lookup on redirect stub pointing to post-cutoff target must NOT stamp redirect_to.
+      const exactStubRows = await queryOp.handler(searchCtx(engine, false), { query: 'notes/redirect-stub-pre', until: CUTOFF }) as Array<Record<string, unknown>>;
+      const stubRow = exactStubRows.find(r => r.slug === 'notes/redirect-stub-pre');
+      expect(stubRow).toBeDefined();
+      expect(stubRow!.redirect_to).toBeUndefined();
+
+      // 4. Relational recall exact-title disambiguation under --until ignores post-cutoff duplicate title.
+      const attRows = await queryOp.handler(searchCtx(engine, false), { query: 'who attended Shared Summit?', until: CUTOFF }) as Array<Record<string, unknown>>;
+      expect(attRows.map(r => r.slug)).toContain('people/bob-example');
+      expect(attRows.map(r => r.slug)).not.toContain('people/carol-postcut');
+
+      // 5. Provenance demotion ignores links authored by post-cutoff origin_page_id under --until (positive control without --until demotes).
+      const demoteControl = await queryOp.handler(searchCtx(engine, false), { query: 'Zeta Corp zetalinktoken' }) as Array<Record<string, unknown>>;
+      expect(demoteControl.find(r => r.slug === 'notes/zeta-dream-pre')?.generated_demotion).toBe(0.5);
+      const demoteBounded = await queryOp.handler(searchCtx(engine, false), { query: 'Zeta Corp zetalinktoken', until: CUTOFF }) as Array<Record<string, unknown>>;
+      expect(demoteBounded.find(r => r.slug === 'notes/zeta-dream-pre')?.generated_demotion).toBeUndefined();
+
+      // 6. Readiness & safe_index_pending ignore post-cutoff unsealed/pending pages under --until.
+      __resetProjectionReadinessCacheForTests();
+      await engine.executeRaw(
+        `UPDATE pages SET chunker_version = 0, text_projection_revision = NULL WHERE source_id = 'default' AND slug = 'notes/postcut-only'`,
+      );
+      try {
+        const readCtx = searchCtx(engine, true);
+        await queryOp.handler(readCtx, { query: TOKEN, until: CUTOFF });
+        const retMeta = (readCtx.captured.retrieval ?? {}) as { degraded?: Array<{ stage?: string }>; projection_readiness?: { status?: string } };
+        const stages = (retMeta.degraded ?? []).map(d => d.stage);
+        expect(stages).not.toContain('safe_index_pending');
+        expect(stages).not.toContain('projection_pending');
+        expect(retMeta.projection_readiness?.status).not.toBe('projection_pending');
+      } finally {
+        await engine.executeRaw(
+          `UPDATE pages SET chunker_version = 999, text_projection_revision = knowledge_revision WHERE source_id = 'default' AND slug = 'notes/postcut-only'`,
+        );
+        __resetProjectionReadinessCacheForTests();
+      }
+
+      // 7. Multi-page recency_boost anchored at CUTOFF (not wall-clock Date.now()): v2 (61d before cutoff) gets a strong boost > v1 (214d before cutoff).
+      const recRows = await queryOp.handler(searchCtx(engine, false), { query: TOKEN, until: CUTOFF, recency: 'on', explain: true }) as Array<Record<string, unknown>>;
+      const recV2 = recRows.find(r => r.slug === 'notes/ev-cf-v2') as { score_details?: { boosts?: { recency?: { factor?: number } } } } | undefined;
+      const recV1 = recRows.find(r => r.slug === 'notes/ev-cf-v1') as { score_details?: { boosts?: { recency?: { factor?: number } } } } | undefined;
+      expect(recV2?.score_details?.boosts?.recency?.factor).toBeGreaterThan(1.05);
+      expect(recV2!.score_details!.boosts!.recency!.factor!).toBeGreaterThan(recV1?.score_details?.boosts?.recency?.factor ?? 1);
+
+      // 8. Inclusive ISO timestamp + sub-millisecond (microsecond) boundary parity across SQL arms, exact-lookup, and alias-hop.
+      const beforeMicroSlug = await queryOp.handler(searchCtx(engine, false), { query: 'notes/micro-boundary', until: '2026-01-01T12:00:00.000000Z' }) as Array<Record<string, unknown>>;
+      expect(beforeMicroSlug.map(r => r.slug)).not.toContain('notes/micro-boundary');
+      const beforeMicroAlias = await queryOp.handler(searchCtx(engine, false), { query: 'MicroBoundaryAlias', until: '2026-01-01T12:00:00.000000Z' }) as Array<Record<string, unknown>>;
+      expect(beforeMicroAlias.map(r => r.slug)).not.toContain('notes/micro-boundary');
+      const atMicroSlug = await queryOp.handler(searchCtx(engine, false), { query: 'notes/micro-boundary', until: '2026-01-01T12:00:00.000500Z' }) as Array<Record<string, unknown>>;
+      expect(atMicroSlug.map(r => r.slug)).toContain('notes/micro-boundary');
+      const atMicroText = await queryOp.handler(searchCtx(engine, false), { query: 'microboundtoken', until: '2026-01-01T12:00:00.000500Z' }) as Array<Record<string, unknown>>;
+      expect(atMicroText.map(r => r.slug)).toContain('notes/micro-boundary');
+
+      // 9. Relative-date keyword paging pins resolved ISO timestamp in next & cursor (prevents Date.now() cursor drift).
+      const relPage1 = await dispatchToolCall(engine, 'search', { query: TOKEN, match: 'keyword', limit: 1, since: '5000d', until: '1d', fields: 'full' }, mcpOpts('full'));
+      const relRows1 = parseMcpRows(relPage1);
+      expect(relRows1).toHaveLength(1);
+      const relNext = ((relPage1._meta as { retrieval?: { next?: Record<string, unknown> } } | undefined)?.retrieval)?.next;
+      expect(relNext).toBeDefined();
+      expect(String(relNext!.since)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect(String(relNext!.until)).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      const relPage2 = await dispatchToolCall(engine, 'search', relNext!, mcpOpts('full'));
+      expect(parseMcpRows(relPage2)).toHaveLength(1);
+      // Replacing the pinned ISO timestamp with raw relative duration must fail closed with cursor mismatch.
+      const unpinned = { ...relNext!, until: '1d' };
+      expect((await dispatchToolCall(engine, 'search', unpinned, mcpOpts('full'))).isError).toBe(true);
     });
   });
 }
+
+describe('date-bounds & Rust store-member temporal fail-closed contracts', () => {
+  test('toEpochMicros parses 2-digit Postgres timezone offsets and preserves microsecond precision', () => {
+    expect(toEpochMicros('2026-04-01 00:00:00+00')).toBe(toEpochMicros('2026-04-01T00:00:00Z'));
+    expect(toEpochMicros('2026-04-01 00:00:00-05')).toBe(toEpochMicros('2026-04-01T05:00:00Z'));
+    expect(toEpochMicros('2026-04-01 00:00:00.000500+00')).toBe(toEpochMicros('2026-04-01T00:00:00Z')! + 500n);
+  });
+
+  test('applySlotEnds fails closed on unparseable beforeDate', async () => {
+    const stubEngine = {
+      executeRaw: async () => [{ id: 1, source_id: 'default', entity_slug: 'people/alice-example', fact: 'Alice role is VP', dimension: 'role', value: 'VP', value_hash: 'h', valid_from: '2025-05-01T00:00:00Z', created_at: '2025-05-01T00:00:00Z' }],
+    } as unknown as BrainEngine;
+    await expect(applySlotEnds(stubEngine, { sourceId: 'default', worldOnly: false, excludePrivate: false }, [{ id: 1, source_id: 'default', entity_slug: 'people/alice-example' }], {
+      activeOnly: true,
+      beforeDate: 'not-a-valid-timestamp',
+    })).rejects.toThrow(/Invalid beforeDate cutoff/);
+  });
+
+  test('Rust store-members refuse beforeDate fail-closed with engine_capability_missing', async () => {
+    const brain = {} as never;
+    const cutoff = { beforeDate: '2026-01-02T00:00:00.000Z', beforeDateInclusive: false };
+    const checks: Array<[string, () => Promise<unknown>]> = [
+      ['getEffectiveDates', () => STORE_MEMBERS.getEffectiveDates(brain, [{ slug: 'notes/a', source_id: 'default' }], cutoff)],
+      ['probePageTypes', () => STORE_MEMBERS.probePageTypes(brain, [['note']], cutoff)],
+      ['pagesLinkingTo', () => STORE_MEMBERS.pagesLinkingTo(brain, [1], [2], cutoff)],
+      ['supersedingPageSlugs', () => STORE_MEMBERS.supersedingPageSlugs(brain, [1], cutoff)],
+      ['getBacklinkCounts', () => STORE_MEMBERS.getBacklinkCounts(brain, [1], cutoff)],
+      ['getAdjacencyBoosts', () => STORE_MEMBERS.getAdjacencyBoosts(brain, [1], cutoff)],
+      ['getSalienceScores', () => STORE_MEMBERS.getSalienceScores(brain, [{ slug: 'notes/a', source_id: 'default' }], cutoff)],
+      ['resolveAliases', () => STORE_MEMBERS.resolveAliases(brain, ['acme'], cutoff)],
+      ['readProjectionReadiness', () => STORE_MEMBERS.readProjectionReadiness(brain, cutoff)],
+      ['probeTargetRows', () => STORE_MEMBERS.probeTargetRows(brain, 'notes/a', cutoff)],
+    ];
+    for (const [name, fn] of checks) {
+      await expect(fn(), `Rust store-member ${name} must fail closed on beforeDate`).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    }
+  });
+});
 
 for (const kind of testBackends()) {
   describe(`CLI subprocess parity (${kind}): gbrain query --until and gbrain search --until`, () => {

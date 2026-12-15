@@ -42,7 +42,7 @@
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { hasReadPolicy } from './read-policy-sql.ts';
-import { pageSatisfiesDateBounds } from './date-bounds.ts';
+import { pageSatisfiesDateBoundsExact } from './date-bounds.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageReadPolicy, DegradedStageEntry } from '../types.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -172,7 +172,7 @@ export async function structuralExactLookup(
           }
           page = live;
         }
-        if (!page || !pageSatisfiesDateBounds(page, opts)) continue;
+        if (!page || !(await pageSatisfiesDateBoundsExact(engine, page, opts))) continue;
         const beforeHits = hits.length;
         push({
           page_id: page.id,
@@ -189,7 +189,8 @@ export async function structuralExactLookup(
           exact_lookup: 'slug',
         } as SearchResult);
         if (hits.length > beforeHits) slugHits++;
-      } catch {
+      } catch (err) {
+        rethrowCapabilityRefusal(err);
         // fail-open: slug probe error → no tier hit from this scope
       }
     }

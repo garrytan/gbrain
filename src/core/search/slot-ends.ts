@@ -20,6 +20,12 @@ import { cutoffTimestampMs, toEpochMicros } from './date-bounds.ts';
  */
 export async function applySlotEnds<T extends { id: number; source_id: string; entity_slug: string | null; valid_until?: Date | string | null; dimension?: string | null }>(
   engine: BrainEngine, scope: FactPoolScope, rows: T[], opts: { activeOnly: boolean; requireComplete?: boolean; entities?: ReadonlyArray<{ source_id: string; slugs: readonly string[] }>; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<T[]> {
+  const hasCutoff = Boolean(opts.beforeDate);
+  const beforeUs = opts.beforeDate ? toEpochMicros(opts.beforeDate) : null;
+  const cutoffMs = hasCutoff ? cutoffTimestampMs(opts) : undefined;
+  if (hasCutoff && (beforeUs === null || cutoffMs === undefined)) {
+    throw new Error(`Invalid beforeDate cutoff "${opts.beforeDate}"`);
+  }
   if (lacksRawSql(engine)) return rows;
   const key = (source: string, slug: string) => source + '\u0000' + slug;
   const keyed = new Map<string, { source_id: string; entity_slug: string }>();
@@ -98,7 +104,6 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
       unslottedRows = [];
     }
   }
-  const beforeUs = opts.beforeDate ? toEpochMicros(opts.beforeDate) : null;
   const withinCutoff = (r: { valid_from?: Date | string | null; created_at?: Date | string | null }) => {
     if (beforeUs === null) return true;
     const raw = r.valid_from ?? r.created_at;
@@ -114,7 +119,6 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
     visibleUnslottedRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
   );
   if (!ends.size) return rows;
-  const cutoffMs = cutoffTimestampMs(opts);
   const now = cutoffMs !== undefined ? Math.min(Date.now(), cutoffMs) : Date.now();
   return rows.flatMap(r => {
     const end = r.valid_until ? undefined : ends.get(Number(r.id));

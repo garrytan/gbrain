@@ -22,7 +22,7 @@ import { pageReadFilter } from '../search/read-policy-sql.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { OperationContext } from './contract.ts';
 
-type SourceScope = { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier };
+type SourceScope = { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier; beforeDate?: string; beforeDateInclusive?: boolean };
 
 export async function reconcileTypeFilter(ctx: OperationContext, scope: SourceScope, excludePrivate: boolean,
   types: string[] | undefined): Promise<{ types: string[] | undefined; notice?: string }> {

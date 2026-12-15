@@ -78,7 +78,10 @@ export async function applyGeneratedDemotion(engine: BrainEngine, list: SearchRe
     if (!entity) return;
     const targetIds = await engine.livePageIdsAt(entity.pages);
     if (!targetIds.length) return;
-    const linking = new Set(await engine.pagesLinkingTo(ids, targetIds));
+    const linkPolicy = scope.beforeDate
+      ? { beforeDate: scope.beforeDate, beforeDateInclusive: scope.beforeDateInclusive, ...(scope.excludePrivate ? { excludePrivate: true } : {}) }
+      : undefined;
+    const linking = new Set(await engine.pagesLinkingTo(ids, targetIds, linkPolicy));
     const primaryPresent = list.some(r => !generatedIds.has(r.page_id) && (targetIds.includes(r.page_id) || linking.has(r.page_id)));
     if (!primaryPresent) return;
     for (const r of list) {

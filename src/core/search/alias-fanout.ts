@@ -25,6 +25,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { normalizeAlias } from './alias-normalize.ts';
 import { ALIAS_ORIGIN_RANK, titleName, type AliasOrigin } from '../mentions/aliases.ts';
@@ -116,7 +117,7 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
   const titleRead = (async () => {
     const policy = await readMentionPolicy(engine);
     const types = [...new Set((await Promise.all(sources.map(async s => linkableTypesFor(await loadSourcePack(engine, s), policy)))).flat())];
-    return engine.findPagesByTitles(norms, sources, types, { excludePrivate: scope.excludePrivate }).catch(() => []);
+    return engine.findPagesByTitles(norms, sources, types, { excludePrivate: scope.excludePrivate }).catch((err) => { rethrowCapabilityRefusal(err); return []; });
   })();
   // The title read's rejection must never go unhandled: when another leg of the
   // Promise.all below throws before the array is built (a caller without a
@@ -126,14 +127,16 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
   // silent-read-ok: an unhandled-rejection guard only; the Promise.all below awaits this read and propagates every real failure.
   titleRead.catch(() => {});
   const [aliasHits, titleRows, caseRows] = await Promise.all([
-    engine.resolveAliases(norms, scope).catch(() => new Map<string, Array<{ slug: string; source_id: string }>>()),
+    engine.resolveAliases(norms, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Map<string, Array<{ slug: string; source_id: string }>>(); }),
     titleRead,
-    engine.resolveCaseSensitiveAliases(norms, sources).catch(() => []),
+    engine.resolveCaseSensitiveAliases(norms, sources).catch((err) => { rethrowCapabilityRefusal(err); return []; }),
   ]);
   const allRefs = scope.beforeDate
     ? [...titleRows.map(r => ({ slug: r.slug, source_id: r.source_id })), ...[...aliasHits.values()].flat()]
     : [];
-  const allowedByCutoff = scope.beforeDate ? await filterRefsByCutoff(engine, allRefs, scope).catch(() => new Set<string>()) : null;
+  const allowedByCutoff = scope.beforeDate
+    ? await filterRefsByCutoff(engine, allRefs, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); })
+    : null;
   const withinCutoff = (r: { slug: string; source_id: string }) => !allowedByCutoff || allowedByCutoff.has(`${r.source_id}\0${r.slug}`);
   const covered = new Set<number>();
   for (const g of grams) {
@@ -174,7 +177,7 @@ async function namesOf(engine: BrainEngine, pages: Array<{ slug: string; source_
   }
   let refs = [...all.values()];
   if (scope.beforeDate && refs.length > 0) {
-    const allowed = await filterRefsByCutoff(engine, refs, scope).catch(() => new Set<string>());
+    const allowed = await filterRefsByCutoff(engine, refs, scope).catch((err) => { rethrowCapabilityRefusal(err); return new Set<string>(); });
     if (allowed) refs = refs.filter(r => allowed.has(`${r.source_id}\0${r.slug}`));
   }
   if (refs.length === 0) return [];

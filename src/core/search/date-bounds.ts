@@ -1,10 +1,34 @@
+import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { opError } from '../ops/contract.ts';
 import type { SearchOpts } from '../types.ts';
+
+const RELATIVE_DURATION_RE = /^(\d+)\s*([dwmy])$/i;
+const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d{1,9}))?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i;
+
+function normalizeTzOffset(tz?: string): string {
+  if (!tz || tz.toUpperCase() === 'Z') return 'Z';
+  if (tz.includes(':')) return tz;
+  if (tz.length === 3) return `${tz}:00`;
+  return `${tz.slice(0, 3)}:${tz.slice(3)}`;
+}
+
+export function isRelativeDateDuration(raw: unknown): boolean {
+  return typeof raw === 'string' && RELATIVE_DURATION_RE.test(raw.trim());
+}
 
 export function resolveDateBoundary(raw: string | undefined, boundary: 'since' | 'until'): string | undefined {
   if (raw === undefined || raw === null) return undefined;
-  const s = String(raw).trim();
+  if (typeof raw !== 'string') {
+    throw opError(
+      'invalid_params',
+      `Invalid ${boundary} value ${JSON.stringify(raw)} — expected ISO-8601 (YYYY-MM-DD or timestamp) or a relative duration like '7d', '2w', '1y'.`,
+      `Pass ${boundary} as a string like '2026-01-01' or '7d'.`,
+    );
+  }
+  const s = raw.trim();
   if (!s) return undefined;
-  const rel = /^(\d+)\s*([dwmy])$/i.exec(s);
+  const rel = RELATIVE_DURATION_RE.exec(s);
   if (rel) {
     const n = parseInt(rel[1], 10);
     const unit = rel[2].toLowerCase();
@@ -13,25 +37,38 @@ export function resolveDateBoundary(raw: string | undefined, boundary: 'since' |
   }
   // Only ISO-8601 is accepted: Date.parse also reads strings such as "May 5"
   // (Bun: 2001-05-05) that the database cast then rejects.
-  const iso = /^(\d{4}-\d{2}-\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}(?::?\d{2})?)?)?$/i.exec(s);
+  const iso = ISO_TS_RE.exec(s);
   if (!iso) {
-    throw new Error(`Invalid ${boundary} value "${s}" — expected ISO-8601 (YYYY-MM-DD or timestamp) or a relative duration like '7d', '2w', '1y'.`);
+    throw opError(
+      'invalid_params',
+      `Invalid ${boundary} value "${s}" — expected ISO-8601 (YYYY-MM-DD or timestamp) or a relative duration like '7d', '2w', '1y'.`,
+      `Pass ${boundary} as an ISO-8601 date/timestamp or relative duration like '7d'.`,
+    );
   }
   const date = iso[1];
   const day = new Date(`${date}T00:00:00Z`);
   if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== date || date.startsWith('0000-')) {
-    throw new Error(`Invalid ${boundary} date: expected a real calendar date.`);
+    throw opError(
+      'invalid_params',
+      `Invalid ${boundary} date: expected a real calendar date.`,
+      `Pass a real calendar date for ${boundary} (YYYY-MM-DD).`,
+    );
   }
   if (s === date) return boundary === 'until' ? `${date}T23:59:59.999Z` : date;
-  if (!Number.isFinite(Date.parse(s.replace(' ', 'T')))) {
-    throw new Error(`Invalid ${boundary} value "${s}" — expected ISO-8601 (YYYY-MM-DD or timestamp) or a relative duration like '7d', '2w', '1y'.`);
+  const normalized = `${date}T${iso[2]}${iso[3] ? `.${iso[3].slice(0, 3)}` : ''}${iso[4] ? normalizeTzOffset(iso[4]) : 'Z'}`;
+  if (!Number.isFinite(Date.parse(normalized))) {
+    throw opError(
+      'invalid_params',
+      `Invalid ${boundary} value "${s}" — expected ISO-8601 (YYYY-MM-DD or timestamp) or a relative duration like '7d', '2w', '1y'.`,
+      `Pass ${boundary} as an ISO-8601 date/timestamp or relative duration like '7d'.`,
+    );
   }
   return s;
 }
 
 export function resolveSearchDateBounds(opts?: SearchOpts): Pick<SearchOpts, 'afterDate' | 'beforeDate' | 'afterDateInclusive' | 'beforeDateInclusive'> {
   let afterDate = resolveDateBoundary(opts?.since ?? opts?.afterDate, 'since');
-  const sinceDay = opts?.since?.trim();
+  const sinceDay = typeof opts?.since === 'string' ? opts.since.trim() : undefined;
   if (sinceDay && /^\d{4}-\d{2}-\d{2}$/.test(sinceDay)) {
     // Match the UTC calendar-day upper bound. A bare date is cast in the
     // database session's timezone, excluding early events or adding prior-day
@@ -40,7 +77,7 @@ export function resolveSearchDateBounds(opts?: SearchOpts): Pick<SearchOpts, 'af
   }
   let beforeDate = resolveDateBoundary(opts?.until ?? opts?.beforeDate, 'until');
   let beforeDateInclusive = opts?.until !== undefined ? true : opts?.beforeDateInclusive;
-  const untilDay = opts?.until?.trim();
+  const untilDay = typeof opts?.until === 'string' ? opts.until.trim() : undefined;
   if (untilDay && /^\d{4}-\d{2}-\d{2}$/.test(untilDay)) {
     const nextDay = new Date(`${untilDay}T00:00:00Z`);
     nextDay.setUTCDate(nextDay.getUTCDate() + 1);
@@ -70,10 +107,10 @@ export function toEpochMicros(value: Date | string): bigint | null {
   }
   const s = String(value).trim();
   if (!s) return null;
-  const iso = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i.exec(s);
+  const iso = ISO_TS_RE.exec(s);
   if (iso) {
     const base = iso[2]
-      ? `${iso[1]}T${iso[2]}${iso[4] ? (iso[4].toUpperCase() === 'Z' ? 'Z' : iso[4].includes(':') ? iso[4] : `${iso[4].slice(0, 3)}:${iso[4].slice(3)}`) : 'Z'}`
+      ? `${iso[1]}T${iso[2]}${normalizeTzOffset(iso[4])}`
       : `${iso[1]}T00:00:00Z`;
     const baseMs = Date.parse(base);
     if (!Number.isFinite(baseMs)) return null;
@@ -107,6 +144,70 @@ export function pageSatisfiesDateBounds(
   return true;
 }
 
+/**
+ * Exact SQL microsecond-parity date bound check for hydrated pages (whose JS Date fields truncate microseconds).
+ * Uses JS microsecond fast-path outside the +/-1 ms ambiguity window and queries engine.getEffectiveDates inside it.
+ */
+export async function pageSatisfiesDateBoundsExact(
+  engine: Pick<BrainEngine, 'getEffectiveDates'>,
+  page: { slug: string; source_id?: string; effective_date?: Date | string | null; updated_at?: Date | string | null; created_at?: Date | string | null },
+  bounds?: DateBounds & { excludePrivate?: boolean },
+): Promise<boolean> {
+  if (!bounds?.afterDate && !bounds?.beforeDate) return true;
+  const raw = page.effective_date ?? page.updated_at ?? page.created_at;
+  if (raw == null) return false;
+  const pageUs = toEpochMicros(raw);
+  if (pageUs === null) return false;
+  const isTruncatedDate = raw instanceof Date;
+  const sourceId = page.source_id ?? 'default';
+  const ref = [{ slug: page.slug, source_id: sourceId }];
+  const key = `${sourceId}::${page.slug}`;
+
+  if (bounds.beforeDate) {
+    const beforeUs = toEpochMicros(bounds.beforeDate);
+    if (beforeUs === null) return false;
+    if (isTruncatedDate && pageUs - beforeUs <= 1000n && beforeUs - pageUs <= 1000n && typeof engine.getEffectiveDates === 'function') {
+      try {
+        const dates = await engine.getEffectiveDates(ref, {
+          sourceId,
+          excludePrivate: bounds.excludePrivate,
+          beforeDate: bounds.beforeDate,
+          beforeDateInclusive: bounds.beforeDateInclusive,
+        });
+        if (!dates.has(key)) return false;
+      } catch (err) { // silent-read-ok: fail closed on sub-ms tie-break lookup error so an unreadable boundary never leaks a post-cutoff page
+        rethrowCapabilityRefusal(err);
+        return false;
+      }
+    } else if (bounds.beforeDateInclusive ? pageUs > beforeUs : pageUs >= beforeUs) {
+      return false;
+    }
+  }
+
+  if (bounds.afterDate) {
+    const afterUs = toEpochMicros(bounds.afterDate);
+    if (afterUs === null) return false;
+    if (isTruncatedDate && pageUs - afterUs <= 1000n && afterUs - pageUs <= 1000n && typeof engine.getEffectiveDates === 'function') {
+      try {
+        const below = await engine.getEffectiveDates(ref, {
+          sourceId,
+          excludePrivate: bounds.excludePrivate,
+          beforeDate: bounds.afterDate,
+          beforeDateInclusive: !bounds.afterDateInclusive,
+        });
+        if (below.has(key)) return false;
+      } catch (err) { // silent-read-ok: fail closed on sub-ms tie-break lookup error so an unreadable boundary never leaks a post-cutoff page
+        rethrowCapabilityRefusal(err);
+        return false;
+      }
+    } else if (bounds.afterDateInclusive ? pageUs < afterUs : pageUs <= afterUs) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 /** Effective reference timestamp (ms) for temporal cutoff computations; subtracts 1 ms for exclusive boundaries. */
 export function cutoffTimestampMs(bounds?: Pick<DateBounds, 'beforeDate' | 'beforeDateInclusive'>): number | undefined {
   if (!bounds?.beforeDate) return undefined;
@@ -130,6 +231,16 @@ export function resolveOpDateBounds(p: Record<string, unknown>): {
   dateBounds: DateBounds;
   cutoff: Pick<DateBounds, 'beforeDate' | 'beforeDateInclusive'>;
 } {
+  for (const key of ['since', 'until'] as const) {
+    const raw = p[key];
+    if (raw !== undefined && raw !== null && typeof raw !== 'string') {
+      throw opError(
+        'invalid_params',
+        `Invalid ${key} value ${JSON.stringify(raw)} — expected ISO-8601 (YYYY-MM-DD or timestamp) or a relative duration like '7d', '2w', '1y'.`,
+        `Pass ${key} as a string like '2026-01-01' or '7d'.`,
+      );
+    }
+  }
   const since = typeof p.since === 'string' ? p.since : undefined;
   const until = typeof p.until === 'string' ? p.until : undefined;
   const dateBounds = resolveSearchDateBounds({ since, until });

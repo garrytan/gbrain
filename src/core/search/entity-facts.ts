@@ -28,6 +28,7 @@ import type { FactAttribution } from '../engine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { applySlotEnds } from './slot-ends.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
 
 export const ENTITY_FACTS_CAP = 5;
@@ -58,8 +59,9 @@ async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[
     params.push(opts.beforeDate);
     const p = `$${params.length}::text::timestamptz`;
     const op = opts.beforeDateInclusive ? '<=' : '<';
+    const validUntilOp = opts.beforeDateInclusive ? '>' : '>=';
     cutoffSql = `AND COALESCE(f.valid_from, f.created_at) ${op} ${p}`;
-    validUntilSql = `(f.valid_until IS NULL OR f.valid_until > ${p})`;
+    validUntilSql = `(f.valid_until IS NULL OR f.valid_until ${validUntilOp} ${p})`;
   }
   const rows = await engine.executeRaw<EntityFact & CollapseColumns>(
     `SELECT f.id, f.fact, f.entity_slug, f.kind, f.valid_from::text AS valid_from, f.source, ${SAVED_FACT_COLLAPSE_COLUMNS}
@@ -105,7 +107,8 @@ export async function entitySavedFacts(engine: BrainEngine, entity: ResolvedEnti
       }
     }
     return out;
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return [];
   }
 }

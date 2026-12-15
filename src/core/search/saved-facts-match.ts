@@ -128,8 +128,9 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     queryParams.push(scope.beforeDate);
     const p = `$${queryParams.length}::text::timestamptz`;
     const op = scope.beforeDateInclusive ? '<=' : '<';
+    const validUntilOp = scope.beforeDateInclusive ? '>' : '>=';
     cutoffClause = `AND COALESCE(f.valid_from, f.created_at) ${op} ${p}`;
-    validUntilClause = `(f.valid_until IS NULL OR f.valid_until > ${p})`;
+    validUntilClause = `(f.valid_until IS NULL OR f.valid_until ${validUntilOp} ${p})`;
   }
   const active = `f.source_id = ANY($1::text[])
          AND f.expired_at IS NULL AND ${validUntilClause}
