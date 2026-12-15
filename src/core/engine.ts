@@ -1003,7 +1003,7 @@ export interface PageTrustRow { id: number; source_id: string; slug: string; tru
 /** `readRowTrustRows` input: a row table and the row ids to read. */
 export interface RowTrustLookup { table: 'facts' | 'takes' | 'timeline_entries'; ids: readonly number[] }
 /** One fact, take or timeline row's trust fields; `flagged` marks an activation-suppressed row, `contested` its first pending supersede proposal (`tp<id>:challenger|challenged`, never set on a timeline row). */
-export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null }
+export interface RowTrustRow { id: number; trust_tier: string; write_origin: unknown; flagged: boolean; contested: string | null; fenced?: boolean; source_markdown_slug?: string | null }
 export type { LinkPageMetadataRow } from './engine-sql/cli-reads-import-part6a.ts';
 /** One stored non-event timeline row (`listStoredTimelineRows`); `date` is `YYYY-MM-DD`. */
 export interface StoredTimelineRow { id: number; date: string; source: string; summary: string; detail: string | null }

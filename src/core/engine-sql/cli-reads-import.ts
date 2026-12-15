@@ -57,7 +57,8 @@ export async function readRowTrustRows(exec: LegacyUnscopedRead, lookup: RowTrus
     // schema is behind the guest-notes migration reads the guest flag from the config alone, as withGuestSourceSql does.
     const read = async (tableGuest: boolean): Promise<RowTrustRow[]> => {
       const { text, params } = renderFragment(sqlFragment`SELECT r.id, r.trust_tier, r.write_origin, ${trustedSql(activationSuppressedSql(table, 'r'))} AS flagged,
-        ${trustedSql(contestedRefSql(table, 'r'))} AS contested, ${trustedSql(precedenceSql({ source: 'rs', sourceId: 'r.source_id', guest: guestSqlFor(tableGuest)('rs.config', 'r.source_id'), page: 'rp' }))} AS precedence
+        ${trustedSql(contestedRefSql(table, 'r'))} AS contested, ${trustedSql(precedenceSql({ source: 'rs', sourceId: 'r.source_id', guest: guestSqlFor(tableGuest)('rs.config', 'r.source_id'), page: 'rp' }))} AS precedence,
+        (r.row_num IS NOT NULL) AS fenced, r.source_markdown_slug
         FROM facts r LEFT JOIN sources rs ON rs.id = r.source_id
         LEFT JOIN pages rp ON rp.source_id = r.source_id AND rp.slug = r.source_markdown_slug AND rp.deleted_at IS NULL WHERE r.id = ANY(${[...lookup.ids]}::bigint[])`);
       return (await exec.executeRaw<RowTrustRow>(text, params)).map(row => ({ ...row, id: Number(row.id) }));

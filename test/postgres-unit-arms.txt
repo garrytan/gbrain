@@ -202,6 +202,7 @@ test/engine-parity/c1-canonical-take-delete.test.ts
 test/engine-parity/c1-canonical-timeline-insert.test.ts
 test/engine-parity/c1-canonical-timeline.test.ts
 test/engine-parity/c1-carry-access-store.test.ts
+test/engine-parity/c1-carry-activation-trust.test.ts
 test/engine-parity/c1-carry-applied-access.test.ts
 test/engine-parity/c1-carry-caller-alias-canonicals.test.ts
 test/engine-parity/c1-carry-caller-backlink-counts.test.ts

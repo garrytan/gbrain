@@ -9293,9 +9293,11 @@
         "kind": "interface",
         "members": [
           "contested: string | null",
+          "fenced?: boolean | undefined",
           "flagged: boolean",
           "id: number",
           "precedence?: unknown",
+          "source_markdown_slug?: string | null | undefined",
           "trust_tier: string",
           "write_origin: unknown"
         ],

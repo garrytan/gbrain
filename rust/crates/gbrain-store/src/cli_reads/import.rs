@@ -119,7 +119,17 @@ pub struct RowTrustRow {
     /// A fact's class of source, or `approved` when it came from an allowed-claims page
     /// (`cli_reads/precedence.rs`); none on a take or timeline row.
     pub precedence: Option<String>,
+    /// A fact only: whether it is a row of the markdown `## Facts` fence (`row_num IS NOT NULL`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fenced: Option<bool>,
+    /// A fact only: the page slug its markdown fence row came from, JSON null when it has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_markdown_slug: Option<Value>,
 }
+
+/// A row `read_row_trust_rows` found: its id, trust, a fact's precedence, and a fact's `(fenced,
+/// source_markdown_slug)`.
+type FoundRowTrust = (u64, RowTrust, Option<String>, Option<(bool, Value)>);
 
 /// A live page with its aliases, the frontmatter fields attendance linking reads and its knowledge
 /// revision (`listLinkPageMetadata`).
@@ -362,13 +372,13 @@ impl Store {
         }
         let wanted: BTreeSet<u64> = lookup.ids.iter().copied().collect();
         let read = self.read()?;
-        let mut found: Vec<(u64, RowTrust, Option<String>)> = Vec::new();
+        let mut found: Vec<FoundRowTrust> = Vec::new();
         match table {
             "timeline_entries" if !wanted.is_empty() => {
                 let mut failure = None;
                 scan_prefix(&*read, &[keys::TIMELINE], false, &mut |_, v| {
                     match serde_json::from_slice::<TimelineRecord>(v) {
-                        Ok(r) if wanted.contains(&r.id) => found.push((r.id, r.trust, None)),
+                        Ok(r) if wanted.contains(&r.id) => found.push((r.id, r.trust, None, None)),
                         Ok(_) => {}
                         Err(e) => failure = Some(StoreError::from(e)),
                     }
@@ -377,7 +387,7 @@ impl Store {
                 if let Some(e) = failure {
                     return Err(e);
                 }
-                found.sort_by_key(|(id, _, _)| *id);
+                found.sort_by_key(|(id, _, _, _)| *id);
             }
             "facts" => {
                 for &id in &wanted {
@@ -391,14 +401,20 @@ impl Store {
                             &f.source_id,
                             f.source_markdown_slug.as_deref(),
                         )?;
-                        found.push((id, trust, Some(precedence.to_owned())));
+                        let fact = (
+                            f.row_num.is_some(),
+                            f.source_markdown_slug
+                                .clone()
+                                .map_or(Value::Null, Value::String),
+                        );
+                        found.push((id, trust, Some(precedence.to_owned()), Some(fact)));
                     }
                 }
             }
             "takes" => {
                 for &id in &wanted {
                     if let Some(t) = read_take(&*read, id)? {
-                        found.push((id, t.trust, None));
+                        found.push((id, t.trust, None, None));
                     }
                 }
             }
@@ -406,7 +422,7 @@ impl Store {
         }
         found
             .into_iter()
-            .map(|(id, trust, precedence)| {
+            .map(|(id, trust, precedence, fact)| {
                 let tier = trust.tier();
                 let contested = match (table, i64::try_from(id)) {
                     ("timeline_entries", _) | (_, Err(_)) => None,
@@ -421,6 +437,8 @@ impl Store {
                     flagged: crate::trust::activation_suppressed(&*read, table, id, tier)?,
                     contested,
                     precedence,
+                    fenced: fact.as_ref().map(|(fenced, _)| *fenced),
+                    source_markdown_slug: fact.map(|(_, slug)| slug),
                 })
             })
             .collect()
