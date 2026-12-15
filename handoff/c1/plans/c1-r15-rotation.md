@@ -120,5 +120,7 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 - Recall with a query on Rust ranks facts by relevance and reports facts_degraded, as PGLite does. Carry ops/facts.ts:438 still gates question ranking on `!lacksRawSql(ctx.engine)`; main ops/facts.ts:436 has no such gate. Red test first. DECISION past ~120 source lines or if rust/ is needed.
 
 ## Part 8 / master merge must-do (journal handler relay, ~12:00 AM PST Dec 15)
-- (a) Master is now 9646263d7e. It carries https://github.com/garrytan/gbrain/pull/11493 (fd183a15de), which rewrote the SQL in carry's part of facts/withdrawal.ts (about :205-250; +32/-22 in that file). Master + journal now conflict there. At the next master merge, carry's members must carry the #11493 SQL.
+- (a) Master is now 9646263d7e. It carries https://github.com/garrytan/gbrain/pull/11493 (fd183a15de), which rewrote the SQL in carry's part of facts/withdrawal.ts (about :205-250; +32/-22 in that file). Master + journal now conflict there. At the next master merge, carry's members must carry the SQL from https://github.com/garrytan/gbrain/pull/11493.
 - (b) Carry + journal a0b3f66058 conflict in 25 files, including owner-ipc/confirming-reads.ts. These need hand merges for the merged-tree census run.
+  - Checked at carry bbd84298c9 with `git merge-tree --write-tree --name-only HEAD a0b3f66058`: 27 files (25 at 5b5c5174bc). Row1b 689c14564d adds store-members/link-queries.ts and store-members/page-ops.ts.
+  - Resolve both by taking journal's side. Journal already serves getAdjacencyBoosts with CALLER_RECORD (`{ callerReaders: true, callerRecord: true }`) and page-ops readScope with `{ callerReaders: true }`, a superset of row1b. Local scratch S5 5a1ec6bc5d resolves them this way.
