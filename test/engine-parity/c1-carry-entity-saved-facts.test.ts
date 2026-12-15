@@ -4,8 +4,8 @@
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a search that names a person returns that person's newest saved facts in `saved_facts`, the
- *    same rows on every arm. The local CLI also reads a private fact; a remote (MCP) caller with no private-facts grant
- *    reads the world facts only. A refusal of the member is rethrown, never shown as "no facts".
+ *    same rows on every arm. The local CLI also reads a private fact and a fact saved from a private page; a remote
+ *    (MCP) caller with no private-facts grant reads neither. A refusal of the member is rethrown, never shown as "no facts".
  *  - Regression: the reader ran its own SQL text and caught every error, so on a Rust brain the refusal of that SQL
  *    left `saved_facts` empty with no sign.
  *  - Why existing coverage misses it: the c1-carry-saved-facts tests pin the word-match block (matchSavedFacts); main's
@@ -29,18 +29,23 @@ const { parityTest } = parityArms(testBackends());
 
 const ALICE = 'people/alice-example';
 const CHAT = 'meetings/chat-a';
+const DIARY = 'notes/alice-diary';
 // The fact texts share no word with the query, so only the entity read (not the word match) can return them.
 const TEA = 'Prefers green tea in the morning.';
 const BOAT = 'Owns a small sailing boat.';
 const SECRET = 'Keeps a spare key under the mat.';
+// A world fact saved from a private page: a remote caller's private-provenance rule hides it.
+const DIARY_FACT = 'Walks the dog at dawn.';
 
 async function seed(engine: BrainEngine): Promise<void> {
   await engine.putPage(ALICE, { type: 'person' as const, title: 'Alice Example', compiled_truth: 'Alice Example is a person.', timeline: '' });
   // The page the facts were saved from: a private fact reads under a grant only while its page is open.
   await engine.putPage(CHAT, { type: 'note', title: 'Chat A', compiled_truth: 'Chat notes.', timeline: '', frontmatter: {} });
-  const fact = (text: string, visibility: 'world' | 'private', row: number) => ({ fact: text, entity_slug: ALICE, visibility,
-    source: 'fixture', embedding: null, valid_from: new Date('2024-03-01T00:00:00Z'), source_markdown_slug: CHAT, row_num: row }) as never;
+  await engine.putPage(DIARY, { type: 'note', title: 'Diary', compiled_truth: 'Diary notes.', timeline: '', frontmatter: { visibility: 'private' } });
+  const fact = (text: string, visibility: 'world' | 'private', row: number, page = CHAT) => ({ fact: text, entity_slug: ALICE, visibility,
+    source: 'fixture', embedding: null, valid_from: new Date('2024-03-01T00:00:00Z'), source_markdown_slug: page, row_num: row }) as never;
   await engine.insertFacts([fact(TEA, 'world', 1), fact(BOAT, 'world', 2), fact(SECRET, 'private', 3)], { source_id: 'default' });
+  await engine.insertFacts([fact(DIARY_FACT, 'world', 1, DIARY)], { source_id: 'default' });
 }
 
 function ctxFor(engine: BrainEngine, meta: Record<string, unknown>, isRemote: boolean): OperationContext {
@@ -52,7 +57,7 @@ function ctxFor(engine: BrainEngine, meta: Record<string, unknown>, isRemote: bo
 const shown = (facts: unknown) => ((facts ?? []) as Array<{ fact: string }>).map(f => /```text\n([^\n]*)\n```/.exec(f.fact)?.[1] ?? f.fact).sort();
 
 describe('engine parity: the saved facts of the entity a search names', () => {
-  parityTest('a search that names a person shows its saved facts: the local CLI with the private one, a remote caller world only', {
+  parityTest('a search that names a person shows its saved facts: the local CLI with the private ones, a remote caller without them', {
     methods: ['putPage', 'insertFacts', 'readEntityNewestFacts'],
   }, async (engine) => {
     await seed(engine);
@@ -62,7 +67,7 @@ describe('engine parity: the saved facts of the entity a search names', () => {
       await operations.find(o => o.name === 'search')!.handler(ctxFor(engine, meta, isRemote), { query: 'Alice Example' });
       out[who] = shown((meta.retrieval as { saved_facts?: unknown } | undefined)?.saved_facts);
     }
-    expect(out).toEqual({ local: [BOAT, SECRET, TEA].sort(), remote: [BOAT, TEA].sort() });
+    expect(out).toEqual({ local: [BOAT, DIARY_FACT, SECRET, TEA].sort(), remote: [BOAT, TEA].sort() });
     return out;
   });
 
