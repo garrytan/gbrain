@@ -29,7 +29,7 @@ export const DOCTOR_PERSISTENCE_MEMBERS: readonly string[] = [
   'listGitPushHoldRows', 'listStalledCatchupRows', 'listParkedGroupRows', 'readStaleEmbeddingCounts', 'listStaleEmbeddingEffects',
   'listOrphanBindingRows', 'readPersistenceBrainIdText', 'listWorktreeIds', 'listManagedRoots', 'listUnboundSourcePages',
   'listRecentWriterVersions', 'listRecentPurgeRequests', 'listStuckWorktreeRefreshes',
-  'listSourceBindingsForMovement', 'listRunningClaimOwners', 'listOwnerBindings', 'listConsumerOwners', 'listOverwriteCandidates',
+  'listSourceBindingsForMovement', 'listHostCheckoutBindings', 'listRunningClaimOwners', 'listOwnerBindings', 'listConsumerOwners', 'listOverwriteCandidates',
   'listCallerRefusalRows', 'countCompactedCallerRefusals', 'listLocalEditAdoptions', 'listDerivationPurgeSweeps',
   'readRequestIndexStates',
 ];
@@ -224,7 +224,7 @@ const STALLED_CATCHUPS_SQL = `SELECT e.source_id,
             count(*)::int AS busy, min((e.data->>'busy_since')::timestamptz) AS since, COALESCE(max((e.data->>'busy_retries')::int), 0)::int AS retries
        FROM persistence_effects e
       WHERE e.state='queued' AND e.error_code='writer_busy' AND e.data ? 'busy_since' AND ($1::text[] IS NULL OR e.source_id=ANY($1::text[]))
-      GROUP BY e.source_id ORDER BY e.source_id COLLATE "C"`;
+      GROUP BY e.source_id ORDER BY e.source_id`;
 /** Queued writer_busy effects per source: how many waited longer than `stallMs`, how many are busy, since when, and the most retries. */
 export async function listStalledCatchupRows(raw: EngineRawRead, sourceIds: string[] | null, stallMs: number): Promise<StalledCatchupRow[]> {
   return raw<StalledCatchupRow>(STALLED_CATCHUPS_SQL, [sourceIds, stallMs]);
@@ -246,7 +246,7 @@ const PARKED_GROUPS_SQL = `WITH parked AS (
      SELECT source_id, code, former, count(DISTINCT id)::int AS effects, count(*)::int AS targets, min(rule) AS rule,
             array_agg(DISTINCT worktree_id::text) AS worktree_ids, (array_agg(DISTINCT request_id::text))[1:5] AS requests,
             (SELECT sb.worktree_id::text FROM persistence_source_bindings sb WHERE sb.source_id=parked.source_id) AS current_worktree_id
-       FROM parked GROUP BY source_id, code, former ORDER BY source_id COLLATE "C", code COLLATE "C", former COLLATE "C" NULLS FIRST`;
+       FROM parked GROUP BY source_id, code, former ORDER BY source_id, code, former NULLS FIRST`;
 /** Parked Git targets per source, error code and former binding. */
 export async function listParkedGroupRows(raw: EngineRawRead, sourceIds: string[] | null): Promise<ParkedGroupRow[]> {
   return raw<ParkedGroupRow>(PARKED_GROUPS_SQL, [sourceIds]);
@@ -377,12 +377,23 @@ export async function listStuckWorktreeRefreshes(raw: EngineRawRead, minutes: nu
 // ---- sync-movement.ts / consumer-diagnostics.ts ------------------------------------------------------------------------------------
 
 export interface MovementBindingRow { source_id: string; worktree_id: string; source_incarnation: string; owner_host_id: string | null }
-const SOURCE_BINDINGS_MOVEMENT_SQL = `SELECT b.source_id, b.worktree_id::text AS worktree_id, b.source_incarnation::text AS source_incarnation, w.owner_host_id::text AS owner_host_id
+export const SOURCE_BINDINGS_MOVEMENT_SQL = `SELECT b.source_id, b.worktree_id::text AS worktree_id, b.source_incarnation::text AS source_incarnation, w.owner_host_id::text AS owner_host_id
     FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation
-    JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE ($1::text[] IS NULL OR b.source_id=ANY($1::text[])) ORDER BY b.source_id COLLATE "C"`;
+    JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE ($1::text[] IS NULL OR b.source_id=ANY($1::text[])) ORDER BY b.source_id`;
 /** Every active source's binding with its worktree owner (of `sourceIds` when given). */
 export async function listSourceBindingsForMovement(raw: EngineRawRead, sourceIds: string[] | null): Promise<MovementBindingRow[]> {
   return raw<MovementBindingRow>(SOURCE_BINDINGS_MOVEMENT_SQL, [sourceIds]);
+}
+
+// ---- sync-pass-readers.ts ---------------------------------------------------------------------------------------------------------
+
+export interface HostCheckoutBindingRow { source_id: string; local_path: string; relative_path: string }
+export const HOST_CHECKOUT_BINDINGS_SQL = `SELECT b.source_id, h.local_path, b.relative_path
+    FROM persistence_source_bindings b JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$2::uuid
+    WHERE b.source_id=ANY($1::text[])`;
+/** Where each of the sources is checked out on host `hostId`: its worktree's path on that host and its path inside it (no row: none). */
+export async function listHostCheckoutBindings(raw: EngineRawRead, sourceIds: readonly string[], hostId: string): Promise<HostCheckoutBindingRow[]> {
+  return raw<HostCheckoutBindingRow>(HOST_CHECKOUT_BINDINGS_SQL, [[...sourceIds], hostId]);
 }
 
 export interface RunningClaimOwnerRow { source_id: string; owner: unknown; lapsed: boolean | null }

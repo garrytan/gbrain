@@ -2,7 +2,7 @@ import type { BrainEngine, ReservedConnection } from '../engine.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
-import { claimableWriteSql, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
+import { claimableWriteSql, foregroundPriorityOverride, foregroundPrioritySql, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
 import { expireDeferredWrites, overdueDeferredWorkSql } from './refresh-barrier.ts';
 import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
 import { inStoredSlugScope } from './legacy-slug-put.ts';
@@ -10,7 +10,7 @@ import { hostIdFor } from './identity.ts';
 import { executeClaimedGroup, PAGE_BATCH_GROUP_MAX, publishSingleWrite, singleWrite } from './group-publish.ts';
 import { preparationConfigView } from './config-snapshot.ts';
 import { CLAIM_LOST, DEFAULT_CLAIM_LEASE_TIMING, endLostLease, holdClaimForPublication, startClaimLease, type ClaimLeaseTiming } from './claim-lease.ts';
-import { claimOwnerProvablyDead, claimPhaseStamp, claimStateOf, claimTripleText, EXPIRED_PREPARING_CHARGE_SQL, enterClaimPhase, startClaimPhase, type ClaimPhaseClock, type WaitingOn } from './claim-phase.ts';
+import { claimOwnerProvablyDead, claimPhaseStamp, claimStateOf, claimTripleText, enterClaimPhase, startClaimPhase, type ClaimPhaseClock, type WaitingOn } from './claim-phase.ts';
 import { DEFAULT_PREPARATION_POLICY, preparationBudgetMs, preparationKind, startPreparation, type PreparationPolicy } from './preparation-budget.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
 import { acquireWorktree, getWorktreeBinding } from './ownership.ts';
@@ -43,6 +43,7 @@ import { abandonedClaimCutoff, EFFECT_OWNER_KEY_SQL, PROCESS_STARTED_AT, release
 import { readWriteSwitchSnapshot, writeSwitchOn } from './switches.ts';
 import { consumerConnectionRoute, consumerStatementEngine, poolerExposureLine } from './consumer-lane.ts';
 import { isConnectionLoss } from '../retry-matcher.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { INSPECT_OWNER_RETRY_MS } from './health.ts';
 import { lockOpenOsError } from './native-lock.ts';
 import { boundPublication, publicationLeaseMs, readPublicationCeilingMs, type PublicationBound } from './publication-deadline.ts';
@@ -379,7 +380,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     if (interval === 0) return true;
     if (Date.now() - this.housekeepingAskedAt < interval) return false;
     this.housekeepingAskedAt = Date.now();
-    const claimed = await this.phase('housekeeping_turn', signal => claimHousekeepingTurn(this.statements, this.hostId, interval, signal)).catch(() => null);
+    const claimed = await this.phase('housekeeping_turn', signal => claimHousekeepingTurn(this.engine, this.hostId, interval, signal,
+      consumerConnectionRoute(this.engine).lane === 'direct')).catch(() => null);
     this.turnClaimed ||= claimed === true;
     this.housekeepingTurn = claimed !== false;
     return this.housekeepingTurn;
@@ -393,7 +395,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     this.turnClaimed = false;
     const upkeep = [this.maintenanceWorker, this.projectionWorker, this.topologyWorker];
     this.turnDone = Promise.allSettled(upkeep).then(async () => {
-      if (!this.stopping) await completeHousekeepingTurn(this.statements, this.hostId);
+      if (!this.stopping) await completeHousekeepingTurn(this.engine, this.hostId, consumerConnectionRoute(this.engine).lane === 'direct');
     }).catch(error => this.report(error));
   }
   /**
@@ -439,6 +441,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     const excluded = [...this.activeRoots, ...this.barredRoots.keys(), ...[...this.rootRetryAfter].filter(([, at]) => at > now).map(([root]) => root)];
     for (const [id, at] of this.topologyRetryAfter) if (at <= now) this.topologyRetryAfter.delete(id);
     const retryingTopologies = [...this.topologyRetryAfter.keys()];
+    // A brain without raw SQL (Rust) answers the same probe through its typed member, which mirrors every term below.
+    if (lacksRawSql(this.engine)) return this.typedHasWork(excluded, retryingTopologies);
     // On the direct route the probe needs no reserved pool lane: the direct pool is small and keeps its connections.
     const direct = consumerConnectionRoute(this.engine).lane === 'direct';
     // #6803: inline projection rows are probed through the resident's bounded window (projection-window.ts), which this
@@ -488,6 +492,17 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       OR ${overdueDeferredWorkSql('$1')}${abandoned}
     ) AS work`, params, signal));
     // A window holding work stays put, so the tick it wakes reads the same rows.
+    advanceProjectionCursor(cursor, row?.projection_work ? null : row?.projection_last, row?.high_water);
+    return row?.work === true;
+  }
+  /** `hasWork` on a brain without raw SQL: the typed idle probe (engine-sql/persistence-idle-probe.ts) with the same inputs. */
+  private async typedHasWork(excluded: string[], retryingTopologies: string[]): Promise<boolean> {
+    const cursor = residentProjectionCursor(this.engine);
+    const cutoff = this.abandonedReleased || this.opts.oneShot?.waiting() === false ? null : abandonedClaimCutoff(this.engine);
+    const row = await this.phase('idle_probe', signal => this.engine.probeIdleWork({ hostId: this.hostId, excludedRoots: excluded,
+      publishing: publicationConcurrency(this.engine) > 0, retryingTopologies, laneRoots: [...this.laneTasks.keys()],
+      cursor: { after: { ...cursor.after }, highWater: cursor.highWater }, abandonedBefore: cutoff ? cutoff.toISOString() : null,
+      foregroundPriority: foregroundPriorityOverride(), effectsPaused: this.effectsPaused > 0 }, { signal }));
     advanceProjectionCursor(cursor, row?.projection_work ? null : row?.projection_last, row?.high_water);
     return row?.work === true;
   }
@@ -729,13 +744,8 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     for (const [root, retryAt] of this.rootRetryAfter) if (retryAt <= now) this.rootRetryAfter.delete(root);
     if (scan) {
       const excluded = [...this.activeRoots, ...this.rootRetryAfter.keys()];
-      const recovery = await this.phase('recovery_scan', signal => this.statements.executeRaw<Pick<WriteRequest, 'id' | 'source_id' | 'worktree_id' | 'state' | 'blocked_reason'>>(
-        `SELECT r.id,r.source_id,r.worktree_id,r.state,r.blocked_reason FROM persistence_requests r
-        JOIN persistence_worktrees w ON w.id=r.worktree_id
-        WHERE w.owner_host_id=$1::uuid AND r.recovery IS NOT NULL AND NOT(r.worktree_id::text=ANY($2::text[]))
-        AND NOT EXISTS (SELECT 1 FROM persistence_requests earlier WHERE earlier.worktree_id=r.worktree_id
-          AND earlier.recovery IS NOT NULL AND earlier.sequence<r.sequence)
-        ORDER BY r.updated_at,r.sequence LIMIT 16`, [this.hostId, excluded], { signal }));
+      const recovery = await this.phase('recovery_scan', signal => this.engine.listOwnerRecoveryHeads<Pick<WriteRequest, 'id' | 'source_id' | 'worktree_id' | 'state' | 'blocked_reason'>>(
+        this.hostId, excluded, { signal, direct: consumerConnectionRoute(this.engine).lane === 'direct' }));
       for (const row of recovery) {
         const root = row.worktree_id!;
         // Always skip at least the next scheduled poll for an unresolved root.
@@ -766,16 +776,8 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       const deadOwners = this.deadOwnersSeen?.length ? this.deadOwnersSeen : await this.phase('dead_owner_claims', signal => this.deadOwnerClaims(signal));
       this.deadOwnersSeen = null;
       // #6278: a claim that expired while its owner was preparing (the kill case) counts one preparation attempt.
-      await this.phase('expired_claims', signal => this.statements.executeRaw(`WITH expired AS (
-        SELECT r.id FROM persistence_requests r WHERE r.state='running' AND r.recovery IS NULL
-        AND r.publication_started=false AND ${PERSISTENCE_PROTOCOL_PREDICATE}
-        AND (r.claim_expires_at<now() OR r.claim_phase->>'token'=r.execution_token::text
-          AND concat_ws(':',r.claim_phase->'owner'->>'pid',r.claim_phase->'owner'->>'nonce',r.claim_phase->'owner'->>'start')=ANY($3::text[]))
-        AND (r.worktree_id IS NULL OR EXISTS (SELECT 1 FROM persistence_worktrees w WHERE w.id=r.worktree_id AND w.owner_host_id=$1::uuid))
-        ORDER BY r.sequence LIMIT 100 FOR UPDATE OF r SKIP LOCKED)
-        UPDATE persistence_requests r SET state='queued',execution_token=NULL,claim_expires_at=NULL,
-          preparation_attempts=r.preparation_attempts+CASE WHEN $2::boolean THEN ${EXPIRED_PREPARING_CHARGE_SQL('r')} ELSE 0 END
-        FROM expired WHERE r.id=expired.id`, [this.hostId, this.policy.deadlines, deadOwners], { signal }));
+      await this.phase('expired_claims', signal => this.engine.expireStaleWriteClaims({ hostId: this.hostId, charge: this.policy.deadlines, deadOwners },
+        { signal, direct: consumerConnectionRoute(this.engine).lane === 'direct' }));
       // PR B: a write deferred behind a refresh that outlived the barrier's wait limit ends failed, nothing applied.
       for (const row of await this.phase('deferred_expiry', signal => expireDeferredWrites(this.engine, this.hostId, signal))) this.settled(row);
     }
@@ -1174,7 +1176,9 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
         claimed_at: new Date(clock.claimedAt).toISOString(), abandoned_at: at, outlived_ceiling_at: at });
       void settled.then(() => { this.zombies.delete(row.id); });
       this.log('preparation', 'ceiling_exceeded', `request ${row.request_id}${claimTripleText(clock)}${this.restartRequired() ? ' restart_required' : ''}`, '', row);
-      await floorPreparationAttempts(this.statements, row.id, this.policy.maxAttempts).catch(error => this.report(error));
+      await this.engine.persistenceUpkeepStore()
+        .then(store => store.floorPreparationAttempts(row.id, this.policy.maxAttempts, { direct: consumerConnectionRoute(this.engine).lane === 'direct' }))
+        .catch(error => this.report(error));
     });
   }
   private execute(row: WriteRequest, root: RootHold): Promise<boolean> {
@@ -1215,8 +1219,8 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     const stop = () => prep.abort({ code: 'consumer_stopping' });
     this.abort.signal.addEventListener('abort', stop, { once: true });
     const lease = startClaimLease(
-      signal => renewWriteClaim({ executeRaw: this.engine.executeRawDirect.bind(this.engine) }, row.id, row.execution_token!, this.opts.claimLeaseMs ?? 30_000,
-        this.engine.kind === 'postgres' ? signal : undefined, claimPhaseStamp(clock, row.execution_token)),
+      signal => this.engine.renewWriteClaim({ id: row.id, token: row.execution_token!, leaseMs: this.opts.claimLeaseMs ?? 30_000,
+        phaseJson: claimPhaseStamp(clock, row.execution_token) }, { signal: this.engine.kind === 'postgres' ? signal : undefined }),
       this.leaseTiming(), () => prep.abort({ code: 'claim_lost' }));
     const releaseReason = () => !lease.held ? 'claim_lost' : observation.deadline_exceeded ? 'preparation_deadline' : 'consumer_stopping';
     const stallInfo = () => ({ step: clock.step, waiting_on: clock.waitingOn, limit: policy.maxAttempts });
@@ -1253,8 +1257,8 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
       enterClaimPhase(clock, 'publishing');
       await faultPoint('consumer:prepared', { requestId: row.request_id, writeId: row.id, sourceId: row.source_id, operation: row.operation });
       const ceilingMs = await ceiling;
-      await holdClaimForPublication(lease, () => renewWriteClaim({ executeRaw: this.engine.executeRawDirect.bind(this.engine) }, row.id, row.execution_token!,
-        publicationLeaseMs(ceilingMs), undefined, claimPhaseStamp(clock, row.execution_token)));
+      await holdClaimForPublication(lease, () => this.engine.renewWriteClaim({ id: row.id, token: row.execution_token!,
+        leaseMs: publicationLeaseMs(ceilingMs), phaseJson: claimPhaseStamp(clock, row.execution_token) }));
       const { done, settled } = await boundPublication(() => this.publishSingle(row, prepared, clock), this.publicationBound(row, ceilingMs, clock));
       if (done.state === 'failed') this.log('publication', done.error_code ?? 'storage_error', failureLogText(done), '', row);
       if (done.state === 'queued' && done.blocked_reason === 'writer_lock_unavailable') {

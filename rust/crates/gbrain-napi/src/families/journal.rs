@@ -226,6 +226,23 @@ impl Brain {
         })
     }
 
+    /// `readWriteRequestsByRequestIds(principal, requestIds)`: the principal's `persistence_requests`
+    /// rows under any of `requestIds`.
+    #[napi]
+    pub fn read_write_requests_by_request_ids<'env>(
+        &self,
+        env: &'env Env,
+        principal: Value,
+        request_ids: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_write_requests_by_request_ids(
+                &required(principal, "readWriteRequestsByRequestIds principal")?,
+                &request_ids,
+            )
+        })
+    }
+
     /// `readWriteRequestsByRequestId(requestId)`: at most two `persistence_requests` rows with this
     /// request id, from any principal.
     #[napi]
@@ -774,8 +791,8 @@ impl Brain {
         })
     }
 
-    /// `listEffectRecoveries(hostId, after, limit)`: the effects with a recovery due; `[]` (no
-    /// worktree here).
+    /// `listEffectRecoveries(hostId, after, limit)`: the due effects holding a recovery record on
+    /// a worktree the host owns, after effect id `after`, in id order, at most `limit`.
     #[napi]
     pub fn list_effect_recoveries<'env>(
         &self,
@@ -787,6 +804,16 @@ impl Brain {
         self.run(env, move |s| {
             s.list_effect_recoveries(&host_id, after.as_deref(), limit)
         })
+    }
+
+    /// Stored link effect states and outcomes for request UUIDs.
+    #[napi]
+    pub fn read_link_effect_states<'env>(
+        &self,
+        env: &'env Env,
+        request_ids: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_link_effect_states(&request_ids))
     }
 
     /// `readRequestEffects(requestId, kind)`: the request's effect states in kind order, or only
@@ -1827,6 +1854,13 @@ impl Brain {
         self.run(env, move |s| {
             s.insert_topology_change(&required(input, "insertTopologyChange input")?)
         })
+    }
+
+    /// `readJournalLimitRows()`: the journal's limit config rows by key, then `{ key: null, value }`
+    /// with the largest segmented page size as text (or null).
+    #[napi]
+    pub fn read_journal_limit_rows<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_journal_limit_rows())
     }
 
     /// `readTopologyChange(principalId, requestId)`: the row, or null.

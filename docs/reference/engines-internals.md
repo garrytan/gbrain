@@ -1201,8 +1201,9 @@ that is not connected refuses `engine_closed`. These members run on the store (`
 - Links and graph: `addLink`, `addLinksBatch`, `removeLink`, `getLinks`, `getBacklinks`, `traverseGraph`,
   `traversePaths`, `traversePathsDetailed`, and the link reads in `rust/docs/store/link_queries.md` (`getBacklinkCounts`,
   `getAdjacencyBoosts`, `relationalFanout`, `findOrphanPages`, `supersedingPageSlugs`, `pagesLinkingTo`, ...). Every
-  member of `graph` is served, so `graph` is reported. `links` is not: `lockRegisteredSourceIds`, `replaceWantedLinkRows`,
-  `readLinkContextMatches`, `readLinkContextOriginPages` and `listAmendmentsNotApplied` still refuse.
+  member of `graph` is served, so `graph` is reported. `links` is not: `replaceWantedLinkRows` is served
+  (`src/core/rust-engine/store-members/wanted-links.ts`), but `lockRegisteredSourceIds`, `readLinkContextMatches`,
+  `readLinkContextOriginPages` and `listAmendmentsNotApplied` still refuse.
 - Vectors and embeddings: `searchVector` and `searchTakesVector` (an exact scan over the stored vectors, scored as
   pgvector scores them), the embedding state members (`getEmbeddingsByChunkIds`, `cosinesByChunkIds`, `listStaleChunks`,
   `setPageEmbeddingSignature`, `updateTakeEmbeddings`, ...) and `upsertChunks` and `sealChunks` with the vector a chunk

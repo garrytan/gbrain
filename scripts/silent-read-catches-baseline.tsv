@@ -642,7 +642,6 @@ src/core/backfill-effective-date.ts#setCheckpoint	capability_refusal_swallowed	1
 src/core/backfill-effective-date.ts#setCheckpoint	catch_empty	1
 src/core/backfill-registry.ts#emotionalWeightBackfill>compute	promise_catch_empty	1
 src/core/backoff.ts#getMemoryUsage	catch_empty	1
-src/core/backup/coverage.ts#brainMaturity	capability_refusal_swallowed	1
 src/core/backup/coverage.ts#computeBackupCoverage	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
 src/core/backup/coverage.ts#computeBackupCoverage	promise_catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
 src/core/backup/coverage.ts#countLivePages	catch_empty	1	fix in this stream, PR fix/backup-coverage-unread
@@ -823,16 +822,10 @@ src/core/context/seat.ts#readSeatSidecar	catch_empty	1
 src/core/context/session-speaker.ts#readSpeakerSidecar	catch_empty	1
 src/core/context/session-speaker.ts#sessionHasCorpusFiles	catch_empty	1
 src/core/context/session-start-pack.ts#contextSourceId	catch_empty	1
-src/core/context/session-state.ts#appendCheckpointManifest	capability_refusal_swallowed	1
 src/core/context/session-state.ts#appendCheckpointManifest	catch_empty	1
-src/core/context/session-state.ts#gcSessionContextState	capability_refusal_swallowed	1
 src/core/context/session-state.ts#gcSessionContextState	catch_empty	1
-src/core/context/session-state.ts#getCheckpointManifest	capability_refusal_swallowed	1
 src/core/context/session-state.ts#getCheckpointManifest	catch_empty	1
-src/core/context/session-state.ts#getSessionContextState	capability_refusal_swallowed	1
 src/core/context/session-state.ts#getSessionContextState	catch_empty	1
-src/core/context/session-state.ts#readDeltaSessionState	capability_refusal_swallowed	1
-src/core/context/session-state.ts#upsertSessionContextState	capability_refusal_swallowed	1
 src/core/context/title-matches.ts#preferEntityTitleMatches	promise_catch_empty	1
 src/core/context/turn-context.ts#assembleDelta	promise_catch_empty	1
 src/core/context/turn-context.ts#assembleTurnContext<anon@4>	catch_empty	1
@@ -1283,7 +1276,6 @@ src/core/persistence/consumer-diagnostics.ts#hostIdentityMismatches<anon@1>	catc
 src/core/persistence/consumer-election.ts#WaiterOnlyConsumer.reportServeOverlap	catch_empty	1
 src/core/persistence/consumer-heartbeat.ts#consumerIdentity	catch_empty	2
 src/core/persistence/coordinator.ts#interruptionCharge	catch_empty	1
-src/core/persistence/coordinator.ts#publishMutation	capability_refusal_swallowed	1
 src/core/persistence/deactivation.ts#gitManagedMarker	catch_empty	1
 src/core/persistence/deactivation.ts#keptSettings	capability_refusal_swallowed	1
 src/core/persistence/diagnostics.ts#readOwnerBackends	capability_refusal_swallowed	1
@@ -1302,7 +1294,6 @@ src/core/persistence/effects.ts#claimAndRecoverEffect	capability_refusal_swallow
 src/core/persistence/effects.ts#runEffectPass>commitGroup	capability_refusal_swallowed	2	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/effects.ts#runEffectPass>recordGroup	capability_refusal_swallowed	3	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/effects.ts#runEffectPass>run	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
-src/core/persistence/effects.ts#runPersistenceEffects	promise_catch_empty	1
 src/core/persistence/engine-graduation.ts#existingRunError<anon@1>	catch_empty	1
 src/core/persistence/engine-graduation.ts#graduationStatus	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/engine-graduation.ts#graduationStatus	catch_empty	1
@@ -1329,7 +1320,6 @@ src/core/persistence/group-publish.ts#publishGroup	capability_refusal_swallowed	
 src/core/persistence/group-publish.ts#publishGroup<anon@5>	promise_catch_empty	1
 src/core/persistence/head-blocker.ts#readHeadBlockers	promise_catch_empty	1
 src/core/persistence/head-blocker.ts#readQueuedHeadBlockers	promise_catch_empty	1
-src/core/persistence/held-reads.ts#stampHeldHits	capability_refusal_swallowed	1
 src/core/persistence/identity.ts#readMachineId	catch_empty	1
 src/core/persistence/import-mutations.ts#importPlanned	capability_refusal_swallowed	2
 src/core/persistence/import-mutations.ts#importPlanned	promise_catch_empty	1
@@ -1340,7 +1330,6 @@ src/core/persistence/journal.ts#writeHealthFacts	promise_catch_empty	1
 src/core/persistence/label-edit.ts#withStoredLabels	catch_empty	1
 src/core/persistence/landing-gaps.ts#readLandingGaps	capability_refusal_swallowed	2
 src/core/persistence/landing-gaps.ts#readLandingGaps	promise_catch_empty	1
-src/core/persistence/links-preparation.ts#liveSlugAliases	capability_refusal_swallowed	1
 src/core/persistence/links-preparation.ts#prepareAutomaticLinks	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#adoptLocalEditsOn	promise_catch_empty	1
 src/core/persistence/local-edit-adoption.ts#landedAdoptionCommit	catch_empty	1
@@ -1349,10 +1338,8 @@ src/core/persistence/loop-fact-retirement.ts#retireLoopFact	capability_refusal_s
 src/core/persistence/managed-sync-orphans.ts#mirrorOnlyManagedFailures	catch_empty	1
 src/core/persistence/memory-proposals.ts#pendingProposalSummary	capability_refusal_swallowed	1
 src/core/persistence/memory-proposals.ts#readProposalLimits<anon@1>	promise_catch_empty	1
-src/core/persistence/memory-proposals.ts#runMemoryProposalUpkeep	capability_refusal_swallowed	1
 src/core/persistence/page-advisories.ts#similarPagesAdvisory	promise_catch_empty	1
 src/core/persistence/page-append.ts#prepareSegmentedSpliceMutation	promise_catch_empty	1
-src/core/persistence/page-mutations.ts#preparePageAdmission<anon@5>	capability_refusal_swallowed	1
 src/core/persistence/page-prepare.ts#prepareInlineOrSegmentedMutation<anon@3>	promise_catch_empty	1
 src/core/persistence/page-prepare.ts#prepareSegmentedTagMutation	promise_catch_empty	1
 src/core/persistence/page-visibility.ts#assertLabelledOnlyCreate	capability_refusal_swallowed	1
@@ -1368,16 +1355,13 @@ src/core/persistence/put-page-screen.ts#unchangedPutPage	capability_refusal_swal
 src/core/persistence/put-page-screen.ts#unchangedPutPage	catch_empty	1
 src/core/persistence/recovery-resolve.ts#scanStuckRecoveries	promise_catch_empty	1
 src/core/persistence/refresh-barrier.ts#deferredWaiting	capability_refusal_swallowed	1
-src/core/persistence/refresh-barrier.ts#expireDeferredWrites	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/refresh-retry-hint.ts#refreshRetryHint	capability_refusal_swallowed	1
 src/core/persistence/refresh-retry-hint.ts#refreshRetryHint	promise_catch_empty	1
 src/core/persistence/resolve-paths.ts#resolveSourcePaths	promise_catch_empty	1
 src/core/persistence/root-registry.ts#isGitDirectory	catch_empty	1
 src/core/persistence/schema-admission.ts#readSchemaBehind	capability_refusal_swallowed	1
 src/core/persistence/schema-admission.ts#readSchemaBehind	catch_empty	1
-src/core/persistence/segmented-mirror-gate.ts#resumeGatedMirrors	capability_refusal_swallowed	1
-src/core/persistence/segmented-mirror-gate.ts#resumeGatedMirrors	catch_empty	1
-src/core/persistence/service.ts#awaitWrite	promise_catch_empty	4
+src/core/persistence/service.ts#awaitWrite	promise_catch_empty	3
 src/core/persistence/soak-counters.ts#recordSoakEvent	capability_refusal_swallowed	1
 src/core/persistence/soak-counters.ts#recordSoakEvent	promise_catch_empty	1
 src/core/persistence/source-lifecycle.ts#runManagedSourceLifecycle	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -1414,7 +1398,6 @@ src/core/persistence/sync-lease.ts#withDrainLease<anon@1>	capability_refusal_swa
 src/core/persistence/sync-lease.ts#withDrainLease<anon@1>	promise_catch_empty	1
 src/core/persistence/sync-lease.ts#withDrainLease<anon@1><anon@1>	capability_refusal_swallowed	1
 src/core/persistence/sync-lease.ts#withDrainLease<anon@1><anon@1>	promise_catch_empty	1
-src/core/persistence/sync-movement.ts#liveSyncJob	capability_refusal_swallowed	1
 src/core/persistence/sync-movement.ts#liveSyncJob	promise_catch_empty	1
 src/core/persistence/sync-movement.ts#startMovementWatch>tick	catch_empty	1
 src/core/persistence/sync-page-fault.ts#headCommittedBytes	catch_empty	2

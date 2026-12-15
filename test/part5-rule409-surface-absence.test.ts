@@ -78,6 +78,36 @@ const PART7B_CARRIED_ALLOWED = [
   'readLatestTakeGrades',
   'readPredictionLedgerEvents',
 ];
+// The C1 journal lane carries the persistence journal members the effect pass of a remember or put_pages write calls
+// (they ran through executeRaw), each served on all three engines and checked by
+// test/engine-parity/c1-journal-effects.test.ts (hasRearmableTargets) and c1-journal-notifier.test.ts (claimNotifierLease, listNotifierHostSourceRows, releaseNotifierLease).
+// The reads of `gbrain sources writer status` (diagnostics, bindings and topology, onboarding, blocking effects, active
+// refreshes and writer versions) ran through executeRaw too; each is served on all three engines and checked by
+// test/engine-parity/c1-writer-status.test.ts.
+// The seven session state statements of context_pack, delta and the checkpoint manifest ran through executeRaw too;
+// each is served on all three engines and checked by test/engine-parity/session-state.test.ts, session-state-cap.test.ts
+// and c1-session-state.test.ts. The backup maturity read (readBrainMaturity) ran through executeRaw in
+// backup/coverage.ts; it is served on all three engines and checked by test/engine-parity/c1-brain-maturity.test.ts.
+const C1_JOURNAL_ALLOWED = [
+  'ageOutSessionState',
+  'capSessionStatePerClient',
+  'claimNotifierLease',
+  'hasRearmableTargets',
+  'listActiveWorktreeRefreshRows',
+  'listBlockingEffectRows',
+  'listNotifierHostSourceRows',
+  'listOnboardingSources',
+  'listWriterVersions',
+  'readBrainMaturity',
+  'readCheckpointManifestRow',
+  'readDeltaSessionRow',
+  'readSessionCursor',
+  'readWriterDiagnosticRows',
+  'readWriterStatusRows',
+  'releaseNotifierLease',
+  'upsertSessionState',
+  'writeCheckpointManifest',
+];
 // The identity and ranking reads the whois, rank_entities and owner-identity ops call (they ran through executeRaw), each
 // served on all three engines and checked by test/engine-parity/rank-identity-members.test.ts.
 const RANK_IDENTITY_ALLOWED = [
@@ -158,5 +188,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...C1_CARRY_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART8_82_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...C1_CARRY_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART8_82_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED, ...C1_JOURNAL_ALLOWED])].sort());
 });

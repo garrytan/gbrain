@@ -191,9 +191,10 @@ function groupReads(tx: BrainEngine): BrainEngine {
 /**
  * #5984: reads a claimed group's preparation repeats for every member and that
  * publication checks again inside the group transaction (the local writer, the
- * source root, the coordinator switch, the shared skill packs, still raw in
- * knowledge-guard.ts); the source's own row (`getSource`, `readSourceState`)
- * and its worktree binding (`getWorktreeBinding`) are typed reads, below.
+ * source root, the coordinator switch, and the shared skill packs as SQL text);
+ * the source's own row (`getSource`, `readSourceState`), its worktree binding
+ * (`getWorktreeBinding`) and the shared skill packs knowledge-guard.ts reads
+ * (`sharedSkillPackTablePresent`, `listSharedSkillPackRoots`) are typed reads, below.
  * Plain reads only; a locking read is never answered here.
  */
 const STABLE_IN_PREPARATION = new Set([
@@ -235,6 +236,10 @@ export function preparationReads(engine: BrainEngine, imports?: ImportGroupReads
     // The authorization's plain writer read (once LOCAL_WRITER_SQL above, now the typed member), once for the group.
     if (key === 'readLocalWriterRow') return sharedWriterRow(target, reads, once);
     if (key === 'getAllConfig') return () => once('config:*', () => target.getAllConfig()).then(all => ({ ...all }));
+    // The knowledge guard's shared skillpack reads (once the statements above, now the typed members), once for the group.
+    if (key === 'sharedSkillPackTablePresent') return () => once('typed:pack-table', () => target.sharedSkillPackTablePresent());
+    if (key === 'listSharedSkillPackRoots') return (hostId: string) =>
+      once(JSON.stringify(['typed:packs', hostId]), () => target.listSharedSkillPackRoots(hostId)).then(rows => rows.map(row => ({ ...row })));
     // The source row (contextual retrieval policy) is one read per source for the group, taking no member's deadline or signal.
     if (key === 'getSource') return (sourceId: string) => once(`source:${sourceId}`, () => withoutReadDeadline(() => target.getSource(sourceId)));
     if (imports && key === 'readPageSnapshot') return (slug: string, opts?: Parameters<BrainEngine['readPageSnapshot']>[1]) =>

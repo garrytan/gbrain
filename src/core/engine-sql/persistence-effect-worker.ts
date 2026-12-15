@@ -101,6 +101,18 @@ export const PARK_EFFECT_SQL = `UPDATE persistence_effects SET state='failed',da
 export const MIRROR_GATE_ROWS_SQL = `SELECT request_id::text AS request_id,state,data FROM persistence_effects WHERE kind='withdrawal-mirror' AND (state<>'committed' OR data ? 'published')
       AND request_id=ANY($1::uuid[])`;
 
+/**
+ * The Git and embedding effects of $1 (request ids) that parked a target under $2 (`WITHHELD_BY_MIRROR`) and whose
+ * request's withdrawal mirror committed, so the end-of-pass re-arm (persistence/effect-journal.ts) queues them again.
+ */
+export const REARMABLE_SQL = `e.request_id=ANY($1::uuid[])
+    AND e.kind IN ('git','embedding') AND e.state IN ('queued','failed') AND e.execution_token IS NULL AND e.recovery IS NULL AND NOT (e.data ? 'settled')
+    AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(e.data->'parked','[]'::jsonb)) AS p(target) WHERE p.target->>'error_code'=$2)
+    AND EXISTS (SELECT 1 FROM persistence_effects m WHERE m.request_id=e.request_id AND m.kind='withdrawal-mirror' AND m.state='committed')`;
+
+/** `hasRearmableTargets`: $1 the request ids, $2 the parked error code. The text `hasRearmableTargets` has always sent. */
+export const HAS_REARMABLE_SQL = `SELECT 1 FROM persistence_effects e WHERE ${REARMABLE_SQL} LIMIT 1`;
+
 /** One withdrawal mirror that gates its request (`mirrorGates`). */
 export interface MirrorGateRow { request_id: string; state: string; data: Record<string, unknown> }
 
@@ -134,4 +146,9 @@ export async function parkEffectRow(exec: EffectExec, claim: EffectClaimRef & { 
  * abort and retry stay with the engine), so a caller-wrapped transaction or executor still sees the statement. */
 export async function readMirrorGateRows(exec: RawQuery, requestIds: readonly string[]): Promise<MirrorGateRow[]> {
   return exec.executeRaw<MirrorGateRow>(MIRROR_GATE_ROWS_SQL, [[...requestIds]]);
+}
+
+/** Whether one of these requests has a target parked under `code` that its committed withdrawal mirror re-arms. */
+export async function hasRearmableTargets(exec: RawQuery, requestIds: readonly string[], code: string): Promise<boolean> {
+  return (await exec.executeRaw(HAS_REARMABLE_SQL, [[...requestIds], code])).length > 0;
 }

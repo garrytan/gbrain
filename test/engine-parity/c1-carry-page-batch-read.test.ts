@@ -8,10 +8,9 @@
  *    one statement (kept byte for byte); an engine without raw SQL reads the same ids through the typed
  *    `listWriteRequestsByRequestIds` and keeps the caller's principal in TypeScript. On the same rows the typed read
  *    returns exactly what the statement returns: other principals, ids outside the list and repeated ids included.
- *  - Contract, put_pages on Rust: a poll for a batch the caller never sent answers not_found, as on PGLite. A batch
- *    with pages still ends on ONE whole-call refusal (never a per-page "failed" batch receipt), now at the next raw
- *    read, the write-request lookup (persistence/journal.ts getWriteRequest); its envelope is the same bytes as the
- *    refusal the batch read gave before.
+ *  - Contract, put_pages on Rust: a poll for a batch the caller never sent answers not_found, as on PGLite.
+ *    A batch with pages commits both pages and reports queued mention-link effects.
+ *    The shared receipt builder keeps top-level keys; per-page keys reflect each page outcome.
  *  - Regression: readBatch read the journal through raw SQL, so every put_pages call on a Rust brain stopped there.
  *  - Why existing coverage misses it: the put_pages tests run on the SQL engines only.
  *  - Seam: none. Real engines, typed members and the MCP dispatcher.
@@ -78,7 +77,7 @@ const view = (rows: WriteRequest[]) => rows.map(r => ({ request: r.request_id, p
 
 describe('C1 carry: the put_pages batch read', () => {
   parityTest('the batch read keeps the caller\'s rows of this batch in index order, and the typed read equals the SQL statement', {
-    methods: ['insertWriteRequestGroup', 'listWriteRequestsByRequestIds'],
+    methods: ['insertWriteRequestGroup', 'listWriteRequestsByRequestIds', 'readWriteRequestsByRequestIds'],
   }, async (engine, backend) => {
     await seed(engine, backend);
     const caller: Principal = { kind: 'local_cli', id: PA };
@@ -122,21 +121,6 @@ describe('C1 carry: put_pages over MCP', () => {
   });
 });
 
-/** The whole-call refusal a put_pages with pages answered on Rust before the batch read was served, byte for byte. */
-const RAW_SQL_REFUSAL = {
-  class: 'caller',
-  code: 'engine_capability_missing',
-  contract_version: 1,
-  detail: 'member=executeRaw capability=raw_sql outcome=none written=nothing',
-  docs: 'https://github.com/garrytan/gbrain/blob/master/docs/ENGINES.md#the-rust-engine-shell',
-  docs_cmd: ['gbrain', 'errors', 'engine_capability_missing'],
-  error: 'engine_capability_missing',
-  message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
-  reason: 'raw_sql',
-  retryable: false,
-  suggestion: 'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.',
-};
-
 /** The engine, with the caller frame of each raw SQL call recorded (the first frame outside this file). */
 function recordingRaw(engine: BrainEngine, sites: string[]): BrainEngine {
   return new Proxy(engine, {
@@ -154,20 +138,77 @@ function recordingRaw(engine: BrainEngine, sites: string[]): BrainEngine {
   });
 }
 
-test('rust: put_pages with pages ends on one whole-call refusal at the write-request lookup, the same bytes as before', async () => {
-  const arm = arms().find(a => a.backend === 'rust');
-  if (!arm) return;
-  await resetArm(arm);
-  const sites: string[] = [];
-  const pages = [{ slug: 'notes/a', content: '---\ntype: note\ntitle: A\n---\nAlpha body.\n' }, { slug: 'notes/b', content: '---\ntype: note\ntitle: B\n---\nBeta body.\n' }];
-  const got = await dispatchToolCall(recordingRaw(arm.engine, sites), 'put_pages', { pages, request_id: '7f1c2b8e-0000-4000-8000-0000000000f2', wait_ms: 1000 }, STDIO('rust'));
-  const text = textOf(got);
-  // One error for the whole call: no batch receipt, no per-page outcome.
-  expect({ isError: (got as Envelope).isError, receipt: text.includes('batch_request_id'), perPage: text.includes('fix_pages') })
-    .toEqual({ isError: true, receipt: false, perPage: false });
-  expect(JSON.parse(text)).toEqual(RAW_SQL_REFUSAL);
-  // The first raw read the call reached is the write-request lookup, not the batch read.
-  expect(sites[0]).toBe('at getWriteRequest (src/core/persistence/journal.ts)');
-  // Nothing was written.
-  expect((await arm.engine.listWriteRequestsByRequestIds(pageBatchChildRequestIds('7f1c2b8e-0000-4000-8000-0000000000f2', 2)))).toEqual([]);
-});
+test('put_pages commits both pages with equal full first and terminal receipts across arms', async () => {
+  const pages = [{ slug: 'notes/a', content: '# A\n' }, { slug: 'notes/b', content: '# B\n' }];
+  const requestId = '7f1c2b8e-0000-4000-8000-0000000000f2';
+  const childIds = pageBatchChildRequestIds(requestId, 2);
+  const results: any[] = [];
+  const { disposePersistenceConsumer, startPersistenceConsumer } = await import('../../src/core/persistence/service.ts');
+  for (const arm of arms()) {
+    await resetArm(arm); const engine = arm.engine; const sites: string[] = [];
+    const raw=engine.executeRaw;const refusals:any[]=[];
+    engine.executeRaw=(async function(this:BrainEngine,...args:unknown[]){try{return await raw.apply(this,args as never);}catch(error){refusals.push({sql:args[0],stack:new Error().stack,code:(error as any).code});throw error;}}) as typeof raw;
+    const recorded=recordingRaw(engine,sites);
+    const consumer=startPersistenceConsumer(recorded,{engine:arm.backend} as never) as any;
+    try {
+      await consumer.withBackgroundEffectsPaused(async()=>{
+      const got = await dispatchToolCall(recorded, 'put_pages', { pages, request_id: requestId, wait_ms: 1000 }, STDIO(arm.backend));
+      expect(got.isError).toBeUndefined();
+      const first = await dispatchToolCall(engine, 'put_pages', { request_id: requestId }, STDIO(arm.backend));
+      const terminal = await dispatchToolCall(engine, 'put_pages', { request_id: requestId, wait_ms: 1000 }, STDIO(arm.backend));
+      expect(first.isError).toBeUndefined(); expect(terminal.isError).toBeUndefined();
+      const f = JSON.parse(textOf(first)), t = JSON.parse(textOf(terminal));
+      for (const [i, page] of f.pages.entries()) {
+        expect(page.request_id).toBe(childIds[i]);
+        expect(page.revision).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+        expect(t.pages[i].revision).toBe(page.revision);
+        const stored = await engine.getPage(pages[i].slug); expect(stored).not.toBeNull();
+        if (stored && 'revision' in stored) expect(stored.revision).toBe(page.revision);
+        expect(await engine.getChunks(pages[i].slug)).toHaveLength(1);
+        expect(await engine.getLinks(pages[i].slug)).toEqual([]);
+        expect(await engine.getTags(pages[i].slug)).toEqual([]);
+        expect(await engine.getVersions(pages[i].slug)).toEqual([]);
+      }
+      const rows = await engine.listWriteRequestsByRequestIds(childIds); expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect({state:row.state,code:row.error_code}).toEqual({state:'committed',code:null});
+        expect((await engine.readRequestEffects(row.id)).find(e=>e.kind==='links')).toEqual({kind:'links',state:'queued',error_code:null,outcome:null,recovering:false});
+      }
+      if(arm.backend==='rust') expect(sites[0]).toBe('at rebuildPendingSegmentedProjections (src/core/page-body/projection.ts)');
+      results.push({backend:arm.backend,first:f,terminal:t});
+      });
+      const finalRows=await engine.listWriteRequestsByRequestIds(childIds);
+      const deadline=Date.now()+30000;let effects:any[]=[];
+      do { effects=await Promise.all(finalRows.map(async row=>(await engine.readRequestEffects(row.id)).find(e=>e.kind==='links')));
+        if(effects.every(e=>['committed','failed','cancelled'].includes(e?.state)))break;
+        await new Promise<void>(resolve=>setImmediate(resolve));
+      }while(Date.now()<deadline);
+      const final={effects,links:await Promise.all(pages.map(p=>engine.getLinks(p.slug))),backlinks:await Promise.all(pages.map(p=>engine.getBacklinks(p.slug))),receipt:JSON.parse(textOf(await dispatchToolCall(recorded,'put_pages',{request_id:requestId},STDIO(arm.backend))))};
+      console.log('FINAL LINK STATE',arm.backend,JSON.stringify(final));
+      results[results.length-1].final=final;
+      // The links worker is served on every arm (EMBER-journal-4-12 gate move): fresh mention-link effects commit on Rust too.
+      expect(final.effects).toEqual(pages.map(()=>({kind:'links',state:'committed',error_code:null,outcome:{added:0,links:'committed',removed:0,skipped_targets:[]},recovering:false})));
+      expect(final.receipt.links).toEqual({state:'committed',pages:2,added:0});
+      if(arm.backend==='rust'){
+        const {runPersistenceEffects}=await import('../../src/core/persistence/effects.ts');
+        const {hostIdFor}=await import('../../src/core/persistence/identity.ts');
+        // A later pass finds nothing left to run and resolves 0 (it no longer refuses at its entry).
+        const outcome=await runPersistenceEffects(recorded,{engine:'rust'} as never,{hostId:hostIdFor(engine),limit:20}).then(n=>({n}),(error:any)=>({code:error?.code,reason:error?.reason,detail:error?.detail}));
+        expect(outcome).toEqual({n:0});
+      }
+      expect(final.links).toEqual([[],[]]);expect(final.backlinks).toEqual([[],[]]);
+    } finally { await disposePersistenceConsumer(recorded);engine.executeRaw=raw; }
+  }
+  const vary = pages.map((_,i)=>new Set(results.map(r=>r.first.pages[i].revision)).size>1);
+  for (const result of results) for (const phase of ['first','terminal']) {
+    const receipt = structuredClone(result[phase]);
+    receipt.pages.forEach((p:any,i:number)=>{p.request_id='<child-id>'; if(vary[i])p.revision='<revision>';});
+    expect(receipt).toEqual({batch_request_id:requestId,source_id:'default',state:'committed',terminal:true,
+      counts:{total:2,committed:2,pending:0,failed:0},next:{action:'done'},
+      links:{state:'queued',pages:2,added:0,why:'Mention links from [[wikilinks]] to existing pages are built after commit; read this batch again with put_pages {request_id} to see them settle. Do not add them by hand.'},
+      pages:pages.map((page,index)=>({index,slug:page.slug,request_id:'<child-id>',state:'committed',revision:vary[index]?'<revision>':results[0].first.pages[index].revision,status:'created_or_updated',embedding_state:'queued'}))});
+    result[phase]=receipt;
+  }
+  for(const phase of ['first','terminal']) for(const result of results) expect(JSON.stringify(result[phase])).toBe(JSON.stringify(results[0][phase]));
+  console.log('REVISION CASE batch: '+vary.map((v,i)=>`page ${i}: ${v?'varied; valid UUID checked, stable first/terminal, masked':'byte-equal; exact comparison'}`).join('; '));
+},120_000);

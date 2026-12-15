@@ -49,22 +49,13 @@ export interface ObservedWriterVersion {
 const labelled = <R extends { version: string | null }>(row: R) => ({ ...row, version_label: writerVersionLabel(row.version) });
 const iso = (value: unknown) => value === null || value === undefined ? null : new Date(value as string).toISOString();
 
-/** Latest admitter and consumer version per host and principal across all retained requests, newest first. */
-export async function listWriterVersions(engine: SqlEngine, limit = 50): Promise<ObservedWriterVersion[]> {
-  requireLegacyPart5Sql(engine, 'listWriterVersions');
-  const rows = await engine.executeRaw<{ role: 'admitter' | 'consumer'; host_id: string | null; principal: string; version: string | null; last_seen: unknown }>(
-    `SELECT * FROM (
-      SELECT DISTINCT ON (admitter_host_id,principal_kind,principal_id) 'admitter' AS role,admitter_host_id::text AS host_id,
-        principal_kind||':'||principal_id AS principal,admitter_version AS version,created_at AS last_seen
-      FROM persistence_requests ORDER BY admitter_host_id,principal_kind,principal_id,created_at DESC) a
-    UNION ALL SELECT * FROM (
-      SELECT DISTINCT ON (consumer_host_id,principal_kind,principal_id) 'consumer' AS role,consumer_host_id::text AS host_id,
-        principal_kind||':'||principal_id AS principal,consumer_version AS version,COALESCE(published_at,completed_at) AS last_seen
-      FROM persistence_requests WHERE state='committed'
-      ORDER BY consumer_host_id,principal_kind,principal_id,COALESCE(published_at,completed_at) DESC) c
-    ORDER BY last_seen DESC LIMIT $1`, [limit]);
-  return rows.map(row => ({ role: row.role, host_id: row.host_id, principal: row.principal, version: row.version,
-    version_label: writerVersionLabel(row.version), last_seen: iso(row.last_seen) }));
+/**
+ * Latest admitter and consumer version per host and principal across all retained requests, newest first, through the
+ * typed `listWriterVersions` read (engine-sql/writer-versions.ts: the statement's text is unchanged).
+ */
+export async function listWriterVersions(engine: Pick<BrainEngine, 'listWriterVersions'>, limit = 50): Promise<ObservedWriterVersion[]> {
+  return (await engine.listWriterVersions(limit)).map(row => ({ role: row.role, host_id: row.host_id, principal: row.principal, version: row.version,
+    version_label: writerVersionLabel(row.version), last_seen: row.last_seen }));
 }
 
 export interface RecentWriterVersion extends ObservedWriterVersion { requests: number; }

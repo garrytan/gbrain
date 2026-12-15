@@ -62,6 +62,10 @@ different order. The rows are the same; only the order changes:
   has a LIMIT, so when more keys match than the limit, the keys that come back can differ too.
 - the held-file counts per source that search, query, `gbrain doctor` and `gbrain pages unsearchable` report
   (`readHeldCoverageRows`): sources by id, the same order as the source scan above.
+- the held files that name a page (`readHeldPageRows` for `get_page`'s `file_held`, `readHeldHitRows` for the `stale`
+  mark on search and query hits): holds by source id, incarnation, then path. When two held files name one page, the
+  first one names it, so on `en_US` the files `notes/B.md` and `notes/a.md` give the page `notes/a.md`'s hold time;
+  on the Rust engine they give `notes/B.md`'s.
 
 One more output differs after a swap, in key order, not row order:
 

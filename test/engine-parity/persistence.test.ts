@@ -373,8 +373,10 @@ describe('engine parity: write journal', () => {
 
   // PGLite admits one process, so its callers answer without an engine call; the Postgres and Rust arms reach every
   // consumer row member. The row read after the stop goes to the engine on every arm.
+  // Rust serves the host consumer list (a constant [], its store keeps no consumer rows); the case then stops at
+  // probeLiveFullConsumer's elected-owner read, which stays raw SQL (consumer-heartbeat.ts probeLiveConsumerRows).
   parityTest('a consumer heartbeat renews and stops without a failure, and leaves the host with no live owner',
-    { methods: ['listHostConsumerRows'] }, async (engine) => {
+    { methods: ['listHostConsumerRows'], requires: 'raw_sql' }, async (engine) => {
     const host = 'e0000000-0000-4000-8000-0000000000e8';
     const listed = await listHostConsumers(engine, host);
     const owner = await probeLiveFullConsumer(engine, host);

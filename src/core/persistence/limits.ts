@@ -19,9 +19,9 @@ export const DEFAULT_RECEIPT_RETENTION_DAYS = 30;
 export const RECEIPT_TARGET_KEY = 'persistence.housekeeping.receipt_target_bytes';
 export const DEFAULT_RECEIPT_TARGET_BYTES = 8 * 1024 ** 3;
 export const HOUSEKEEPING_FLOOR_DAYS = 7;
-export async function readReceiptTargetBytes(engine:SqlEngine):Promise<number> {
-  const [row]=await engine.executeRaw<{value:string}>('SELECT value FROM config WHERE key=$1',[RECEIPT_TARGET_KEY]);
-  return row ? parseJournalConfigValue(RECEIPT_TARGET_KEY,row.value) : DEFAULT_RECEIPT_TARGET_BYTES;
+export async function readReceiptTargetBytes(engine:Pick<BrainEngine,'readStoredConfigValue'>):Promise<number> {
+  const value=await engine.readStoredConfigValue(RECEIPT_TARGET_KEY);
+  return value!==null ? parseJournalConfigValue(RECEIPT_TARGET_KEY,value) : DEFAULT_RECEIPT_TARGET_BYTES;
 }
 /**
  * The reserved bytes the receipt target counts: terminal receipts not yet compacted that no recovery holds (the rows of the

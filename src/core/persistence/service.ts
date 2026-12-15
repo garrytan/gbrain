@@ -30,6 +30,7 @@ import { writeSwitchOn } from './switches.ts';
 import { pendingWriteHint } from './health.ts';
 import { enterClaimStep, type ClaimPhaseClock } from './claim-phase.ts';
 import { receiptDeliveredHint } from './connector-errors.ts';
+import { nullUnlessCapabilityRefusal, rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PgAccessReason } from '../pg-access-classify.ts';
 import { contentRefusalFromReceipt } from '../import-screen.ts';
 import { fenceIssuesFromDetail, fenceLocationFromDetail } from '../fence-repair/refusal.ts';
@@ -39,6 +40,7 @@ import { isMissingPageMessage } from './page-identity.ts';
 import { registerPersistenceConsumerConfig } from '../embedding-disabled.ts';
 import { sharedFileAudienceReason } from './publication-failure.ts';
 import { storedEditRefusal } from './page-edit.ts';
+import { keptCapabilityRefusal } from './capability-refusals.ts';
 
 interface Service { consumer: PersistenceConsumerLike; heartbeat?: ConsumerHeartbeat; stopping: boolean; unregisterStop?: () => void; unregisterReopen?: () => void; }
 const services = new WeakMap<BrainEngine, Service>();
@@ -311,6 +313,8 @@ export async function awaitWrite(engine: BrainEngine, row: WriteRequest, config:
       const read = await readProgress(engine, id, deadline - performance.now());
       if ('cancelled' in read) continue;
       if ('error' in read) {
+        // An engine that does not serve the progress read refuses by name; polling it again cannot succeed.
+        rethrowCapabilityRefusal(read.error);
         failure = { error: read.error, attempts: (failure?.attempts ?? 0) + 1 };
         const { classifyPgAccessError } = await import('../pg-access-classify.ts');
         if (FATAL_READ_REASONS.includes(classifyPgAccessError(read.error).reason)) break;
@@ -344,7 +348,7 @@ export async function awaitWrite(engine: BrainEngine, row: WriteRequest, config:
   if (handed) row = handed;
   // A stopped wait then reads the receipt once, so a write that committed meanwhile is banked rather than reported pending.
   if (!isTerminal(row) && opts.signal?.aborted && !service.stopping) {
-    const latest = await getWriteRequestProgress(engine, id).catch(() => null);
+    const latest = await getWriteRequestProgress(engine, id).catch(nullUnlessCapabilityRefusal);
     if (latest) row = { ...row, ...latest };
     if (isTerminal(row)) return { kind: 'terminal', row: await getWriteRequestById(engine, id).catch(() => null) ?? row };
   }
@@ -426,12 +430,15 @@ function sharedOwnerRead(engine: BrainEngine, worktreeId: string): SharedOwnerRe
   reads.set(worktreeId, read);
   return read;
 }
-export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number | null; waiterOnlyOwner?: ElectedOwner | null } = {}): Record<string, unknown> {
+export function writeResponse(row: WriteRequest, hints: { retryAfterMs?: number | null; waiterOnlyOwner?: ElectedOwner | null; engine?: object } = {}): Record<string, unknown> {
   const owner = isTerminal(row) ? undefined : observedOwners.get(row);
   const receipt = receiptFor(row, owner ? { owner } : undefined);
   // #6007: an in-process estimate beats the fixed fallback, never an owner-inspection hold.
   if (!isTerminal(row) && hints.retryAfterMs != null && receipt.diagnostic?.next_action !== 'inspect_owner') receipt.retry_after_ms = hints.retryAfterMs;
   if (row.state === 'committed') return { ...receipt, write_request: receipt };
+  // C1 A1: a write this process failed with a capability refusal on `hints.engine` answers with that refusal, label included.
+  const refusal = hints.engine ? keptCapabilityRefusal(hints.engine, row) : undefined;
+  if (refusal) throw refusal;
   const reason = !isTerminal(row) ? 'write_pending' : row.error_code ?? (row.state === 'cancelled' ? 'cancelled' : 'storage_error');
   const delivered = isTerminal(row) ? receiptDeliveredHint(row) : null;
   // #5988: a content refusal reports its typed code, reason, key and line, and the content fix.

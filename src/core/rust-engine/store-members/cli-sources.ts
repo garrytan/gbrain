@@ -7,6 +7,7 @@ import {refusing} from './constraint-errors.ts';
 import type { SourceRecordRow } from '../../engine.ts';
 import type { ActiveSourceConfigRow, DefaultSourceSplit, LocalPathSourceRow, ReasonPurgeTombstone, SourceCheckRow, SourceRoutingRow } from '../../engine-sql/sources.ts';
 import { isValidSourceId } from '../../source-id.ts';
+import { isOwnerOnlySourceConfig } from '../../access/owner-only.ts';
 import type { StoreBrain } from '../store.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
@@ -15,6 +16,16 @@ export const listLocalPathSources: StoreMember<[], LocalPathSourceRow[]> = async
 
 export const listSourceRoutingRows: StoreMember<[], SourceRoutingRow[]> = async (brain) =>
   (await storeCall({ member: 'listSourceRoutingRows' }, () => brain.listSourceRoutingRows())) as SourceRoutingRow[];
+
+/** Any owner-only source, archived ones included: the store's source rows tested with the rule access/owner-only.ts states. */
+export const readOwnerOnlySourcesPresent: StoreMember<[], boolean> = async (brain) => {
+  const rows = (await storeCall({ member: 'readOwnerOnlySourcesPresent' }, () => brain.listSourceRoutingRows())) as SourceRoutingRow[];
+  return rows.some(row => isOwnerOnlySourceConfig(row.config))
+    // Journal: or the store's sticky record (gbrain_owner_only_held(): holds or held an owner-only source or a mark), as
+    // PGLite's v322 OWNER_ONLY_HELD keeps the answer after a removal. Only `held: false` answers no; a refusal or a throw is yes.
+    || await storeCall({ member: 'readOwnerOnlySourcesPresent' }, () => brain.ownerOnlyMarkState())
+      .then(state => (state as { held?: unknown } | null | undefined)?.held !== false, () => true);
+};
 
 export const countDefaultSourceSplit: StoreMember<[], DefaultSourceSplit> = async (brain) =>
   (await storeCall({ member: 'countDefaultSourceSplit' }, () => brain.countDefaultSourceSplit())) as DefaultSourceSplit;

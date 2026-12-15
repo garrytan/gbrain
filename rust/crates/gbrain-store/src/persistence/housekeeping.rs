@@ -18,6 +18,7 @@
 //! session.
 
 use super::effects::request_effects;
+use super::op_checkpoint::list_op_checkpoint_records_in;
 use super::{
     add_true_up_clamped, all_counters, all_requests, extra_bool, extra_i64, extra_is_null,
     read_counter, request_by_id, sql_like, uuid_param, write_counter,
@@ -402,8 +403,8 @@ fn unresolved_caller_refusal(r: &RequestRecord, all: &[RequestRecord]) -> bool {
 /// `listCompactableReceipts(retentionDays)`: compactable receipts completed more than
 /// `retentionDays` ago with all effects committed and not an unresolved caller refusal,
 /// ordered by `(completed_at, sequence)`, at most 100.
-/// The open-sync-cursor and newest-sync-receipt exclusions never match here: this engine has no
-/// managed-sync checkpoint rows and no worktree.
+/// `OPEN_SYNC_CURSOR_EXCLUSION` and `NEWEST_SYNC_RECEIPT_EXCLUSION` read the `managed-sync` and
+/// `managed-sync-pass` checkpoint rows and each worktree's newest committed managed-sync receipt.
 pub(crate) fn list_compactable_receipts_in(
     read: &dyn KvRead,
     env: &dyn Env,
@@ -419,6 +420,11 @@ pub(crate) fn list_compactable_receipts_in(
                 && !unresolved_caller_refusal(r, &all)
         })
         .collect();
+    if !candidates.is_empty() {
+        let open = OpenSyncCheckpoints::read(read)?;
+        let newest = newest_managed_sync_receipts(&all);
+        candidates.retain(|r| !open.holds(r) && !newest_sync_receipt(r, &newest));
+    }
     candidates.sort_by_key(|r| (r.completed_at_us, r.sequence));
     let mut rows = Vec::with_capacity(COMPACTION_BATCH.min(candidates.len()));
     for r in candidates {
@@ -434,6 +440,104 @@ pub(crate) fn list_compactable_receipts_in(
         }
     }
     Ok(rows)
+}
+
+/// `jsonb ->> key` on an object: a string as it is, any other non-null value as its jsonb text.
+fn arrow_text(v: &Value, key: &str) -> Option<String> {
+    match v.as_object()?.get(key)? {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        other => Some(jsonb_text(other)),
+    }
+}
+
+/// The `runId`s of `managed-sync` checkpoints not yet done and the `pass_id`s of open
+/// `managed-sync-pass` checkpoints (`completed_keys->0`), which `OPEN_SYNC_CURSOR_EXCLUSION` reads.
+struct OpenSyncCheckpoints {
+    run_ids: std::collections::BTreeSet<String>,
+    pass_ids: std::collections::BTreeSet<String>,
+}
+
+impl OpenSyncCheckpoints {
+    fn read(read: &dyn KvRead) -> Result<Self> {
+        let first = |row: &Value| row.get("completed_keys").and_then(|k| k.get(0)).cloned();
+        let mut run_ids = std::collections::BTreeSet::new();
+        for row in as_rows(list_op_checkpoint_records_in(read, "managed-sync")?) {
+            let Some(keys) = first(&row) else { continue };
+            if let Some(run) = arrow_text(&keys, "runId")
+                && arrow_text(&keys, "done").as_deref().unwrap_or("false") != "true"
+            {
+                run_ids.insert(run);
+            }
+        }
+        let mut pass_ids = std::collections::BTreeSet::new();
+        for row in as_rows(list_op_checkpoint_records_in(read, "managed-sync-pass")?) {
+            let Some(telemetry) = first(&row).and_then(|k| k.get("telemetry").cloned()) else {
+                continue;
+            };
+            if let Some(pass) = arrow_text(&telemetry, "pass_id")
+                && arrow_text(&telemetry, "outcome").as_deref() == Some("open")
+            {
+                pass_ids.insert(pass);
+            }
+        }
+        Ok(Self { run_ids, pass_ids })
+    }
+
+    /// `(r.intent ? 'runId' AND <open run>) OR (r.intent ? 'passId' AND <open pass>)`.
+    fn holds(&self, r: &RequestRecord) -> bool {
+        (jsonb_has(&r.intent, "runId")
+            && arrow_text(&r.intent, "runId").is_some_and(|id| self.run_ids.contains(&id)))
+            || (jsonb_has(&r.intent, "passId")
+                && arrow_text(&r.intent, "passId").is_some_and(|id| self.pass_ids.contains(&id)))
+    }
+}
+
+fn as_rows(v: Value) -> Vec<Value> {
+    match v {
+        Value::Array(rows) => rows,
+        _ => Vec::new(),
+    }
+}
+
+/// `COALESCE(intent->>'kind','') LIKE 'managed_sync_%'`.
+fn managed_sync_kind(r: &RequestRecord) -> bool {
+    arrow_text(&r.intent, "kind").is_some_and(|kind| sql_like(&kind, "managed_sync_%"))
+}
+
+/// Each worktree's newest committed managed-sync request id, by `completed_at DESC, sequence DESC`.
+fn newest_managed_sync_receipts(all: &[RequestRecord]) -> BTreeMap<String, String> {
+    let mut newest: BTreeMap<String, &RequestRecord> = BTreeMap::new();
+    for r in all
+        .iter()
+        .filter(|r| r.state == "committed" && managed_sync_kind(r))
+    {
+        let Some(worktree) = r.extra.get("worktree_id").and_then(Value::as_str) else {
+            continue;
+        };
+        let key = |c: &RequestRecord| (c.completed_at_us, c.sequence);
+        let entry = newest.entry(worktree.to_owned()).or_insert(r);
+        // Postgres orders a NULL completed_at first under DESC; `None` sorts below every stamp here.
+        if (key(r).0.is_none(), key(r)) > (key(entry).0.is_none(), key(entry)) {
+            *entry = r;
+        }
+    }
+    newest
+        .into_iter()
+        .map(|(worktree, r)| (worktree, r.id.clone()))
+        .collect()
+}
+
+/// `NEWEST_SYNC_RECEIPT_EXCLUSION`: a committed managed-sync receipt of a run or pass that is its
+/// worktree's newest committed managed-sync receipt.
+fn newest_sync_receipt(r: &RequestRecord, newest: &BTreeMap<String, String>) -> bool {
+    r.state == "committed"
+        && (jsonb_has(&r.intent, "runId") || jsonb_has(&r.intent, "passId"))
+        && managed_sync_kind(r)
+        && r.extra
+            .get("worktree_id")
+            .and_then(Value::as_str)
+            .is_some_and(|wt| newest.get(wt) == Some(&r.id))
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -28,9 +28,11 @@ export function writerVersionRow(row: RawRow): WriterVersionRow {
   return { role: row.role, host_id: row.host_id ?? null, principal: row.principal, version: row.version ?? null, last_seen: isoTime(row.last_seen) };
 }
 
-/** `listWriterVersions`: the text persistence/writer-versions.ts `listWriterVersions` always sent. */
-// DISTINCT ON keeps the newest row per group by created_at or publication time; the final sort, over both arms, is last_seen, then the group keys by byte, so rows with one last_seen keep one order (the Rust store's newest_first).
-export const LIST_WRITER_VERSIONS_SQL = `SELECT * FROM (SELECT * FROM (
+/** `listWriterVersions`: the text persistence/writer-versions.ts `listWriterVersions` always sent, byte for byte. */
+// DISTINCT ON keeps the newest row per group by created_at or publication time; the final sort, over both arms, is
+// last_seen alone, so rows with one last_seen come back in no set order on the SQL engines (the Rust store's newest_first
+// breaks such a tie by its own order).
+export const LIST_WRITER_VERSIONS_SQL = `SELECT * FROM (
       SELECT DISTINCT ON (admitter_host_id,principal_kind,principal_id) 'admitter' AS role,admitter_host_id::text AS host_id,
         principal_kind||':'||principal_id AS principal,admitter_version AS version,created_at AS last_seen
       FROM persistence_requests ORDER BY admitter_host_id,principal_kind,principal_id,created_at DESC) a
@@ -38,8 +40,8 @@ export const LIST_WRITER_VERSIONS_SQL = `SELECT * FROM (SELECT * FROM (
       SELECT DISTINCT ON (consumer_host_id,principal_kind,principal_id) 'consumer' AS role,consumer_host_id::text AS host_id,
         principal_kind||':'||principal_id AS principal,consumer_version AS version,COALESCE(published_at,completed_at) AS last_seen
       FROM persistence_requests WHERE state='committed'
-      ORDER BY consumer_host_id,principal_kind,principal_id,COALESCE(published_at,completed_at) DESC) c) v
-    ORDER BY last_seen DESC, role COLLATE "C", host_id COLLATE "C", principal COLLATE "C" LIMIT $1`;
+      ORDER BY consumer_host_id,principal_kind,principal_id,COALESCE(published_at,completed_at) DESC) c
+    ORDER BY last_seen DESC LIMIT $1`;
 
 /** The latest admitter and consumer version per host and principal across all retained requests, newest first. */
 export async function listWriterVersions(exec: LegacyUnscopedRead, limit: number): Promise<WriterVersionRow[]> {

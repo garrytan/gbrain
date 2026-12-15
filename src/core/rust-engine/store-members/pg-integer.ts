@@ -21,6 +21,21 @@ export function checkPgInteger(type: PgIntegerType, value: number): void {
   if (n < min || n > max) throw Object.assign(new Error(`value "${text}" is out of range for type ${name}`), { code: '22003' });
 }
 
+/**
+ * An id the SQL binds as text (or a number sent as `String(n)`), read as the column's input function reads it: an
+ * optional sign and decimal digits, blanks around them ignored. Other text fails 22P02 and digits beyond the column's
+ * range fail 22003, each with the Postgres message. Returns the canonical decimal text the store takes. Underscore and
+ * non-decimal spellings (`1_000`, `0x10`), which Postgres 16+ input functions accept, refuse here as malformed.
+ */
+export function pgIntegerText(type: PgIntegerType, id: string | number): string {
+  const [min, max, name] = RANGE[type];
+  const text = String(id);
+  if (!/^\s*[+-]?\d+\s*$/.test(text)) throw Object.assign(new Error(`invalid input syntax for type ${name}: "${text}"`), { code: '22P02' });
+  const value = BigInt(text.trim());
+  if (value < min || value > max) throw Object.assign(new Error(`value "${text}" is out of range for type ${name}`), { code: '22003' });
+  return value.toString();
+}
+
 /** Each value in order, as Postgres reads the bound parameters (the first failing one answers). */
 export function checkPgIntegers(type: PgIntegerType, ...values: readonly number[]): void {
   checkPgIntegerList(type, values);

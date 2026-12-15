@@ -155,11 +155,7 @@ function yieldLoop(): Promise<void> {
  */
 async function brainMaturity(engine: BrainEngine): Promise<NonNullable<BackupStatus['maturity']> | null | undefined> {
   try {
-    const [row] = await engine.executeRaw<{ pages: number; facts: number; since: string | Date | null }>(
-      `SELECT (SELECT COUNT(*)::int FROM pages WHERE deleted_at IS NULL) AS pages,
-              (SELECT COUNT(*)::int FROM facts WHERE expired_at IS NULL) AS facts,
-              LEAST((SELECT MIN(created_at) FROM sources), (SELECT MIN(created_at) FROM pages)) AS since`,
-    );
+    const row = await engine.readBrainMaturity();
     if (!row) return null; // an aggregate SELECT always yields one row: none means the read did not happen
     const items = Number(row.pages) + Number(row.facts);
     if (!Number.isFinite(items)) return undefined; // a row without numeric counts: coaching treats it as mature (pre-E7 default)

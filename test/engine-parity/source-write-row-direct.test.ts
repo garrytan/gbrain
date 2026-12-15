@@ -24,3 +24,17 @@ parityTest('source write rows return null fields for empty config and null for a
   expect(await engine.readSourceWriteRow('absent-source')).toBeNull();
   return { kind:row!.kind, role:row!.role, local_path:row!.local_path };
 });
+parityTest('source write rows read a JSON-null kind as null and a non-string kind as its JSON text', {
+  methods: ['readSourceWriteRow'],
+}, async (engine, backend) => {
+  await createSource(engine, backend, 'null-kind', { kind:null });
+  await createSource(engine, backend, 'number-kind', { kind:1 });
+  await createSource(engine, backend, 'object-kind', { kind:{ a:1 } });
+  const kinds = {
+    null: (await engine.readSourceWriteRow('null-kind'))?.kind,
+    number: (await engine.readSourceWriteRow('number-kind'))?.kind,
+    object: (await engine.readSourceWriteRow('object-kind'))?.kind,
+  };
+  expect(kinds).toEqual({ null:null, number:'1', object:'{"a": 1}' });
+  return kinds;
+});

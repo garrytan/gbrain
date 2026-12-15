@@ -44,6 +44,16 @@ export const readFolderAccess: StoreMember<[readers: readonly string[]], FolderA
   return await storeCall({ member: 'readFolderAccess' }, () => brain.readFolderAccess([...readers])) as FolderAccessRows;
 };
 
+/**
+ * The ids of the members neither disabled nor removed, by id (access/serves.ts brainServes: one or several people).
+ * A seeded copy refuses: the seed copies no access members, so its list could miss a member the primary holds and
+ * read a several-people brain as a one-person brain.
+ */
+export const listActiveAccessMembers: StoreMember<[], string[]> = async brain => {
+  if (!(await storeNativeCached(brain))) refuseMember('listActiveAccessMembers', 'the access members of a seeded copy: the seed copies no access members');
+  return await storeCall({ member: 'listActiveAccessMembers' }, () => brain.listActiveAccessMembers()) as string[];
+};
+
 /** Whether any member carries the labelled-only grant, removed members included. */
 export const hasLabelledOnlyMember: StoreMember<[], boolean> = async brain =>
   await storeCall({ member: 'hasLabelledOnlyMember' }, () => brain.hasLabelledOnlyMember()) === true;

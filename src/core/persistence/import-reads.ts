@@ -157,6 +157,12 @@ export function sliceReads(engine: BrainEngine, slice: { sourceId: string; pageI
       const rows = answered ? await answered.catch(() => undefined) : undefined;
       return rows ? (rows[0] as { chunker_version: number | null } | undefined) ?? null : target.getPageSealState(pageId);
     };
+    // The typed timeline read (`listStoredTimelineRowsOrdered`) is the same statement as TIMELINE: answer it from the batch too.
+    if (key === 'listStoredTimelineRowsOrdered') return async (pageId: number) => {
+      const answered = answer(TIMELINE, STORED_TIMELINE_SQL, [pageId]);
+      const rows = answered ? await answered.catch(() => undefined) : undefined;
+      return rows ?? target.listStoredTimelineRowsOrdered(pageId);
+    };
     const value = Reflect.get(target, key, target);
     return typeof value === 'function' ? value.bind(target) : value;
   } }));

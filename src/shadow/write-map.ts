@@ -166,6 +166,10 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   upsertEventProjection: { tables: ['timeline_entries'], plan: (a) => [child('timeline_entries', a[0]?.depthSlug, a[0]?.sourceId)] },
   removeTimelineRows: { tables: ['timeline_entries', 'owner_only_marks'], plan: (a) => [childById('timeline_entries', a[0], true), ...OWNER_MARKS] },
   deleteTimelineRows: { tables: ['timeline_entries', 'owner_only_marks'], plan: (a) => [childById('timeline_entries', a[0], true), ...OWNER_MARKS] },
+  // Canonical projection keeps the raw DELETE's whole-relation follower effect.
+  deleteCanonicalTimelineRows: { tables: ['timeline_entries'] },
+  deleteCanonicalTakeRows: { tables: ['takes'] },
+  refreshCanonicalTimelineDetails: { tables: ['timeline_entries'] },
   upsertOpenLoop: { tables: ['open_loops'] },
   closeOpenLoop: { tables: ['open_loops'], plan: (a) => [{ relation: 'open_loops', sel: { id: id(a[1]) } }] },
   attachSourcePath: { tables: ['sources', 'owner_only_marks'], plan: (a) => [{ relation: 'sources', sel: { id: a[0] } }, ...OWNER_MARKS] },
@@ -183,6 +187,8 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   deleteProbePageFacts: { tables: ['facts', 'owner_only_marks'], plan: (a) => [...each(a[1] as readonly string[] | undefined, (slug) => [{ relation: 'facts', sel: { source_id: a[0], source_markdown_slug: slug }, del: true }]), ...OWNER_MARKS] },
   expireFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]) } }] },
   consolidateFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]) } }] },
+  // The remember supersede (master: raw SQL, which follows the whole facts relation).
+  retireSupersededFact: { tables: ['facts'], plan: () => null },
   migrateFactsToCanonical: { tables: ['facts', 'owner_only_marks'] },
   mergeOntologyFact: { tables: ['facts', 'owner_only_marks'] },
   // Takes
@@ -233,6 +239,14 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // A tracked read's retrieval stamp: the raw statement it replaced (last-retrieved.ts BUMP_LAST_RETRIEVED_SQL) wrote only
   // page_retrievals, a table the follower does not copy, so a read never invalidates the follower's coverage.
   bumpPageRetrievals: { tables: ['page_retrievals'] },
+  // A recovering publication's start stamp: the raw UPDATE it replaced (coordinator.ts publishMutation) invalidated
+  // persistence_requests as a whole relation; this entry does the same (the item is labelled relation_level, not raw_sql,
+  // and the follower never reads the label).
+  startWriteRequestPublication: { tables: ['persistence_requests'] },
+  // The settlement-time true-up's write: the raw CTE it replaced (receipt-true-up.ts) invalidated persistence_requests,
+  // persistence_counters and config as whole relations; this entry does the same (labelled relation_level, not raw_sql;
+  // the follower never reads the label). No plan.
+  trueUpReservations: { tables: ['persistence_requests', 'persistence_counters', 'config'] },
 };
 
 /** A schema change: the copied tables may no longer match what the follower expects. */
@@ -284,6 +298,12 @@ export const RAW_MEMBERS: ReadonlySet<string> = new Set(['executeRaw', 'executeR
 const READ_PREFIX = /^(get|list|count|find|search|read|resolve|has|is|sum|cosines|traverse|relational|batchLoad|discover|load)/;
 /** Read-only members whose names do not start with a read prefix (search-read helpers). */
 export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
+  // Lane-only receipt authority SELECT: master's raw SELECT published nothing.
+  'localWriterReceiptGrant',
+  // Lane-only endpoint SELECT: red-first follower coverage proves master's raw read publishes nothing.
+  'listLinkEndpointPages',
+  // Lane-only live alias SELECT; the raw SELECT publishes no follower invalidation.
+  'readLiveSlugAliases',
   // part7b-71a
   // part7b-71b
   // part7b-72
@@ -294,6 +314,11 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   // part7b-74-b
   // Selects the named rows FOR UPDATE and never commits a write.
   'lockFactRows',
+  // The deferred-write expiry's hold lock: selects the hold row FOR NO KEY UPDATE or FOR SHARE and never writes (master sent it as raw SQL, which published nothing).
+  'lockOverdueHold',
+  // A publication's recovery recheck and its source and request locks: each selects (FOR UPDATE for the locks) and never
+  // writes (master sent them as raw SQL from coordinator.ts publishMutation, which published nothing).
+  'worktreeRecoveryBlocked', 'lockPublicationSource', 'lockWriteRequestForPublication',
   // part7b-74-c1
   // part7b-74-c2
   // part7b-74-d
@@ -320,6 +345,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'liveGenerationForOperation', 'heldGenerationRowsForInput', 'filterPagesAtRevision', 'lockSharedSkillBrainId',
   // Part 8.6: whether the propose_takes cache holds a page key (a SELECT; the name carries no read prefix).
   'takeProposalCached',
+  // The notifier resident's fencing check: a SELECT of its own lease row (the name carries no read prefix).
+  'holdsNotifierLease',
   'probePurgeDerivations', 'lockLivePagesByKey', 'pickValidTimeEdition', 'pageAwaitsRederive',
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
   'slugsEndingIn', 'supersedingPageSlugs',
@@ -366,6 +393,9 @@ export type MemberKind = 'read_name' | 'raw' | 'reserved' | 'ignored' | 'schema'
  */
 export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'recountMentionIndexStatus', 'insertAccessReadLogRows', 'pruneAccessReadLogRows',
+  // C1 session state (engine-sql/session-state.ts): session_context_state writes, unmapped on this branch (rust-engine/main maps
+  // ageOutSessionState and capSessionStatePerClient to session_context_state).
+  'upsertSessionState', 'writeCheckpointManifest', 'ageOutSessionState', 'capSessionStatePerClient',
   // part8-82: the evals' harness pause and restore write the brain row's enabled flag.
   'pauseManagedPersistence', 'restoreManagedPersistence',
   // Cut 8.1 extraction writes: no relation plan yet, so they invalidate like the rest of the list.
@@ -437,6 +467,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'insertFactPurge', 'insertTakePurge', 'upsertPagePurges', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion', 'deleteUnkeptChunks', 'clearChunkVectors', 'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'queuePageProjectionJob', 'setPurgeProbeTimeout', 'vacuumPurgedTables', 'setPurgeVersionBody', 'redactVersionChangeReasons', 'abortPurgedStagings', 'deletePurgedStagingParts', 'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'insertHoldingPagePurges', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals', 'deletePurgeTakeProposals', 'insertPurgeEffects', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'declarePersistence', 'requireSynchronousCommit', 'shareLockWriteCredential', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'lockWriteRequestsById', 'compactTerminalIntent', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'deleteProjectionJob', 'renewEffectClaim', 'completeEffectRow', 'failEffectRow', 'lockEffectGuard', 'beginSnapshotRead', 'insertBeliefEvents', 'markBeliefCommits', 'endBeliefLifetime', 'bumpSourcePurgeEpoch', 'storeSegmentDerivationsIfLive', 'lockSourceRow', 'worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore', 'addPersistenceCounters', 'deleteOpCheckpoint', 'deleteRewrittenSegmentDerivations', 'sealImportedPage', 'recordPageEmbeddingHold', 'openPageEmbeddingHold', 'reservePageEmbedding', 'settlePageEmbeddingReservation', 'lockEffectClaimRow', 'lockEmbeddingSwitch', 'installChunkEmbeddings', 'setEffectTransactionLimits', 'deleteOwnedLinks', 'rearmLinksEffects', 'insertTrustProposal', 'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease', 'writeTrustScanCursor', 'insertCalibrationProfile', 'purgeCalibrationProfilesByWave', 'insertFactWithdrawal', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'upsertWriteGateHold',
   'insertFactPurge', 'insertTakePurge', 'upsertPagePurges', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion', 'deleteUnkeptChunks', 'clearChunkVectors', 'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'queuePageProjectionJob', 'setPurgeProbeTimeout', 'vacuumPurgedTables', 'setPurgeVersionBody', 'redactVersionChangeReasons', 'abortPurgedStagings', 'deletePurgedStagingParts', 'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'insertHoldingPagePurges', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals', 'deletePurgeTakeProposals', 'insertPurgeEffects', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'declarePersistence', 'requireSynchronousCommit', 'shareLockWriteCredential', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'lockWriteRequestsById', 'compactTerminalIntent', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'deleteProjectionJob', 'renewEffectClaim', 'completeEffectRow', 'failEffectRow', 'lockEffectGuard', 'beginSnapshotRead', 'insertBeliefEvents', 'markBeliefCommits', 'endBeliefLifetime', 'bumpSourcePurgeEpoch', 'storeSegmentDerivationsIfLive', 'lockSourceRow', 'worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore', 'addPersistenceCounters', 'deleteOpCheckpoint', 'deleteRewrittenSegmentDerivations', 'sealImportedPage', 'recordPageEmbeddingHold', 'openPageEmbeddingHold', 'reservePageEmbedding', 'settlePageEmbeddingReservation', 'lockEffectClaimRow', 'lockEmbeddingSwitch', 'installChunkEmbeddings', 'setEffectTransactionLimits', 'deleteOwnedLinks', 'rearmLinksEffects', 'insertTrustProposal', 'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease', 'writeTrustScanCursor', 'insertCalibrationProfile', 'purgeCalibrationProfilesByWave', 'insertFactWithdrawal', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'upsertWriteGateHold',
   'insertFactPurge', 'insertTakePurge', 'upsertPagePurges', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion', 'deleteUnkeptChunks', 'clearChunkVectors', 'renewDeferredReplacementClaim', 'releaseDeferredReplacementClaim', 'queuePageProjectionJob', 'setPurgeProbeTimeout', 'vacuumPurgedTables', 'setPurgeVersionBody', 'redactVersionChangeReasons', 'abortPurgedStagings', 'deletePurgedStagingParts', 'deletePageViewDigests', 'deleteUnreferencedPurgedTexts', 'insertHoldingPagePurges', 'deletePurgeReviewQueue', 'deletePurgeReviewProposals', 'deletePurgeDecideProposals', 'deletePurgeTakeProposals', 'insertPurgeEffects', 'expireDerivedFacts', 'deactivateDerivedTakes', 'softDeleteDerivedPages', 'markNeedsRederive', 'declarePersistence', 'requireSynchronousCommit', 'shareLockWriteCredential', 'lockPersistenceCounters', 'insertWriteRequest', 'stampWriteClaim', 'lockWriteRequest', 'lockWriteRequestsById', 'compactTerminalIntent', 'completeWriteRow', 'insertPublicationEffects', 'renewWriteClaim', 'releaseUnpublishedClaim', 'deleteProjectionJob', 'renewEffectClaim', 'completeEffectRow', 'failEffectRow', 'lockEffectGuard', 'beginSnapshotRead', 'insertBeliefEvents', 'markBeliefCommits', 'endBeliefLifetime', 'bumpSourcePurgeEpoch', 'storeSegmentDerivationsIfLive', 'lockSourceRow', 'worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore', 'addPersistenceCounters', 'deleteOpCheckpoint', 'deleteRewrittenSegmentDerivations', 'sealImportedPage', 'recordPageEmbeddingHold', 'openPageEmbeddingHold', 'reservePageEmbedding', 'settlePageEmbeddingReservation', 'lockEffectClaimRow', 'lockEmbeddingSwitch', 'installChunkEmbeddings', 'setEffectTransactionLimits', 'deleteOwnedLinks', 'rearmLinksEffects', 'insertTrustProposal', 'takePageEmbeddingLease', 'renewPageEmbeddingLease', 'releasePageEmbeddingLease', 'writeTrustScanCursor', 'insertCalibrationProfile', 'purgeCalibrationProfilesByWave', 'insertFactWithdrawal', 'upsertWriteGateReceipt', 'upsertPageWriteGateReceipt', 'upsertWriteGateHold',
+  'lockEffectRow',
   // The remaining typed facade members can write but do not yet have a relation plan.
   'addAccessGroupMembers',
   'adjustGitHoldSummary',
@@ -617,7 +648,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'writeSyncPassRow',
   'writerReleaseStore',
 
-  'acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'insertPeoplePromotionReceipt', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'settleNoopEmbeddingRows',
+  'acquirePeoplePromotionLease', 'admitJob', 'advanceEffectRow', 'claimNotifierLease', 'releaseNotifierLease', 'insertPeoplePromotionReceipt', 'parkEffectRow', 'patchPeoplePromotionReceipt', 'pruneSatisfiedWantedMarkers', 'recordNotifierSyncerHost', 'releasePeoplePromotionLease', 'requeueEffectRow', 'retryBusyEffectRow', 'retryEffectRow', 'settleNoopEmbeddingRows',
 ]);
 
 export function memberKind(name: string): MemberKind {

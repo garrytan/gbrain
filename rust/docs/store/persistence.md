@@ -161,7 +161,7 @@ is not reported: other members still refuse. Serving the transaction does not es
 | --- | --- |
 | `claimNextWrite` (journal.ts) | it selects the head under `FOR UPDATE SKIP LOCKED` and stamps the claim in one transaction |
 | `compactReceipt` (journal.ts) | it rechecks the receipt under its row lock and releases the counters in one transaction |
-| `trueUpRequests` (receipt-true-up.ts) | it locks the counters, then `trueUpReservations` compare-and-sets the reservations and releases the freed bytes |
+| `trueUpRequests` (receipt-true-up.ts) | it reads `listTrueUpRequests` first, then in one transaction locks the counters and `trueUpReservations` compare-and-sets the reservations and releases the freed bytes |
 
 A true-up with nothing to shrink returns `0` before the check.
 
@@ -356,9 +356,12 @@ The resident commit notifier's host lease, host source list, per-source rows and
 `settleMarkers`), the sync request's source shape (`notifier/nudge.ts` `sourceSyncShape`), the first-due
 clock (`sync-pending.ts` `readFirstDue`) and the drain lease holder's progress (`persistence/sync-lease.ts`).
 The notifier code reads and writes these rows with `executeRaw` (`src/core/notifier/store.ts`,
-`status.ts`), which a Rust brain refuses with `raw_sql`. `readNotifierStatusRows` and `hasNotifierCoverage` are
-BrainEngine members classified `persistence_journal` and refuse; the other names above are not members, and no
-TypeScript member calls the native methods below.
+`status.ts`), which a Rust brain refuses with `raw_sql`. `claimNotifierLease` (`claimLease`),
+`holdsNotifierLease` (`holdsLease`), `releaseNotifierLease` (`releaseLease`) and `listNotifierHostSourceRows` (`listHostSources`) are BrainEngine members this engine serves through the native methods
+below. `readNotifierStatusRows` and `hasNotifierCoverage` are BrainEngine members classified `persistence_journal` and
+refuse; the other names above are not members, and no TypeScript member calls their native methods. Named limit: the
+host source list reads every source as a classic source (`bound` false), so a managed brain's resident skips every
+source as not bound.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
@@ -445,8 +448,8 @@ transaction at a time, so the purge's transaction already holds the writer.
 ## Effect scans
 
 The effect worker's reads before and when it claims effects (`persistence-effect-scans.ts`). Each one joins
-`persistence_effects` to the worktrees the host owns. The effect-recovery scan belongs to the worktree
-binding and answers no row; the claim read answers the next effect (see "Effect worker"). The arguments are checked as the Postgres casts check them: a host
+`persistence_effects` to the worktrees the host owns. The effect-recovery scan answers the due effects that
+hold a recovery record; the claim read answers the next effect (see "Effect worker"). The arguments are checked as the Postgres casts check them: a host
 id that is not a uuid refuses with `invalid input syntax for type uuid: "<id>"`, an `after` that is
 not a bigint with `invalid input syntax for type bigint: "<after>"` (or `value "<after>" is out of range
 for type bigint`), a fractional limit with the same bigint syntax message and a negative limit with
@@ -455,7 +458,7 @@ for type bigint`), a fractional limit with the same bigint syntax message and a 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
 | `brain.listGatedMirrorRequests(hostId, gateCode, allowedCodes)` | the distinct requests (`id`, `source_id`, `request_id`; at most 100) of each withdrawal mirror parked (`failed`, `targets_parked`) on a worktree the host owns, with a target parked under `gateCode`, when every unsettled effect of the request is parked only with codes in `allowedCodes`. Parked targets that are not an array refuse as `jsonb_array_elements` does | `listGatedMirrorRequests` |
-| `brain.listEffectRecoveries(hostId, after, limit)` | `[]`: the effect recovery writer has not landed here, so no effect carries a recovery | `listEffectRecoveries` |
+| `brain.listEffectRecoveries(hostId, after, limit)` | the effect rows (at most `limit`, in id order) with an id above `after` (no `after`: from the start) that hold a recovery record, are due (`next_attempt_at` at or before now) and sit on a worktree the host owns | `listEffectRecoveries` |
 | `brain.selectClaimableEffect(hostId, deadOwners)` | the effect row the worker claims next, or `null` (see "Effect worker") | `selectClaimableEffect` |
 
 
@@ -464,8 +467,18 @@ for type bigint`), a fractional limit with the same bigint syntax message and a 
 The reads `gbrain sources writer retry-effects` makes before it authorizes one more attempt
 (`engine-sql/effect-retry.ts`; store side `persistence/effect_retry_reads.rs`). Each returns the rows
 `SELECT *` returns (`RequestRecord::to_row`, `EffectRecord::to_row`). A request or row id that is not a
-UUID refuses, as the SQL's `::uuid` casts do; an effect id that is not a bigint refuses likewise. The
-retry's requeue still runs raw SQL, so on this engine only the preview (`--dry-run`) completes.
+UUID refuses with the `::uuid` cast's code and message. The TypeScript member reads the effect id of
+`lockEffectRow` as the SQL's bigint parameter does before any store call (`pgIntegerText`): text that is
+not an optional sign and decimal digits refuses 22P02 and a value past the bigint range refuses 22003.
+Underscore and non-decimal spellings (`1_000`, `0x10`), which Postgres 16 and later read, refuse here.
+
+The requeue itself (`UPDATE persistence_effects ... RETURNING state` in `src/core/persistence/effect-retry.ts`)
+still runs raw SQL, which this engine refuses with `engine_capability_missing`. So on this engine a retry
+completes only when it queues nothing: the preview (`--dry-run`), or a request whose tracked effects are
+all settled or not failed. A retry that would queue an effect stops at the
+requeue with `engine_capability_missing`, and its transaction changes nothing. `resumeGatedMirrors` does not
+swallow that refusal: `test/engine-parity/c1-gated-mirror-requeue.test.ts` pins it through resume for a
+credentialed local writer, with the mirror still parked after the refusal.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
@@ -562,6 +575,34 @@ recovering and not settled, has a target parked under `code` while its request's
 committed. A request id or host id that is not a uuid refuses with
 `invalid input syntax for type uuid: "<id>"`, and an effect id that is not a bigint with the bigint
 syntax message.
+
+### The worker pass on a Rust brain
+
+`runPersistenceEffects` (`src/core/persistence/effects.ts`) no longer refuses up front on a Rust brain. Its named
+limits there, each pinned by `test/engine-parity/c1-effect-pass-served.test.ts` unless another test is named:
+
+- **An empty pass.** With nothing to claim, a pass resolves 0 and calls only served members
+  (`listGatedMirrorRequests`, then `listEffectRecoveries` and `transactionDirect`). Tests:
+  `test/effect-order-model.test.ts`, `test/engine-parity/c1-effect-pass-capacity.test.ts`.
+- **The true-up.** After a pass that settles every effect of a request, `trueUpRequests` gives back what the receipt
+  does not keep through the served members `listTrueUpRequests` and `trueUpReservations`, the same on every arm. Tests:
+  `test/engine-parity/c1-true-up.test.ts`, `test/engine-parity/c1-effect-pass-served.test.ts`. A clamp at zero is not
+  reachable through served members on Rust; `test/persistence-receipt-true-up.test.ts` pins it on the SQL arms.
+- **Cleanup refusals surface (EFFECT-SWALLOW-2).** Each cleanup after the pass (`settleDerivedFailures`, the rearm of
+  withheld targets, `trueUpRequests`) still ignores an ordinary failure. On a Rust brain the first
+  `engine_capability_missing` refusal is kept and thrown after every cleanup has run. The pass's own error wins over it.
+  PGLite and Postgres ignore every cleanup failure, as before.
+- **A refused effect fails at once.** When a non-embedding effect's work is refused with `engine_capability_missing`,
+  `recordFailure` fails the effect with that code instead of scheduling a retry. The guard is
+  `engine.kind === 'rust'`, so PGLite and Postgres never take it. `gbrain sources writer retry-effects`
+  (`RETRY_TRACKED_EFFECTS_SQL`, `src/core/engine-sql/effect-retry.ts`) queues a failed links effect again once the build
+  serves the call, but that requeue is itself refused on Rust today.
+- **Embedding retries.** A refused embedding effect keeps the ordinary retry path: it is re-queued with backoff until
+  `MAX_RATE_LIMIT_RETRIES`, then fails with `embedding_attempts_exhausted`.
+- **A refused recovery claim throws.** `claimAndRecoverEffect` sends its claim through `executeRaw`. On a Rust brain the
+  refusal is thrown; PGLite and Postgres still ignore a failure that claimed nothing.
+- **No order-model step (ORDER-MODEL plan seam).** `test/effect-order-model.test.ts` runs no oracle step on the Rust arm:
+  the engine has no clock seam and no plan seam. It pins the empty pass only.
 
 ## Idle probe
 
@@ -710,7 +751,7 @@ no `last_commit`, so only an empty `deferred_import_from` stands.
 | `brain.listOverdueHeldWrites(hostId, maxWaitMs, hold)` | the overdue `deferred` writes on owned worktrees held by a refresh or an import, in sequence order, at most 100 | `listOverdueHeldWrites` |
 | `brain.lockOverdueHold(hold, id, importFrom, maxWaitMs)` | for `refresh`, `true` while the refresh row `id` exists and is not released (a null id is `false`); for `import`, `true` while request `id` is `deferred` behind `importFrom`, its import hold stands and it is overdue (a null id or `importFrom` is `false`) | `lockOverdueHold` |
 | `brain.listOwnerRecoveryHeads(hostId, excluded)` | the oldest `recovering` write of each owned worktree not in `excluded`, oldest update first, at most 16 | `listOwnerRecoveryHeads` |
-| `brain.listResumableRefreshes(hostId)` | `[]`: refresh resumption has not landed here. The sync budget only marks rows stale, so it is not sent | `listResumableRefreshes` |
+| `brain.listResumableRefreshes(hostId, budgetMs)` | the `draining`, `fenced`, `merged` and `syncing` refreshes of owned worktrees (a `syncing` one only once no member source sits at its old head or has no commit, or once it has not moved for `budgetMs`), `syncing` last, then oldest first, at most 16, each with `stale` (not moved for `budgetMs`); the adapter revives the four times as Dates | `listResumableRefreshes` |
 | `brain.getSource(id)`, once per named source | `listSourceLastCommits` answers each named source that exists, in id order; its `last_commit` is the stored sync anchor written by `advanceSourceCommit`, or null before the first advance | `listSourceLastCommits` |
 
 
@@ -805,23 +846,29 @@ claim-store transaction (`persistence/coordination-lock.ts` `repairWedgedReserva
 
 ## Writer status
 
-`gbrain sources writer status`: `src/core/engine-sql/writer-status.ts` holds only the row types
-(`WriterStatusRows`, `OnboardingSourceRow`, `BlockingEffectRow`) on this tree, and no TypeScript file names the reads
-below. The store answers four of them natively in `persistence/writer_status.rs`
-(`brain.writerDiagnosticRows`, `writerStatusRows`, `onboardingSources`, `blockingEffectRows`,
-`writer_status.rs:338-373`); no TypeScript member calls them.
+`gbrain sources writer status`: `src/core/engine-sql/writer-status.ts` holds the row types and the
+SQL of the PGLite and Postgres engines; `src/core/rust-engine/store-members/writer-status.ts` serves
+the same BrainEngine members from the store. The store answers them natively in
+`persistence/writer_status.rs` (`brain.writerDiagnosticRows`, `writerStatusRows`,
+`onboardingSources`, `blockingEffectRows`), `persistence/writer_versions.rs`
+(`brain.listWriterVersions`) and `persistence/refresh_store.rs` (`brain.refreshRows`).
 
 - `readWriterDiagnosticRows(abandonedCutoff, excludedOrigins)`: the request, counter and claim row
   sets of the diagnostics block. A running claim untouched since the cutoff is abandoned. A cutoff
   that is not an ISO time refuses, as the SQL cast does. The blocker list also holds a request
-  that carries a recovery record, whatever its state.
+  that carries a recovery record, whatever its state. Each effect group carries `pinned_count`,
+  its Git effects whose data holds `head_pin` or `head_pins`; `fast_import_active_count` counts the
+  `fast_import_head` requests that are outstanding or carry a recovery record.
 - `readWriterStatusRows(hostId, sourceId)`: the source bindings with the host's root, and the
   stopped retire requests.
 - `listOnboardingSources(sourceId)`: the active sources of the onboarding preflight.
 - `listBlockingEffectRows(sourceId, limit, recoveringOnly)`: the effects that keep the brain from
   quiescing, by id.
-
-`listActiveWorktreeRefreshRows(sourceId)` has no store method; no file under `src/` or `crates/` names it.
+- `listActiveWorktreeRefreshRows(sourceId)`: `brain.refreshRows({ kind: 'active_rows' })`, each
+  unreleased refresh with its owner host and its deferred requests. The bigint columns
+  (`owner_epoch`, `topology_generation`) arrive as text; callers compare them as text.
+- `listWriterVersions(limit)`: per role, the latest request of each host and principal, newest
+  first, at most `limit`.
 
 The status's queue and movement reads, three of them shared with the persistence doctor checks
 (`src/core/engine-sql/doctor-persistence.ts`), are answered by `persistence/writer_status_queue.rs`:
@@ -948,9 +995,11 @@ families beside this one are in `managed-mode.md`. The owner pending-wait read i
   queues an unclaimed effect with no recovery again, due now, with the data given; `renewHeldEffectClaim` renews a
   running claim under its token for two minutes, also while the effect holds a recovery record.
 
-- The preparation-attempt counters (`floorPreparationAttempts`, `chargePreparationAttempt` in journal.ts): a floor
-  raises a queued or running request's count to the limit; a charge adds one to a request running under the token and
-  answers the new count (null when no claim matched).
+- The preparation-attempt counters (`floorPreparationAttempts` in consumer.ts, `chargePreparationAttempt` in
+  journal.ts): a floor raises a queued or running request's count to the limit; a charge adds one to a request running
+  under the token and answers the new count (null when no claim matched). The managed_persistence hold covers the
+  upkeep store except the floor and the re-arm pair (`lockRearmableEffects`, `rearmEffect`): none of them is
+  managed-mode state, and any brain's consumer floors a preparation that outlives its ceiling.
 - A write receipt's health facts (`writeHealthFacts`): `readHealthFacts(roots)` answers each root, a worktree id or
   `db:<source incarnation>`, with its head request (the first pending one by sequence: queued, running or recovering, a
   held recovery record or, on a worktree, a released deferred write), the first started sequences, and the recovery,
@@ -963,10 +1012,22 @@ families beside this one are in `managed-mode.md`. The owner pending-wait read i
   for no effect), and `recordSkippedTarget` appends to the effect's `skipped` list under its claim token while the list
   is shorter than the limit. `recordFailure`'s source read is the existing `readSourceMembership`.
 - The queue vacuum (`vacuumPersistenceQueues`) runs on PGLite only, so a Rust brain answers 0 with no store call, as
-  Postgres does (`test/persistence-upkeep-rust-noop.test.ts`).
+  Postgres does (`test/persistence-queue-vacuum.test.ts`, "a Rust brain runs no statement in the queue upkeep", which
+  uses a stand-in Rust engine).
 
-Pinned by `test/engine-parity/receipt-compaction-step.test.ts`, `test/engine-parity/effect-claim-upkeep.test.ts` and
-`test/engine-parity/journal-upkeep-steps.test.ts`.
+Tests:
+
+- `test/engine-parity/persistence-upkeep-direct.test.ts` pins on the Rust arm that the managed_persistence hold refuses
+  every upkeep statement except the floor and the re-arm pair. It compares the missing-target answers on PGLite and
+  Postgres (the Rust arm stops on the hold there), and it compares `nextScanSlug` order on all three arms.
+- `test/engine-parity/c1-journal-effects.test.ts` compares the re-arm pair through `rearmWithheldTargets` on all three
+  arms, and `test/engine-parity/c1-journal-remember.test.ts` compares the preparation-attempt floor on all three arms.
+- The store's unit test `upkeep_statements_refuse_bad_arguments_and_answer_unknown_rows_as_their_sql_does`
+  (`persistence/upkeep.rs`) checks bad arguments and unknown-row answers in Rust only.
+- Not pinned by a test on the Rust arm: the receipt-compaction statements on a real receipt (`lockCompactionReceipt`,
+  `hasUnfinishedEffect`, `requestEffectBytes`, `newestSyncReceiptId`, `markReceiptCompacted`, `releaseTerminalBytes`),
+  `limitCompactionWaits`, `renewHeldEffectClaim`, `chargePreparationAttempt`, `readHealthFacts`, `listOwnedBoundSources`,
+  `effectRecovering` and `recordSkippedTarget`.
 
 ## Members with no stored state
 

@@ -1,5 +1,5 @@
 /**
- * Brain statistics, health and the ingest log (BrainEngine getStats, getHealth, logIngest, getIngestLog,
+ * Brain statistics, health and the ingest log (BrainEngine getStats, getHealth, readBrainMaturity, logIngest, getIngestLog,
  * listEnrichCandidates, findAnomalies).
  *
  * The store counts; these members resolve what PGLite resolves in TypeScript and finish the same arithmetic:
@@ -16,6 +16,7 @@ import type {
   AnomaliesOpts, AnomalyResult, BrainHealth, BrainStats, EnrichCandidate, EnrichCandidatesOpts, IngestLogEntry, IngestLogInput,
 } from '../../types.ts';
 import { MIN_ENTITY_PAGES_FOR_COVERAGE } from '../../types.ts';
+import type { BrainMaturityRow } from '../../engine-sql/health.ts';
 import { computeAnomaliesFromBuckets, type CohortDayRow, type CohortTodayRow } from '../../cycle/anomaly.ts';
 import { effectiveLinkExtractorWatermark } from '../../link-extraction-watermark.ts';
 import { loadOrphanPolicyOverrides, shouldExcludeFromOrphanReporting } from '../../orphan-policy.ts';
@@ -158,6 +159,10 @@ export const getHealth: StoreMember<[opts?: ScopeOpts], BrainHealth> = async (br
     no_dead_links_score: noDeadLinksScore,
   };
 };
+
+/** Backup coverage's young-brain row (engine-sql/health.ts readBrainMaturity); `since` as a Date, as Postgres returns it. */
+export const readBrainMaturity: StoreMember<[], BrainMaturityRow | null> = async (brain) =>
+  withDates(await storeCall({ member: 'readBrainMaturity' }, () => brain.readBrainMaturity()) as BrainMaturityRow, ['since']);
 
 /** The text node-postgres binds for a non-null parameter; null and undefined bind SQL NULL. */
 function boundText(value: unknown): string | null {

@@ -61,6 +61,7 @@ export type LinkExtractionPack = Pick<SchemaPackManifest, 'link_types' | 'frontm
 
 export { stripCodeBlocks } from './markdown-code.ts';
 import { maskRanges } from './mask-ranges.ts';
+import { rethrowEngineRefusal } from './engine-capability-refusal.ts';
 export { parseInlineCitationTimelineEntries, type InlineCitationTimelineCandidate } from './timeline-citations.ts';
 
 /**
@@ -1789,6 +1790,8 @@ export function makeResolver(
       basenameIndex = buildBasenameIndex(all);
       return basenameIndex;
     } catch (error) {
+      // A capability refusal or a store failure still throws (BASENAME-SWALLOW-1).
+      rethrowEngineRefusal(error);
       rethrowInterruptedLinkRead(error);
     }
     basenameIndex = idx;

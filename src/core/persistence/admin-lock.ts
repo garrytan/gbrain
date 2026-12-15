@@ -4,6 +4,7 @@ import { OperationError } from '../ops/contract.ts';
 import { WRITER_ADMIN_LOCK_KEY } from './admin-contract.ts';
 import { hostIdFor, existingHostIdFor } from './identity.ts';
 import type { SqlEngine } from './model.ts';
+import { isRustBrain } from './managed-mode.ts';
 
 export { WRITER_ADMIN_LOCK_KEY };
 export interface WriterAdminLock { locked: boolean; set_at: string | null; host_id: string | null; generation: number; }
@@ -38,6 +39,8 @@ function parseLock(value: string | null | undefined): WriterAdminLock {
 }
 
 export async function readWriterAdminLock(engine: SqlEngine): Promise<WriterAdminLock> {
+  // A Rust brain reads the config row through its typed config read; SQL engines keep the statement.
+  if (isRustBrain(engine)) return parseWriterAdminLock(await (engine as unknown as Pick<BrainEngine, 'getConfig'>).getConfig(WRITER_ADMIN_LOCK_KEY));
   const [row] = await engine.executeRaw<{ value: string }>('SELECT value FROM config WHERE key=$1', [WRITER_ADMIN_LOCK_KEY]);
   return parseWriterAdminLock(row?.value);
 }

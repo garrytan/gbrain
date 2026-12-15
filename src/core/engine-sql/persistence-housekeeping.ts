@@ -13,6 +13,7 @@ import type { ProjectionScanCursor } from '../page-state/projection-window.ts';
  */
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { QueryOpts, SqlExecutor } from './executor.ts';
+import type { WriteRequest } from '../persistence/model.ts';
 
 /**
  * `compactWriteReceiptsDetailed`'s listing (`UNRESOLVED_CALLER_REFUSAL_SQL('r')`, `OPEN_SYNC_CURSOR_EXCLUSION('r')` and
@@ -32,6 +33,10 @@ export const COMPACTABLE_RECEIPTS_SQL = `SELECT * FROM persistence_requests r
       AND COALESCE((SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=r.id),'managed_sync_checkpoint')='managed_sync_checkpoint'
       AND COALESCE(c.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint')
     OR (r.operation='put_page' AND c.state='failed' AND c.operation='put_page' AND COALESCE(NOT (c.intent ? 'kind'), false))
+    OR (r.operation='submit_job' AND c.state='committed'
+      AND (c.operation IN ('put_page','edit_page','append_page','delete_page','purge_page') OR (c.operation='submit_job' AND c.worktree_id IS NOT NULL
+        AND (r.slug<>'__managed_sync_checkpoint__' OR c.intent->>'kind' IN ('managed_sync_import','managed_sync_delete'))))
+      AND (SELECT k.intent->>'kind' FROM persistence_requests k WHERE k.id=r.id) IN ('managed_sync_import','managed_sync_delete'))
     OR (r.operation='submit_job' AND c.operation='submit_job' AND c.state='committed' AND COALESCE(c.intent ? 'retryOf', false)
       AND EXISTS (SELECT 1 FROM persistence_requests k, persistence_requests cc WHERE k.id=r.id AND cc.sequence=c.sequence
         AND k.intent->>'kind' IN ('connector_v2_import','connector_v2_delete','connector_v2_checkpoint')
@@ -197,6 +202,18 @@ export async function completeHousekeepingTurn(exec: SqlExecutor, turn: { op: st
   await exec.executeRaw(COMPLETE_HOUSEKEEPING_TURN_SQL, [turn.op, turn.hostId], opts);
 }
 
+/** `listReservationsAfter`: $1 the sequence to read after, $2 the most rows. */
+export const RESERVATIONS_AFTER_SQL = `SELECT id,sequence::text AS sequence,compacted
+    FROM persistence_requests WHERE sequence>$1::bigint ORDER BY persistence_requests.sequence LIMIT $2`;
+
+/** One request of the compacted-reservation sweep window. */
+export interface ReservationWindowRow { id: string; sequence: string; compacted: boolean }
+
+/** Up to `limit` requests after sequence `after`, in sequence order. */
+export function listReservationsAfter(exec: LegacyUnscopedRead, after: string, limit: number): Promise<ReservationWindowRow[]> {
+  return exec.executeRaw<ReservationWindowRow>(RESERVATIONS_AFTER_SQL, [after, limit]);
+}
+
 export const RECEIPT_BUDGET_SQL = `SELECT (SELECT value FROM config WHERE key=$1) AS retention,(SELECT terminal_bytes::text FROM persistence_counters WHERE key='brain') AS used,
       to_char((now()-($2::double precision*interval '1 day')) AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cutoff`;
 
@@ -233,4 +250,56 @@ export function residentWindowCtesFragment(cursor: Pick<ProjectionScanCursor, 'a
       SELECT * FROM ((SELECT *,0 AS part FROM fwd ORDER BY source_incarnation,slug COLLATE "C") UNION ALL (SELECT *,1 AS part FROM wrap ORDER BY source_incarnation,slug COLLATE "C")) u
       ORDER BY part,source_incarnation,slug COLLATE "C" LIMIT 400) w),
     high_water AS (SELECT max(updated_at)::text AS at FROM page_projection_jobs)`;
+}
+
+/**
+ * `listTrueUpRequests` (receipt-true-up.ts `trueUpRequests`'s candidate read, `EFFECT_BYTES_SQL` and the unsettled effect
+ * states written out): $1 the request ids. The terminal requests among them with the columns the receipt size reads, their
+ * effect bytes as text and whether an effect is still `queued` or `running`. No order: the caller's result does not
+ * depend on it.
+ */
+export const TRUE_UP_REQUESTS_SQL = `SELECT r.id,r.intent,r.authority,r.outcome,r.error_message,r.error_detail,r.client_request_id,
+      r.terminal_reservation,r.principal_kind,r.principal_id,r.compacted,
+      COALESCE((SELECT SUM(octet_length(data::text)+octet_length(kind)+1024) FROM persistence_effects e WHERE e.request_id=r.id),0)::text AS effect_bytes,
+      EXISTS(SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state IN ('queued','running')) AS unfinished
+    FROM persistence_requests r WHERE r.id=ANY($1::uuid[]) AND r.state IN ('committed','failed','conflict','cancelled')`;
+
+/** One terminal request the true-up may shrink (`TRUE_UP_REQUESTS_SQL`). */
+export type TrueUpCandidate = Pick<WriteRequest, 'id' | 'intent' | 'authority' | 'outcome' | 'error_message' | 'error_detail' | 'client_request_id'
+  | 'terminal_reservation' | 'principal_kind' | 'principal_id'> & { compacted: boolean; effect_bytes: string; unfinished: boolean };
+
+/** The terminal requests among `ids` (`TRUE_UP_REQUESTS_SQL`). */
+export function listTrueUpRequests(exec: Pick<LegacyUnscopedRead, 'executeRaw'>, ids: readonly string[]): Promise<TrueUpCandidate[]> {
+  return exec.executeRaw<TrueUpCandidate>(TRUE_UP_REQUESTS_SQL, [[...ids]]);
+}
+
+/**
+ * `trueUpReservations` (receipt-true-up.ts `trueUpRequests`'s write, `EFFECT_BYTES_SQL`, the unsettled effect states and
+ * `TRUE_UP_CLAMP_SQL` written out): $1 ids, $2 the reservations read, $3 what the receipts keep, $4 the effect bytes they
+ * were sized with. A compare-and-set on each request row (reservation and effect bytes unchanged, no effect unsettled),
+ * the freed bytes summed per counter (the brain and the request's principal) and taken from it clamped at zero, each
+ * clamped counter counted in `persistence.true_up.clamped`; returns the bytes given back, as text. Runs in the caller's
+ * transaction, after its counter locks.
+ */
+export const TRUE_UP_RESERVATIONS_SQL = `WITH t AS (SELECT * FROM unnest($1::uuid[],$2::bigint[],$3::bigint[],$4::bigint[]) AS t(id,old,kept,effects)),
+      done AS (UPDATE persistence_requests r SET terminal_reservation=t.kept FROM t
+        WHERE r.id=t.id AND r.terminal_reservation=t.old
+          AND NOT EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.state IN ('queued','running'))
+          AND COALESCE((SELECT SUM(octet_length(data::text)+octet_length(kind)+1024) FROM persistence_effects e WHERE e.request_id=r.id),0)=t.effects
+        RETURNING r.principal_kind,r.principal_id,t.old-t.kept AS freed),
+      d AS (SELECT k.key,SUM(done.freed) AS freed FROM done
+        CROSS JOIN LATERAL (VALUES ('brain'),('principal:'||done.principal_kind||':'||done.principal_id)) AS k(key) GROUP BY k.key),
+      released AS (UPDATE persistence_counters c SET terminal_bytes=c.terminal_bytes-LEAST(d.freed,c.terminal_bytes) FROM d WHERE c.key=d.key),
+      clamped AS (INSERT INTO config(key,value) SELECT 'persistence.true_up.clamped',k.n::text FROM (SELECT count(*) FROM d JOIN persistence_counters c ON c.key=d.key WHERE d.freed>c.terminal_bytes) AS k(n) WHERE k.n>0
+      ON CONFLICT (key) DO UPDATE SET value=(CASE WHEN config.value ~ '^[0-9]+$' THEN config.value::bigint ELSE 0 END+EXCLUDED.value::bigint)::text)
+      SELECT COALESCE(SUM(freed),0)::text AS freed FROM done`;
+
+/** One request the true-up shrinks: the reservation it read, what its receipt keeps, and the effect bytes (as text) it was sized with. */
+export interface TrueUpReservation { id: string; old: number; kept: number; effects: string }
+
+/** Shrinks each listed request still as it was read (`TRUE_UP_RESERVATIONS_SQL`); returns the bytes given back, as text. */
+export async function trueUpReservations(exec: SqlExecutor, rows: readonly TrueUpReservation[]): Promise<string> {
+  const [row] = await exec.executeRaw<{ freed: string }>(TRUE_UP_RESERVATIONS_SQL,
+    [rows.map(r => r.id), rows.map(r => r.old), rows.map(r => r.kept), rows.map(r => r.effects)]);
+  return row?.freed ?? '0';
 }

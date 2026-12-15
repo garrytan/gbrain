@@ -38,6 +38,7 @@ import { completeEffectRow, lockEffectGuard } from '../../src/core/engine-sql/pe
 import { setEffectTransactionLimits } from '../../src/core/engine-sql/remote-links.ts';
 import { declarePersistence } from '../../src/core/engine-sql/persistence-declaration.ts';
 import { lockEffectClaimRow } from '../../src/core/engine-sql/embedding-install.ts';
+import { renewWriteClaim } from '../../src/core/engine-sql/persistence-claims.ts';
 import { captureReader } from '../../src/shadow/pg-capture.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../../src/core/rust-engine.ts';
@@ -1966,9 +1967,18 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         expect(await record(dialect, (exec) => lockEffectGuard(exec, '00000000-0000-4000-8000-000000000000'))).toEqual([guardBrain!, guardWorktree!]);
         expect(await record(dialect, (exec) => lockEffectClaimRow(exec, 1))).toEqual([claimRow!]);
       }
+      // The claim renewal: one text whatever the phase or the lease (the consumer's heartbeat, its publication stamp, no phase); it writes persistence_requests only.
+      const [renew] = JOURNAL_MEMBER_STATEMENTS.get('renewWriteClaim')!;
+      for (const dialect of ['postgres', 'pglite'] as const) {
+        for (const renewal of [{ leaseMs: 30_000, phaseJson: '{"phase":"preparing"}' }, { leaseMs: 600_000, phaseJson: '{"phase":"publishing"}' }, { leaseMs: 30_000, phaseJson: null }]) {
+          expect(await record(dialect, (exec) => renewWriteClaim(exec, { id: '00000000-0000-4000-8000-000000000000', token: '00000000-0000-4000-8000-000000000001', ...renewal }))).toEqual([renew!]);
+        }
+      }
+      expect(sqlWrites(renew!).map((w) => `${w.kind}:${(w as { relation?: string }).relation}`)).toEqual(['relation:persistence_requests']);
+      expect(bookkeepingStatements([renew!])).toBe(true);
       for (const name of ['setEffectTransactionLimits', 'declarePersistence', 'lockEffectGuard', 'lockEffectClaimRow']) expect(JOURNAL_MEMBER_STATEMENTS.get(name)!.flatMap((sql) => sqlWrites(sql))).toEqual([]); // they write nothing
       expect(sqlWrites(completeEffect!).map((w) => (w as { relation?: string }).relation)).toEqual(['persistence_effects']);
-      expect([...JOURNAL_MEMBER_STATEMENTS.keys()].sort()).toEqual(['completeEffectRow', 'completeWriteRow', 'declarePersistence', 'insertPublicationEffects', 'lockEffectClaimRow', 'lockEffectGuard', 'lockPersistenceCounters', 'setEffectTransactionLimits']); // upsertWriteGateReceipt is not bookkeeping: it stays an ordinary write; deleteOwnedLinks deletes links, a real write
+      expect([...JOURNAL_MEMBER_STATEMENTS.keys()].sort()).toEqual(['completeEffectRow', 'completeWriteRow', 'declarePersistence', 'insertPublicationEffects', 'lockEffectClaimRow', 'lockEffectGuard', 'lockPersistenceCounters', 'renewWriteClaim', 'setEffectTransactionLimits']); // upsertWriteGateReceipt is not bookkeeping: it stays an ordinary write; deleteOwnedLinks deletes links, a real write
     }, 30_000);
 
     test('insertPublicationEffects is bookkeeping only while its statement writes persistence_effects and nothing else: a statement that writes another table is an ordinary write', () => {

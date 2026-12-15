@@ -249,33 +249,26 @@ export async function mirrorGates(engine: Pick<BrainEngine, 'readMirrorGateRows'
  * stay parked, and a claimed effect is left to its claim. The mirror's commit
  * calls this in its own transaction; each effect pass calls it again for the
  * requests it touched, for a park that settled after a concurrent mirror commit.
+ * The rule is engine-sql/persistence-effect-worker.ts REARMABLE_SQL (also persistence-upkeep.ts `lockRearmable`).
  */
-const REARMABLE = `e.request_id=ANY($1::uuid[])
-    AND e.kind IN ('git','embedding') AND e.state IN ('queued','failed') AND e.execution_token IS NULL AND e.recovery IS NULL AND NOT (e.data ? 'settled')
-    AND EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(e.data->'parked','[]'::jsonb)) AS p(target) WHERE p.target->>'error_code'=$2)
-    AND EXISTS (SELECT 1 FROM persistence_effects m WHERE m.request_id=e.request_id AND m.kind='withdrawal-mirror' AND m.state='committed')`;
-
 /** Whether any of these requests has a target rearmWithheldTargets would re-arm; a pass opens its re-arm transaction only then. */
-export async function hasRearmableTargets(engine: SqlEngine, requestIds: readonly string[]): Promise<boolean> {
-  requireLegacyPart5Sql(engine, 'hasRearmableTargets');
+export async function hasRearmableTargets(engine: Pick<BrainEngine, 'hasRearmableTargets'>, requestIds: readonly string[]): Promise<boolean> {
   if (!requestIds.length) return false;
-  return (await engine.executeRaw(`SELECT 1 FROM persistence_effects e WHERE ${REARMABLE} LIMIT 1`, [[...new Set(requestIds)], WITHHELD_BY_MIRROR])).length > 0;
+  return engine.hasRearmableTargets([...new Set(requestIds)], WITHHELD_BY_MIRROR);
 }
 
-export async function rearmWithheldTargets(engine: SqlEngine, requestIds: readonly string[]): Promise<number> {
+export async function rearmWithheldTargets(engine: Pick<BrainEngine, 'persistenceUpkeepStore'>, requestIds: readonly string[]): Promise<number> {
   if (!requestIds.length) return 0;
-  const rows = await engine.executeRaw<PersistenceEffect>(`SELECT e.* FROM persistence_effects e WHERE ${REARMABLE}
-    ORDER BY e.id FOR UPDATE OF e SKIP LOCKED`, [[...new Set(requestIds)], WITHHELD_BY_MIRROR]);
+  const upkeep = await engine.persistenceUpkeepStore();
+  const rows = await upkeep.lockRearmableEffects<PersistenceEffect>([...new Set(requestIds)], WITHHELD_BY_MIRROR);
   for (const effect of rows) {
     const { parked = [], ...data } = effect.data;
     const kept = parked.filter(entry => entry.error_code !== WITHHELD_BY_MIRROR);
     const scanning = data.targets !== undefined || data.source_scan === true;
     const slugs = scanning ? parked.flatMap(entry => entry.error_code === WITHHELD_BY_MIRROR && entry.slug ? [entry.slug] : []) : [];
     const retrying = [...new Set([...(data.retry_slugs ?? []), ...slugs])];
-    await engine.executeRaw(`UPDATE persistence_effects SET state='queued',data=$2::text::jsonb,error_code=NULL,claim_expires_at=NULL,claim_owner=NULL,
-      next_attempt_at=now(),updated_at=now() WHERE id=$1 AND execution_token IS NULL AND recovery IS NULL AND ${PERSISTENCE_PROTOCOL_PREDICATE}`,
-    [effect.id, JSON.stringify({ ...data, ...(kept.length ? { parked: kept } : {}), ...(retrying.length ? { retry_slugs: retrying } : {}),
-      ...(effect.kind === 'embedding' ? { embedding_attempt_base: effect.attempts } : {}) })]);
+    await upkeep.rearmEffect(effect.id, JSON.stringify({ ...data, ...(kept.length ? { parked: kept } : {}), ...(retrying.length ? { retry_slugs: retrying } : {}),
+      ...(effect.kind === 'embedding' ? { embedding_attempt_base: effect.attempts } : {}) }));
   }
   return rows.length;
 }
@@ -479,9 +472,8 @@ export async function findOldestUnresolvedGitEffectPin(
  * with the last attempt's error, `running`, `recovering`, and `queued` only while the effect is queued. Null when the
  * request has no Git effect row.
  */
-export async function gitReceiptState(engine: SqlEngine, requestId: string): Promise<{ git_state: string; git_commit?: string; git_reason?: string } | null> {
-  const [row] = await engine.executeRaw<{ state: string; error_code: string | null; recovering: boolean; outcome: Record<string, unknown> | null }>(
-    `SELECT state,error_code,outcome,recovery IS NOT NULL AS recovering FROM persistence_effects WHERE request_id=$1::uuid AND kind='git' ORDER BY id DESC LIMIT 1`, [requestId]);
+export async function gitReceiptState(engine: Pick<BrainEngine, 'readRequestEffects'>, requestId: string): Promise<{ git_state: string; git_commit?: string; git_reason?: string } | null> {
+  const [row] = await engine.readRequestEffects(requestId, 'git');
   if (!row) return null;
   const reason = (value: unknown) => typeof value === 'string' && /^[a-z_]{1,80}$/.test(value) ? { git_reason: value } : {};
   if (row.recovering) return { git_state: 'recovering' };
@@ -495,16 +487,15 @@ export async function gitReceiptState(engine: SqlEngine, requestId: string): Pro
 }
 
 /** Only public kind/state/reason, aggregated so withdrawal page counts cannot leak. */
-export async function publicEffectsForRequest(engine: SqlEngine, requestId: string): Promise<Array<{ kind: EffectKind; state: string; reason?: string; push?: string; added?: number; removed?: number;
+export async function publicEffectsForRequest(engine: Pick<BrainEngine, 'readRequestEffects'>, requestId: string): Promise<Array<{ kind: EffectKind; state: string; reason?: string; push?: string; added?: number; removed?: number;
   invalid_targets?: Array<{ slug: string; reason: 'invalid_slug' }> }>> {
-  const rows = await engine.executeRaw<{ kind: EffectKind; state: string; error_code: string | null; recovering: boolean; outcome: Record<string, unknown> | null }>(
-    'SELECT kind,state,error_code,outcome,recovery IS NOT NULL AS recovering FROM persistence_effects WHERE request_id=$1::uuid ORDER BY kind', [requestId]);
+  const rows = await engine.readRequestEffects(requestId, 'public');
   return rows.filter(row => ['git', 'embedding', 'withdrawal-mirror', 'facts-backstop', 'links'].includes(row.kind)).map(row => {
     const reason = row.error_code ?? row.outcome?.reason;
     const push = row.outcome?.push;
     const invalid = Array.isArray(row.outcome?.skipped_targets) ? (row.outcome.skipped_targets as Array<{ slug: string; reason: string }>)
       .filter(target => target.reason === 'invalid_slug').map(target => ({ slug: target.slug, reason: 'invalid_slug' as const })) : [];
-    return { kind: row.kind, state: row.recovering ? 'recovering' : row.outcome?.git === 'skipped' || row.outcome?.facts === 'skipped' || row.outcome?.embedding === 'skipped' || row.outcome?.links === 'skipped' ? 'skipped'
+    return { kind: row.kind as EffectKind, state: row.recovering ? 'recovering' : row.outcome?.git === 'skipped' || row.outcome?.facts === 'skipped' || row.outcome?.embedding === 'skipped' || row.outcome?.links === 'skipped' ? 'skipped'
       : row.outcome?.facts === 'queued' ? 'dispatched' : row.state,
       ...(typeof reason === 'string' && /^[a-z_]{1,80}$/.test(reason) ? { reason } : {}),
       ...(row.kind === 'git' && (push === 'committed' || push === 'skipped') ? { push } : {}),

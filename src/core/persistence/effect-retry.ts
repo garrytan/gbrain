@@ -134,14 +134,10 @@ async function guardRetriedEffect(tx: BrainEngine, effect: PersistenceEffect, ho
 export async function retryParkedEffects(engine: BrainEngine, sourceId: string, requestId: string, dryRun: boolean,
   options: { internalId?: string; ownerHost?: boolean; parkedOnly?: boolean; failedCodes?: readonly string[] } = {}): Promise<Record<string, unknown> | null> {
   const [request, ambiguous] = options.internalId
-    ? await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE source_id=$1 AND id=$2::uuid', [sourceId, options.internalId])
-    : await engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE source_id=$1 AND request_id=$2::uuid LIMIT 2', [sourceId, requestId]);
+    ? [await engine.readSourceRequestById(sourceId, options.internalId)]
+    : await engine.listSourceRequestsByRequestId(sourceId, requestId);
   if (!request || ambiguous) return null;
-  const tracked = await engine.executeRaw<PersistenceEffect>(`SELECT * FROM persistence_effects WHERE request_id=$1::uuid
-    AND ((kind IN ('git','withdrawal-mirror') AND (data ? 'parked' OR data ? 'retried'))
-      OR (NOT $2::boolean AND (state='failed' AND (kind<>'embedding' OR error_code='source_changed') OR kind='embedding' AND data ? 'parked'))
-      OR (kind='git' AND state='failed' AND error_code=ANY($3::text[]))) ORDER BY kind`,
-  [request.id, options.parkedOnly === true, [...options.failedCodes ?? []]]);
+  const tracked = await engine.listRetryTrackedEffects(request.id, options.parkedOnly === true, options.failedCodes ?? []);
   if (!tracked.length) return null;
   const hostId = existingHostIdFor(engine);
   if (!hostId) throw unregisteredHost(sourceId, requestId);
@@ -152,7 +148,8 @@ export async function retryParkedEffects(engine: BrainEngine, sourceId: string, 
     const effects = [];
     for (const selected of tracked) {
       await guardRetriedEffect(tx, selected, hostId, request);
-      const [effect] = await tx.executeRaw<PersistenceEffect>('SELECT * FROM persistence_effects WHERE id=$1 FOR UPDATE', [selected.id]);
+      // Non-null as the row read always was: the effect was just listed and an effect row is never deleted while its request lives.
+      const effect = (await tx.lockEffectRow(selected.id))!;
       const parked = effect.data.parked ?? [];
       const summary = { kind: effect.kind, error_code: effect.error_code, parked_targets: parked.length, targets: parked.slice(0, 20), retried: effect.data.retried ?? 0 };
       const parkedState = effect.error_code === 'targets_parked' ? 'parked' : 'failed';

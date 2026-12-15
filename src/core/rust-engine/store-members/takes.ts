@@ -292,3 +292,10 @@ export const matchTakeRows: StoreMember<[pageId: number, rows: TakeFenceRow[], l
 export const deleteTakeRows: StoreMember<[pageId: number, rowNums: number[]], void> = async (brain, pageId, rowNums) => {
   await storeCall({ member: 'deleteTakeRows' }, () => brain.deleteTakeRows(pageId, rowNums));
 };
+
+/** Canonical publication preserves the raw DELETE's empty result; native void is strictly null. */
+export const deleteCanonicalTakeRows: StoreMember<[pageId: number, rowNums: readonly number[]], unknown[]> = (brain, pageId, rowNums) =>
+  storeCall({ member: 'deleteCanonicalTakeRows' }, () => brain.deleteTakeRows(pageId, [...rowNums])).then((result: unknown) => {
+    if (result !== null) throw Object.assign(new Error('deleteCanonicalTakeRows expected a null native answer'), { code: 'store_corrupt' });
+    return [];
+  });

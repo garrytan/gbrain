@@ -44,7 +44,7 @@ member-access part alone (the page's readers, and the origin of a derived page):
   `readable_by`, which the store's restriction flag (`access.restrictions_present`, set on the first such write, never
   cleared) guarantees whenever the config says unrestricted. A reader identity reaches the policy only through a
   page's readers, so the same holds for a member caller
-  (`test/engine-parity/unrestricted-member-page-reads.test.ts`).
+  (`test/engine-parity/c1-carry-caller-page-reads.test.ts`, the unrestricted-brain caller).
 - `readPageWorldVisible(sourceId, slug)` is the reason path's read (`persistence/change-reason.ts`): a commit keeps
   its change reason only while the page is world-visible. It renders `privatePagesFilterFragment('p')` (the anonymous
   read policy) under an anonymous restricted record with the caller's identity and grant emptied, maps it through
@@ -52,17 +52,22 @@ member-access part alone (the page's readers, and the origin of a derived page):
   passes. As in the SQL fragment, the caller's folder coverage still hides a page under a covered prefix (the store
   applies coverage for the empty identity too), and an owner caller's policy is sent with the owner-only test off. It
   adds no store method. The capability is `pages`.
-- `readWriterSlugFence(principal)` reads a `local_cli` or `local_stdio` writer's stored grant ceiling
-  (`brain.readLocalWriter`) and returns its `slugPrefixes`, or `null`. For an `oauth_client` it reads the stored
-  client record (`brain.readOauthClient`) and returns its `bound_slug_prefixes` (its `delegated_slug_prefixes` for a
-  delegated write), or `null` when the client is gone. Another kind carries no fence and reads nothing. The
-  capability is `persistence_journal`.
+- `readWriterSlugFence(principal)` (`src/core/rust-engine/store-members/page-visibility.ts`) reads a `local_cli` or
+  `local_stdio` writer's stored grant ceiling (`brain.readLocalWriter`) and returns its `slugPrefixes`, or `null` when
+  no writer has the id. The id first goes through `uuidText`, so an id that is not a uuid fails with the `22P02`
+  message Postgres gives for `$1::uuid`, and an upper-case or braced id reads the same writer. An `oauth_client` is
+  refused with `engine_capability_missing` (the Rust engine serves no OAuth write grant). Another kind carries no
+  fence and reads nothing. The capability is `persistence_journal`. Tests:
+  `test/engine-parity/c1-effect-pass-served.test.ts`.
 
 ## Differences from PGLite
 
 - **A page with no live row.** When the earlier checks in `authorizePageVisibility` have not already decided a remote
-  write, `hiddenUnder` uses `readPageHiddenFromWriter` to judge any soft-deleted row under the writer's policy, including
-  privacy when required; no row is not hidden. Rust serves this read too ([remote-links.md](remote-links.md)).
+  write, `hiddenUnder` (`src/core/persistence/page-visibility.ts`) sends `SELECT 1 FROM pages ... AND NOT (<policy>)` through
+  `executeRaw`, with the policy text from `writerReadPolicySql`, to judge any row at the slug (live or soft-deleted) under the
+  writer's policy, the privacy part too when required; no row is not hidden. A Rust brain refuses that `executeRaw` with
+  `engine_capability_missing` (`raw_sql`). The store's `brain.readPageHiddenFromWriter` answers the same question, but no
+  TypeScript code calls it ([remote-links.md](remote-links.md)).
 - **Owner-only sources.** A page policy for a caller that is not the owner ends with the owner-only test
   (`ownerOnlyAllowedSql`). The member reads which form the policy text carries and sends it as `ownerOnly`
   (`ownerOnlyFormIn`): `fn` when the text holds `ownerOnlyPageSql(alias, 'fn')`, `closed` when it holds
@@ -86,7 +91,9 @@ member-access part alone (the page's readers, and the origin of a derived page):
   the writer's one identity with the folder rules it satisfies and the labelled-only grant
   ([remote-links.md](remote-links.md)), so a labelled-only member's rewrite of a page it is not named on ends on
   `page_not_found`, as on PGLite and Postgres.
-- **OAuth clients.** For an `oauth_client` principal, `readWriterSlugFence` reads the stored client's
-  `bound_slug_prefixes` (its `delegated_slug_prefixes` for a delegated write), or returns `null` when the client is gone.
-- **Writer ids.** PGLite casts the writer id to `uuid` and fails on an id that is not one. The store looks the
-  id up as given (lowercased) and returns `null` when no writer has it.
+- **OAuth clients.** For an `oauth_client` principal, PGLite and Postgres read the stored client's
+  `bound_slug_prefixes` (its `delegated_slug_prefixes` for a delegated write), or `null` when the client is gone.
+  `readWriterSlugFence` on Rust refuses with `engine_capability_missing` before any read. An OAuth write on Rust is
+  refused earlier, at `readOAuthClientWriteGrant` (`src/core/persistence/authority.ts`).
+- **Writer ids.** All three engines parse the writer id as a `uuid`: an id that is not one fails with the same `22P02`
+  message, and an unknown id gives `null`.

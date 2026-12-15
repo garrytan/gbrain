@@ -143,12 +143,18 @@ export const FACTS_MEMBERS = {
   listFactIdsBySourcePrefix: 'facts',
   expireFactRows: 'facts',
   expireFactSuperseded: 'facts',
+  retireSupersededFact: 'facts',
   expireFactAtDate: 'facts',
   // First-day fact bindings (7.2 owner-identity privacy + the reads a remember, a retire and a forget use).
   // `lockSourceShared` is served by the store member (facts-write-path.ts), not the addon, so it stays 'facts'.
   readClaimWithdrawal: 'facts',
   listLexicalContestCandidates: 'facts',
   listRestatedPrivateCopies: 'facts',
+  // decideSingleFact's exact match and candidate metadata reads (remember's duplicate check).
+  findActiveSingleFact: 'facts',
+  // remember's linking read: the newest unlinked copy of a claim (served by the same store match).
+  findActiveUnlinkedFactCopy: 'facts',
+  listSingleFactMetadata: 'facts',
   readPendingWriteReceipt: 'facts',
   lockSourceShared: 'facts',
   listFactsToRetireFromPage: 'facts',

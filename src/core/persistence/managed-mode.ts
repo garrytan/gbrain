@@ -50,7 +50,7 @@ export function managedModeFromRows<T extends { enabled: unknown }>(rows: Readon
   return row as T & { enabled: boolean };
 }
 /** True for a Rust brain, which has no SQL dialect (its persistence rows come from typed members). */
-function isRustBrain(engine: RawSqlEngine): boolean {
+export function isRustBrain(engine: RawSqlEngine): boolean {
   return (engine as { kind?: unknown }).kind === 'rust';
 }
 /**
@@ -58,7 +58,7 @@ function isRustBrain(engine: RawSqlEngine): boolean {
  * protocol floor 1 and skill bundles off. With no brain id the row is missing, so the strict readers refuse as they do
  * on a SQL brain.
  */
-async function rustPersistenceBrainRows(engine: RawSqlEngine): Promise<PersistenceBrainRow[]> {
+export async function rustPersistenceBrainRows(engine: RawSqlEngine): Promise<PersistenceBrainRow[]> {
   const state = JSON.parse(await (engine as unknown as Pick<BrainEngine, 'readWriterAdminState'>).readWriterAdminState()) as {
     brain: { id: string; enabled: boolean; mode_epoch: number | string; skill_bundles_enabled: boolean; writer_protocol_floor: number } | null;
   };
@@ -86,9 +86,16 @@ export async function readManagedModeTyped(engine: Pick<BrainEngine, 'readManage
  * names; doctor): the well-formed row, or null with the reason the strict readers refuse. Never used to route a write.
  */
 export async function inspectPersistenceBrain(engine: SqlEngine): Promise<{ row: PersistenceBrainRow | null; problem: string | null }> {
-  const rows = await engine.executeRaw<Omit<PersistenceBrainRow, 'enabled'> & { enabled: unknown }>(PERSISTENCE_BRAIN_SQL);
+  // A Rust brain answers from its writer admin state (as readPersistenceBrain does); SQL engines keep the statement.
+  const rows = isRustBrain(engine) ? await rustPersistenceBrainRows(engine)
+    : await engine.executeRaw<Omit<PersistenceBrainRow, 'enabled'> & { enabled: unknown }>(PERSISTENCE_BRAIN_SQL);
   try { return { row: managedModeFromRows(rows), problem: null }; }
   catch (error) { return { row: null, problem: (error as { why?: string }).why ?? String(error) }; }
+}
+/** The shared-skill columns `writer status` reports, from the row `rustPersistenceBrainRows` builds (undefined when the singleton is missing). */
+export async function rustSharedSkillsState(engine: RawSqlEngine): Promise<{ writer_protocol_floor: number; skill_bundles_enabled: boolean } | undefined> {
+  const [row] = await rustPersistenceBrainRows(engine);
+  return row ? { writer_protocol_floor: row.writer_protocol_floor ?? 1, skill_bundles_enabled: row.skill_bundles_enabled ?? false } : undefined;
 }
 /** The singleton with its identity and epoch, under the same contract as `readManagedMode`. */
 export async function readPersistenceBrain(engine: RawSqlEngine, opts: ManagedModeReadOptions = {}): Promise<PersistenceBrainRow> {

@@ -43,6 +43,8 @@ import * as c1CarryReads from './c1-carry-reads.ts';
 import * as c1CarryReads2 from './c1-carry-reads2.ts';
 import * as pageEmbeddingBudget from './page-embedding-budget.ts';
 import * as c1CarryJournal from './c1-carry-journal.ts';
+import * as writerStatus from './writer-status.ts';
+import * as c1Journal from './c1-journal.ts';
 import * as c1CarryPurge from './c1-carry-purge.ts';
 import * as c1CarryTrust from './c1-carry-trust.ts';
 import * as c1CarrySources from './c1-carry-sources.ts';
@@ -104,6 +106,7 @@ import * as salience from './salience.ts';
 import * as stats from './stats.ts';
 import * as rawFiles from './raw-files.ts';
 import * as linkQueries from './link-queries.ts';
+import * as wantedLinks from './wanted-links.ts';
 import * as timelineQueries from './timeline-queries.ts';
 import * as keyword from './keyword.ts';
 import * as chunkQueries from './chunk-queries.ts';
@@ -123,6 +126,7 @@ import * as linkTimelineReads from './link-timeline-reads.ts';
 import * as cliEntities from './cli-entities.ts';
 import * as importMembers from './import-members.ts';
 import * as jobs from './jobs.ts';
+import * as sessionState from './session-state.ts';
 import * as persistenceIdentity from './persistence-identity.ts';
 import * as persistence from './persistence.ts';
 import * as writerAdmin from './writer-admin.ts';
@@ -134,6 +138,8 @@ import * as topologyStoreMembers from './topology-store.ts';
 import * as managedSyncStore from './managed-sync-store.ts';
 import * as syncHoldStore from './sync-hold-store.ts';
 import * as effectWorker from './effect-worker.ts';
+import * as remoteLinks from './remote-links.ts';
+import * as effectRetry from './effect-retry.ts';
 import * as noopSettle from './noop-settle.ts';
 import * as gitHolds from './git-holds.ts';
 import * as takesReads from './takes-reads.ts';
@@ -182,6 +188,7 @@ import * as doctorSearch from './doctor-search.ts';
 import * as embedStaleWork from './embed-stale-work.ts';
 import * as embeddingInstall from './embedding-install.ts';
 import * as evalHarnessReads from './eval-harness-reads.ts';
+import * as factsBackstop from './facts-backstop.ts';
 
 /** Schema is created when the store opens (rust/README.md, `brain.open`), so initSchema only records that setup has run on this handle (readFreshContentDatabase). */
 const initSchema: StoreMember<[], void> = async (brain) => markSchemaInitialised(brain);
@@ -216,6 +223,7 @@ const BASE_STORE_MEMBERS = {
   // Planned families: a member is served once its family file exports it.
   ...pageOps, ...extraction, ...pageExtractionState, ...doctorDerived, ...doctorSearch, ...aliases, ...aliasFanoutReads, ...pageBody, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
   ...evalCapture, ...codeEdges, ...salience, ...stats, ...c1Count, ...sweepReads, ...largePage, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
+  ...wantedLinks,
   ...chunkQueries, ...vectors, ...embeddings, ...embeddingCatalog, ...embedStaleWork, ...embeddingInstall, ...evalHarnessReads, ...contentSetup, ...transactions, ...relations,
   // The field usage sample read of schema detect --fields (rust/docs/store/field-usage.md).
   ...fieldUsage,
@@ -225,11 +233,14 @@ const BASE_STORE_MEMBERS = {
   ...cliReadsSearchPages,
   // Queue health reads (rust/crates/gbrain-store/src/jobs/health.rs).
   ...jobsHealth,
+  // The session cursor and checkpoint manifest of context_pack and delta (rust/docs/store/session_state.md).
+  ...sessionState,
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
   ...fileClaims, ...pageMutationReads, ...mentionPass, ...projectionRebuild, ...notifier,
   ...cliSources, ...cliReadsImport, ...linkTimelineReads, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
-  ...retrievalState, ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...accessIdentity, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...dreamCycle, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...noopSettle, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...retrievalCoverage, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords, ...c1CarryReads, ...c1CarryReads2, ...pageEmbeddingBudget, ...c1CarryJournal, ...c1CarryPurge, ...c1CarryTrust, ...c1CarrySources, ...c1CarrySyncAnchor, ...c1CarryDedupe,
+  ...retrievalState, ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...accessIdentity, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...dreamCycle, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...noopSettle, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...retrievalCoverage, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords, ...factsBackstop, ...c1CarryReads, ...c1CarryReads2, ...pageEmbeddingBudget, ...c1CarryJournal, ...c1CarryPurge, ...c1CarryTrust, ...c1CarrySources, ...c1CarrySyncAnchor, ...c1CarryDedupe,
+  ...remoteLinks, ...effectRetry, ...writerStatus, ...c1Journal,
 advanceSourceCommit: producer0,
 recordHeldGenerationRow: producer1,
 readDoctorSources: producer2,

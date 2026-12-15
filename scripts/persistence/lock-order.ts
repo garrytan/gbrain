@@ -33,6 +33,12 @@ const TRIGGERED_BRAIN = /\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+persistence_
 const COUNTER_WRITE = /\b(?:INSERT\s+INTO|UPDATE)\s+persistence_counters\b/i;
 /** A file publication takes its request-row lock with the `publication_started` stamp (coordinator.ts) instead of a bare FOR UPDATE. */
 const PUBLICATION_STAMP = /^\s*UPDATE\s+persistence_requests\s+SET\s+publication_started\s*=\s*true\s+WHERE\s+id\s*=\s*\$1\b/i;
+/** The statement each publication lock member sends (src/core/engine-sql/publication-journal.ts, persistence-journal.ts). */
+const PUBLICATION_MEMBER_SQL: Readonly<Record<string, string>> = {
+  lockPublicationSource: 'SELECT id FROM sources WHERE id=$1 FOR UPDATE',
+  lockWriteRequestForPublication: 'SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE',
+  startWriteRequestPublication: 'UPDATE persistence_requests SET publication_started=true WHERE id=$1::uuid RETURNING *',
+};
 const ORDERED_ROWS = new Set(['persistence_worktrees', 'sources', 'persistence_counters']);
 const store = new AsyncLocalStorage<Trace>();
 const violations: LockOrderViolation[] = [];
@@ -123,6 +129,14 @@ export function installLockOrderTrace(): void {
       record(String(sql), params as unknown[] | undefined);
       return execute.call(this, sql, params, ...[...arguments].slice(2));
     };
+    // The publication's own lock members send these statements on the engine's handle, not through executeRaw.
+    for (const [member, sql] of Object.entries(PUBLICATION_MEMBER_SQL)) {
+      const original = proto[member];
+      proto[member] = function (this: unknown, ...args: unknown[]) {
+        record(sql, [args[0]]);
+        return original.apply(this, args);
+      };
+    }
   }
 }
 

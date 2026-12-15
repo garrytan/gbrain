@@ -89,6 +89,7 @@ describe('doctor Route B capability evidence', () => {
     const engine = {
       capabilities: new Set(),
       getConfig: async (key: string) => key === 'access.serves' ? 'several' : null,
+      listActiveAccessMembers: async () => { call++; return []; },
       executeRaw: async () => {
         call++;
         if (call === 1) return [];
@@ -132,7 +133,7 @@ test('late authority refusal retains the known blocking fail and marks supportin
 
 test('late unscoped refusal retains a preceding credential exposure finding', async () => {
   let call = 0;
-  const engine = { capabilities: new Set(), getConfig: async (key: string) => key === 'access.serves' ? 'several' : null, executeRaw: async () => {
+  const engine = { capabilities: new Set(), getConfig: async (key: string) => key === 'access.serves' ? 'several' : null, listActiveAccessMembers: async () => { call++; return []; }, executeRaw: async () => {
     call++;
     if (call === 1) return [];
     if (call === 2) return [{ id: 'one', name: 'one', scopes: ['read'], source_grant: null, permissions: { source_id: 'first' } }, { id: 'two', name: 'two', scopes: ['read'], source_grant: null, permissions: { source_id: 'second' } }];
@@ -184,6 +185,7 @@ test('late unscoped stdio configuration refusal retains the credential finding w
       if (key === 'mcp.stdio_may_act_for') throw refusal;
       return null;
     },
+    listActiveAccessMembers: async () => { call++; return []; },
     executeRaw: async () => {
       call++;
       if (call === 1) return [];
@@ -244,6 +246,7 @@ test('unreadable stdio audience does not add an inferred installed-bot finding b
           if (key === 'mcp.stdio_may_act_for') throw refusal;
           return null;
         },
+        listActiveAccessMembers: async () => { call++; return []; },
         executeRaw: async () => {
           call++;
           if (call === 1) return [];

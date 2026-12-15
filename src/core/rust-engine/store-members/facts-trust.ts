@@ -8,6 +8,8 @@ import { privateProvenanceFilterUnderPolicy } from '../../search/private-visibil
 import { refuseUnmodelledLineage, storePrivacyPolicy } from './private-provenance.ts';
 import { refuseMember,storeCall,type StoreMember } from './common.ts';
 import { withDates } from '../store-codec.ts';
+import { poolArgs } from './fact-pool.ts';
+import { grantedPrivateFactSql } from '../../access/member-facts.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A,R> : never;
 export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (brain,q) => {
   const member = 'listFactsForRelevance';
@@ -15,20 +17,9 @@ export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (bra
   if (q.arm === 'entity_ended') refuseMember(member,'the history arm reads a withdrawal ledger policy not yet ported');
   if (q.arm === 'keyword' && getFtsLanguage() !== 'english') refuseMember(member,'a non-English FTS configuration');
   if (q.vector && q.vector.type !== 'halfvec') refuseMember(member,'a vector-typed facts embedding column');
-  if (q.scope.worldOnly) refuseMember(member,'the caller-dependent world-only widening not yet ported to this slice');
-  const grep = q.filters?.grep?.trim();
-  const excludePrivate=await storePrivacyPolicy(brain, member,q.scope.excludePrivate,() => privateProvenanceFilterUnderPolicy('facts'),{callerReaders:true});
-  await refuseUnmodelledLineage(brain,member,excludePrivate);
-  const pool = {
-    sourceIds:[...new Set(q.scope.sourceIds?.length ? q.scope.sourceIds : [q.scope.sourceId ?? 'default'])],
-    worldOnly:false,
-    excludePrivate,
-    minTrust:q.scope.minTrust || null,suppressFlagged:q.scope.suppressFlagged === true,
-    ...(q.filters?.entities ? {entities:q.filters.entities.map(e => ({sourceId:e.sourceId,slug:e.slug}))} : {}),
-    ...(q.filters?.sessionId ? {sessionId:q.filters.sessionId} : {}),
-    ...(q.filters?.since ? {since:q.filters.since.toISOString(),...(q.filters.includeUndated ? {includeUndated:true} : {})} : {}),
-    ...(grep ? {grep:`%${escapeLikePattern(grep)}%`} : {}),includeExpired:q.filters?.includeExpired === true,
-  };
+  // The pool (world-only rule, privacy policy, filters) is the one the pool reads send (pool-pairs.ts poolArgs).
+  const pool = await poolArgs(brain, member, q.scope, q.filters);
+  await refuseUnmodelledLineage(brain, member, pool.excludePrivate as never);
   const rows = await storeCall({member},() => brain.listFactsForRelevance({arm:q.arm,pool,
     ...(q.vector ? {vector:{literal:q.vector.literal,model:q.vector.model,dims:q.vector.dims}} : {}),
     terms:q.terms ?? '',...(q.entity ? {entity:{sourceId:q.entity.sourceId,slug:q.entity.slug}} : {}),limit:q.limit,
@@ -37,9 +28,24 @@ export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (bra
   return rows.map(row => withDates(row,['valid_from','valid_until','created_at']) as unknown as Awaited<ReturnType<BrainEngine['listFactsForRelevance']>>[number]);
 };
 
-export const readEntityNewestFacts:Member<'readEntityNewestFacts'>=async(brain,q)=>{const member='readEntityNewestFacts';if(q.remote)refuseMember(member,'remote reader policy not yet ported in this slice');const excludePrivate=await storePrivacyPolicy(brain, member,false,()=>privateProvenanceFilterUnderPolicy('facts'),{callerReaders:true});const rows=await storeCall({member,sourceId:q.sourceId},()=>brain.readEntityNewestFacts({sourceId:q.sourceId,slugs:q.slugs,excludePrivate,worldOnly:false,minTrust:q.minTrust||null})) as Array<Record<string,unknown>>;return rows.map(row=>withDates(row,['created_at']) as unknown as Awaited<ReturnType<BrainEngine['readEntityNewestFacts']>>[number]);};
+export const readEntityNewestFacts:Member<'readEntityNewestFacts'>=async(brain,q)=>{
+  const member='readEntityNewestFacts';
+  // As trunk: a local caller reads no visibility or private-provenance rule; a remote one reads privateFactFilterForReader,
+  // and a world-only remote one whose private-facts grant widens the visibility refuses by name.
+  if(q.remote&&q.worldOnly&&grantedPrivateFactSql('f')!=='FALSE')refuseMember(member,'visibility widened by a private-facts grant');
+  const excludePrivate=await storePrivacyPolicy(brain,member,q.remote,()=>privateFactFilterForReader('facts'),{callerReaders:true});
+  await refuseUnmodelledLineage(brain,member,excludePrivate);
+  const rows=await storeCall({member,sourceId:q.sourceId},()=>brain.readEntityNewestFacts({sourceId:q.sourceId,slugs:q.slugs,excludePrivate,worldOnly:q.remote&&q.worldOnly,minTrust:q.minTrust||null})) as Array<Record<string,unknown>>;
+  return rows.map(row=>withDates(row,['created_at']) as unknown as Awaited<ReturnType<BrainEngine['readEntityNewestFacts']>>[number]);
+};
 
-export const countUncomparableFacts:Member<'countUncomparableFacts'>=async(brain,q)=>{const member='countUncomparableFacts';if(Array.isArray(q.scope.sourceIds)&&q.scope.sourceIds.length===0)return [];if(q.scope.worldOnly)refuseMember(member,'world-only policy not yet ported in this slice');const grep=q.filters?.grep?.trim();const excludePrivate=await storePrivacyPolicy(brain, member,q.scope.excludePrivate,()=>privateProvenanceFilterUnderPolicy('facts'),{callerReaders:true});await refuseUnmodelledLineage(brain,member,excludePrivate);const pool={sourceIds:[...new Set(q.scope.sourceIds?.length?q.scope.sourceIds:[q.scope.sourceId??'default'])],worldOnly:false,excludePrivate,minTrust:q.scope.minTrust||null,suppressFlagged:q.scope.suppressFlagged===true,...(q.filters?.entities?{entities:q.filters.entities.map(e=>({sourceId:e.sourceId,slug:e.slug}))}:{}),...(q.filters?.sessionId?{sessionId:q.filters.sessionId}:{}),...(q.filters?.since?{since:q.filters.since.toISOString(),...(q.filters.includeUndated?{includeUndated:true}:{})}:{}),...(grep?{grep:`%${escapeLikePattern(grep)}%`}:{}),includeExpired:q.filters?.includeExpired===true};return storeCall({member},()=>brain.countUncomparableFacts({pool,dims:q.dims,model:q.model,declared:q.declared}));};
+export const countUncomparableFacts:Member<'countUncomparableFacts'>=async(brain,q)=>{
+  const member='countUncomparableFacts';
+  if(Array.isArray(q.scope.sourceIds)&&q.scope.sourceIds.length===0)return [];
+  const pool=await poolArgs(brain,member,q.scope,q.filters);
+  await refuseUnmodelledLineage(brain,member,pool.excludePrivate as never);
+  return storeCall({member},()=>brain.countUncomparableFacts({pool,dims:q.dims,model:q.model,declared:q.declared}));
+};
 
 
 export const listFactQuotedPageMatches: Member<'listFactQuotedPageMatches'> = async (brain, q) => {

@@ -61,6 +61,10 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   readOpCheckpointRecord: (e) => e.readOpCheckpointRecord('managed-sync-manifest', 'run-1'),
   // Part 8: the link preparer's source read (sources-load.ts fetchSource, from links-preparation.ts) and the segmented
   // import's retired chunk vectors (import-chunk-reuse.ts): raw statements on master that ended at the claim clock's deadline.
+  // The link preparer's exact endpoint read retains master's existing bounded-member name.
+  // The live alias preparation read keeps the same claim deadline.
+  readLiveSlugAliases: (e) => e.readLiveSlugAliases('default', ['notes/old']),
+  listLinkEndpointPages: (e) => e.listLinkEndpointPages('default', ['notes/target'], []),
   listSourceRecords: (e) => e.listSourceRecords(),
   readRetiredChunkVectors: (e) => e.readRetiredChunkVectors(1, [1], 'embedding'),
   readReflexPages: (e) => e.readReflexPages({ sourceIds: ['default'], privacy: 'none' }, { kind: 'slugs', slugs: ['people/a'] }),
