@@ -384,7 +384,6 @@ export const RUST_ENGINE_MEMBERS = {
   invalidateWithdrawnPages: 'raw_sql',
   // N3 reads the Rust store does not serve through this engine yet (engine-sql/{alias-fanout-reads,export-reads,trust-tier-reads,
   // withdrawal-discovery,belief}.ts): refused as the raw SQL they replace, so the reported capabilities stay as before.
-  readEntityAliasRows: 'raw_sql',
   readPageAliasRows: 'pages',
   readPageTitle: 'pages',
   resolveCaseSensitiveAliases: 'pages',
@@ -430,6 +429,10 @@ export const RUST_ENGINE_MEMBERS = {
   readIgnoredPrivacyLabelPages: 'pages',
   readLivePageFrontmatter: 'pages',
   readEntityCardRows: 'pages',
+  countInboundLinks: 'pages',
+  readEntityInboundEdges: 'pages',
+  countWorldFacts: 'facts',
+  readEntityAliasRows: 'pages',
   hasExtractedEvents: 'pages',
   insertDecideCalibration: 'eval_capture',
   insertDecideProposal: 'eval_capture',

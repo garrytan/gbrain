@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1620/1777
+# covered: 1623/1780
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -108,6 +108,7 @@
 # c1_count_bindings: 1/1
 # c1_carry_fence_row_trust: 1/1
 # c1_carry_entity_card_rows: 1/1
+# c1_carry_entity_card_reads: 3/3
 # sweep_reads: 4/4
 # client_lifetime_direct: 3/3
 # access_policy_mutations_direct: 4/4
@@ -878,6 +879,9 @@ readLabelGuardTiers	c1_privacy_bindings	yes	1	no	yes	yes	serves
 countBrainLivePages	c1_count_bindings	yes	2	no	yes	yes	serves
 listFenceRowTrust	c1_carry_fence_row_trust	yes	6	no	yes	yes	serves
 readEntityCardRows	c1_carry_entity_card_rows	yes	4	no	yes	yes	serves
+countInboundLinks	c1_carry_entity_card_reads	yes	4	no	yes	yes	serves
+readEntityInboundEdges	c1_carry_entity_card_reads	yes	1	no	yes	yes	serves
+countWorldFacts	c1_carry_entity_card_reads	yes	4	no	yes	yes	serves
 listFactsFencePages	sweep_reads	yes	3	no	yes	yes	serves
 listSweepStalePages	sweep_reads	yes	2	no	yes	yes	serves
 listSweepDeferredPages	sweep_reads	yes	1	no	yes	yes	serves
@@ -1488,13 +1492,13 @@ readValidTimeAdvisoryRow	pages	yes	3	no	yes	yes	serves
 readPageSnapshot	pages	yes	44	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	688	yes	yes	yes	serves
+putPage	pages	yes	692	yes	yes	yes	serves
 findDuplicatePage	pages	yes	3	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	27	yes	yes	yes	serves
 deletePages	pages	yes	4	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	164	yes	yes	yes	serves
+softDeletePage	pages	yes	166	yes	yes	yes	serves
 softDeletePages	pages	yes	9	yes	yes	yes	serves
 restorePage	pages	yes	12	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	7	no	yes	yes	serves
@@ -1598,8 +1602,8 @@ writePageExtractionReceipt	extraction	yes	3	no	yes	yes	serves
 readExtractReceiptSlot	extraction	yes	1	no	yes	yes	serves
 readExtractReceiptSeal	extraction	yes	2	no	yes	yes	serves
 upsertExtractRollupDay	extraction	yes	2	no	yes	yes	serves
-addLink	links	yes	61	yes	yes	yes	serves
-addLinksBatch	links	yes	9	yes	yes	yes	serves
+addLink	links	yes	65	yes	yes	yes	serves
+addLinksBatch	links	yes	12	yes	yes	yes	serves
 replaceDerivedLinks	links	yes	17	no	yes	yes	serves
 replaceDerivedLinksBatch	links	yes	10	no	yes	yes	serves
 removeLink	links	yes	3	no	yes	yes	serves
@@ -1907,7 +1911,7 @@ setDecideCalibrationRetired	decide_store	yes	4	no	yes	yes	serves
 resolveCaseSensitiveAliases	alias_fanout_reads	yes	4	no	yes	yes	serves
 readPageTitle	alias_fanout_reads	yes	2	no	yes	yes	serves
 readPageAliasRows	alias_fanout_reads	yes	4	no	yes	yes	serves
-readEntityAliasRows	alias_fanout_reads	yes	1	no	yes	yes	refuses:raw_sql
+readEntityAliasRows	alias_fanout_reads	yes	1	no	yes	yes	serves
 listSlugAliases	alias_fanout_reads	no	0	no	-	-	-
 findPagesByTitles	alias_fanout_reads	yes	8	no	yes	yes	serves
 listExportPageKeys	cli_reads_export	yes	1	no	yes	yes	refuses:raw_sql

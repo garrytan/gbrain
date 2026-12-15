@@ -23,7 +23,7 @@
  * facts respect visibility for remote callers (world-only).
  */
 
-import { annotateTemporalRow, LIVENESS_EXEMPT_LINK_TYPES, temporalLinkJoinSql, TEMPORAL_LINK_SELECT_SQL, type TemporalAnnotation } from '../link-validity.ts';
+import { annotateTemporalRow, LIVENESS_EXEMPT_LINK_TYPES, type TemporalAnnotation } from '../link-validity.ts';
 import type { BrainEngine, FactRow } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
@@ -31,7 +31,6 @@ import { trustFields, type TrustFields } from '../eligibility/labels.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { loadPageTrust } from '../eligibility/stamp.ts';
 import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { loadRelationshipNotes, relationshipNoteKey } from '../link-relationship-notes.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { isIdentityEntity, slugify } from '../entities/resolve.ts';
@@ -609,14 +608,11 @@ async function assembleCard(
   readerRemote: boolean,
 ): Promise<{ card: EntityCard; facts: FactRow[] }> {
   const pageSlug = row.slug;
-  const { privatePagesFilterForCaller, privateLinkOriginFilterForCaller, privateFactFilterForReader, worldOnlyFacts } = await import('../search/private-visibility.ts');
+  const { worldOnlyFacts } = await import('../search/private-visibility.ts');
   const worldOnly = worldOnlyFacts(remote);
   const visibility = worldOnly ? (['world'] as ('private' | 'world')[]) : undefined;
   // Facts saved about this entity may sit under a sibling page or the bare subject slug (siblings.ts).
   const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(failOpen([pageSlug]));
-  const inboundPrivacy = (excludePrivate
-    ? ` AND ${privatePagesFilterForCaller('f')} AND ${privateLinkOriginFilterForCaller('l')}`
-    : '') + ` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL${remote ? ' AND lo.source_id = $2' : ''}))`;
 
   // Parallel depth-1 reads — every arm individually fail-soft so a partial
   // brain (no aliases, no timeline) still returns a card.
@@ -641,30 +637,11 @@ async function assembleCard(
     readAka(engine, sourceId, pageSlug),
     engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(failOpen([] as Link[])),
     engine
-      .executeRaw<{ from_slug: string; link_type: string; context: string | null }>(
-        `SELECT f.slug AS from_slug, l.link_type, l.context${TEMPORAL_LINK_SELECT_SQL}
-           FROM links l
-           JOIN pages f ON f.id = l.from_page_id
-           JOIN pages t ON t.id = l.to_page_id
-           ${temporalLinkJoinSql('l', excludePrivate)}
-          WHERE t.slug = $1 AND t.source_id = $2 AND f.source_id = $2 AND f.deleted_at IS NULL
-            AND COALESCE(l.link_source, '') <> 'mentions'${inboundPrivacy}
-          ORDER BY l.id`,
-        [pageSlug, sourceId],
-      )
+      .readEntityInboundEdges(pageSlug, sourceId, { excludePrivate: !!excludePrivate, originSameSource: !!remote })
       .then(rs => rs.map(r => annotateTemporalRow(r)))
       .catch(failOpen([] as Array<{ from_slug: string; link_type: string; context: string | null } & TemporalAnnotation>)),
     engine
-      .executeRaw<{ n: string | number }>(
-        `SELECT COUNT(*) AS n
-           FROM links l
-           JOIN pages f ON f.id = l.from_page_id
-           JOIN pages t ON t.id = l.to_page_id
-          WHERE t.slug = $1 AND t.source_id = $2 AND f.source_id = $2 AND f.deleted_at IS NULL
-            AND COALESCE(l.link_source, '') <> 'mentions'${inboundPrivacy}`,
-        [pageSlug, sourceId],
-      )
-      .then(rs => Number(rs[0]?.n ?? 0))
+      .countInboundLinks(pageSlug, sourceId, { excludePrivate: !!excludePrivate, originSameSource: !!remote })
       .catch(err => { rethrowCapabilityRefusal(err); return 0; }),
     engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility }).catch(failOpen([] as Awaited<ReturnType<BrainEngine['getTimeline']>>)),
     Promise.all(factSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
@@ -689,15 +666,7 @@ async function assembleCard(
     // visibility), indexed COUNT instead of rows. Fail-soft to null so a
     // count failure degrades to the capped payload length, never to 0.
     engine
-      .executeRaw<{ n: string | number }>(
-        `SELECT COUNT(*) AS n
-           FROM facts
-          WHERE source_id = $1 AND entity_slug = ANY($2::text[])
-            AND expired_at IS NULL${worldOnly ? ` AND visibility = 'world'` : ''}${excludePrivate ? ` AND ${privateFactFilterForReader('facts')}` : ''}
-            AND ${projectionEligibleSql('facts', 'facts', eligibility)}`,
-        [sourceId, factSlugs],
-      )
-      .then(rs => Number(rs[0]?.n ?? 0))
+      .countWorldFacts({ sourceId, entitySlugs: factSlugs, worldOnly: !!worldOnly, excludePrivate: !!excludePrivate, eligibility })
       .catch(failOpen(null)),
   ]);
 
@@ -739,22 +708,7 @@ async function assembleCard(
     // (summaries derive from private mail, often another source), so a
     // world-only card never reads them; open_loops serves remote callers
     // inside their grant.
-    const loopRows = remote ? [] : await engine.executeRaw<{
-      id: number;
-      loop_type: string;
-      summary: string;
-      due_at: string | null;
-      last_activity_at: string;
-      fact_id: number | null;
-    }>(
-      `SELECT id, loop_type, summary, due_at, last_activity_at, fact_id
-       FROM open_loops
-       WHERE status = 'open' AND counterparty_slug = $1
-         AND COALESCE(counterparty_source_id, source_id) = $2
-       ORDER BY last_activity_at DESC
-       LIMIT ${OPEN_THREADS_CAP}`,
-      [pageSlug, sourceId],
-    );
+    const loopRows = remote ? [] : await engine.readEntityOpenLoops(pageSlug, sourceId, OPEN_THREADS_CAP);
     for (const l of loopRows) {
       if (l.fact_id !== null) loopFactIds.add(Number(l.fact_id));
       const direction: EntityOpenThread['direction'] =
@@ -850,10 +804,7 @@ async function assembleCard(
 /** The card's `aka`: the page's normalized aliases (page_aliases reverse lookup); empty on a pre-migration brain. */
 export async function readAka(engine: BrainEngine, sourceId: string, slug: string): Promise<string[]> {
   return engine
-    .executeRaw<{ alias_norm: string }>(
-      `SELECT alias_norm FROM page_aliases WHERE source_id = $1 AND slug = $2 ORDER BY alias_norm`,
-      [sourceId, slug],
-    )
+    .readEntityAliasRows(sourceId, [slug])
     .then(rs => rs.map(r => r.alias_norm))
     .catch(failOpen([] as string[]));
 }
