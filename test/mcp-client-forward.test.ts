@@ -1,12 +1,19 @@
 /**
  * #8543: forwardRemoteToolCall, the stdio bridge's relay. It returns the
  * host's CallToolResult unchanged (refusals and pending receipts included),
- * gives a journaled mutation one request_id that survives the single 401
+ * keeps a journaled mutation's request_id across the single 401
  * re-mint, never resends after any other failure, and says whether a failed
  * call may have reached the host.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { forwardRemoteToolCall, RemoteMcpError, _clearMcpClientTokenCache } from '../src/core/mcp-client.ts';
+import { EventEmitter } from 'node:events';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { callRemoteTool, forwardRemoteToolCall, RemoteMcpError, _clearMcpClientTokenCache } from '../src/core/mcp-client.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { startRemoteStdioBridge } from '../src/mcp/remote-bridge.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { VERSION } from '../src/version.ts';
@@ -42,7 +49,8 @@ beforeAll(() => {
         calls.push(body.params);
         const status = callStatus(callAttempts);
         if (status !== undefined) return new Response('fixture', { status });
-        return Response.json({ jsonrpc: '2.0', id: body.id, result: answer(body.params) });
+        const result = await answer(body.params);
+        return result instanceof Response ? result : Response.json({ jsonrpc: '2.0', id: body.id, result });
       }
       return Response.json({ jsonrpc: '2.0', id: body.id, result: {} });
     }
@@ -110,6 +118,13 @@ describe('forwardRemoteToolCall', () => {
     expect(calls.map(c => c.arguments.request_id)).toEqual([undefined, undefined]);
   });
 
+  test('the thin CLI still generates and retains a revision-less section request_id', async () => {
+    const args: Record<string, unknown> = { slug: 'notes/handoff', section: { heading: 'Status', mode: 'append', content: '- CLI' } };
+    await callRemoteTool(cfg(), 'edit_page', args);
+    expect(args.request_id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(calls[0].arguments.request_id).toBe(args.request_id);
+  });
+
   test('_meta reaches the host unchanged', async () => {
     const meta = { on_behalf_of: ['alice-example'], session_id: 's-1', hot_memory: false };
     await forwardRemoteToolCall(cfg(), 'query', { query: 'x' }, { meta });
@@ -134,5 +149,90 @@ describe('forwardRemoteToolCall', () => {
     expect(result).toEqual(refused);
     expect(seen).toMatchObject({ name: 'gbrain', version: '0.60.600.0' });
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('stdio bridge through the default HTTP forwarder to a PGLite host', () => {
+  let engine: PGLiteEngine;
+  const client = new Client({ name: 'bridge-test', version: '1' }, { capabilities: {} });
+  const slug = 'notes/handoff';
+  const section = { heading: 'Status', mode: 'append', content: '- Added' };
+  const snapshot = async () => {
+    const snap = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+    return { body: snap!.page.compiled_truth, revision: snap!.revision };
+  };
+  const call = async (args: Record<string, unknown>, name = 'edit_page') => {
+    const result = await client.callTool({ name, arguments: { slug, ...args } }) as CallToolResult;
+    return { isError: result.isError === true, ...JSON.parse((result.content[0] as { text: string }).text) };
+  };
+  const dispatch = ({ name, arguments: args }: { name: string; arguments: Record<string, unknown> }) =>
+    dispatchToolCall(engine, name, args, { remote: true, transport: 'http', sourceId: 'default' });
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite' });
+    await engine.initSchema();
+    await engine.setConfig('schema_pack', 'gbrain-base');
+    await registerLocalWriter(engine, 'stdio');
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    await startRemoteStdioBridge(cfg(), {
+      surface: 'full', installFatalHandlers: false, mcpStdio: false, transport: () => serverSide,
+      lifecycle: { stdin: Object.assign(new EventEmitter(), { isTTY: true }) as never, signals: new EventEmitter() as never,
+        exit() {}, log() {}, getParentPid: () => 1, probeWatchdog: () => false },
+    });
+    await client.connect(clientSide);
+    answer = dispatch;
+    expect(await call({ content: '---\ntitle: Handoff\ntype: note\n---\n\n## Status\n\n- Initial\n' }, 'put_page')).toMatchObject({ isError: false });
+    expect(calls.at(-1).arguments.request_id).toMatch(/^[0-9a-f-]{36}$/);
+  }, 60_000);
+
+  beforeEach(() => { answer = dispatch; });
+
+  afterAll(async () => {
+    await client.close();
+    await engine.disconnect();
+  });
+
+  for (const revision of [{}, { expected_revision: null }, { expected_revision: '' }]) {
+    test(`missing caller request_id cannot append with ${JSON.stringify(revision)}`, async () => {
+      const before = await snapshot();
+      const result = await call({ section, ...revision });
+      expect({ isError: result.isError, code: result.code, request_id: calls[0].arguments.request_id, stored: await snapshot() })
+        .toEqual({ isError: true, code: 'invalid_params', request_id: undefined, stored: before });
+      expect(result.message).toContain('request_id');
+    });
+  }
+
+  test('a lost response after commit and retry with the same caller request_id append exactly once', async () => {
+    const request_id = crypto.randomUUID();
+    const args = { section: { ...section, content: '- Retry marker' }, request_id };
+    answer = async params => {
+      const result = await dispatch(params);
+      return result.isError ? result : new Response(null, { status: 502 });
+    };
+    expect(await call(args)).toMatchObject({ code: 'write_outcome_unknown', request_id });
+    const committed = await snapshot();
+    expect(committed.body.match(/Retry marker/g)).toHaveLength(1);
+    answer = dispatch;
+    expect(await call(args)).toMatchObject({ isError: false });
+    expect(calls.map(c => c.arguments.request_id)).toEqual([request_id, request_id]);
+    expect(await snapshot()).toEqual(committed);
+  });
+
+  test('strict edits still get IDs, dry runs do not', async () => {
+    for (const args of [{ section: { ...section, mode: 'replace' } }, { section: { ...section, occurrence: 1 } },
+      { section, force: true }, { edits: [{ old_text: 'Initial', new_text: 'Updated' }] }]) {
+      expect(await call(args)).toMatchObject({ isError: true, code: 'invalid_params' });
+      expect(calls.at(-1).arguments.request_id).toMatch(/^[0-9a-f-]{36}$/);
+    }
+    for (const args of [{ section }, { section: { ...section, mode: 'replace' } }, { section: { ...section, occurrence: 1, content: '- Numbered' } },
+      { edits: [{ old_text: 'Added', new_text: 'Updated' }] }]) {
+      expect(await call({ ...args, expected_revision: (await snapshot()).revision })).toMatchObject({ isError: false });
+      expect(calls.at(-1).arguments.request_id).toMatch(/^[0-9a-f-]{36}$/);
+    }
+    const before = await snapshot();
+    await call({ section, expected_revision: before.revision, dry_run: true });
+    expect(calls.at(-1).arguments.request_id).toBeUndefined();
+    expect(await snapshot()).toEqual(before);
   });
 });

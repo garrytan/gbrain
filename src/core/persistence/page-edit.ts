@@ -21,6 +21,8 @@ import { sanitizeText } from '../batch-rows.ts';
 import { findTimelineSplitIndex, isBareTimelineHeading, isTimelineHeadingAfterDash, needsEmptyTimelineSentinel, serializePageToMarkdown, timelineSentinelKind } from '../markdown.ts';
 import { insertNoNewlineMarkers, splitLines, unifiedDiff } from '../skillpack/diff-text.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
+import { unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { normalizeSlug } from '../utils.ts';
 import { scanCanonicalFences, targetFenceRefusal } from '../fence-repair/refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -272,6 +274,38 @@ export function parseEditTarget(params: Record<string, unknown> | undefined | nu
     return { kind: 'section', section: parseEditSection(params!.section) };
   }
   return { kind: 'edits', edits: parsePageEdits(params!.edits), within: parseEditWithin(params!.within) };
+}
+
+export function isRevisionlessSectionEdit(intent: Record<string, unknown> | null | undefined): boolean {
+  const section = intent?.section as Record<string, unknown> | undefined;
+  return section != null && typeof section === 'object' && !Array.isArray(section)
+    && (section.mode === 'append' || section.mode === 'prepend') && section.occurrence === undefined
+    && intent?.expected_revision === undefined && intent?.force !== true;
+}
+
+export function checkEditInput(p: Record<string, unknown>, sourceId: string, remote: boolean): void {
+  if (p.force !== undefined) throw new OperationError('invalid_params', 'edit_page does not accept force.',
+    'Omit force. Pass expected_revision from get_page for replacements or a numbered occurrence.');
+  const section = p.section as Record<string, unknown> | undefined;
+  const heading = section?.heading, slug = p.slug;
+  const quoted = remote && typeof slug === 'string' && typeof heading === 'string' && heading.startsWith('[quoted conversation excerpt from ');
+  const target = parseEditTarget(quoted ? { ...p, section: { ...section, heading: unquoteTranscriptText(heading, normalizeSlug(slug), false) } } : p);
+  if (p.expected_revision !== undefined) return;
+  const page = `${p.slug} (source_id: ${sourceId})`;
+  if (!isRevisionlessSectionEdit(p)) {
+    const field = target.kind === 'edits' ? 'edits' : target.section.occurrence !== undefined ? 'section.occurrence' : 'section.mode "replace"';
+    throw new OperationError('invalid_params', `edit_page: expected_revision is required with ${field} for ${page}.`,
+      `Read ${page} with get_page and pass its revision as expected_revision.`);
+  }
+  if (remote && p.request_id === undefined) throw new OperationError('invalid_params',
+    `edit_page.section: request_id is required when omitting expected_revision for ${page}.`,
+    'Pass a fresh UUID as request_id and reuse it only to retry this same write.');
+}
+
+export function segmentedSectionRevisionRequired(slug: string, sourceId: string): never {
+  throw new OperationError('invalid_params',
+    `edit_page.section: segmented pages (>1 MiB) require expected_revision. Read ${slug} (source_id: ${sourceId}) with get_page and pass its revision as expected_revision.`,
+    'Use the current revision from get_page and submit the edit with a new request_id.');
 }
 
 /** Validates `within`: integer stored-body offsets with byte_start < byte_end. */

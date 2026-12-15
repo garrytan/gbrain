@@ -30,7 +30,7 @@ import { pageIdentityError } from './page-identity.ts';
 import { contentRefusalError, PAGE_OVER_LIMIT_SUGGESTION, TAG_TOO_LONG_SUGGESTION, type ContentRefusal } from '../import-screen.ts';
 import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
-import { assertPageRevision, type PageSnapshot } from '../page-state/types.ts';
+import { assertPageRevision, REVISION_BACKFILL_PENDING, type PageSnapshot } from '../page-state/types.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint, gitHoldFix, readGitHold } from './sync-holds.ts';
 import { clearDeletedPageHolds } from './sync-hold-delete.ts';
 import { hostOperatorFix, recordRoute } from './held-reads.ts';
@@ -96,7 +96,7 @@ import { gitDurabilityPolicy } from './git-durability-policy.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { readSlugRootMode } from '../sync-anchor.ts';
-import { applyPageEdits, applyPageSectionEdit, editDiff, parseEditTarget, prepareSegmentedEditMutation } from './page-edit.ts';
+import { applyPageEdits, applyPageSectionEdit, editDiff, isRevisionlessSectionEdit, parseEditTarget, prepareSegmentedEditMutation, segmentedSectionRevisionRequired } from './page-edit.ts';
 import { carryCoreMarking, prepareCoreGuard } from './core-guard.ts';
 import { assertRetirementStampUnchanged } from './derived-retirement-hold.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -1171,15 +1171,17 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     () => engine.readPageSnapshot(row.slug, { ...source, includeDeleted: true }),
     () => loadActivePackForEngine(engine, { remote: row.authority.remote, sourceId: row.source_id }).catch(() => null),
   ]) as [unknown, PageSnapshot | null, Awaited<ReturnType<typeof loadActivePackForEngine>> | null];
-  // Wave B (spec 6.3): edit_page on a segmented page splices the touched segments; a declined edit takes the string path.
-  const segmented = row.operation === 'edit_page' && stored && !stored.page.deleted_at && isSegmentedPage(stored.page) && stored.page.id === row.page_id
-    ? await prepareSegmentedEditMutation(engine, row, stored) : null;
-  if (segmented) return segmented;
-  // Wave B: a segmented page within the single-string ceiling is compared and merged as strings.
+  const revisionlessSection = row.operation === 'edit_page' && isRevisionlessSectionEdit(p);
+  if (row.operation === 'edit_page' && stored && !stored.page.deleted_at && isSegmentedPage(stored.page)) {
+    if (revisionlessSection) segmentedSectionRevisionRequired(row.slug, row.source_id);
+    const segmented = stored.page.id === row.page_id && await prepareSegmentedEditMutation(engine, row, stored);
+    if (segmented) return segmented;
+  }
   const snapshot = await materializedSnapshot(unbounded, stored);
   signal?.throwIfAborted();
   enterClaimStep(clock, 'revision_check');
-  assertPageRevision(snapshot, preparedIntent ? { expectedRevision: preparedIntent.expectedRevision } : engineMutationPrecondition(parseMutationPrecondition(p)));
+  assertPageRevision(snapshot, revisionlessSection ? { expectedRevision: snapshot?.revision === REVISION_BACKFILL_PENDING ? undefined : snapshot?.revision }
+    : preparedIntent ? { expectedRevision: preparedIntent.expectedRevision } : engineMutationPrecondition(parseMutationPrecondition(p)));
   if ((snapshot?.page.id ?? null) !== row.page_id) throw pageIdentityError(snapshot != null || row.page_id === null, 'The accepted page identity changed.');
   const observedRevision = snapshot?.revision ?? null;
   const activePack = pack?.manifest;
@@ -1203,8 +1205,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const privateRequest = authoredRequests(row, p.kind, content, activePack);
   if (privateRequest) assertPrivateRequestAllowed(row, content as string, privateRequest.frontmatter);
   let versionTags: string[] | undefined = replacesTombstone && typeof content === 'string' ? parseMarkdown(content, row.slug, { activePack }).tags : preparedIntent?.tags;
-  // A replacement/restore publishes a live page. Only a recorded version may
-  // explicitly restore a tombstone; legacy versions leave this state unchanged.
+  // Only a recorded version may explicitly restore a tombstone.
   let targetDeleted = false;
   if (row.operation === 'restore_page' || row.operation === 'revert_version') {
     if (!snapshot) throw pageRefusal('page_not_found', 'Page not found.', row,
@@ -1238,7 +1239,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   }
   content = remoteCoreMarkingKept(row, snapshot, content, activePack);
   const projected = !skipsGuestNote('publication_projections', guest.write) && !(options.unprojected || row.operation === 'remember' || row.operation.startsWith('takes_') || (row.operation === 'extract_facts' && p.kind === 'managed_facts_entity'));
-  const writer = replacesTombstone || ((row.operation === 'put_page' || row.operation === 'edit_page') && p.kind !== 'managed_maintenance_page'
+  const writer = replacesTombstone || (!revisionlessSection && (row.operation === 'put_page' || row.operation === 'edit_page') && p.kind !== 'managed_maintenance_page'
     && (preparedIntent !== undefined || typeof p.expected_revision === 'string')) ? 'editing' : 'preserving';
   // #5969 (D3): only an ordinary put_page intent carries a timeline section; every other writer keeps the shared policy.
   const timelinePolicy = row.operation === 'put_page' ? timelineWritePolicy(p, row.authority.remote, writer) : undefined;
@@ -1255,7 +1256,6 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   }
   const storedTier = snapshot ? await storedPageTier(engine, row.source_id, row.slug) : null;
   // Detect an exact canonical no-op before ingestion can invoke any provider.
-  // Revision/identity checks above still apply to stale identical replacements.
   if (snapshot && (snapshot.page.deleted_at != null) === targetDeleted && typeof content === 'string') {
     const incoming = parseMarkdown(content,row.slug,{ activePack });
     resolveParsedSubtype(incoming, snapshot.page);

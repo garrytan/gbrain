@@ -207,6 +207,10 @@ zero-friction one-line operations.
 When you edit a policy, contract, plan or any document page, pass `reason` on
 `put_page` or `edit_page` with one line on why, in the user's words where you
 have them ("Client asked for the 30-day window."). Edit the existing page with
-its `expected_revision`; don't create a second page for a new edition.
+its `expected_revision` (or, for adding bullets to a unique heading on an inline
+shared handoff page without locking unrelated sections, use `edit_page` with
+`section: { heading, mode: "append"|"prepend", content }`, a fresh `request_id`,
+and explicit `source_id` on multi-source brains); don't create a second page for
+a new edition.
 `get_versions` shows each version's `replaced_because`. Never put a credential
 in a reason: it can be pushed in a Git commit message, and gbrain refuses it.

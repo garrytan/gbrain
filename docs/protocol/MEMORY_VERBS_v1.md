@@ -972,10 +972,20 @@ gbrain put notes/example --request-id 7f3c0e9a-0000-4000-8000-000000000001 --wai
 <a id="partial-page-edits-edit_page"></a>
 #### Partial page edits: edit_page (additive)
 
-`edit_page {slug, expected_revision, edits?: [{old_text, new_text, expect_matches?}], section?: {heading, mode, content, occurrence?, create_if_missing?}, request_id?}`
+`edit_page {slug, expected_revision?, edits?: [{old_text, new_text, expect_matches?}], section?: {heading, mode, content, occurrence?, create_if_missing?}, source_id?, request_id?}`
 changes part of an existing page without resending it; agents should prefer it
 over `put_page` for small changes. Pass either `edits` or `section` (mutually
-exclusive) with `expected_revision` from `get_page`. Each `edits[]` item
+exclusive). `expected_revision` from `get_page` is required for `edits`,
+`section.mode: "replace"`, `section.occurrence`, and segmented (>1 MiB) pages.
+For inline (<=1 MiB) pages, `section.mode: "append"` or `"prepend"` without
+`occurrence` may omit `expected_revision` to serialize safely onto the latest
+page revision using a durable 5-attempt conflict reprepare cap (isolated from
+deadline retries, preserving DB-only timeline rows); over MCP it requires a
+caller-supplied `request_id` (the CLI auto-generates a UUID), and in
+multi-source/federated scopes it requires an explicit `source_id`. Exhausting
+all 5 conflict attempts ends as an admitted terminal `revision_conflict` receipt
+(replaying the same `request_id` returns that terminal receipt; submit a fresh
+retry with a new `request_id` after `retry_after_ms`). Each `edits[]` item
 replaces `old_text` (non-empty) with `new_text`; 1 to 50 edits apply in order,
 each against the text the previous edit produced, and all publish together or
 none do. By default each `old_text` must match exactly once; setting

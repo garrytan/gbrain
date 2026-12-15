@@ -5,37 +5,37 @@ import type { Operation } from './contract.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence, validatePageSlug } from './context.ts';
 import { pageMutationSource, submitPageMutation } from '../persistence/page-mutations.ts';
 import { PAGE_MUTATION_PARAMS, REASON_PARAM, REFUSE_LOWERING_PARAM, WRITE_REQUEST_PARAM } from '../persistence/params.ts';
-import { EDIT_PAGE_MAX_EDITS, EDIT_PAGE_MAX_EXPECT_MATCHES, parseEditTarget } from '../persistence/page-edit.ts';
+import { EDIT_PAGE_MAX_EDITS, EDIT_PAGE_MAX_EXPECT_MATCHES, checkEditInput } from '../persistence/page-edit.ts';
 import { rethrowNamingRevisionSource } from './put-page-revision-source.ts';
 
 const edit_page: Operation = {
   name: 'edit_page',
   idempotent: true,
   outputRedaction: { exempt: "the diff is the caller's own authorized view of the page it just edited (the get_page boundary), secret-redacted when created because the receipt retains it" },
-  description: 'Partial edit: prefer this over put_page for small changes. Pass edits (each old_text matches exactly once, all or none) or section. expected_revision: from get_page. Stale: revision_conflict.',
+  description: 'Partial edit: prefer this over put_page. Pass edits (each matches exactly once, all or none) or section; expected_revision from get_page. Stale: revision_conflict.',
   params: {
-    slug: { type: 'string', description: 'Page slug.', required: true },
-    expected_revision: { type: 'string', required: true, description: 'From get_page.' },
+    slug: { type: 'string', description: 'Slug.', required: true },
+    expected_revision: { type: 'string', description: 'From get_page; optional on inline section append/prepend.' },
     edits: {
       type: 'array',
-      description: `1-${EDIT_PAGE_MAX_EDITS} replacements (or use section).`,
+      description: `1-${EDIT_PAGE_MAX_EDITS} edits (not with section).`,
       items: {
         type: 'object',
         properties: {
-          old_text: { type: 'string', required: true, description: 'Exact text to replace.' },
-          new_text: { type: 'string', required: true, description: 'Replacement; empty deletes.' },
+          old_text: { type: 'string', required: true, description: 'Exact text.' },
+          new_text: { type: 'string', required: true, description: 'Replacement.' },
           expect_matches: { type: 'integer', fullSurfaceOnly: true, description: `Expected non-overlapping match count (1-${EDIT_PAGE_MAX_EXPECT_MATCHES}, default 1); replaces all if exact.` },
         },
       },
     },
     section: {
       type: 'object',
-      description: 'Heading section edit (not with edits).',
+      description: 'Heading section (not with edits).',
       properties: {
-        heading: { type: 'string', required: true, description: 'Heading text.' },
-        mode: { type: 'string', required: true, enum: ['replace', 'append', 'prepend'], description: 'Edit mode.' },
-        content: { type: 'string', required: true, description: 'Markdown body.' },
-        occurrence: { type: 'integer', description: '1-based index.' },
+        heading: { type: 'string', required: true, description: 'Heading.' },
+        mode: { type: 'string', required: true, enum: ['replace', 'append', 'prepend'], description: 'Mode.' },
+        content: { type: 'string', required: true, description: 'Body.' },
+        occurrence: { type: 'integer', description: '1-based.' },
         create_if_missing: { type: 'boolean', description: 'Append if missing.' },
       },
     },
@@ -49,7 +49,7 @@ const edit_page: Operation = {
       },
     },
     source_id: PAGE_MUTATION_PARAMS.source_id,
-    request_id: WRITE_REQUEST_PARAM,
+    request_id: { ...WRITE_REQUEST_PARAM, description: 'Required UUID when omitting expected_revision; reuse only to retry.' },
     reason: REASON_PARAM,
     refuse_lowering: REFUSE_LOWERING_PARAM,
   },
@@ -59,8 +59,8 @@ const edit_page: Operation = {
   cliHints: { name: 'edit', positional: ['slug'] },
   handler: async (ctx, p) => {
     const sourceId = pageMutationSource(ctx, p, 'edit_page');
-    parseEditTarget(p);
     if (ctx.dryRun) {
+      checkEditInput(p, sourceId, ctx.remote !== false);
       if (typeof p.slug === 'string') {
         validatePageSlug(p.slug);
         enforceClientSlugFence(ctx, p.slug, 'edit_page');

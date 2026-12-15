@@ -1,4 +1,5 @@
 import type { WriteRequest } from './model.ts';
+import { isRevisionlessSectionEdit } from './page-edit.ts';
 export const SEMANTIC_PAGE_OPERATIONS: ReadonlySet<string> = new Set([
   'add_tag', 'remove_tag', 'add_timeline_entry', 'add_link', 'remove_link', 'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve', 'takes_remove', 'remember', 'forget', 'forget_fact',
 ]);
@@ -10,6 +11,7 @@ export const SEMANTIC_PAGE_OPERATIONS: ReadonlySet<string> = new Set([
 export function mayReprepare(row: WriteRequest, error: { code?: string }): boolean {
   // An append moved under by another write prepares again against the new tail; its own preconditions decide there.
   if (row.operation === 'append_page') return error.code === 'revision_conflict';
+  if (row.operation === 'edit_page') return error.code === 'revision_conflict' && isRevisionlessSectionEdit(row.intent);
   return (error.code === 'revision_conflict' || error.code === 'revision_required') && row.intent?.expected_revision === undefined
     && (SEMANTIC_PAGE_OPERATIONS.has(row.operation) || row.intent?.force === true);
 }

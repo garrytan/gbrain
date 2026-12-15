@@ -79,6 +79,7 @@ import { rebaseStaleEffectRecovery } from './effect-recovery.ts';
 import { trueUpRequests } from './receipt-true-up.ts';
 import { bundleFileHash } from './bundle-files.ts';
 import { mayReprepare } from './semantic.ts';
+import { CONFLICT_REPREPARE_PENDING_ORIGIN } from './conflict-reprepare.ts';
 import { cleanupRecoveryStaging, restoreBeforeStage, upgradeRecoveryStaging } from './staging.ts';
 import { FileBytes, hashDescriptor, hashFile, LARGE_FILE_MIN_BYTES, largeFileWork, validateBeforeStagePath } from './large-file.ts';
 import { SEGMENT_MAX_BYTES } from '../page-body/limits.ts';
@@ -635,6 +636,11 @@ function removeMismatchedStage(stage: PriorStageView, item: StuckRecovery, comma
  * reprepare codes, which that helper would requeue and which are conflicts.
  */
 async function abandonWrite(engine: BrainEngine, row: WriteRequest, previewHash: string): Promise<void> {
+  if (row.error_detail?.origin === CONFLICT_REPREPARE_PENDING_ORIGIN) {
+    await engine.transaction(tx => completeWrite(tx, row, 'conflict', {}, { code: 'revision_conflict', detail: {},
+      message: `edit_page.section: ${row.slug} changed during publication. The file was kept as edited on disk; this request will not retry.` }));
+    return;
+  }
   if (!row.error_code) {
     await engine.transaction(tx => completeWrite(tx, row, 'conflict', {}, { code: 'source_changed',
       message: `${KEEP_DISK_ABANDONED_PREFIX} (preview ${previewHash.slice(0, 12)}): the canonical file was kept as edited on disk.` }));

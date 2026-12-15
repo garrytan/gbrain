@@ -106,6 +106,9 @@ describe('advertised surface (pure)', () => {
     expect(buildMcpInstructions({ tools: { callable: () => true, hiddenCallable: 130 } })).toContain('130 more are callable. Call request_tools');
     expect(buildMcpInstructions({ tools: { callable: () => true } })).not.toContain('more are callable');
     expect(buildMcpInstructions({ tools: { callable: n => n !== 'request_tools', hiddenCallable: 5 } })).not.toContain('more are callable');
+    // GST-6468 PR 1a: hidden edit_page cue appears ONLY when edit_page is actually unlisted-callable (never leaks to read-only grants).
+    expect(buildMcpInstructions({ tools: { callable: n => n === 'request_tools', unlistedCallable: n => n === 'get_page' || n === 'edit_page', hiddenCallable: 25 } })).toContain('["get_page", "edit_page"]');
+    expect(buildMcpInstructions({ tools: { callable: n => n === 'request_tools', unlistedCallable: n => n === 'search', hiddenCallable: 5 } })).not.toContain('edit_page');
   });
 });
 
@@ -199,6 +202,55 @@ describe('stdio session', () => {
       expect(JSON.parse((corrected as { content: Array<{ text: string }> }).content[0].text).receipt_id).toEqual(expect.any(String));
     });
   }, 120_000);
+
+  test('cold-start --surface starter --advertise verbs & --advertise starter: initialize -> request_tools -> get_page -> revision-less edit_page.section with zero turn-1 bounce', async () => {
+    // 1. Default --surface starter --advertise verbs cold start
+    await session(['--surface', 'starter', '--advertise', 'verbs'], async (client) => {
+      const instructions = client.getInstructions() ?? '';
+      expect(instructions).toContain('more are callable. Call request_tools');
+      expect(instructions).toContain('["get_page", "edit_page"]');
+      const req = await client.callTool({ name: 'request_tools', arguments: { tools: ['get_page', 'edit_page'] } });
+      expect(req.isError).toBeFalsy();
+      const tools = JSON.parse((req as { content: Array<{ text: string }> }).content[0].text).tools as Array<{ name: string; inputSchema: { required?: string[]; properties: Record<string, { description?: string }> } }>;
+      const editSchema = tools.find(t => t.name === 'edit_page')!;
+      expect(editSchema.inputSchema.required).toEqual(['slug']);
+      expect(editSchema.inputSchema.properties.request_id.description).toContain('Required UUID when omitting expected_revision');
+
+      const seed = await client.callTool({ name: 'put_page', arguments: { slug: 'notes/verbs-handoff', content: '---\ntype: note\ntitle: Verbs Handoff\n---\n\n## Status\n\n- Seeded\n' } });
+      expect(seed.isError).toBeFalsy();
+      const read = await client.callTool({ name: 'get_page', arguments: { slug: 'notes/verbs-handoff', include_content: true } });
+      expect(read.isError).toBeFalsy();
+      const edit = await client.callTool({
+        name: 'edit_page',
+        arguments: {
+          slug: 'notes/verbs-handoff',
+          request_id: crypto.randomUUID(),
+          section: { heading: 'Status', mode: 'append', content: '- Added via verbs cold start' },
+        },
+      });
+      expect(edit.isError, JSON.stringify(edit.content)).toBeFalsy();
+      const verify = await client.callTool({ name: 'get_page', arguments: { slug: 'notes/verbs-handoff', section: 'Status' } });
+      expect(verify.isError).toBeFalsy();
+      expect((verify as { content: Array<{ text: string }> }).content[0].text).toContain('- Added via verbs cold start');
+    });
+
+    // 2. --surface starter --advertise starter cold start
+    await session(['--surface', 'starter', '--advertise', 'starter'], async (client) => {
+      const listed = (await client.listTools()).tools;
+      const editSchema = listed.find(t => t.name === 'edit_page')!;
+      expect(editSchema.inputSchema.required).toEqual(['slug']);
+      expect((editSchema.inputSchema.properties as Record<string, { description?: string }>).request_id.description).toContain('Required UUID when omitting expected_revision');
+      const edit = await client.callTool({
+        name: 'edit_page',
+        arguments: {
+          slug: 'notes/verbs-handoff',
+          request_id: crypto.randomUUID(),
+          section: { heading: 'Status', mode: 'append', content: '- Added via starter cold start' },
+        },
+      });
+      expect(edit.isError, JSON.stringify(edit.content)).toBeFalsy();
+    });
+  }, 180_000);
 
   test('the callable ceiling still blocks, and --surface verbs lists and calls only the seven frozen verbs', async () => {
     await session(['--surface', 'verbs'], async (client) => {

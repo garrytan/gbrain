@@ -986,33 +986,32 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "the diff is the caller's own authorized view of the page it just edited (the get_page boundary), secret-redacted when created because the receipt retains it"
     },
-    "description": "Partial edit: prefer this over put_page for small changes. Pass edits (each old_text matches exactly once, all or none) or section. expected_revision: from get_page. Stale: revision_conflict.",
+    "description": "Partial edit: prefer this over put_page. Pass edits (each matches exactly once, all or none) or section; expected_revision from get_page. Stale: revision_conflict.",
     "params": {
       "slug": {
         "type": "string",
-        "description": "Page slug.",
+        "description": "Slug.",
         "required": true
       },
       "expected_revision": {
         "type": "string",
-        "required": true,
-        "description": "From get_page."
+        "description": "From get_page; optional on inline section append/prepend."
       },
       "edits": {
         "type": "array",
-        "description": "1-50 replacements (or use section).",
+        "description": "1-50 edits (not with section).",
         "items": {
           "type": "object",
           "properties": {
             "old_text": {
               "type": "string",
               "required": true,
-              "description": "Exact text to replace."
+              "description": "Exact text."
             },
             "new_text": {
               "type": "string",
               "required": true,
-              "description": "Replacement; empty deletes."
+              "description": "Replacement."
             },
             "expect_matches": {
               "type": "integer",
@@ -1024,12 +1023,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "section": {
         "type": "object",
-        "description": "Heading section edit (not with edits).",
+        "description": "Heading section (not with edits).",
         "properties": {
           "heading": {
             "type": "string",
             "required": true,
-            "description": "Heading text."
+            "description": "Heading."
           },
           "mode": {
             "type": "string",
@@ -1039,16 +1038,16 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
               "append",
               "prepend"
             ],
-            "description": "Edit mode."
+            "description": "Mode."
           },
           "content": {
             "type": "string",
             "required": true,
-            "description": "Markdown body."
+            "description": "Body."
           },
           "occurrence": {
             "type": "integer",
-            "description": "1-based index."
+            "description": "1-based."
           },
           "create_if_missing": {
             "type": "boolean",
@@ -1079,7 +1078,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "request_id": {
         "type": "string",
-        "description": "Reuse only to retry."
+        "description": "Required UUID when omitting expected_revision; reuse only to retry."
       },
       "reason": {
         "type": "string",

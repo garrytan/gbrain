@@ -42,7 +42,7 @@ export function isUnsourcedLocalPut(ctx: Pick<OperationContext, 'remote' | 'loca
 }
 
 /** Operations whose put a run from inside a source's checkout names (commit_page_upload is not one: see isUnsourcedLocalPut). */
-const FORK_CHECKED_OPERATIONS = new Set(['put_page', 'put_pages', 'begin_page_upload']);
+const FORK_CHECKED_OPERATIONS = new Set(['put_page', 'put_pages', 'begin_page_upload', 'edit_page']);
 
 /**
  * The live owner resolves the cwd tier for a CLI caller; true when `sourceId` is the source whose checkout contains
