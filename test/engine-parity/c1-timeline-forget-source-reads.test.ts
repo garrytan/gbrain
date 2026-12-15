@@ -11,17 +11,18 @@
  *    whose takes fence gives a stored database-only take another claim refuses with take_row_collision and leaves the
  *    take and the page unchanged; an edit that keeps the stored take passes. A page created with a takes fence is
  *    stored; after both takes are graded in the database, an edit that changes take 1's claim in place drops take 1's
- *    grade and take 2 (same claim) keeps its grade. A forget of an unknown id is not_found
+ *    grade and take 2 (same claim) keeps its grade. A page created with a takes fence that carries resolution cells stores
+ *    each graded row's grade and leaves the open row ungraded. A forget of an unknown id is not_found
  *    with the same message and suggestion, and a forget on an archived source is refused
- *    as inactive (sourceInactive: source_changed, the same message and suggestion). None of these reads or the grade
- *    clear reaches executeRaw from a persistence module (nor does the held-fence check the collision edit makes first).
+ *    as inactive (sourceInactive: source_changed, the same message and suggestion). None of these reads, the grade
+ *    clear or the fence grade write reaches executeRaw from a persistence module (nor does the held-fence check the collision edit makes first).
  *  - Regression: the three reads were raw statements (`engine.executeRaw`), which the Rust engine refuses: a timeline
  *    entry stopped in preparation with engine_capability_missing, a page created with a takes fence stopped in
- *    publication at the grade clear, and a forget of any id answered unavailable (raw_sql) where the SQL engines
+ *    publication at the grade clear (and, with resolution cells, at the fence grade write), and a forget of any id answered unavailable (raw_sql) where the SQL engines
  *    answered not_found.
  *  - Why existing coverage misses it: source-write-row-direct.test.ts and c1-take-match.test.ts prove the members
- *    (readSourceWriteRow, matchTakeRows) and take-resolution-writes-direct.test.ts proves clearChangedTakeResolutions,
- *    not the writes that call them, and those writes still sent their own statements.
+ *    (readSourceWriteRow, matchTakeRows) and take-resolution-writes-direct.test.ts proves clearChangedTakeResolutions
+ *    and writeFenceTakeResolutions, not the writes that call them, and those writes still sent their own statements.
  *  - Seam: none. Real engines and the real persistence consumer; a database-only source on every arm, so the
  *    write-through answer is the same database-only answer everywhere. Generated ids and times are left out.
  *
@@ -61,7 +62,7 @@ const BACKENDS = [...testBackends(), ...(process.env.GBRAIN_TEST_RUST_ARM === '1
 /** The statements these writes sent through executeRaw before they used the typed members. */
 const RAW = ["SELECT config->>'kind' AS kind FROM sources WHERE id=$1", "SELECT incarnation,archived,local_path,config->>'kind' AS kind,config->>'role' AS role FROM sources WHERE id=$1", 'JOIN jsonb_to_recordset($2::text::jsonb) AS n(row_num integer,claim text,kind text,holder text)',
   "SELECT 1 FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='held' AND held_reason='fence_absent'",
-  'AND k.resolved_at IS NOT NULL AND k.claim IS DISTINCT FROM n.claim'];
+  'AND k.resolved_at IS NOT NULL AND k.claim IS DISTINCT FROM n.claim', 'UPDATE takes k SET resolved_at='];
 
 const SELF = basename(import.meta.path);
 /** The prior-take read an edit makes when the prior takes fence does not parse (a raw statement still, named below). */
@@ -200,6 +201,25 @@ for (const backend of BACKENDS) {
       ...backend === 'rust' ? { edit: { stop: KEEP_STOP }, takes: [{ row_num: 1, claim: 'The first graded take', ...graded }, second] }
         : { edit: { ok: { status: 'created_or_updated', reason: null } },
           takes: [{ row_num: 1, claim: 'The first take, edited', quality: null, source: null, by: null }, second] } } });
+  }, 120_000);
+
+  test(`resolved fence create ${backend}: a takes fence with resolution cells stores each row's grade through the typed write`, async () => {
+    const fence = ['<!--- gbrain:takes:begin -->', '| # | claim | kind | who | weight | since | source | resolved | quality | evidence | value | unit | by |',
+      '|---|-------|------|-----|--------|-------|--------|----------|---------|----------|-------|------|----|',
+      '| 1 | A take graded in the fence | bet | brain | 0.6 | 2026-07 | manual | 2026-08-01 | correct | grader note | 42 | USD | system |',
+      '| 2 | A take left open | bet | brain | 0.4 | 2026-07 | manual |  |  |  |  |  |  |', '<!--- gbrain:takes:end -->'].join('\n');
+    const out = await onArm(backend, 'default', async (ctx, engine) => {
+      const create = await settle(async () => status(await put(ctx, 'default', 'concepts/fence-graded', `---\ntitle: Fence graded\ntype: concept\n---\nGraded in the fence.\n\n${fence}\n`)));
+      const id = (await engine.readPageSnapshot('concepts/fence-graded', { sourceId: 'default' }))!.page.id;
+      const takes = (await engine.listTakes({ page_id: id } as never)).sort((a, b) => a.row_num - b.row_num).map(t => ({ row_num: t.row_num,
+        resolved: t.resolved_at != null, quality: t.resolved_quality, outcome: t.resolved_outcome, source: t.resolved_source,
+        value: t.resolved_value, unit: t.resolved_unit, by: t.resolved_by }));
+      return { create, takes };
+    });
+    expect(out).toEqual({ sent: [], unparsedPrior: 0, value: {
+      create: { ok: { status: 'created_or_updated', reason: null } },
+      takes: [{ row_num: 1, resolved: true, quality: 'correct', outcome: true, source: 'grader note', value: 42, unit: 'USD', by: 'system' },
+        { row_num: 2, resolved: false, quality: null, outcome: null, source: null, value: null, unit: null, by: null }] } });
   }, 120_000);
 
   test(`forget ${backend}: an unknown id is not_found and an archived source is refused as inactive`, async () => {
