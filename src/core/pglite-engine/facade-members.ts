@@ -188,6 +188,7 @@ import * as c1Privacy from '../engine-sql/c1-privacy.ts';
 import * as c1Count from '../engine-sql/c1-count.ts';
 import * as c1FenceRowTrust from '../engine-sql/c1-fence-row-trust.ts';
 import * as c1EntityCardRows from '../engine-sql/c1-entity-card-rows.ts';
+import * as c1EntityCardReads from '../engine-sql/c1-entity-card-reads.ts';
 import * as sweepReadsImpl from '../engine-sql/sweep-reads.ts';
 import type { OauthClientGrantInsert, OauthTokenRung, TokenByHashCaller } from '../engine-sql/access-credentials.ts';
 import type { ScopeSourceLock } from '../engine-sql/access-credentials.ts';
@@ -660,6 +661,9 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     countBrainLivePages() { return c1Count.countBrainLivePages(this); }
     listFenceRowTrust(keys: readonly c1FenceRowTrust.FenceRowKey[]) { return c1FenceRowTrust.listFenceRowTrust(this.rawRead, keys); }
     readEntityCardRows(sourceId: string, match: c1EntityCardRows.EntityCardMatch, opts?: { excludePrivate?: boolean }) { return c1EntityCardRows.readEntityCardRows(unscopedExecutor(this.engineSql, 'entities: entity card candidates ran unscoped through executeRaw'), sourceId, match, opts); }
+    countInboundLinks(slug: string, sourceId: string, opts: { excludePrivate: boolean; originSameSource: boolean }) { return c1EntityCardReads.countInboundLinks(unscopedExecutor(this.engineSql, 'link reads: master engine.executeRaw, unscoped'), slug, sourceId, opts); }
+    readEntityInboundEdges(slug: string, sourceId: string, opts: { excludePrivate: boolean; originSameSource: boolean }) { return c1EntityCardReads.readEntityInboundEdges(unscopedExecutor(this.engineSql, 'link reads: master engine.executeRaw, unscoped'), slug, sourceId, opts); }
+    countWorldFacts(opts: c1EntityCardReads.EntityFactCountOpts) { return c1EntityCardReads.countWorldFacts(this.rawRead, opts); }
     listFactsFencePages(q: sweepReadsImpl.FactsFencePagesQuery) { return sweepReadsImpl.listFactsFencePages(this, q); }
     listSweepStalePages(q: sweepReadsImpl.SweepStalePagesQuery) { return sweepReadsImpl.listSweepStalePages(this, q); }
     listSweepDeferredPages(q: sweepReadsImpl.SweepDeferredPagesQuery) { return sweepReadsImpl.listSweepDeferredPages(this, q); }

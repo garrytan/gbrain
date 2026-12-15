@@ -105,6 +105,8 @@ const INTERFACE_METHODS: readonly string[] = [
   'listFenceRowTrust',
   // C1 carry row 2: engine-parity/c1-carry-entity-card-rows.test.ts.
   'readEntityCardRows',
+  // C1 carry row 2c-1: engine-parity/c1-carry-entity-card-reads.test.ts.
+  'countInboundLinks', 'readEntityInboundEdges', 'countWorldFacts',
   // The maintenance sweep's page reads (engine-sql/sweep-reads.ts; pinned by test/c1-carry-sweep-reads-sql-pin.test.ts and
   // engine-parity/c1-carry-sweep-reads.test.ts).
   'listFactsFencePages', 'listSweepStalePages', 'listSweepDeferredPages', 'listPageRefsForSlugs',

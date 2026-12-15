@@ -69,7 +69,7 @@ describe('entity names[] reads no card fields', () => {
     const calls: string[] = [];
     const spy = engine as unknown as Record<string, (...a: unknown[]) => unknown>;
     const restore: Array<() => void> = [];
-    for (const m of ['getLinks', 'getTimeline', 'listFactsByEntity', 'readPageSnapshotsBatch']) {
+    for (const m of ['getLinks', 'getTimeline', 'listFactsByEntity', 'readPageSnapshotsBatch', 'countInboundLinks', 'readEntityInboundEdges', 'countWorldFacts', 'readEntityOpenLoops']) {
       const orig = spy[m]!;
       spy[m] = (...a: unknown[]) => { calls.push(m); return orig.apply(engine, a); };
       restore.push(() => { spy[m] = orig; });
