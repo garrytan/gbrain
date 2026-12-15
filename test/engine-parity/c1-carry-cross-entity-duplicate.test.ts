@@ -15,15 +15,24 @@
  *    and the catch hides a refusal as "no duplicates".
  *  - Seam: none. Facts are seeded through typed members; the strict wrapper turns a typed refusal inside the lookup
  *    into a failure, so the catch cannot hide it. A second case covers the private, member-page, slug-prefix and
- *    trust-floor shapes and the notice text; a plain test pins that the Rust member refuses a remote caller before it
- *    reads anything (remote writes stop earlier, at owner-ipc/client.ts, so no remote lookup reaches it today).
+ *    trust-floor shapes and the notice text.
+ *  - V1a (EMBER-c1-130): stdio MCP `remember` is a remote caller with no member page, and the Rust member refused it, so
+ *    a Rust brain printed no notice where PGLite and Postgres did. The privacy cases run that remote lookup on every
+ *    arm and pin each hiding rule of buildVisibilityClause's remote arm: (a) a non-world fact, (b) a fact on an owned
+ *    memory page, (c) privateFactFilterForReader (a page the caller may not read, a private entity page), (d) with
+ *    excludePrivate the provenance floor (a private provenance page, an owner-only source, a folder rule; a labelled-only
+ *    caller refuses below), and (e) the same lookup with excludePrivate unset. The notice, present or absent, is part of
+ *    each answer. The shapes the store does not model refuse by name on Rust, one case each.
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { findCrossEntityDuplicates } from '../../src/core/facts/cross-entity-duplicate.ts';
 import { crossEntityDuplicateNotice } from '../../src/core/interop-notices.ts';
 import { findCrossEntityExactCandidates as rustMember } from '../../src/core/rust-engine/store-members/c1-carry-reads.ts';
-import { parityArms } from './harness.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
+import { remoteCallerAccess } from '../../src/core/access/caller.ts';
+import { createSource, parityArms, rustArmTally } from './harness.ts';
+import { rustArmRequested } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -163,11 +172,139 @@ test('the Rust member drops blank slug prefixes, normalizes the rest, and passes
   ]);
 });
 
-test('the Rust member refuses a remote caller before it reads the store', async () => {
-  const brain = new Proxy({}, { get(_t, prop) { throw new Error(`the store was read: ${String(prop)}`); } });
-  const refused = await (rustMember as (b: unknown, q: unknown) => Promise<unknown>)(brain, {
-    sourceId: SRC, savedId: 1, fact: CLAIM, entitySlug: null, visibility: 'world', remote: true, excludePrivate: true, memberPageSlug: null,
-  }).then(() => null, (error: unknown) => error as { code?: string; message?: string });
-  expect(refused?.code).toBe('engine_capability_missing');
-  expect(refused?.message).toContain('findCrossEntityExactCandidates (a remote caller)');
+
+const ALICE = ['member:alice-example'];
+type Access = Record<string, unknown>;
+
+/**
+ * Three facts every served caller reads (so the lookup returns before its semantic stage, the V1b named limit), then one
+ * newer fact per hiding rule of the remote arm: a leak sorts first. Returns the saved id and the label of each fact id.
+ */
+async function seedPrivacy(engine: BrainEngine): Promise<{ saved: number; names: Map<number, string> }> {
+  const names = new Map<number, string>();
+  const note = (frontmatter: Record<string, unknown>) => ({ type: 'note' as const, title: 't', compiled_truth: 'body', timeline: '', frontmatter });
+  for (const [slug, fm] of [['notes/open', {}], ['notes/secret', { visibility: 'private' }], ['notes/kept-alice', { readable_by: ALICE }],
+    ['notes/kept-charlie', { readable_by: ['member:charlie-example'] }], ['people/hidden-example', { visibility: 'private' }], ['ruled/x', {}]] as const) {
+    await engine.putPage(slug, note(fm as Record<string, unknown>));
+  }
+  const save = async (label: string, entity_slug: string, visibility: 'world' | 'private' = 'world') =>
+    names.set((await engine.insertFact({ fact: CLAIM, entity_slug, source: 'mcp:remember', visibility }, { source_id: SRC })).id as number, label);
+  let row = 0;
+  const onPage = async (label: string, slug: string, entity_slug: string) => names.set(((await engine.insertFacts([{ fact: CLAIM, entity_slug,
+    source_markdown_slug: slug, row_num: ++row, kind: 'fact', visibility: 'world', source: 'fence' }] as never, { source_id: SRC })) as { ids: number[] }).ids[0]!, label);
+  await save('open-1', 'people/bob-example');
+  await save('open-2', 'people/bob2-example');
+  await onPage('open-3', 'notes/open', 'people/jo-example');
+  await save('a:private-fact', 'people/carol-example', 'private');
+  await onPage('b:owned-memory-page', 'memory/members/alice-example', 'people/dan-example');
+  await onPage('d:private-page', 'notes/secret', 'people/erin-example');
+  await onPage('c:readers-alice-page', 'notes/kept-alice', 'people/frank-example');
+  await onPage('c:readers-charlie-page', 'notes/kept-charlie', 'people/gina-example');
+  await save('c:private-entity', 'people/hidden-example');
+  await onPage('d:folder-rule-page', 'ruled/x', 'people/ivy-example');
+  await engine.ensureAccessPolicyState(SRC);
+  await engine.applyAccessRuleChanges(SRC, { remove: [], insert: [{ rule_id: 'r-ruled', prefix: 'ruled/', readable_by: ALICE, covers_derived: true }],
+    pending: ['ruled/x'], revision: 1, actor: 'owner' });
+  await engine.finishAccessRestamp(SRC);
+  const saved = (await engine.insertFact({ fact: CLAIM, entity_slug: 'people/alice-example', source: 'mcp:remember', visibility: 'world' }, { source_id: SRC })).id as number;
+  return { saved, names };
+}
+
+/** The remote exact read stdio MCP `remember` sends, straight to the member (the lookup's catch would hide a refusal). */
+function remoteExact(engine: BrainEngine, saved: number, names: Map<number, string>, extra: Record<string, unknown> = {}, sourceId = SRC) {
+  return engine.findCrossEntityExactCandidates({ sourceId, savedId: saved, fact: CLAIM, entitySlug: 'people/alice-example', visibility: 'private',
+    remote: true, excludePrivate: true, memberPageSlug: null, ...extra }).then(rows => rows.map(r => names.get(Number(r.id)) ?? 'unknown'));
+}
+
+/** On a SQL arm, the answer; on Rust, the member must refuse by `why`, and the refusal ends the case. */
+async function refusedOnRust(backend: string, run: () => Promise<string[]>, why: RegExp): Promise<string[]> {
+  if (backend !== 'rust') return run();
+  try { await run(); } catch (error) {
+    const message = String((error as Error).message);
+    expect({ code: (error as { code?: string }).code, names: message.includes('findCrossEntityExactCandidates'), why: why.test(message) })
+      .toEqual({ code: 'engine_capability_missing', names: true, why: true });
+    throw error;
+  }
+  throw new Error(`Rust must refuse this remote shape (${why.source})`);
+}
+
+describe('C1 carry V1a: the remote lookup of stdio MCP remember hides what SQL hides', () => {
+  parityTest('every served remote caller gets the same matches and notice, with excludePrivate set and unset', {
+    methods: ['putPage', 'insertFact', 'insertFacts', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'finishAccessRestamp', 'findCrossEntityExactCandidates'],
+  }, async (raw) => {
+    const refusals: string[] = [];
+    const engine = strict(raw, refusals);
+    const { saved, names } = await seedPrivacy(engine);
+    const callers: Record<string, () => Promise<Access>> = {
+      stdio: async () => await remoteCallerAccess(raw, undefined, [], 'stdio') as unknown as Access,
+      member: async () => ({ identity: ALICE, hidePrivate: true }),
+      unrestricted: async () => ({ identity: ['member:bob-example'], hidePrivate: true, restricted: false }),
+      granted: async () => ({ identity: ALICE, privateReadableSources: [SRC], hidePrivate: true }),
+    };
+    const out: Record<string, unknown> = {};
+    for (const [caller, access] of Object.entries(callers)) {
+      out[caller] = await withCallerAccess(await access() as never, async () => {
+        const matches = await findCrossEntityDuplicates(engine, {
+          sourceId: SRC, savedId: saved, fact: CLAIM, entitySlug: 'people/alice-example', visibility: 'private', remote: true,
+        });
+        const notice = matches.length === 0 ? null : crossEntityDuplicateNotice({ sourceId: SRC, savedId: 'saved', savedEntity: 'people/alice-example',
+          matches: matches.map((m, i) => ({ ...m, id: i + 1 })) });
+        return { matches: matches.map(m => names.get(m.id) ?? 'unknown'), notice: notice && { code: notice.code, why: notice.why },
+          excludePrivateUnset: await remoteExact(engine, saved, names, { excludePrivate: false }) };
+      });
+    }
+    const open = ['open-3', 'open-2', 'open-1'];
+    expect(refusals).toEqual([]);
+    expect(out).toMatchObject({
+      stdio: { matches: open, notice: { code: 'cross_entity_duplicate' }, excludePrivateUnset: open },
+      member: { matches: open, excludePrivateUnset: open },
+      unrestricted: { matches: open, excludePrivateUnset: open },
+      granted: { matches: ['c:private-entity', ...open], excludePrivateUnset: ['c:private-entity', ...open] },
+    });
+    return out;
+  });
+
+  parityTest('an owner-only source keeps its facts from a remote non-owner caller', {
+    methods: ['insertFact', 'findCrossEntityExactCandidates'],
+  }, async (raw, backend) => {
+    const refusals: string[] = [];
+    const engine = strict(raw, refusals);
+    await createSource(raw, backend as never, 'vault', { owner_only: true });
+    const names = new Map<number, string>();
+    for (const who of ['bob', 'carol', 'dan']) {
+      names.set((await engine.insertFact({ fact: CLAIM, entity_slug: `people/${who}-example`, source: 'mcp:remember', visibility: 'world' }, { source_id: 'vault' })).id as number, who);
+    }
+    const saved = (await engine.insertFact({ fact: CLAIM, entity_slug: 'people/alice-example', source: 'mcp:remember', visibility: 'world' }, { source_id: 'vault' })).id as number;
+    const local = await remoteExact(engine, saved, names, { remote: false, excludePrivate: false, visibility: 'world' }, 'vault');
+    const remote = await withCallerAccess(await remoteCallerAccess(raw, undefined, [], 'stdio') as never, async () => ({
+      excludePrivate: await remoteExact(engine, saved, names, {}, 'vault'),
+      excludePrivateUnset: await remoteExact(engine, saved, names, { excludePrivate: false }, 'vault'),
+    }));
+    expect({ refusals, local, remote }).toEqual({ refusals: [], local: ['dan', 'carol', 'bob'], remote: { excludePrivate: [], excludePrivateUnset: [] } });
+    return { local, remote };
+  });
+
+  // Named limits: each shape below refuses on Rust before the store is read. `remember`'s lookup catches the refusal,
+  // so a Rust brain prints no notice for it; a SQL arm answers the rows pinned here.
+  const limits: Array<[string, Access, Record<string, unknown>, RegExp, string[]]> = [
+    ['a remote member-page save', { identity: ALICE, hidePrivate: true }, { memberPageSlug: 'memory/members/alice-example' }, /remote member-page save/, []],
+    ['a labelled-only caller', { identity: ALICE, hidePrivate: true, labelledOnly: true }, {}, /grants or lineage widen the policy/, []],
+    ['a caller that meets a folder rule', { identity: ALICE, hidePrivate: true, satisfiedRuleIds: [`${SRC}:r-ruled`] }, {}, /grants or lineage widen the policy/, ['open-3', 'open-2', 'open-1']],
+    ['a caller whose operator relaxed privacy', { hidePrivate: false }, { excludePrivate: false }, /grants or lineage widen the policy/, ['c:private-entity', 'open-3', 'open-2', 'open-1']],
+    ['the brain owner', { identity: ALICE, hidePrivate: false, owner: true }, {}, /provenance floor the caller's fact policy does not imply/, ['c:private-entity', 'open-3', 'open-2', 'open-1']],
+  ];
+  for (const [shape, access, extra, why, sqlRows] of limits) {
+    parityTest(`Rust refuses ${shape} by name`, { methods: ['putPage', 'insertFact', 'insertFacts', 'ensureAccessPolicyState', 'applyAccessRuleChanges', 'finishAccessRestamp', 'findCrossEntityExactCandidates'] }, async (raw, backend) => {
+      const { saved, names } = await seedPrivacy(raw);
+      const rows = await withCallerAccess(access as never, () => refusedOnRust(backend, () => remoteExact(raw, saved, names, extra), why));
+      expect(rows).toEqual(sqlRows);
+      return rows;
+    });
+  }
+});
+
+test('the Rust arm compares the served cases and refuses each named limit', () => {
+  if (!rustArmRequested()) return;
+  const tally = rustArmTally('test/engine-parity/c1-carry-cross-entity-duplicate.test.ts');
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 4, refused: 5, diverged: 0 });
 });

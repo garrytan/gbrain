@@ -1,7 +1,8 @@
 //! `findCrossEntityExactCandidates` (src/core/engine-sql/cross-entity-duplicate.ts): the exact-match candidates of
-//! `remember`'s cross-entity duplicate notice (facts/cross-entity-duplicate.ts), for a local caller. A remote caller's
-//! shape (member admission, the private-entity filter and the remote provenance floor) is refused in TypeScript before
-//! the store is called: no C1 path reaches it, as owner-ipc/client.ts refuses a remote write.
+//! `remember`'s cross-entity duplicate notice (facts/cross-entity-duplicate.ts). A remote caller with no member page
+//! (stdio MCP `remember`) reads world facts only, under its fact policy (`exclude_private`, which implies the remote
+//! provenance floor); the TypeScript member renders it and refuses a remote member-page save (member admission and the
+//! private-entity filter) and any caller policy it does not model before the store is called.
 //!
 //! The rows are the active facts of the source, other than the saved one, on another entity than the save, whose claim
 //! has the saved claim's fingerprint, that are no audit row, that no withdrawal of their visibility covers, that pass
@@ -17,8 +18,8 @@ use serde_json::{Value, json};
 use super::forget::fact_number;
 use super::generations::covers_fact;
 use super::{
-    FactRecord, hidden_by_deleted_page, hidden_by_quarantine, hidden_by_rederive, page_rows,
-    read_fact, source_rows,
+    FactRecord, OwnerOnlyCache, PrivacyPolicy, hidden_by_deleted_page, hidden_by_policy,
+    hidden_by_quarantine, hidden_by_rederive, page_rows, read_fact, source_rows,
 };
 use crate::Store;
 use crate::env::iso;
@@ -51,6 +52,9 @@ pub struct CrossEntityExactArgs {
     pub min_trust: Option<String>,
     #[serde(default)]
     pub suppress_flagged: bool,
+    /// A remote caller's `privateFactFilterForReader('f', true)`.
+    #[serde(default)]
+    pub exclude_private: Option<PrivacyPolicy>,
 }
 
 impl CrossEntityExactArgs {
@@ -166,6 +170,7 @@ impl Store {
             None => source_rows(&*read, &a.source_id)?,
         };
         let mut kept = Vec::new();
+        let mut owner_only = OwnerOnlyCache::default();
         for row in rows {
             if row.id == saved_id
                 || row.entity_slug == a.entity_slug
@@ -180,6 +185,7 @@ impl Store {
                 || hidden_by_quarantine(&*read, &row)?
                 || hidden_by_rederive(&*read, &row)?
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
+                || hidden_by_policy(&*read, &row, &a.exclude_private, &mut owner_only)?
             {
                 continue;
             }
