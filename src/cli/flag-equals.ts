@@ -126,6 +126,8 @@ export const COMMAND_VALUES: Readonly<Record<string, readonly string[]>> = {
     '--openclaw-gateway-url', '--openclaw-gateway-token-file', '--openclaw-device-key-file',
     '--webhook-allow-cidr', '--tailnet-whois-socket', '--out-secret-file', '--allow-cidr',
     '--events', '--url', '--webhook-id', '--delivery-id', '--push-remote', '--path',
+    '--x25519-pubkey', '--expected-audience', '--mailbox-retention-hours',
+    '--allowed-thread-prefix', '--retention-seconds', '--route-id', '--thread-id', '--message-id', '--before',
   ],
 };
 
