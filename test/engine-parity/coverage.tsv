@@ -9,7 +9,7 @@
 # typed stop: insertSource, source ID outside native grammar (e.g. Bad Id): Rust engine_capability_missing/sources; SQL accepts; populated case in source-creation-holds-direct.test.ts.
 # typed stop: relationExists, 16 unstored tables (including query_cache): Rust engine_capability_missing/pages; SQL relation probes remain unchanged; relation-probe-direct.test.ts.
 # typed stop: readPurgeReplaySchema, a store name that is not a table or view both SQL engines have (an index, a sequence, a partition, another schema, a quoted spelling, a one-engine table): Rust engine_capability_missing; SQL resolves it with to_regclass; part7b-7375-p.test.ts.
-# covered: 1543/1717
+# covered: 1544/1717
 # part7b_71a_conversation: 29/29
 # part7b_71b_embed: 2/2
 # part7b_71b_closure: 5/5
@@ -274,7 +274,7 @@
 # pages: 43/48
 # search: 7/7
 # search_reads: 11/11
-# chunks: 28/33
+# chunks: 29/33
 # extraction: 15/15
 # links: 35/35
 # tags: 5/5
@@ -1122,7 +1122,7 @@ listGenerationSourceIncarnations	generation_ledger_members	yes	1	no	yes	yes	serv
 lockSourceForUpdate	source_creation_holds_direct	yes	1	no	yes	yes	serves
 insertSource	source_creation_holds_direct	yes	5	no	yes	yes	serves
 readPageSizeRows	source_creation_holds_direct	yes	8	no	yes	yes	serves
-holdPageEmbedding	source_creation_holds_direct	yes	5	no	yes	yes	serves
+holdPageEmbedding	source_creation_holds_direct	yes	6	no	yes	yes	serves
 listOverdueHeldWrites	owner_scans_direct	yes	1	no	yes	yes	refuses:persistence_journal
 listOwnerRecoveryHeads	owner_scans_direct	yes	1	no	yes	yes	refuses:persistence_journal
 listSourceLastCommits	owner_scans_direct	yes	1	no	yes	yes	serves
@@ -1446,7 +1446,7 @@ getPage	pages	yes	147	yes	yes	yes	serves
 readPageSnapshot	pages	yes	43	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	612	yes	yes	yes	serves
+putPage	pages	yes	615	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	26	yes	yes	yes	serves
@@ -1530,7 +1530,7 @@ writeTextProjectionSeal	chunks	yes	2	no	yes	yes	serves
 moveChunkIndexes	chunks	yes	2	no	yes	yes	serves
 getChunkReuseRows	chunks	yes	5	no	yes	yes	serves
 readSegmentRegions	chunks	yes	2	no	yes	yes	serves
-readPageEmbeddingBudget	chunks	no	0	no	-	-	-
+readPageEmbeddingBudget	chunks	yes	3	no	yes	yes	serves
 recordPageEmbeddingHold	chunks	no	0	no	-	-	-
 openPageEmbeddingHold	chunks	no	0	no	-	-	-
 reservePageEmbedding	chunks	no	0	no	-	-	-

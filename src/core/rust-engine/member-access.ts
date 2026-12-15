@@ -408,7 +408,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listFenceCandidateRecords', 'listDerivedOriginParks', 'listFenceCensusSources', 'readFencePassHorizon', 'listFenceCensusPagesById', 'listFenceCensusPagesUpdated', 'listLiveFencePageIds', 'readFenceScanRecord', 'readFenceTrendRecords',
   'readOpCheckpointKeys',
   'readOpCheckpointRecord', 'readOpCheckpointRecords',
-  'readChunkInputHashes', 'readChunkKeepState', 'countPendingTextChunks',
+  'readChunkInputHashes', 'readChunkKeepState', 'countPendingTextChunks', 'readPageEmbeddingBudget',
   'aliasCanonicalRefs', 'batchLoadEmotionalInputs', 'cosinesByChunkIds', 'countChunklessPagesWithContent', 'countPageChunks',
   'countDefaultSourceSplit', 'countKeywordPages', 'countOpenLoopsByCounterpartyEmail', 'countPagesBy',
   'countStaleChunks', 'countStaleFrontmatterKeyPages', 'countStalePagesForExtraction', 'countStaleTakes',
