@@ -27,7 +27,7 @@ import type { CapSource } from '../consent.ts';
 import { priceFor, type PricingOverrides, type PricingSource } from './reservation-cost.ts';
 import { noPricingGuidance, type NoPricingGuidance } from './no-pricing.ts';
 import { chatRates, priceChatUsage, uncachedTokens } from './chat-pricing.ts';
-import { cacheBuckets, hasCacheBuckets, knownChatUsage, measuredInputTokens, reportedOutputTokens, validCacheBuckets, type CacheBuckets, type ChatCallUsage } from './chat-usage.ts';
+import { cacheBuckets, extractFailedChatAttempts, hasCacheBuckets, knownChatUsage, measuredInputTokens, reportedOutputTokens, validCacheBuckets, type CacheBuckets, type ChatCallUsage } from './chat-usage.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
 
@@ -199,9 +199,12 @@ export type MeteredCallResult<T> =
 /**
  * One paid call under the ledger. `call` runs only after the reservation is
  * held and marked dispatched, and returns its actual cost; a throwing call
- * settles at the reserved estimate (usage unknown) and rethrows.
+ * settles at the reserved estimate unless the caller can price the failure.
  */
-export async function meteredCall<T>(ledger: DailyLedger, budget: { estimateUsd: number; capUsd: number; ttlMs?: number },
+export async function meteredCall<T>(ledger: DailyLedger, budget: {
+  estimateUsd: number; capUsd: number; ttlMs?: number;
+  onErrorUsd?: (error: unknown, reservation: Reservation) => number;
+},
   call: (reservation: Reservation) => Promise<{ value: T; actualUsd: number }>): Promise<MeteredCallResult<T>> {
   const reserved = await ledger.reserve(budget.estimateUsd, budget);
   if (!reserved.ok) return reserved;
@@ -212,7 +215,14 @@ export async function meteredCall<T>(ledger: DailyLedger, budget: { estimateUsd:
   }
   let outcome: { value: T; actualUsd: number };
   try { outcome = await call(reservation); } catch (error) {
-    await ledger.settle(reservation.id, reservation.estimateUsd);
+    let settleUsd = reservation.estimateUsd;
+    if (budget.onErrorUsd) {
+      try {
+        const computed = budget.onErrorUsd(error, reservation);
+        if (typeof computed === 'number' && Number.isFinite(computed) && computed >= 0) settleUsd = computed;
+      } catch { /* fall back to conservative reservation estimate */ }
+    }
+    await ledger.settle(reservation.id, settleUsd);
     throw error;
   }
   return { ok: true, value: outcome.value, reservation, settle: await ledger.settle(reservation.id, outcome.actualUsd) };
@@ -262,12 +272,12 @@ export function settleChatCallUsd(
 ) {
   if (!knownChatUsage(usage)) {
     let partial = 0;
-    if (usage) {
+    if (usage || reserved) {
       const floorInput = Math.max(reserved?.inputTokens ?? 0, measuredInputTokens(usage));
       const floorOutput = Math.max(reserved?.maxOutputTokens ?? 0, reportedOutputTokens(usage));
       const ceiling = chatCallUsd(model, { inputTokens: floorInput, outputTokens: floorOutput }, overrides).usd;
-      const buckets = cacheBuckets(usage);
-      const withCache = validCacheBuckets(buckets) && hasCacheBuckets(buckets)
+      const buckets = usage ? cacheBuckets(usage) : undefined;
+      const withCache = buckets && validCacheBuckets(buckets) && hasCacheBuckets(buckets)
         ? chatCallUsd(model, { inputTokens: floorInput, outputTokens: floorOutput, ...buckets }, overrides).usd
         : 0;
       partial = Math.max(ceiling, withCache);
@@ -275,4 +285,27 @@ export function settleChatCallUsd(
     return { usd: Math.max(fallbackUsd, partial), estimated: true, source: 'fallback' as const };
   }
   return chatCallUsd(model, { inputTokens: usage.input_tokens, outputTokens: usage.output_tokens, ...cacheBuckets(usage) }, overrides);
+}
+
+export function settleChatAnswerUsd(
+  model: string, answer: { result?: { usage?: ChatCallUsage }; failedAttempts?: Array<ChatCallUsage | null> },
+  fallbackUsd: number, overrides?: PricingOverrides, reserved?: { inputTokens?: number; maxOutputTokens?: number },
+): number {
+  if (!answer.failedAttempts) return settleChatCallUsd(model, answer.result?.usage, fallbackUsd, overrides, reserved).usd;
+  if (answer.failedAttempts.length === 0) return fallbackUsd;
+  const maxReportedInput = answer.failedAttempts.reduce((m, u) => Math.max(m, measuredInputTokens(u)), 0);
+  const effectiveReserved = maxReportedInput > (reserved?.inputTokens ?? 0)
+    ? { ...reserved, inputTokens: maxReportedInput }
+    : reserved;
+  return answer.failedAttempts.reduce(
+    (sum, usage) => sum + settleChatCallUsd(model, usage, fallbackUsd, overrides, effectiveReserved).usd,
+    0,
+  );
+}
+
+export function settleFailedChatCallUsd(
+  model: string, error: unknown, fallbackUsd: number, overrides?: PricingOverrides,
+  reserved?: { inputTokens?: number; maxOutputTokens?: number },
+): number {
+  return settleChatAnswerUsd(model, { failedAttempts: extractFailedChatAttempts(error) }, fallbackUsd, overrides, reserved);
 }

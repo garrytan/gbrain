@@ -23,12 +23,13 @@ import type { AggregateResult, SlotResult } from './aggregate.ts';
 import { parseModelJSON } from './json-repair.ts';
 import { receiptName, sha8 } from './receipt-name.ts';
 import { writeReceipt } from './receipt-write.ts';
-import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
+import { priceAtPromptSize } from '../model-pricing.ts';
 import {
   cacheBuckets, conservativeCapHoldMicros, evalChatCostMicros, extractChatUsageFromError,
   isDefinitivelyUnbilledError, knownChatUsage, measuredInputTokens, summarizeFailedCall, type ChatCallUsage,
 } from '../budget/chat-usage.ts';
-import { overrideFor, type PricingOverrides } from '../budget/reservation-cost.ts';
+import { priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
+import { noPricingGuidance, noPricingMessage } from '../budget/no-pricing.ts';
 import { estimateTokens } from '../search/token-budget.ts';
 import { TIER_DEFAULTS } from '../model-config.ts';
 
@@ -115,6 +116,7 @@ export interface RunEvalOpts {
   receiptDir: string;
   /** Per-call max output tokens (default 4000). */
   maxTokens?: number;
+  maxRetries?: number;
   /** Optional abort signal threaded into gateway calls. */
   abortSignal?: AbortSignal;
   /** Stderr progress callback (cycle 1/3, slot A done, etc.). */
@@ -211,6 +213,7 @@ export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
       expectedDimensions,
       slots,
       maxTokens: opts.maxTokens ?? 4000,
+      maxRetries: opts.maxRetries,
       abortSignal: opts.abortSignal,
       canRetry: opts.canRetry,
       canDispatch: opts.canDispatch,
@@ -267,7 +270,7 @@ export async function runEval(opts: RunEvalOpts): Promise<RunEvalResult> {
   return { finalAggregate, cycles: cycleReceipts, finalReceiptPath };
 }
 
-interface OneCycleOpts extends Pick<RunEvalOpts, 'canDispatch' | 'canRetry' | 'onCallSettled'> {
+interface OneCycleOpts extends Pick<RunEvalOpts, 'maxRetries' | 'canDispatch' | 'canRetry' | 'onCallSettled'> {
   task: string;
   output: string;
   dimensions: string[];
@@ -362,6 +365,7 @@ async function callSlot(
         system: EVALUATOR_SYSTEM_PROMPT,
         messages,
         maxTokens: callOpts.maxTokens,
+        ...(opts.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
         abortSignal: opts.abortSignal,
         allowFallback: false,
         ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
@@ -599,18 +603,21 @@ export function estimateCrossModalPromptTokens(task: string, dimensions: string[
 
 export function priceCrossModalCallMicros(model: string, usage?: ChatCallUsage | null, overrides?: PricingOverrides): number | null {
   if (!knownChatUsage(usage)) return null;
-  return evalChatCostMicros(model, usage.input_tokens, usage.output_tokens, overrides, cacheBuckets(usage));
+  const pricing = priceFor(model, 'chat', overrides);
+  return pricing === null ? null : evalChatCostMicros(pricing, usage.input_tokens, usage.output_tokens, undefined, cacheBuckets(usage));
 }
 
 export function crossModalCapFloorMicros(
   slot: SlotConfig, maxTokens: number, reservedInputTokens: number,
   usage?: ChatCallUsage | null, overrides?: PricingOverrides, error?: unknown,
 ): number | null {
+  const pricing = priceFor(slot.model, 'chat', overrides);
+  if (pricing === null) return null;
   const cap = resolveCrossModalSlotCallOptions(slot.model, maxTokens).budgetedOutputTokens;
   if (error !== undefined) {
-    return summarizeFailedCall(error, slot.model, reservedInputTokens, cap, overrides).totalCapMicros;
+    return summarizeFailedCall(error, pricing, reservedInputTokens, cap).totalCapMicros;
   }
-  return conservativeCapHoldMicros(slot.model, usage, reservedInputTokens, cap, overrides);
+  return conservativeCapHoldMicros(pricing, usage, reservedInputTokens, cap);
 }
 
 /**
@@ -619,21 +626,19 @@ export function crossModalCapFloorMicros(
  * pricing entry on file. Used by budget gates so sub-cent calls do not round
  * to $0 and unpriced models are never silently treated as free.
  */
+export function unpricedCrossModalCapMessage(model: string, capUsd: number): string {
+  return noPricingMessage(noPricingGuidance(model, 'chat'), { capUsd });
+}
+
 export function estimateSlotCallMicros(slot: SlotConfig, maxTokens: number, inputTokens = ESTIMATED_INPUT_TOKENS, overrides?: PricingOverrides): number | null {
   const cap = resolveCrossModalSlotCallOptions(slot.model, maxTokens).budgetedOutputTokens;
-  return evalChatCostMicros(slot.model, inputTokens, cap, overrides);
+  const pricing = priceFor(slot.model, 'chat', overrides);
+  return pricing === null ? null : evalChatCostMicros(pricing, inputTokens, cap);
 }
 
 export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: number, inputTokens = ESTIMATED_INPUT_TOKENS, overrides?: PricingOverrides): CostEstimate {
   // Per-call cost = (input_tokens × input_price + output_tokens × output_price) / 1e6.
   // Without knowing prompt size, estimate input ~5k tokens (a SKILL.md + scoring rubric).
-  //
-  // All prices (anthropic + openai + google + together + deepseek) come from the
-  // canonical table via canonicalLookup (src/core/model-pricing.ts) — single
-  // source of truth. This finishes the de-duplication the v0.31.12 plan started
-  // for Anthropic; OpenAI/Google/Together/DeepSeek panel models no longer carry
-  // inline rates here. Slots with no canonical entry fall to the "no pricing on
-  // file" note (cost estimate may be low), preserving prior behavior.
 
   // Each slot is priced at the output cap its thinking-off call sends, which
   // is above `maxTokens` on a route that cannot turn reasoning off.
@@ -646,7 +651,7 @@ export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: num
     if (cap !== maxTokens) {
       notes.push(`(${slot.model}): cannot turn thinking off; its calls send and are priced at a ${cap}-token output cap`);
     }
-    const raw = overrideFor(slot.model, overrides) ?? canonicalLookup(slot.model);
+    const raw = priceFor(slot.model, 'chat', overrides)?.pricing;
     if (!raw) {
       notes.push(`(${slot.model}): no pricing on file; cost estimate may be low`);
       continue;

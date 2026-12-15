@@ -53,6 +53,8 @@ interface JudgeOutcomeBase {
   usage: JudgeUsage;
   /** null when the model is unpriced. */
   cost_usd: number | null;
+  unknown_attempts?: number;
+  unknown_hold_usd?: number;
   attempts: number;
 }
 
@@ -63,6 +65,7 @@ export type JudgeOutcome =
 export interface JudgeAttemptSettlement {
   knownCostUsd: number | null;
   unknownHoldUsd: number;
+  unknownAttempts?: number;
   unbilled: boolean;
   reportedInputTokens: number;
 }
@@ -75,6 +78,7 @@ export interface RunJudgeOpts {
   prompt: string;
   system?: string;
   maxTokens: number;
+  maxRetries?: number;
   temperature: number;
   /**
    * Dataset-specific verdict rule over the trimmed, non-empty completion.
@@ -162,7 +166,7 @@ function settleAttemptAccounting(
     return { cost, markUnknown: false, settlement: { knownCostUsd: cost, unknownHoldUsd: hold, unbilled: false, reportedInputTokens: measuredInputTokens(attemptUsage) } };
   }
   const hold = conservativeCapHoldUsd(opts.model, attemptUsage, effectiveInputTokens, opts.maxTokens, opts.overrides) ?? 0;
-  return { cost: null, markUnknown: true, settlement: { knownCostUsd: null, unknownHoldUsd: hold, unbilled: false, reportedInputTokens: measuredInputTokens(attemptUsage) } };
+  return { cost: null, markUnknown: true, settlement: { knownCostUsd: null, unknownHoldUsd: hold, unknownAttempts: 1, unbilled: false, reportedInputTokens: measuredInputTokens(attemptUsage) } };
 }
 
 function settleFailedAttemptAccounting(
@@ -173,14 +177,15 @@ function settleFailedAttemptAccounting(
   if (failed.usage) accumulateUsage(usage, failed.usage);
   const hasKnown = failed.knownCostUsd !== null && (failed.knownCostUsd > 0 || !failed.hasUnknownAttempt);
   const markUnknown = failed.hasUnknownAttempt && (failed.usage !== null || (failed.knownCostUsd ?? 0) > 0);
-  const cost = failed.unbilled ? 0 : (failed.hasUnknownAttempt || failed.knownCostUsd === null ? null : failed.knownCostUsd);
+  const cost = failed.unbilled ? 0 : (hasKnown ? failed.knownCostUsd : null);
   return {
     cost,
     markUnknown,
     recordCost: failed.usage !== null || markUnknown,
     settlement: {
-      knownCostUsd: failed.unbilled ? 0 : (hasKnown ? failed.knownCostUsd : null),
+      knownCostUsd: cost,
       unknownHoldUsd: failed.unbilled ? 0 : failed.unknownHoldUsd,
+      ...(!failed.unbilled && failed.hasUnknownAttempt ? { unknownAttempts: Math.max(1, failed.unknownAttemptCount) } : {}),
       unbilled: failed.unbilled,
       reportedInputTokens: failed.maxReportedInputTokens,
     },
@@ -192,20 +197,43 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
   const backoffMs = opts.backoffMs ?? 500;
   const sleep = opts.sleep ?? defaultSleep;
   const usage: JudgeUsage = { input_tokens: 0, output_tokens: 0 };
-  let costUsd: number | null = isJudgeModelPriced(opts.model, opts.overrides) ? 0 : null;
+  const priced = isJudgeModelPriced(opts.model, opts.overrides);
+  let knownCostUsd = 0;
+  let hasKnownCost = false;
+  let sawUnknownCost = false;
+  const recordAttemptCost = (cost: number | null) => {
+    if (!priced) return;
+    if (cost !== null && Number.isFinite(cost)) {
+      knownCostUsd += cost;
+      hasKnownCost = true;
+    } else {
+      sawUnknownCost = true;
+    }
+  };
   let attempts = 0;
+  let unknownAttempts = 0;
+  let unknownHoldUsd = 0;
   let responseModel: string | null = null;
   const base = (raw: string): JudgeOutcomeBase => ({
     model: opts.model,
     response_model: responseModel,
     raw,
     usage: { ...usage },
-    cost_usd: costUsd,
+    cost_usd: !priced ? null : (hasKnownCost ? knownCostUsd : (sawUnknownCost ? null : 0)),
+    ...(unknownAttempts > 0 ? { unknown_attempts: unknownAttempts } : {}),
+    ...(unknownHoldUsd > 0 ? { unknown_hold_usd: unknownHoldUsd } : {}),
     attempts,
   });
 
   let effectiveInputTokens = opts.estimatedInputTokens ?? 0;
   let currentHold: number | null = opts.initialHoldUsd ?? null;
+  const settle = (attempt: number, settlement: JudgeAttemptSettlement) => {
+    effectiveInputTokens = Math.max(effectiveInputTokens, settlement.reportedInputTokens);
+    unknownAttempts += settlement.unknownAttempts ?? 0;
+    unknownHoldUsd += settlement.unknownHoldUsd;
+    opts.onAttemptSettled?.(attempt, currentHold, settlement);
+    currentHold = null;
+  };
   for (let attempt = 0; ; attempt++) {
     attempts++;
     let res: ChatResult;
@@ -215,17 +243,16 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
         ...(opts.system !== undefined ? { system: opts.system } : {}),
         messages: [{ role: 'user', content: opts.prompt }],
         maxTokens: opts.maxTokens,
+        ...(opts.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
         temperature: opts.temperature,
         ...(opts.signal ? { abortSignal: opts.signal } : {}),
         allowFallback: false,
       });
     } catch (err) {
       const { cost, markUnknown, recordCost, settlement } = settleFailedAttemptAccounting(opts, usage, err, effectiveInputTokens);
-      if (settlement.reportedInputTokens > effectiveInputTokens) effectiveInputTokens = settlement.reportedInputTokens;
       if (markUnknown) usage.unknown_usage = true;
-      if (recordCost) costUsd = costUsd === null || cost === null ? null : costUsd + cost;
-      opts.onAttemptSettled?.(attempt, currentHold, settlement);
-      currentHold = null;
+      if (recordCost) recordAttemptCost(cost);
+      settle(attempt, settlement);
       const cls = classifyJudgeTransportError(err);
       const retryable = cls === 'timeout' || cls === 'rate_limit';
       if (retryable && attempt < retries && !opts.signal?.aborted) {
@@ -250,11 +277,9 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
       return { kind: 'error', judge_error: cls, detail: err instanceof Error ? err.message : String(err), ...base('') };
     }
     const { cost, markUnknown, settlement } = settleAttemptAccounting(opts, usage, res.usage, effectiveInputTokens);
-    if (settlement.reportedInputTokens > effectiveInputTokens) effectiveInputTokens = settlement.reportedInputTokens;
     if (markUnknown) usage.unknown_usage = true;
-    costUsd = costUsd === null || cost === null ? null : costUsd + cost;
-    opts.onAttemptSettled?.(attempt, currentHold, settlement);
-    currentHold = null;
+    recordAttemptCost(cost);
+    settle(attempt, settlement);
     responseModel = res.responseModel ?? null;
     const raw = typeof res.text === 'string' ? res.text : '';
     if (res.stopReason === 'refusal' || res.stopReason === 'content_filter') {
@@ -281,6 +306,7 @@ export async function runJudge(opts: RunJudgeOpts): Promise<JudgeOutcome> {
 export class BudgetLedger {
   actualUsd = 0;
   unknownHoldUsd = 0;
+  unknownAttempts = 0;
   inFlightUsd = 0;
   calls = 0;
   unpricedCalls = 0;
@@ -301,7 +327,7 @@ export class BudgetLedger {
     return hold;
   }
 
-  settleAttempt(holdUsd: number, knownCostUsd: number | null, unknownHoldUsd = 0): void {
+  settleAttempt(holdUsd: number, knownCostUsd: number | null, unknownHoldUsd = 0, unknownAttempts = unknownHoldUsd > 0 ? 1 : 0): void {
     this.inFlightUsd = Math.max(0, this.inFlightUsd - holdUsd);
     if (knownCostUsd !== null && Number.isFinite(knownCostUsd) && knownCostUsd > 0) {
       this.actualUsd += knownCostUsd;
@@ -309,6 +335,7 @@ export class BudgetLedger {
     if (Number.isFinite(unknownHoldUsd) && unknownHoldUsd > 0) {
       this.unknownHoldUsd += unknownHoldUsd;
     }
+    if (Number.isSafeInteger(unknownAttempts) && unknownAttempts > 0) this.unknownAttempts += unknownAttempts;
   }
 
   recordRow(costUsd: number | null): void {
@@ -335,11 +362,13 @@ export class BudgetLedger {
     return this.maxUsd !== null && this.actualUsd + this.unknownHoldUsd > this.maxUsd;
   }
 
-  snapshot(): { max_usd: number | null; estimate_usd: number | null; actual_usd: number; calls: number; unpriced_calls: number; skipped: number } {
+  snapshot() {
     return {
       max_usd: this.maxUsd,
       estimate_usd: this.estimateUsd,
       actual_usd: this.actualUsd,
+      ...(this.unknownHoldUsd > 0 ? { unknown_hold_usd: this.unknownHoldUsd } : {}),
+      ...(this.unknownAttempts > 0 ? { unknown_attempts: this.unknownAttempts } : {}),
       calls: this.calls,
       unpriced_calls: this.unpricedCalls,
       skipped: this.skipped,
