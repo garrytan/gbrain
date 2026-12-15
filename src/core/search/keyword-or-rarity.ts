@@ -25,31 +25,56 @@
  */
 import { chunkVisibleFilter } from './safe-chunks.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
-import { orFallbackTokens } from './sql-ranking.ts';
+import { queryIdentifierTokens } from './identifier-query.ts';
+import type { OrTokenShareRow } from './keyword-or-narrow.ts';
+import { MAX_WEBSEARCH_QUERY_TERMS, orFallbackTokens } from './sql-ranking.ts';
 
-/** Title-arm OR retries of at most this many words rank rare words first (engine-sql/titles.ts rankByRarity). */
+/** Title-arm OR retries of at most this many words rank rare words first (engine-sql/titles.ts rankByRarity); kept at 4 because the title arm runs one statement per word. */
 export const RARITY_MAX_TERMS = 4;
 
-/** Keyword-arm OR retries of at most this many distinct words rank rare words first; longer ones keep the retry's order. */
+/** Maximum informative (non-stopword, non-common) terms weighed per keyword-arm OR retry. */
 export const RARITY_MAX_KEYWORD_TERMS = 12;
 
 /** A word matching at most this many chunks is rare; the read stops one past it. */
 export const RARE_TERM_CHUNK_CAP = 400;
 
 /**
- * Per word (`$1` text[]), the distinct pages of its first `$2` + 1 matching text chunks and that chunk count.
- * One bounded read per word, its tsquery built once; a word with no lexemes (a stopword) reads nothing: its
- * empty query matches no row, but the scan visited every chunk (about 55 ms per stopword on a 3,200-chunk PGLite).
+ * Exact 127-word PostgreSQL `english.stop` list (matching `rust/crates/gbrain-store/src/keyword/stem.rs`).
+ * Used only by the Rust keyword member (which refuses non-English `GBRAIN_FTS_LANGUAGE`) to mirror
+ * `rareTermPagesSql('english')`'s `numnode(websearch_to_tsquery('english', term)) > 0` filter before
+ * capping at `RARITY_MAX_KEYWORD_TERMS` without adding a new Rust NAPI method. Postgres and PGLite
+ * always filter stopwords natively via `ftsLang` in SQL.
+ */
+export const ENGLISH_FTS_STOPWORDS: ReadonlySet<string> = new Set((
+  'i me my myself we our ours ourselves you your yours yourself yourselves he him his himself '
+  + 'she her hers herself it its itself they them their theirs themselves what which who whom this that these those am is are '
+  + 'was were be been being have has had having do does did doing a an the and but if or because as until while of at by for '
+  + 'with about against between into through during before after above below to from up down in out on off over under again '
+  + 'further then once here there when where why how all any both each few more most other some such no nor not only own same '
+  + 'so than too very s t can will just don should now'
+).split(' '));
+
+/**
+ * Per informative word (`$1` text[]), the distinct pages of its first `$2` + 1 matching text chunks and that chunk count.
+ * Language-native stopwords (`numnode(websearch_to_tsquery(ftsLang, term)) = 0`) are dropped before taking at most
+ * `RARITY_MAX_KEYWORD_TERMS` terms in priority order (`u.ord`), so long natural-language queries never disable
+ * rarity ranking and stopwords never trigger chunk index scans.
  */
 export function rareTermPagesSql(ftsLang: string): string {
   // chunk-visibility-ok: the LATERAL page probe applies deleted_at, rederiveHiddenSql and chunkVisibleFilter to every candidate chunk before LIMIT.
-  return `SELECT u.term, m.chunks, COALESCE(m.page_ids, '{}') AS page_ids
-    FROM unnest($1::text[]) WITH ORDINALITY AS u(term, ord)
-    CROSS JOIN LATERAL (SELECT websearch_to_tsquery('${ftsLang}', u.term) AS q) t
+  return `SELECT t.term, m.chunks, COALESCE(m.page_ids, '{}') AS page_ids
+    FROM (
+      SELECT u.term, u.ord, tq.q
+      FROM unnest($1::text[]) WITH ORDINALITY AS u(term, ord)
+      CROSS JOIN LATERAL (SELECT websearch_to_tsquery('${ftsLang}', u.term) AS q) tq
+      WHERE numnode(tq.q) > 0
+      ORDER BY u.ord
+      LIMIT ${RARITY_MAX_KEYWORD_TERMS}
+    ) t
     CROSS JOIN LATERAL (SELECT count(*)::int AS chunks, array_agg(DISTINCT x.page_id) AS page_ids FROM (
       SELECT cc.page_id FROM (
         SELECT cc.page_id, cc.body_generation FROM content_chunks cc
-        WHERE numnode(t.q) > 0 AND cc.search_vector @@ t.q AND cc.modality = 'text'
+        WHERE cc.search_vector @@ t.q AND cc.modality = 'text'
         OFFSET 0
       ) cc
       CROSS JOIN LATERAL (
@@ -58,16 +83,89 @@ export function rareTermPagesSql(ftsLang: string): string {
         LIMIT 1
       ) p
       LIMIT $2::int + 1) x) m
-    ORDER BY u.ord`;
+    ORDER BY t.ord`;
 }
 
 export interface RareTermPages { term: string; chunks: number | string; page_ids: unknown[] }
 
+export interface SelectRarityCandidateOpts {
+  /** Tokens already known to exceed `RARE_TERM_CHUNK_CAP` from `pg_stats` (Postgres). */
+  common?: ReadonlySet<string>;
+  /** Analyzed `orTokenSharesSql` rows (Postgres), carrying language-native `lexemes` and `share`. */
+  shares?: readonly OrTokenShareRow[];
+  /** Language-native stopword set when filtering in JS (Rust English-only parity). */
+  stopwords?: ReadonlySet<string>;
+  /** Cap applied after stopword/common filtering; omitted when SQL `rareTermPagesSql` drops stopwords and applies `LIMIT 12`. */
+  maxTerms?: number;
+}
+
+/**
+ * Select and prioritize candidate terms for keyword OR-fallback rarity ranking (GST-6937 A1).
+ * Drops language-native stopwords (when known in JS) and `common` terms before applying
+ * `RARITY_MAX_KEYWORD_TERMS`. Queries with <= `RARITY_MAX_KEYWORD_TERMS` raw tokens keep original
+ * query order; longer queries prioritize untracked then lowest-share tokens when `shares` exist,
+ * otherwise identifier-derived tokens then longest tokens (preserving query order on ties).
+ */
+export function selectRarityCandidateTerms(query: string, opts: SelectRarityCandidateOpts = {}): string[] | null {
+  const raw = orFallbackTokens(query);
+  if (raw.length < 2) return null;
+  const bounded = raw.length > MAX_WEBSEARCH_QUERY_TERMS ? raw.slice(0, MAX_WEBSEARCH_QUERY_TERMS) : raw;
+  const shareByToken = opts.shares?.length ? new Map(opts.shares.map(s => [s.token, s])) : null;
+  const filtered: Array<{ term: string; idx: number }> = [];
+  for (let idx = 0; idx < bounded.length; idx++) {
+    const term = bounded[idx]!;
+    if (opts.common?.has(term)) continue;
+    const shareRow = shareByToken?.get(term);
+    if (shareRow && Number(shareRow.lexemes) === 0) continue;
+    if (opts.stopwords && Buffer.byteLength(term, 'utf8') <= 1000 && opts.stopwords.has(term.toLowerCase())) continue;
+    filtered.push({ term, idx });
+  }
+  if (filtered.length === 0) return [];
+  if (bounded.length <= RARITY_MAX_KEYWORD_TERMS) {
+    const terms = filtered.map(e => e.term);
+    return opts.maxTerms !== undefined ? terms.slice(0, opts.maxTerms) : terms;
+  }
+  const idents = queryIdentifierTokens(query);
+  const identTerms = idents.length > 0 ? new Set(orFallbackTokens(idents.join(' ')).map(t => t.toLowerCase())) : null;
+  const tieBreak = (a: { term: string; idx: number }, b: { term: string; idx: number }): number => {
+    const ai = identTerms?.has(a.term.toLowerCase()) ? 0 : 1;
+    const bi = identTerms?.has(b.term.toLowerCase()) ? 0 : 1;
+    if (ai !== bi) return ai - bi;
+    if (b.term.length !== a.term.length) return b.term.length - a.term.length;
+    return a.idx - b.idx;
+  };
+  if (shareByToken) {
+    const cap = opts.maxTerms ?? RARITY_MAX_KEYWORD_TERMS;
+    if (filtered.length <= cap) return filtered.map(e => e.term);
+    filtered.sort((a, b) => {
+      const sa = shareByToken.get(a.term)?.share ?? null;
+      const sb = shareByToken.get(b.term)?.share ?? null;
+      const aNull = sa === null ? 0 : 1;
+      const bNull = sb === null ? 0 : 1;
+      if (aNull !== bNull) return aNull - bNull;
+      if (sa !== null && sb !== null && Number(sa) !== Number(sb)) return Number(sa) - Number(sb);
+      return tieBreak(a, b);
+    });
+    return filtered.slice(0, cap).map(e => e.term);
+  }
+  filtered.sort(tieBreak);
+  const ordered = filtered.map(e => e.term);
+  return opts.maxTerms !== undefined ? ordered.slice(0, opts.maxTerms) : ordered;
+}
+
 /** Rare-term candidates eligible for the rarity probe, or null when rarity ranking does not apply. */
-export function rareTermsToRead(query: string, offset: number, common: ReadonlySet<string>): string[] | null {
-  const terms = orFallbackTokens(query);
-  if (terms.length < 2 || terms.length > RARITY_MAX_KEYWORD_TERMS || offset > 0) return null;
-  return terms.filter(t => !common.has(t));
+export function rareTermsToRead(
+  query: string,
+  offset: number,
+  common: ReadonlySet<string>,
+  shares?: readonly OrTokenShareRow[],
+): string[] | null {
+  if (offset > 0) return null;
+  return selectRarityCandidateTerms(query, {
+    common,
+    shares,
+    ...(shares?.length ? { maxTerms: RARITY_MAX_KEYWORD_TERMS } : {}),
+  });
 }
 
 export async function rankOrFallbackByRarity<R>(args: {
@@ -75,12 +173,14 @@ export async function rankOrFallbackByRarity<R>(args: {
   rows: R[];
   limit: number;
   offset: number;
+  candidateTerms?: readonly string[] | null;
   readTermPages: (terms: string[]) => Promise<RareTermPages[]>;
   runRare: (rareOrQuery: string) => Promise<R[]>;
 }): Promise<R[]> {
-  const terms = orFallbackTokens(args.query);
-  if (terms.length < 2 || terms.length > RARITY_MAX_KEYWORD_TERMS || args.offset > 0) return args.rows;
-  const read = await args.readTermPages(terms).catch(() => null);
+  if (args.offset > 0) return args.rows;
+  const terms = args.candidateTerms !== undefined ? args.candidateTerms : selectRarityCandidateTerms(args.query);
+  if (!terms || terms.length === 0) return args.rows;
+  const read = await args.readTermPages([...terms]).catch(() => null);
   const rare = (read ?? []).filter(t => Number(t.chunks) > 0 && Number(t.chunks) <= RARE_TERM_CHUNK_CAP && t.page_ids.length > 0);
   if (rare.length === 0) return args.rows;
   const weight = new Map<string, number>();
@@ -100,7 +200,7 @@ export async function rankOrFallbackByRarity<R>(args: {
     .map((row, i) => ({ row, i, w: weight.get(String(ids(row).page_id)) ?? 0 }))
     .sort((a, b) => b.w - a.w || a.i - b.i)
     .slice(0, args.limit)
-    .map(e => e.row);
+    .map(e => (e.w > 0 ? { ...e.row, keyword_rarity_ranked: true as const } : e.row));
 }
 
 /** Strict keyword hits strictly below this threshold allow bounded rare-term tail admission into the reranker pool (GST-6233). */

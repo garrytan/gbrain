@@ -21,7 +21,8 @@ import { searchLimitCap } from '../../search/eval-pool-depth.ts';
 import { slugHandles } from '../../search/keyword-handles.ts';
 import { holdsIdentifiers, identifierTokens, keywordArmRows } from '../../search/keyword-identifier-probe.ts';
 import {
-  RARE_TERM_CHUNK_CAP, RARITY_MAX_TERMS, rankOrFallbackByRarity, type RareTermPages,
+  ENGLISH_FTS_STOPWORDS, RARE_TERM_CHUNK_CAP, RARITY_MAX_KEYWORD_TERMS, RARITY_MAX_TERMS,
+  rankOrFallbackByRarity, selectRarityCandidateTerms, type RareTermPages,
 } from '../../search/keyword-or-rarity.ts';
 import type { KeywordPageWindow } from '../../search/keyword-statement.ts';
 import { resolveBoostMap, resolveHardExcludes } from '../../search/source-boost.ts';
@@ -272,13 +273,23 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
   options.innerLimit = Math.min((offset + limit) * 3, cap * 3);
   options.offset = offset;
   const rankQuery = opts?.rankQuery ? String(opts.rankQuery) : undefined;
-  const call = (match: string, rank: string): Promise<Row[]> =>
-    storeCall({ member: 'searchKeyword' }, () => brain.searchKeywordArm(match, rank, options));
+  const call = (match: string, rank: string, limitOverride?: number): Promise<Row[]> => {
+    const callOptions = limitOverride === undefined
+      ? options
+      : { ...options, limit: limitOverride, innerLimit: Math.max(options.innerLimit as number, limitOverride) };
+    return storeCall({ member: 'searchKeyword' }, () => brain.searchKeywordArm(match, rank, callOptions));
+  };
   const collapsed = collapseWebsearchDashRuns(query);
   const strict = opts?.orFill ? [] : await call(collapsed, rankQuery ?? collapsed);
   // PGLite's `run`: the match replaces `$1`; the rank is the caller's rankQuery, else (orFallback) the retry's rank,
   // else `$1` itself.
-  const run = (match: string, rank: string) => call(match, rankQuery ?? (opts?.orFallback || opts?.recallProbes ? rank : match));
+  const run = (match: string, rank: string, limitOverride?: number) =>
+    call(match, rankQuery ?? (opts?.orFallback || opts?.recallProbes ? rank : match), limitOverride);
+  // keywordOptions above refuses any non-english GBRAIN_FTS_LANGUAGE, so filtering PostgreSQL's English stopwords
+  // before capping at RARITY_MAX_KEYWORD_TERMS matches PGLite's rareTermPagesSql('english') without a new NAPI method.
+  const rustRarityTerms = offset > 0
+    ? null
+    : selectRarityCandidateTerms(query, { stopwords: ENGLISH_FTS_STOPWORDS, maxTerms: RARITY_MAX_KEYWORD_TERMS });
   return keywordArmRows({
     query, strict, orFallback: opts?.orFallback, recallProbes: opts?.recallProbes, orFill: opts?.orFill, limit, offset, toResult: rowToSearchResult,
     runProbe: run, onIncomplete: opts?.onKeywordIncomplete,
@@ -290,7 +301,7 @@ export const searchKeyword: StoreMember<[query: string, opts?: SearchOpts], Sear
       return rows.map(rowToSearchResult);
     },
     runRelaxed: async orQuery => rankOrFallbackByRarity({
-      query, rows: await run(orQuery, orQuery), limit, offset, runRare: q => run(q, orQuery),
+      query, rows: await run(orQuery, orQuery), limit, offset, candidateTerms: rustRarityTerms, runRare: q => run(q, orQuery),
       readTermPages: async terms => (await storeCall({ member: 'searchKeyword' },
         () => brain.keywordRareTermPages(terms, RARE_TERM_CHUNK_CAP))) as RareTermPages[],
     }),

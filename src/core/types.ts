@@ -919,8 +919,8 @@ export interface SearchResult {
    * strict-match rows.
    */
   keyword_relaxed?: boolean;
-  /** GST-2762: a keyword_relaxed row the keyless any-word fill added (SearchOpts.orFill); it only adds pages, after the rest. */
-  keyword_fill?: true;
+  /** GST-2762: a keyword_relaxed row the keyless any-word fill added (SearchOpts.orFill); GST-6937: rarity-ranked relaxed row & identifier-probe row tags. */
+  keyword_fill?: true; keyword_rarity_ranked?: true; keyword_probe?: true;
   /** Set on rows search's alias fan-out spliced in: the entity's other name that found this page (search/alias-fanout.ts). */
   matched_alias?: string;
   /** `search` `match: "keyword"`: an enumerated page whose text did not fit the evidence budget keeps its row, without text. */

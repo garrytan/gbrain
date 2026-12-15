@@ -100,7 +100,7 @@ export async function fuseArms(
   // evidence, which still beats noise-shaped OR matches (adjudicated vs the
   // stricter original-list-only reading).
   const vectorArmNonEmpty = textVectorArmNonEmpty(vectorArms);
-  const strictKeywordRows = keywordResults.filter((r) => !r.keyword_relaxed);
+  const strictKeywordRows = keywordResults.filter((r) => !r.keyword_relaxed && !r.keyword_probe);
   const strictKeywordCount = strictKeywordRows.length;
   const strictKeywordPageKeys = new Set(strictKeywordRows.map(pageKeyOf));
   const relaxedKeywordCandidates = vectorArmNonEmpty
@@ -546,6 +546,8 @@ async function expandConversationSiblings(
         keyword_hit: undefined,
         keyword_relaxed: undefined,
         keyword_fill: undefined,
+        keyword_rarity_ranked: undefined,
+        keyword_probe: undefined,
         matched_alias: undefined,
       });
     }

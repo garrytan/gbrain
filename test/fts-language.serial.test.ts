@@ -1,5 +1,8 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { getFtsLanguage, resetFtsLanguageCache } from '../src/core/fts-language.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { searchKeyword as rustSearchKeyword } from '../src/core/rust-engine/store-members/keyword.ts';
+import { installFixtureChunks } from './helpers/page-projection.ts';
 
 const ENV_KEY = 'GBRAIN_FTS_LANGUAGE';
 
@@ -90,4 +93,30 @@ describe('getFtsLanguage', () => {
     process.env[ENV_KEY] = '  pt_br  ';
     expect(getFtsLanguage()).toBe('pt_br');
   });
+
+  test('GST-6937 A1: non-English Spanish stopwords are filtered before RARITY_MAX_KEYWORD_TERMS on PGLite while Rust refuses non-English', async () => {
+    process.env[ENV_KEY] = 'spanish';
+    resetFtsLanguageCache();
+    // Rust keyword arm explicitly refuses non-English FTS configurations.
+    await expect(rustSearchKeyword({} as never, 'el informe quokka', { limit: 5, orFallback: true })).rejects.toThrow(/spanish/i);
+
+    const engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+    try {
+      for (let i = 1; i <= 15; i++) {
+        await engine.putPage(`notes/es-${i}`, { type: 'note', title: `Informe ${i}`, compiled_truth: `El informe semanal del equipo revisa el informe y el proyecto ${i}.` });
+        await installFixtureChunks(engine, `notes/es-${i}`, [{ chunk_index: 0, chunk_text: `El informe semanal del equipo revisa el informe y el proyecto ${i}.`, chunk_source: 'compiled_truth' }]);
+      }
+      await engine.putPage('notes/es-quokka', { type: 'note', title: 'Quokka', compiled_truth: 'Observaciones de campo sobre quokka.' });
+      await installFixtureChunks(engine, 'notes/es-quokka', [{ chunk_index: 0, chunk_text: 'Observaciones de campo sobre quokka.', chunk_source: 'compiled_truth' }]);
+      // 20 distinct raw tokens (11 Spanish stopwords + 9 content terms including 'quokka').
+      const q = 'Que dijo el equipo en la reunion semanal para los planes sobre el proyecto con una nota por del las quokka';
+      const rows = await engine.searchKeyword(q, { limit: 10, orFallback: true });
+      expect(rows[0]?.slug).toBe('notes/es-quokka');
+      expect((rows[0] as { keyword_rarity_ranked?: boolean }).keyword_rarity_ranked).toBe(true);
+    } finally {
+      await engine.disconnect();
+    }
+  }, 120_000);
 });

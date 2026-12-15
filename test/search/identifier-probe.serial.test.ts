@@ -20,7 +20,7 @@ import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
-import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../../src/core/ai/gateway.ts';
+import { configureGateway, resetGateway, __setEmbedTransportForTests, __setRerankTransportForTests } from '../../src/core/ai/gateway.ts';
 import type { SearchOpts } from '../../src/core/types.ts';
 import { installFixtureChunks } from '../helpers/page-projection.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -51,11 +51,12 @@ beforeAll(() => {
   prevHome = process.env.GBRAIN_HOME;
   home = mkdtempSync(join(tmpdir(), 'gbrain-identifier-probe-'));
   process.env.GBRAIN_HOME = home;
-  configureGateway({ embedding_model: MODEL, embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'sk-test' } });
+  configureGateway({ embedding_model: MODEL, embedding_dimensions: DIMS, env: { OPENAI_API_KEY: 'sk-test', VOYAGE_API_KEY: 'pa-test' } });
   __setEmbedTransportForTests(async (args: any) => ({ embeddings: args.values.map(() => QUERY_VEC) }) as any);
 });
 
 afterAll(() => {
+  __setRerankTransportForTests(null);
   __setEmbedTransportForTests(null);
   resetGateway();
   if (prevHome === undefined) delete process.env.GBRAIN_HOME;
@@ -218,6 +219,138 @@ for (const kind of testBackends()) {
           expect(degradedStampLine(stamp!)).toStartWith('[gbrain degraded: keyword_candidates_incomplete');
         } finally {
           db.query = query;
+        }
+      });
+    });
+
+    describe('GST-6937 A2: high-DF region probe saturation guard & rank.ts:611 abstention preservation', () => {
+      const REGION_Q = 'What policy applies to payments-api in sa-east-2 when zqxraresymptom occurs during failover?';
+      const RARE_TARGET = 'incidents/zqxraresymptom-policy';
+
+      beforeAll(async () => {
+        await engine.executeRaw('DELETE FROM pages');
+        for (let i = 0; i < 60; i++) {
+          await page(
+            `logs/sa-east-2-noise-${i}`,
+            `Payments log ${i}`,
+            `Routine payments-api deployment log ${i} in sa-east-2: status ok, failover nominal.`,
+            CLOSE,
+          );
+        }
+        await page(
+          RARE_TARGET,
+          'Payments failover policy',
+          'When zqxraresymptom occurs, switch traffic immediately using the manual override procedure.',
+          FAR,
+        );
+        // Cross-scope isolation fixture: 60 pages in 'other' holding 'ap-south-1', only 1 in 'default'.
+        for (let i = 0; i < 60; i++) {
+          await page(
+            `logs/other-ap-south-1-${i}`,
+            `Other region log ${i}`,
+            `Routine log ${i} in ap-south-1 for other source.`,
+            CLOSE,
+            { sourceId: 'other' },
+          );
+        }
+        await page(
+          'incidents/default-ap-south-1-only',
+          'Default ap-south-1 note',
+          'Single ap-south-1 escalation note in default source.',
+          FAR,
+          { sourceId: 'default' },
+        );
+      }, 300_000);
+
+      test('high-DF sa-east-2 probe saturates (> limit), keeps runRelaxed rare hit at rank 1, and leaves zero untagged noise', async () => {
+        const rows = await engine.searchKeyword(REGION_Q, { limit: 50, orFallback: true, sourceId: 'default' });
+        expect(rows.length).toBeGreaterThan(0);
+        expect(rows[0]?.slug).toBe(RARE_TARGET);
+        expect(rows[0]?.keyword_relaxed).toBe(true);
+        expect((rows[0] as { keyword_rarity_ranked?: boolean }).keyword_rarity_ranked).toBe(true);
+        // Zero untagged high-DF sa-east-2 rows may spoof strictKeywordCount.
+        expect(rows.filter((r) => !r.keyword_relaxed).length).toBe(0);
+      });
+
+      test('hybridSearch with healthy vector arm admits the rare target into rerank pool without extra orFill call', async () => {
+        let receivedDocs: string[] = [];
+        let searchKeywordCalls = 0;
+        const origSearchKeyword = engine.searchKeyword.bind(engine);
+        const spyEngine = Object.create(engine) as BrainEngine;
+        spyEngine.searchKeyword = (async (...args: Parameters<BrainEngine['searchKeyword']>) => {
+          searchKeywordCalls++;
+          return origSearchKeyword(...args);
+        }) as BrainEngine['searchKeyword'];
+
+        __setRerankTransportForTests(async (_url, init) => {
+          const payload = JSON.parse(init.body as string) as { documents: string[] };
+          receivedDocs = payload.documents;
+          const results = payload.documents.map((doc, index) => ({
+            index,
+            relevance_score: doc.includes('zqxraresymptom') ? 0.98 : 0.1 - index * 0.001,
+          }));
+          results.sort((a, b) => b.relevance_score - a.relevance_score);
+          return new Response(JSON.stringify({ results }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        });
+        try {
+          const results = await hybridSearch(spyEngine, REGION_Q, {
+            limit: 10,
+            expansion: false,
+            sourceId: 'default',
+            reranker: { enabled: true, model: 'voyage:rerank-2.5', topNIn: 25, topNOut: null },
+          });
+          expect(receivedDocs.some((d) => d.includes('zqxraresymptom'))).toBe(true);
+          expect(results[0]?.slug).toBe(RARE_TARGET);
+          // Reused relaxedKeywordCandidates from the single searchKeyword call; zero extra orFill scan.
+          expect(searchKeywordCalls).toBe(1);
+        } finally {
+          __setRerankTransportForTests(null);
+        }
+      });
+
+      test('saturation is scoped: 60 pages in other source do not saturate a single hit in default source', async () => {
+        const q = 'What is the escalation note for ap-south-1 outage?';
+        const rows = await engine.searchKeyword(q, { limit: 50, orFallback: true, sourceId: 'default' });
+        expect(rows[0]?.slug).toBe('incidents/default-ap-south-1-only');
+        expect((rows[0] as { keyword_probe?: boolean }).keyword_probe).toBe(true);
+        expect(rows[0]?.keyword_relaxed).toBeUndefined();
+      });
+
+      test('rank.ts:611 strictKeywordCount===0 abstention guard stays intact with zero redundant OR scan', async () => {
+        let searchKeywordCalls = 0;
+        const origSearchKeyword = engine.searchKeyword.bind(engine);
+        const spyEngine = Object.create(engine) as BrainEngine;
+        spyEngine.searchKeyword = (async (...args: Parameters<BrainEngine['searchKeyword']>) => {
+          searchKeywordCalls++;
+          return origSearchKeyword(...args);
+        }) as BrainEngine['searchKeyword'];
+
+        __setRerankTransportForTests(async (_url, init) => {
+          const payload = JSON.parse(init.body as string) as { documents: string[] };
+          const results = payload.documents.map((_doc, index) => ({
+            index,
+            relevance_score: 0.05 - index * 0.001,
+          }));
+          return new Response(JSON.stringify({ results }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        });
+        try {
+          // Query whose terms (including identifier UNSEEN-99999) match zero chunks in default source.
+          await hybridSearch(spyEngine, 'unseenwidget UNSEEN-99999 nonexistenttoken', {
+            limit: 10,
+            expansion: false,
+            sourceId: 'default',
+            reranker: { enabled: true, model: 'voyage:rerank-2.5', topNIn: 25, topNOut: null },
+          });
+          // Exactly one searchKeyword call (keyword arm); fetchRareLexCandidates MUST NOT fire a second OR scan.
+          expect(searchKeywordCalls).toBe(1);
+        } finally {
+          __setRerankTransportForTests(null);
         }
       });
     });

@@ -158,11 +158,17 @@ function quotedRow(row: Record<string, unknown>, field: 'chunk_text' | 'chunk'):
 const withWeakKeyword = (row: Record<string, unknown>): Record<string, unknown> =>
   row.evidence === 'weak_semantic' ? { ...row, evidence: 'weak_keyword' } : row;
 
+/** GST-6937 A1: rarity-ranked OR-fallback rows carry keyword_rarity_ranked directly after keyword_relaxed on local full rows. */
+const withRarityTag = (row: Record<string, unknown>): Record<string, unknown> =>
+  row.keyword_relaxed === true && !('keyword_rarity_ranked' in row)
+    ? Object.fromEntries(Object.entries(row).flatMap(([k, v]) => k === 'keyword_relaxed' ? [[k, v], ['keyword_rarity_ranked', true]] : [[k, v]]))
+    : row;
+
 export function withCostWave(key: string, frozen: string): string {
   const base = key.replace(/:chunk$/, '');
   if (['search', 'search-subagent', 'query', 'query-budget', 'query-low'].includes(base)) {
     const v = JSON.parse(frozen) as { result: Record<string, unknown>[] };
-    return JSON.stringify({ ...v, result: v.result.map(r => ({ ...withWeakKeyword(r), precedence: 'curated' })) });
+    return JSON.stringify({ ...v, result: v.result.map(r => ({ ...withWeakKeyword(withRarityTag(r)), precedence: 'curated' })) });
   }
   if (base === 'recall' || base === 'recall-budget') {
     const v = JSON.parse(frozen) as { result: Record<string, unknown>; meta: unknown };

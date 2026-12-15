@@ -96,3 +96,17 @@ export function textContainsIdentifier(text: string, id: Identifier): boolean {
   }
   return false;
 }
+
+const HASH_NUMBER_RE = /^#(\d+)$/;
+
+/** Distinct identifier tokens appearing inside a multi-word query (hash numbers without `#`, plus parseIdentifier tokens). */
+export function queryIdentifierTokens(query: string): string[] {
+  const idents = new Set<string>();
+  for (const raw of query.split(/\s+/)) {
+    const token = raw.replace(/^[(\[{<'\u2018\u201c]+|[)\]}>'\u2019\u201d.,;:!?]+$/gu, '');
+    const hash = HASH_NUMBER_RE.exec(token);
+    if (hash) idents.add(hash[1]!);
+    else if (parseIdentifier(token)) idents.add(token);
+  }
+  return [...idents];
+}

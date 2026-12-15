@@ -27,26 +27,19 @@
  * failure is never a silent miss.
  */
 import type { SearchResult } from '../types.ts';
-import { parseIdentifier } from './identifier-query.ts';
+import { queryIdentifierTokens } from './identifier-query.ts';
+import { RARE_LEX_MAX_CANDIDATES } from './keyword-or-rarity.ts';
 import { buildOrFallbackWebsearchQuery, orFallbackTokens } from './sql-ranking.ts';
 import { slugHandles } from './keyword-handles.ts';
 import { isTimeoutError } from './hybrid/degraded.ts';
 
-const HASH_NUMBER_RE = /^#(\d+)$/;
-
 /** The query's identifier tokens (a hash number without its `#`), or null when it names none or nothing else. */
 export function identifierTokens(query: string): string[] | null {
-  const idents = new Set<string>();
-  for (const raw of query.split(/\s+/)) {
-    const token = raw.replace(/^[(\[{<'\u2018\u201c]+|[)\]}>'\u2019\u201d.,;:!?]+$/gu, '');
-    const hash = HASH_NUMBER_RE.exec(token);
-    if (hash) idents.add(hash[1]!);
-    else if (parseIdentifier(token)) idents.add(token);
-  }
-  if (idents.size === 0) return null;
-  const identTerms = new Set(orFallbackTokens([...idents].join(' ')).map(t => t.toLowerCase()));
+  const idents = queryIdentifierTokens(query);
+  if (idents.length === 0) return null;
+  const identTerms = new Set(orFallbackTokens(idents.join(' ')).map(t => t.toLowerCase()));
   if (orFallbackTokens(query).every(t => identTerms.has(t.toLowerCase()))) return null;
-  return [...idents];
+  return idents;
 }
 
 /** The websearch AND of the query's identifier tokens, or null (identifierTokens). */
@@ -94,7 +87,8 @@ export async function keywordArmRows<R>(a: {
   limit: number;
   offset: number;
   toResult: (row: R) => SearchResult;
-  runProbe: (matchQuery: string, rankQuery: string) => Promise<R[]>;
+  /** Runs the arm's statement for the identifier probe; `probeLimit` (`limit + 1`) detects saturation with zero extra queries. */
+  runProbe: (matchQuery: string, rankQuery: string, probeLimit?: number) => Promise<R[]>;
   runRelaxed: (orQuery: string) => Promise<R[]>;
   /** GBRA-108: the pages the query's slug handles name (search/keyword-handles.ts); they lead the rows, untagged. */
   runHandles?: (handles: string[]) => Promise<SearchResult[]>;
@@ -102,15 +96,40 @@ export async function keywordArmRows<R>(a: {
   onIncomplete?: (reason: 'timeout' | 'provider_error') => void;
 }): Promise<SearchResult[]> {
   const failed = <T>(err: unknown): T[] => { a.onIncomplete?.(isTimeoutError(err) ? 'timeout' : 'provider_error'); return []; };
+  const toRelaxed = (r: R): SearchResult => {
+    const res = a.toResult(r);
+    return (r as { keyword_rarity_ranked?: unknown }).keyword_rarity_ranked === true
+      ? { ...res, keyword_relaxed: true as const, keyword_rarity_ranked: true as const }
+      : { ...res, keyword_relaxed: true as const };
+  };
   const rankOrQuery = buildOrFallbackWebsearchQuery(a.query);
   const orQuery = a.orFallback ? rankOrQuery : null;
-  if (a.orFill) return orQuery && a.offset === 0 ? (await a.runRelaxed(orQuery)).map(r => ({ ...a.toResult(r), keyword_relaxed: true as const, keyword_fill: true as const })) : [];
+  if (a.orFill) return orQuery && a.offset === 0 ? (await a.runRelaxed(orQuery)).map(r => ({ ...toRelaxed(r), keyword_fill: true as const })) : [];
   const enableProbes = a.recallProbes ?? Boolean(a.orFallback);
   const handles = enableProbes && a.offset === 0 && a.runHandles ? slugHandles(a.query) : null;
   const named = handles ? await a.runHandles!(handles).catch(failed<SearchResult>) : [];
-  const probeQuery = enableProbes && rankOrQuery && a.offset === 0 ? identifierProbeQuery(a.query) : null;
-  const probe = probeQuery ? (await a.runProbe(probeQuery, rankOrQuery!).catch(failed<R>)).map(a.toResult) : [];
-  if (a.strict.length > 0 || !orQuery) return appendPages(named, appendPages(a.strict.map(a.toResult), probe, a.limit), a.limit);
-  const relaxed = (await a.runRelaxed(orQuery)).map(r => ({ ...a.toResult(r), keyword_relaxed: true as const }));
-  return appendPages(named, appendPages(probe, relaxed, a.limit), a.limit);
+  const strictRows = a.strict.map(a.toResult);
+  const probeQuery = enableProbes && rankOrQuery && a.offset === 0 && strictRows.length < a.limit ? identifierProbeQuery(a.query) : null;
+  const probeRaw = probeQuery ? await a.runProbe(probeQuery, rankOrQuery!, a.limit + 1).catch(failed<R>) : [];
+  const probeSaturated = probeRaw.length > a.limit;
+  if (strictRows.length > 0 || !orQuery) {
+    const probe = probeSaturated ? [] : probeRaw.map(r => ({ ...a.toResult(r), keyword_probe: true as const }));
+    return appendPages(named, appendPages(strictRows, probe, a.limit), a.limit);
+  }
+  const relaxed = (await a.runRelaxed(orQuery)).map(toRelaxed);
+  if (probeSaturated) {
+    const saturatedProbe = probeRaw.slice(0, a.limit).map(r => ({ ...a.toResult(r), keyword_probe: true as const, keyword_relaxed: true as const }));
+    return appendPages(named, appendPages(relaxed, saturatedProbe, a.limit), a.limit);
+  }
+  const probe = probeRaw.map(r => ({ ...a.toResult(r), keyword_probe: true as const }));
+  const namedKept = appendPages([], named, a.limit);
+  const namedPages = new Set(namedKept.map(r => r.page_id));
+  const avail = Math.max(0, a.limit - namedKept.length);
+  const uniqueProbe = appendPages([], probe.filter(r => !namedPages.has(r.page_id)), avail);
+  const probePages = new Set(uniqueProbe.map(r => r.page_id));
+  const extraRelaxedPages = new Set(relaxed.filter(r => !namedPages.has(r.page_id) && !probePages.has(r.page_id)).map(r => r.page_id));
+  const maxReserve = avail > RARE_LEX_MAX_CANDIDATES ? RARE_LEX_MAX_CANDIDATES : Math.floor(avail / 2);
+  const reservedTail = Math.min(maxReserve, extraRelaxedPages.size);
+  const keptProbe = uniqueProbe.slice(0, Math.max(0, avail - reservedTail));
+  return appendPages(namedKept, appendPages(keptProbe, relaxed, avail), a.limit);
 }

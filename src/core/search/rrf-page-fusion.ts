@@ -102,7 +102,7 @@ export function accumulateRrf(lists: ReadonlyArray<{ list: SearchResult[]; k: nu
         // A strict appearance in any list outranks the OR-relaxed fallback:
         // the fused row is relaxed only when every list that held it was.
         if (existing.result.keyword_relaxed === true && r.keyword_relaxed !== true) {
-          const { keyword_relaxed: _relaxed, ...strict } = existing.result;
+          const { keyword_relaxed: _relaxed, keyword_rarity_ranked: _rarity, keyword_probe: _probe, ...strict } = existing.result;
           existing.result = strict;
         }
       } else {

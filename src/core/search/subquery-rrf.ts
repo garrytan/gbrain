@@ -324,7 +324,7 @@ export function subqueryMaxRrfFusion(input: SubqueryFusionInput): SubqueryFusion
     if (e.keywordHit) existing.keywordHit = true;
     // Prefer strict over OR-relaxed
     if (existing.result.keyword_relaxed === true && e.result.keyword_relaxed !== true) {
-      const { keyword_relaxed: _r, ...strict } = existing.result;
+      const { keyword_relaxed: _r, keyword_rarity_ranked: _rr, keyword_probe: _kp, ...strict } = existing.result;
       existing.result = strict;
     }
     if (isGlobal) {
