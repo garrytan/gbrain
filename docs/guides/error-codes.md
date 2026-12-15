@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 1006 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 1010 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -285,6 +285,10 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="relay_driver_version_incompatible"></a>[`relay_driver_version_incompatible`](../reference/error-codes-catalog.md#relay_driver_version_incompatible) | unavailable | 1 | A Relay v2 worker driver reported an incompatible harness CLI version or protocol schema hash. |
 | <a id="relay_epoch_mismatch"></a>[`relay_epoch_mismatch`](../reference/error-codes-catalog.md#relay_epoch_mismatch) | retryable | 1 | A Relay v2 session control command targeted a stale lease epoch after a handoff or worker restart. |
 | <a id="relay_idempotency_conflict"></a>[`relay_idempotency_conflict`](../reference/error-codes-catalog.md#relay_idempotency_conflict) | caller | 1 | A different Relay v2 request or event payload was submitted under an existing idempotency key; nothing was admitted. |
+| <a id="relay_mailbox_e2ee_invalid"></a>[`relay_mailbox_e2ee_invalid`](../reference/error-codes-catalog.md#relay_mailbox_e2ee_invalid) | caller | 1 | A Relay v2 peer mailbox e2ee_v1 payload failed envelope schema, AAD hash, or Ed25519 ephemeral-key signature verification; nothing was written. |
+| <a id="relay_mailbox_e2ee_required"></a>[`relay_mailbox_e2ee_required`](../reference/error-codes-catalog.md#relay_mailbox_e2ee_required) | caller | 1 | A plaintext Relay v2 peer mailbox message was refused because require_e2ee is enabled on the Core listener or peer route; nothing was written. |
+| <a id="relay_mailbox_lease_conflict"></a>[`relay_mailbox_lease_conflict`](../reference/error-codes-catalog.md#relay_mailbox_lease_conflict) | retryable | 1 | A Relay v2 peer mailbox acknowledgment was refused because the supplied lease_id is invalid, expired, or superseded. |
+| <a id="relay_mailbox_route_forbidden"></a>[`relay_mailbox_route_forbidden`](../reference/error-codes-catalog.md#relay_mailbox_route_forbidden) | caller | 1 | A Relay v2 peer mailbox operation was refused because no active directed peer route or required mailbox scope permits it. |
 | <a id="relay_quota_exceeded"></a>[`relay_quota_exceeded`](../reference/error-codes-catalog.md#relay_quota_exceeded) | caller | 1 | A Relay v2 grant reached its active max_concurrent_sessions or max_lanes quota; nothing was admitted. |
 | <a id="relay_secret_blocked"></a>[`relay_secret_blocked`](../reference/error-codes-catalog.md#relay_secret_blocked) | caller | 1 | A Relay v2 payload, stream chunk, artifact, or handoff file matched a secret credential or forbidden host path; nothing was written. |
 | <a id="relay_session_awaiting_approval"></a>[`relay_session_awaiting_approval`](../reference/error-codes-catalog.md#relay_session_awaiting_approval) | consent | 1 | A Relay v2 session has a pending approval and cannot accept steering until the approval is resolved. |
