@@ -33,12 +33,12 @@ import { opError, type OperationError } from './ops/contract.ts';
 import type { Action } from './agent-output.ts';
 import { fenceFixText, fenceLocationFromMessage, fenceRefusal } from './fence-repair/refusal.ts';
 import type { FenceMessageLocation } from './fence-repair/reasons.ts';
-import { fenceIssuesWire, fenceStep, type FenceIssueWire } from './fence-repair/tier1.ts';
-import { hasFenceText } from './fence-repair/normalize.ts';
+import { fenceIssuesWire, fenceStep, pageHasFenceText, type FenceIssueWire } from './fence-repair/tier1.ts';
 import type { FenceCtx, FenceFix, FencePage, FenceReason } from './fence-repair/types.ts';
 import { effectiveVisibility } from './search/private-visibility.ts';
 import { CODE_FILE_MAX_BYTES, PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { chooseBodyStorage, readPageBodyPolicy, SEGMENTED_PROMOTE_ABOVE_BYTES } from './page-body/limits.ts';
+import { pageBodyBytes } from './page-body/page-shape.ts';
 import { segmentedBodyRefusal } from './rust-engine/errors.ts';
 import { sliceMemo } from './persistence/slice-memo.ts';
 import { noncanonicalPrivateHold } from './persistence/visibility-request.ts';
@@ -121,7 +121,7 @@ export async function effectiveBytesBlock(engine: BrainEngine): Promise<number> 
  */
 async function rustSegmentedStringBytes(engine: BrainEngine, parsed: Pick<ParsedMarkdown, 'compiled_truth' | 'timeline'>): Promise<number | null> {
   if (engine.kind !== 'rust') return null;
-  const bodyBytes = Buffer.byteLength(parsed.compiled_truth, 'utf-8') + Buffer.byteLength(parsed.timeline ?? '', 'utf-8');
+  const bodyBytes = pageBodyBytes(parsed);
   if (bodyBytes <= SEGMENTED_PROMOTE_ABOVE_BYTES) return null;
   return chooseBodyStorage({ policy: await readPageBodyPolicy(engine), bodyBytes, current: null, pageKind: 'markdown' }) === 'segmented' ? bodyBytes : null;
 }
@@ -182,7 +182,7 @@ export async function settleContentDisposition(engine: BrainEngine, parsed: Pars
   // withdrawal and purge overlays) can shrink a body with a facts or takes marker, so such a body holds that line until
   // the page is stored instead; the writer's own guard refuses it if it is still over.
   const rustOver = ctx.bodyBytes === undefined ? await rustSegmentedStringBytes(engine, parsed) : null;
-  if (rustOver !== null && !hasFenceText(parsed.compiled_truth) && !hasFenceText(parsed.timeline)) throw segmentedBodyRefusal(slug, rustOver);
+  if (rustOver !== null && !pageHasFenceText(parsed)) throw segmentedBodyRefusal(slug, rustOver);
   let heldNotice: string | null = null;
   let pageQuarantined = false;
   let pageFlagged = false;
