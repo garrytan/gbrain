@@ -1598,6 +1598,8 @@ export interface FrontmatterFieldMapping {
    * array; resolver tries each. E.g. investors → ['companies', 'funds', 'people'].
    */
   dirHint: string | string[];
+  /** Value names a page or nothing: no title-similarity or keyword guess (#11576). */
+  exactOnly?: boolean;
 }
 
 /**
@@ -1631,7 +1633,7 @@ export const FRONTMATTER_LINK_MAP: FrontmatterFieldMapping[] = [
   { fields: ['discusses'], pageType: 'media', type: 'discusses', direction: 'outgoing', dirHint: ['books', 'concepts', 'companies', 'media'] },
   // Any page type
   { fields: ['sources'], type: 'discussed_in', direction: 'incoming', dirHint: ['source', 'media'] },
-  { fields: ['source'], type: 'source', direction: 'outgoing', dirHint: '' /* already slug-shaped */ },
+  { fields: ['source'], type: 'source', direction: 'outgoing', dirHint: '' /* already slug-shaped */, exactOnly: true },
   { fields: ['related', 'see_also'], type: 'related_to', direction: 'outgoing', dirHint: '' },
 ];
 
@@ -1640,6 +1642,8 @@ export const FRONTMATTER_LINK_MAP: FrontmatterFieldMapping[] = [
 export interface ResolveOptions {
   globalBasename?: boolean;
   selfSlug?: string;
+  /** Stop after the exact, alias and unique-basename steps: no fuzzy or keyword guess. */
+  exactOnly?: boolean;
 }
 
 export interface SlugResolver {
@@ -1867,7 +1871,7 @@ export function makeResolver(
       const trimmed = name.trim();
       if (!trimmed) return null;
 
-      const basenameKey = resolveOpts?.globalBasename ? `\u0000basename:${resolveOpts.selfSlug ?? ''}` : '';
+      const basenameKey = (resolveOpts?.globalBasename ? `\u0000basename:${resolveOpts.selfSlug ?? ''}` : '') + (resolveOpts?.exactOnly ? '\u0000exact' : '');
       const cacheKey = `${trimmed}\u0000${Array.isArray(dirHint) ? dirHint.join(',') : (dirHint || '')}${basenameKey}`;
       if (cache.has(cacheKey)) return cache.get(cacheKey)!;
 
@@ -1916,6 +1920,8 @@ export function makeResolver(
         const matches = (await liveBasenameMatches(trimmed)).filter(s => s !== resolveOpts.selfSlug);
         if (matches.length === 1) { cache.set(cacheKey, matches[0]); return matches[0]; }
       }
+
+      if (resolveOpts?.exactOnly) { cache.set(cacheKey, null); return null; }
 
       // Step 3: pg_trgm fuzzy title match — both modes. Tries each hint in
       // order; first hint with a ≥0.55 similarity match wins. If no hints,
@@ -2074,7 +2080,8 @@ export async function extractFrontmatterLinks(
         ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
         : parsedAttendance?.sourcePrefix
           ? Promise.resolve(null)
-          : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
+          : resolver.resolve(linkTarget, mapping.dirHint, allowBasename || (mapping.exactOnly && !lookupValue.trim().startsWith('[['))
+            ? { ...(allowBasename ? { globalBasename: true, selfSlug: slug } : {}), ...(mapping.exactOnly && !lookupValue.trim().startsWith('[[') ? { exactOnly: true } : {}) } : undefined));
       if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
         && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
         const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
