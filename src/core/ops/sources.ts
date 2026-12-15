@@ -8,7 +8,7 @@
 
 import type { Operation, OperationContext } from './contract.ts';
 import { authTransport, opError } from './contract.ts';
-import { hostFix, hostOnlyError, paramUse } from './op-fix.ts';
+import { hostFix, hostOnlyError, paramUse, rejectDryRun } from './op-fix.ts';
 import { isValidSourceId } from '../source-id.ts';
 import { assertSourceInCallerScope, assertSourceInCallerWriteScope, readPolicyOpts, sourceScopeOpts } from './context.ts';
 import { resolveAuthCapabilities } from '../harness/capabilities.ts';
@@ -207,6 +207,7 @@ const sources_add: Operation = {
       );
     }
 
+    rejectDryRun(ctx, p, 'sources_add', 'Use sources_list to check existing sources before registering one.');
     const row = await addSource(ctx.engine, {
       id: p.id as string,
       name: p.name as string | undefined,
