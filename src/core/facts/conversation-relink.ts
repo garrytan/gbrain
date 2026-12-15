@@ -253,6 +253,6 @@ export async function prepareConversationRelink(engine: BrainEngine, row: WriteR
     await authorizeWrite(db, row.authority, 'submit_job', page);
   };
   await authorize(engine);
-  return { observedRevision: null, noop: true, additionalPageKeys: [{ sourceId: row.source_id, slug: page }], validate: authorize,
+  return { observedRevision: null, noop: true, deferCounterLock: true, additionalPageKeys: [{ sourceId: row.source_id, slug: page }], validate: authorize,
     apply: async tx => ({ status: 'completed', page, linked: await linkRows(tx, row.source_id, page, rows) }) };
 }

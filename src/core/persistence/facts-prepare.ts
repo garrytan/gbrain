@@ -206,7 +206,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
   };
   await validate(engine);
   const additionalPageKeys = p.origin ? [{ sourceId: row.source_id, slug: p.origin.slug }] : [];
-  if (p.kind === 'managed_facts_complete') return { observedRevision: null, noop: true, additionalPageKeys, validate, apply: async tx => {
+  if (p.kind === 'managed_facts_complete') return { observedRevision: null, noop: true, deferCounterLock: true, additionalPageKeys, validate, apply: async tx => {
     const children = p.children ?? [];
     const done = await tx.executeRaw<{ outcome: { inserted?: number; duplicate?: number; fact_ids?: number[]; withdrawn_skipped?: number; would_dedup_same_page?: number; dedup_vetoed?: number } }>(`SELECT outcome FROM persistence_requests WHERE id=ANY($1::uuid[]) AND source_incarnation=$2::uuid
       AND state='committed' AND COALESCE(intent->>'batchKey',outcome->>'batch_key')=$3 AND operation='extract_facts'`, [children, row.source_incarnation, p.batchKey]);
@@ -351,7 +351,7 @@ export async function prepareManagedFactsMutation(engine: BrainEngine, row: Writ
     });
     if (page.observedRevision !== (snapshot?.revision ?? null)) throw moved();
   }
-  return { observedRevision: snapshot?.revision ?? null, file: page?.file, ...(page?.exclusiveSources ? { exclusiveSources: page.exclusiveSources } : {}), noop: entries.every(entry => entry.duplicateId !== null || entry.duplicateOf !== undefined),
+  return { observedRevision: snapshot?.revision ?? null, file: page?.file, deferCounterLock: !page?.file, ...(page?.exclusiveSources ? { exclusiveSources: page.exclusiveSources } : {}), noop: entries.every(entry => entry.duplicateId !== null || entry.duplicateOf !== undefined),
     ...(taint ? { trust: taint.trust } : {}),
     additionalPageKeys, validate: async tx => {
       await validate(tx, true);

@@ -848,7 +848,7 @@ export async function prepareConversationFactsPublication(engine: BrainEngine, r
     for (const entry of p.pages) await authorizeWrite(db, row.authority, 'submit_job', entry.slug);
   };
   await authorize(engine);
-  return { observedRevision: null, noop: true, additionalPageKeys: p.pages.map(entry => ({ sourceId: row.source_id, slug: entry.slug })),
+  return { observedRevision: null, noop: true, deferCounterLock: true, additionalPageKeys: p.pages.map(entry => ({ sourceId: row.source_id, slug: entry.slug })),
     validate: authorize,
     apply: async tx => {
       const signature = p.pages.some(entry => entry.rows?.some(fact => fact.embedding)) ? await resolveManagedFactsEmbedding(tx, config, true) : null;

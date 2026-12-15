@@ -101,6 +101,14 @@ interface PreparedMutationBase {
    */
   failure?: { code: string; message: string };
   /**
+   * #11880: defer locking `persistence_counters` and this request's row until after `apply` (right before
+   * `queuePublicationEffects`), so long DB-only publications (such as conversation-facts batches) do not hold the
+   * global `persistence_counters['brain']` row lock across `apply`. Ignored when `recovery` is present or
+   * `prePageLockValidate` is set; callers opting in must not write `persistence_counters` or `persistence_requests`
+   * inside `validate` or `apply`.
+   */
+  deferCounterLock?: boolean;
+  /**
    * GST-5715 (Loop 3 #5): runs inside the publication transaction right after this request's claim lock is verified
    * and BEFORE `lockPageKeys`, preserving lock order (`persistence_requests` before `page_keys`).
    */
@@ -545,6 +553,35 @@ async function attachSkillBundleHeadPins(
   prepared.gitCommit = { ...prepared.gitCommit, headPins };
 }
 
+function publicationCounterKeys(row: WriteRequest): string[] {
+  return ['brain', principalKey(requestPrincipal(row)), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])];
+}
+
+function assertPublicationClaim(row: WriteRequest, current: WriteRequest | null | undefined): WriteRequest {
+  if (!current || current.execution_token !== row.execution_token || current.state !== 'running') {
+    throw opError('write_claim_lost', 'Execution claim changed before publication.',
+      `Another worker took over request ${row.request_id} (its execution claim expired or was reassigned) before this attempt published, so this attempt wrote nothing and the current holder decides the outcome. Inspect the request rather than resubmitting it.`,
+      { fix: requestFix(row) });
+  }
+  return current;
+}
+
+async function acquirePublicationClaim(tx: BrainEngine, row: WriteRequest, recovery: RecoveryRecord | null, deferCounters: boolean): Promise<WriteRequest> {
+  if (deferCounters) return assertPublicationClaim(row, await getWriteRequestById(tx, row.id));
+  await lockCounters(tx, publicationCounterKeys(row));
+  // A file publication stamps `publication_started` on the row lock it takes anyway; the stamp lives and dies
+  // with this transaction either way (control.ts reads a rolled-back stamp as "never started").
+  const [locked] = await tx.executeRaw<WriteRequest>(recovery
+    ? 'UPDATE persistence_requests SET publication_started=true WHERE id=$1::uuid RETURNING *'
+    : 'SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [row.id]);
+  return assertPublicationClaim(row, locked);
+}
+
+async function lockDeferredPublicationClaim(tx: BrainEngine, row: WriteRequest): Promise<WriteRequest> {
+  await lockCounters(tx, publicationCounterKeys(row));
+  return assertPublicationClaim(row, await tx.lockWriteRequest(row.id));
+}
+
 export async function publishMutation(engine: BrainEngine, row: WriteRequest, prepared: PreparedMutation,
   hostId = hostIdFor(engine), callerHooks: PublicationHooks = {}, clock?: ClaimPhaseClock): Promise<WriteRequest> {
   const hooks = withFaultPoints(callerHooks);
@@ -686,15 +723,8 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         { fix: ownerStatusFix(row.source_id) });
       // A page target's visibility is checked below, once its page is locked.
       await authorizeStoredRequest(tx, row, true, { pageVisibility: skill });
-      await lockCounters(tx, ['brain', principalKey(requestPrincipal(row)), ...(row.worktree_id ? [`worktree:${row.worktree_id}`] : [])]);
-      // A file publication stamps `publication_started` on the row lock it takes anyway; the stamp lives and dies
-      // with this transaction either way (control.ts reads a rolled-back stamp as "never started").
-      const [current] = await tx.executeRaw<WriteRequest>(recovery
-        ? 'UPDATE persistence_requests SET publication_started=true WHERE id=$1::uuid RETURNING *'
-        : 'SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [row.id]);
-      if (!current || current.execution_token !== row.execution_token || current.state !== 'running') throw opError('write_claim_lost', 'Execution claim changed before publication.',
-        `Another worker took over request ${row.request_id} (its execution claim expired or was reassigned) before this attempt published, so this attempt wrote nothing and the current holder decides the outcome. Inspect the request rather than resubmitting it.`,
-        { fix: requestFix(row) });
+      const deferCounters = !recovery && !prepared.prePageLockValidate && prepared.deferCounterLock === true;
+      let current = await acquirePublicationClaim(tx, row, recovery, deferCounters);
       await prepared.prePageLockValidate?.(tx);
       let snapshot: PageSnapshot | null = null;
       const companionSnapshots = new Map<string, PageSnapshot | null>();
@@ -788,6 +818,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         }
         pageTargets.sort((a, b) => a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
       }
+      if (deferCounters) current = await lockDeferredPublicationClaim(tx, row);
       await timePublicationStep('effects', row.slug, () => queuePublicationEffects(tx, row, final, outcome, prepared, { pushOnly: !!door, ...(pageTargets ? { pageTargets } : {}) }));
       if (prepared.afterEffects) await withCoordinatedWrite(tx, [row.source_id], () => prepared.afterEffects!(tx, outcome), publicationAttribution(row, prepared.trust));
       await hooks.boundary?.('before_commit', row);
