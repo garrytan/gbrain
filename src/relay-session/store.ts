@@ -338,30 +338,15 @@ export class RelayV2Store {
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
-          grantId,
-          input.principal_id,
-          input.label,
-          input.role,
-          input.token_sha256 ?? null,
-          input.ed25519_pubkey_b64url ?? null,
-          input.x25519_pubkey_b64url ?? null,
-          requireRoute,
-          input.allowed_tailnet_node_id ?? null,
-          input.allowed_tailnet_tag ?? null,
-          input.bound_target_id ?? null,
-          input.bound_session_id ?? null,
-          input.max_isolation_level ?? null,
-          input.worker_trust_tier ?? null,
+          grantId, input.principal_id, input.label, input.role,
+          input.token_sha256 ?? null, input.ed25519_pubkey_b64url ?? null, input.x25519_pubkey_b64url ?? null,
+          requireRoute, input.allowed_tailnet_node_id ?? null, input.allowed_tailnet_tag ?? null,
+          input.bound_target_id ?? null, input.bound_session_id ?? null,
+          input.max_isolation_level ?? null, input.worker_trust_tier ?? null,
           input.worker_allowed_drivers ? JSON.stringify(input.worker_allowed_drivers) : null,
           input.worker_allowed_roots ? JSON.stringify(input.worker_allowed_roots) : null,
-          JSON.stringify(input.scopes),
-          JSON.stringify(allowedTargets),
-          JSON.stringify(allowedHarnesses),
-          maxConcurrent,
-          maxLanes,
-          JSON.stringify(taintFlags),
-          createdAt,
-          expiresAt,
+          JSON.stringify(input.scopes), JSON.stringify(allowedTargets), JSON.stringify(allowedHarnesses),
+          maxConcurrent, maxLanes, JSON.stringify(taintFlags), createdAt, expiresAt,
         );
       return this.getGrantById(grantId)!;
     });
@@ -453,6 +438,10 @@ export class RelayV2Store {
 
       this.prepareCached("UPDATE relay_v2_webhooks SET status = 'disabled' WHERE grant_id = ? AND status != 'disabled'")
         .run(grantId);
+
+      if (existing.role === 'peer') {
+        this.prepareCached("UPDATE relay_v2_mailbox_messages SET status = 'queued', lease_id = NULL, lease_expires_at = NULL, leased_by_grant_id = NULL WHERE status = 'leased' AND leased_by_grant_id = ?").run(grantId);
+      }
 
       let offlinedTargets = 0;
       let stoppedSessions = 0;
@@ -602,6 +591,8 @@ export class RelayV2Store {
            WHERE grant_id IN (SELECT grant_id FROM relay_v2_grants WHERE principal_id = ?)`,
         )
         .run(principalId);
+
+      this.prepareCached("UPDATE relay_v2_mailbox_messages SET status = 'queued', lease_id = NULL, lease_expires_at = NULL, leased_by_grant_id = NULL WHERE status = 'leased' AND leased_by_grant_id IN (SELECT grant_id FROM relay_v2_grants WHERE principal_id = ?)").run(principalId);
 
       const targetRes = this.prepareCached(
           `UPDATE relay_v2_targets SET status = 'offline'

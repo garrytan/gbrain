@@ -15,6 +15,7 @@ import {
   relayMailboxRouteForbiddenError,
   relaySecretBlockedError,
 } from './errors.ts';
+import { authorizeRelayV2Grant } from './grants.ts';
 import { verifyMailboxE2eeV1Envelope } from './mailbox-e2ee.ts';
 import { relayV2Sanitize } from './sanitize.ts';
 import type { RelayV2Store } from './store.ts';
@@ -27,6 +28,7 @@ import {
   type RelayV2MailboxMessageRecord,
   type RelayV2MailboxMessageStatus,
   type RelayV2MailboxRouteRecord,
+  type RelayV2MailboxScope,
   type RelayV2MailboxThreadRecord,
 } from './types.ts';
 import { enqueueMailboxWebhookDeliveriesInTx } from './webhooks.ts';
@@ -136,7 +138,7 @@ function mapMessageRow(row: Record<string, unknown>): RelayV2MailboxMessageRecor
 export function validatePrincipalId(raw: string, field = 'principal_id'): string {
   const trimmed = raw.trim();
   if (!PRINCIPAL_ID_RE.test(trimmed)) {
-    throw new Error(`${field} must match ^[A-Za-z0-9._:@/-]{1,128}$`);
+    throw new MailboxBadRequestError(`${field} must match ^[A-Za-z0-9._:@/-]{1,128}$`);
   }
   return trimmed;
 }
@@ -375,6 +377,34 @@ export class MailboxExpiredError extends Error {
   }
 }
 
+export class MailboxUnauthorizedError extends Error {
+  readonly status = 401 as const;
+  readonly code = 'unauthorized' as const;
+  constructor(message = 'unauthorized') {
+    super(message);
+    this.name = 'MailboxUnauthorizedError';
+  }
+}
+
+function verifyActivePeerGrantInTx(
+  store: RelayV2Store,
+  grantId: string,
+  scopes: readonly RelayV2MailboxScope[],
+  nowMs: number,
+): RelayV2GrantRecord {
+  const fresh = store.getGrantById(grantId);
+  if (!fresh || fresh.revoked_at !== null || !(Date.parse(fresh.expires_at) > nowMs)) {
+    throw new MailboxUnauthorizedError();
+  }
+  for (const scope of scopes) {
+    const authz = authorizeRelayV2Grant(fresh, { surface: 'mailbox', scope }, nowMs);
+    if (!authz.allowed) {
+      throw relayMailboxRouteForbiddenError(authz.reason);
+    }
+  }
+  return fresh;
+}
+
 export interface SendMailboxMessageInput {
   op: 'send' | 'reply';
   grant: RelayV2GrantRecord;
@@ -407,7 +437,7 @@ function validateMetadata(raw: unknown, store: RelayV2Store): Record<string, str
   if (keys.length > MAX_METADATA_KEYS) {
     throw new MailboxBadRequestError(`metadata may contain at most ${MAX_METADATA_KEYS} keys`);
   }
-  const out: Record<string, string | number | boolean | null> = {};
+  const out: Record<string, string | number | boolean | null> = Object.create(null);
   for (const k of keys) {
     if (k.length === 0 || k.length > 64 || CONTROL_CHAR_RE.test(k)) {
       throw new MailboxBadRequestError('metadata key is invalid');
@@ -419,7 +449,12 @@ function validateMetadata(raw: unknown, store: RelayV2Store): Record<string, str
     if (typeof v === 'number' && !Number.isFinite(v)) {
       throw new MailboxBadRequestError('metadata numeric values must be finite');
     }
-    out[k] = v;
+    Object.defineProperty(out, k, {
+      value: v,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   const serialized = JSON.stringify(out);
   if (Buffer.byteLength(serialized, 'utf8') > MAX_METADATA_BYTES) {
@@ -480,15 +515,48 @@ export function sendMailboxMessage(
     throw relayMailboxE2eeInvalidError('e2ee_requires_explicit_to_principal_id');
   }
 
+  const sanOpts = store.getSanitizeOptsForSession(undefined);
+  const idSanInput = {
+    thread_id: input.thread_id ?? null,
+    message_id: input.message_id ?? null,
+    idempotency_key: idemKey,
+  };
+  const idSan = relayV2Sanitize(idSanInput, sanOpts);
+  if (!idSan.ok) throw relaySecretBlockedError('secret_in_mailbox_identifier');
+  const sanIds = idSan.value as Record<string, unknown>;
+  if (
+    sanIds.thread_id !== idSanInput.thread_id ||
+    sanIds.message_id !== idSanInput.message_id ||
+    sanIds.idempotency_key !== idSanInput.idempotency_key
+  ) {
+    throw relaySecretBlockedError('secret_in_mailbox_identifier');
+  }
+
   const sanitizedMeta = validateMetadata(input.metadata, store);
   const now = input.now ?? new Date();
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
+  const requiredScopes: RelayV2MailboxScope[] =
+    input.op === 'reply'
+      ? ['mailbox:reply']
+      : input.in_reply_to
+        ? ['mailbox:send', 'mailbox:reply']
+        : ['mailbox:send'];
 
   return store.runInImmediateTx(() => {
-    // 1. Resolve existing thread / parent message & target principal
+    const activeGrant = verifyActivePeerGrantInTx(store, input.grant.grant_id, requiredScopes, nowMs);
+
+    // 1. Validate caller-supplied target principal and enforce directed route ACL
+    //    BEFORE querying cross-principal thread/message tables (zero-oracle isolation).
     let resolvedThreadId = input.thread_id ?? null;
     let resolvedToPrincipal = input.to_principal_id ? validatePrincipalId(input.to_principal_id, 'to_principal_id') : null;
+    let route: RelayV2MailboxRouteRecord | null = null;
+    if (resolvedToPrincipal) {
+      route = getActiveMailboxRoute(store, fromPrincipal, resolvedToPrincipal);
+      if (!route) {
+        throw relayMailboxRouteForbiddenError('route_not_allowed');
+      }
+    }
 
     if (input.in_reply_to) {
       const parentRow = store
@@ -536,13 +604,15 @@ export function sendMailboxMessage(
       throw new MailboxBadRequestError('to_principal_id is required');
     }
 
-    // 2. Enforce active directed peer route ACL + thread prefix
-    const route = getActiveMailboxRoute(store, fromPrincipal, resolvedToPrincipal);
+    // 2. Enforce active directed peer route ACL if target principal was derived from thread/reply
     if (!route) {
-      throw relayMailboxRouteForbiddenError('route_not_allowed');
+      route = getActiveMailboxRoute(store, fromPrincipal, resolvedToPrincipal);
+      if (!route) {
+        throw relayMailboxRouteForbiddenError('route_not_allowed');
+      }
     }
 
-    // 3. Check idempotency BEFORE mutating state
+    // 3. Check caller-scoped idempotency BEFORE mutating state
     const requestHash = computeMailboxRequestHash({
       op: input.op,
       to_principal_id: resolvedToPrincipal,
@@ -569,14 +639,9 @@ export function sendMailboxMessage(
     }
 
     const finalMessageId = input.message_id ?? 'mmsg_' + randomUUID().replace(/-/g, '');
-    const msgIdCollision = store
-      .prepareStatement('SELECT 1 FROM relay_v2_mailbox_messages WHERE message_id = ? LIMIT 1')
-      .get(finalMessageId);
-    if (msgIdCollision) {
-      throw relayIdempotencyConflictError(idemKey, 'message_id_conflict');
-    }
 
-    // 4. Enforce E2EE policy & sanitize or verify ciphertext (fail closed BEFORE writing)
+    // 4. Enforce E2EE policy & sanitize or verify ciphertext BEFORE global message_id collision
+    //    lookup so invalid-body probes cannot act as a zero-write message_id existence oracle.
     const effectiveRequireE2ee = Boolean(input.serverRequireE2ee) || route.require_e2ee;
     if (effectiveRequireE2ee && input.content_mode !== 'e2ee_v1') {
       throw relayMailboxE2eeRequiredError(fromPrincipal, resolvedToPrincipal);
@@ -590,7 +655,7 @@ export function sendMailboxMessage(
         messageId: finalMessageId,
         fromPrincipalId: fromPrincipal,
         toPrincipalId: resolvedToPrincipal,
-        expectedSenderEd25519PubkeyB64Url: input.grant.ed25519_pubkey_b64url,
+        expectedSenderEd25519PubkeyB64Url: activeGrant.ed25519_pubkey_b64url,
       });
       if (!verified.ok) {
         throw relayMailboxE2eeInvalidError(verified.reason);
@@ -601,9 +666,16 @@ export function sendMailboxMessage(
       if (Buffer.byteLength(rawJson, 'utf8') > MAX_PLAINTEXT_BODY_BYTES) {
         throw new MailboxBadRequestError(`body exceeds ${MAX_PLAINTEXT_BODY_BYTES} bytes`);
       }
-      const san = relayV2Sanitize(input.body, store.getSanitizeOptsForSession(undefined));
+      const san = relayV2Sanitize(input.body, sanOpts);
       if (!san.ok) throw relaySecretBlockedError('secret_in_mailbox_body');
       finalBodyJson = JSON.stringify(san.value);
+    }
+
+    const msgIdCollision = store
+      .prepareStatement('SELECT 1 FROM relay_v2_mailbox_messages WHERE message_id = ? LIMIT 1')
+      .get(finalMessageId);
+    if (msgIdCollision) {
+      throw relayIdempotencyConflictError(idemKey, 'message_id_conflict');
     }
 
     // 5. Compute retention TTL & persist thread + sequence + message + webhooks atomically
@@ -721,6 +793,7 @@ export function pollMailboxMessages(
   const recipient = opts.grant.principal_id;
 
   return store.runInImmediateTx(() => {
+    verifyActivePeerGrantInTx(store, opts.grant.grant_id, ['mailbox:poll'], nowMs);
     const activeInbound = listActiveInboundRouteIds(store, recipient, opts.from_principal_id);
     if (activeInbound.length === 0) {
       throw relayMailboxRouteForbiddenError('no_active_inbound_route');
@@ -816,6 +889,7 @@ export function ackMailboxMessage(
   const nowIso = now.toISOString();
 
   return store.runInImmediateTx(() => {
+    verifyActivePeerGrantInTx(store, opts.grant.grant_id, ['mailbox:ack'], nowMs);
     const row = store
       .prepareStatement('SELECT * FROM relay_v2_mailbox_messages WHERE message_id = ?')
       .get(opts.message_id) as Record<string, unknown> | null;
@@ -1021,7 +1095,7 @@ export function readMailboxEventsForSse(
 export function sweepExpiredMailboxMessagesInTx(store: RelayV2Store, nowIso: string): number {
   const expiredRows = store
     .prepareStatement(
-      "SELECT message_id FROM relay_v2_mailbox_messages WHERE status != 'purged' AND expires_at <= ?",
+      "SELECT message_id FROM relay_v2_mailbox_messages WHERE status IN ('queued', 'leased', 'acked', 'expired') AND expires_at <= ? LIMIT 500",
     )
     .all(nowIso) as Array<{ message_id: string }>;
   if (expiredRows.length === 0) return 0;

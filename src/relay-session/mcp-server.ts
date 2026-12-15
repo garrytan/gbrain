@@ -337,7 +337,6 @@ export class RelayV2HttpHandler {
       defaultRetentionSeconds: opts.mailboxRetentionSeconds,
       localInterfaceIps: opts.localInterfaceIps,
       resolveTailnetIdentity: this.resolveTailnetIdentity,
-      rateLimiter: this.rateLimiter,
       failedAuthLimiter: this.failedAuthLimiter,
       now: this.now,
     });

@@ -284,7 +284,11 @@ export function verifyMailboxE2eeV1Envelope(opts: {
 
   const senderEdSpki = decodeEd25519SpkiDer(senderEd);
   if (!senderEdSpki) return { ok: false, reason: 'invalid_sender_ed25519_pubkey' };
-  if (opts.expectedSenderEd25519PubkeyB64Url && senderEd !== opts.expectedSenderEd25519PubkeyB64Url) {
+  if (
+    opts.expectedSenderEd25519PubkeyB64Url !== undefined &&
+    opts.expectedSenderEd25519PubkeyB64Url !== null &&
+    senderEd !== opts.expectedSenderEd25519PubkeyB64Url
+  ) {
     return { ok: false, reason: 'sender_ed25519_pubkey_mismatch' };
   }
   if (!decodeRelayV2X25519PublicKeyDer(recipX)) return { ok: false, reason: 'invalid_recipient_x25519_pubkey' };
@@ -347,6 +351,18 @@ export interface DecryptMailboxE2eeV1Opts {
 }
 
 export function decryptMailboxE2eeV1(opts: DecryptMailboxE2eeV1Opts): Record<string, unknown> {
+  if (
+    typeof opts.pinnedSenderEd25519PubkeyB64Url !== 'string' ||
+    !decodeEd25519SpkiDer(opts.pinnedSenderEd25519PubkeyB64Url)
+  ) {
+    throw new Error('e2ee_v1 verification failed: invalid_pinned_sender_ed25519_pubkey');
+  }
+  if (
+    typeof opts.recipientX25519PubkeyB64Url !== 'string' ||
+    !decodeRelayV2X25519PublicKeyDer(opts.recipientX25519PubkeyB64Url)
+  ) {
+    throw new Error('e2ee_v1 verification failed: invalid_recipient_x25519_pubkey');
+  }
   const verified = verifyMailboxE2eeV1Envelope({
     envelope: opts.envelope,
     threadId: opts.threadId,

@@ -11,7 +11,7 @@
  * Ed25519/Bearer auth via auth.ts, atomic lease/ack, and instant <=2s grant/route
  * revocation across poll & SSE. Zero BrainEngine or src/relay/ coupling.
  */
-import type { RateLimiter } from '../mcp/rate-limit.ts';
+import { RateLimiter } from '../mcp/rate-limit.ts';
 import {
   RELAY_V2_DEFAULT_MAX_BODY_BYTES,
   RelayV2JsonPreScanError,
@@ -28,6 +28,7 @@ import {
   MailboxBadRequestError,
   MailboxExpiredError,
   MailboxNotFoundError,
+  MailboxUnauthorizedError,
   ackMailboxMessage,
   formatMailboxMessageStatus,
   getMailboxMessageStatus,
@@ -124,6 +125,9 @@ function mapMailboxErrorResponse(err: unknown): Response {
   if (err instanceof RelayV2Error) {
     return jsonResp(err.httpStatus, renderRelayV2Error(err, defaultRelayV2RenderContext('http')));
   }
+  if (err instanceof MailboxUnauthorizedError) {
+    return jsonResp(401, { error: 'unauthorized', code: 'unauthorized' });
+  }
   if (err instanceof MailboxNotFoundError) {
     return jsonResp(404, { error: err.code, code: err.code });
   }
@@ -160,11 +164,13 @@ export interface RelayV2MailboxServerOptions {
 export class RelayV2MailboxServer {
   private readonly opts: RelayV2MailboxServerOptions;
   private readonly now: () => number;
+  private readonly mailboxRateLimiter: RateLimiter;
   private readonly stopping = new AbortController();
 
   constructor(opts: RelayV2MailboxServerOptions) {
     this.opts = opts;
     this.now = opts.now ?? Date.now;
+    this.mailboxRateLimiter = opts.rateLimiter ?? new RateLimiter({ limit: 1_200, windowMs: 60_000, lruCap: 2048 }, this.now);
   }
 
   shutdown(): void {
@@ -188,7 +194,7 @@ export class RelayV2MailboxServer {
       peerPort,
       localInterfaceIps: this.opts.localInterfaceIps,
       resolveTailnetIdentity: this.opts.resolveTailnetIdentity,
-      rateLimiter: this.opts.rateLimiter,
+      rateLimiter: this.mailboxRateLimiter,
       failedAuthLimiter: this.opts.failedAuthLimiter,
       requiredRole: 'peer',
       now: this.now,
@@ -261,6 +267,12 @@ export class RelayV2MailboxServer {
       });
     }
     const inReplyTo = inReplyRaw ?? replyToAlias ?? null;
+    if (op === 'send' && inReplyTo !== null) {
+      const replyAuthz = authorizeRelayV2Grant(auth.grant, { surface: 'mailbox', scope: 'mailbox:reply' }, this.now());
+      if (!replyAuthz.allowed) {
+        return jsonResp(replyAuthz.status, { error: replyAuthz.reason, code: replyAuthz.reason });
+      }
+    }
 
     try {
       const result = sendMailboxMessage(this.opts.store, {
@@ -346,12 +358,22 @@ export class RelayV2MailboxServer {
     if (waitMs > 0) serverRef?.timeout(req, 0);
 
     const deadlineMs = this.now() + waitMs;
-    const dataVersionPollMs = Math.max(50, this.opts.dataVersionPollMs ?? RELAY_V2_DEFAULT_DATA_VERSION_POLL_MS);
+    const dataVersionPollMs = Math.max(50, Math.min(this.opts.dataVersionPollMs ?? RELAY_V2_DEFAULT_DATA_VERSION_POLL_MS, 250));
     const combinedSignal = AbortSignal.any([req.signal, this.stopping.signal]);
 
     try {
       while (true) {
         const nowMs = this.now();
+        if (combinedSignal.aborted) {
+          return jsonResp(200, {
+            ok: true,
+            server_time: new Date(nowMs).toISOString(),
+            messages: [],
+            next_after_seq: afterSeq,
+            highest_acked_seq: 0,
+            has_more: false,
+          });
+        }
         if (!isGrantActive(this.opts.store, auth.grant.grant_id, nowMs)) {
           return jsonResp(401, { error: 'unauthorized', code: 'unauthorized' });
         }
@@ -591,6 +613,8 @@ export class RelayV2MailboxServer {
     const pubsub = this.opts.pubsub;
     const tracker = this.opts.sseTracker;
     const nowFn = this.now;
+    const mailboxPollMs = Math.max(25, Math.min(limits.dataVersionPollMs, 250));
+    let pullWake: (() => void) | null = null;
 
     return new ReadableStream<Uint8Array>(
       {
@@ -598,6 +622,7 @@ export class RelayV2MailboxServer {
           let closed = false;
           let cursorSeq = initialAfterSeq;
           let lastKeepaliveAt = nowFn();
+          let backpressureSince: number | null = null;
           let wakeResolve: (() => void) | null = null;
           let unsubPrincipal = () => {};
           let unsubGrant = () => {};
@@ -607,10 +632,26 @@ export class RelayV2MailboxServer {
             wakeResolve = null;
             r?.();
           };
+          pullWake = triggerWake;
+
+          const sleepOrWake = (ms: number): Promise<void> =>
+            new Promise<void>((resolve) => {
+              let settled = false;
+              const done = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(t);
+                if (wakeResolve === done) wakeResolve = null;
+                resolve();
+              };
+              wakeResolve = done;
+              const t = setTimeout(done, ms);
+            });
 
           const closeClean = () => {
             if (closed) return;
             closed = true;
+            pullWake = null;
             unsubPrincipal();
             unsubGrant();
             combinedSignal.removeEventListener('abort', onAbort);
@@ -618,13 +659,43 @@ export class RelayV2MailboxServer {
             try { controller.close(); } catch { /* silent-read-ok */ }
           };
 
-          const enqueueFrame = (chunk: string): boolean => {
+          const waitForRoom = async (neededBytes: number): Promise<boolean> => {
+            while (!closed && !combinedSignal.aborted) {
+              const desired = controller.desiredSize;
+              if (desired === null) return false;
+              const bufferedBytes = Math.max(0, limits.maxBufferedBytes - desired);
+              if (
+                bufferedBytes + neededBytes <= limits.maxBufferedBytes ||
+                (bufferedBytes === 0 && neededBytes <= limits.maxBufferedBytes)
+              ) {
+                backpressureSince = null;
+                return true;
+              }
+              if (neededBytes > limits.maxBufferedBytes) {
+                closeClean();
+                return false;
+              }
+              const now = nowFn();
+              if (backpressureSince === null) backpressureSince = now;
+              const stalledFor = now - backpressureSince;
+              if (stalledFor >= limits.stallTimeoutMs) {
+                closeClean();
+                return false;
+              }
+              await sleepOrWake(Math.max(10, Math.min(250, limits.stallTimeoutMs - stalledFor)));
+              if (!isGrantActive(store, grant.grant_id, nowFn())) {
+                closeClean();
+                return false;
+              }
+            }
+            return false;
+          };
+
+          const enqueueFrame = async (chunk: string): Promise<boolean> => {
             if (closed) return false;
             const bytes = encoder.encode(chunk);
-            if (controller.desiredSize !== null && controller.desiredSize < -limits.maxBufferedBytes) {
-              closeClean();
-              return false;
-            }
+            if (!(await waitForRoom(bytes.byteLength))) return false;
+            if (closed) return false;
             try {
               controller.enqueue(bytes);
               return true;
@@ -648,7 +719,7 @@ export class RelayV2MailboxServer {
               while (!closed && !combinedSignal.aborted) {
                 const nowTick = nowFn();
                 if (!isGrantActive(store, grant.grant_id, nowTick)) {
-                  enqueueFrame(formatSseFrame({ event: 'revoked', data: { reason: 'grant_revoked' } }));
+                  await enqueueFrame(formatSseFrame({ event: 'revoked', data: { reason: 'grant_revoked' } }));
                   closeClean();
                   return;
                 }
@@ -658,7 +729,7 @@ export class RelayV2MailboxServer {
                 const currentSet = new Set(currentRoutes.map((r) => r.route_id));
                 for (const [origRouteId, origFrom] of initialRouteMap.entries()) {
                   if (!currentSet.has(origRouteId)) {
-                    enqueueFrame(
+                    await enqueueFrame(
                       formatSseFrame({
                         event: 'revoked',
                         data: { reason: 'route_revoked', route_id: origRouteId, from_principal_id: origFrom },
@@ -671,7 +742,7 @@ export class RelayV2MailboxServer {
 
                 if (!sentInitialFlush) {
                   sentInitialFlush = true;
-                  if (!enqueueFrame(':connected\n\n')) return;
+                  if (!(await enqueueFrame(':connected\n\n'))) return;
                 }
 
                 const items = readMailboxEventsForSse(store, {
@@ -686,44 +757,43 @@ export class RelayV2MailboxServer {
                   const frameData = {
                     ...formatMailboxMessageStatus(m),
                   };
-                  if (!enqueueFrame(formatSseFrame({ id: m.seq, event: 'mailbox.message', data: frameData }))) {
+                  if (!(await enqueueFrame(formatSseFrame({ id: m.seq, event: 'mailbox.message', data: frameData })))) {
                     return;
                   }
                   cursorSeq = m.seq;
                 }
-                if (items.length === 100) continue;
+                if (items.length === 100) {
+                  // Yield between backlog pages so Response returns and TCP backpressure can drain cleanly.
+                  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+                  continue;
+                }
 
                 const afterEmit = nowFn();
                 if (afterEmit - lastKeepaliveAt >= limits.keepaliveMs) {
-                  if (!enqueueFrame(':heartbeat\n\n')) return;
+                  if (!(await enqueueFrame(':heartbeat\n\n'))) return;
                   lastKeepaliveAt = afterEmit;
                 }
 
                 const waitStep = Math.max(
                   25,
-                  Math.min(limits.dataVersionPollMs, Math.max(25, limits.keepaliveMs - (nowFn() - lastKeepaliveAt))),
+                  Math.min(mailboxPollMs, Math.max(25, limits.keepaliveMs - (nowFn() - lastKeepaliveAt))),
                 );
-                await new Promise<void>((resolve) => {
-                  let settled = false;
-                  const done = () => {
-                    if (settled) return;
-                    settled = true;
-                    clearTimeout(t);
-                    if (wakeResolve === done) wakeResolve = null;
-                    resolve();
-                  };
-                  wakeResolve = done;
-                  const t = setTimeout(done, waitStep);
-                });
+                await sleepOrWake(waitStep);
               }
+            } catch { // silent-read-ok: terminate mailbox SSE cleanly on store close or transient read error
             } finally {
               closeClean();
             }
           };
           void pump();
         },
+        pull() {
+          pullWake?.();
+        },
         cancel() {
+          pullWake = null;
           streamAbort.abort();
+          tracker.release(grant.grant_id, streamAbort);
         },
       },
       new ByteLengthQueuingStrategy({ highWaterMark: limits.maxBufferedBytes }),

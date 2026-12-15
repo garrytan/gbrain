@@ -65,6 +65,7 @@ import {
   RELAY_V2_DEFAULT_GRANT_TTL_DAYS,
   RELAY_V2_DEFAULT_HOST,
   RELAY_V2_DEFAULT_PORT,
+  RELAY_V2_MAILBOX_MAX_RETENTION_SECONDS,
   type RelayV2IsolationLevel,
   type RelayV2RequireRoute,
   type RelayV2Role,
@@ -672,8 +673,9 @@ export async function prepareRelayV2ForCombinedServe(opts: {
   const expectedAudience = readFlagValue(opts.args, '--expected-audience');
   const requireE2ee = hasFlag(opts.args, '--require-e2ee');
   const mailboxRetentionHours = parseOptionalInt(readFlagValue(opts.args, '--mailbox-retention-hours'), '--mailbox-retention-hours');
-  if (mailboxRetentionHours !== undefined && (mailboxRetentionHours < 1 || mailboxRetentionHours > 8760)) {
-    throw new Error('--mailbox-retention-hours must be between 1 and 8760');
+  const maxMailboxRetentionHours = Math.floor(RELAY_V2_MAILBOX_MAX_RETENTION_SECONDS / 3600);
+  if (mailboxRetentionHours !== undefined && (mailboxRetentionHours < 1 || mailboxRetentionHours > maxMailboxRetentionHours)) {
+    throw new Error(`--mailbox-retention-hours must be between 1 and ${maxMailboxRetentionHours}`);
   }
   const useMockDriver = hasFlag(opts.args, '--mock-driver');
   const withLocalWorker = hasFlag(opts.args, '--with-local-worker');
@@ -854,8 +856,9 @@ export async function runRelayV2Serve(args: string[]): Promise<void> {
   const expectedAudience = readFlagValue(args, '--expected-audience');
   const requireE2ee = hasFlag(args, '--require-e2ee');
   const mailboxRetentionHours = parseOptionalInt(readFlagValue(args, '--mailbox-retention-hours'), '--mailbox-retention-hours');
-  if (mailboxRetentionHours !== undefined && (mailboxRetentionHours < 1 || mailboxRetentionHours > 8760)) {
-    throw new Error('--mailbox-retention-hours must be between 1 and 8760');
+  const maxMailboxRetentionHours = Math.floor(RELAY_V2_MAILBOX_MAX_RETENTION_SECONDS / 3600);
+  if (mailboxRetentionHours !== undefined && (mailboxRetentionHours < 1 || mailboxRetentionHours > maxMailboxRetentionHours)) {
+    throw new Error(`--mailbox-retention-hours must be between 1 and ${maxMailboxRetentionHours}`);
   }
   const tlsCertPath = readFlagValue(args, '--tls-cert');
   const tlsKeyPath = readFlagValue(args, '--tls-key');

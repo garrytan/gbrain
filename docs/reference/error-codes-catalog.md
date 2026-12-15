@@ -5647,7 +5647,7 @@ More: [docs/guides/google-connect.md#troubleshooting](../../docs/guides/google-c
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A Relay v2 peer mailbox e2ee_v1 payload failed envelope schema, AAD hash, or Ed25519 ephemeral-key signature verification; nothing was written. | Relay v2 verifies e2ee_v1 envelope integrity and sender identity binding at ingress without decrypting ciphertext. | Recompute the e2ee_v1 envelope over the exact thread_id, message_id, principal IDs, and pinned Ed25519 key. | agent | `repeat the read that failed` | 1 | no |
+| A Relay v2 peer mailbox e2ee_v1 payload failed envelope schema, AAD hash, or Ed25519 ephemeral-key signature verification; nothing was written. | Relay v2 verifies e2ee_v1 envelope integrity, AAD hash, and sender Ed25519 binding (when the grant carries an Ed25519 key) at ingress without decrypting ciphertext. | Recompute the e2ee_v1 envelope over the exact thread_id, message_id, principal IDs, and pinned Ed25519 key. | agent | `repeat the read that failed` | 1 | no |
 
 <a id="relay_mailbox_e2ee_required"></a>
 ### relay_mailbox_e2ee_required

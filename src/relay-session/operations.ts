@@ -1423,8 +1423,14 @@ function mapCaughtToolError(err: unknown): RelayV2ToolCallResult {
 }
 
 export async function executeRelayV2Tool(opts: ExecuteRelayV2ToolOpts): Promise<RelayV2ToolCallResult> {
-  if (opts.grant.role === 'worker') {
-    return errResult(403, 'forbidden', 'Worker grants cannot invoke Session Control MCP tools');
+  if (opts.grant.role === 'worker' || opts.grant.role === 'peer') {
+    return errResult(
+      403,
+      'forbidden',
+      opts.grant.role === 'peer'
+        ? 'Peer grants cannot invoke Session Control MCP tools'
+        : 'Worker grants cannot invoke Session Control MCP tools',
+    );
   }
   try {
     switch (opts.toolName) {

@@ -936,13 +936,17 @@ export async function deliverDueWebhooksOnce(
         }
       } catch { /* silent-read-ok */ }
     }
+    const safeMailboxMessageId =
+      item.mailbox_message_id && relayV2Sanitize(item.mailbox_message_id, sanOpts).ok
+        ? item.mailbox_message_id
+        : '[redacted]';
     const finalBodyStr = finalSan.ok
       ? String(finalSan.value)
       : JSON.stringify({
           type: preservedType,
           timestamp: new Date(nowFn()).toISOString(),
           data: item.mailbox_message_id
-            ? { message_id: item.mailbox_message_id, seq: item.event_seq, redacted: true }
+            ? { message_id: safeMailboxMessageId, seq: item.event_seq, redacted: true }
             : { session_id: item.session_id, seq: item.event_seq, redacted: true },
         });
     const finalBodyBuf = Buffer.from(finalBodyStr, 'utf8');

@@ -735,7 +735,29 @@ const ORDERED_MIGRATIONS: ReadonlyArray<{ version: number; run: (db: Database) =
  *  6. CAS UPDATE schema_version WHERE CAST(value AS INTEGER) < CURRENT_VERSION.
  *  7. Re-read and assert exact target schema_version.
  */
+function isRelayV2SchemaCurrentReadOnly(db: Database): boolean {
+  const hasMeta = withStmt(
+    db,
+    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relay_v2_meta' LIMIT 1",
+    (s) => s.get(),
+  );
+  if (!hasMeta) return false;
+  const row = withStmt(db, 'SELECT value FROM relay_v2_meta WHERE key = ?', (s) =>
+    s.get('schema_version'),
+  ) as { value?: string } | null;
+  if (row?.value !== String(RELAY_V2_SQLITE_SCHEMA_VERSION)) return false;
+  const coreTables = withStmt(
+    db,
+    "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name IN ('relay_v2_grants', 'relay_v2_mailbox_messages', 'relay_v2_webhook_deliveries')",
+    (s) => s.get(),
+  ) as { cnt?: number } | null;
+  return Number(coreTables?.cnt ?? 0) === 3;
+}
+
 export function applyRelayV2Schema(db: Database): void {
+  if (isRelayV2SchemaCurrentReadOnly(db)) {
+    return;
+  }
   // Disable FK enforcement only outside the transaction for safe SQLite 12-step
   // table rebuilds (PRAGMA foreign_keys is a no-op inside transactions); restored
   // unconditionally in finally and verified with PRAGMA foreign_key_check before COMMIT.

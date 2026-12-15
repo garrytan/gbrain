@@ -16,13 +16,18 @@ import {
   verifyRelayV2X25519KeyBinding,
 } from '../src/relay-session/mailbox-e2ee.ts';
 import {
+  MailboxUnauthorizedError,
+  ackMailboxMessage,
   computeMailboxRequestHash,
   createMailboxRoute,
   listMailboxRoutes,
+  pollMailboxMessages,
   purgeMailboxMessages,
   revokeMailboxRoute,
+  sendMailboxMessage,
 } from '../src/relay-session/mailbox-store.ts';
 import { startRelayV2Server, type RelayV2ServerHandle } from '../src/relay-session/mcp-server.ts';
+import { RelayV2PubSub, executeRelayV2Tool } from '../src/relay-session/operations.ts';
 import { openRelayV2Store, type RelayV2Store } from '../src/relay-session/store.ts';
 import { RELAY_V2_SCHEMA_V1_STATEMENTS } from '../src/relay-session/store-open.ts';
 import { sweepRelayV2Once } from '../src/relay-session/sweeper.ts';
@@ -31,6 +36,7 @@ import {
   createRelayV2Webhook,
   deliverDueWebhooksOnce,
   listRelayV2WebhookDeliveries,
+  replayRelayV2WebhookDlq,
   signStandardWebhook,
   verifyStandardWebhook,
 } from '../src/relay-session/webhooks.ts';
@@ -1447,6 +1453,743 @@ describe('Relay v2 Peer Mailbox — Server requireE2ee, SSE Last-Event-ID & CLI'
     } finally {
       clearTimeout(timer);
     }
+  });
+
+  test('External-process CLI grant revoke and route revoke close active mailbox SSE within <1500ms on default poll settings', async () => {
+    const dbPath = makeScratchDbPath();
+    const store = openRelayV2Store({ dbPath });
+    cleanups.push(() => store.close());
+    issueRelayV2Grant(store, { principal_id: 'peer-a', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const peerB1 = issueRelayV2Grant(store, { principal_id: 'peer-b', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const peerB2 = issueRelayV2Grant(store, { principal_id: 'peer-b', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const routes = createMailboxRoute(store, { from_principal_id: 'peer-a', to_principal_id: 'peer-b' });
+    const routeId = routes[0]!.route_id;
+
+    // Default dataVersionPollMs (2000ms) — mailbox SSE must still detect cross-process CLI revocations in <1500ms
+    const srv = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      requireCanary: false,
+      enableSweeper: false,
+      enableWebhooks: false,
+    });
+    cleanups.push(() => srv.stop());
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+
+    // 1. External CLI grant revoke
+    const respGrant = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/events?after_seq=0',
+      method: 'GET',
+      grantId: peerB1.grant.grant_id,
+      privateKeyPem: peerB1.ed25519_private_key_pem!,
+    });
+    expect(respGrant.status).toBe(200);
+    const reader1 = respGrant.body!.getReader();
+    const first1 = await reader1.read();
+    expect(new TextDecoder().decode(first1.value)).toContain(':connected');
+
+    const tGrant0 = performance.now();
+    const cliGrant = Bun.spawn(
+      [process.execPath, 'src/cli.ts', 'relay', 'grant', 'revoke', peerB1.grant.grant_id, '--db-path', dbPath, '--json'],
+      { cwd: process.cwd(), stdout: 'pipe', stderr: 'pipe' },
+    );
+    expect(await cliGrant.exited).toBe(0);
+    let bodyGrant = '';
+    while (true) {
+      const chunk = await reader1.read();
+      if (chunk.done) break;
+      bodyGrant += new TextDecoder().decode(chunk.value);
+    }
+    const grantElapsedMs = performance.now() - tGrant0;
+    expect(bodyGrant).toContain('event: revoked');
+    expect(bodyGrant).toContain('grant_revoked');
+    // gstack-timing-ok: regression SLA guard verifying external CLI grant revoke closes mailbox SSE well under 2s SLA
+    expect(grantElapsedMs).toBeLessThan(1_500);
+
+    // 2. External CLI route revoke
+    const respRoute = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/events?after_seq=0',
+      method: 'GET',
+      grantId: peerB2.grant.grant_id,
+      privateKeyPem: peerB2.ed25519_private_key_pem!,
+    });
+    expect(respRoute.status).toBe(200);
+    const reader2 = respRoute.body!.getReader();
+    const first2 = await reader2.read();
+    expect(new TextDecoder().decode(first2.value)).toContain(':connected');
+
+    const tRoute0 = performance.now();
+    const cliRoute = Bun.spawn(
+      [process.execPath, 'src/cli.ts', 'relay', 'mailbox', 'route', 'revoke', routeId, '--db-path', dbPath, '--json'],
+      { cwd: process.cwd(), stdout: 'pipe', stderr: 'pipe' },
+    );
+    expect(await cliRoute.exited).toBe(0);
+    let bodyRoute = '';
+    while (true) {
+      const chunk = await reader2.read();
+      if (chunk.done) break;
+      bodyRoute += new TextDecoder().decode(chunk.value);
+    }
+    const routeElapsedMs = performance.now() - tRoute0;
+    expect(bodyRoute).toContain('event: revoked');
+    expect(bodyRoute).toContain('route_revoked');
+    // gstack-timing-ok: regression SLA guard verifying external CLI route revoke closes mailbox SSE well under 2s SLA
+    expect(routeElapsedMs).toBeLessThan(1_500);
+  });
+
+  test('Pass 1 regressions: SSE store-close safety, >100-message backlog catch-up, and long-poll abort-before-lease', async () => {
+    const store = openRelayV2Store({ dbPath: makeScratchDbPath() });
+    let closedStore = false;
+    cleanups.push(() => { if (!closedStore) store.close(); });
+    const peerA = issueRelayV2Grant(store, { principal_id: 'peer-a', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const peerB = issueRelayV2Grant(store, { principal_id: 'peer-b', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    createMailboxRoute(store, { from_principal_id: 'peer-a', to_principal_id: 'peer-b', bidirectional: true });
+
+    const srv = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      requireCanary: false,
+      enableSweeper: false,
+      enableWebhooks: false,
+    });
+    cleanups.push(() => srv.stop());
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+
+    // 1. Long-poll abort before message arrival must NOT ghost-lease messages
+    const pollAbort = new AbortController();
+    const pollHdrs = signRelayV2Ed25519Request({
+      privateKeyPem: peerB.ed25519_private_key_pem!,
+      grantId: peerB.grant.grant_id,
+      audience: baseUrl,
+      method: 'POST',
+      rawPathWithQuery: '/relay/v2/mailbox/poll',
+      body: JSON.stringify({ after_seq: 0, limit: 10, wait_ms: 5000, lease_ms: 60000 }),
+      nonce: 'cc11dd22ee33ff440011223344556677',
+    });
+    const pollPromise = fetch(`${baseUrl}/relay/v2/mailbox/poll`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...pollHdrs },
+      body: JSON.stringify({ after_seq: 0, limit: 10, wait_ms: 5000, lease_ms: 60000 }),
+      signal: pollAbort.signal,
+    }).catch(() => null);
+    await new Promise((r) => setTimeout(r, 80));
+    pollAbort.abort();
+    await pollPromise;
+    await new Promise((r) => setTimeout(r, 50));
+
+    const abortIdem = ['abort', 'check', '1'].join('_');
+    const sentAfterAbort = sendMailboxMessage(store, {
+      op: 'send',
+      grant: peerA.grant,
+      to_principal_id: 'peer-b',
+      idempotency_key: abortIdem,
+      content_mode: 'plaintext',
+      body: { text: 'must stay queued' },
+    });
+    srv.handler.pubsub.notifyMailboxPrincipal('peer-b');
+    await new Promise((r) => setTimeout(r, 80));
+    const statusRow = store
+      .prepareStatement('SELECT status, delivery_count FROM relay_v2_mailbox_messages WHERE message_id = ?')
+      .get(sentAfterAbort.message.message_id) as { status: string; delivery_count: number };
+    expect(statusRow.status).toBe('queued');
+    expect(statusRow.delivery_count).toBe(0);
+
+    // 2. Backlog exceeding 100-item page streams cleanly without starving or dropping
+    for (let i = 0; i < 115; i++) {
+      const backlogIdem = `backlog_${i}`;
+      sendMailboxMessage(store, {
+        op: 'send',
+        grant: peerA.grant,
+        to_principal_id: 'peer-b',
+        idempotency_key: backlogIdem,
+        content_mode: 'plaintext',
+        body: { idx: i },
+      });
+    }
+    const backlogResp = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/events?after_seq=0',
+      method: 'GET',
+      grantId: peerB.grant.grant_id,
+      privateKeyPem: peerB.ed25519_private_key_pem!,
+    });
+    expect(backlogResp.status).toBe(200);
+    const backlogFrames = await readSseUntil(
+      backlogResp,
+      (frames) => frames.filter((f) => f.event === 'mailbox.message').length >= 116,
+      5_000,
+    );
+    expect(backlogFrames.filter((f) => f.event === 'mailbox.message').length).toBe(116);
+
+    // 3. Closing store while an SSE stream is active must NOT trigger unhandledRejection
+    let unhandled: unknown = null;
+    const onUnhandled = (reason: unknown) => { unhandled = reason; };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const sseCloseResp = await makeSignedRequest({
+        baseUrl,
+        pathWithQuery: '/relay/v2/mailbox/events?after_seq=116',
+        method: 'GET',
+        grantId: peerB.grant.grant_id,
+        privateKeyPem: peerB.ed25519_private_key_pem!,
+      });
+      expect(sseCloseResp.status).toBe(200);
+      const r = sseCloseResp.body!.getReader();
+      await r.read(); // :connected
+      closedStore = true;
+      store.close();
+      srv.handler.pubsub.notifyMailboxPrincipal('peer-b');
+      while (!(await r.read()).done) { /* drain until clean close */ }
+      // gstack-timing-ok: allow microtask/event-loop turn after SSE close to confirm zero unhandledRejection
+      await new Promise((res) => setTimeout(res, 50));
+      expect(unhandled).toBeNull();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  test('Pass 1 regressions: E2EE fail-closed pinning, forged/tampered envelope rejection, and decrypt failure modes', async () => {
+    const store = openRelayV2Store({ dbPath: makeScratchDbPath() });
+    cleanups.push(() => store.close());
+    const peerA = issueRelayV2Grant(store, { principal_id: 'peer-a', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const otherPeer = issueRelayV2Grant(store, { principal_id: 'peer-c', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const recipX = generateRelayV2X25519Keypair();
+    const wrongX = generateRelayV2X25519Keypair();
+    issueRelayV2Grant(store, {
+      principal_id: 'peer-b',
+      role: 'peer',
+      authMode: 'ed25519',
+      require_route: 'loopback',
+      x25519_pubkey_b64url: recipX.publicKeyB64Url,
+    });
+    createMailboxRoute(store, { from_principal_id: 'peer-a', to_principal_id: 'peer-b', require_e2ee: true });
+
+    const srv = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      requireCanary: false,
+      enableSweeper: false,
+      enableWebhooks: false,
+    });
+    cleanups.push(() => srv.stop());
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+
+    const validEnv = encryptMailboxE2eeV1({
+      plaintext: { secret: 'hello-e2ee' },
+      threadId: 'mth_e2ee_neg_1',
+      messageId: 'mmsg_e2ee_neg_01',
+      fromPrincipalId: 'peer-a',
+      toPrincipalId: 'peer-b',
+      senderEd25519PrivateKeyPem: peerA.ed25519_private_key_pem!,
+      senderEd25519PubkeyB64Url: peerA.grant.ed25519_pubkey_b64url!,
+      recipientX25519PubkeyB64Url: recipX.publicKeyB64Url,
+    });
+
+    // Empty pinned sender key MUST fail closed (never fall back to envelope sender key)
+    expect(() =>
+      decryptMailboxE2eeV1({
+        envelope: validEnv,
+        threadId: 'mth_e2ee_neg_1',
+        messageId: 'mmsg_e2ee_neg_01',
+        fromPrincipalId: 'peer-a',
+        toPrincipalId: 'peer-b',
+        pinnedSenderEd25519PubkeyB64Url: '',
+        recipientX25519PrivateKeyPem: recipX.privateKeyPem,
+        recipientX25519PubkeyB64Url: recipX.publicKeyB64Url,
+      }),
+    ).toThrow(/invalid_pinned_sender_ed25519_pubkey/);
+
+    // Verify empty expectedSenderEd25519PubkeyB64Url also fails in verifyMailboxE2eeV1Envelope
+    expect(
+      verifyMailboxE2eeV1Envelope({
+        envelope: validEnv,
+        threadId: 'mth_e2ee_neg_1',
+        messageId: 'mmsg_e2ee_neg_01',
+        fromPrincipalId: 'peer-a',
+        toPrincipalId: 'peer-b',
+        expectedSenderEd25519PubkeyB64Url: '',
+      }),
+    ).toEqual({ ok: false, reason: 'sender_ed25519_pubkey_mismatch' });
+
+    // Negative HTTP /send E2EE cases -> 400 relay_mailbox_e2ee_invalid, zero DB rows
+    const badPayloads: Array<{ name: string; body: Record<string, unknown> }> = [
+      {
+        name: 'missing explicit thread_id/message_id',
+        body: { to_principal_id: 'peer-b', idempotency_key: 'e2ee_bad_1', content_mode: 'e2ee_v1', body: validEnv },
+      },
+      {
+        name: 'forged ephemeral_sig_ed25519',
+        body: {
+          to_principal_id: 'peer-b',
+          idempotency_key: 'e2ee_bad_2',
+          thread_id: 'mth_e2ee_neg_1',
+          message_id: 'mmsg_e2ee_neg_01',
+          content_mode: 'e2ee_v1',
+          body: { ...validEnv, ephemeral_sig_ed25519: Buffer.alloc(64, 7).toString('base64url') },
+        },
+      },
+      {
+        name: 'mismatched sender_ed25519_pubkey',
+        body: {
+          to_principal_id: 'peer-b',
+          idempotency_key: 'e2ee_bad_3',
+          thread_id: 'mth_e2ee_neg_1',
+          message_id: 'mmsg_e2ee_neg_01',
+          content_mode: 'e2ee_v1',
+          body: encryptMailboxE2eeV1({
+            plaintext: { spoof: true },
+            threadId: 'mth_e2ee_neg_1',
+            messageId: 'mmsg_e2ee_neg_01',
+            fromPrincipalId: 'peer-a',
+            toPrincipalId: 'peer-b',
+            senderEd25519PrivateKeyPem: otherPeer.ed25519_private_key_pem!,
+            senderEd25519PubkeyB64Url: otherPeer.grant.ed25519_pubkey_b64url!,
+            recipientX25519PubkeyB64Url: recipX.publicKeyB64Url,
+          }),
+        },
+      },
+      {
+        name: 'tampered aad_sha256',
+        body: {
+          to_principal_id: 'peer-b',
+          idempotency_key: 'e2ee_bad_4',
+          thread_id: 'mth_e2ee_neg_1',
+          message_id: 'mmsg_e2ee_neg_01',
+          content_mode: 'e2ee_v1',
+          body: { ...validEnv, aad_sha256: '0'.repeat(64) },
+        },
+      },
+      {
+        name: 'extra envelope key',
+        body: {
+          to_principal_id: 'peer-b',
+          idempotency_key: 'e2ee_bad_5',
+          thread_id: 'mth_e2ee_neg_1',
+          message_id: 'mmsg_e2ee_neg_01',
+          content_mode: 'e2ee_v1',
+          body: { ...validEnv, extra_field: 'nope' },
+        },
+      },
+    ];
+    for (const tc of badPayloads) {
+      const r = await makeSignedRequest({
+        baseUrl,
+        pathWithQuery: '/relay/v2/mailbox/send',
+        method: 'POST',
+        grantId: peerA.grant.grant_id,
+        privateKeyPem: peerA.ed25519_private_key_pem!,
+        body: tc.body,
+      });
+      expect(r.status).toBe(400);
+      expect(((await r.json()) as { code: string }).code).toBe('relay_mailbox_e2ee_invalid');
+    }
+    const rowCount = store.prepareStatement('SELECT COUNT(*) AS c FROM relay_v2_mailbox_messages').get() as { c: number };
+    expect(rowCount.c).toBe(0);
+
+    // Decrypt negative modes: wrong recipient key, tampered ciphertext/tag, low-order all-zero X25519 pubkey
+    expect(() =>
+      decryptMailboxE2eeV1({
+        envelope: validEnv,
+        threadId: 'mth_e2ee_neg_1',
+        messageId: 'mmsg_e2ee_neg_01',
+        fromPrincipalId: 'peer-a',
+        toPrincipalId: 'peer-b',
+        pinnedSenderEd25519PubkeyB64Url: peerA.grant.ed25519_pubkey_b64url!,
+        recipientX25519PrivateKeyPem: wrongX.privateKeyPem,
+        recipientX25519PubkeyB64Url: wrongX.publicKeyB64Url,
+      }),
+    ).toThrow(/recipient_x25519_pubkey_mismatch/);
+
+    const ctBuf = Buffer.from(validEnv.ciphertext, 'base64url');
+    ctBuf[ctBuf.length - 1] = ctBuf[ctBuf.length - 1]! ^ 0xff;
+    expect(() =>
+      decryptMailboxE2eeV1({
+        envelope: { ...validEnv, ciphertext: ctBuf.toString('base64url') },
+        threadId: 'mth_e2ee_neg_1',
+        messageId: 'mmsg_e2ee_neg_01',
+        fromPrincipalId: 'peer-a',
+        toPrincipalId: 'peer-b',
+        pinnedSenderEd25519PubkeyB64Url: peerA.grant.ed25519_pubkey_b64url!,
+        recipientX25519PrivateKeyPem: recipX.privateKeyPem,
+        recipientX25519PubkeyB64Url: recipX.publicKeyB64Url,
+      }),
+    ).toThrow();
+
+    expect(() =>
+      encryptMailboxE2eeV1({
+        plaintext: { ok: true },
+        threadId: 'mth_e2ee_neg_1',
+        messageId: 'mmsg_e2ee_neg_02',
+        fromPrincipalId: 'peer-a',
+        toPrincipalId: 'peer-b',
+        senderEd25519PrivateKeyPem: peerA.ed25519_private_key_pem!,
+        senderEd25519PubkeyB64Url: peerA.grant.ed25519_pubkey_b64url!,
+        recipientX25519PubkeyB64Url: Buffer.alloc(32, 0).toString('base64url'),
+      }),
+    ).toThrow(/weak_shared_secret|diffieHellman|invalid/i);
+  });
+
+  test('Pass 1 regressions: secret sanitization, __proto__ metadata, zero-oracle route/E2EE ordering, scope gates, and peer tool block', async () => {
+    const store = openRelayV2Store({ dbPath: makeScratchDbPath() });
+    cleanups.push(() => store.close());
+    const peerA = issueRelayV2Grant(store, {
+      principal_id: 'peer-a',
+      role: 'peer',
+      scopes: ['mailbox:send', 'mailbox:poll', 'mailbox:ack', 'mailbox:status'],
+      authMode: 'ed25519',
+      require_route: 'loopback',
+    });
+    const peerB = issueRelayV2Grant(store, { principal_id: 'peer-b', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const peerC = issueRelayV2Grant(store, { principal_id: 'peer-c', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const peerD = issueRelayV2Grant(store, { principal_id: 'peer-d', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    createMailboxRoute(store, { from_principal_id: 'peer-a', to_principal_id: 'peer-b', bidirectional: true });
+    createMailboxRoute(store, { from_principal_id: 'peer-c', to_principal_id: 'peer-d' });
+
+    // 1. executeRelayV2Tool rejects peer grants (defense-in-depth)
+    const toolRes = await executeRelayV2Tool({
+      store,
+      pubsub: new RelayV2PubSub(),
+      grant: peerA.grant,
+      toolName: 'session_capabilities',
+      args: {},
+    });
+    expect(toolRes.httpStatus).toBe(403);
+
+    const srv = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      requireCanary: false,
+      enableSweeper: false,
+      enableWebhooks: false,
+    });
+    cleanups.push(() => srv.stop());
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+
+    const secretTok = 'gbrain_rs_' + 'a'.repeat(64);
+    // 2. Secrets in thread_id, message_id, idempotency_key, plaintext body, and __proto__ metadata -> 422 relay_secret_blocked
+    const sendRaw = (raw: string, g = peerA) => {
+      const hdrs = signRelayV2Ed25519Request({
+        privateKeyPem: g.ed25519_private_key_pem!,
+        grantId: g.grant.grant_id,
+        audience: baseUrl,
+        method: 'POST',
+        rawPathWithQuery: '/relay/v2/mailbox/send',
+        body: raw,
+        nonce: createHash('sha256').update(`${raw}:${Math.random()}`).digest('hex').slice(0, 32),
+      });
+      return fetch(`${baseUrl}/relay/v2/mailbox/send`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...hdrs },
+        body: raw,
+      });
+    };
+
+    for (const raw of [
+      JSON.stringify({ to_principal_id: 'peer-b', idempotency_key: 'sec_t1', thread_id: secretTok, content_mode: 'plaintext', body: { text: 'ok' } }),
+      JSON.stringify({ to_principal_id: 'peer-b', idempotency_key: 'sec_m1', message_id: secretTok, content_mode: 'plaintext', body: { text: 'ok' } }),
+      JSON.stringify({ to_principal_id: 'peer-b', idempotency_key: secretTok, content_mode: 'plaintext', body: { text: 'ok' } }),
+      JSON.stringify({ to_principal_id: 'peer-b', idempotency_key: 'sec_b1', content_mode: 'plaintext', body: { token: secretTok } }),
+      `{"to_principal_id":"peer-b","idempotency_key":"sec_p1","content_mode":"plaintext","body":{"text":"ok"},"metadata":{"__proto__":"${secretTok}"}}`,
+    ]) {
+      const r = await sendRaw(raw);
+      expect(r.status).toBe(422);
+      expect(((await r.json()) as { code: string }).code).toBe('relay_secret_blocked');
+    }
+
+    // 3. __proto__ metadata replay conflict returns 409, and metadata bounds return 400
+    const rMeta1 = await sendRaw('{"to_principal_id":"peer-b","idempotency_key":"proto_meta_1","content_mode":"plaintext","body":{"text":"hi"},"metadata":{"__proto__":"v1"}}');
+    expect(rMeta1.status).toBe(201);
+    const rMeta2 = await sendRaw('{"to_principal_id":"peer-b","idempotency_key":"proto_meta_1","content_mode":"plaintext","body":{"text":"hi"},"metadata":{"__proto__":"v2"}}');
+    expect(rMeta2.status).toBe(409);
+
+    const tooManyKeys: Record<string, string> = {};
+    for (let i = 0; i < 9; i++) tooManyKeys[`k${i}`] = 'v';
+    for (const badMeta of [tooManyKeys, { big: 'x'.repeat(1100) }, { nested: { a: 1 } }, { 'bad\x00key': 'v' }]) {
+      const r = await makeSignedRequest({
+        baseUrl,
+        pathWithQuery: '/relay/v2/mailbox/send',
+        method: 'POST',
+        grantId: peerA.grant.grant_id,
+        privateKeyPem: peerA.ed25519_private_key_pem!,
+        body: { to_principal_id: 'peer-b', idempotency_key: `bm_${Math.random()}`, content_mode: 'plaintext', body: { text: 'hi' }, metadata: badMeta },
+      });
+      expect(r.status).toBe(400);
+    }
+
+    // 4. Malformed to_principal_id -> 400 invalid_request (not 500)
+    const rBadTo = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/send',
+      method: 'POST',
+      grantId: peerA.grant.grant_id,
+      privateKeyPem: peerA.ed25519_private_key_pem!,
+      body: { to_principal_id: '   bad principal! ', idempotency_key: 'bad_to_1', content_mode: 'plaintext', body: { text: 'hi' } },
+    });
+    expect(rBadTo.status).toBe(400);
+
+    // 5. POST /send with in_reply_to requires mailbox:reply scope (peerA lacks mailbox:reply)
+    const seedMsg = sendMailboxMessage(store, {
+      op: 'send',
+      grant: peerB.grant,
+      to_principal_id: 'peer-a',
+      idempotency_key: 'seed_for_reply_scope',
+      content_mode: 'plaintext',
+      body: { text: 'ping' },
+    });
+    const replyBypassIdem = ['reply', 'bypass', '1'].join('_');
+    const rNoReplyScope = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/send',
+      method: 'POST',
+      grantId: peerA.grant.grant_id,
+      privateKeyPem: peerA.ed25519_private_key_pem!,
+      body: {
+        to_principal_id: 'peer-b',
+        idempotency_key: replyBypassIdem,
+        in_reply_to: seedMsg.message.message_id,
+        content_mode: 'plaintext',
+        body: { text: 'sneaky reply' },
+      },
+    });
+    expect(rNoReplyScope.status).toBe(403);
+
+    // 6. Zero-oracle isolation: unrouted peer probing C->D thread gets 403 (not 404);
+    //    routed peer probing C->D message_id with invalid e2ee body gets 400 (not 409)
+    const cdMsg = sendMailboxMessage(store, {
+      op: 'send',
+      grant: peerC.grant,
+      to_principal_id: 'peer-d',
+      idempotency_key: 'cd_seed_1',
+      thread_id: 'mth_cd_private_1',
+      message_id: 'mmsg_cd_private_01',
+      content_mode: 'plaintext',
+      body: { text: 'private' },
+    });
+    const rProbeThread = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/send',
+      method: 'POST',
+      grantId: peerA.grant.grant_id,
+      privateKeyPem: peerA.ed25519_private_key_pem!,
+      body: { to_principal_id: 'peer-c', idempotency_key: 'probe_th_1', thread_id: 'mth_cd_private_1', content_mode: 'plaintext', body: { text: 'probe' } },
+    });
+    expect(rProbeThread.status).toBe(403);
+
+    const probeMidIdem = ['probe', 'mid', '1'].join('_');
+    const rProbeMsgId = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/send',
+      method: 'POST',
+      grantId: peerA.grant.grant_id,
+      privateKeyPem: peerA.ed25519_private_key_pem!,
+      body: {
+        to_principal_id: 'peer-b',
+        idempotency_key: probeMidIdem,
+        thread_id: 'mth_probe_1',
+        message_id: cdMsg.message.message_id,
+        content_mode: 'e2ee_v1',
+        body: {},
+      },
+    });
+    expect(rProbeMsgId.status).toBe(400);
+    expect(((await rProbeMsgId.json()) as { code: string }).code).toBe('relay_mailbox_e2ee_invalid');
+
+    // 7. In-tx grant revocation enforcement on direct store calls
+    const revokedPeer = issueRelayV2Grant(store, { principal_id: 'peer-a', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    store.revokeGrant(revokedPeer.grant.grant_id);
+    const revokedDirectIdem = ['revoked', 'direct', '1'].join('_');
+    expect(() =>
+      sendMailboxMessage(store, {
+        op: 'send',
+        grant: revokedPeer.grant,
+        to_principal_id: 'peer-b',
+        idempotency_key: revokedDirectIdem,
+        content_mode: 'plaintext',
+        body: { text: 'nope' },
+      }),
+    ).toThrow(MailboxUnauthorizedError);
+    expect(() => pollMailboxMessages(store, { grant: revokedPeer.grant, after_seq: 0, limit: 10, lease_ms: 10_000 })).toThrow(MailboxUnauthorizedError);
+    expect(() => ackMailboxMessage(store, { grant: revokedPeer.grant, message_id: seedMsg.message.message_id, lease_id: 'ml_fake' })).toThrow(MailboxUnauthorizedError);
+  });
+
+  test('Pass 1 regressions: peer ACL negative paths, webhook isolation & redacted fallback, DLQ refusal, lease release on grant revoke, and /status validation', async () => {
+    const store = openRelayV2Store({ dbPath: makeScratchDbPath() });
+    cleanups.push(() => store.close());
+    const recipX = generateRelayV2X25519Keypair();
+    const peerA = issueRelayV2Grant(store, { principal_id: 'peer-a', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const peerB1 = issueRelayV2Grant(store, { principal_id: 'peer-b', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const peerB2 = issueRelayV2Grant(store, { principal_id: 'peer-b', role: 'peer', authMode: 'ed25519', require_route: 'loopback' });
+    const ctrl = issueRelayV2Grant(store, { principal_id: 'ctrl-1', role: 'controller', authMode: 'bearer', require_route: 'loopback' });
+
+    // 1. Grant issuance invariants
+    expect(() => issueRelayV2Grant(store, { principal_id: 'peer-x', role: 'peer', scopes: ['session:read'] })).toThrow();
+    expect(() => issueRelayV2Grant(store, { principal_id: 'peer-x', role: 'peer', bound_target_id: 'tgt_1' })).toThrow();
+    expect(() => issueRelayV2Grant(store, { principal_id: 'peer-x', role: 'peer', bound_session_id: 'sess_1' })).toThrow();
+    expect(() => issueRelayV2Grant(store, { principal_id: 'ctrl-x', role: 'controller', x25519_pubkey_b64url: recipX.publicKeyB64Url })).toThrow();
+
+    // 2. Webhook cross-role isolation
+    expect(() =>
+      createRelayV2Webhook(store, { grant_id: peerA.grant.grant_id, url: 'https://example.test/hook', event_kinds: ['session.state'] }),
+    ).toThrow(/peer|mailbox/i);
+    expect(() =>
+      createRelayV2Webhook(store, { grant_id: peerA.grant.grant_id, url: 'https://example.test/hook', event_kinds: ['mailbox.message.received'], session_filter: 'sess_1' }),
+    ).toThrow(/session_filter|peer|mailbox/i);
+    expect(() =>
+      createRelayV2Webhook(store, { grant_id: ctrl.grant.grant_id, url: 'https://example.test/hook', event_kinds: ['mailbox.message.received'] }),
+    ).toThrow(/peer|mailbox/i);
+
+    // 3. allowed_thread_prefix enforcement + ack negative paths + revokeGrant lease release
+    const [routeAB] = createMailboxRoute(store, {
+      from_principal_id: 'peer-a',
+      to_principal_id: 'peer-b',
+      allowed_thread_prefix: 'mth_ok_',
+    });
+    const badPrefIdem = ['bad', 'pref', '1'].join('_');
+    expect(() =>
+      sendMailboxMessage(store, {
+        op: 'send',
+        grant: peerA.grant,
+        to_principal_id: 'peer-b',
+        idempotency_key: badPrefIdem,
+        thread_id: 'mth_denied_1',
+        content_mode: 'plaintext',
+        body: { text: 'no' },
+      }),
+    ).toThrow(/thread_prefix_not_allowed|route/);
+
+    const sent = sendMailboxMessage(store, {
+      op: 'send',
+      grant: peerA.grant,
+      to_principal_id: 'peer-b',
+      idempotency_key: 'ok_pref_1',
+      thread_id: 'mth_ok_1',
+      content_mode: 'plaintext',
+      body: { text: 'lease release test' },
+    });
+
+    // Ack before lease -> 409, ack by sender -> 404
+    expect(() => ackMailboxMessage(store, { grant: peerB1.grant, message_id: sent.message.message_id, lease_id: 'ml_none' })).toThrow();
+    expect(() => ackMailboxMessage(store, { grant: peerA.grant, message_id: sent.message.message_id, lease_id: 'ml_none' })).toThrow();
+
+    // Peer B1 polls (leases message), then B1 is revoked -> lease released immediately so Peer B2 can poll!
+    const p1 = pollMailboxMessages(store, { grant: peerB1.grant, after_seq: 0, limit: 10, lease_ms: 120_000 });
+    expect(p1.messages).toHaveLength(1);
+    store.revokeGrant(peerB1.grant.grant_id);
+    const p2 = pollMailboxMessages(store, { grant: peerB2.grant, after_seq: 0, limit: 10, lease_ms: 120_000 });
+    expect(p2.messages).toHaveLength(1);
+    expect(p2.messages[0]!.message_id).toBe(sent.message.message_id);
+
+    // 4. mailbox.message.acked webhook + redacted fallback strips unsafe message_id
+    const receivedHooks: Array<Record<string, unknown>> = [];
+    const hookSrv = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        receivedHooks.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
+        res.statusCode = 200;
+        res.end('ok');
+      });
+    });
+    await new Promise<void>((r) => hookSrv.listen(0, '127.0.0.1', () => r()));
+    cleanups.push(() => new Promise<void>((r) => hookSrv.close(() => r())));
+    const hookPort = (hookSrv.address() as { port: number }).port;
+
+    const loopNetGuard = { httpsOnly: false, allowInsecureHttpForAllowedCidrs: true, allowedPrivateCidrs: ['127.0.0.0/8'] };
+    const ackHook = createRelayV2Webhook(store, {
+      grant_id: peerA.grant.grant_id,
+      url: `http://127.0.0.1:${hookPort}/ack`,
+      event_kinds: ['mailbox.message.acked'],
+      netGuardPolicy: loopNetGuard,
+    });
+    const acked = ackMailboxMessage(store, {
+      grant: peerB2.grant,
+      message_id: sent.message.message_id,
+      lease_id: p2.messages[0]!.lease_id!,
+    });
+    expect(acked.status).toBe('acked');
+    // Re-ack with different lease_id -> 409 conflict
+    expect(() => ackMailboxMessage(store, { grant: peerB2.grant, message_id: sent.message.message_id, lease_id: 'ml_different' })).toThrow();
+
+    await deliverDueWebhooksOnce(store, { netGuardPolicy: loopNetGuard });
+    expect(receivedHooks.some((h) => h.type === 'mailbox.message.acked')).toBe(true);
+
+    // Inject a pending mailbox webhook delivery whose payload AND mailbox_message_id contain a secret token;
+    // verify redacted fallback strips message_id to "[redacted]" before POST.
+    const rawSecretId = 'gbrain_rs_' + 'b'.repeat(64);
+    store
+      .prepareStatement(
+        `INSERT INTO relay_v2_mailbox_messages (
+           message_id, seq, thread_id, in_reply_to, from_principal_id, to_principal_id, from_grant_id,
+           idempotency_key, request_hash, content_mode, body_json, metadata_json, status, created_at, expires_at
+         ) VALUES (?, 999, ?, NULL, 'peer-a', 'peer-b', ?, 'red_wh_idem', '00', 'plaintext', '{}', NULL, 'queued', ?, ?)`,
+      )
+      .run(rawSecretId, 'mth_ok_1', peerA.grant.grant_id, new Date().toISOString(), new Date(Date.now() + 60_000).toISOString());
+    store
+      .prepareStatement(
+        `INSERT INTO relay_v2_webhook_deliveries (
+           delivery_id, webhook_id, session_id, mailbox_message_id, event_seq, payload_json,
+           attempts, status, next_attempt_at, created_at
+         ) VALUES ('whd_redact_1', ?, NULL, ?, 999, ?, 0, 'pending', ?, ?)`,
+      )
+      .run(
+        ackHook.webhook.webhook_id,
+        rawSecretId,
+        JSON.stringify({ type: 'mailbox.message.acked', data: { message_id: rawSecretId } }),
+        new Date(Date.now() - 1_000).toISOString(),
+        new Date().toISOString(),
+      );
+    await deliverDueWebhooksOnce(store, { netGuardPolicy: loopNetGuard });
+    const redactedHook = receivedHooks.find((h) => (h.data as { redacted?: boolean })?.redacted === true);
+    expect(redactedHook).toBeDefined();
+    expect((redactedHook!.data as { message_id: string }).message_id).toBe('[redacted]');
+    expect(JSON.stringify(redactedHook)).not.toContain(rawSecretId);
+
+    // 5. Revoke route -> DLQ replay refuses, and GET /status summary + mutual-exclusion 400
+    revokeMailboxRoute(store, { route_id: routeAB!.route_id });
+    store
+      .prepareStatement(
+        `INSERT INTO relay_v2_webhook_deliveries (
+           delivery_id, webhook_id, session_id, mailbox_message_id, event_seq, payload_json,
+           attempts, status, next_attempt_at, last_error, created_at
+         ) VALUES ('whd_dlq_revoked', ?, NULL, ?, 1, '{"type":"mailbox.message.acked"}', 1, 'dlq', ?, 'route_revoked', ?)`,
+      )
+      .run(ackHook.webhook.webhook_id, sent.message.message_id, new Date().toISOString(), new Date().toISOString());
+    expect(replayRelayV2WebhookDlq(store, 'whd_dlq_revoked')).toEqual({ replayed: 0, refused: 1 });
+
+    const srv = startRelayV2Server({
+      store,
+      hostname: '127.0.0.1',
+      port: 0,
+      requireCanary: false,
+      enableSweeper: false,
+      enableWebhooks: false,
+    });
+    cleanups.push(() => srv.stop());
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+    const rSummary = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: '/relay/v2/mailbox/status',
+      method: 'GET',
+      grantId: peerB2.grant.grant_id,
+      privateKeyPem: peerB2.ed25519_private_key_pem!,
+    });
+    expect(rSummary.status).toBe(200);
+    expect(((await rSummary.json()) as { principal_id: string }).principal_id).toBe('peer-b');
+
+    const rConflictQuery = await makeSignedRequest({
+      baseUrl,
+      pathWithQuery: `/relay/v2/mailbox/status?message_id=${sent.message.message_id}&thread_id=mth_ok_1`,
+      method: 'GET',
+      grantId: peerB2.grant.grant_id,
+      privateKeyPem: peerB2.ed25519_private_key_pem!,
+    });
+    expect(rConflictQuery.status).toBe(400);
   });
 });
 

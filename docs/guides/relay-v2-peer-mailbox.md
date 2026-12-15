@@ -50,13 +50,13 @@ All endpoints authenticate with Relay v2 `gbrain-relay-ed25519-v1` signed reques
 
 ### Delivery Guarantees & Crash Recovery
 
-- **Idempotent sends:** Reusing `(from_principal_id, idempotency_key)` with the same canonical request hash returns the original message (`200`, `deduplicated: true`). Reusing the key with different content returns `409 idempotency_conflict`.
+- **Idempotent sends:** Reusing `(from_principal_id, idempotency_key)` with the same canonical request hash returns the original message (`200`, `deduplicated: true`). Reusing the key with different content returns `409 relay_idempotency_conflict`.
 - **Atomic lease & redelivery:** `POST /poll` atomically claims messages whose `lease_expires_at` is null or expired, increments `delivery_count`, and returns `highest_acked_seq` so clients advance their durable cursor safely without skipping unacknowledged messages.
 - **Idempotent acks:** Re-acking an already-acknowledged message with the same `lease_id` returns `200` (`already_acked: true`). A mismatched `lease_id` returns `409 relay_mailbox_lease_conflict`.
 
 ## Content Modes & End-to-End Encryption (`e2ee_v1`)
 
-- **`plaintext`:** Server-sanitized JSON payload verified through `relayV2Sanitize()` (secrets and forbidden host paths are rejected with `400 relay_secret_blocked` before any SQLite write).
+- **`plaintext`:** Server-sanitized JSON payload verified through `relayV2Sanitize()` (secrets and forbidden host paths in body, metadata, or caller-supplied identifiers are rejected with `422 relay_secret_blocked` before any SQLite write).
 - **`e2ee_v1`:** Opaque end-to-end encrypted envelope using X25519 ECDH + HKDF-SHA256 + AES-256-GCM with Ed25519-signed ephemeral public keys and authenticated associated data binding `(thread_id, message_id, from_principal_id, to_principal_id, sender_ed25519_pubkey, recipient_x25519_pubkey, eph_x25519_pubkey)`. Relay Core verifies structural framing and the sender's Ed25519 ephemeral signature against the registered grant public key and stores only opaque ciphertext—never plaintext.
 - **Fail-closed enforcement:** Set `--require-e2ee` on `gbrain relay mailbox route create` or globally on `gbrain relay serve --v2 --require-e2ee` to reject `plaintext` sends with `403 relay_mailbox_e2ee_required` and zero SQLite rows written.
 
@@ -69,13 +69,20 @@ Register outbound wake webhooks for a peer grant with `gbrain relay webhook crea
 
 ## Retention & Manual Purge
 
-Messages carry a bounded `expires_at` (default 7 days; configurable via `--mailbox-retention-hours` on `serve` or `--retention-seconds` per route, capped at 30 days). The background sweeper scrubs expired payloads automatically, and operators can purge on demand:
+Messages carry a bounded `expires_at` (default 7 days; configurable via `--mailbox-retention-hours` between `1` and `720` on `serve` or `--retention-seconds` up to 30 days per route). The background sweeper scrubs expired payloads automatically (`status = 'purged'` with `body_json` and `metadata_json` cleared to `NULL`, retaining lightweight tombstones for idempotency), and operators can scrub or hard-delete rows on demand:
 
 ```bash
 # Scrub expired messages
 gbrain relay mailbox purge --expired --yes --json
 
+# Hard-delete scrubbed or expired rows to reclaim SQLite storage
+gbrain relay mailbox purge --expired --hard-delete --yes --json
+
 # Scrub a specific thread or messages before an ISO timestamp (requires --yes)
 gbrain relay mailbox purge --thread-id <thread_id> --yes --json
 gbrain relay mailbox purge --before 2026-12-01T00:00:00Z --yes --json
 ```
+
+## Schema v1 to v2 Upgrade & Rollback Note
+
+Opening an existing Relay v2 `relay-v2.sqlite` store with a mailbox-capable `gbrain` binary atomically upgrades `schema_version` from `1` to `2` (rebuilding `relay_v2_grants` and `relay_v2_webhook_deliveries` while preserving all existing grants, sessions, and deliveries). The upgrade is **one-way**: older `gbrain` binaries fail closed with `relay_store_security_error` against schema v2 stores. Back up `relay-v2.sqlite` before upgrading if you need to roll back to a pre-mailbox release.
