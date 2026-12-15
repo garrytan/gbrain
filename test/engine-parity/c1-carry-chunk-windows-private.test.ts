@@ -98,6 +98,8 @@ describe('C1 carry: chunk windows for a remote caller under excludePrivate', () 
       stranger: await read({ identity: BOB, hidePrivate: true }),
       strangerGranted: await read({ identity: BOB, privateReadableSources: ['default'], hidePrivate: true }),
       noIdentity: await read({ hidePrivate: true }),
+      // A remote world-only reader: no member identity, no grant, not the owner, no lineage, remote-restricted.
+      worldOnly: await read({ identity: [], privateReadableSources: [], hidePrivate: true, restricted: true, owner: false, lineage: false }),
       memberNoFence: await read({ identity: ALICE, hidePrivate: true }, { excludePrivate: true, requireSafeChunks: false }),
       fenceOnly: await read(null, { requireSafeChunks: true }),
     };
@@ -109,6 +111,7 @@ describe('C1 carry: chunk windows for a remote caller under excludePrivate', () 
       stranger: [row('notes/open')],
       strangerGranted: sorted([row('notes/open'), row('notes/secret')]),
       noIdentity: [row('notes/open')],
+      worldOnly: [row('notes/open')],
       memberNoFence: sorted([SHORT, row('notes/kept-alice'), row('notes/open')]),
       fenceOnly: sorted([row('notes/kept-alice'), row('notes/open'), row('notes/secret')]),
     });
