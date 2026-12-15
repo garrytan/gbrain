@@ -452,6 +452,7 @@ Some unmapped columns are expected, not losses:
 | --- | --- | --- |
 | `pages.generation` | unmapped, known value: the primary's cache clock; the Rust store keeps 1 | the `query_cache` freshness check (`query_cache` is not copied) and the dedupe plan fence (`identity-decisions.ts`, applied only when `p.generation = pl.generation`), which a Rust identity-decisions family must replace. The store refuses `applyIdentityDecisions` today, so no read differs yet |
 | `pages.content_author`, `pages.content_author_hash` | unmapped, any value: who wrote the page's live text and the hash they wrote (migration v342, GST-4056); the Rust store keeps neither | the importer-trust reads (`identity/speaker-owner.ts`, `transcripts/importer-provenance.ts`) run SQL on the primary only, so no store read differs yet; a Rust family serving them must keep both columns first |
+| `pages.body_change_epoch` | unmapped, any value: per-note body revision counter maintained by `gnosis_track_origin` (migration v352, GST-5810); the Rust store does not keep it | Gnosis is unsupported on the Rust engine (`isSupportedGnosisEngine('rust') === false`) and reads `body_change_epoch` only on primary SQL engines, so no store read differs; a Rust Gnosis family must keep the column first |
 
 ## Known differences
 

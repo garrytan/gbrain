@@ -86,8 +86,8 @@ describe('shadow seed from PGLite', () => {
     await fill();
     const { record, storePath } = await seedHere(tempDir());
     expect(record.relations.pages?.imported).toBe(2);
-    // pages.generation is a cache clock (the second page holds 2); the store recomputes it, so it is named, not kept.
-    expect(record.relations.pages?.unmapped_columns).toEqual(['generation']);
+    // pages.generation is a cache clock and pages.body_change_epoch is the Gnosis per-note revision counter; the store keeps neither, so both are named, not kept.
+    expect(record.relations.pages?.unmapped_columns).toEqual(['body_change_epoch', 'generation']);
     await expectSeedReadParity(primary, addon!, storePath);
   });
 

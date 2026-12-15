@@ -12,8 +12,10 @@ export async function runScenario(scenario: typeof scenarios[number], url?: stri
   const [output, errors, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   const lines = [...output.split('\n'), ...errors.split('\n')];
   if (code !== 0) {
-    const trace = errors.split('\n').filter(line => /at .*\/test\/gnosis\/[a-z-]+\.ts:\d+/.test(line));
-    throw Error(`${scenario} exited ${code} after ${lines.filter(line => line.startsWith('CHECK ')).length} checks. ${trace.slice(0, 3).join('\n')}`);
+    const errLines = errors.split('\n').map(line => line.trim()).filter(Boolean);
+    const trace = errLines.filter(line => /at .*\/test\/gnosis\/[a-z-]+\.ts:\d+/.test(line));
+    const head = errLines.filter(line => !line.startsWith('at ')).slice(0, 2);
+    throw Error(`${scenario} exited ${code} after ${lines.filter(line => line.startsWith('CHECK ')).length} checks. ${[...head, ...trace.slice(0, 3)].join(' | ')}`);
   }
   const result = lines.find(line => line.startsWith('RESULT '));
   assert(result, `Missing result: ${scenario}`);

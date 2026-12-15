@@ -21,8 +21,15 @@ try {
   mkdirSync(join(checkout, 'talks'), { recursive: true });
   const kind = process.argv[2] === 'owner' ? 'article' : 'note';
   writeFileSync(join(checkout, 'talks', 'trail.md'), `---\ntitle: Trail log\ntype: ${kind}\n---\n\n` + vectors.sources.meeting.body);
-  for (const args of [['init', '-q'], ['add', '--', 'talks/trail.md'], ['commit', '-qm', 'Seed a synthetic meeting']]) {
-    execFileSync('git', args, { cwd: checkout, timeout: 10_000 });
+  const gitEnv = { PATH: process.env.PATH, HOME: home, LANG: 'C.UTF-8', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  for (const args of [
+    ['init', '-q'],
+    ['config', 'user.name', 'Example'],
+    ['config', 'user.email', 'example@example.invalid'],
+    ['add', '--', 'talks/trail.md'],
+    ['commit', '-qm', 'Seed a synthetic meeting'],
+  ]) {
+    execFileSync('git', args, { cwd: checkout, timeout: 10_000, env: gitEnv });
   }
   const storage = process.argv[2] === 'storage';
   execFileSync(process.execPath, ['--no-install', join(import.meta.dir, storage ? 'dormant-proof.ts' : 'ticks-proof.ts'),
