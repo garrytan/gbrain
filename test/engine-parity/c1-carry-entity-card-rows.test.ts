@@ -128,10 +128,16 @@ async function call(engine: BrainEngine, name: string, params: Record<string, un
   }
 }
 
-/** The verb answer with its times and latency replaced by markers (they differ run to run, not engine to engine). */
+/**
+ * The verb answer with its times, latency and fact ids replaced by markers: they differ run to run, not engine to
+ * engine (a Postgres arm's fact id sequence carries over from the cases before it).
+ */
 function stable(value: unknown): unknown {
-  return JSON.parse(JSON.stringify(value, (key, v) => key === 'latency_ms' ? 'ms'
-    : typeof v === 'string' ? v.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, '<time>') : v));
+  return JSON.parse(JSON.stringify(value, function (this: Record<string, unknown>, key: string, v: unknown) {
+    if (key === 'latency_ms') return 'ms';
+    if (key === 'fact_id' || (key === 'id' && typeof this.fact === 'string')) return '<fact id>';
+    return typeof v === 'string' ? v.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, '<time>') : v;
+  }));
 }
 
 describe('C1 carry: the entity card candidates and the verbs that read them', () => {
