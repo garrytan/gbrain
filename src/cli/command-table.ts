@@ -164,6 +164,8 @@ export const CLI_COMMANDS: readonly CliCommandRecord[] = [  // Pre-connect: disp
   { name: 'relay', phase: 'pre-connect', thinClient: 'none', selfHelp: true, skipStartupHooks: true, jsonSubcommands: { status: 'document', canary: 'document', 'catalog-refresh': 'document', token: 'document', grant: 'document', session: 'document', worker: 'document', webhook: 'document', 'sync-decision': 'document', 'homework-push': 'document', 'digest-list': 'document' }, load: () => import('./commands/relay.ts') },
   // GST-5756 (Wave 1B): standalone box-local usage/spend/prompt-cache ledger sidecar (~/.gbrain/usage.sqlite); engine-free.
   { name: 'usage', phase: 'pre-connect', thinClient: 'none', selfHelp: true, json: 'document', skipStartupHooks: true, load: () => import('./commands/usage.ts') },
+  // GST-5807: local-only opt-in observable experience vault (~/.gbrain/experience-vault/v1/); engine-free, refused on thin clients.
+  { name: 'experience', phase: 'pre-connect', thinClient: 'refuse', selfHelp: true, json: 'document', skipStartupHooks: true, load: () => import('./commands/experience.ts') },
   { name: 'bundled-skill', phase: 'pre-connect', thinClient: 'none', selfHelp: true, json: 'document', read_only: true, skipStartupHooks: true, load: () => import('./commands/bundled-skill.ts') },
   // GBRA-377: `skills index|resolve` (routed by cli/command-route.ts); engine-free on every install shape.
   { name: 'skill-resolver', phase: 'pre-connect', thinClient: 'none', selfHelp: true, skipStartupHooks: true, load: () => import('./commands/skill-resolver.ts') },

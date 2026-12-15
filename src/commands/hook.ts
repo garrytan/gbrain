@@ -177,6 +177,8 @@ const USER_PROMPT_WINDOW_TURNS = 4;
 export const PRIOR_CONTEXT_MAX_BYTES = 32 * 1024;
 /** user-prompt transcript parse budget (tail bytes — the window only needs the newest turns). */
 const USER_PROMPT_TRANSCRIPT_MAX_BYTES = 2 * 1024 * 1024;
+export { EXPERIENCE_HOOK_DEADLINE_MS } from './hook-experience.ts';
+import { runSessionEndExperienceWakeup, runStopExperienceWakeup } from './hook-experience.ts';
 /** stop-hook push [D3]: hard budget for the debounce decision + detached spawn
  * (the spawn itself is instant; the budget bounds the two 1s git probes). */
 const STOP_PUSH_DEADLINE_MS = 3000;
@@ -1655,6 +1657,8 @@ async function hookStop(io: HookIo): Promise<number> {
     });
   }
 
+  await runStopExperienceWakeup(j, { ...io, resolveSource: () => contextSource(io, loadConfig(), j?.session_id, io.cwd ?? (typeof j?.cwd === 'string' ? j.cwd : hookSessionCwd())) });
+
   // Per-turn durability push [D3/D17/D20] — its own try/deadline so the
   // buffer append above and the heartbeat below are never at risk.
   let pushReason: string | undefined;
@@ -1949,6 +1953,7 @@ async function hookSessionEnd(io: HookIo): Promise<number> {
             /* best effort */
           }
         }
+        if (speaker.bank === true) await runSessionEndExperienceWakeup(cfg, io.harness, conf.path, io.env?.GBRAIN_SOURCE?.trim() || source, io.transcriptRoot, ws);
         const retentionMs = corpusRetentionDays(cfg) * 24 * 60 * 60 * 1000;
         for (const gcDir of [dir, root]) { // the spool and the legacy top level
           gcCorpusTurnFiles(gcDir, retentionMs); // [G15]; un-ingested turns kept longer (E-N1)

@@ -168,7 +168,8 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
 function readinessTail(entries: readonly ReadinessEntry[], callable: (op: string) => boolean): string | null {
   // Local transcripts the caller cannot read through MCP are named too, so an empty page search never reads as "no transcripts".
   const gaps = entries.filter(e => e.state === 'missing' || e.state === 'degraded'
-    || e.capability === 'local_transcripts' && e.reason === 'transcripts_cli_only' && !callable('get_recent_transcripts')).slice(0, 2);
+    || e.capability === 'local_transcripts' && e.reason === 'transcripts_cli_only' && !callable('get_recent_transcripts')
+    || e.capability === 'local_experience' && e.reason === 'experience_local_only' && !callable('experience_find')).slice(0, 2);
   if (gaps.length === 0) return null;
   const items = gaps.map(e => `${e.capability} ${e.state}: ${e.why.length > 180 ? `${e.why.slice(0, 179)}…` : e.why}`);
   return `Setup now (details and fixes in gbrain://capabilities): ${items.join(' | ')}`;

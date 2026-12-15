@@ -32,6 +32,7 @@ import type {
   TranscriptMessage,
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
+import type { RawObservableRecord } from '../experience/schema.ts';
 
 /**
  * Head window kept when a rollout exceeds the parse budget. Only needs to
@@ -104,13 +105,21 @@ export function isRepeatedCodexUserTurn(previous: { role: string; text: string }
  * them, so there is no honest `result.ok` to join — calls ship without
  * result rather than with an inferred one.
  */
+export interface CodexObservableOptions {
+  includeObservableEvents?: boolean;
+  sessionId?: string;
+  parentSessionId?: string;
+  harnessVersion?: string;
+  repo?: string;
+}
+
 export type CodexLineResult =
-  | { kind: 'session'; sessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; source?: string }
-  | { kind: 'user'; message: TranscriptMessage }
-  | { kind: 'assistant'; message: TranscriptMessage }
-  | { kind: 'tool_call'; name: string; input: unknown }
-  | { kind: 'boundary' }
-  | { kind: 'skip' };
+  | { kind: 'session'; sessionId?: string; parentSessionId?: string; cwd?: string; startedAt?: string; cliVersion?: string; modelProvider?: string; subagent?: true; source?: string }
+  | { kind: 'user'; message: TranscriptMessage; observableEvents?: RawObservableRecord[] }
+  | { kind: 'assistant'; message: TranscriptMessage; observableEvents?: RawObservableRecord[] }
+  | { kind: 'tool_call'; name: string; input: unknown; callId?: string; observableEvents?: RawObservableRecord[] }
+  | { kind: 'boundary'; observableEvents?: RawObservableRecord[] }
+  | { kind: 'skip'; observableEvents?: RawObservableRecord[]; droppedExcluded?: { hidden_reasoning: number; internal_prompts: number } };
 
 function tolerantJson(v: unknown): unknown {
   if (typeof v !== 'string') return v ?? null;
@@ -128,22 +137,54 @@ function tolerantJson(v: unknown): unknown {
  */
 const CODEX_INTERACTIVE_SOURCES: readonly string[] = ['cli', 'vscode'];
 
-export function mapCodexLine(entry: unknown): CodexLineResult {
+function parseCodexToolOutputEnvelope(rawOutput: unknown): { stdout: string; stderr?: string; exitStatus: number | null; ok: boolean | null; missingMarkers: string[] } {
+  const rawStr = typeof rawOutput === 'string' ? rawOutput : rawOutput === null || rawOutput === undefined ? '' : JSON.stringify(rawOutput);
+  let exitStatus: number | null = null;
+  let ok: boolean | null = null;
+  let stdout = rawStr;
+  let stderr: string | undefined;
+  if (rawStr.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawStr) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const meta = (parsed.metadata && typeof parsed.metadata === 'object' ? parsed.metadata : parsed) as Record<string, unknown>;
+        if (typeof meta.exit_code === 'number') exitStatus = meta.exit_code;
+        else if (typeof meta.exitCode === 'number') exitStatus = meta.exitCode;
+        if (typeof meta.ok === 'boolean') ok = meta.ok;
+        else if (exitStatus !== null) ok = exitStatus === 0;
+        if (typeof parsed.output === 'string') stdout = parsed.output;
+        else if (typeof parsed.stdout === 'string') stdout = parsed.stdout;
+        if (typeof parsed.stderr === 'string') stderr = parsed.stderr;
+      }
+    } catch { /* raw output string */ }
+  }
+  const missingMarkers: string[] = [];
+  if (exitStatus === null) missingMarkers.push('exit_status_omitted_by_harness');
+  if (ok === null) missingMarkers.push('ok_flag_omitted_by_harness');
+  return { stdout, ...(stderr !== undefined ? { stderr } : {}), exitStatus, ok, missingMarkers };
+}
+
+export function mapCodexLine(entry: unknown, opts?: CodexObservableOptions): CodexLineResult {
   if (typeof entry !== 'object' || entry === null) return { kind: 'skip' };
   const e = entry as Record<string, unknown>;
   const payload = (typeof e.payload === 'object' && e.payload !== null ? e.payload : {}) as Record<string, unknown>;
   const lineTs = utcTimestamp(e.timestamp);
+  const includeObs = opts?.includeObservableEvents === true;
+  const sid = opts?.sessionId || 'unknown';
+  const parentSid = opts?.parentSessionId;
+  const ver = opts?.harnessVersion;
+
   if (e.type === 'session_meta') {
+    const ownId = (typeof payload.id === 'string' && payload.id) || (typeof payload.session_id === 'string' && payload.session_id) || undefined;
+    const rootId = typeof payload.session_id === 'string' && payload.session_id && payload.session_id !== ownId ? payload.session_id : undefined;
     return {
       kind: 'session',
       // #4981: payload.id is the per-thread identity (present in every real rollout
       // and embedded in its filename); payload.session_id is the ROOT session shared
       // by every forked/subagent thread. Keying on session_id collapsed children onto
       // the parent's page. session_id stays as the legacy/fixture fallback.
-      sessionId:
-        (typeof payload.id === 'string' && payload.id) ||
-        (typeof payload.session_id === 'string' && payload.session_id) ||
-        undefined,
+      sessionId: ownId,
+      ...(rootId ? { parentSessionId: rootId } : {}),
       cwd: typeof payload.cwd === 'string' ? payload.cwd : undefined,
       startedAt: typeof payload.timestamp === 'string' ? utcTimestamp(payload.timestamp) : lineTs || undefined,
       cliVersion: typeof payload.cli_version === 'string' ? payload.cli_version : undefined,
@@ -152,10 +193,40 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
       ...(typeof payload.source === 'string' ? { source: payload.source } : {}),
     };
   }
-  if (e.type === 'compacted') return { kind: 'boundary' };
+  if (e.type === 'compacted') {
+    if (!includeObs) return { kind: 'boundary' };
+    return {
+      kind: 'boundary',
+      observableEvents: [{
+        kind: 'gap_marker',
+        timestamp: lineTs || new Date(0).toISOString(),
+        raw_session_id: sid,
+        ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+        ...(ver ? { harness_version: ver } : {}),
+        gap_reason: 'rotation',
+        missing_markers: ['compaction_boundary'],
+        ...(opts?.repo ? { repo: opts.repo } : {}),
+      }],
+    };
+  }
   if (e.type === 'event_msg' && payload.type === 'user_message') {
     const text = typeof payload.message === 'string' ? payload.message.trim() : '';
-    return text ? { kind: 'user', message: { role: 'user', timestamp: lineTs, text } } : { kind: 'skip' };
+    if (!text) return { kind: 'skip' };
+    return {
+      kind: 'user',
+      message: { role: 'user', timestamp: lineTs, text },
+      ...(includeObs ? {
+        observableEvents: [{
+          kind: 'user_message',
+          timestamp: lineTs || new Date(0).toISOString(),
+          raw_session_id: sid,
+          ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+          ...(ver ? { harness_version: ver } : {}),
+          text,
+          ...(opts?.repo ? { repo: opts.repo } : {}),
+        }],
+      } : {}),
+    };
   }
   if (e.type === 'event_msg' && payload.type === 'item_completed') {
     // #5163: codex >= 0.153 records the typed turn only as an item_completed
@@ -164,17 +235,94 @@ export function mapCodexLine(entry: unknown): CodexLineResult {
     const item = (typeof payload.item === 'object' && payload.item !== null ? payload.item : {}) as Record<string, unknown>;
     if (item.type !== 'UserMessage') return { kind: 'skip' };
     const text = textFromBlocks(item.content, 'text');
-    return text ? { kind: 'user', message: { role: 'user', timestamp: lineTs, text } } : { kind: 'skip' };
+    if (!text) return { kind: 'skip' };
+    return {
+      kind: 'user',
+      message: { role: 'user', timestamp: lineTs, text },
+      ...(includeObs ? {
+        observableEvents: [{
+          kind: 'user_message',
+          timestamp: lineTs || new Date(0).toISOString(),
+          raw_session_id: sid,
+          ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+          ...(ver ? { harness_version: ver } : {}),
+          text,
+          ...(opts?.repo ? { repo: opts.repo } : {}),
+        }],
+      } : {}),
+    };
   }
   if (e.type === 'response_item' && payload.type === 'message' && payload.role === 'assistant') {
     const text = textFromBlocks(payload.content, 'output_text');
-    return text ? { kind: 'assistant', message: { role: 'assistant', timestamp: lineTs, text } } : { kind: 'skip' };
+    if (!text) return { kind: 'skip' };
+    return {
+      kind: 'assistant',
+      message: { role: 'assistant', timestamp: lineTs, text },
+      ...(includeObs ? {
+        observableEvents: [{
+          kind: 'assistant_message',
+          timestamp: lineTs || new Date(0).toISOString(),
+          raw_session_id: sid,
+          ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+          ...(ver ? { harness_version: ver } : {}),
+          text,
+          ...(opts?.repo ? { repo: opts.repo } : {}),
+        }],
+      } : {}),
+    };
   }
   if (e.type === 'response_item' && (payload.type === 'custom_tool_call' || payload.type === 'function_call')) {
     const name = typeof payload.name === 'string' && payload.name ? payload.name : null;
     if (!name) return { kind: 'skip' };
     const rawArgs = payload.type === 'custom_tool_call' ? payload.input : payload.arguments;
-    return { kind: 'tool_call', name, input: tolerantJson(rawArgs) };
+    const parsedInput = tolerantJson(rawArgs);
+    const callId = typeof payload.call_id === 'string' ? payload.call_id : typeof payload.id === 'string' ? payload.id : undefined;
+    return {
+      kind: 'tool_call',
+      name,
+      input: parsedInput,
+      ...(callId ? { callId } : {}),
+      ...(includeObs ? {
+        observableEvents: [{
+          kind: 'tool_call',
+          timestamp: lineTs || new Date(0).toISOString(),
+          raw_session_id: sid,
+          ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+          ...(ver ? { harness_version: ver } : {}),
+          ...(callId ? { tool_call_id: callId } : {}),
+          tool_name: name,
+          raw_input: parsedInput,
+          ...(opts?.repo ? { repo: opts.repo } : {}),
+        }],
+      } : {}),
+    };
+  }
+  if (includeObs && e.type === 'response_item' && (payload.type === 'custom_tool_call_output' || payload.type === 'function_call_output')) {
+    const callId = typeof payload.call_id === 'string' ? payload.call_id : typeof payload.id === 'string' ? payload.id : undefined;
+    const out = parseCodexToolOutputEnvelope(payload.output);
+    return {
+      kind: 'skip',
+      observableEvents: [{
+        kind: 'tool_result',
+        timestamp: lineTs || new Date(0).toISOString(),
+        raw_session_id: sid,
+        ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+        ...(ver ? { harness_version: ver } : {}),
+        ...(callId ? { tool_call_id: callId } : {}),
+        raw_stdout: out.stdout,
+        ...(out.stderr !== undefined ? { raw_stderr: out.stderr } : {}),
+        exit_status: out.exitStatus,
+        ok: out.ok,
+        ...(out.missingMarkers.length > 0 ? { missing_markers: out.missingMarkers } : {}),
+        ...(opts?.repo ? { repo: opts.repo } : {}),
+      }],
+    };
+  }
+  if (includeObs && e.type === 'response_item' && (payload.type === 'reasoning' || 'encrypted_content' in payload)) {
+    return { kind: 'skip', droppedExcluded: { hidden_reasoning: 1, internal_prompts: 0 } };
+  }
+  if (includeObs && e.type === 'response_item' && payload.type === 'message' && (payload.role === 'user' || payload.role === 'developer' || payload.role === 'system')) {
+    return { kind: 'skip', droppedExcluded: { hidden_reasoning: 0, internal_prompts: 1 } };
   }
   // reasoning, *_output rows, injected user/developer response_items,
   // telemetry events: skipped by design.

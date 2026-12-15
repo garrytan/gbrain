@@ -346,7 +346,11 @@ async function expireRecordedTombstones(engine: BrainEngine, olderThanHours: num
       });
       run.succeed();
       if (report.appended) await markBeliefCommits(engine, [publicationId]).catch(() => undefined);
-      if (deleted) out.slugs.push(row.slug);
+      if (deleted) {
+        out.slugs.push(row.slug);
+        const { purgeExperienceCitationsForDbMutation } = await import('../experience/purge.ts');
+        await purgeExperienceCitationsForDbMutation({ sourceId: row.source_id, slug: row.slug }).catch(() => undefined);
+      }
       if (row.park) await clearPurgePark(engine, row.key);
     } catch (error) {
       const failure = run.fail(`${row.source_id}/${row.slug}`, error);
@@ -702,6 +706,12 @@ async function purgeExpired(engine: BrainEngine, olderThanHours: number, opts: {
       for (const [sourceId, slugs] of bySource) await redactExpiredPageJournal(tx, sourceId, slugs);
       return purged;
     });
+    if (result.pages?.length) {
+      const { purgeExperienceCitationsForDbMutation } = await import('../experience/purge.ts');
+      for (const page of result.pages) {
+        await purgeExperienceCitationsForDbMutation({ sourceId: page.source_id, slug: page.slug }).catch(() => undefined);
+      }
+    }
     const owner = await purgeOwedPages(engine, config, olderThanHours, owed, deleteOnly);
     reparked.push(...owner.reparked);
     const held = kept.filter(row => row.expired);

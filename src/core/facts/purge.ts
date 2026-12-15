@@ -655,6 +655,19 @@ export async function submitPurgeFactMutation(ctx: OperationContext, params: Rec
   for (const slug of unsealed) await buildSegmentedProjection(ctx.engine, { sourceId: p.sourceId, slug }).catch(() => undefined);
   if (row.state !== 'committed') return { ...(row.outcome ?? {}), request_id: row.request_id, state: row.state, error: row.error_code };
   appendPurgeCommitted(row.id);
+  const { purgeExperienceCitationsForDbMutation } = await import('../experience/purge.ts');
+  const expTargets = new Map<string, { sourceId: string; slug: string }>();
+  for (const s of slugs) expTargets.set(p.sourceId + '\0' + s, { sourceId: p.sourceId, slug: s });
+  if (committedPlan.subject && committedPlan.subject !== '*') {
+    expTargets.set(p.sourceId + '\0' + committedPlan.subject, { sourceId: p.sourceId, slug: committedPlan.subject });
+  }
+  if (committedPlan.derived.rows.length > 0) {
+    const derivedRows = await derivedStreamRows(ctx.engine, committedPlan.derived.rows).catch(() => []);
+    for (const d of derivedRows) expTargets.set(d.sourceId + '\0' + d.slug, { sourceId: d.sourceId, slug: d.slug });
+  }
+  for (const target of expTargets.values()) {
+    await purgeExperienceCitationsForDbMutation(target).catch(() => undefined);
+  }
   counts.page_segment_derivations = (counts.page_segment_derivations ?? 0) + await continueDerivationPurges(ctx.engine, p.sourceId, { first: row.id, inline: true });
   if (beliefReport.appended || ledger?.derived_hidden) await markBeliefCommits(ctx.engine, [row.id]).catch(() => undefined);
   const sweepVerified = !await derivationPurgeState(ctx.engine, row.id);

@@ -1,0 +1,608 @@
+/**
+ * Immutable local experience vault storage, independent local HMAC key custody (E4),
+ * streaming zstd decompression-bomb guard (64 MiB / <=100:1 ratio), and capture cursors.
+ *
+ * Stored strictly inside <gbrain_home>/experience-vault/v1 via LocalStorage({ privateMode: true }).
+ * Zero writes to pages/chunks/facts/episode_* and zero SQL migrations.
+ */
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { chmodSync, closeSync, existsSync, fchmodSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { createZstdDecompress, zstdCompressSync } from 'node:zlib';
+import { configDir } from '../config.ts';
+import { flushDirectory } from '../fs-durable.ts';
+import { opError } from '../ops/contract.ts';
+import { acquireNativeLock } from '../persistence/native-lock.ts';
+import { protectNewBackupPath } from '../backup/private-path.ts';
+import { assertValidSourceId as validateSourceId } from '../source-id.ts';
+import { isStorageAlreadyExistsError, StorageNotPrivateError } from '../storage.ts';
+import { LocalStorage } from '../storage/local.ts';
+import {
+  assertNonExecutableEnvelope,
+  isValidObservableExperienceEvent,
+  type ExperienceHarness,
+  type ObservableExperienceEventV1,
+} from './schema.ts';
+
+export const EXPERIENCE_VAULT_SUBDIR = join('experience-vault', 'v1');
+export const VAULT_HMAC_KEY_FILENAME = '.vault-hmac.key';
+export const ZSTD_MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024; // 64 MiB
+export const ZSTD_MAX_COMPRESSION_RATIO = 100;
+export const ZSTD_MIN_RATIO_CHECK_BYTES = 32 * 1024; // 32 KiB floor prevents false positives on tiny shards
+
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SHARD_KEY_RE = /^([a-zA-Z0-9._-]+)\/([a-z-]+)\/(\d{4}-\d{2}-\d{2})\/seg-([0-9a-f]{16})-([0-9a-f]{24})\.ndjson\.zst$/;
+
+export function experienceVaultRoot(home = configDir()): string {
+  return join(home, EXPERIENCE_VAULT_SUBDIR);
+}
+
+export function vaultHmacKeyPath(vaultRoot: string): string {
+  return join(vaultRoot, VAULT_HMAC_KEY_FILENAME);
+}
+
+export function openExperienceVaultStorage(vaultRoot: string): LocalStorage {
+  return new LocalStorage(vaultRoot, { privateMode: true });
+}
+
+export async function openExperienceVaultStorageAsync(vaultRoot: string): Promise<LocalStorage> {
+  return LocalStorage.createPrivate(vaultRoot);
+}
+
+function writeAllSync(fd: number, data: Buffer | Uint8Array): void {
+  let offset = 0;
+  while (offset < data.byteLength) {
+    offset += writeSync(fd, data, offset, data.byteLength - offset);
+  }
+}
+
+const inProcessLockChains = new Map<string, Promise<void>>();
+
+/**
+ * Serialize both in-process async callers and cross-process OS writers on one
+ * stable lockfile using an in-process FIFO queue + async kernel acquireNativeLock.
+ */
+export async function withExperienceLock<T>(
+  lockPath: string,
+  fn: () => Promise<T>,
+  timeoutMs = 15_000,
+): Promise<T> {
+  const prev = inProcessLockChains.get(lockPath) ?? Promise.resolve();
+  let releaseQueue!: () => void;
+  const mine = new Promise<void>((r) => { releaseQueue = r; });
+  const tail = prev.then(() => mine, () => mine);
+  inProcessLockChains.set(lockPath, tail);
+  await prev;
+  try {
+    const osLock = await acquireNativeLock(lockPath, { timeoutMs });
+    if (!osLock) {
+      throw opError('lock_busy', 'Experience vault lock busy: ' + lockPath, 'Retry once the active writer finishes.');
+    }
+    try {
+      return await fn();
+    } finally {
+      await osLock.release();
+    }
+  } finally {
+    releaseQueue();
+    if (inProcessLockChains.get(lockPath) === tail) inProcessLockChains.delete(lockPath);
+  }
+}
+
+/** Ensure a private vault subdirectory exists with owner-only permissions (0700 on POSIX; staged empty ACL-protected rename on Windows). */
+export async function ensurePrivateExperienceDir(dir: string): Promise<void> {
+  let existingStat: ReturnType<typeof lstatSync> | null = null;
+  try {
+    existingStat = lstatSync(dir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+  }
+  if (existingStat !== null) {
+    if (existingStat.isSymbolicLink()) {
+      throw new StorageNotPrivateError(dir, 'refusing symlinked experience directory', 'symlink');
+    }
+    if (!existingStat.isDirectory()) {
+      throw new StorageNotPrivateError(dir, 'experience directory path is not a directory', 'chmod_unsupported');
+    }
+    if (process.platform !== 'win32') chmodSync(dir, 0o700);
+    return;
+  }
+  const parent = dirname(dir);
+  if (parent !== dir && !existsSync(parent)) {
+    await ensurePrivateExperienceDir(parent);
+  }
+  if (process.platform === 'win32') {
+    const staged = join(parent, '.gbrain-dir.' + randomBytes(8).toString('hex'));
+    mkdirSync(staged, { mode: 0o700 });
+    try {
+      await protectNewBackupPath(staged, 'directory');
+      renameSync(staged, dir);
+      flushDirectory(parent, { bestEffort: true });
+    } catch (err) {
+      rmSync(staged, { recursive: true, force: true });
+      if (!existsSync(dir)) throw err;
+    }
+    return;
+  }
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
+  chmodSync(dir, 0o700);
+  flushDirectory(parent, { bestEffort: true });
+}
+
+/** Atomic durable 0600 write + fsync + directory flush inside an already-verified private dir. */
+export async function writePrivateDurableFile(targetPath: string, content: Buffer | Uint8Array): Promise<void> {
+  const dir = dirname(targetPath);
+  await ensurePrivateExperienceDir(dir);
+  // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- sibling temp file in verified private directory
+  const tmp = join(dir, '.gbrain-exp.' + randomBytes(12).toString('hex') + '.tmp');
+  let renamed = false;
+  try {
+    if (process.platform === 'win32') {
+      const emptyFd = openSync(tmp, 'wx', 0o600);
+      closeSync(emptyFd);
+      await protectNewBackupPath(tmp, 'file');
+      const fd = openSync(tmp, 'r+');
+      try {
+        writeAllSync(fd, content);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    } else {
+      const fd = openSync(tmp, 'wx', 0o600);
+      try {
+        fchmodSync(fd, 0o600);
+        writeAllSync(fd, content);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    renameSync(tmp, targetPath);
+    renamed = true;
+    flushDirectory(dir);
+  } finally {
+    if (!renamed) rmSync(tmp, { force: true });
+  }
+}
+
+/**
+ * Load or lazily generate the independent local 256-bit HMAC key at
+ * <vaultRoot>/.vault-hmac.key (mode 0600). Validated through
+ * LocalStorage({ privateMode: true }) so it never lands in /tmp or shared dirs.
+ */
+function readValidatedVaultHmacKey(keyPath: string): Buffer {
+  const st = lstatSync(keyPath);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw opError('storage_not_private', 'Vault HMAC key path is a symlink or non-regular file.', 'Remove the invalid .vault-hmac.key entry and re-initialize.', { reason: 'symlink' });
+  }
+  const hex = readFileSync(keyPath, 'utf8').trim();
+  if (!/^[0-9a-f]{64}$/.test(hex)) {
+    throw opError('experience_shard_corrupt', 'Vault HMAC key file is malformed.', 'Restore .vault-hmac.key from a verified backup or re-initialize the experience vault.', { reason: 'checksum_mismatch' });
+  }
+  return Buffer.from(hex, 'hex');
+}
+
+export async function loadOrCreateVaultHmacKey(vaultRoot: string): Promise<Buffer> {
+  // Validate private root permissions/ownership/symlinks (and apply Windows owner-only ACLs) first.
+  await openExperienceVaultStorageAsync(vaultRoot);
+  const keyPath = vaultHmacKeyPath(vaultRoot);
+  if (existsSync(keyPath)) return readValidatedVaultHmacKey(keyPath);
+
+  return withExperienceLock(keyPath + '.lock', async () => {
+    if (existsSync(keyPath)) return readValidatedVaultHmacKey(keyPath);
+    const generated = randomBytes(32);
+    const hexPayload = Buffer.from(generated.toString('hex') + '\n', 'utf8');
+    // Stage fully populated + fsynced + 0600 file before atomic linkSync so no concurrent reader ever sees 0 bytes.
+    const tmp = join(vaultRoot, '.vault-hmac.' + randomBytes(12).toString('hex') + '.tmp');
+    try {
+      if (process.platform === 'win32') {
+        const emptyFd = openSync(tmp, 'wx', 0o600);
+        closeSync(emptyFd);
+        await protectNewBackupPath(tmp, 'file');
+        const fd = openSync(tmp, 'r+');
+        try {
+          writeAllSync(fd, hexPayload);
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+      } else {
+        const fd = openSync(tmp, 'wx', 0o600);
+        try {
+          fchmodSync(fd, 0o600);
+          writeAllSync(fd, hexPayload);
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+      }
+      try {
+        linkSync(tmp, keyPath);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          return readValidatedVaultHmacKey(keyPath);
+        }
+        throw err;
+      }
+      flushDirectory(vaultRoot);
+      return generated;
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+  }, 15_000);
+}
+
+export function hashExperienceSessionId(hmacKey: Buffer, harness: ExperienceHarness, rawSessionId: string): string {
+  return createHmac('sha256', hmacKey)
+    .update('session:' + harness + ':' + rawSessionId)
+    .digest('hex')
+    .slice(0, 24);
+}
+
+export function deriveExperienceEventId(
+  hmacKey: Buffer,
+  opts: { harness: ExperienceHarness; sessionIdHash: string; stream: string; anchor: string; dedupKey: string },
+): string {
+  const sess16 = opts.sessionIdHash.slice(0, 16);
+  const safeStream = opts.stream.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 24) || 'main';
+  const safeAnchor = opts.anchor.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32) || 'seq';
+  const mac16 = createHmac('sha256', hmacKey)
+    .update('event:' + opts.dedupKey)
+    .digest('hex')
+    .slice(0, 16);
+  return opts.harness + ':' + sess16 + ':' + safeStream + ':' + safeAnchor + ':' + mac16;
+}
+
+export const SHARD_WRITE_MAX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Standard RFC 8878 Zstandard Raw_Block frame (compression ratio ~1.00:1).
+ * Used ONLY when legitimate local shard content is so repetitive that zstd
+ * compresses it past 85:1 (which would otherwise trip our own 100:1 reader bomb
+ * guard). Every standard zstd decoder reads it natively without weakening the
+ * strict 100:1 decompression bomb guard on untrusted files.
+ */
+function encodeZstdRawFrame(data: Buffer): Buffer {
+  const parts: Buffer[] = [Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x40])];
+  const MAX_BLOCK = 128 * 1024;
+  let offset = 0;
+  do {
+    const end = Math.min(offset + MAX_BLOCK, data.byteLength);
+    const chunk = data.subarray(offset, end);
+    const isLast = end >= data.byteLength ? 1 : 0;
+    const hdr = (chunk.byteLength << 3) | isLast;
+    parts.push(Buffer.from([hdr & 0xff, (hdr >> 8) & 0xff, (hdr >> 16) & 0xff]));
+    if (chunk.byteLength > 0) parts.push(chunk);
+    offset = end;
+  } while (offset < data.byteLength);
+  return Buffer.concat(parts);
+}
+
+export function splitEventsForShardCap(
+  events: readonly ObservableExperienceEventV1[],
+  maxBytes = SHARD_WRITE_MAX_UNCOMPRESSED_BYTES,
+): ObservableExperienceEventV1[][] {
+  if (events.length === 0) return [];
+  const chunks: ObservableExperienceEventV1[][] = [];
+  let cur: ObservableExperienceEventV1[] = [];
+  let curBytes = 0;
+  for (const ev of events) {
+    assertNonExecutableEnvelope(ev as unknown as Record<string, unknown>);
+    const evBytes = Buffer.byteLength(JSON.stringify(ev), 'utf8') + 1;
+    if (cur.length > 0 && curBytes + evBytes > maxBytes) {
+      chunks.push(cur);
+      cur = [];
+      curBytes = 0;
+    }
+    cur.push(ev);
+    curBytes += evBytes;
+  }
+  if (cur.length > 0) chunks.push(cur);
+  return chunks;
+}
+
+export function compressShardEvents(events: readonly ObservableExperienceEventV1[]): { ndjson: Buffer; compressed: Buffer; sha256: string } {
+  const lines: string[] = [];
+  for (const event of events) {
+    assertNonExecutableEnvelope(event as unknown as Record<string, unknown>);
+    lines.push(JSON.stringify(event));
+  }
+  const ndjson = Buffer.from(lines.join('\n') + (lines.length ? '\n' : ''), 'utf8');
+  if (ndjson.byteLength > ZSTD_MAX_DECOMPRESSED_BYTES) {
+    throw opError(
+      'experience_shard_corrupt',
+      'Experience shard uncompressed payload (' + ndjson.byteLength + ' bytes) exceeds reader limit (' + ZSTD_MAX_DECOMPRESSED_BYTES + ' bytes).',
+      'Split large sessions across smaller shards before writing.',
+      { reason: 'oversized_shard_write' },
+    );
+  }
+  const sha256 = createHash('sha256').update(ndjson).digest('hex');
+  let compressed: Buffer = Buffer.from(zstdCompressSync(ndjson));
+  // Guarantee every locally written shard passes our own 100:1 bomb-guard reader.
+  const safeMaxRatio = ZSTD_MAX_COMPRESSION_RATIO * 0.85;
+  if (ndjson.byteLength >= ZSTD_MIN_RATIO_CHECK_BYTES && ndjson.byteLength / Math.max(1, compressed.byteLength) > safeMaxRatio) {
+    compressed = encodeZstdRawFrame(ndjson);
+  }
+  return { ndjson, compressed, sha256 };
+}
+
+export interface DecompressGuardOpts {
+  maxDecompressedBytes?: number;
+  maxRatio?: number;
+  minRatioCheckBytes?: number;
+}
+
+/**
+ * Streaming zstd decompressor enforcing both maxDecompressedBytes (default 64 MiB)
+ * and max compression ratio (default <= 100:1 above 32 KiB) before buffering.
+ */
+export async function decompressZstdBounded(
+  compressed: Buffer | Uint8Array,
+  label: string,
+  opts: DecompressGuardOpts = {},
+): Promise<Buffer> {
+  const maxBytes = opts.maxDecompressedBytes ?? ZSTD_MAX_DECOMPRESSED_BYTES;
+  const maxRatio = opts.maxRatio ?? ZSTD_MAX_COMPRESSION_RATIO;
+  const minRatioBytes = opts.minRatioCheckBytes ?? ZSTD_MIN_RATIO_CHECK_BYTES;
+  const compressedBytes = Math.max(1, compressed.byteLength);
+
+  return new Promise<Buffer>((resolvePromise, rejectPromise) => {
+    const decoder = createZstdDecompress();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let settled = false;
+
+    const fail = (reason: 'decompression_bomb' | 'invalid_zstd', message: string) => {
+      if (settled) return;
+      settled = true;
+      try { decoder.destroy(); } catch { /* ignore */ }
+      rejectPromise(opError('experience_shard_corrupt', message, 'Inspect vault health with gbrain experience status --json.', { reason }));
+    };
+
+    decoder.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        fail('decompression_bomb', 'Experience shard ' + label + ' exceeded maxDecompressedBytes (' + maxBytes + ' bytes).');
+        return;
+      }
+      if (total >= minRatioBytes && total / compressedBytes > maxRatio) {
+        fail('decompression_bomb', 'Experience shard ' + label + ' exceeded max zstd compression ratio (' + maxRatio + ':1).');
+        return;
+      }
+      chunks.push(Buffer.from(chunk));
+    });
+
+    decoder.on('error', (err: Error) => {
+      fail('invalid_zstd', 'Experience shard ' + label + ' failed zstd decompression: ' + err.message);
+    });
+
+    decoder.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolvePromise(Buffer.concat(chunks, total));
+    });
+
+    decoder.end(Buffer.from(compressed));
+  });
+}
+
+export interface WrittenShardResult {
+  key: string;
+  sha256: string;
+  compressedBytes: number;
+  eventCount: number;
+  deduplicated: boolean;
+}
+
+export async function writeExperienceShard(
+  vaultRoot: string,
+  opts: { sourceId: string; harness: ExperienceHarness; day: string; sessionIdHash: string; events: readonly ObservableExperienceEventV1[] },
+): Promise<WrittenShardResult> {
+  validateSourceId(opts.sourceId);
+  if (!DAY_RE.test(opts.day)) {
+    throw opError('invalid_params', 'Invalid experience shard day: ' + opts.day, 'Pass a YYYY-MM-DD UTC date.');
+  }
+  const storage = await openExperienceVaultStorageAsync(vaultRoot);
+  const { compressed, sha256 } = compressShardEvents(opts.events);
+  const sess16 = opts.sessionIdHash.slice(0, 16);
+  const sha24 = sha256.slice(0, 24);
+  const key = opts.sourceId + '/' + opts.harness + '/' + opts.day + '/seg-' + sess16 + '-' + sha24 + '.ndjson.zst';
+  let deduplicated = false;
+  try {
+    await storage.uploadExclusive(key, compressed);
+  } catch (err) {
+    if (isStorageAlreadyExistsError(err)) {
+      deduplicated = true;
+    } else {
+      throw err;
+    }
+  }
+  return { key, sha256, compressedBytes: compressed.byteLength, eventCount: opts.events.length, deduplicated };
+}
+
+export async function readExperienceShard(
+  vaultRoot: string,
+  key: string,
+  opts: DecompressGuardOpts = {},
+): Promise<ObservableExperienceEventV1[]> {
+  const storage = openExperienceVaultStorage(vaultRoot);
+  const maxCompressed = opts.maxDecompressedBytes ?? ZSTD_MAX_DECOMPRESSED_BYTES;
+  const compressed = await storage.downloadBounded(key, maxCompressed);
+  const raw = await decompressZstdBounded(compressed, key, opts);
+  const text = raw.toString('utf8');
+  const events: ObservableExperienceEventV1[] = [];
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw opError('experience_shard_corrupt', 'Experience shard ' + key + ' contains invalid JSON.', 'Inspect vault health with gbrain experience status --json.', { reason: 'invalid_json' });
+    }
+    if (!isValidObservableExperienceEvent(parsed)) {
+      throw opError('experience_shard_corrupt', 'Experience shard ' + key + ' contains an invalid event record.', 'Inspect vault health with gbrain experience status --json.', { reason: 'invalid_schema' });
+    }
+    events.push(parsed);
+  }
+  return events;
+}
+
+export interface ShardInfo {
+  key: string;
+  sourceId: string;
+  harness: ExperienceHarness;
+  day: string;
+  month: string;
+  sess16: string;
+  sha24: string;
+  size?: number;
+}
+
+export function parseShardKey(key: string): Omit<ShardInfo, 'size'> | null {
+  const m = SHARD_KEY_RE.exec(key);
+  if (!m) return null;
+  return {
+    key,
+    sourceId: m[1]!,
+    harness: m[2]! as ExperienceHarness,
+    day: m[3]!,
+    month: m[3]!.slice(0, 7),
+    sess16: m[4]!,
+    sha24: m[5]!,
+  };
+}
+
+export async function listExperienceShards(
+  vaultRoot: string,
+  opts: { sourceId?: string; harness?: ExperienceHarness } = {},
+): Promise<ShardInfo[]> {
+  if (!existsSync(vaultRoot)) return [];
+  const storage = openExperienceVaultStorage(vaultRoot);
+  let prefix = '';
+  if (opts.sourceId) {
+    validateSourceId(opts.sourceId);
+    prefix = opts.harness ? opts.sourceId + '/' + opts.harness : opts.sourceId;
+  }
+  const items = await storage.listWithMeta(prefix);
+  const out: ShardInfo[] = [];
+  for (const item of items) {
+    const parsed = parseShardKey(item.key);
+    if (!parsed) continue;
+    if (opts.sourceId && parsed.sourceId !== opts.sourceId) continue;
+    if (opts.harness && parsed.harness !== opts.harness) continue;
+    out.push({ ...parsed, size: item.size });
+  }
+  return out;
+}
+
+export interface CaptureCursorState {
+  schema_version: 'experience-cursor/v1';
+  source_id: string;
+  harness: ExperienceHarness;
+  updated_at: string;
+  files: Record<string, { offset_bytes: number; last_seq: number; updated_at: string }>;
+}
+
+function cursorFilePath(vaultRoot: string, sourceId: string, harness: ExperienceHarness): string {
+  validateSourceId(sourceId);
+  return join(vaultRoot, 'cursors', sourceId, harness + '.json');
+}
+
+export function readCaptureCursor(vaultRoot: string, sourceId: string, harness: ExperienceHarness): CaptureCursorState {
+  const p = cursorFilePath(vaultRoot, sourceId, harness);
+  if (!existsSync(p)) {
+    return {
+      schema_version: 'experience-cursor/v1',
+      source_id: sourceId,
+      harness,
+      updated_at: new Date(0).toISOString(),
+      files: {},
+    };
+  }
+  try {
+    return JSON.parse(readFileSync(p, 'utf8')) as CaptureCursorState;
+  } catch {
+    return {
+      schema_version: 'experience-cursor/v1',
+      source_id: sourceId,
+      harness,
+      updated_at: new Date(0).toISOString(),
+      files: {},
+    };
+  }
+}
+
+export async function advanceCaptureCursor(
+  vaultRoot: string,
+  sourceId: string,
+  harness: ExperienceHarness,
+  fileKey: string,
+  offsetBytes: number,
+  lastSeq: number,
+): Promise<CaptureCursorState> {
+  await openExperienceVaultStorageAsync(vaultRoot);
+  const p = cursorFilePath(vaultRoot, sourceId, harness);
+  await ensurePrivateExperienceDir(dirname(p));
+  return withExperienceLock(p + '.lock', async () => {
+    const cur = readCaptureCursor(vaultRoot, sourceId, harness);
+    const now = new Date().toISOString();
+    cur.updated_at = now;
+    cur.files[fileKey] = { offset_bytes: offsetBytes, last_seq: lastSeq, updated_at: now };
+    await writePrivateDurableFile(p, Buffer.from(JSON.stringify(cur, null, 2) + '\n', 'utf8'));
+    return cur;
+  }, 10_000);
+}
+
+export interface LocalExperiencePresence {
+  count: number;
+  sources: string[];
+}
+
+export interface LocalExperiencePresenceScope {
+  sourceId?: string;
+  allowedSources?: readonly string[];
+}
+
+/** Cheap non-throwing presence probe for MCP local_experience notices & readiness (scoped to permitted sources). */
+export function localExperiencePresence(
+  home = configDir(),
+  scope?: LocalExperiencePresenceScope,
+): LocalExperiencePresence {
+  if (scope?.allowedSources && scope.allowedSources.length === 0) return { count: 0, sources: [] };
+  const allowedSet = scope?.allowedSources ? new Set(scope.allowedSources) : null;
+  if (scope?.sourceId && allowedSet && !allowedSet.has(scope.sourceId)) return { count: 0, sources: [] };
+  const root = experienceVaultRoot(home);
+  if (!existsSync(root)) return { count: 0, sources: [] };
+  try {
+    let count = 0;
+    const sources = new Set<string>();
+    const walk = (dir: string, topSource?: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name.startsWith('.') || entry.name === '_meta' || entry.name === 'cursors' || entry.name === 'pending-purges') continue;
+        if (!topSource) {
+          if (scope?.sourceId && entry.name !== scope.sourceId) continue;
+          if (allowedSet && !allowedSet.has(entry.name)) continue;
+        }
+        // nosemgrep: javascript.lang.security.audit.path-traversal.path-join-resolve-traversal.path-join-resolve-traversal -- walking local vault root only
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(full, topSource ?? entry.name);
+        } else if (entry.isFile() && entry.name.endsWith('.ndjson.zst')) {
+          count++;
+          if (topSource) sources.add(topSource);
+        }
+      }
+    };
+    walk(root);
+    return { count, sources: [...sources].sort() };
+  } catch {
+    return { count: 0, sources: [] };
+  }
+}

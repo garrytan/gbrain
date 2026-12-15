@@ -18,6 +18,7 @@ import type {
   TranscriptMessage,
 } from './types.ts';
 import { TRANSCRIPT_JSONL_HARD_CAP, utcTimestamp } from './types.ts';
+import { isHiddenReasoningBlock, isInternalPromptEntry, type GapMarkerReason, type RawObservableRecord } from '../experience/schema.ts';
 
 export const OPENCLAW_SPEC_TARGET: HostSpecTarget = {
   id: 'openclaw-session-2026-08',
@@ -93,11 +94,18 @@ async function readSessionText(path: string): Promise<string> {
  * boundary-aware callers); `session` is the header line; `skip` covers
  * model_change / thinking_level_change / custom / non-text / malformed.
  */
+export interface OpenclawObservableOptions {
+  includeObservableEvents?: boolean;
+  sessionId?: string;
+  parentSessionId?: string;
+  repo?: string;
+}
+
 export type OpenclawLineResult =
-  | { kind: 'message'; message: TranscriptMessage; toolCalls?: OpenclawToolCall[] }
-  | { kind: 'boundary' }
-  | { kind: 'session'; id?: string; cwd?: string; startedAt?: string }
-  | { kind: 'skip'; toolCalls?: OpenclawToolCall[] };
+  | { kind: 'message'; message: TranscriptMessage; toolCalls?: OpenclawToolCall[]; observableEvents?: RawObservableRecord[] }
+  | { kind: 'boundary'; observableEvents?: RawObservableRecord[] }
+  | { kind: 'session'; id?: string; parentSessionId?: string; cwd?: string; startedAt?: string; observableEvents?: RawObservableRecord[] }
+  | { kind: 'skip'; toolCalls?: OpenclawToolCall[]; observableEvents?: RawObservableRecord[] };
 
 /**
  * A tool call surfaced from an openclaw message's content blocks
@@ -114,44 +122,248 @@ export interface OpenclawToolCall {
   input: null;
 }
 
+function extractOpenclawToolOutputText(block: Record<string, unknown>): { stdout?: string; stderr?: string } {
+  const stdout =
+    typeof block.stdout === 'string'
+      ? block.stdout
+      : typeof block.output === 'string'
+        ? block.output
+        : typeof block.content === 'string'
+          ? block.content
+          : Array.isArray(block.content)
+            ? block.content
+                .map((p) => (p && typeof p === 'object' && typeof (p as Record<string, unknown>).text === 'string' ? (p as Record<string, unknown>).text : ''))
+                .filter(Boolean)
+                .join('\n')
+            : undefined;
+  const stderr = typeof block.stderr === 'string' ? block.stderr : undefined;
+  return { ...(stdout !== undefined ? { stdout } : {}), ...(stderr !== undefined ? { stderr } : {}) };
+}
+
+function mapOpenclawRuntimeOrGap(e: Record<string, unknown>, obs: OpenclawObservableOptions): RawObservableRecord[] {
+  const ts = utcTimestamp(e.timestamp) || new Date(0).toISOString();
+  const sid = (typeof e.session_id === 'string' && e.session_id) || obs.sessionId || 'unknown';
+  const parentSid = (typeof e.parent_session_id === 'string' && e.parent_session_id) || obs.parentSessionId;
+  const runId = typeof e.run_id === 'string' ? e.run_id : undefined;
+  if (e.type === 'gap_marker' || e.type === 'eviction' || e.type === 'fifo_eviction' || e.type === 'reset_eviction' || e.type === 'cold_storage_missing') {
+    const rawReason = typeof e.reason === 'string' ? e.reason : e.type;
+    const reason: GapMarkerReason =
+      rawReason === 'fifo_eviction' || rawReason === 'reset_eviction' || rawReason === 'cold_storage_missing' || rawReason === 'rotation' || rawReason === 'crash_incomplete' || rawReason === 'size_cap'
+        ? rawReason
+        : 'unobserved_window';
+    return [{
+      kind: 'gap_marker',
+      timestamp: ts,
+      raw_session_id: sid,
+      ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+      ...(runId ? { run_id: runId } : {}),
+      gap_reason: reason,
+      missing_markers: [reason],
+      ...(obs.repo ? { repo: obs.repo } : {}),
+    }];
+  }
+  if (e.type === 'artifact' || e.type === 'artifact_ref' || (e.type === 'trajectory_runtime_event' && typeof e.path_rel === 'string' && typeof e.sha256 === 'string')) {
+    const pathRel = typeof e.path_rel === 'string' ? e.path_rel : typeof e.path === 'string' ? e.path : '';
+    const sha256 = typeof e.sha256 === 'string' ? e.sha256 : '';
+    if (pathRel && sha256) {
+      return [{
+        kind: 'artifact_ref',
+        timestamp: ts,
+        raw_session_id: sid,
+        ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+        ...(runId ? { run_id: runId } : {}),
+        artifact_ref: {
+          path_rel: pathRel,
+          sha256,
+          bytes: typeof e.bytes === 'number' ? e.bytes : 0,
+          ...(typeof e.commit_sha === 'string' ? { commit_sha: e.commit_sha } : {}),
+          ...(typeof e.pr_ref === 'string' ? { pr_ref: e.pr_ref } : {}),
+          ...(typeof e.check_verdict === 'string' ? { check_verdict: e.check_verdict } : {}),
+        },
+        ...(obs.repo ? { repo: obs.repo } : {}),
+      }];
+    }
+  }
+  return [];
+}
+
 /** Map one ALREADY-JSON-PARSED openclaw session line. */
-export function mapOpenclawLine(entry: unknown): OpenclawLineResult {
+export function mapOpenclawLine(entry: unknown, opts?: OpenclawObservableOptions): OpenclawLineResult {
   if (typeof entry !== 'object' || entry === null) return { kind: 'skip' };
   const e = entry as Record<string, unknown>;
+  const includeObs = opts?.includeObservableEvents === true;
   if (e.type === 'session') {
     return {
       kind: 'session',
-      id: typeof e.id === 'string' ? e.id : undefined,
+      id: typeof e.id === 'string' ? e.id : typeof e.session_id === 'string' ? e.session_id : undefined,
+      parentSessionId: typeof e.parent_session_id === 'string' ? e.parent_session_id : typeof e.parentSessionId === 'string' ? e.parentSessionId : undefined,
       cwd: typeof e.cwd === 'string' ? e.cwd : undefined,
       startedAt: typeof e.timestamp === 'string' ? utcTimestamp(e.timestamp) : undefined,
     };
   }
-  if (e.type === 'compaction') return { kind: 'boundary' };
-  if (e.type !== 'message') return { kind: 'skip' }; // model_change / custom / …
+  if (e.type === 'compaction') {
+    if (!includeObs) return { kind: 'boundary' };
+    return {
+      kind: 'boundary',
+      observableEvents: [{
+        kind: 'gap_marker',
+        timestamp: utcTimestamp(e.timestamp) || new Date(0).toISOString(),
+        raw_session_id: opts?.sessionId || 'unknown',
+        ...(opts?.parentSessionId ? { raw_parent_session_id: opts.parentSessionId } : {}),
+        gap_reason: 'rotation',
+        missing_markers: ['compaction_boundary'],
+        ...(opts?.repo ? { repo: opts.repo } : {}),
+      }],
+    };
+  }
+  if (e.type !== 'message') {
+    if (!includeObs) return { kind: 'skip' };
+    const runtimeObs = mapOpenclawRuntimeOrGap(e, opts ?? {});
+    return runtimeObs.length > 0 ? { kind: 'skip', observableEvents: runtimeObs } : { kind: 'skip' };
+  }
   const msg = e.message;
   if (typeof msg !== 'object' || msg === null) return { kind: 'skip' };
   const m = msg as Record<string, unknown>;
+  const ts = utcTimestamp(typeof m.timestamp === 'string' && m.timestamp ? m.timestamp : e.timestamp);
+  const sid = (typeof e.session_id === 'string' && e.session_id) || opts?.sessionId || 'unknown';
+  const parentSid = (typeof e.parent_session_id === 'string' && e.parent_session_id) || opts?.parentSessionId;
+  const runId = typeof e.run_id === 'string' ? e.run_id : typeof m.run_id === 'string' ? m.run_id : undefined;
+
+  if (includeObs && (isInternalPromptEntry(e) || isInternalPromptEntry(m))) {
+    return { kind: 'skip' };
+  }
+
+  // OpenClaw toolResult messages can arrive with role === 'toolResult' | 'tool'.
+  if (includeObs && (m.role === 'toolResult' || m.role === 'tool')) {
+    const out = extractOpenclawToolOutputText(m);
+    const exitRaw = typeof m.exitCode === 'number' ? m.exitCode : typeof m.exit_code === 'number' ? m.exit_code : null;
+    const isErr = typeof m.isError === 'boolean' ? m.isError : typeof m.is_error === 'boolean' ? m.is_error : null;
+    const ok = isErr !== null ? !isErr : exitRaw !== null ? exitRaw === 0 : null;
+    return {
+      kind: 'skip',
+      observableEvents: [{
+        kind: 'tool_result',
+        timestamp: ts || new Date(0).toISOString(),
+        raw_session_id: sid,
+        ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+        ...(runId ? { run_id: runId } : {}),
+        tool_call_id: typeof m.toolCallId === 'string' ? m.toolCallId : typeof m.tool_call_id === 'string' ? m.tool_call_id : undefined,
+        tool_name: typeof m.toolName === 'string' ? m.toolName : typeof m.name === 'string' ? m.name : undefined,
+        ...(out.stdout !== undefined ? { raw_stdout: out.stdout } : {}),
+        ...(out.stderr !== undefined ? { raw_stderr: out.stderr } : {}),
+        exit_status: exitRaw,
+        ok,
+        ...(exitRaw === null ? { missing_markers: ['exit_status_omitted_by_harness'] } : {}),
+        ...(opts?.repo ? { repo: opts.repo } : {}),
+      }],
+    };
+  }
+
   const role = m.role === 'user' || m.role === 'assistant' ? m.role : null;
   if (!role) return { kind: 'skip' };
   const content = m.content;
   let text = '';
   const toolCalls: OpenclawToolCall[] = [];
+  const observableEvents: RawObservableRecord[] = [];
+  let hiddenReasoningDropped = 0;
+  let internalPromptsDropped = 0;
+  const model = typeof m.model === 'string' ? m.model : typeof e.model === 'string' ? e.model : undefined;
+
   if (typeof content === 'string') {
-    text = content;
+    if (includeObs && isInternalPromptEntry(m, content)) {
+      internalPromptsDropped++;
+    } else {
+      text = content;
+    }
   } else if (Array.isArray(content)) {
     const parts: string[] = [];
     for (const block of content) {
       if (typeof block !== 'object' || block === null) continue;
       const b = block as Record<string, unknown>;
+      if (isHiddenReasoningBlock(b)) {
+        hiddenReasoningDropped++;
+        continue;
+      }
+      if (isInternalPromptEntry(b, typeof b.text === 'string' ? b.text : undefined)) {
+        internalPromptsDropped++;
+        continue;
+      }
       if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) parts.push(b.text);
-      if (b.type === 'toolCall' && typeof b.name === 'string' && b.name) toolCalls.push({ name: b.name, input: null });
+      if (b.type === 'toolCall' && typeof b.name === 'string' && b.name) {
+        toolCalls.push({ name: b.name, input: null });
+        if (includeObs) {
+          observableEvents.push({
+            kind: 'tool_call',
+            timestamp: ts || new Date(0).toISOString(),
+            raw_session_id: sid,
+            ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+            ...(runId ? { run_id: runId } : {}),
+            tool_call_id: typeof b.id === 'string' ? b.id : undefined,
+            tool_name: b.name,
+            raw_input: b.input ?? b.arguments ?? b.args ?? null,
+            ...(model ? { model } : {}),
+            ...(opts?.repo ? { repo: opts.repo } : {}),
+          });
+        }
+      }
+      if (includeObs && (b.type === 'toolResult' || b.type === 'tool_result')) {
+        const out = extractOpenclawToolOutputText(b);
+        const exitRaw = typeof b.exitCode === 'number' ? b.exitCode : typeof b.exit_code === 'number' ? b.exit_code : null;
+        const isErr = typeof b.isError === 'boolean' ? b.isError : typeof b.is_error === 'boolean' ? b.is_error : null;
+        const ok = isErr !== null ? !isErr : exitRaw !== null ? exitRaw === 0 : null;
+        observableEvents.push({
+          kind: 'tool_result',
+          timestamp: ts || new Date(0).toISOString(),
+          raw_session_id: sid,
+          ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+          ...(runId ? { run_id: runId } : {}),
+          tool_call_id: typeof b.toolCallId === 'string' ? b.toolCallId : typeof b.tool_call_id === 'string' ? b.tool_call_id : typeof b.id === 'string' ? b.id : undefined,
+          tool_name: typeof b.name === 'string' ? b.name : typeof b.toolName === 'string' ? b.toolName : undefined,
+          ...(out.stdout !== undefined ? { raw_stdout: out.stdout } : {}),
+          ...(out.stderr !== undefined ? { raw_stderr: out.stderr } : {}),
+          exit_status: exitRaw,
+          ok,
+          ...(exitRaw === null ? { missing_markers: ['exit_status_omitted_by_harness'] } : {}),
+          ...(opts?.repo ? { repo: opts.repo } : {}),
+        });
+      }
     }
     text = parts.join('\n');
   }
   text = text.trim();
-  if (!text) return toolCalls.length > 0 ? { kind: 'skip', toolCalls } : { kind: 'skip' };
-  const timestamp = utcTimestamp(typeof m.timestamp === 'string' && m.timestamp ? m.timestamp : e.timestamp);
-  return { kind: 'message', message: { role, timestamp, text }, ...(toolCalls.length > 0 ? { toolCalls } : {}) };
+  if (includeObs && text) {
+    observableEvents.unshift({
+      kind: role === 'user' ? 'user_message' : 'assistant_message',
+      timestamp: ts || new Date(0).toISOString(),
+      raw_session_id: sid,
+      ...(parentSid ? { raw_parent_session_id: parentSid } : {}),
+      ...(runId ? { run_id: runId } : {}),
+      text,
+      ...(model ? { model } : {}),
+      ...(hiddenReasoningDropped > 0 || internalPromptsDropped > 0
+        ? { dropped_excluded_blocks: { hidden_reasoning: hiddenReasoningDropped, internal_prompts: internalPromptsDropped } }
+        : {}),
+      ...(opts?.repo ? { repo: opts.repo } : {}),
+    });
+  } else if (includeObs && observableEvents.length > 0 && (hiddenReasoningDropped > 0 || internalPromptsDropped > 0)) {
+    observableEvents[0]!.dropped_excluded_blocks = {
+      hidden_reasoning: hiddenReasoningDropped,
+      internal_prompts: internalPromptsDropped,
+    };
+  }
+  if (!text) {
+    return {
+      kind: 'skip',
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      ...(includeObs && observableEvents.length > 0 ? { observableEvents } : {}),
+    };
+  }
+  return {
+    kind: 'message',
+    message: { role, timestamp: ts, text },
+    ...(toolCalls.length > 0 ? { toolCalls } : {}),
+    ...(includeObs && observableEvents.length > 0 ? { observableEvents } : {}),
+  };
 }
 
 export const openclawAdapter: TranscriptAdapter = {

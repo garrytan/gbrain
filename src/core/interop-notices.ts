@@ -570,6 +570,53 @@ export function localTranscriptsNotice(presence: { dirs: string[]; count: number
   };
 }
 
+/**
+ * `local_experience`: the brain host keeps sealed local observable experience shards
+ * outside searchable pages, and this connection cannot call experience_find (e.g.
+ * remote HTTP MCP or a narrower surface). Count-only — never leaks host paths over HTTP.
+ */
+export function localExperienceNotice(presence: { count: number }): Notice | null {
+  if (presence.count === 0) return null;
+  return {
+    code: 'local_experience',
+    kind: 'info',
+    why: `This brain host keeps ${presence.count} local observable experience shard(s) in scope outside searchable pages. This tool surface does not expose experience_find; inspect them on the brain host via \`gbrain experience find --json\` or a full local stdio MCP surface.`,
+    fix: {
+      argv: ['gbrain', 'experience', 'find', '--json'],
+      consent: [],
+      actor: 'user',
+      requires_exclusive: false,
+      why: 'Queries local monthly experience metadata on the brain host, read-only.',
+    },
+    user_message: 'Local observable experience shards exist in scope on this brain host outside searchable pages. Run `gbrain experience find --json` on the host or use a full local stdio MCP surface to inspect them.',
+  };
+}
+
+export async function maybeLocalExperienceNotice(
+  notices: Notice[],
+  name: string,
+  params: Record<string, unknown>,
+  result: unknown,
+  ctx: import('./ops/contract.ts').OperationContext,
+  canFindExperience: boolean,
+  transport?: 'stdio' | 'http',
+): Promise<void> {
+  // Never probe local host vault shards or leak host counts over remote HTTP MCP,
+  // or to non-owner/guest/subagent/narrowed stdio callers, or across source scopes.
+  if (transport !== 'stdio' || ctx.remote === false || canFindExperience || !wantsTranscriptHint(name, params, result)) return;
+  try {
+    const { canAccessLocalExperience, resolveExperienceScope } = await import('./ops/experience.ts');
+    if (!(await canAccessLocalExperience(ctx))) return;
+    const scope = resolveExperienceScope(ctx);
+    if (scope.allowedSources && scope.allowedSources.length === 0) return;
+    const { localExperiencePresence } = await import('./experience/vault.ts');
+    const expHint = localExperienceNotice(localExperiencePresence(undefined, scope));
+    if (expHint) notices.push(expHint);
+  } catch { // silent-read-ok: count-only local experience pointer must never break MCP reads
+    return;
+  }
+}
+
 // ── content a hidden tool serves (D2) ─────────────────────────────────────
 
 /**
