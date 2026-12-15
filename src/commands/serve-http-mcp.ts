@@ -213,7 +213,7 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     const [{ ceiling: surfaceCeiling, effective: surface }, writeback, hostResultRows] = await Promise.all([
       scopedGrant ? Promise.resolve({ ceiling: clampSurface(serverSurfaceCeiling), effective: clampSurface(serverSurfaceCeiling) }) : resolveEffectiveSurface(authInfo),
       canWrite ? resolveAgentWriteback(engine, config).then(r => r.bundle) : Promise.resolve(null),
-      resolveResultRowsMode(engine, config),
+      scopedGrant ? Promise.resolve('lean' as const) : resolveResultRowsMode(engine, config),
     ]);
     // C1: gbrain's thin client keeps full rows. The header is unverified and
     // selects a row shape only; it never gates anything security-relevant.

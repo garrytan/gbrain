@@ -1430,7 +1430,10 @@ export async function resolveExcludePrivatePages(
 ): Promise<boolean> {
   if (remote === false) return currentCallerAccess().applyRemoteReadPolicy;
   const access = currentCallerAccess();
-  if (access.hidePrivate && access.remotePolicy?.privacyRelaxed === false) return true;
+  if (access.hidePrivate && access.remotePolicy?.privacyRelaxed === false) {
+    await readHonorAliases(engine, { onError: 'fail_closed' });
+    return true;
+  }
   if (!await remotePrivacyRelaxed(engine)) return true;
   if (access.audience?.length && access.hidePrivate) return true;
   return await accessRestrictionsPresent(engine) || (!access.owner && await ownerOnlySourcesPresent(engine));

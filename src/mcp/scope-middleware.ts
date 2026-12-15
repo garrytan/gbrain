@@ -481,15 +481,6 @@ function checkStep5RevisionAndDrift(
       verified.revision = true;
     }
   }
-  if ('revision' in params && params.revision !== undefined) {
-    if (typeof params.revision !== 'string' || params.revision.trim().length === 0) {
-      return { error: 'REVISION_MISMATCH', verified };
-    }
-    if (resource?.revision !== undefined) {
-      if (params.revision !== resource.revision) return { error: 'REVISION_MISMATCH', verified };
-      verified.revision = true;
-    }
-  }
   if ('expected_sha256' in params && params.expected_sha256 !== undefined) {
     if (typeof params.expected_sha256 !== 'string' || !SHA256_HEX_RE.test(params.expected_sha256.toLowerCase())) {
       return { error: 'DRIFT', verified };
@@ -712,8 +703,16 @@ function sanitizeInnerErrorResult(result: ToolResult): SanitizedScopeError {
 
 function isPartialBodyModeDiscriminator(parsed: Record<string, unknown>): boolean {
   if (typeof parsed.body !== 'string') return false;
-  if (parsed.body !== 'window' && parsed.body !== 'outline' && parsed.body !== 'none') return false;
-  return 'window' in parsed || 'outline' in parsed || 'size' in parsed || 'body_omitted' in parsed;
+  if (
+    parsed.body !== 'window' &&
+    parsed.body !== 'outline' &&
+    parsed.body !== 'none' &&
+    parsed.body !== 'section' &&
+    parsed.body !== 'grep'
+  ) {
+    return false;
+  }
+  return 'window' in parsed || 'outline' in parsed || 'section' in parsed || 'grep' in parsed || 'size' in parsed || 'body_omitted' in parsed;
 }
 
 function derivePostResultSha256(parsed: Record<string, unknown>): string | undefined {
@@ -722,6 +721,10 @@ function derivePostResultSha256(parsed: Record<string, unknown>): string | undef
   if (parsed.window && typeof parsed.window === 'object' && !Array.isArray(parsed.window)) {
     const winText = (parsed.window as Record<string, unknown>).text;
     if (typeof winText === 'string') return computeExcerptSha256(winText);
+  }
+  if (parsed.section && typeof parsed.section === 'object' && !Array.isArray(parsed.section)) {
+    const secText = (parsed.section as Record<string, unknown>).text;
+    if (typeof secText === 'string') return computeExcerptSha256(secText);
   }
   if (typeof parsed.content === 'string') return computeExcerptSha256(parsed.content);
   if (typeof parsed.compiled_truth === 'string') return computeExcerptSha256(parsed.compiled_truth);
@@ -845,6 +848,13 @@ export async function enforceScopedToolCall(
   if (!authz.ok) return fail(authz.error.code, 'deny', authz.grant, authz.token_sha256);
 
   const { grant } = authz;
+  const totalTimeoutMs = resolveScopedCap(grant.read_timeout_ms, SCOPED_READ_TIMEOUT_MS, SCOPED_READ_TIMEOUT_MS);
+  const remainingTimeoutMs = totalTimeoutMs - (Date.now() - startedMs);
+  if (totalTimeoutMs <= 0 || remainingTimeoutMs <= 0) return fail('TIMEOUT', 'error', grant, authz.token_sha256);
+
+  const maxResultBytes = resolveScopedCap(grant.max_result_bytes, SCOPED_MAX_RESULT_BYTES, SCOPED_MAX_RESULT_BYTES);
+  if (maxResultBytes <= 0) return fail('PAYLOAD_TOO_LARGE', 'deny', grant, authz.token_sha256, 0);
+
   const budget = resolveStoreBudget(scopedCtx.grantStore, scopedCtx.budget);
   const budgetKey = `${authz.token_sha256}:${scopedCtx.attemptId ?? grant.grant_id}`;
   const maxReads = resolveScopedCap(grant.max_reads, SCOPED_MAX_MCP_READS_PER_ATTEMPT, SCOPED_MAX_MCP_READS_PER_ATTEMPT);
@@ -854,10 +864,6 @@ export async function enforceScopedToolCall(
   })) {
     return fail('BUDGET_EXCEEDED', 'deny', grant, authz.token_sha256);
   }
-
-  const totalTimeoutMs = resolveScopedCap(grant.read_timeout_ms, SCOPED_READ_TIMEOUT_MS, SCOPED_READ_TIMEOUT_MS);
-  const remainingTimeoutMs = totalTimeoutMs - (Date.now() - startedMs);
-  if (totalTimeoutMs <= 0 || remainingTimeoutMs <= 0) return fail('TIMEOUT', 'error', grant, authz.token_sha256);
 
   const execOutcome = await runScopedWithTimeout(() => withScopedGrant(grant, () => executeInner(authz)), remainingTimeoutMs);
   if (execOutcome.status !== 'ok') return fail(execOutcome.status === 'timeout' ? 'TIMEOUT' : 'DENIED', 'error', grant, authz.token_sha256);
@@ -877,9 +883,8 @@ export async function enforceScopedToolCall(
   const postStep5 = checkPostResultRevisionAndDrift(safeParams, cleanResult, authz.step5Verified);
   if (postStep5) return fail(postStep5, 'deny', grant, authz.token_sha256);
 
-  const maxResultBytes = resolveScopedCap(grant.max_result_bytes, SCOPED_MAX_RESULT_BYTES, SCOPED_MAX_RESULT_BYTES);
   const resultBytes = Buffer.byteLength(JSON.stringify(cleanResult), 'utf8');
-  if (maxResultBytes <= 0 || resultBytes > maxResultBytes) {
+  if (resultBytes > maxResultBytes) {
     return fail('PAYLOAD_TOO_LARGE', 'deny', grant, authz.token_sha256, resultBytes);
   }
 

@@ -188,7 +188,7 @@ describe('Real PGLite DB isolation, Step 3-5 pre-budget enforcement, and GSKI-32
     await engine.putPage('ops/canary', {
       type: 'note',
       title: 'Canary Note',
-      compiled_truth: 'Level 1 canary fact alpha-7721.\nSecond line for window tests.',
+      compiled_truth: '## Overview\nLevel 1 canary fact alpha-7721.\nSecond line for window tests.',
       timeline: '',
     }, { sourceId: 'src-a' });
     await engine.putPage('ops/private-secret', {
@@ -444,13 +444,120 @@ describe('Real PGLite DB isolation, Step 3-5 pre-budget enforcement, and GSKI-32
     expect(records[4]!.gbrain_slug).toBeUndefined();
   });
 
-  test('max_result_bytes cap rejects oversized responses with 413 PAYLOAD_TOO_LARGE', async () => {
+  test('max_result_bytes cap rejects oversized responses with 413 PAYLOAD_TOO_LARGE and zero caps burn 0 budget', async () => {
     const store = createInMemoryScopedGrantStore();
     const sha = hashBearerToken(`tok-${generateOpaqueId128()}`);
     store.put(makeGrant({ token_sha256: sha, allowed_source_ids: ['src-a'], max_result_bytes: 32 }));
     const res = await dispatchToolCall(engine, 'get_page', { slug: 'ops/canary' }, { remote: true, scopedGrant: { tokenSha256: sha, grantStore: store } });
     expect(res.isError).toBe(true);
     expect(parseToolJson(res).code).toBe('PAYLOAD_TOO_LARGE');
+
+    // Zero read_timeout_ms or max_result_bytes fails BEFORE budget.consumeRead (0 reads burned)
+    const shaZero = hashBearerToken(`tok-${generateOpaqueId128()}`);
+    const gZero = makeGrant({ token_sha256: shaZero, allowed_source_ids: ['src-a'], read_timeout_ms: 0, max_reads: 5 });
+    store.put(gZero);
+    const resZeroTo = await dispatchToolCall(engine, 'get_page', { slug: 'ops/canary' }, { remote: true, scopedGrant: { tokenSha256: shaZero, grantStore: store } });
+    expect(parseToolJson(resZeroTo).code).toBe('TIMEOUT');
+    expect(store.budget.readsUsed(`${shaZero}:${gZero.grant_id}`)).toBe(0);
+
+    const shaZeroBytes = hashBearerToken(`tok-${generateOpaqueId128()}`);
+    const gZeroBytes = makeGrant({ token_sha256: shaZeroBytes, allowed_source_ids: ['src-a'], max_result_bytes: 0, max_reads: 5 });
+    store.put(gZeroBytes);
+    const resZeroBytes = await dispatchToolCall(engine, 'get_page', { slug: 'ops/canary' }, { remote: true, scopedGrant: { tokenSha256: shaZeroBytes, grantStore: store } });
+    expect(parseToolJson(resZeroBytes).code).toBe('PAYLOAD_TOO_LARGE');
+    expect(store.budget.readsUsed(`${shaZeroBytes}:${gZeroBytes.grant_id}`)).toBe(0);
+  });
+
+  test('section and grep get_page modes cannot bypass expected_sha256 with literal discriminator hashes', async () => {
+    const store = createInMemoryScopedGrantStore();
+    const sha = hashBearerToken(`tok-${generateOpaqueId128()}`);
+    store.put(makeGrant({ token_sha256: sha, allowed_source_ids: ['src-a'], max_reads: 10 }));
+    const scopedGrant: ScopedGrantContext = { tokenSha256: sha, grantStore: store };
+
+    const secPlain = await dispatchToolCall(engine, 'get_page', { slug: 'ops/canary', section: 'Overview' }, { remote: true, scopedGrant });
+    expect(secPlain.isError).toBeUndefined();
+    const secText = ((parseToolJson(secPlain).section as { text?: string })?.text) ?? '';
+    expect(secText).toContain('alpha-7721');
+
+    // Literal sha256("section") MUST fail closed 409 DRIFT
+    const secBypass = await dispatchToolCall(
+      engine,
+      'get_page',
+      { slug: 'ops/canary', section: 'Overview', expected_sha256: computeExcerptSha256('section') },
+      { remote: true, scopedGrant },
+    );
+    expect(secBypass.isError).toBe(true);
+    expect(parseToolJson(secBypass).code).toBe('DRIFT');
+
+    // Valid sha256(section.text) MUST pass
+    const secOk = await dispatchToolCall(
+      engine,
+      'get_page',
+      { slug: 'ops/canary', section: 'Overview', expected_sha256: computeExcerptSha256(secText) },
+      { remote: true, scopedGrant },
+    );
+    expect(secOk.isError).toBeUndefined();
+
+    // Literal sha256("grep") MUST fail closed 409 DRIFT
+    const grepBypass = await dispatchToolCall(
+      engine,
+      'get_page',
+      { slug: 'ops/canary', grep: 'alpha-7721', expected_sha256: computeExcerptSha256('grep') },
+      { remote: true, scopedGrant },
+    );
+    expect(grepBypass.isError).toBe(true);
+    expect(parseToolJson(grepBypass).code).toBe('DRIFT');
+  });
+
+  test('scoped search and query exclude private, quarantined, deleted, and cross-source pages even with remote_private_pages=visible', async () => {
+    const store = createInMemoryScopedGrantStore();
+    const sha = hashBearerToken(`tok-${generateOpaqueId128()}`);
+    store.put(makeGrant({ token_sha256: sha, allowed_source_ids: ['src-a'], max_reads: 20 }));
+    const scopedGrant: ScopedGrantContext = { tokenSha256: sha, grantStore: store };
+
+    await engine.setConfig('search.remote_private_pages', 'visible');
+    try {
+      for (const tool of ['search', 'query'] as const) {
+        for (const q of ['Top secret private body', 'Quarantined content', 'Soon deleted', 'beta-9912']) {
+          const res = await dispatchToolCall(engine, tool, { query: q }, { remote: true, scopedGrant });
+          expect(res.isError).toBeUndefined();
+          const txt = res.content[0]?.text ?? '';
+          expect(txt).not.toContain('private-secret');
+          expect(txt).not.toContain('quarantined-note');
+          expect(txt).not.toContain('deleted-note');
+          expect(txt).not.toContain('other-source-secret');
+        }
+      }
+    } finally {
+      await engine.setConfig('search.remote_private_pages', 'hidden');
+    }
+  });
+
+  test('scoped grant targeting only archived or owner_only sources fails closed 403 DENIED at 0 budget', async () => {
+    await engine.executeRaw("INSERT INTO sources (id, name, archived) VALUES ('src-arch', 'src-arch', true) ON CONFLICT (id) DO NOTHING");
+    await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('src-owner', 'src-owner', '{\"owner_only\":true}'::jsonb) ON CONFLICT (id) DO NOTHING");
+    const store = createInMemoryScopedGrantStore();
+    const sha = hashBearerToken(`tok-${generateOpaqueId128()}`);
+    const grant = makeGrant({ token_sha256: sha, allowed_source_ids: ['src-arch', 'src-owner'], max_reads: 5 });
+    store.put(grant);
+    const res = await dispatchToolCall(engine, 'search', { query: 'anything' }, { remote: true, scopedGrant: { tokenSha256: sha, grantStore: store } });
+    expect(res.isError).toBe(true);
+    expect(parseToolJson(res).code).toBe('DENIED');
+    expect(store.budget.readsUsed(`${sha}:${grant.grant_id}`)).toBe(0);
+  });
+
+  test('dispatchToolCall forces remote capability refusal when scopedGrant is set even with remote: false', async () => {
+    const store = createInMemoryScopedGrantStore();
+    const sha = hashBearerToken(`tok-${generateOpaqueId128()}`);
+    const grant = makeGrant({ token_sha256: sha, allowed_source_ids: ['src-a'], max_reads: 5 });
+    store.put(grant);
+    const fakeNoAccessEngine = Object.assign(Object.create(Object.getPrototypeOf(engine)), engine, {
+      capabilities: new Set<string>(),
+    });
+    const res = await dispatchToolCall(fakeNoAccessEngine, 'search', { query: 'canary' }, { remote: false, scopedGrant: { tokenSha256: sha, grantStore: store } });
+    expect(res.isError).toBe(true);
+    expect(parseToolJson(res).code).toBe('DENIED');
+    expect(store.budget.readsUsed(`${sha}:${grant.grant_id}`)).toBe(0);
   });
 });
 
@@ -511,6 +618,7 @@ describe('Real Express HTTP transport wiring (POST /mcp)', () => {
     body: Record<string, unknown>,
     path = '/mcp',
     targetPort = port,
+    extraHeaders: Record<string, string> = {},
   ): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; text: string }> {
     return new Promise((resolve, reject) => {
       const payload = JSON.stringify(body);
@@ -524,6 +632,7 @@ describe('Real Express HTTP transport wiring (POST /mcp)', () => {
           'Content-Type': 'application/json',
           'Accept': 'application/json, text/event-stream',
           'Content-Length': String(Buffer.byteLength(payload)),
+          ...extraHeaders,
         },
       }, (res) => {
         let text = '';
@@ -668,6 +777,50 @@ describe('Real Express HTTP transport wiring (POST /mcp)', () => {
     expect(res.status).toBe(401);
     expect(String(res.headers['cache-control'] ?? '')).toContain('no-store');
     expect(JSON.parse(res.text).code).toBe('UNAUTHORIZED');
+  });
+
+  test('scoped HTTP server denies X-QM-Actor/X-QM-Audience headers, non-tool methods, and skips untimed resultRows DB reads', async () => {
+    const token = `http-hdr-${generateOpaqueId128()}`;
+    store.put(makeGrant({ token_sha256: hashBearerToken(token), allowed_source_ids: ['src-http'], run_id: 'run-hdr-1' }));
+
+    const resActor = await postMcp(
+      token,
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_page', arguments: { slug: 'ops/http-canary' } } },
+      '/mcp',
+      port,
+      { 'X-QM-Actor': 'alice-example' },
+    );
+    expect(resActor.status).toBe(200);
+    const rActor = parseMcpEnvelope(resActor.text).result as ToolResult;
+    expect(rActor.isError).toBe(true);
+    expect(parseToolJson(rActor).code).toBe('DENIED');
+
+    const resAud = await postMcp(
+      token,
+      { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+      '/mcp',
+      port,
+      { 'X-QM-Audience': 'team-a' },
+    );
+    expect(JSON.stringify(parseMcpEnvelope(resAud.text))).toContain('DENIED');
+
+    const resMethod = await postMcp(token, { jsonrpc: '2.0', id: 3, method: 'resources/list', params: {} });
+    expect(JSON.stringify(parseMcpEnvelope(resMethod.text))).toContain('DENIED');
+
+    // Short-circuit resolveResultRowsMode: stalled getConfig/getAllConfig reaches runScopedWithTimeout and returns bounded TIMEOUT instead of hanging before timeout wrapping
+    const shortTok = `http-short-to-${generateOpaqueId128()}`;
+    store.put(makeGrant({ token_sha256: hashBearerToken(shortTok), allowed_source_ids: ['src-http'], read_timeout_ms: 120 }));
+    const origGetConfig = engine.getConfig.bind(engine);
+    const origGetAllConfig = engine.getAllConfig.bind(engine);
+    (engine as unknown as { getConfig: () => Promise<never> }).getConfig = () => new Promise<never>(() => {});
+    (engine as unknown as { getAllConfig: () => Promise<never> }).getAllConfig = () => new Promise<never>(() => {});
+    try {
+      const listRes = await postMcp(shortTok, { jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} });
+      expect(JSON.stringify(parseMcpEnvelope(listRes.text))).toContain('TIMEOUT');
+    } finally {
+      (engine as unknown as { getConfig: typeof origGetConfig }).getConfig = origGetConfig;
+      (engine as unknown as { getAllConfig: typeof origGetAllConfig }).getAllConfig = origGetAllConfig;
+    }
   });
 
   test('NOTE-HTTP: pre-ended empty POST stream rejects 403 DENIED without next() and socket error guard avoids unhandled error', async () => {
