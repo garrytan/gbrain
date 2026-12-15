@@ -1,3 +1,5 @@
+import { toEpochMicros } from '../search/date-bounds.ts';
+
 export interface TemporalWindow {
   startMs: number | null;
   endMs: number | null;
@@ -35,7 +37,8 @@ function parseBound(raw: string, end: boolean, label: string): number {
       ? Date.UTC(+year, +number, 0, 23, 59, 59, 999)
       : Date.UTC(+year, +number - 1, 1);
   }
-  const ms = Date.parse(value);
+  const us = toEpochMicros(value);
+  const ms = us !== null ? Number(us / 1000n) : Date.parse(value);
   if (!Number.isFinite(ms)) {
     throw new TemporalWindowError(`THINK_INVALID_WINDOW: ${label} is not a parseable date: "${raw}"`);
   }

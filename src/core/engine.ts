@@ -1605,7 +1605,7 @@ export interface BrainEngine extends Part6aProducers, Part6aMembers, Part5Facade
   /** Source freshness per existing page id (soft-deleted pages included), for collapse's twin pick (GST-4957). */
   readPageTwinMeta(ids: readonly number[]): Promise<PageTwinRow[]>;
   /** Up to two live slugs in a source that are `word` or end in `/word`. */
-  slugsEndingIn(sourceId: string, word: string): Promise<string[]>;
+  slugsEndingIn(sourceId: string, word: string, policy?: PageReadPolicy): Promise<string[]>;
   /** The pages among `ids` gbrain generated (`dream_generated: true` or type `extract_receipt`). */
   generatedPagesIn(ids: number[]): Promise<GeneratedPageRow[]>;
   /** Ids of the live pages at the given (source id, slug) refs. */

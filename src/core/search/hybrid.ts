@@ -146,8 +146,8 @@ export async function stampContentFlags(engine: BrainEngine, results: SearchResu
       const f = flags.get(r.page_id);
       if (f) r.content_flag = f;
     }
-  } catch {
-    // best-effort: a flag-fetch failure must not break retrieval.
+  } catch (err) {
+    rethrowCapabilityRefusal(err); // best-effort: a flag-fetch failure must not break retrieval.
   }
 }
 
@@ -186,8 +186,8 @@ export async function stampUnverifiedExtractions(
       r.status = m.status;
       if (m.unverified) r.unverified = true;
     }
-  } catch {
-    // best-effort: never break retrieval.
+  } catch (err) {
+    rethrowCapabilityRefusal(err); // best-effort: never break retrieval.
   }
 }
 
@@ -587,8 +587,8 @@ export async function runPostFusionStages(
   if (backlinkCounts) {
     try {
       applyBacklinkBoost(results, await backlinkCounts, floorThreshold);
-    } catch {
-      // Non-fatal; preserves the existing pre-v0.29.1 contract.
+    } catch (err) {
+      rethrowCapabilityRefusal(err); // Non-fatal; preserves the existing pre-v0.29.1 contract.
     }
   }
 
@@ -596,8 +596,8 @@ export async function runPostFusionStages(
   if (salienceScores && opts.salience !== 'off') {
     try {
       applySalienceBoost(results, await salienceScores, opts.salience, floorThreshold);
-    } catch {
-      // Non-fatal.
+    } catch (err) {
+      rethrowCapabilityRefusal(err); // Non-fatal.
     }
   }
 
@@ -623,8 +623,8 @@ export async function runPostFusionStages(
         referenceNowMs,
         floorThreshold,
       );
-    } catch {
-      // Non-fatal.
+    } catch (err) {
+      rethrowCapabilityRefusal(err); // Non-fatal.
     }
 
     // v0.42.x — Life Chronicle (#2390) E1: chronicle event/diary type boost.
@@ -663,8 +663,8 @@ export async function runPostFusionStages(
         onMeta: opts.onGraphMeta,
         onScoreDistribution: opts.onScoreDistribution,
       });
-    } catch {
-      // Non-fatal; preserves the per-stage contract.
+    } catch (err) {
+      rethrowCapabilityRefusal(err); // Non-fatal; preserves the per-stage contract.
     }
   }
 
@@ -679,8 +679,7 @@ export async function runPostFusionStages(
     try {
       applyAliasResolvedBoost(results, await aliasCanonicals);
     } catch (err) {
-      rethrowCapabilityRefusal(err);
-      // Non-fatal; preserves the per-stage contract.
+      rethrowCapabilityRefusal(err); // Non-fatal; preserves the per-stage contract.
     }
   }
 

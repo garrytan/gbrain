@@ -27,6 +27,8 @@ import { overlaidBoundedRows, pageLeadSource } from '../page-window/bounded-lead
 import { affectsRecall, type HybridSearchMeta, type Page, type SearchResult } from '../types.ts';
 import { GATHER_DEGRADED_PREFIX } from '../degraded-stamp.ts';
 import { DEFAULT_PAGES_BUDGET, PAGES_BLOCK_EXCERPT_FLOOR_CHARS, type PagesBudget } from './pages-budget.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { pageSatisfiesDateBoundsExact, resolveSearchDateBounds, type DateBounds } from '../search/date-bounds.ts';
 import { filterPagesToWindow, type TemporalWindow } from './temporal-window.ts';
 import { pageContentDate } from './temporal-context.ts';
 import { sanitizeQueryForPrompt } from '../search/expansion.ts';
@@ -49,6 +51,13 @@ export interface ThinkGatherOpts {
   /** Optional pre-computed embedding for the question. Lets the caller share embedding cost. */
   questionEmbedding?: Float32Array;
   window?: TemporalWindow;
+  windowSource?: 'caller' | 'question';
+  since?: string;
+  until?: string;
+  afterDate?: string;
+  afterDateInclusive?: boolean;
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
   /** When set, MCP-bound calls forward this allow-list to takes_search. Local CLI leaves unset. */
   takesHoldersAllowList?: string[];
   excludePrivate?: boolean;
@@ -158,6 +167,17 @@ export async function runGather(
 
   const warnings: string[] = [];
   const window = opts.window;
+  const resolvedBounds: DateBounds = (opts.afterDate || opts.beforeDate)
+    ? {
+        ...(opts.afterDate ? { afterDate: opts.afterDate, afterDateInclusive: opts.afterDateInclusive } : {}),
+        ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}),
+      }
+    : (opts.since || opts.until)
+      ? resolveSearchDateBounds({ since: opts.since, until: opts.until })
+      : (window && opts.windowSource !== 'question' && window.endMs !== null)
+        ? { beforeDate: new Date(window.endMs).toISOString(), beforeDateInclusive: true }
+        : {};
+  const hasDateBounds = Boolean(resolvedBounds.afterDate || resolvedBounds.beforeDate);
 
   const toSearchResult = (page: Page, rank: number, lead: string): SearchResult => ({
     slug: page.slug, page_id: page.id, title: page.title, type: page.type,
@@ -185,6 +205,7 @@ export async function runGather(
       expansion: false,
       ...INTERNAL_BREADTH_SEARCH_OPTS,
       ...pageScope,
+      ...resolvedBounds,
       decide,
       onMeta,
     })),
@@ -194,9 +215,14 @@ export async function runGather(
       limit: 50, ...pageScope,
       excludeSlugPrefixes: resolveHardExcludes(),
     }).then(async pages => {
-      const leads = await visibleLeads(pages);
-      return pages.map((page, rank) => toSearchResult(page, rank, leads[rank]!));
+      const checked = hasDateBounds
+        ? (await Promise.all(pages.map(async p => (await pageSatisfiesDateBoundsExact(engine, p, { ...resolvedBounds, excludePrivate: pageScope.excludePrivate })) ? p : null)))
+            .filter((p): p is Page => p !== null)
+        : pages;
+      const leads = await visibleLeads(checked);
+      return checked.map((page, rank) => toSearchResult(page, rank, leads[rank]!));
     }).catch((e) => {
+      rethrowCapabilityRefusal(e);
       warnings.push('GATHER_WINDOW_FLOOR_FAILED');
       process.stderr.write(`[think.gather] window floor failed: ${(e as Error).message}\n`);
       return [] as SearchResult[];
@@ -213,9 +239,11 @@ export async function runGather(
     expansion: false,
     ...INTERNAL_BREADTH_SEARCH_OPTS,
     ...pageScope,
+    ...resolvedBounds,
     decide,
     onMeta,
   }))).catch((e) => {
+    rethrowCapabilityRefusal(e);
     warnings.push('GATHER_HYBRID_FAILED');
     process.stderr.write(`[think.gather] hybrid stream failed: ${(e as Error).message}\n`);
     return [] as SearchResult[];
@@ -225,8 +253,10 @@ export async function runGather(
   const takesKwPromise = engine.searchTakes(opts.question, {
     limit: takesLimit,
     ...pageScope,
+    ...resolvedBounds,
     eligibility: {},
   }).catch((e) => {
+    rethrowCapabilityRefusal(e);
     warnings.push('GATHER_TAKES_KEYWORD_FAILED');
     process.stderr.write(`[think.gather] takes-keyword stream failed: ${(e as Error).message}\n`);
     return [] as TakeHit[];
@@ -237,8 +267,10 @@ export async function runGather(
     ? engine.searchTakesVector(opts.questionEmbedding, {
         limit: takesLimit,
         ...pageScope,
+        ...resolvedBounds,
         eligibility: {},
       }).catch((e) => {
+        rethrowCapabilityRefusal(e);
         warnings.push('GATHER_TAKES_VECTOR_FAILED');
         process.stderr.write(`[think.gather] takes-vector stream failed: ${(e as Error).message}\n`);
         return [] as TakeHit[];
@@ -246,11 +278,12 @@ export async function runGather(
     : Promise.resolve([] as TakeHit[]);
 
   // Stream 4: graph walk (anchor only).
+  let graphFailed = false;
   const graphRefs: Array<{ slug: string; sourceId: string }> = [];
   const graphPromise: Promise<string[]> = opts.anchor
-    ? engine.traversePaths(opts.anchor, { depth: graphDepth, direction: 'both', ...pageScope })
+    ? engine.traversePaths(opts.anchor, { depth: graphDepth, direction: 'both', ...pageScope, ...resolvedBounds })
         .then(paths => {
-          const slugs = new Set<string>([opts.anchor!]);
+          const slugs = new Set<string>();
           for (const p of paths) {
             slugs.add(p.from_slug);
             slugs.add(p.to_slug);
@@ -259,6 +292,8 @@ export async function runGather(
           return Array.from(slugs);
         })
         .catch((e) => {
+          rethrowCapabilityRefusal(e);
+          graphFailed = true;
           warnings.push('GATHER_GRAPH_FAILED');
           process.stderr.write(`[think.gather] graph stream failed: ${(e as Error).message}\n`);
           return [] as string[];
@@ -272,7 +307,8 @@ export async function runGather(
   // compiled_truth always reaches the <pages> block.
   let anchorHydrateFailed = false;
   const anchorPagePromise: Promise<Page | null> = opts.anchor
-    ? engine.getPage(opts.anchor, pageScope).catch((e) => {
+    ? engine.getPage(opts.anchor, { ...pageScope, ...resolvedBounds }).catch((e) => {
+        rethrowCapabilityRefusal(e);
         anchorHydrateFailed = true;
         warnings.push('GATHER_ANCHOR_HYDRATE_FAILED');
         process.stderr.write(`[think.gather] anchor hydrate failed: ${(e as Error).message}\n`);
@@ -294,7 +330,8 @@ export async function runGather(
     // something that isn't there.
     warnings.push('ANCHOR_PAGE_NOT_FOUND');
   }
-  if (anchorPage && !pages.some(p => p.slug === anchorPage.slug)) {
+  const anchorEligible = anchorPage && (!hasDateBounds || await pageSatisfiesDateBoundsExact(engine, anchorPage, { ...resolvedBounds, excludePrivate: pageScope.excludePrivate }));
+  if (anchorEligible && !pages.some(p => p.slug === anchorPage.slug)) {
     pages.unshift({
       slug: anchorPage.slug,
       page_id: anchorPage.id,
@@ -319,11 +356,14 @@ export async function runGather(
   ).slice(0, takesLimit);
 
   for (const stage of searchDegraded) warnings.push(`${GATHER_DEGRADED_PREFIX}${stage}`);
+  const finalGraphSlugs = opts.anchor && !graphFailed && anchorEligible && !graphSlugs.includes(opts.anchor)
+    ? [opts.anchor, ...graphSlugs]
+    : graphSlugs;
   return {
     pages: pages.slice(0, gatherLimit),
     takes: fusedTakes,
-    graphSlugs,
-    graphRefs: opts.anchor ? [{ slug: opts.anchor, sourceId: anchorPage?.source_id ?? opts.sourceId ?? 'default' }, ...graphRefs] : graphRefs,
+    graphSlugs: finalGraphSlugs,
+    graphRefs: opts.anchor && anchorEligible ? [{ slug: opts.anchor, sourceId: anchorPage.source_id ?? opts.sourceId ?? 'default' }, ...graphRefs] : graphRefs,
     outsideWindowSlugs,
     warnings,
     diagnostics: {

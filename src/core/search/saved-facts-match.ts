@@ -17,6 +17,7 @@ import { privateFactFilterForReader, resolveExcludePrivatePages, worldOnlyFacts 
 import { grantedPrivateFactSql } from '../access/member-facts.ts';
 import { SAVED_FACT_COLLAPSE_COLUMNS, type CollapseColumns } from './entity-facts.ts';
 import { RETRACTION } from './retraction-cues.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { matchesNegativeFilter, type ParsedQueryOperators } from './query-operators.ts';
 
 /** Words too common to count toward a saved-fact match; also the coverage relevance stopwords in ops/search.ts. */
@@ -123,6 +124,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
   const pats = terms.map(t => hasCJK(t) ? `%${t.replace(/[\\%_]/g, m => `\\${m}`)}%` : null);
   const queryParams: unknown[] = [sources, [...AUDIT_ROW_SOURCES], terms, pats, CORRECTION_CUE, supersede];
   let cutoffClause = '';
+  let expiredClause = 'f.expired_at IS NULL';
   let validUntilClause = '(f.valid_until IS NULL OR f.valid_until > now())';
   if (scope.beforeDate) {
     queryParams.push(scope.beforeDate);
@@ -130,10 +132,11 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     const op = scope.beforeDateInclusive ? '<=' : '<';
     const validUntilOp = scope.beforeDateInclusive ? '>' : '>=';
     cutoffClause = `AND COALESCE(f.valid_from, f.created_at) ${op} ${p}`;
+    expiredClause = `(f.expired_at IS NULL OR f.expired_at ${validUntilOp} ${p}) AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${p}))`;
     validUntilClause = `(f.valid_until IS NULL OR f.valid_until ${validUntilOp} ${p})`;
   }
   const active = `f.source_id = ANY($1::text[])
-         AND f.expired_at IS NULL AND ${validUntilClause}
+         AND ${expiredClause} AND ${validUntilClause}
          ${cutoffClause}
          AND f.source != ALL($2::text[])
          ${worldOnlyFacts(ctx.remote) ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''}`;
@@ -232,6 +235,7 @@ export async function matchingSavedFacts(ctx: OperationContext, scope: { sourceI
     });
     return { facts, correctedBy };
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const code = (err as { code?: unknown } | null)?.code;
     console.warn(`[search] Saved-facts match failed (SQLSTATE ${typeof code === 'string' ? code : 'unknown'}); this reply carries no saved facts, which does not mean none match.`);
     return none;

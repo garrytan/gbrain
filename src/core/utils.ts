@@ -459,7 +459,7 @@ export function isMissingSchemaObject(error: unknown, kind: 'table' | 'column', 
  */
 export function isDatetimeInputError(err: unknown): boolean {
   const code = (err as { code?: unknown } | null)?.code;
-  return code === '22007' || code === '22008';
+  return code === '22007' || code === '22008' || code === '22009';
 }
 
 const _warnedKeys = new Set<string>();

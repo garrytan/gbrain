@@ -17,6 +17,7 @@
  * each missing type, where the custom plan reads the type index. `OFFSET 0`
  * keeps each probe evaluated once.
  */
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import type { TrustTier } from '../trust/tier.ts';
@@ -43,7 +44,8 @@ export async function reconcileTypeFilter(ctx: OperationContext, scope: SourceSc
       `SELECT probe.*, CASE WHEN ${probes.map(p => `probe.${p.name}`).join(' AND ')} THEN NULL
          ELSE ARRAY(SELECT DISTINCT p.type FROM pages p WHERE ${filter} LIMIT 500) END AS available
        FROM (SELECT ${probes.map(p => p.sql).join(', ')} OFFSET 0) probe`, params, { jitOff: true, prepare: false });
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return { types };
   }
   const keep: string[] = [];

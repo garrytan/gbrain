@@ -24,6 +24,7 @@ import { normalizeWeightForStorage } from '../takes-fence.ts';
 import { buildTakeRows } from '../batch-rows.ts';
 import { staleTakeRowToRow, takeRowToTake, takeHitRowToHit, tryParseEmbedding } from '../utils.ts';
 import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { takeEffectiveTimestampSql } from '../search/read-policy-sql.ts';
 import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
@@ -339,6 +340,16 @@ export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = 
     return rows.map((r) => takeRowToTake(r as Record<string, unknown>));
   }
 
+function takeDateBoundsFilter(opts: Pick<SearchOpts, 'afterDate' | 'afterDateInclusive' | 'beforeDate' | 'beforeDateInclusive'>) {
+  const afterFrag = opts.afterDate
+    ? sqlFragment` AND ${trustedSql(takeEffectiveTimestampSql('t'))} ${trustedSql(opts.afterDateInclusive ? '>=' : '>')} ${opts.afterDate}::text::timestamptz AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${trustedSql(opts.afterDateInclusive ? '>=' : '>')} ${opts.afterDate}::text::timestamptz`
+    : sqlFragment``;
+  const beforeFrag = opts.beforeDate
+    ? sqlFragment` AND ${trustedSql(takeEffectiveTimestampSql('t'))} ${trustedSql(opts.beforeDateInclusive ? '<=' : '<')} ${opts.beforeDate}::text::timestamptz AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${trustedSql(opts.beforeDateInclusive ? '<=' : '<')} ${opts.beforeDate}::text::timestamptz`
+    : sqlFragment``;
+  return sqlFragment`${afterFrag}${beforeFrag}`;
+}
+
 export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts: SearchOpts & { takesHoldersAllowList?: string[]; sourceId?: string; sourceIds?: string[]; eligibility?: ReadEligibility } = {}): Promise<TakeHit[]> {
     const limit = clampSearchLimit(opts.limit, 30, 100);
     const sourceFilter = opts.sourceIds && opts.sourceIds.length > 0
@@ -346,6 +357,7 @@ export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts:
       : opts.sourceId
         ? sqlFragment`AND p.source_id = ${opts.sourceId}`
         : sqlFragment``;
+    const dateFilter = takeDateBoundsFilter(opts);
     const rows = (await exec.run(sqlFragment`
       SELECT t.id AS take_id, t.page_id, p.slug AS page_slug, t.row_num,
              t.claim, t.kind, t.holder, t.weight, t.since_date, t.until_date, t.source,
@@ -359,7 +371,7 @@ export async function searchTakes(exec: LegacyUnscopedRead, query: string, opts:
           ${opts.takesHoldersAllowList ?? null}::text[] IS NULL
           OR t.holder = ANY(${opts.takesHoldersAllowList ?? null}::text[])
         )
-        ${sourceFilter}${takeEligibility(opts.eligibility)}
+        ${sourceFilter}${takeEligibility(opts.eligibility)}${dateFilter}
       ORDER BY score DESC, t.weight DESC
       LIMIT ${limit}
     `)).rows;
@@ -394,7 +406,7 @@ export async function searchTakesVector(
           ${opts.takesHoldersAllowList ?? null}::text[] IS NULL
           OR t.holder = ANY(${opts.takesHoldersAllowList ?? null}::text[])
         )
-        ${sourceFilter}${takeEligibility(opts.eligibility)}
+        ${sourceFilter}${takeEligibility(opts.eligibility)}${takeDateBoundsFilter(opts)}
       ORDER BY t.embedding <=> ${vec}::vector
       LIMIT ${limit}
     `)).rows;

@@ -7,7 +7,7 @@ import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { deriveSlotEnds, isSlotDimension, SLOT_DIMENSIONS } from '../facts/slots.ts';
 import { readSlotRows, readUnslottedTransitionRows, type FactPoolScope } from './fact-relevance.ts';
-import { cutoffTimestampMs, toEpochMicros } from './date-bounds.ts';
+import { cutoffTimestampMs, isTimezoneLessIso, toEpochMicros } from './date-bounds.ts';
 
 /**
  * The block's read-time ends (deriveSlotEnds) for every other fact reader. One read of the slot rows of the
@@ -72,9 +72,10 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
   });
   if (!slots.length) return rows;
   const includeScoped = unknownDimKeys.size > 0 || entityUnknownDim.size > 0;
+  const cutoffOpts = opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {};
   let slotRows: Awaited<ReturnType<typeof readSlotRows>>;
   try {
-    slotRows = await readSlotRows(engine, scope, slots, { includeScoped });
+    slotRows = await readSlotRows(engine, scope, slots, { includeScoped, ...cutoffOpts });
   } catch (err) {
     if (opts.requireComplete) throw err;
     rethrowCapabilityRefusal(err);
@@ -97,29 +98,27 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
       .filter(([k, e]) => activeCanonKeys.has(key(e.source_id, canonical.get(k) ?? e.entity_slug)))
       .map(([, e]) => e);
     try {
-      unslottedRows = await readUnslottedTransitionRows(engine, scope, activeEntities, { minValidFrom: new Date(earliestMs) });
+      unslottedRows = await readUnslottedTransitionRows(engine, scope, activeEntities, { minValidFrom: new Date(earliestMs), ...cutoffOpts });
     } catch (err) { // silent-read-ok: auxiliary unslotted transition read falls back to already-fetched slotRows ends
       if (opts.requireComplete) throw err;
       rethrowCapabilityRefusal(err);
       unslottedRows = [];
     }
   }
-  const withinCutoff = (r: { valid_from?: Date | string | null; created_at?: Date | string | null }) => {
-    if (beforeUs === null) return true;
-    const raw = r.valid_from ?? r.created_at;
-    if (raw == null) return false;
-    const us = toEpochMicros(raw);
-    if (us === null) return false;
-    return opts.beforeDateInclusive ? us <= beforeUs : us < beforeUs;
-  };
-  const visibleSlotRows = beforeUs !== null ? slotRows.filter(withinCutoff) : slotRows;
-  const visibleUnslottedRows = beforeUs !== null ? unslottedRows.filter(withinCutoff) : unslottedRows;
   const ends = deriveSlotEnds(
-    visibleSlotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
-    visibleUnslottedRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
+    slotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
+    unslottedRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
   );
   if (!ends.size) return rows;
-  const now = cutoffMs !== undefined ? Math.min(Date.now(), cutoffMs) : Date.now();
+  let effectiveCutoffMs = cutoffMs;
+  if (hasCutoff && isTimezoneLessIso(opts.beforeDate!)) {
+    const rawCut = slotRows[0]?.cutoff_ms;
+    const parsedMs = rawCut != null ? Number(rawCut) : Number.NaN;
+    if (Number.isFinite(parsedMs)) {
+      effectiveCutoffMs = opts.beforeDateInclusive ? Math.floor(parsedMs) : Math.floor(parsedMs) - 1;
+    }
+  }
+  const now = effectiveCutoffMs !== undefined ? Math.min(Date.now(), effectiveCutoffMs) : Date.now();
   return rows.flatMap(r => {
     const end = r.valid_until ? undefined : ends.get(Number(r.id));
     if (!end) return [r];

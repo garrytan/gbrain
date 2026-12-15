@@ -24,6 +24,7 @@
  * Tested in test/relational-recall.test.ts.
  */
 
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SearchResult, PageType, RelationalFanoutRow, PageReadPolicy } from '../types.ts';
 import { createAuditWriter } from '../audit/audit-writer.ts';
@@ -492,6 +493,7 @@ export async function buildRelationalArm(
     meta.fired = list.length > 0;
     return finish(list);
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({ error_summary: truncate(msg), query_kind: parsed.kind });
     meta.errored = true;
@@ -542,6 +544,7 @@ async function planChain(
     meta.fired = list.length > 0;
     return list.length > 0 ? list : null;
   } catch (err) {
+    rethrowCapabilityRefusal(err);
     const msg = err instanceof Error ? err.message : String(err);
     failureWriter.log({ error_summary: truncate(msg), query_kind: 'chain' });
     meta.errored = true;

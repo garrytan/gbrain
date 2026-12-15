@@ -156,7 +156,8 @@ export async function lookupAliasHop(
   const probe = fullQuery ? [qNorm, ...tokens, ...qualified] : qualified;
   try {
     return { qNorm, fullQuery, tokens, qualified, aliasMap: await engine.resolveAliases(probe, opts) };
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return null; // pre-v110 table-missing OR transient error -> fail-open
   }
 }

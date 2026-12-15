@@ -183,11 +183,14 @@ async function readPageFacts(engine: Pick<BrainEngine, 'pageCollapseFacts'>, all
 }
 
 /** A bare-word target resolves only to the one page of the source whose slug is that word or ends in it. */
-async function resolveBareTarget(engine: Pick<BrainEngine, 'slugsEndingIn'>, sourceId: string, word: string, pages: Map<string, SearchResult[]>): Promise<string | null> {
+async function resolveBareTarget(engine: Pick<BrainEngine, 'slugsEndingIn'>, sourceId: string, word: string, pages: Map<string, SearchResult[]>, opts?: IdentityTierOpts): Promise<string | null> {
   const inPool = [...pages.values()].map(rows => rows[0]).filter(r => (r.source_id ?? 'default') === sourceId && leaf(r.slug) === word.toLowerCase());
   if (inPool.length === 1) return inPool[0].slug;
+  const policy = opts && (opts.beforeDate || opts.excludePrivate)
+    ? { sourceId, excludePrivate: opts.excludePrivate, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) }
+    : undefined;
   try {
-    const slugs = await engine.slugsEndingIn(sourceId, word);
+    const slugs = await engine.slugsEndingIn(sourceId, word, policy);
     return slugs.length === 1 ? slugs[0] : null;
   } catch (err) {
     rethrowCapabilityRefusal(err);
@@ -288,29 +291,32 @@ export async function collapseResults(
     const raw = fm ?? bodyTarget ?? (REDIRECT_TYPE.test(r.type) ? rows.map(x => x.chunk_text ?? '').join(' ').match(/\[\[[^\]]+\]\]|\[[^\]]*\]\([^)]+\)|`[^`\n\r]+`/)?.[0] : undefined);
     const written = raw ? redirectTargetSlug(raw) : null;
     if (!written || written === r.slug) continue;
-    const target = written.includes('/') ? written : await resolveBareTarget(engine, r.source_id ?? 'default', written, pages);
+    const target = written.includes('/') ? written : await resolveBareTarget(engine, r.source_id ?? 'default', written, pages, opts);
+    const hasCutoff = Boolean(opts.beforeDate || opts.afterDate);
     if (r.exact_lookup === 'slug') {
-      if ((opts.beforeDate || opts.afterDate) && target && target !== r.slug) {
+      if (hasCutoff) {
+        if (!target || target === r.slug) continue;
         const targetKey = pageKey({ source_id: r.source_id, slug: target });
         if (!pages.has(targetKey)) {
           const probe = await readTarget(engine, r.source_id ?? 'default', target, r.score, opts);
-          if (probe === 'excluded_by_date') continue;
+          if (probe === 'excluded_by_date' || probe === null) continue;
         }
       }
       written_.set(k, written);
       continue;
     }
-    written_.set(k, written);
+    if (!hasCutoff || (target && target !== r.slug)) written_.set(k, written);
     if (target && target !== r.slug) targets.set(k, target);
   }
   const injected = new Map<string, SearchResult>();
   if (!opts.skipRedirectReads) {
+    const hasCutoff = Boolean(opts.beforeDate || opts.afterDate);
     for (const [stubKey, target] of targets) {
       const stub = pages.get(stubKey)![0];
       const targetKey = pageKey({ source_id: stub.source_id, slug: target });
       if (pages.has(targetKey) || injected.has(targetKey)) continue;
       const row = await readTarget(engine, stub.source_id ?? 'default', target, stub.score, opts);
-      if (row === 'excluded_by_date') {
+      if (row === 'excluded_by_date' || (hasCutoff && row === null)) {
         written_.delete(stubKey);
       } else if (row) {
         injected.set(targetKey, row);

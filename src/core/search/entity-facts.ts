@@ -54,25 +54,29 @@ async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[
   const visibility = opts.remote ? `${worldOnlyFacts(opts.remote) ? `AND (f.visibility = 'world' OR ${grantedPrivateFactSql('f')})` : ''} AND ${privateFactFilterForReader('f')}` : '';
   const params: unknown[] = [sourceId, slugs, [...AUDIT_ROW_SOURCES]];
   let cutoffSql = '';
+  let expiredSql = 'f.expired_at IS NULL';
   let validUntilSql = '(f.valid_until IS NULL OR f.valid_until > now())';
+  let orderRefSql = 'now()';
   if (opts.beforeDate) {
     params.push(opts.beforeDate);
     const p = `$${params.length}::text::timestamptz`;
     const op = opts.beforeDateInclusive ? '<=' : '<';
     const validUntilOp = opts.beforeDateInclusive ? '>' : '>=';
     cutoffSql = `AND COALESCE(f.valid_from, f.created_at) ${op} ${p}`;
+    expiredSql = `(f.expired_at IS NULL OR f.expired_at ${validUntilOp} ${p}) AND (f.superseded_by IS NULL OR NOT EXISTS (SELECT 1 FROM facts sup WHERE sup.id = f.superseded_by AND COALESCE(sup.valid_from, sup.created_at) ${op} ${p}))`;
     validUntilSql = `(f.valid_until IS NULL OR f.valid_until ${validUntilOp} ${p})`;
+    orderRefSql = `LEAST(now(), ${p})`;
   }
   const rows = await engine.executeRaw<EntityFact & CollapseColumns>(
     `SELECT f.id, f.fact, f.entity_slug, f.kind, f.valid_from::text AS valid_from, f.source, ${SAVED_FACT_COLLAPSE_COLUMNS}
        FROM facts f
       WHERE f.source_id = $1 AND f.entity_slug = ANY($2::text[])
-        AND f.expired_at IS NULL AND ${validUntilSql}
+        AND ${expiredSql} AND ${validUntilSql}
         ${cutoffSql}
         AND f.source != ALL($3::text[])
         ${visibility}
         AND ${projectionEligibleSql('facts', 'f', { floor: opts.minTrust })}
-      ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC
+      ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > ${orderRefSql} THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC
       LIMIT ${SAVED_FACTS_COLLAPSE_WINDOW}`,
     params);
   // GST-3170: a slot value a later one ended at read time is no longer current (slot-ends.ts).
@@ -86,18 +90,19 @@ async function newestFacts(engine: BrainEngine, sourceId: string, slugs: string[
 export async function entitySavedFacts(engine: BrainEngine, entity: ResolvedEntity, opts: { remote: boolean; excludePrivate: boolean; minTrust?: TrustTier; operators?: ParsedQueryOperators; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<Array<EntityFact & CollapseColumns>> {
   try {
     const sourceId = entity.pages[0]!.source_id;
+    const slugOpts = { excludePrivate: opts.excludePrivate, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) };
     const own = new Set<string>();
-    for (const p of entity.pages) for (const s of await factEntitySlugs(engine, sourceId, p.slug, { excludePrivate: opts.excludePrivate })) own.add(s);
+    for (const p of entity.pages) for (const s of await factEntitySlugs(engine, sourceId, p.slug, slugOpts)) own.add(s);
     const facts = await newestFacts(engine, sourceId, [...own], opts, ENTITY_FACTS_CAP);
     const out: Array<EntityFact & CollapseColumns> = [...facts];
     const seenEntities = new Set(own);
     let linked = 0;
     for (const f of facts) {
       if (linked >= LINKED_ENTITIES_CAP) break;
-      for (const other of await resolveQueryEntities(engine, f.fact, { sourceId, excludePrivate: opts.excludePrivate, ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}) })) {
+      for (const other of await resolveQueryEntities(engine, f.fact, { sourceId, ...slugOpts })) {
         if (linked >= LINKED_ENTITIES_CAP || other.pages.some(p => seenEntities.has(p.slug))) continue;
         const slugs = new Set<string>();
-        for (const p of other.pages) for (const s of await factEntitySlugs(engine, sourceId, p.slug, { excludePrivate: opts.excludePrivate })) slugs.add(s);
+        for (const p of other.pages) for (const s of await factEntitySlugs(engine, sourceId, p.slug, slugOpts)) slugs.add(s);
         if ([...slugs].some(s => seenEntities.has(s))) continue;
         for (const s of slugs) seenEntities.add(s);
         linked++;

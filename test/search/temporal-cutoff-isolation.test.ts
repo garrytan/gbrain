@@ -28,10 +28,22 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { operations } from '../../src/core/operations.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { allowedOpNames, type McpSurface } from '../../src/mcp/surface.ts';
-import { _resetSupersedeProbeForTests } from '../../src/core/search/hybrid.ts';
+import { _resetSupersedeProbeForTests, hybridSearch, runPostFusionStages, stampContentFlags, stampUnverifiedExtractions } from '../../src/core/search/hybrid.ts';
+import { buildRelationalArm } from '../../src/core/search/relational-recall.ts';
+import { refreshRelationships } from '../../src/core/link-relationships.ts';
+import { entitySavedFacts } from '../../src/core/search/entity-facts.ts';
+import { matchingSavedFacts } from '../../src/core/search/saved-facts-match.ts';
+import { resolveQueryEntities, withAliasFanOut } from '../../src/core/search/alias-fanout.ts';
+import { lookupAliasHop } from '../../src/core/search/alias-hop.ts';
+import { reconcileTypeFilter } from '../../src/core/ops/search-type-filter.ts';
+import { runGather } from '../../src/core/think/gather.ts';
+import { parseTemporalWindow } from '../../src/core/think/temporal-window.ts';
+import { structuralExactLookup } from '../../src/core/search/exact-lookup.ts';
+import { capabilityMissing } from '../../src/core/rust-engine/errors.ts';
 import { resolveSearchDateBounds, toEpochMicros } from '../../src/core/search/date-bounds.ts';
 import { applySlotEnds } from '../../src/core/search/slot-ends.ts';
 import { __resetProjectionReadinessCacheForTests } from '../../src/core/search/projection-readiness.ts';
@@ -309,12 +321,13 @@ async function seedTemporalCorpus(engine: BrainEngine): Promise<{
 for (const kind of testBackends()) {
   describe(`temporal cutoff (--until) isolation (${kind})`, () => {
     let engine: BrainEngine;
+    let pgDatabaseUrl: string | undefined;
     let close: () => Promise<void>;
     let ids: Awaited<ReturnType<typeof seedTemporalCorpus>>;
 
     beforeAll(async () => {
       if (kind === 'postgres') {
-        ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+        ({ engine, databaseUrl: pgDatabaseUrl, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
       } else {
         engine = new PGLiteEngine();
         await engine.connect({});
@@ -541,15 +554,20 @@ for (const kind of testBackends()) {
         expect(kw2Rows).toHaveLength(1);
         expect([...kw1Rows, ...kw2Rows].map(r => r.slug).sort()).toEqual(['notes/ev-cf-v1', 'notes/ev-cf-v2']);
 
-        // Tampering with cursor (removing or changing until) must fail closed.
+        // Tampering with cursor (removing or widening until) must fail closed.
         const tampered = { ...ret1!.next! };
         delete tampered.until;
         const badRes = await dispatchToolCall(engine, 'search', tampered, mcpOpts(surface));
         expect(badRes.isError).toBe(true);
+        const widened = { ...ret1!.next!, until: '2026-06-01' };
+        const widenedRes = await dispatchToolCall(engine, 'search', widened, mcpOpts(surface));
+        expect(widenedRes.isError).toBe(true);
       }
 
-      // Invalid and non-string since/until fail closed with structured invalid_params (never silently ignored).
+      // Invalid, overflowing, out-of-range offset, and non-string since/until fail closed with structured invalid_params.
       await expect(searchOp.handler(searchCtx(engine, false), { query: TOKEN, until: '2026-02-30' })).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(searchOp.handler(searchCtx(engine, false), { query: TOKEN, until: '9999999999d' })).rejects.toMatchObject({ code: 'invalid_params' });
+      await expect(searchOp.handler(searchCtx(engine, false), { query: TOKEN, until: '2026-01-01T12:00:00+23:59' })).rejects.toMatchObject({ code: 'invalid_params' });
       await expect(searchOp.handler(searchCtx(engine, false), { query: TOKEN, until: 20260101 })).rejects.toMatchObject({ code: 'invalid_params' });
       await expect(queryOp.handler(searchCtx(engine, false), { query: TOKEN, since: { bad: true } })).rejects.toMatchObject({ code: 'invalid_params' });
     });
@@ -587,12 +605,18 @@ for (const kind of testBackends()) {
       const demoteBounded = await queryOp.handler(searchCtx(engine, false), { query: 'Zeta Corp zetalinktoken', until: CUTOFF }) as Array<Record<string, unknown>>;
       expect(demoteBounded.find(r => r.slug === 'notes/zeta-dream-pre')?.generated_demotion).toBeUndefined();
 
-      // 6. Readiness & safe_index_pending ignore post-cutoff unsealed/pending pages under --until.
+      // 6. Readiness & safe_index_pending ignore post-cutoff unsealed/pending pages under --until (with unbounded positive control).
       __resetProjectionReadinessCacheForTests();
       await engine.executeRaw(
         `UPDATE pages SET chunker_version = 0, text_projection_revision = NULL WHERE source_id = 'default' AND slug = 'notes/postcut-only'`,
       );
       try {
+        const unboundedReadCtx = searchCtx(engine, true);
+        await queryOp.handler(unboundedReadCtx, { query: TOKEN });
+        const unboundedStages = (((unboundedReadCtx.captured.retrieval ?? {}) as { degraded?: Array<{ stage?: string }> }).degraded ?? []).map(d => d.stage);
+        expect(unboundedStages).toContain('safe_index_pending');
+        expect(unboundedStages).toContain('projection_pending');
+
         const readCtx = searchCtx(engine, true);
         await queryOp.handler(readCtx, { query: TOKEN, until: CUTOFF });
         const retMeta = (readCtx.captured.retrieval ?? {}) as { degraded?: Array<{ stage?: string }>; projection_readiness?: { status?: string } };
@@ -638,6 +662,397 @@ for (const kind of testBackends()) {
       const unpinned = { ...relNext!, until: '1d' };
       expect((await dispatchToolCall(engine, 'search', unpinned, mcpOpts('full'))).isError).toBe(true);
     });
+
+    async function seedDated(p: { slug: string; title: string; type?: string; body: string; effectiveDate: string; sourceId?: string; frontmatter?: Record<string, unknown> }): Promise<number> {
+      const sourceId = p.sourceId ?? 'default';
+      await seedPage(engine, p.slug, p.body, {
+        title: p.title,
+        type: p.type ?? 'note',
+        sourceId,
+        frontmatter: { ...(p.frontmatter ?? {}), date: p.effectiveDate.slice(0, 10) },
+      });
+      await engine.executeRaw(
+        `UPDATE pages SET effective_date = $1::timestamptz, updated_at = $1::timestamptz, created_at = $1::timestamptz WHERE source_id = $2 AND slug = $3`,
+        [p.effectiveDate, sourceId, p.slug],
+      );
+      const [row] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE source_id = $1 AND slug = $2`, [sourceId, p.slug]);
+      return Number(row!.id);
+    }
+
+    test('Pass 2 #1: temporal date rescue honors 2-digit tz offsets (+00 / -05) on query and search', async () => {
+      await seedDated({
+        slug: 'notes/roadmap-2025',
+        title: 'Nebulaalpha Roadmap 2025',
+        body: 'March 2026 nebulaalpha roadmap planning notes drafted in late 2025.',
+        effectiveDate: '2025-11-01T00:00:00Z',
+      });
+      await seedDated({
+        slug: 'notes/roadmap-march-2026',
+        title: 'March 2026 Nebulaalpha Roadmap',
+        body: 'March 2026 nebulaalpha roadmap post-cutoff launch memo.',
+        effectiveDate: '2026-03-15T00:00:00Z',
+      });
+      const qRows = await queryOp.handler(searchCtx(engine, false), { query: 'March 2026 nebulaalpha roadmap', until: '2026-01-01T12:00:00+00' }) as Array<Record<string, unknown>>;
+      const sRows = await searchOp.handler(searchCtx(engine, false), { query: 'March 2026 nebulaalpha roadmap', until: '2026-01-01T12:00:00-05' }) as Array<Record<string, unknown>>;
+      const mcpRes = await dispatchToolCall(engine, 'search', { query: 'March 2026 nebulaalpha roadmap', until: '2026-01-01T12:00:00+00', fields: 'full' }, mcpOpts('full'));
+      expect(qRows.map(r => r.slug)).not.toContain('notes/roadmap-march-2026');
+      expect(sRows.map(r => r.slug)).not.toContain('notes/roadmap-march-2026');
+      expect(parseMcpRows(mcpRes).map(r => r.slug)).not.toContain('notes/roadmap-march-2026');
+    });
+
+    test('Pass 2 #2: timezone-less ISO cutoff parity on non-UTC DB session (exact-lookup + slot-ends)', async () => {
+      await seedDated({
+        slug: 'notes/tz-split-page',
+        title: 'TZ Split Page',
+        body: 'tzsplittoken page dated 2026-01-01T08:00:00Z.',
+        effectiveDate: '2026-01-01T08:00:00Z',
+      });
+      await seedDated({
+        slug: 'people/tz-alice',
+        title: 'Tz Alice',
+        type: 'person',
+        body: 'Tz Alice engineering profile.',
+        effectiveDate: '2025-05-01T00:00:00Z',
+      });
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source, dimension, value, value_hash, dim_status)
+         VALUES
+           ('default', 'people/tz-alice', 'Tz Alice role is Director', 'fact', 'world', '2025-05-01T00:00:00Z', '2025-05-01T00:00:00Z', 'cli:extract-conversation-facts:tz1', 'role', 'Director', 'tz-h1', 'active'),
+           ('default', 'people/tz-alice', 'Tz Alice promoted to VP', 'fact', 'world', '2026-01-01T08:00:00Z', '2026-01-01T08:00:00Z', 'cli:extract-conversation-facts:tz2', 'role', 'VP', 'tz-h2', 'active')`,
+      );
+      let tzEngine: BrainEngine = engine;
+      let closeTz: (() => Promise<void>) | undefined;
+      if (kind === 'postgres') {
+        const pgTz = new PostgresEngine();
+        await pgTz.connect({ database_url: pgDatabaseUrl!, poolSize: 1 });
+        tzEngine = pgTz;
+        closeTz = () => pgTz.disconnect();
+      }
+      await tzEngine.executeRaw(`SET TIME ZONE 'Asia/Tokyo'`);
+      try {
+        // Under Asia/Tokyo (UTC+9), '2026-01-01T12:00:00' is 2026-01-01T03:00:00Z, so 08:00:00Z is post-cutoff.
+        const slugRows = await queryOp.handler(searchCtx(tzEngine, false), { query: 'notes/tz-split-page', until: '2026-01-01T12:00:00' }) as Array<Record<string, unknown>>;
+        expect(slugRows.map(r => r.slug)).not.toContain('notes/tz-split-page');
+
+        const factCtx = searchCtx(tzEngine, false);
+        await queryOp.handler(factCtx, { query: 'Tz Alice role', until: '2026-01-01T12:00:00' });
+        const facts = (((factCtx.captured.retrieval as { saved_facts?: Array<{ fact: string }> } | undefined)?.saved_facts ?? [])).map(f => f.fact);
+        expect(facts.some(f => f.includes('Director'))).toBe(true);
+        expect(facts.some(f => f.includes('VP'))).toBe(false);
+      } finally {
+        await tzEngine.executeRaw(`SET TIME ZONE 'UTC'`);
+        await closeTz?.();
+      }
+    });
+
+    test('Pass 2 #3: applySlotEnds sub-millisecond cutoff parity in SQL', async () => {
+      await seedDated({
+        slug: 'people/bob-micro',
+        title: 'Bob Micro',
+        type: 'person',
+        body: 'Bob Micro profile.',
+        effectiveDate: '2025-05-01T00:00:00Z',
+      });
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source, dimension, value, value_hash, dim_status)
+         VALUES
+           ('default', 'people/bob-micro', 'Bob Micro role is Analyst', 'fact', 'world', '2025-05-01T00:00:00Z', '2025-05-01T00:00:00Z', 'cli:extract-conversation-facts:m1', 'role', 'Analyst', 'm-h1', 'active'),
+           ('default', 'people/bob-micro', 'Bob Micro promoted to Lead', 'fact', 'world', '2026-01-01T12:00:00.000500Z', '2026-01-01T12:00:00.000500Z', 'cli:extract-conversation-facts:m2', 'role', 'Lead', 'm-h2', 'active')`,
+      );
+      const ctx = searchCtx(engine, false);
+      await queryOp.handler(ctx, { query: 'Bob Micro role', until: '2026-01-01T12:00:00.000000Z' });
+      const facts = (((ctx.captured.retrieval as { saved_facts?: Array<{ fact: string }> } | undefined)?.saved_facts ?? [])).map(f => f.fact);
+      expect(facts.some(f => f.includes('Analyst'))).toBe(true);
+      expect(facts.some(f => f.includes('Lead'))).toBe(false);
+    });
+
+    test('Pass 2 #4: two-pass structural expansion (nearSymbol and walkDepth) honors --until', async () => {
+      const preId = await seedDated({
+        slug: 'code/pre-mod',
+        title: 'Pre Mod',
+        type: 'code',
+        body: 'preAnchorModToken function calling postHelper.',
+        effectiveDate: '2025-06-01T00:00:00Z',
+      });
+      const postId = await seedDated({
+        slug: 'code/post-mod',
+        title: 'Post Mod',
+        type: 'code',
+        body: 'postHelper future code module.',
+        effectiveDate: '2026-04-01T00:00:00Z',
+      });
+      const vec = new Float32Array(1536);
+      vec[0] = 1;
+      const vecLit = '[' + Array.from(vec).join(',') + ']';
+      await engine.executeRaw(`UPDATE content_chunks SET embedding = $1::vector, symbol_name_qualified = 'pre-mod.preAnchor' WHERE page_id = $2`, [vecLit, preId]);
+      await engine.executeRaw(`UPDATE content_chunks SET symbol_name_qualified = 'post-mod.postHelper' WHERE page_id = $1`, [postId]);
+      const [preChunk] = await engine.executeRaw<{ id: number }>(`SELECT id FROM content_chunks WHERE page_id = $1 LIMIT 1`, [preId]);
+      const [postChunk] = await engine.executeRaw<{ id: number }>(`SELECT id FROM content_chunks WHERE page_id = $1 LIMIT 1`, [postId]);
+      await engine.executeRaw(
+        `INSERT INTO code_edges_chunk (source_id, from_chunk_id, from_symbol_qualified, to_chunk_id, edge_type, to_symbol_qualified)
+         VALUES ('default', $1, 'pre-mod.preAnchor', $2, 'calls', 'post-mod.postHelper')`,
+        [preChunk!.id, postChunk!.id],
+      );
+      // Positive control without until returns code/post-mod
+      const rCtrl = await hybridSearch(engine, 'preAnchorModToken', { queryEmbedFn: async () => vec, walkDepth: 1, useCache: false });
+      expect(rCtrl.map(r => r.slug)).toContain('code/post-mod');
+      // Bounded with until excludes code/post-mod on both nearSymbol and walkDepth
+      const rNear = await hybridSearch(engine, 'preAnchorModToken', { queryEmbedFn: async () => vec, nearSymbol: 'post-mod.postHelper', until: CUTOFF, useCache: false });
+      const rWalk = await hybridSearch(engine, 'preAnchorModToken', { queryEmbedFn: async () => vec, walkDepth: 1, until: CUTOFF, useCache: false });
+      expect(rNear.map(r => r.slug)).not.toContain('code/post-mod');
+      expect(rWalk.map(r => r.slug)).not.toContain('code/post-mod');
+    });
+
+    test('Pass 2 #5: readSalienceScores excludes post-cutoff takes and emotional_weight under --until', async () => {
+      const aId = await seedDated({
+        slug: 'people/alice-sal',
+        title: 'Alice Sal',
+        type: 'person',
+        body: 'salienceparitytoken shared note for Alice Sal.',
+        effectiveDate: '2025-06-01T00:00:00Z',
+      });
+      await seedDated({
+        slug: 'people/bob-sal',
+        title: 'Bob Sal',
+        type: 'person',
+        body: 'salienceparitytoken shared note for Bob Sal.',
+        effectiveDate: '2025-06-01T00:00:00Z',
+      });
+      await engine.executeRaw(`UPDATE pages SET emotional_weight = 2.0 WHERE id = $1`, [aId]);
+      for (let i = 1; i <= 5; i++) {
+        await engine.executeRaw(
+          `INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, since_date, created_at, active)
+           VALUES ($1, $2, $3, 'opinion', 'self', 1.0, '2026-06-01', '2026-06-01T00:00:00Z', TRUE)`,
+          [aId, i, `Post-cutoff take ${i} on Alice Sal`],
+        );
+      }
+      const scores = await engine.getSalienceScores(
+        [{ slug: 'people/alice-sal', source_id: 'default' }, { slug: 'people/bob-sal', source_id: 'default' }],
+        CUTOFF_BOUNDS,
+      );
+      expect(scores.get('default::people/alice-sal') ?? 0).toBe(0);
+      expect(scores.get('default::people/bob-sal') ?? 0).toBe(0);
+    });
+
+    test('Pass 2 #6: relational recall ignores post-cutoff disputed assertions and link_transitions under --until', async () => {
+      const aliceId = await seedDated({ slug: 'people/alice-rel', title: 'Alice Rel', type: 'person', body: 'Alice Rel works at Acme Rel.', effectiveDate: '2025-01-01T00:00:00Z' });
+      const acmeId = await seedDated({ slug: 'companies/acme-rel', title: 'Acme Rel', type: 'company', body: 'Acme Rel company page.', effectiveDate: '2025-01-01T00:00:00Z' });
+      const rumorId = await seedDated({ slug: 'notes/rumor-2026', title: 'Rumor 2026', body: 'Post-cutoff rumor about Alice Rel.', effectiveDate: '2026-06-01T00:00:00Z' });
+      await engine.executeRaw(
+        `INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id, assertion_tense, created_at)
+         VALUES ($1, $2, 'works_at', 'explicit', $1, 'present', '2025-01-01T00:00:00Z'),
+                ($1, $2, 'works_at', 'explicit', $3, 'past', '2026-06-01T00:00:00Z')`,
+        [aliceId, acmeId, rumorId],
+      );
+      await refreshRelationships(engine, [{ from_page_id: aliceId, to_page_id: acmeId, link_type: 'works_at' }]);
+
+      const carolId = await seedDated({ slug: 'people/carol-rel', title: 'Carol Rel', type: 'person', body: 'Carol Rel works at Beta Rel.', effectiveDate: '2025-01-01T00:00:00Z' });
+      const betaId = await seedDated({ slug: 'companies/beta-rel', title: 'Beta Rel', type: 'company', body: 'Beta Rel company page.', effectiveDate: '2025-01-01T00:00:00Z' });
+      await engine.executeRaw(
+        `INSERT INTO links (from_page_id, to_page_id, link_type, link_source, origin_page_id, assertion_tense, created_at)
+         VALUES ($1, $2, 'works_at', 'explicit', $1, 'present', '2025-01-01T00:00:00Z')`,
+        [carolId, betaId],
+      );
+      await engine.executeRaw(
+        `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, origin_page_id, created_at)
+         VALUES ('default', $1, $2, 'works_at', 'start', '2026-03-01', 'explicit', $3, '2026-03-01T00:00:00Z')`,
+        [carolId, betaId, rumorId],
+      );
+      await refreshRelationships(engine, [{ from_page_id: carolId, to_page_id: betaId, link_type: 'works_at' }]);
+
+      const rAlice = await buildRelationalArm(engine, 'who works at Acme Rel', { ...CUTOFF_BOUNDS });
+      expect(rAlice.map(r => r.slug)).toContain('people/alice-rel');
+      const rCarol = await buildRelationalArm(engine, 'who works at Beta Rel', { ...CUTOFF_BOUNDS });
+      expect(rCarol.map(r => r.slug)).toContain('people/carol-rel');
+    });
+
+    test('Pass 2 #7: pre-cutoff fact superseded after --until remains visible in entitySavedFacts and matchingSavedFacts', async () => {
+      await seedDated({ slug: 'companies/zeta-fact', title: 'Zeta Fact', type: 'company', body: 'Zeta Fact profile.', effectiveDate: '2025-06-01T00:00:00Z' });
+      const [oldRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, valid_until, expired_at, created_at, source)
+         VALUES ('default', 'companies/zeta-fact', 'Zeta Fact headquarters is located in Seattle', 'fact', 'world', '2025-06-01T00:00:00Z', '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z', '2025-06-01T00:00:00Z', 'remember')
+         RETURNING id`,
+      );
+      const [newRow] = await engine.executeRaw<{ id: number }>(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source)
+         VALUES ('default', 'companies/zeta-fact', 'Zeta Fact headquarters moved to Austin', 'fact', 'world', '2026-06-01T00:00:00Z', '2026-06-01T00:00:00Z', 'remember')
+         RETURNING id`,
+      );
+      await engine.executeRaw(`UPDATE facts SET superseded_by = $1 WHERE id = $2`, [newRow!.id, oldRow!.id]);
+
+      const entity = { pages: [{ slug: 'companies/zeta-fact', source_id: 'default' }], tokens: [0, 1] as [number, number] };
+      const ef = await entitySavedFacts(engine, entity, { remote: false, excludePrivate: false, ...CUTOFF_BOUNDS });
+      expect(ef.some(f => f.fact.includes('Seattle'))).toBe(true);
+      expect(ef.some(f => f.fact.includes('Austin'))).toBe(false);
+
+      const mf = await matchingSavedFacts(searchCtx(engine, false), { sourceId: 'default', ...CUTOFF_BOUNDS }, 'Zeta Fact headquarters Seattle');
+      expect(mf.facts.some(f => f.fact.includes('Seattle'))).toBe(true);
+      expect(mf.facts.some(f => f.fact.includes('Austin'))).toBe(false);
+    });
+
+    test('Pass 2 #8: post-cutoff identity siblings and basename collisions do not corrupt pre-cutoff alias fanout or entitySavedFacts', async () => {
+      await seedDated({ slug: 'companies/nova-acct', title: 'Account: NovaCorp', type: 'company', body: 'NovaCorp account page.', effectiveDate: '2025-05-01T00:00:00Z' });
+      await seedDated({ slug: 'companies/nova-crm', title: 'CRM: NovaCorp', type: 'company', body: 'NovaCorp CRM page.', effectiveDate: '2025-05-01T00:00:00Z' });
+      // Two post-cutoff siblings push total past SIBLING_GROUP_CAP=3 if cutoff is ignored.
+      await seedDated({ slug: 'companies/nova-deal', title: 'Deal: NovaCorp', type: 'company', body: 'Post-cutoff deal.', effectiveDate: '2026-06-01T00:00:00Z' });
+      await seedDated({ slug: 'companies/nova-ops', title: 'Ops: NovaCorp', type: 'company', body: 'Post-cutoff ops.', effectiveDate: '2026-06-01T00:00:00Z' });
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source)
+         VALUES ('default', 'companies/nova-crm', 'NovaCorp account rep is Dana', 'fact', 'world', '2025-06-01T00:00:00Z', '2025-06-01T00:00:00Z', 'remember')`,
+      );
+      const ents = await resolveQueryEntities(engine, 'NovaCorp status', { sourceId: 'default', excludePrivate: false, ...CUTOFF_BOUNDS });
+      expect(ents.length).toBeGreaterThan(0);
+      expect(ents[0]!.pages.map(p => p.slug).sort()).toEqual(['companies/nova-acct', 'companies/nova-crm']);
+      const novaFacts = await entitySavedFacts(engine, ents[0]!, { remote: false, excludePrivate: false, ...CUTOFF_BOUNDS });
+      expect(novaFacts.some(f => f.fact.includes('Dana'))).toBe(true);
+
+      // Bare-basename collision: post-cutoff orgs/acme-hq must not break pre-cutoff companies/acme-hq bare fact lookup.
+      await seedDated({ slug: 'companies/acme-hq', title: 'Acme HQ', type: 'company', body: 'Acme HQ pre-cutoff.', effectiveDate: '2025-05-01T00:00:00Z' });
+      await seedDated({ slug: 'orgs/acme-hq', title: 'Acme HQ Org', type: 'company', body: 'Post-cutoff org basename collision.', effectiveDate: '2026-06-01T00:00:00Z' });
+      await engine.executeRaw(
+        `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, valid_from, created_at, source)
+         VALUES ('default', 'acme-hq', 'Acme HQ bare-basename pre-cutoff fact', 'fact', 'world', '2025-06-01T00:00:00Z', '2025-06-01T00:00:00Z', 'remember')`,
+      );
+      const hqFacts = await entitySavedFacts(engine, { pages: [{ slug: 'companies/acme-hq', source_id: 'default' }], tokens: [0, 1] }, { remote: false, excludePrivate: false, ...CUTOFF_BOUNDS });
+      expect(hqFacts.some(f => f.fact.includes('bare-basename pre-cutoff fact'))).toBe(true);
+    });
+
+    test('Pass 2 #9: think runGather under temporal window excludes post-cutoff undated pages and takes', async () => {
+      const preId = await seedDated({
+        slug: 'notes/think-pre',
+        title: 'Quantum Zebra Early Plan',
+        body: 'Quantum zebra partnership explored in 2025.',
+        effectiveDate: '2025-06-01T00:00:00Z',
+      });
+      const postUndatedId = await seedDated({
+        slug: 'notes/think-future-undated',
+        title: 'Quantum Zebra Undated Postcut',
+        body: 'Quantum zebra secret post-cutoff undated note.',
+        effectiveDate: '2026-06-01T00:00:00Z',
+      });
+      await engine.executeRaw(`UPDATE pages SET effective_date = NULL, updated_at = '2026-06-01T00:00:00Z', created_at = '2026-06-01T00:00:00Z' WHERE id = $1`, [postUndatedId]);
+      await engine.executeRaw(
+        `INSERT INTO takes (page_id, row_num, claim, kind, holder, weight, created_at, active)
+         VALUES ($1, 1, 'Quantum zebra secret merger failed in June 2026', 'opinion', 'self', 1.0, '2026-06-01T00:00:00Z', TRUE)`,
+        [preId],
+      );
+      const gathered = await runGather(engine, {
+        question: 'Quantum zebra secret merger',
+        window: parseTemporalWindow(undefined, CUTOFF)!,
+        remote: false,
+      });
+      expect(gathered.pages.map(p => p.slug)).not.toContain('notes/think-future-undated');
+      expect(gathered.takes.map(t => t.claim)).not.toContain('Quantum zebra secret merger failed in June 2026');
+    });
+
+    test('Pass 2 #11 + Info #2: bare-word redirect collapse honors --until and hides private post-cutoff redirect_to', async () => {
+      await seedDated({
+        slug: 'companies/orbitco',
+        title: 'OrbitCo',
+        type: 'company',
+        body: 'OrbitCo canonical pre-cutoff company page.',
+        effectiveDate: '2025-05-01T00:00:00Z',
+      });
+      await seedDated({
+        slug: 'projects/orbitco',
+        title: 'OrbitCo Postcut Project',
+        type: 'project',
+        body: 'Post-cutoff basename collision project.',
+        effectiveDate: '2026-06-01T00:00:00Z',
+      });
+      await seedDated({
+        slug: 'notes/stub-xylophone',
+        title: 'Stub Xylophone',
+        body: 'xylophonestubtoken redirect stub.',
+        frontmatter: { redirect_to: 'orbitco' },
+        effectiveDate: '2025-06-01T00:00:00Z',
+      });
+      const rows = await hybridSearch(engine, 'xylophonestubtoken', { until: CUTOFF, useCache: false });
+      expect(rows.map(r => r.slug)).toContain('companies/orbitco');
+      expect(rows.find(r => r.slug === 'notes/stub-xylophone')).toBeUndefined();
+
+      // Informational #2: remote MCP query --until must not expose redirect_to pointing at a private post-cutoff page.
+      await seedDated({
+        slug: 'notes/private-postcut-target',
+        title: 'Private Postcut Target',
+        body: 'Private postcut canonical body.',
+        frontmatter: { visibility: 'private' },
+        effectiveDate: '2026-06-01T00:00:00Z',
+      });
+      await seedDated({
+        slug: 'notes/redirect-to-priv-post',
+        title: 'Redirect To Priv Post',
+        body: 'privredirectcanary redirect stub pointing to private postcut.',
+        frontmatter: { status: 'superseded', superseded_by: 'notes/private-postcut-target' },
+        effectiveDate: '2025-06-01T00:00:00Z',
+      });
+      const privRes = await dispatchToolCall(engine, 'query', { query: 'privredirectcanary', until: CUTOFF, fields: 'full' }, mcpOpts('full'));
+      const privRows = parseMcpRows(privRes);
+      const privStub = privRows.find(r => r.slug === 'notes/redirect-to-priv-post');
+      expect(privStub).toBeDefined();
+      expect(privStub!.redirect_to).toBeUndefined();
+    });
+
+    test('Pass 2 #12: unscoped multi-source exact-slug lookup does not let a post-cutoff page shadow a pre-cutoff page in another source', async () => {
+      await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('src-shadow-a', 'src-shadow-a'), ('src-shadow-b', 'src-shadow-b') ON CONFLICT (id) DO NOTHING`);
+      await seedDated({ slug: 'people/shadow-person', sourceId: 'src-shadow-a', title: 'Shadow Person A', type: 'person', body: 'Post-cutoff shadow in src-a.', effectiveDate: '2026-06-01T00:00:00Z' });
+      await seedDated({ slug: 'people/shadow-person', sourceId: 'src-shadow-b', title: 'Shadow Person B', type: 'person', body: 'Pre-cutoff shadow in src-b.', effectiveDate: '2025-06-01T00:00:00Z' });
+      const hits = await structuralExactLookup(engine, 'people/shadow-person', { ...CUTOFF_BOUNDS });
+      expect(hits.map(h => ({ source: h.source_id, slug: h.slug }))).toContainEqual({ source: 'src-shadow-b', slug: 'people/shadow-person' });
+      expect(hits.some(h => h.source_id === 'src-shadow-a')).toBe(false);
+    });
+
+    test('Info #3: stampHeldHits ignores post-cutoff sync holds under --until', async () => {
+      const heldPageId = await seedDated({
+        slug: 'notes/held-precut-page',
+        title: 'Held Precut Page',
+        body: 'heldcutoffcanary pre-cutoff content.',
+        effectiveDate: '2025-06-01T00:00:00Z',
+      });
+      const [srcRow] = await engine.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id = 'default'`);
+      const inc = srcRow!.incarnation;
+      const postHold = {
+        version: 1,
+        source_id: 'default',
+        incarnation: inc,
+        path: 'notes/held-precut-page.md',
+        slug: 'notes/held-precut-page',
+        page_id: heldPageId,
+        code: 'invalid_fence',
+        upstream_version: 'v-post',
+        observed_at: '2026-06-01T00:00:00Z',
+        held_at: '2026-06-01T00:00:00Z',
+        updated_at: '2026-06-01T00:00:00Z',
+        meta: { attempts: 1 },
+      };
+      await engine.executeRaw(
+        `INSERT INTO op_checkpoints (op, fingerprint, completed_keys) VALUES
+          ('sync-hold', $1, $2::text::jsonb),
+          ('sync-hold-summary', $3, $4::text::jsonb)
+         ON CONFLICT (op, fingerprint) DO UPDATE SET completed_keys = EXCLUDED.completed_keys`,
+        [
+          `default:${inc}:notes/held-precut-page.md`,
+          JSON.stringify([postHold]),
+          `default:${inc}`,
+          JSON.stringify([{ source_id: 'default', incarnation: inc, count: 1, stale: 1, fences: 1 }]),
+        ],
+      );
+      try {
+        const ctrlCtx = searchCtx(engine, false);
+        const ctrlRows = await queryOp.handler(ctrlCtx, { query: 'heldcutoffcanary' }) as Array<Record<string, unknown>>;
+        expect(ctrlRows.find(r => r.slug === 'notes/held-precut-page')?.stale).toBeTruthy();
+
+        const boundedCtx = searchCtx(engine, false);
+        const boundedRows = await queryOp.handler(boundedCtx, { query: 'heldcutoffcanary', until: CUTOFF }) as Array<Record<string, unknown>>;
+        const boundedHit = boundedRows.find(r => r.slug === 'notes/held-precut-page');
+        expect(boundedHit).toBeDefined();
+        expect(boundedHit!.stale).toBeFalsy();
+        const heldMeta = ((boundedCtx.captured.retrieval ?? {}) as { held_files?: unknown[] }).held_files;
+        expect(heldMeta ?? []).toHaveLength(0);
+      } finally {
+        await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op IN ('sync-hold', 'sync-hold-summary')`);
+      }
+    });
   });
 }
 
@@ -672,10 +1087,75 @@ describe('date-bounds & Rust store-member temporal fail-closed contracts', () =>
       ['resolveAliases', () => STORE_MEMBERS.resolveAliases(brain, ['acme'], cutoff)],
       ['readProjectionReadiness', () => STORE_MEMBERS.readProjectionReadiness(brain, cutoff)],
       ['probeTargetRows', () => STORE_MEMBERS.probeTargetRows(brain, 'notes/a', cutoff)],
+      ['aliasCanonicalRefs', () => STORE_MEMBERS.aliasCanonicalRefs(brain, [{ slug: 'notes/a', source_id: 'default' }], cutoff)],
+      ['countPendingProjectionPages', () => STORE_MEMBERS.countPendingProjectionPages(brain, cutoff, { all: true, types: [], patterns: [], pageIds: [1], exactTopPageId: null, imageArm: false })],
+      ['projectionRebuildProgress', () => STORE_MEMBERS.projectionRebuildProgress(brain, cutoff)],
+      ['relationalFanout', () => STORE_MEMBERS.relationalFanout(brain, ['people/a'], cutoff)],
+      ['relationalChainHop', () => STORE_MEMBERS.relationalChainHop(brain, [1], { ...cutoff, linkTypes: ['works_at'], toward: 'object', subjectTypes: ['person'], objectTypes: ['company'], degreeLinkTypes: ['works_at'], neighborCap: 10 })],
+      ['resolveChainAnchorRows', () => STORE_MEMBERS.resolveChainAnchorRows(brain, 'people/a', cutoff)],
+      ['slugsEndingIn', () => STORE_MEMBERS.slugsEndingIn(brain, 'default', 'orbitco', cutoff)],
+      ['searchTakes', () => STORE_MEMBERS.searchTakes(brain, 'quantum', cutoff)],
+      ['searchTakesVector', () => STORE_MEMBERS.searchTakesVector(brain, new Float32Array(4), cutoff)],
     ];
     for (const [name, fn] of checks) {
       await expect(fn(), `Rust store-member ${name} must fail closed on beforeDate`).rejects.toMatchObject({ code: 'engine_capability_missing' });
     }
+  });
+
+  test('Pass 2 #10: fail-soft catch blocks rethrow CapabilityRefusalError instead of swallowing', async () => {
+    const capErr = () => Promise.reject(capabilityMissing('raw_sql', 'test'));
+    const stubRow = {
+      page_id: 1, slug: 'notes/a', title: 'A', type: 'note', source_id: 'default',
+      chunk_text: 'x', chunk_source: 'compiled_truth', chunk_id: 1, chunk_index: 0, score: 1, stale: false,
+    } as import('../../src/core/types.ts').SearchResult;
+    const cutoff = { beforeDate: '2026-01-02T00:00:00.000Z', beforeDateInclusive: false };
+
+    await expect(stampContentFlags({ getContentFlagsByPageIds: capErr } as unknown as BrainEngine, [stubRow], cutoff)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(stampUnverifiedExtractions({ getUnverifiedExtractionPageIds: capErr } as unknown as BrainEngine, [stubRow], cutoff)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(runPostFusionStages({
+      getBacklinkCounts: capErr, getSalienceScores: async () => new Map(), getEffectiveDates: async () => new Map(),
+      getAdjacencyBoosts: async () => new Map(), aliasCanonicalRefs: async () => new Set(), supersedingPageSlugs: async () => new Map(),
+      hasSupersedeEdges: async () => false,
+    } as unknown as BrainEngine, [{ ...stubRow }], { applyBacklinks: true, salience: 'off', recency: 'off', ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(runPostFusionStages({
+      getBacklinkCounts: async () => new Map(), getSalienceScores: capErr, getEffectiveDates: async () => new Map(),
+      getAdjacencyBoosts: async () => new Map(), aliasCanonicalRefs: async () => new Set(), supersedingPageSlugs: async () => new Map(),
+      hasSupersedeEdges: async () => false,
+    } as unknown as BrainEngine, [{ ...stubRow }], { applyBacklinks: false, salience: 'strong', recency: 'off', ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(runPostFusionStages({
+      getBacklinkCounts: async () => new Map(), getSalienceScores: async () => new Map(), getEffectiveDates: capErr,
+      getAdjacencyBoosts: async () => new Map(), aliasCanonicalRefs: async () => new Set(), supersedingPageSlugs: async () => new Map(),
+      hasSupersedeEdges: async () => false,
+    } as unknown as BrainEngine, [{ ...stubRow }], { applyBacklinks: false, salience: 'off', recency: 'on', ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(runPostFusionStages({
+      getBacklinkCounts: async () => new Map(), getSalienceScores: async () => new Map(), getEffectiveDates: async () => new Map(),
+      getAdjacencyBoosts: capErr, aliasCanonicalRefs: async () => new Set(), supersedingPageSlugs: async () => new Map(),
+      hasSupersedeEdges: async () => false,
+    } as unknown as BrainEngine, [{ ...stubRow }], { applyBacklinks: false, salience: 'off', recency: 'off', graphSignalsEnabled: true, ...cutoff })).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(withAliasFanOut({
+      getConfig: async () => '2',
+      resolveAliases: capErr,
+      resolveCaseSensitiveAliases: async () => [],
+      findPagesByTitles: async () => [],
+      readPageAliasRows: async () => [],
+      executeRaw: capErr,
+    } as unknown as BrainEngine, [stubRow], 'Acme Corp update', { sourceId: 'default', excludePrivate: false, ...cutoff }, cutoff, () => [])).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(lookupAliasHop({ resolveAliases: capErr } as unknown as BrainEngine, 'Acme Corp', cutoff)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(buildRelationalArm({
+      listAllSources: async () => [{ id: 'default' }],
+      getConfig: async () => null,
+      executeRaw: capErr,
+      relationalFanout: capErr,
+    } as unknown as BrainEngine, 'who works at Acme Corp', cutoff)).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(matchingSavedFacts(searchCtx({
+      getConfig: async () => null,
+      executeRaw: capErr,
+    } as unknown as BrainEngine, false), { sourceId: 'default', ...cutoff }, 'Acme headquarters Seattle')).rejects.toMatchObject({ code: 'engine_capability_missing' });
+    await expect(reconcileTypeFilter(searchCtx({
+      listAllSources: async () => [{ id: 'default' }],
+      getConfig: async () => null,
+      executeRaw: capErr,
+    } as unknown as BrainEngine, false), { sourceId: 'default', ...cutoff }, false, ['playbook'])).rejects.toMatchObject({ code: 'engine_capability_missing' });
   });
 });
 

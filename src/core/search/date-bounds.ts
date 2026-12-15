@@ -5,12 +5,30 @@ import type { SearchOpts } from '../types.ts';
 
 const RELATIVE_DURATION_RE = /^(\d+)\s*([dwmy])$/i;
 const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d{1,9}))?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i;
+const EXPLICIT_TZ_RE = /(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
+const MAX_JS_DATE_MS = 8.64e15;
 
 function normalizeTzOffset(tz?: string): string {
   if (!tz || tz.toUpperCase() === 'Z') return 'Z';
   if (tz.includes(':')) return tz;
   if (tz.length === 3) return `${tz}:00`;
   return `${tz.slice(0, 3)}:${tz.slice(3)}`;
+}
+
+function isValidPostgresTzOffset(tz?: string): boolean {
+  if (!tz || tz.toUpperCase() === 'Z') return true;
+  const norm = normalizeTzOffset(tz);
+  const m = /^[+-](\d{2}):(\d{2})$/.exec(norm);
+  if (!m) return false;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  return hh <= 15 && mm <= 59;
+}
+
+/** True when `value` is an ISO-8601 date or timestamp without an explicit timezone suffix (DB session TimeZone applies). */
+export function isTimezoneLessIso(value: string): boolean {
+  const s = value.trim();
+  return ISO_TS_RE.test(s) && !EXPLICIT_TZ_RE.test(s);
 }
 
 export function isRelativeDateDuration(raw: unknown): boolean {
@@ -33,7 +51,15 @@ export function resolveDateBoundary(raw: string | undefined, boundary: 'since' |
     const n = parseInt(rel[1], 10);
     const unit = rel[2].toLowerCase();
     const days = unit === 'd' ? n : unit === 'w' ? n * 7 : unit === 'm' ? n * 30 : n * 365;
-    return new Date(Date.now() - days * 86400000).toISOString();
+    const ts = Date.now() - days * 86400000;
+    if (!Number.isFinite(ts) || Math.abs(ts) > MAX_JS_DATE_MS) {
+      throw opError(
+        'invalid_params',
+        `Invalid ${boundary} value "${s}" — relative duration is out of range.`,
+        `Pass a shorter relative duration for ${boundary} like '7d', '2w', or '1y'.`,
+      );
+    }
+    return new Date(ts).toISOString();
   }
   // Only ISO-8601 is accepted: Date.parse also reads strings such as "May 5"
   // (Bun: 2001-05-05) that the database cast then rejects.
@@ -55,7 +81,15 @@ export function resolveDateBoundary(raw: string | undefined, boundary: 'since' |
     );
   }
   if (s === date) return boundary === 'until' ? `${date}T23:59:59.999Z` : date;
-  const normalized = `${date}T${iso[2]}${iso[3] ? `.${iso[3].slice(0, 3)}` : ''}${iso[4] ? normalizeTzOffset(iso[4]) : 'Z'}`;
+  if (!isValidPostgresTzOffset(iso[4])) {
+    throw opError(
+      'invalid_params',
+      `Invalid ${boundary} timezone offset in "${s}" — expected Z or +/-HH:MM within +/-15:59.`,
+      `Pass ${boundary} with a valid timezone offset (e.g. 'Z', '+00:00', '-05:00').`,
+    );
+  }
+  const normTz = iso[4] ? normalizeTzOffset(iso[4]) : '';
+  const normalized = `${date}T${iso[2]}${iso[3] ? `.${iso[3].slice(0, 3)}` : ''}${normTz || 'Z'}`;
   if (!Number.isFinite(Date.parse(normalized))) {
     throw opError(
       'invalid_params',
@@ -164,9 +198,12 @@ export async function pageSatisfiesDateBoundsExact(
   const key = `${sourceId}::${page.slug}`;
 
   if (bounds.beforeDate) {
+    const tzLess = isTimezoneLessIso(bounds.beforeDate);
     const beforeUs = toEpochMicros(bounds.beforeDate);
     if (beforeUs === null) return false;
-    if (isTruncatedDate && pageUs - beforeUs <= 1000n && beforeUs - pageUs <= 1000n && typeof engine.getEffectiveDates === 'function') {
+    const needsSql = tzLess || (isTruncatedDate && pageUs - beforeUs <= 1000n && beforeUs - pageUs <= 1000n);
+    if (needsSql) {
+      if (typeof engine.getEffectiveDates !== 'function') return false;
       try {
         const dates = await engine.getEffectiveDates(ref, {
           sourceId,
@@ -175,7 +212,7 @@ export async function pageSatisfiesDateBoundsExact(
           beforeDateInclusive: bounds.beforeDateInclusive,
         });
         if (!dates.has(key)) return false;
-      } catch (err) { // silent-read-ok: fail closed on sub-ms tie-break lookup error so an unreadable boundary never leaks a post-cutoff page
+      } catch (err) { // silent-read-ok: fail closed on sub-ms/session-tz boundary lookup error so an unreadable boundary never leaks a post-cutoff page
         rethrowCapabilityRefusal(err);
         return false;
       }
@@ -185,9 +222,12 @@ export async function pageSatisfiesDateBoundsExact(
   }
 
   if (bounds.afterDate) {
+    const tzLess = isTimezoneLessIso(bounds.afterDate);
     const afterUs = toEpochMicros(bounds.afterDate);
     if (afterUs === null) return false;
-    if (isTruncatedDate && pageUs - afterUs <= 1000n && afterUs - pageUs <= 1000n && typeof engine.getEffectiveDates === 'function') {
+    const needsSql = tzLess || (isTruncatedDate && pageUs - afterUs <= 1000n && afterUs - pageUs <= 1000n);
+    if (needsSql) {
+      if (typeof engine.getEffectiveDates !== 'function') return false;
       try {
         const below = await engine.getEffectiveDates(ref, {
           sourceId,
@@ -196,7 +236,7 @@ export async function pageSatisfiesDateBoundsExact(
           beforeDateInclusive: !bounds.afterDateInclusive,
         });
         if (below.has(key)) return false;
-      } catch (err) { // silent-read-ok: fail closed on sub-ms tie-break lookup error so an unreadable boundary never leaks a post-cutoff page
+      } catch (err) { // silent-read-ok: fail closed on sub-ms/session-tz boundary lookup error so an unreadable boundary never leaks a post-cutoff page
         rethrowCapabilityRefusal(err);
         return false;
       }

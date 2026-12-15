@@ -32,8 +32,8 @@ import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
  */
 export const SUPERSEDE_EDGE_PROBE_SQL = `SELECT 1 AS one FROM links WHERE link_type = 'supersedes' LIMIT 1`;
 
-const POLICY_ALIASES = { p: 'p', pf: 'pf', pt: 'pt', origin: 'origin' } as const;
-const SOURCE_COLUMNS = { p: 'p.source_id', pf: 'pf.source_id', pt: 'pt.source_id', origin: 'origin.source_id' } as const;
+const POLICY_ALIASES = { p: 'p', pages: 'pages', pf: 'pf', pt: 'pt', origin: 'origin' } as const;
+const SOURCE_COLUMNS = { p: 'p.source_id', pages: 'pages.source_id', pf: 'pf.source_id', pt: 'pt.source_id', origin: 'origin.source_id' } as const;
 
 /** `pageReadFilter(alias, scope, params, live)` as a fragment: the source clause is bound, the rest is master's text. */
 export function readFilter(alias: keyof typeof POLICY_ALIASES, scope: PageReadScope | undefined, live: boolean): SqlFragment {
@@ -133,8 +133,9 @@ export async function pageCollapseFacts(exec: LegacyUnscopedRead, ids: number[],
 }
 
 /** Up to two live slugs in `sourceId` that are `word` or end in `/word` (LIKE-escaped). */
-export async function slugsEndingIn(exec: LegacyUnscopedRead, sourceId: string, word: string): Promise<string[]> {
-  const found = await rows<{ slug: string }>(exec, sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} AND (slug = ${word} OR slug LIKE ${`%/${word.replace(/[%_\\]/g, '\\$&')}`}) LIMIT 2`);
+export async function slugsEndingIn(exec: LegacyUnscopedRead, sourceId: string, word: string, policy?: PageReadPolicy): Promise<string[]> {
+  const visible = policy ? readFilter('pages', { ...policy, sourceId }, true) : trustedSql(rederiveHiddenSql('pages', 'pages'));
+  const found = await rows<{ slug: string }>(exec, sqlFragment`SELECT slug FROM pages WHERE source_id = ${sourceId} AND deleted_at IS NULL AND ${visible} AND (slug = ${word} OR slug LIKE ${`%/${word.replace(/[%_\\]/g, '\\$&')}`}) LIMIT 2`);
   return found.map(r => r.slug);
 }
 
