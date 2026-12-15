@@ -324,7 +324,7 @@ Then the end-to-end layer: `gbrain eval brainbench --suite trust,state-resolutio
 
 A five-minute end-to-end check of `gbrain migrate --to postgres` on the E2E
 container conventions from [`docs/TESTING.md`](docs/TESTING.md) (pinned
-`pgvector/pgvector:pg16`, a database name carrying "test", tear down when done).
+`pgvector/pgvector:pg16-bookworm`, a database name carrying "test", tear down when done).
 It uses its own container name and port so it never touches `gbrain-test-pg`,
 and an isolated `GBRAIN_HOME` so it never touches your brain. Unset
 `DATABASE_URL` and `GBRAIN_DATABASE_URL` first: the plan lists either one as a
@@ -335,7 +335,7 @@ blocker when it points anywhere but the target.
 docker run -d --name gbrain-graduation-pg \
   -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
   -e POSTGRES_DB=gbrain_graduation_test \
-  -p 127.0.0.1:5436:5432 pgvector/pgvector:pg16
+  -p 127.0.0.1:5436:5432 pgvector/pgvector:pg16-bookworm
 until docker exec gbrain-graduation-pg pg_isready -U postgres; do sleep 1; done
 
 # 2. Source brain with write history, in a throwaway home
