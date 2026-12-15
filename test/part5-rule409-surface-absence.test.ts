@@ -130,6 +130,11 @@ const PART8_ALLOWED = [
   'readTextMentionPages',
   'writeOpCheckpointRecord',
 ];
+// C1 carry serves the newest applied access-policy revision per source (access/caller.ts appliedAccessSummary), which ran
+// through executeRaw, on all three engines; checked by test/engine-parity/c1-carry-applied-access.test.ts.
+const C1_CARRY_ALLOWED = [
+  'listAppliedPolicyRevisions',
+];
 const C1A_ALLOWED = [
   'admitJob',
   'advanceEffectRow',
@@ -183,5 +188,5 @@ test('Rule409 historical additions exactly match the implemented C1a and Part 6 
   const currentMethods = new Set(interfaceMethods());
   const newlyExposed = historicalNames.filter((name) => currentMethods.has(name));
 
-  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART8_82_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED, ...C1_JOURNAL_ALLOWED])].sort());
+  expect(newlyExposed).toEqual([...new Set([...C1A_ALLOWED, ...C1_CARRY_ALLOWED, ...PART6_ALLOWED, ...PART7A_CHRONICLE_ALLOWED, ...PART8_ALLOWED, ...PART8_81_ALLOWED, ...PART8_87_ALLOWED, ...PART8_MF7_CARRIED_ALLOWED, ...PART8_84_CARRIED_ALLOWED, ...PART8_82_CARRIED_ALLOWED, ...PART7B_CARRIED_ALLOWED, ...RANK_IDENTITY_ALLOWED, ...C1_JOURNAL_ALLOWED])].sort());
 });

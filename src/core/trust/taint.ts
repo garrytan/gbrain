@@ -28,7 +28,7 @@ import { propagateTierLowering } from './propagation.ts';
 /** `hidden`: the page exists but the caller may not read it, so it reads exactly as a missing page (GBRA-431). */
 export type TaintRef = { table: TaintTable; id: number } | { table: 'pages'; sourceId: string; slug: string; hidden?: boolean };
 
-type Sql = Pick<BrainEngine, 'executeRaw'>;
+type Sql = Pick<BrainEngine, 'executeRaw' | 'listPageTrustTiersByKey'>;
 
 /**
  * The stored tier of every referenced row, deduplicated. A row that no longer
@@ -50,10 +50,7 @@ export async function readTaintInputs(engine: Sql, refs: readonly TaintRef[]): P
     for (const id of set) if (!found.has(`${table}:${id}`)) found.set(`${table}:${id}`, { table, id, tier: 'unknown' });
   }
   if (slugs.size) {
-    const rows = await engine.executeRaw<{ id: number | string; source_id: string; slug: string; trust_tier: string | null }>(
-      `SELECT p.id,p.source_id,p.slug,p.trust_tier FROM pages p
-        JOIN jsonb_to_recordset($1::text::jsonb) AS r(source_id text,slug text) ON p.source_id=r.source_id AND p.slug=r.slug`,
-      [JSON.stringify([...slugs.values()].filter(s => !s.hidden).map(({ source_id, slug }) => ({ source_id, slug })))]);
+    const rows = await engine.listPageTrustTiersByKey([...slugs.values()].filter(s => !s.hidden).map(({ source_id, slug }) => ({ source_id, slug })));
     const bySlug = new Map(rows.map(row => [`${row.source_id}:${row.slug}`, row]));
     for (const [key] of slugs) {
       const row = bySlug.get(key);

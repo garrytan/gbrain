@@ -78,6 +78,14 @@ export async function listAccessCoverage(exec: AccessPolicyExec, sourceId: strin
   return exec.executeRaw<AccessCoverageRow>(COVERAGE_ROWS_SQL, [sourceId]);
 }
 
+/** The newest applied policy revision of each source with access state (access/caller.ts appliedAccessSummary). */
+export const APPLIED_POLICY_REVISIONS_SQL = `SELECT s.source_id, (SELECT r.revision FROM access_policy_revisions r WHERE r.source_id = s.source_id AND r.applied_at IS NOT NULL
+          ORDER BY r.revision DESC LIMIT 1) AS rev FROM access_policy_state s ORDER BY s.source_id`;
+
+export async function listAppliedPolicyRevisions(exec: AccessPolicyExec): Promise<Array<{ source_id: string; rev: number | string | null }>> {
+  return exec.executeRaw<{ source_id: string; rev: number | string | null }>(APPLIED_POLICY_REVISIONS_SQL);
+}
+
 export async function readAccessStateUnreadable(exec: AccessPolicyExec): Promise<boolean> {
   const [row] = await exec.executeRaw<{ unreadable: boolean }>(STATE_UNREADABLE_SQL);
   return row?.unreadable === true;

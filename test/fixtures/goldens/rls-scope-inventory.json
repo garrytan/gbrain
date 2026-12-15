@@ -4479,6 +4479,7 @@
         "listAllPageRefs": "none",
         "listAllSources": "none",
         "listAmendmentsNotApplied": "none",
+        "listAppliedPolicyRevisions": "none",
         "listArchivedSourceRows": "none",
         "listAudienceAccessMembers": "none",
         "listAwaitingMemoryProposals": "none",

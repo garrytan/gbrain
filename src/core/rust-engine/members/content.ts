@@ -110,7 +110,7 @@ writeSourceUpstreamObservation: 'sources',
   readChunkVectorColumn: 'embeddings',
   readEmbeddingIdentity: 'embeddings',
   resolveFrozenHits: 'chunks',
-  readPageEmbeddingBudget: 'pages', // held: no Rust store member yet; served later as 'embeddings'
+  readPageEmbeddingBudget: 'embeddings',
   recordPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   openPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
   reservePageEmbedding: 'pages', // held: no Rust store member yet; served later as 'embeddings'

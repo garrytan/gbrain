@@ -59,6 +59,7 @@ export interface LedgerMembers {
   readAccessPolicyMarks(sourceId: string, operationId?: string): Promise<AccessPolicyMarks>;
   hasAccessPolicyState(sourceId: string): Promise<boolean>;
   readAccessStateUnreadable(): Promise<boolean>;
+  listAppliedPolicyRevisions(): Promise<Array<{ source_id: string; rev: number | string | null }>>;
   listAccessCoverage(sourceId: string): Promise<AccessCoverageRow[]>;
   readAccessPolicyRevisions(query: AccessRevisionQuery): Promise<AccessRevisionRow[]>;
   listAccessRules(sourceId: string): Promise<AccessRuleRow[]>;

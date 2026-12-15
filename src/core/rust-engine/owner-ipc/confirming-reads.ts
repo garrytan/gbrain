@@ -186,6 +186,7 @@ export const OWNER_IPC_LOCAL_ONLY_READS: ReadonlySet<string> = new Set([
   'readAccessPolicyMarks',
   'hasAccessPolicyState',
   'readAccessStateUnreadable',
+  'listAppliedPolicyRevisions',
   'listAccessCoverage',
   'readAccessPolicyRevisions',
   'listAccessRules',

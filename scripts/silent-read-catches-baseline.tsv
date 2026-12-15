@@ -558,7 +558,6 @@ src/commands/wakeshift.ts#watchCounts	capability_refusal_swallowed	1
 src/commands/wakeshift.ts#watchCounts	catch_empty	1
 src/commands/whoknows.ts#findExperts	promise_catch_empty	1
 src/core/access/actor.ts#attestRightOf	capability_refusal_swallowed	1
-src/core/access/caller.ts#appliedAccessSummary	capability_refusal_swallowed	1
 src/core/access/caller.ts#appliedAccessSummary	catch_empty	1
 src/core/access/caller.ts#resolveAudienceIdentities	catch_empty	1
 src/core/access/handover.ts#previewHandover	capability_refusal_swallowed	2
@@ -1768,9 +1767,6 @@ src/core/storage/s3.ts#S3Storage.uploadFile	promise_catch_empty	1
 src/core/surface-audit.ts#writeSurfaceChangeAudit	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/sweep.ts#bankSegmentLinks	catch_empty	2
 src/core/sweep.ts#corpusHasPendingFiles	promise_catch_empty	1
-src/core/sweep.ts#runMaintenanceSweep	capability_refusal_swallowed	2
-src/core/sync-anchor.ts#ownsSourceSyncAnchor	capability_refusal_swallowed	1
-src/core/sync-anchor.ts#sourceCommitAnchorAllowed	capability_refusal_swallowed	1
 src/core/sync-applicability.ts#syncContentDirectory	catch_empty	1
 src/core/sync-cost-gate.ts#estimateDeltaTokens	catch_empty	1
 src/core/sync-cost-gate.ts#estimateLanguageTokens	catch_empty	2

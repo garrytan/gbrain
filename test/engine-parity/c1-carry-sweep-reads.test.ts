@@ -11,6 +11,12 @@
  *  - Regression: the four reads ran through `executeRaw`, which the Rust engine refuses, so `gbrain sweep --once` and the
  *    serve startup sweep on a Rust brain skipped both passes (`facts_fence_error`, `links_timeline_error`) and reported
  *    success: a page whose links were not extracted when it was written never gained them.
+ *  - 3e: the facts-fence pass also asks readOnlyCheckout (persistence/mirror-read-only.ts) whether the source's checkout
+ *    is never written. That read ran through `executeRaw` too, so a Rust sweep that found a fenced page skipped the pass
+ *    (`facts_fence_error`) and indexed none of its claims. A sweep over a fenced page in a plain source and in a
+ *    read-only mirror must index the same claims on every arm, and readOnlyCheckout must name the same sources. The
+ *    fence reconcile then reads the page's trust tier (trust/taint.ts readTaintInputs), which also ran through
+ *    `executeRaw`; it now goes through listPageTrustTiersByKey, the same statement.
  *  - Why existing coverage misses it: test/sweep.test.ts runs the SQL engines only, and no parity case ran the sweep.
  *  - Seam: none. Real engines, typed members, the real runMaintenanceSweep. The fixture brain
  *    test/fixtures/rust-cli-parity-brain goes in through importFromContent (the `gbrain import` path) with no inline
@@ -27,6 +33,8 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { runMaintenanceSweep } from '../../src/core/sweep.ts';
 import { lookupRefsForSlugs } from '../../src/core/link-reconciliation.ts';
+import { readOnlyCheckout } from '../../src/core/persistence/mirror-read-only.ts';
+import { dateFromIso, shortRunId } from '../../src/core/extract/receipt-writer.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -66,6 +74,11 @@ afterAll(() => {
 
 const FIXTURE = resolve(import.meta.dir, '..', 'fixtures', 'rust-cli-parity-brain');
 const SINCE = '2000-01-01T00:00:00Z';
+const FACT_HEADER = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n'
+  + '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n';
+const FENCED = `# Fence Example\n\n<!--- gbrain:facts:begin -->\n${FACT_HEADER}`
+  + '| 1 | Prefers email | preference | 1.0 | world | medium | 2026-01-01 |  | chat |  |\n'
+  + '| 2 | Rides a bike | preference | 1.0 | private | medium | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->\n';
 const page = (body: string) => ({ type: 'note', title: 'Note', compiled_truth: body, timeline: '', frontmatter: {} });
 
 function fixturePages(): Array<{ slug: string; content: string }> {
@@ -195,6 +208,66 @@ describe('C1 carry: the maintenance sweep reads', () => {
       expect(none).toEqual([]);
       expect(otherSource).toEqual([]);
       return { named, none, otherSource };
+    },
+  );
+
+  // 3e: the facts-fence pass asks readOnlyCheckout whether the source's checkout is never written. That read ran through
+  // `executeRaw`, which the Rust engine refuses, so every Rust sweep that found a fenced page skipped the pass
+  // (`facts_fence_error`) and indexed none of its claims.
+  parityTest(
+    'sweep --once indexes the claims of a fenced page, in a plain source and a read-only mirror, with no error skip',
+    // The run's receipt page (extract-facts.ts writeReceipt -> resealSafeChunks) goes through the four re-seal members
+    // (c1-carry-reseal.test.ts); writeReceipt catches and logs a failure, so the receipts are compared here.
+    { methods: ['putPage', 'listFactsFencePages', 'readSourceCloneRow', 'listPageTrustTiersByKey', 'listFactsForPage', 'listPages',
+      'readPageIndexingState', 'readChunkKeepState', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion'], timeout: 60_000 },
+    async (raw, backend) => {
+      const refusals: string[] = [];
+      const engine = strict(raw, backend, refusals);
+      await createSource(raw, backend, 'mirror', { mirror_read_only: true });
+      const out: Record<string, unknown> = {};
+      for (const sourceId of ['default', 'mirror']) {
+        await raw.putPage('people/fence-example', { type: 'person', title: 'Fence Example', compiled_truth: FENCED, timeline: '', frontmatter: {} }, { sourceId });
+        const report = await runMaintenanceSweep(engine, { sourceId, budgetMs: 60_000, batchLimit: 8 });
+        const facts = (await raw.listFactsForPage(sourceId, 'people/fence-example'))
+          .map(f => ({ row: Number(f.row_num), fact: f.fact, visibility: f.visibility })).sort((a, b) => a.row - b.row);
+        // The run's receipt page, byte for byte apart from its run id and time (the date sits in its slug).
+        const receipts = (await raw.listPages({ sourceId, limit: 100 })).filter(p => p.slug.startsWith('extracts/')).map(p => {
+          const run = String(p.frontmatter.run_id);
+          const stamp = (text: string) => text.split(run).join('RUN').split(String(p.frontmatter.extracted_at)).join('TS');
+          return { slug: stamp(p.slug).replace(`/${dateFromIso(String(p.frontmatter.extracted_at))}/`, '/DAY/').replace(`/${shortRunId(run)}/`, '/RUN8/'), type: p.type, title: p.title,
+            frontmatter: stamp(JSON.stringify(p.frontmatter)), body: stamp(p.compiled_truth) };
+        });
+        out[sourceId] = { reconciled: report.factsReconciled, skipped: report.skipped.map(s => s.reason).sort(), facts, receipts };
+      }
+      // The fence outcome first, so a refused pass shows as claims not indexed; then the refusal list.
+      expect(out).toEqual(Object.fromEntries(['default', 'mirror'].map(id => [id, { reconciled: 2, skipped: [],
+        facts: [{ row: 1, fact: 'Prefers email', visibility: 'world' }, { row: 2, fact: 'Rides a bike', visibility: 'private' }],
+        receipts: [expect.objectContaining({ slug: `extracts/DAY/facts.fence/${id}/RUN8/round-single`, type: 'extract_receipt', title: `facts.fence — single — ${id}` })] }])));
+      if (refusals.length > 0) throw new Error(`typed refusals: ${refusals.join(' | ')}`);
+      return out;
+    },
+  );
+
+  // readOnlyCheckout's flag test as master's code reads it (`String(config.mirror_read_only) === 'true'`), and a clone
+  // gbrain owns on an unmanaged brain, on every arm.
+  parityTest(
+    'readOnlyCheckout names a read-only mirror by its flag, an owned clone, and nothing for a plain or unknown source',
+    { methods: ['readSourceCloneRow'] },
+    async (raw, backend) => {
+      const refusals: string[] = [];
+      const engine = strict(raw, backend, refusals);
+      await createSource(raw, backend, 'flag-true', { mirror_read_only: true });
+      await createSource(raw, backend, 'flag-string', { mirror_read_only: 'true' });
+      await createSource(raw, backend, 'flag-array', { mirror_read_only: ['true'] });
+      await createSource(raw, backend, 'flag-false', { mirror_read_only: false });
+      await createSource(raw, backend, 'plain', { federated: true });
+      await createSource(raw, backend, 'owned', { managed_clone: true }, '/var/tmp/gbrain-parity-owned-clone');
+      const out: Record<string, unknown> = {};
+      for (const id of ['flag-true', 'flag-string', 'flag-array', 'flag-false', 'plain', 'owned', 'unknown']) out[id] = await readOnlyCheckout(engine, id);
+      expect(refusals).toEqual([]);
+      expect(out).toEqual({ 'flag-true': 'mirror_read_only', 'flag-string': 'mirror_read_only', 'flag-array': 'mirror_read_only',
+        'flag-false': null, plain: null, owned: 'url_clone', unknown: null });
+      return out;
     },
   );
 

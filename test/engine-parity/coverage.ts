@@ -171,7 +171,7 @@ export const FAMILIES: Record<string, readonly string[]> = {
   access_policy_mutations_direct: ['applyAccessRuleChanges', 'restampAccessWindow', 'finishAccessRestamp', 'replaceAccessInvalidCoverage'],
   access_policy_revisions_direct: ['insertAccessPolicyRevision', 'markAccessRevisionsApplied', 'approveAccessPolicyRevision'],
   access_policy_state_direct: ['writeAccessStoreConfig', 'ensureAccessPolicyState', 'lockAccessPolicy'],
-  access_policy_reads_direct: ['listAccessRules', 'readAccessPolicyRevisions', 'listAccessCoverage', 'readAccessStateUnreadable', 'hasAccessPolicyState', 'readAccessPolicyMarks'],
+  access_policy_reads_direct: ['listAccessRules', 'readAccessPolicyRevisions', 'listAccessCoverage', 'readAccessStateUnreadable', 'hasAccessPolicyState', 'readAccessPolicyMarks', 'listAppliedPolicyRevisions'],
   take_fence_direct: ['listTakeIdsLeavingFence','deleteTakesByIds'],
   page_metadata_direct: ['readPageChunkerVersion','readInlinePageRegions'],
   page_tier_reads_direct: ['readPageTierRef','readPageTierRows','pageHasFrontmatterKey'],
