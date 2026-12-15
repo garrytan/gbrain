@@ -151,7 +151,7 @@ summary lines, and everyone else who wrote commits on the branch is
 credited with a `Co-authored-by:` trailer. Only the landing squashes. A
 branch brings master in with a merge commit and is never rebased or
 force-pushed; `history: "no-rewrite"` in `.gstack/ship-policy.json` makes
-/ship refuse a plan that would while landing each PR as one squashed commit.
+/ship refuse any history rewrite while landing each PR as one squashed commit.
 Write the PR title as the one line a
 reader of the log should see.
 

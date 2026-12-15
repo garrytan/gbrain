@@ -148,11 +148,11 @@ the pull request before full-ci (full-ci then passes the dispatch input
 `macos: true`), or dispatch with `gh workflow run test.yml --ref <branch> -f
 macos=true`. The darwin `native-locks` cells are part of the
 `native-locks.yml/native` profile in `.gstack/pregate.json`, listed under
-`skippable` with `dispatch: true` (gstack 1.105.3.0 or newer): when `changes`
+`skippable` with `dispatch: true` (gstack 1.105.3.0 or newer): when `macos-scope`
 leaves them out of a dispatch it prints `GSTACK_SKIP native-locks / <target> /
 Bun <version>` for each, and `gstack-pregate clear` counts that skip only when
-`changes` passed and the workflows and every file `changes` reads match master.
-So before it skips, `changes` fetches master, compares those files and runs
+`macos-scope` passed and the workflows and every file `macos-scope` reads match master.
+So before it skips, `macos-scope` fetches master, compares those files and runs
 the cells when any of them differs, whether the branch is behind master or
 the pull request edits one (a doc the job names, say).
 A darwin cell that ran and failed, or a skip without the line, still refuses.
@@ -175,7 +175,7 @@ advisory cell still shows on the run, so read it before landing a change to
 native, lock or OpenClaw code. Every other native cell still gates. For /ship's
 pregate the darwin cells are not advisory: the `native-locks.yml/native` profile
 refuses a darwin cell that ran and failed (a darwin-x64 wedge gets its one
-rerun) and accepts one only when it passed or `changes` skipped it.
+rerun) and accepts one only when it passed or `macos-scope` skipped it.
 `test/scripts/macos-runner-events.test.ts` checks which cells are advisory.
 
 ## Unit suite gate
