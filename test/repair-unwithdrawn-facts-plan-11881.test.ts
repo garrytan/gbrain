@@ -90,32 +90,54 @@ function captureEngine(base: BrainEngine): { proxy: BrainEngine; statements: Cap
   return { proxy, statements };
 }
 
+const PARTIAL_ACTIVE_FACTS_INDEXES = new Set([
+  'idx_facts_belief_stream',
+  'idx_facts_session',
+  'idx_facts_since',
+  'idx_facts_since_event_time',
+  'idx_facts_embedding_model',
+  'idx_facts_entity_active',
+  'idx_facts_unconsolidated',
+  'idx_facts_unembedded',
+  'idx_facts_unlinked_active',
+]);
+
 function hasFingerprintFilterOnFacts(root: PlanNode): boolean {
   return collectNodes(root).some(n => {
-    if (n['Relation Name'] !== 'facts') return false;
-    const text = `${n['Filter'] ?? ''}\n${n['Join Filter'] ?? ''}`;
-    return text.includes('gbrain_fact_fingerprint');
+    if (n['Relation Name'] === 'facts' && (n['Filter'] ?? '').includes('gbrain_fact_fingerprint')) {
+      return true;
+    }
+    const joinFilter = n['Join Filter'] ?? '';
+    if (joinFilter.includes('gbrain_fact_fingerprint')) {
+      return true;
+    }
+    return false;
   });
 }
 
-function usesBeliefStreamIndex(root: PlanNode): boolean {
-  return collectNodes(root).some(n => n['Index Name'] === 'idx_facts_belief_stream');
+function usesPartialActiveFactsIndex(root: PlanNode): boolean {
+  return collectNodes(root).some(n => n['Index Name'] !== undefined && PARTIAL_ACTIVE_FACTS_INDEXES.has(n['Index Name']));
 }
 
 function fingerprintIndexScans(root: PlanNode): PlanNode[] {
   return collectNodes(root).filter(n => n['Index Name'] === 'idx_facts_withdrawal_fingerprint');
 }
 
-function keyedWithdrawalIndexScans(root: PlanNode): PlanNode[] {
-  return collectNodes(root).filter(n =>
-    n['Index Name'] === 'fact_withdrawals_pkey'
-    && (n['Index Cond'] ?? '').includes('subject')
-    && (n['Index Cond'] ?? '').includes('fact_hash'));
+function keyedWithdrawalIndexScans(root: PlanNode, opts: { requireSubjectInIndexCond?: boolean } = {}): PlanNode[] {
+  const requireSubject = opts.requireSubjectInIndexCond ?? true;
+  return collectNodes(root).filter(n => {
+    if (n['Index Name'] !== 'fact_withdrawals_pkey') return false;
+    const cond = n['Index Cond'] ?? '';
+    return cond.includes('source_id')
+      && cond.includes('visibility')
+      && cond.includes('fact_hash')
+      && (!requireSubject || cond.includes('subject'));
+  });
 }
 
-function assertPlanSafe(plan: PlanNode, opts: { requireKeyedWithdrawal?: boolean } = {}): void {
+function assertPlanSafe(plan: PlanNode, opts: { requireSubjectInIndexCond?: boolean } = {}): void {
   expect(hasFingerprintFilterOnFacts(plan)).toBe(false);
-  expect(usesBeliefStreamIndex(plan)).toBe(false);
+  expect(usesPartialActiveFactsIndex(plan)).toBe(false);
   const fpScans = fingerprintIndexScans(plan);
   expect(fpScans.length).toBeGreaterThanOrEqual(2);
   for (const scan of fpScans) {
@@ -124,9 +146,7 @@ function assertPlanSafe(plan: PlanNode, opts: { requireKeyedWithdrawal?: boolean
     expect(cond).toContain('visibility');
     expect(cond).toContain('gbrain_fact_fingerprint');
   }
-  if (opts.requireKeyedWithdrawal) {
-    expect(keyedWithdrawalIndexScans(plan).length).toBeGreaterThanOrEqual(2);
-  }
+  expect(keyedWithdrawalIndexScans(plan, opts).length).toBeGreaterThanOrEqual(2);
 }
 
 /** Pre-#11881 classification SQL (without visibility index probe on active_duplicate). */
@@ -214,6 +234,7 @@ describe('gbrain repair unwithdrawn-facts plan and scale safety (#11881)', () =>
             FROM generate_series(1, $2::int) g
           ON CONFLICT DO NOTHING
         `, [s.sourceId, withdrawalNoise]);
+        await s.engine.executeRaw('ANALYZE fact_withdrawals');
 
         const inserted = await s.engine.executeRaw<{ id: number }>(`
           INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, row_num, source_markdown_slug)
@@ -242,24 +263,30 @@ describe('gbrain repair unwithdrawn-facts plan and scale safety (#11881)', () =>
         );
         assertPlanSafe(skewedPlan);
 
-        // 2. Analyzed stats: production SQL stays off idx_facts_belief_stream, while forced probe confirms legacy SQL hits it.
+        // 2. Analyzed stats: production SQL stays off all partial WHERE expired_at IS NULL indexes,
+        // while forced probe confirms legacy SQL hits idx_facts_belief_stream + per-row fingerprint Filter.
         await engine.executeRaw('ANALYZE facts');
         await engine.executeRaw('ANALYZE fact_withdrawals');
         const analyzedPlan = parseExplainJson(
           await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${classifyStmt!.sql}`, classifyStmt!.params),
         );
-        assertPlanSafe(analyzedPlan, { requireKeyedWithdrawal: true });
+        assertPlanSafe(analyzedPlan);
         // Proves O(1) work per candidate (O(N) total, independent of M = 1,570 active page facts), not O(N x M).
         for (const scan of fingerprintIndexScans(analyzedPlan)) {
           expect(scan['Rows Removed by Filter'] ?? 0).toBeLessThanOrEqual(5);
           expect(scan['Actual Loops'] ?? 0).toBeLessThanOrEqual(candidateCount);
         }
+        // All candidates here are backed (entity_slug = SLUG), so the uncorrelated unbacked withdrawal scans stay unexecuted.
+        const unbackedScans = collectNodes(analyzedPlan).filter(
+          n => n['Relation Name'] === 'fact_withdrawals' && n['Index Name'] !== 'fact_withdrawals_pkey',
+        );
+        for (const scan of unbackedScans) expect(scan['Actual Loops'] ?? 0).toBe(0);
 
         const legacyPlan = parseExplainJson(
           await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (FORMAT JSON) ${LEGACY_CLASSIFY_SQL}`, classifyStmt!.params),
         );
         expect(hasFingerprintFilterOnFacts(legacyPlan)).toBe(true);
-        expect(usesBeliefStreamIndex(legacyPlan)).toBe(true);
+        expect(usesPartialActiveFactsIndex(legacyPlan)).toBe(true);
 
         if (backend === 'postgres') {
           // 3. GENERIC_PLAN on PG16+: must still probe idx_facts_withdrawal_fingerprint and fact_withdrawals_pkey.
@@ -272,12 +299,14 @@ describe('gbrain repair unwithdrawn-facts plan and scale safety (#11881)', () =>
           }
 
           // 4. Missing/stale pg_statistic on facts and fact_withdrawals.
+          // PG16 without pg_statistic keeps fact_withdrawals_pkey Index Only Scan on (source_id, visibility, fact_hash)
+          // and evaluates subject = ANY(ARRAY[...]) in the index-only Filter (PG17+ keeps all 4 columns in Index Cond).
           await engine.executeRaw("DELETE FROM pg_statistic WHERE starelid IN ('facts'::regclass, 'fact_withdrawals'::regclass)");
           try {
             const stalePlan = parseExplainJson(
               await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (FORMAT JSON) ${classifyStmt!.sql}`, classifyStmt!.params),
             );
-            assertPlanSafe(stalePlan);
+            assertPlanSafe(stalePlan, { requireSubjectInIndexCond: pgVer >= 170000 });
           } finally {
             await engine.executeRaw('ANALYZE facts');
             await engine.executeRaw('ANALYZE fact_withdrawals');
@@ -387,6 +416,135 @@ describe('gbrain repair unwithdrawn-facts plan and scale safety (#11881)', () =>
   }
 
   for (const { backend, databaseUrl } of pathologicalArms()) {
+    test(`[${backend}] zero-active stale stats cannot fall back to partial WHERE expired_at IS NULL indexes`, async () => {
+      const candidateCount = 120;
+      const activeCount = 1_570;
+      await managedSource(databaseUrl, async s => {
+        await s.put(SLUG, PERSON('Alice Example', FACTS_FENCE(FOUNDED)));
+        await s.engine.executeRaw("DELETE FROM derived_generations WHERE source_id=$1 AND kind='fact_fence'", [s.sourceId]);
+        await s.engine.executeRaw('DELETE FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [s.sourceId, SLUG]);
+
+        const inserted = await s.engine.executeRaw<{ id: number }>(`
+          INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, row_num, source_markdown_slug)
+          SELECT $1, $2, 'Zero-active retired claim ' || g || ' never held by a fence.',
+                 'fact', 'private', 'mcp:put_page', 100000 + g, $2
+            FROM generate_series(1, $3::int) g
+          RETURNING id
+        `, [s.sourceId, SLUG, candidateCount]);
+        await prefixRetire(s.engine, s.sourceId, inserted.map(r => Number(r.id)));
+        await s.engine.executeRaw(`
+          INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+          SELECT $1, CASE WHEN g % 2 = 0 THEN 'world' ELSE 'private' END, '*', md5('zero-active-wd-' || g)
+            FROM generate_series(1, 2000) g
+          ON CONFLICT DO NOTHING
+        `, [s.sourceId]);
+        // Ensure zero active rows exist when ANALYZE runs (simulating bulk retirement before active repopulation).
+        await s.engine.executeRaw('UPDATE facts SET expired_at = now(), row_num = NULL WHERE source_id = $1 AND expired_at IS NULL', [s.sourceId]);
+        await s.engine.executeRaw('ANALYZE facts');
+        await s.engine.executeRaw('ANALYZE fact_withdrawals');
+
+        // Repopulate active facts without re-running ANALYZE so pg_statistic still records 0 active rows.
+        await s.engine.executeRaw(`
+          INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, row_num, source_markdown_slug)
+          SELECT $1, $2, 'Zero-active repopulated fact ' || g || ' with punctuation.',
+                 'fact', CASE WHEN g % 2 = 0 THEN 'world' ELSE 'private' END, 'mcp:put_page', g + 10, $2
+            FROM generate_series(1, $3::int) g
+        `, [s.sourceId, SLUG, activeCount]);
+      }, async ({ engine, sourceId }) => {
+        const cap = captureEngine(engine);
+        const candidates = await classifyUnwithdrawnFacts(cap.proxy, [sourceId], { slug: SLUG });
+        expect(candidates.length).toBe(candidateCount);
+        const classifyStmt = cap.statements.find(st => st.sql.includes('WITH retired AS'));
+        expect(classifyStmt).toBeDefined();
+
+        const customPlan = parseExplainJson(
+          await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${classifyStmt!.sql}`, classifyStmt!.params),
+        );
+        assertPlanSafe(customPlan);
+        for (const scan of fingerprintIndexScans(customPlan)) {
+          expect(scan['Rows Removed by Filter'] ?? 0).toBeLessThanOrEqual(5);
+        }
+
+        const genericPlan = await engine.transaction(async tx => {
+          await tx.executeRaw("SET LOCAL plan_cache_mode = 'force_generic_plan'");
+          return parseExplainJson(
+            await tx.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (FORMAT JSON) ${classifyStmt!.sql}`, classifyStmt!.params),
+          );
+        });
+        assertPlanSafe(genericPlan);
+
+        // Forced probe: replacing IS NOT DISTINCT FROM NULL::timestamptz back with expired_at IS NULL
+        // re-enables partial WHERE expired_at IS NULL indexes under 0-active stats.
+        const partialProbeSql = classifyStmt!.sql.replaceAll('a.expired_at IS NOT DISTINCT FROM NULL::timestamptz', 'a.expired_at IS NULL');
+        expect(partialProbeSql).not.toBe(classifyStmt!.sql);
+        const partialProbePlan = parseExplainJson(
+          await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (FORMAT JSON) ${partialProbeSql}`, classifyStmt!.params),
+        );
+        expect(usesPartialActiveFactsIndex(partialProbePlan)).toBe(true);
+        expect(hasFingerprintFilterOnFacts(partialProbePlan)).toBe(true);
+      });
+    }, 180_000);
+  }
+
+  for (const { backend, databaseUrl } of pathologicalArms()) {
+    test(`[${backend}] unbacked bare-name candidates hash fact_withdrawals once instead of rescanning per candidate`, async () => {
+      const candidateCount = 150;
+      const withdrawalCount = 5_000;
+      await managedSource(databaseUrl, async s => {
+        await s.put(SLUG, PERSON('Alice Example', FACTS_FENCE(FOUNDED)));
+        await s.engine.executeRaw("DELETE FROM derived_generations WHERE source_id=$1 AND kind='fact_fence'", [s.sourceId]);
+        await s.engine.executeRaw('DELETE FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [s.sourceId, SLUG]);
+
+        await s.engine.executeRaw(`
+          INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+          SELECT $1, 'private', 'people/noise-entity-' || (g % 50), md5('unbacked-noise-' || g)
+            FROM generate_series(1, $2::int) g
+          ON CONFLICT DO NOTHING
+        `, [s.sourceId, withdrawalCount]);
+
+        const inserted = await s.engine.executeRaw<{ id: number }>(`
+          INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, row_num, source_markdown_slug)
+          SELECT $1, 'Unbacked Name ' || g, 'Unbacked bare-name claim ' || g || ' never held by a fence.',
+                 'fact', 'private', 'mcp:put_page', 200000 + g, $2
+            FROM generate_series(1, $3::int) g
+          RETURNING id
+        `, [s.sourceId, SLUG, candidateCount]);
+        await prefixRetire(s.engine, s.sourceId, inserted.map(r => Number(r.id)));
+
+        await s.engine.executeRaw(
+          `INSERT INTO fact_withdrawals (source_id, visibility, subject, fact_hash)
+           VALUES ($1, 'private', $2, gbrain_fact_fingerprint('Unbacked bare-name claim 1 never held by a fence.')),
+                  ($1, 'private', $2, gbrain_fact_fingerprint_v1('Unbacked bare-name claim 2 never held by a fence.'))`,
+          [s.sourceId, OTHER_SLUG],
+        );
+        await s.engine.executeRaw('ANALYZE facts');
+        await s.engine.executeRaw('ANALYZE fact_withdrawals');
+      }, async ({ engine, sourceId }) => {
+        const cap = captureEngine(engine);
+        const candidates = await classifyUnwithdrawnFacts(cap.proxy, [sourceId], { slug: SLUG });
+        expect(candidates.length).toBe(candidateCount);
+        expect(candidates.filter(c => c.reason === 'withdrawn').length).toBe(2);
+        expect(candidates.filter(c => c.class === 'evidenced').length).toBe(candidateCount - 2);
+
+        const classifyStmt = cap.statements.find(st => st.sql.includes('WITH retired AS'));
+        expect(classifyStmt).toBeDefined();
+        const plan = parseExplainJson(
+          await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${classifyStmt!.sql}`, classifyStmt!.params),
+        );
+        assertPlanSafe(plan);
+        // Uncorrelated hashed IN sublink scans fact_withdrawals at most once (loops <= 1), not O(candidates x withdrawals).
+        const unbackedScans = collectNodes(plan).filter(
+          n => n['Relation Name'] === 'fact_withdrawals' && n['Index Name'] !== 'fact_withdrawals_pkey',
+        );
+        expect(unbackedScans.length).toBeGreaterThanOrEqual(1);
+        for (const scan of unbackedScans) {
+          expect(scan['Actual Loops'] ?? 0).toBeLessThanOrEqual(1);
+        }
+      });
+    }, 180_000);
+  }
+
+  for (const { backend, databaseUrl } of pathologicalArms()) {
     test(`[${backend}] semantic equivalence with legacy active_duplicate and withdrawn predicates across edge cases`, async () => {
       let seededIds!: Record<string, number>;
       await managedSource(databaseUrl, async s => {
@@ -400,15 +558,21 @@ describe('gbrain repair unwithdrawn-facts plan and scale safety (#11881)', () =>
           await s.engine.executeRaw('DELETE FROM facts WHERE source_id=$1 AND source_markdown_slug=$2', [s.sourceId, slug]);
         }
 
+        const secondSourceId = `${s.sourceId}-other`;
+        await s.engine.executeRaw(
+          `INSERT INTO sources (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING`,
+          [secondSourceId, secondSourceId],
+        );
+
         const insertFact = async (opts: {
-          slug?: string; entity?: string | null; claim: string; visibility?: 'private' | 'world';
-          rowNum: number; attributedTo?: 'user' | 'assistant' | 'other' | null; validUntil?: string | null;
+          sourceId?: string; slug?: string | null; entity?: string | null; claim: string; visibility?: 'private' | 'world';
+          rowNum: number | null; attributedTo?: 'user' | 'assistant' | 'other' | null; validUntil?: string | null;
         }): Promise<number> => {
           const [row] = await s.engine.executeRaw<{ id: number }>(
             `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, source, row_num, source_markdown_slug, attributed_to, valid_until)
              VALUES ($1, $2, $3, 'fact', $4, 'mcp:put_page', $5, $6, $7, $8::timestamptz) RETURNING id`,
-            [s.sourceId, opts.entity === undefined ? SLUG : opts.entity, opts.claim, opts.visibility ?? 'private',
-              opts.rowNum, opts.slug ?? SLUG, opts.attributedTo ?? null, opts.validUntil ?? null],
+            [opts.sourceId ?? s.sourceId, opts.entity === undefined ? SLUG : opts.entity, opts.claim, opts.visibility ?? 'private',
+              opts.rowNum, opts.slug === undefined ? SLUG : opts.slug, opts.attributedTo ?? null, opts.validUntil ?? null],
           );
           return Number(row!.id);
         };
@@ -431,17 +595,25 @@ describe('gbrain repair unwithdrawn-facts plan and scale safety (#11881)', () =>
         const wdUnbackedOtherSubj = await insertFact({ claim: 'Withdrawn unbacked claim', entity: 'Alice Unbacked', rowNum: 24 });
         const noWdUnbackedByMember = await insertFact({ claim: 'Unbacked safe from member wd', entity: 'Alice Unbacked', rowNum: 25 });
         const wdNullEntityStar = await insertFact({ claim: 'Null entity star withdrawal', entity: null, rowNum: 26 });
+        const worldCandIgnorePrivateWd = await insertFact({ claim: 'World cand ignores private wd', visibility: 'world', rowNum: 27 });
+        const worldCandWorldWd = await insertFact({ claim: 'World cand matches world wd', visibility: 'world', rowNum: 28 });
+        const wdUnbackedV1 = await insertFact({ claim: 'Withdrawn unbacked v1!', entity: 'Alice Unbacked', rowNum: 29 });
+        const crossSourceIsolation = await insertFact({ claim: 'Cross source isolated claim', rowNum: 30 });
+        const noDupUnpagedActive = await insertFact({ claim: 'Unpaged active fact claim', rowNum: 31 });
 
         await prefixRetire(s.engine, s.sourceId, [
           dupPrivateVsWorld, dupWorldVsPrivate, dupPunctuation, dupNullEntityMatch, noDupNullVsEntity,
           noDupDiffEntity, noDupDiffSpeaker, dupNullSpeakerOnActive, dupNullSpeakerOnCand, noDupLapsedActive,
-          dupFutureValid, noDupOtherPage, wdEntityV2, wdStarV1, wdUnbackedOtherSubj, noWdUnbackedByMember, wdNullEntityStar,
+          dupFutureValid, noDupOtherPage, wdEntityV2, wdStarV1, wdUnbackedOtherSubj, noWdUnbackedByMember,
+          wdNullEntityStar, worldCandIgnorePrivateWd, worldCandWorldWd, wdUnbackedV1, crossSourceIsolation,
+          noDupUnpagedActive,
         ], SLUG);
 
         // Retired candidates on MEMBER_SLUG and SCOPE_SLUG
         const memberWdOwn = await insertFact({ slug: MEMBER_SLUG, entity: SLUG, claim: 'Member own withdrawn claim', rowNum: 30 });
         const memberIgnoreStar = await insertFact({ slug: MEMBER_SLUG, entity: SLUG, claim: 'Member ignores star withdrawal', rowNum: 31 });
-        await prefixRetire(s.engine, s.sourceId, [memberWdOwn, memberIgnoreStar], MEMBER_SLUG);
+        const memberUnbackedIgnoreExt = await insertFact({ slug: MEMBER_SLUG, entity: 'Alice Unbacked', claim: 'Member unbacked ignores external wd', rowNum: 32 });
+        await prefixRetire(s.engine, s.sourceId, [memberWdOwn, memberIgnoreStar, memberUnbackedIgnoreExt], MEMBER_SLUG);
 
         const scopeWdOwn = await insertFact({ slug: SCOPE_SLUG, entity: SLUG, claim: 'Scope own withdrawn claim', rowNum: 40 });
         await prefixRetire(s.engine, s.sourceId, [scopeWdOwn], SCOPE_SLUG);
@@ -459,6 +631,8 @@ describe('gbrain repair unwithdrawn-facts plan and scale safety (#11881)', () =>
         await insertFact({ claim: 'Lapsed active claim', validUntil: '2020-01-01T00:00:00Z', rowNum: 109 });
         await insertFact({ claim: 'Future valid claim', validUntil: '2099-01-01T00:00:00Z', rowNum: 110 });
         await insertFact({ slug: OTHER_SLUG, claim: 'Active only on Bob page', rowNum: 111 });
+        await insertFact({ sourceId: secondSourceId, claim: 'Cross source isolated claim', rowNum: 112 });
+        await insertFact({ slug: null, claim: 'Unpaged active fact claim', rowNum: null });
 
         // Seed withdrawals
         await s.engine.executeRaw(
@@ -471,15 +645,21 @@ describe('gbrain repair unwithdrawn-facts plan and scale safety (#11881)', () =>
              ($1, 'private', '*', gbrain_fact_fingerprint('Null entity star withdrawal')),
              ($1, 'private', $4, gbrain_fact_fingerprint('Member own withdrawn claim')),
              ($1, 'private', '*', gbrain_fact_fingerprint('Member ignores star withdrawal')),
-             ($1, 'private', $5, gbrain_fact_fingerprint('Scope own withdrawn claim'))`,
-          [s.sourceId, SLUG, OTHER_SLUG, MEMBER_SLUG, SCOPE_SLUG],
+             ($1, 'private', $3, gbrain_fact_fingerprint('Member unbacked ignores external wd')),
+             ($1, 'private', $5, gbrain_fact_fingerprint('Scope own withdrawn claim')),
+             ($1, 'private', $2, gbrain_fact_fingerprint('World cand ignores private wd')),
+             ($1, 'world', $2, gbrain_fact_fingerprint('World cand matches world wd')),
+             ($1, 'private', $3, gbrain_fact_fingerprint_v1('Withdrawn unbacked v1!')),
+             ($6, 'private', '*', gbrain_fact_fingerprint('Cross source isolated claim'))`,
+          [s.sourceId, SLUG, OTHER_SLUG, MEMBER_SLUG, SCOPE_SLUG, secondSourceId],
         );
 
         seededIds = {
           dupPrivateVsWorld, dupWorldVsPrivate, dupPunctuation, dupNullEntityMatch, noDupNullVsEntity,
           noDupDiffEntity, noDupDiffSpeaker, dupNullSpeakerOnActive, dupNullSpeakerOnCand, noDupLapsedActive,
           dupFutureValid, noDupOtherPage, wdEntityV2, wdStarV1, wdUnbackedOtherSubj, noWdUnbackedByMember,
-          wdNullEntityStar, memberWdOwn, memberIgnoreStar, scopeWdOwn,
+          wdNullEntityStar, worldCandIgnorePrivateWd, worldCandWorldWd, wdUnbackedV1, crossSourceIsolation,
+          noDupUnpagedActive, memberWdOwn, memberIgnoreStar, memberUnbackedIgnoreExt, scopeWdOwn,
         };
       }, async ({ engine, sourceId }) => {
         const legacyRows = await engine.executeRaw<{ id: number | string; withdrawn: boolean; active_duplicate: boolean }>(
@@ -510,8 +690,14 @@ describe('gbrain repair unwithdrawn-facts plan and scale safety (#11881)', () =>
           wdUnbackedOtherSubj: ['excluded', 'withdrawn'],
           noWdUnbackedByMember: ['evidenced', 'never_in_fence'],
           wdNullEntityStar: ['excluded', 'withdrawn'],
+          worldCandIgnorePrivateWd: ['evidenced', 'never_in_fence'],
+          worldCandWorldWd: ['excluded', 'withdrawn'],
+          wdUnbackedV1: ['excluded', 'withdrawn'],
+          crossSourceIsolation: ['evidenced', 'never_in_fence'],
+          noDupUnpagedActive: ['evidenced', 'never_in_fence'],
           memberWdOwn: ['excluded', 'withdrawn'],
           memberIgnoreStar: ['evidenced', 'never_in_fence'],
+          memberUnbackedIgnoreExt: ['evidenced', 'never_in_fence'],
           scopeWdOwn: ['excluded', 'withdrawn'],
         };
 

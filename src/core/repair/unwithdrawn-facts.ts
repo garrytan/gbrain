@@ -46,7 +46,7 @@ import { clearApprovedSet, loadApprovedSet, previewChangedError, previewHash, sa
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { FACT_FENCE_KIND } from '../generations/fence.ts';
 import { factsFenceHeld, pageFenceRowKeys } from '../generations/fence-evidence.ts';
-import { withdrawalCoversRowSplitSql } from '../facts/withdrawal-schema.ts';
+import { ownedMemorySubjectSql, withdrawalCoversRowSplitSql } from '../facts/withdrawal-schema.ts';
 import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../facts/withdrawal-join-sql.ts';
 import { attributionCompatible } from '../facts/attribution.ts';
 import type { FactAttribution } from '../engine.ts';
@@ -62,13 +62,16 @@ export type UnwithdrawnFactClass = 'evidenced' | 'ambiguous' | 'excluded';
 const INSTANT = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 const WITHDRAWAL_COVERS = withdrawalCoversRowSplitSql('w', 'f');
+const unbackedWithdrawnSql = (fpExpr: string) =>
+  `COALESCE((f.source_id, f.visibility, ${fpExpr}) IN (SELECT wu.source_id, wu.visibility, wu.fact_hash
+    FROM fact_withdrawals wu WHERE wu.source_id = ANY($1::text[]) AND NOT ${ownedMemorySubjectSql('wu.subject')}), false)`;
 const WITHDRAWN_SQL = `(${isWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.keyed, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })}
-  OR (${WITHDRAWAL_COVERS.rowUnbacked} AND ${isWithdrawnFactSql({ subjectSql: WITHDRAWAL_COVERS.subjectReachesUnbacked, fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })}))`;
+  OR (${WITHDRAWAL_COVERS.rowUnbacked} AND (${unbackedWithdrawnSql('fp.fp')} OR ${unbackedWithdrawnSql('fp.fp_v1')})))`;
 
 const activeDuplicateVisibilitySql = (visibility: 'private' | 'world') =>
   `EXISTS (SELECT 1 FROM facts a WHERE a.source_id = f.source_id AND a.visibility = '${visibility}'
      AND gbrain_fact_fingerprint(a.fact) = fp.fp AND a.source_markdown_slug IS NOT DISTINCT FROM r.slug
-     AND a.expired_at IS NULL AND (a.valid_until IS NULL OR a.valid_until > now())
+     AND a.expired_at IS NOT DISTINCT FROM NULL::timestamptz AND (a.valid_until IS NULL OR a.valid_until > now())
      AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug
      AND (a.attributed_to IS NULL OR f.attributed_to IS NULL OR a.attributed_to = f.attributed_to))`;
 const ACTIVE_DUPLICATE_SQL = `(${activeDuplicateVisibilitySql('private')} OR ${activeDuplicateVisibilitySql('world')})`;
