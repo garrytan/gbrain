@@ -1259,6 +1259,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
     const secret = readIpcSecretForConfig(cfg);
     if (!secret) return { outcome: 'degraded', reason: 'no_serve' };
 
+    const turnBudgets = hookBudgetsForConfig(cfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS });
     const res = await requestTurnContext(socketPath, {
       secret,
       window: turns,
@@ -1270,7 +1271,7 @@ async function hookUserPrompt(io: HookIo): Promise<number> {
       // hooks for Claude Code only today; a future codex registration passes
       // `--harness codex` on the hook command.
       channel: io.harness ?? 'claude-code',
-    }, { timeoutMs: hookBudgetsForConfig(cfg, { sessionStartMs: SESSION_START_DEADLINE_MS, userPromptMs: USER_PROMPT_DEADLINE_MS }).turnContextClientMs });
+    }, { timeoutMs: io.userPromptDeadlineMs !== undefined ? Math.max(turnBudgets.turnContextClientMs, io.userPromptDeadlineMs) : turnBudgets.turnContextClientMs });
     if (res === IPC_UNAVAILABLE) {
       return { outcome: 'degraded', reason: 'ipc_unavailable', turns: turns.length };
     }

@@ -908,9 +908,9 @@ function roundTrip(
       try { sock.destroy(); } catch { /* noop */ }
       resolve(v);
     };
-    const sock = net.createConnection(socketPath);
+    const sock = new net.Socket();
     sock.setTimeout(timeoutMs);
-    sock.on('connect', () => {
+    sock.once('connect', () => {
       sock.write(requestLine + '\n');
     });
     sock.on('data', (chunk) => {
@@ -929,6 +929,7 @@ function roundTrip(
     sock.on('timeout', () => finish(IPC_UNAVAILABLE));
     sock.on('error', () => finish(IPC_UNAVAILABLE));
     sock.on('close', () => finish(IPC_UNAVAILABLE));
+    try { sock.connect(socketPath); } catch { finish(IPC_UNAVAILABLE); }
   });
 }
 

@@ -44,7 +44,7 @@ import { STARTUP_HOOK_SKIP_COMMANDS } from '../src/cli/command-table.ts';
 
 const FIXTURE = join(import.meta.dir, 'fixtures', 'conversation-formats', 'claude-code.jsonl');
 const ENV_KEYS = [
-  'GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE', 'GBRAIN_HOOKS',
+  'GBRAIN_HOME', 'DATABASE_URL', 'GBRAIN_DATABASE_URL', 'GBRAIN_SOURCE', 'GBRAIN_HOOKS', 'GBRAIN_HOOK_LANE',
   // stop-push [D3/D17/D20] + banner [D5] + cloud detection knobs
   'GBRAIN_STOP_PUSH', 'GBRAIN_STOP_PUSH_DEBOUNCE_MIN', 'CLAUDE_CODE_REMOTE',
   'CLAUDE_CODE_REMOTE_SESSION_ID', 'GH_TOKEN', 'GITHUB_TOKEN',
@@ -55,6 +55,16 @@ const ENV_KEYS = [
 let tmp: string;
 let saved: Record<string, string | undefined>;
 let servers: net.Server[] = [];
+const openSockets = new Set<net.Socket>();
+let pendingCleanups: Array<() => void> = [];
+
+function trackServer(server: net.Server): void {
+  servers.push(server);
+  server.on('connection', (sock) => {
+    openSockets.add(sock);
+    sock.once('close', () => openSockets.delete(sock));
+  });
+}
 
 beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), 'gb-hk-'));
@@ -66,11 +76,19 @@ beforeEach(() => {
   process.env.GBRAIN_HOME = tmp; // config/heartbeat/corpus all under tmp/.gbrain
 });
 
-afterEach(() => {
-  for (const s of servers) {
-    try { s.close(); } catch { /* noop */ }
+afterEach(async () => {
+  for (const fn of pendingCleanups.splice(0)) fn();
+  for (const sock of openSockets) {
+    try { sock.destroy(); } catch { /* ignore */ }
   }
-  servers = [];
+  openSockets.clear();
+  await Promise.all(
+    servers.splice(0).map(
+      (s) => new Promise<void>((resolve) => {
+        try { s.close(() => resolve()); } catch { resolve(); }
+      }),
+    ),
+  );
   for (const k of ENV_KEYS) {
     if (saved[k] === undefined) delete process.env[k];
     else process.env[k] = saved[k];
@@ -116,7 +134,13 @@ async function startServer(opts: {
       resolve: async () => null,
       turn_context: async (req) => {
         opts.onRequest?.(req);
-        if (opts.hangMs) await new Promise((r) => setTimeout(r, opts.hangMs));
+        if (opts.hangMs) {
+          await new Promise<void>((r) => {
+            const t = setTimeout(r, opts.hangMs);
+            t.unref?.();
+            pendingCleanups.push(() => { clearTimeout(t); r(); });
+          });
+        }
         if (opts.blockText == null) return null;
         return { text: opts.blockText, pointers: [], factsCount: 0 };
       },
@@ -124,7 +148,7 @@ async function startServer(opts: {
     { secret, ...(opts.boundSourceId ? { boundSourceId: opts.boundSourceId } : {}) },
   );
   expect(server).not.toBeNull();
-  servers.push(server!);
+  trackServer(server!);
 }
 
 // ── Dispatch + kill switch ──────────────────────────────────────────────────
@@ -211,6 +235,41 @@ describe('serve backstop (GBRA-95 row)', () => {
     expect(out.get()).not.toContain('LATE-CONTEXT');
     const hb = await lastHeartbeat();
     expect({ outcome: hb?.outcome, reason: hb?.reason }).toEqual({ outcome: 'degraded', reason: 'server_budget' });
+  }, 10_000);
+
+  test('#11493: userPromptDeadlineMs > client default propagates to the IPC turn_context client timeout', async () => {
+    const dataDir = join(tmp, 'data');
+    writePgliteConfig(dataDir);
+    mkdirSync(dataDir, { recursive: true });
+    const secret = ensureIpcSecret(dataDir);
+    const server = await startResolveIpcServer(
+      resolveSocketPath(dataDir),
+      {
+        resolve: async () => null,
+        turn_context: async () => {
+          await new Promise<void>((r) => {
+            const t = setTimeout(r, 700);
+            t.unref?.();
+            pendingCleanups.push(() => { clearTimeout(t); r(); });
+          });
+          return { text: 'SLOW-BUT-WITHIN-DEADLINE', pointers: [], factsCount: 0 };
+        },
+      },
+      { secret, turnContextBudgetMs: 1500 },
+    );
+    expect(server).not.toBeNull();
+    trackServer(server!);
+    const out = collectStdout();
+    expect(
+      await runHook(['user-prompt'], {
+        ...out.io,
+        cwd: tmp,
+        userPromptDeadlineMs: 2000,
+        stdin: JSON.stringify({ prompt: 'hello slow serve', session_id: 's-slow' }),
+      }),
+    ).toBe(0);
+    expect(out.get()).toContain('SLOW-BUT-WITHIN-DEADLINE');
+    expect((await lastHeartbeat())?.outcome).toBe('ok');
   }, 10_000);
 });
 
@@ -369,6 +428,7 @@ describe('user-prompt', () => {
     expect(
       await runHook(['user-prompt'], {
         ...out.io,
+        cwd: tmp,
         stdin: JSON.stringify({ prompt: 'what does alice-example do?', session_id: 's-1' }),
       }),
     ).toBe(0);
@@ -669,8 +729,8 @@ describe('user-prompt', () => {
     const server = net.createServer((conn) => {
       conn.on('data', () => conn.write(JSON.stringify({ ok: true, block: null }) + '\n'));
     });
+    trackServer(server);
     await new Promise<void>((r) => server.listen(resolveSocketPath(dataDir), r));
-    servers.push(server);
     const out = collectStdout();
     await runHook(['user-prompt'], { ...out.io, stdin: JSON.stringify({ prompt: 'hi' }) });
     expect(out.get()).toBe('');
@@ -1681,8 +1741,8 @@ describe('user-prompt deadline', () => {
     ensureIpcSecret(dataDir); // client finds the secret, so it proceeds to the socket
     // A black-hole server: accepts the connection, never writes a byte.
     const blackHole = net.createServer(() => { /* accept and stall */ });
+    trackServer(blackHole);
     await new Promise<void>((r) => blackHole.listen(resolveSocketPath(dataDir), r));
-    servers.push(blackHole);
 
     const out = collectStdout();
     expect(

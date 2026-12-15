@@ -521,4 +521,36 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
       await e.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined);
     }
   }, 120_000);
+
+  test('#11827: removeCaptureHooks locks sources before pages and avoids 40P01 deadlock against concurrent sources->pages readers', async () => {
+    const e = clone!.engine;
+    await closeCaptureReaders();
+    const d = dir();
+    await e.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth) VALUES ('default', 'notes/capture-lock-order', 'note', 'lock', 'lock') ON CONFLICT (source_id, slug) DO NOTHING`);
+    await installCaptureHooks(e, d);
+    const other = postgres(urlOf(e), { max: 1, onnotice: () => undefined });
+    try {
+      const gotSources = Promise.withResolvers<void>();
+      const proceedPages = Promise.withResolvers<void>();
+      const reader = other.begin(async (t) => {
+        await t.unsafe('SELECT id FROM sources LIMIT 1');
+        gotSources.resolve();
+        await proceedPages.promise;
+        const rows = await t.unsafe('SELECT id FROM pages LIMIT 1 FOR KEY SHARE');
+        return rows.length;
+      });
+      await gotSources.promise;
+      const removing = removeCaptureHooks(e, d);
+      await sleep(100);
+      proceedPages.resolve();
+      const [removed, readRows] = await Promise.all([removing, reader]);
+      expect(removed).toBeGreaterThan(0);
+      expect(readRows).toBe(1);
+      expect(await triggerCount(e)).toBe(0);
+    } finally {
+      await other.end({ timeout: 5 });
+      await removeCaptureHooks(e, d).catch(() => undefined);
+      await e.executeRaw(`DELETE FROM pages WHERE source_id = 'default' AND slug = 'notes/capture-lock-order'`).catch(() => undefined);
+    }
+  }, 120_000);
 });

@@ -48,27 +48,52 @@ run_guard() {
 }
 
 # Every (guard, fixture tree) pair is an independent job (each reads only its
-# own fixture root), run GUARD_SELF_TEST_JOBS at once by xargs -P, which starts
-# the next pair as soon as any slot frees (bash 3.2 has no `wait -n`). Each
-# pair records its exit code; verdicts print in manifest order below.
+# own fixture root). Distribute pairs round-robin across GUARD_SELF_TEST_JOBS
+# persistent worker subshells so each multi-fixture guard spreads evenly across
+# workers without spawning a fresh `bash -c` process per fixture case (eliminates
+# ~250 fork+exec calls on macOS while keeping bash 3.2 portability). Each pair
+# records its exit code; verdicts print in manifest order below.
 JOBS="${GUARD_SELF_TEST_JOBS:-4}"
+case "$JOBS" in ''|*[!0-9]*|0) JOBS=4 ;; esac
 OUT_DIR="$(mktemp -d)"
 trap 'rm -rf "$OUT_DIR"' EXIT
 export OUT_DIR
-export -f run_guard
 guards=()
+case_idx=0
 while IFS=$'\t' read -r guard klass selftest _notes; do
   case "$guard" in ''|'#'*) continue ;; esac
   [ "$selftest" = "yes" ] || continue
   guards+=("$guard")
   for tree in "$FIXTURES/$guard"/bad "$FIXTURES/$guard"/bad-* "$FIXTURES/$guard"/good; do
-    [ -d "$tree" ] && printf '%s\0%s\0' "$guard" "$tree"
+    if [ -d "$tree" ]; then
+      slot=$((case_idx % JOBS))
+      printf '%s\0%s\0' "$guard" "$tree" >> "$OUT_DIR/q.$slot"
+      case_idx=$((case_idx + 1))
+    fi
   done
-done < "$MANIFEST" > "$OUT_DIR/cases"
-if ! xargs -0 -n 2 -P "$JOBS" "$BASH" -c 'run_guard "$1" "$2"; echo $? > "$OUT_DIR/$1.${2##*/}.rc"' _ < "$OUT_DIR/cases"; then
-  echo "FAIL  guard self-test: xargs could not run every fixture case"
-  failures=$((failures + 1))
-fi
+done < "$MANIFEST"
+worker_pids=()
+slot=0
+while [ "$slot" -lt "$JOBS" ]; do
+  qfile="$OUT_DIR/q.$slot"
+  if [ -s "$qfile" ]; then
+    (
+      while IFS= read -r -d '' g && IFS= read -r -d '' t; do
+        rc=0
+        run_guard "$g" "$t" || rc=$?
+        echo "$rc" > "$OUT_DIR/$g.${t##*/}.rc"
+      done < "$qfile"
+    ) &
+    worker_pids+=("$!")
+  fi
+  slot=$((slot + 1))
+done
+for pid in ${worker_pids[@]+"${worker_pids[@]}"}; do
+  if ! wait "$pid"; then
+    echo "FAIL  guard self-test: worker could not run every fixture case"
+    failures=$((failures + 1))
+  fi
+done
 
 # One guard's verdict from its recorded exit codes; prints its result line and returns its failure count.
 self_test_guard() {

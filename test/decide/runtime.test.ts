@@ -15,6 +15,7 @@ import { serializeMarkdown } from '../../src/core/markdown.ts';
 import { configureGateway, resetGateway, __setChatTransportForTests, __setDecideTransportForTests } from '../../src/core/ai/gateway.ts';
 import { readDecideConfig } from '../../src/core/ai/decide/config.ts';
 import { checkEgress } from '../../src/core/ai/decide/egress.ts';
+import { withCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { runDecide } from '../../src/core/ai/decide/index.ts';
 import { buildReceiptRows } from '../../src/core/ai/decide/receipts.ts';
 import {
@@ -108,6 +109,23 @@ describe('egress gate', () => {
   test('llm: provider follows chat egress rules (private content allowed there)', async () => {
     const v = await checkEgress(engine, readDecideConfig({}), 'llm:openai:gpt-4o-mini', STATE, [q('p', cand('notes/private'))]);
     expect(v.refused).toEqual({});
+  });
+
+  test('#11799: world pages still pass egress when an owner_only source or OWNER_ONLY_HELD mark exists, while owner_only pages stay denied', async () => {
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('owner-only-src', 'Owner Only', jsonb_build_object('owner_only', true)) ON CONFLICT (id) DO UPDATE SET config = jsonb_build_object('owner_only', true)`);
+    await page('notes/owner-only', 'note', {}, 'owner-only-src');
+    const cfg = readDecideConfig(CONSENT);
+    const questions = [q('w', cand('notes/world')), q('p', cand('notes/private')), q('oo', cand('notes/owner-only', 'owner-only-src'))];
+    const v = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, questions);
+    expect(v.refused).toEqual({ p: 'egress_private_denied', oo: 'egress_private_denied' });
+    // Even inside an owner caller record, third-party egress keeps private and owner_only pages denied when egressPrivate='deny'.
+    const asOwner = await withCallerAccess({ owner: true }, () => checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, questions));
+    expect(asOwner.refused).toEqual({ p: 'egress_private_denied', oo: 'egress_private_denied' });
+    // After removing the owner_only source, OWNER_ONLY_HELD remains on owner_only_marks; world pages must still pass.
+    await engine.executeRaw(`DELETE FROM pages WHERE source_id = 'owner-only-src'`);
+    await engine.executeRaw(`DELETE FROM sources WHERE id = 'owner-only-src'`);
+    const afterDelete = await checkEgress(engine, cfg, 'typesafe:jev-1.13.0', STATE, [q('w', cand('notes/world')), q('p', cand('notes/private'))]);
+    expect(afterDelete.refused).toEqual({ p: 'egress_private_denied' });
   });
 });
 

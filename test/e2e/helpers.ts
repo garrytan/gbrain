@@ -172,7 +172,7 @@ export async function setupDB(options: { replayMigrations?: boolean } = {}): Pro
     // classification. chunker_version is deliberately left alone — NULLing
     // it flips extraction-staleness semantics for unrelated suites.
     await conn.unsafe(
-      `UPDATE sources SET local_path = NULL, last_commit = NULL, last_sync_at = NULL WHERE id = 'default'`,
+      `UPDATE sources SET local_path = NULL, last_commit = NULL, last_sync_at = NULL, config = COALESCE(config, '{}'::jsonb) - 'owner_only' WHERE id = 'default'`,
     );
   } catch (e: unknown) {
     const code = (e as { code?: string })?.code;

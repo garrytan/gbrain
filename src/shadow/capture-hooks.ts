@@ -63,6 +63,32 @@ const RELATIONS: Record<string, RelationSpec> = {
 };
 export const CAPTURED_RELATIONS: readonly string[] = Object.keys(RELATIONS);
 
+/** Parent-first FK lock order (sources -> pages -> children) so DDL aligns with live readers/writers. */
+const RELATION_LOCK_ORDER: readonly string[] = ['sources', 'pages', 'links', 'page_projection_jobs', 'fact_withdrawals', 'fact_purges'];
+const CAPTURE_DEADLOCK_ATTEMPTS = 4;
+
+function relationLockRank(rel: string): number {
+  const idx = RELATION_LOCK_ORDER.indexOf(rel);
+  return idx === -1 ? RELATION_LOCK_ORDER.length : idx;
+}
+
+function sortByRelationLockOrder<T>(items: readonly T[], relOf: (item: T) => string, secondaryOf?: (item: T) => string): T[] {
+  return [...items].sort((a, b) =>
+    relationLockRank(relOf(a)) - relationLockRank(relOf(b))
+    || relOf(a).localeCompare(relOf(b))
+    || (secondaryOf ? secondaryOf(a).localeCompare(secondaryOf(b)) : 0));
+}
+
+async function retryCaptureOnDeadlock<T>(run: () => Promise<T>, attempt = 1): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if ((error as { code?: unknown })?.code !== '40P01' || attempt >= CAPTURE_DEADLOCK_ATTEMPTS) throw error;
+    await new Promise((r) => setTimeout(r, 25 * attempt));
+    return retryCaptureOnDeadlock(run, attempt + 1);
+  }
+}
+
 const as = (expr: string, alias: string): string => expr.replace(/\bA\./g, `${alias}.`).replace(/\(A\)/g, `(${alias})`);
 const firstKey = (spec: RelationSpec): string => spec.join.split(' AND ')[0]!.split(' = ')[1]!; // o.<first key column>: NULL only on a FULL JOIN miss
 
@@ -328,13 +354,13 @@ async function closeCaptureTables(tx: BrainEngine): Promise<void> {
 export async function installCaptureHooks(engine: BrainEngine, dir: string, o: { now?: () => Date } = {}): Promise<string[]> {
   const [{ v }] = await engine.executeRaw<{ v: string }>(`SELECT current_setting('server_version_num') AS v`) as [{ v: string }];
   if (Number(v) < CAPTURE_MIN_SERVER) throw new CaptureUnavailable(`server ${v} is older than PostgreSQL 13`);
-  const relations = await presentRelations(engine);
+  const relations = sortByRelationLockOrder(await presentRelations(engine), (r) => r);
   if (!relations.includes('pages')) throw new CaptureUnavailable('no pages table');
   const prior = readCaptureManifest(dir);
   writeManifest(dir, { version: 1, state: 'installing', at: (o.now?.() ?? new Date()).toISOString(), relations });
   let committed = false;
   try {
-    await engine.transaction(async (tx) => {
+    await retryCaptureOnDeadlock(() => engine.transaction(async (tx) => {
       await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
       await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
       const foreign = await foreignTables(tx);
@@ -345,7 +371,7 @@ export async function installCaptureHooks(engine: BrainEngine, dir: string, o: {
       await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
       for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
       for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
-    });
+    }));
     committed = true;
   } finally {
     if (!committed) { if (prior) writeManifest(dir, prior); else rmSync(captureManifestPath(dir), { force: true }); }
@@ -358,18 +384,22 @@ export async function installCaptureHooks(engine: BrainEngine, dir: string, o: {
 export async function removeCaptureHooks(engine: BrainEngine, dir: string): Promise<number> {
   const prior = readCaptureManifest(dir);
   if (existsSync(captureManifestPath(dir))) writeManifest(dir, { version: 1, state: 'removing', at: new Date().toISOString(), relations: prior?.relations ?? [] });
-  const removed = await engine.transaction(async (tx) => {
+  const removed = await retryCaptureOnDeadlock(() => engine.transaction(async (tx) => {
     await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
     await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
     // Only the brain schema's own capture objects, schema-qualified: another schema on the search path, and an application's trigger or function of the same name, stay.
     const schema = quotedSchema(await schemaOf(tx));
-    const ours = await tx.executeRaw<{ rel: string; name: string }>(OUR_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS)]);
+    const ours = sortByRelationLockOrder(
+      await tx.executeRaw<{ rel: string; name: string }>(OUR_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS)]),
+      (t) => t.rel,
+      (t) => t.name,
+    );
     for (const t of ours) await tx.executeRaw(`DROP TRIGGER ${quoted(t.name)} ON ${schema}.${quoted(t.rel)}`);
     if ((await tx.executeRaw(OUR_FUNCTION_SQL)).length) await tx.executeRaw(`DROP FUNCTION ${schema}.${CAPTURE_FUNCTION}()`);
     const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
     for (const t of CAPTURE_OBJECTS) if (!foreign.has(t)) await tx.executeRaw(`DROP ${t === CAPTURE_LOST ? 'SEQUENCE' : 'TABLE'} IF EXISTS ${schema}.${quoted(t)}`);
     return ours.length;
-  });
+  }));
   rmSync(captureManifestPath(dir), { force: true });
   return removed;
 }
@@ -396,11 +426,14 @@ export async function renewCaptureMarker(engine: BrainEngine): Promise<boolean> 
 export async function ensureCaptureHooks(engine: BrainEngine, dir: string): Promise<boolean> {
   if (readCaptureManifest(dir)?.state !== 'installed') return false;
   if (await triggersIntact(engine)) return (await marked(engine)) ? false : renewCaptureMarker(engine);
-  return engine.transaction(async (tx) => {
+  return retryCaptureOnDeadlock(() => engine.transaction(async (tx) => {
     await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
     await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
     if (readCaptureManifest(dir)?.state !== 'installed') return false;
-    const relations = (await tx.executeRaw<{ name: string }>(PRESENT_SQL, [[...CAPTURED_RELATIONS]])).map((r) => r.name);
+    const relations = sortByRelationLockOrder(
+      (await tx.executeRaw<{ name: string }>(PRESENT_SQL, [[...CAPTURED_RELATIONS]])).map((r) => r.name),
+      (r) => r,
+    );
     if ((await foreignTables(tx)).length || (await foreignNamed(tx))) return false;
     if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL);
     await closeCaptureTables(tx);
@@ -408,5 +441,5 @@ export async function ensureCaptureHooks(engine: BrainEngine, dir: string): Prom
     for (const rel of relations) for (const sql of [...dropTriggers(rel), ...createTriggers(rel)]) await tx.executeRaw(sql);
     for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
     return true;
-  });
+  }));
 }
