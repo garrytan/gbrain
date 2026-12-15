@@ -105,7 +105,6 @@ const PART8_ALLOWED = [
 const C1_CARRY_ALLOWED = [
   'listAppliedPolicyRevisions',
   'listFenceRowTrust',
-  'readEntityCardRows',
 ];
 const C1A_ALLOWED = [
   'admitJob',
