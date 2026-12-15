@@ -60,6 +60,11 @@
     "src/commands/**": [
       "test/cli-goldens.test.ts"
     ],
+    "src/core/ingestion/index.ts": [
+      "test/public-exports.test.ts",
+      "test/export-surface-golden.test.ts",
+      "test/ingestion/types.test.ts"
+    ],
     "src/core/operations*.ts": [
       "test/cli-goldens.test.ts"
     ],

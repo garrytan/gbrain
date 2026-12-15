@@ -132,9 +132,10 @@ export interface IngestionEvent {
 }
 
 /**
- * Health probe surface for sources that want to expose state to
- * `gbrain doctor ingestion_health`. Optional — sources that don't implement
- * it surface as `ok` from the daemon side (no signal == healthy assumption).
+ * Health probe surface for sources inspected by `IngestionDaemon.health()`.
+ * Optional — sources that don't implement it surface as `ok` from the daemon
+ * side (no signal == healthy assumption). Note: no `ingestion_health` check
+ * is wired in `gbrain doctor` yet (#8812).
  */
 export interface IngestionSourceHealth {
   status: 'ok' | 'warn' | 'fail';

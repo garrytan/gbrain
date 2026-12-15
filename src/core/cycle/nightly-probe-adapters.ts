@@ -100,21 +100,24 @@ export async function runLongMemEvalForProbe(args: LongMemEvalProbeArgs): Promis
  * reader's whole notes-plus-reasoning text becomes the hypothesis, so the
  * probe uses the original terse reader. The shared reader prompts stay as-is.
  */
-export const PROBE_READER_PROMPT_VERSION = 'gbrain-lme-reader-v5-probe-direct';
+export const PROBE_READER_PROMPT_VERSION = 'gbrain-lme-reader-v6-probe-direct';
 
 /**
  * Nightly quality probe reader prompt: preserves the frozen LongMemEval direct
  * reader's untrusted-session boundary and explicit abstention rule verbatim,
- * while instructing the answerer to lead directly with the factual answer
- * without retrieval/session provenance preambles unless provenance is asked
- * for or the evidence is genuinely uncertain or conflicting.
+ * while instructing the answerer to lead directly with only the factual answer
+ * asked for — omitting meta-provenance preambles, superseded earlier history,
+ * itemized lists, scope caveats, or commentary on literal synthetic names (#7501).
  */
 export const PROBE_READER_SYSTEM_TEXT =
   `${READER_SYSTEM_TEXT} ` +
   `When the retrieved sessions contain the answer, lead directly with the factual answer ` +
-  `without meta-provenance preambles or caveats (such as "According to the retrieved session..." ` +
+  `and include only what the question asks for: omit superseded or earlier history, background, ` +
+  `itemized lists, trailing scope disclaimers about only covering the retrieved sessions, and ` +
+  `meta-provenance preambles or caveats (such as "According to the retrieved session..." ` +
   `or "Note that this comes from the assistant's reply...") unless the question specifically ` +
-  `asks for provenance or there is genuine uncertainty or conflicting evidence.`;
+  `asks for provenance or there is genuine uncertainty or conflicting evidence. ` +
+  `Treat entity and place names in the retrieved sessions as literal answers rather than questioning synthetic or unusual names.`;
 
 export function buildLongMemEvalProbeCall(args: LongMemEvalProbeArgs): { argv: string[]; runOpts: RunOpts } {
   const argv = [args.fixturePath, '--output', args.outputPath, '--no-embed-cache', '--reader-mode', 'direct'];
@@ -152,7 +155,10 @@ export const PROBE_QA_DIMENSIONS: string[] = [
   // as "invented" and correct answers fail (verified empirically — a
   // correct "before + dates" answer scored 4/10 on such a dimension).
   'CORRECTNESS — Does the hypothesis state the same fact as the expected answer? A terse direct answer is ideal.',
-  'DIRECTNESS — Does it answer THIS question without hedging or padding or answering something else?',
+  // #7501: a full sentence restating the subject or one short clause anchoring a
+  // relative date to the question date or naming the supporting fact is direct,
+  // not padding (must remain comma-free because --dimensions splits on commas).
+  'DIRECTNESS — Does it answer THIS question without hedging or padding or answering something else? A full sentence restating the subject is direct. One short clause anchoring a relative date to the question date or naming the supporting fact or genuine conflict is not padding.',
 ];
 
 /**

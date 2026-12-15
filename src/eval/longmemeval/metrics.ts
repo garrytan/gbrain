@@ -780,6 +780,8 @@ export interface LongMemEvalRow {
   question: string;
   question_type: string;
   answer?: string;
+  /** Dataset `question_date` when present, so downstream judges evaluate relative dates against it (#7501). */
+  question_date?: string;
   hypothesis: string;
   abstention: boolean;
   /** Present only when the question has gold session ids. */
@@ -844,6 +846,7 @@ export function buildRow(input: BuildRowInput): LongMemEvalRow {
     question: q.question,
     question_type: q.question_type,
     ...(q.answer !== undefined ? { answer: q.answer } : {}),
+    ...(typeof q.question_date === 'string' && q.question_date.trim().length > 0 ? { question_date: q.question_date.trim() } : {}),
     hypothesis: input.hypothesis,
     abstention: isAbstentionQuestion(q.question_id),
     ...(score.gold_total > 0
