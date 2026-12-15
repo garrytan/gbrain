@@ -35,6 +35,7 @@ import { buildHardExcludeClause, buildVisibilityClause } from './sql-ranking.ts'
 import { isHardExcludedSlug, resolveHardExcludes } from './source-boost.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
+import { cutoffAsOfDay } from './date-bounds.ts';
 import { boundedProjectedPrefix } from '../page-window/document.ts';
 import { boundedBodyPrefixSql, overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { parseRelationalQuery, type RelationalQuery, type RelationVocab } from './relational-intent.ts';
@@ -62,6 +63,8 @@ export interface RelationalArmOpts extends PageReadPolicy {
   planner?: boolean;
   /** Typed one-hop walks also read edges written on the other page (search.relational_orient_onehop). */
   orientOneHop?: boolean;
+  afterDate?: string;
+  afterDateInclusive?: boolean;
   excludeSlugPrefixes?: string[];
   includeSlugPrefixes?: string[];
   onMeta?: (meta: RelationalArmMeta) => void;
@@ -191,11 +194,16 @@ async function hydrate(
   engine: BrainEngine,
   rows: RelationalFanoutRow[],
   seedSlug: string,
-  policy: PageReadPolicy & Pick<RelationalArmOpts, 'excludeSlugPrefixes' | 'includeSlugPrefixes'>,
+  policy: PageReadPolicy & Pick<RelationalArmOpts, 'excludeSlugPrefixes' | 'includeSlugPrefixes' | 'afterDate' | 'afterDateInclusive'>,
 ): Promise<SearchResult[]> {
   if (rows.length === 0) return [];
   const params: unknown[] = [rows.map(r => r.source_id), rows.map(r => r.slug)];
   const filter = pageReadFilter('p', policy, params);
+  let afterClause = '';
+  if (policy.afterDate) {
+    params.push(policy.afterDate);
+    afterClause = ` AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${policy.afterDateInclusive ? '>=' : '>'} $${params.length}::text::timestamptz`;
+  }
   const hardExcludes = resolveHardExcludes(policy.excludeSlugPrefixes, policy.includeSlugPrefixes);
   const hardExcludeClause = buildHardExcludeClause('p.slug', hardExcludes);
   const pageRows = await engine.executeRaw<{
@@ -207,7 +215,7 @@ async function hydrate(
      JOIN sources s ON s.id = p.source_id
      JOIN unnest($1::text[], $2::text[]) AS refs(source_id, slug)
        ON p.source_id = refs.source_id AND p.slug = refs.slug
-     WHERE ${filter} ${buildVisibilityClause('p', 's', { excludePrivate: policy.excludePrivate, requireSafeChunks: false })} ${hardExcludeClause}`,
+     WHERE ${filter}${afterClause} ${buildVisibilityClause('p', 's', { excludePrivate: policy.excludePrivate, requireSafeChunks: false })} ${hardExcludeClause}`,
     params,
   );
   // Large pages: a bounded, withdrawal-overlaid prefix per row is sanitized, never the whole body.
@@ -413,7 +421,8 @@ export async function buildRelationalArm(
 
   try {
     const sources = await scopeSources(engine, opts);
-    const temporal = await edgeValidityEnabled(engine) ? { status: parsed.edgeStatus } : undefined;
+    const asOf = cutoffAsOfDay(opts);
+    const temporal = await edgeValidityEnabled(engine) ? { status: parsed.edgeStatus, ...(asOf ? { asOf } : {}) } : undefined;
     const hardExcludes = resolveHardExcludes(opts.excludeSlugPrefixes, opts.includeSlugPrefixes);
     const requestedLimit = opts.limit ?? 20;
     const fanoutLimit = hardExcludes.length > 0
@@ -428,6 +437,7 @@ export async function buildRelationalArm(
       takesHoldersAllowList: opts.takesHoldersAllowList,
       minTrust: opts.minTrust,
       suppressFlagged: opts.suppressFlagged,
+      ...(opts.beforeDate ? { beforeDate: opts.beforeDate, beforeDateInclusive: opts.beforeDateInclusive } : {}),
       linkTypes: parsed.linkTypes,
       direction: parsed.direction,
       depth: opts.depth,
@@ -516,7 +526,8 @@ async function planChain(
     for (const ref of refs) anchors.push(...await resolveChainAnchors(engine, ref.slug, { ...opts, sourceIds: undefined, sourceId: ref.source_id }));
     meta.seeds_resolved = anchors.length;
     // Live relationships by default; a tense marker on one relation ("formerly advised") sets that hop's status.
-    const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const } : undefined;
+    const asOf = cutoffAsOfDay(opts);
+    const temporal = await edgeValidityEnabled(engine) ? { status: 'live' as const, ...(asOf ? { asOf } : {}) } : undefined;
     const { rows, diagnostics } = await runRelationalChain(engine, anchors, { hops: plan.hops, excludeAnchor: plan.excludeAnchor }, temporal ? { ...opts, temporal } : opts);
     meta.plan = {
       status: diagnostics.status, anchor: plan.anchor, anchor_slugs: anchors.map(a => a.slug),

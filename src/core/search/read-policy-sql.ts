@@ -6,7 +6,7 @@ import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 /** Preserve unrestricted local reads while retaining source-only restrictions. */
 export function hasReadPolicy(scope?: PageReadPolicy): boolean {
   return !!(scope?.sourceIds?.length || scope?.sourceId || scope?.excludePrivate || scope?.requireSafeChunks || scope?.takesHoldersAllowList !== undefined
-    || scope?.minTrust || scope?.suppressFlagged);
+    || scope?.minTrust || scope?.suppressFlagged || scope?.beforeDate);
 }
 
 /** Callers supply fixed SQL aliases; all policy values are bound parameters. */
@@ -26,6 +26,10 @@ export function pageReadFilter(
   }
   if (scope?.excludePrivate) clauses.push(privatePagesFilterForCaller(alias));
   if (scope?.minTrust || scope?.suppressFlagged) clauses.push(pageEligibleSql(alias, { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }));
+  if (scope?.beforeDate) {
+    params.push(scope.beforeDate);
+    clauses.push(`COALESCE(${alias}.effective_date, ${alias}.updated_at, ${alias}.created_at) ${scope.beforeDateInclusive ? '<=' : '<'} $${params.length}::text::timestamptz`);
+  }
   if (live) clauses.push(
     `${alias}.deleted_at IS NULL`,
     rederiveHiddenSql('pages', alias),

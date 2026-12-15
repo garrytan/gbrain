@@ -858,6 +858,7 @@ export async function rerankAndPin(
           sourceId: req.searchOpts.sourceId,
           sourceIds: req.searchOpts.sourceIds,
           excludePrivate: req.searchOpts.excludePrivate,
+          ...(req.searchOpts.beforeDate ? { beforeDate: req.searchOpts.beforeDate, beforeDateInclusive: req.searchOpts.beforeDateInclusive } : {}),
         }),
       ]);
       try {

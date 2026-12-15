@@ -37,13 +37,24 @@ const SOURCE_COLUMNS = { p: 'p.source_id', pf: 'pf.source_id', pt: 'pt.source_id
 
 /** `pageReadFilter(alias, scope, params, live)` as a fragment: the source clause is bound, the rest is master's text. */
 export function readFilter(alias: keyof typeof POLICY_ALIASES, scope: PageReadScope | undefined, live: boolean): SqlFragment {
-  const rest = pageReadFilter(POLICY_ALIASES[alias], scope ? { ...scope, sourceId: undefined, sourceIds: undefined } : undefined, [], live);
+  const rest = pageReadFilter(
+    POLICY_ALIASES[alias],
+    scope ? { ...scope, sourceId: undefined, sourceIds: undefined, beforeDate: undefined, beforeDateInclusive: undefined } : undefined,
+    [],
+    live,
+  );
+  const parts: SqlFragment[] = [];
   const column = trustedSql(SOURCE_COLUMNS[alias]);
-  const source = scope?.sourceIds?.length
-    ? sqlFragment`${column} = ANY(${scope.sourceIds}::text[])`
-    : scope?.sourceId ? sqlFragment`${column} = ${scope.sourceId}` : null;
-  if (!source) return sqlFragment`${trustedSql(rest)}`;
-  return rest === 'TRUE' ? source : sqlFragment`${source} AND ${trustedSql(rest)}`;
+  if (scope?.sourceIds?.length) parts.push(sqlFragment`${column} = ANY(${scope.sourceIds}::text[])`);
+  else if (scope?.sourceId) parts.push(sqlFragment`${column} = ${scope.sourceId}`);
+  if (scope?.beforeDate) {
+    const a = trustedSql(POLICY_ALIASES[alias]);
+    const op = trustedSql(scope.beforeDateInclusive ? '<=' : '<');
+    parts.push(sqlFragment`COALESCE(${a}.effective_date, ${a}.updated_at, ${a}.created_at) ${op} ${scope.beforeDate}::text::timestamptz`);
+  }
+  if (rest !== 'TRUE') parts.push(sqlFragment`${trustedSql(rest)}`);
+  if (parts.length === 0) return sqlFragment`TRUE`;
+  return parts.reduce((acc, part) => sqlFragment`${acc} AND ${part}`);
 }
 
 /** Render `fragment` and run it on the unscoped raw path. */

@@ -7,6 +7,7 @@ import { lacksRawSql } from '../engine-capabilities.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { deriveSlotEnds, isSlotDimension, SLOT_DIMENSIONS } from '../facts/slots.ts';
 import { readSlotRows, readUnslottedTransitionRows, type FactPoolScope } from './fact-relevance.ts';
+import { cutoffTimestampMs, toEpochMicros } from './date-bounds.ts';
 
 /**
  * The block's read-time ends (deriveSlotEnds) for every other fact reader. One read of the slot rows of the
@@ -18,7 +19,7 @@ import { readSlotRows, readUnslottedTransitionRows, type FactPoolScope } from '.
  * vocabulary (or none) has no slot to end, so rows that are all like that cost no read.
  */
 export async function applySlotEnds<T extends { id: number; source_id: string; entity_slug: string | null; valid_until?: Date | string | null; dimension?: string | null }>(
-  engine: BrainEngine, scope: FactPoolScope, rows: T[], opts: { activeOnly: boolean; requireComplete?: boolean; entities?: ReadonlyArray<{ source_id: string; slugs: readonly string[] }> }): Promise<T[]> {
+  engine: BrainEngine, scope: FactPoolScope, rows: T[], opts: { activeOnly: boolean; requireComplete?: boolean; entities?: ReadonlyArray<{ source_id: string; slugs: readonly string[] }>; beforeDate?: string; beforeDateInclusive?: boolean }): Promise<T[]> {
   if (lacksRawSql(engine)) return rows;
   const key = (source: string, slug: string) => source + '\u0000' + slug;
   const keyed = new Map<string, { source_id: string; entity_slug: string }>();
@@ -97,12 +98,24 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
       unslottedRows = [];
     }
   }
+  const beforeUs = opts.beforeDate ? toEpochMicros(opts.beforeDate) : null;
+  const withinCutoff = (r: { valid_from?: Date | string | null; created_at?: Date | string | null }) => {
+    if (beforeUs === null) return true;
+    const raw = r.valid_from ?? r.created_at;
+    if (raw == null) return false;
+    const us = toEpochMicros(raw);
+    if (us === null) return false;
+    return opts.beforeDateInclusive ? us <= beforeUs : us < beforeUs;
+  };
+  const visibleSlotRows = beforeUs !== null ? slotRows.filter(withinCutoff) : slotRows;
+  const visibleUnslottedRows = beforeUs !== null ? unslottedRows.filter(withinCutoff) : unslottedRows;
   const ends = deriveSlotEnds(
-    slotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
-    unslottedRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
+    visibleSlotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
+    visibleUnslottedRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
   );
   if (!ends.size) return rows;
-  const now = Date.now();
+  const cutoffMs = cutoffTimestampMs(opts);
+  const now = cutoffMs !== undefined ? Math.min(Date.now(), cutoffMs) : Date.now();
   return rows.flatMap(r => {
     const end = r.valid_until ? undefined : ends.get(Number(r.id));
     if (!end) return [r];

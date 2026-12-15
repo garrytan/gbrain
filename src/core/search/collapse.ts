@@ -38,6 +38,7 @@ import { truncateUtf8 } from '../text-safe.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { type IdentityTierOpts, isExcludedIdentity } from './alias-hop.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
+import { pageSatisfiesDateBounds } from './date-bounds.ts';
 import { sameImportedFile } from '../duplicate-import-check.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import {
@@ -195,13 +196,14 @@ async function resolveBareTarget(engine: Pick<BrainEngine, 'slugsEndingIn'>, sou
 }
 
 /** Read a redirect target the arms did not return, under the alias hop's policy; null when it may not be shown. */
-async function readTarget(engine: BrainEngine, sourceId: string, slug: string, score: number, opts: IdentityTierOpts): Promise<SearchResult | null> {
+async function readTarget(engine: BrainEngine, sourceId: string, slug: string, score: number, opts: IdentityTierOpts): Promise<SearchResult | 'excluded_by_date' | null> {
   if (isExcludedIdentity(slug, opts)) return null;
   if (opts.sourceIds && !opts.sourceIds.includes(sourceId)) return null;
   if (opts.sourceId && opts.sourceId !== sourceId) return null;
   try {
     const page = await engine.getPage(slug, { sourceId, excludePrivate: opts.excludePrivate });
     if (!page || (opts.excludePrivate && isPrivatePageForCaller(page)) || await isPageHiddenByRederive(engine, page)) return null;
+    if (!pageSatisfiesDateBounds(page, opts)) return 'excluded_by_date';
     const lead = await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? sourceId, compiled_truth: await pageLeadSource(engine, page) });
     if (!lead.trim()) return null;
     return {
@@ -297,7 +299,12 @@ export async function collapseResults(
       const targetKey = pageKey({ source_id: stub.source_id, slug: target });
       if (pages.has(targetKey) || injected.has(targetKey)) continue;
       const row = await readTarget(engine, stub.source_id ?? 'default', target, stub.score, opts);
-      if (row) { injected.set(targetKey, row); decision.redirect_reads++; }
+      if (row === 'excluded_by_date') {
+        written_.delete(stubKey);
+      } else if (row) {
+        injected.set(targetKey, row);
+        decision.redirect_reads++;
+      }
     }
     for (const [targetKey, row] of injected) { pages.set(targetKey, [row]); order.set(targetKey, Number.MAX_SAFE_INTEGER - order.size); }
   }

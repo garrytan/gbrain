@@ -76,7 +76,26 @@ export async function searchAliasRequired(engine: BrainEngine, alias: string, te
   return engine.searchKeyword(phrase, { ...opts, orFallback: false, offset: 0, rankQuery: aliasRankQuery(phrase, terms) });
 }
 
-interface Scope { sourceId?: string; sourceIds?: string[]; excludePrivate: boolean }
+interface Scope { sourceId?: string; sourceIds?: string[]; excludePrivate: boolean; beforeDate?: string; beforeDateInclusive?: boolean }
+
+/** Filter candidate page refs to those dated on or before `scope.beforeDate` (fail-closed if unreadable). */
+async function filterRefsByCutoff(
+  engine: BrainEngine,
+  refs: ReadonlyArray<{ slug: string; source_id: string }>,
+  scope: Scope,
+): Promise<Set<string> | null> {
+  if (!scope.beforeDate || refs.length === 0) return null;
+  const op = scope.beforeDateInclusive ? '<=' : '<';
+  const rows = await engine.executeRaw<{ source_id: string; slug: string }>(
+    `SELECT p.source_id, p.slug FROM pages p
+     JOIN unnest($1::text[], $2::text[]) AS refs(source_id, slug)
+       ON p.source_id = refs.source_id AND p.slug = refs.slug
+     WHERE p.deleted_at IS NULL
+       AND COALESCE(p.effective_date, p.updated_at, p.created_at) ${op} $3::text::timestamptz`,
+    [refs.map(r => r.source_id), refs.map(r => r.slug), scope.beforeDate],
+  );
+  return new Set(rows.map(r => `${r.source_id}\0${r.slug}`));
+}
 
 export interface ResolvedEntity { pages: Array<{ slug: string; source_id: string }>; tokens: [number, number] }
 
@@ -119,11 +138,16 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
     titleRead,
     engine.resolveCaseSensitiveAliases(norms, sources).catch(() => []),
   ]);
+  const allRefs = scope.beforeDate
+    ? [...titleRows.map(r => ({ slug: r.slug, source_id: r.source_id })), ...[...aliasHits.values()].flat()]
+    : [];
+  const allowedByCutoff = scope.beforeDate ? await filterRefsByCutoff(engine, allRefs, scope).catch(() => new Set<string>()) : null;
+  const withinCutoff = (r: { slug: string; source_id: string }) => !allowedByCutoff || allowedByCutoff.has(`${r.source_id}\0${r.slug}`);
   const covered = new Set<number>();
   for (const g of grams) {
     if ([...Array(g.to - g.from + 1).keys()].some(k => covered.has(g.from + k))) continue;
-    const titled = titleRows.filter(r => r.t === g.norm).map(r => ({ slug: r.slug, source_id: r.source_id }));
-    const aliased = (aliasHits.get(g.norm) ?? []).filter(h => !caseRows.some(c => c.slug === h.slug && c.alias_norm === g.norm && c.alias_text !== g.text));
+    const titled = titleRows.filter(r => r.t === g.norm && withinCutoff(r)).map(r => ({ slug: r.slug, source_id: r.source_id }));
+    const aliased = (aliasHits.get(g.norm) ?? []).filter(h => withinCutoff(h) && !caseRows.some(c => c.slug === h.slug && c.alias_norm === g.norm && c.alias_text !== g.text));
     const hits = titled.length ? titled : aliased;
     if (!hits.length) continue;
     const gramTokens = tokens.slice(g.from, g.to + 1).map(t => t.text);
@@ -156,7 +180,12 @@ async function namesOf(engine: BrainEngine, pages: Array<{ slug: string; source_
     const sib = await readIdentitySiblings(engine, p.source_id, { slug: p.slug, title }, { excludePrivate: scope.excludePrivate });
     for (const s of sib.pages) all.set(`${p.source_id}\0${s.slug}`, { slug: s.slug, source_id: p.source_id, title: s.title });
   }
-  const refs = [...all.values()];
+  let refs = [...all.values()];
+  if (scope.beforeDate && refs.length > 0) {
+    const allowed = await filterRefsByCutoff(engine, refs, scope).catch(() => new Set<string>());
+    if (allowed) refs = refs.filter(r => allowed.has(`${r.source_id}\0${r.slug}`));
+  }
+  if (refs.length === 0) return [];
   const rows = await engine.readPageAliasRows([...new Set(refs.map(r => r.source_id))], refs.map(r => r.slug)).catch(() => []);
   const names = new Map<string, { alias: string; page: string; origin: string; rank: number }>();
   const add = (alias: string, page: string, origin: string) => {

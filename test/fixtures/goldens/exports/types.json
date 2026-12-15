@@ -19,6 +19,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "lookback_days?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -1347,6 +1349,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "degreeLinkTypes: string[]",
           "excludePrivate?: boolean | undefined",
           "linkTypes: string[]",
@@ -1367,6 +1371,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "kind?: string | undefined",
           "limit?: number | undefined",
@@ -1741,6 +1747,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeDeleted?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -1914,6 +1922,8 @@
         "kind": "interface",
         "members": [
           "asof?: string | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeQuarantined?: boolean | undefined",
@@ -2044,6 +2054,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -2057,6 +2069,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -3418,6 +3432,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "depth?: number | undefined",
           "direction?: \"both\" | \"in\" | \"out\" | undefined",
           "excludePrivate?: boolean | undefined",
@@ -3472,6 +3488,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "days?: number | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",
@@ -3723,6 +3741,8 @@
         "members": [
           "after?: string | undefined",
           "before?: string | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",
@@ -7015,6 +7035,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "bucketSize?: number | undefined",
           "excludePrivate?: boolean | undefined",
           "holder?: string | undefined",
@@ -7452,6 +7474,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeDeleted?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -7750,6 +7774,8 @@
         "kind": "interface",
         "members": [
           "active?: boolean | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludePrivate?: boolean | undefined",
           "holder?: string | undefined",
@@ -7791,6 +7817,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "domainPrefix?: string | undefined",
           "domainPrefixAlso?: string[] | undefined",
           "excludePrivate?: boolean | undefined",
@@ -7864,6 +7892,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "frontierCap?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -12371,6 +12401,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "detail?: \"low\" | \"medium\" | \"high\" | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -12965,6 +12997,10 @@
       {
         "kind": "interface",
         "members": [
+          "afterDate?: string | undefined",
+          "afterDateInclusive?: boolean | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "excludeSlugPrefixes?: string[] | undefined",
           "excludeSlugs?: string[] | undefined",
@@ -12987,6 +13023,8 @@
         "kind": "interface",
         "members": [
           "applyBacklinks: boolean",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "decayMap?: RecencyDecayMap | undefined",
           "excludePrivate?: boolean | undefined",
           "fallback?: RecencyDecayConfig | undefined",
@@ -13964,6 +14002,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "lookback_days?: number | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -14074,6 +14114,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "degreeLinkTypes: string[]",
           "excludePrivate?: boolean | undefined",
           "linkTypes: string[]",
@@ -14094,6 +14136,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "kind?: string | undefined",
           "limit?: number | undefined",
@@ -14468,6 +14512,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeDeleted?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
@@ -14641,6 +14687,8 @@
         "kind": "interface",
         "members": [
           "asof?: string | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludeDiary?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "includeQuarantined?: boolean | undefined",
@@ -14771,6 +14819,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -14784,6 +14834,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "excludePrivate?: boolean | undefined",
           "minTrust?: \"user_confirmed\" | \"operator_curated\" | \"tool_observed\" | \"agent_written\" | \"unknown\" | \"external_untrusted\" | undefined",
           "requireSafeChunks?: boolean | undefined",
@@ -14855,6 +14907,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "depth?: number | undefined",
           "direction?: \"both\" | \"in\" | \"out\" | undefined",
           "excludePrivate?: boolean | undefined",
@@ -14909,6 +14963,8 @@
       {
         "kind": "interface",
         "members": [
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "days?: number | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",
@@ -15160,6 +15216,8 @@
         "members": [
           "after?: string | undefined",
           "before?: string | undefined",
+          "beforeDate?: string | undefined",
+          "beforeDateInclusive?: boolean | undefined",
           "eligibility?: ReadEligibility | undefined",
           "excludePrivate?: boolean | undefined",
           "limit?: number | undefined",

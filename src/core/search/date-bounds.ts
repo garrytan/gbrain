@@ -54,3 +54,71 @@ export function resolveSearchDateBounds(opts?: SearchOpts): Pick<SearchOpts, 'af
     beforeDateInclusive,
   };
 }
+
+export interface DateBounds {
+  afterDate?: string;
+  afterDateInclusive?: boolean;
+  beforeDate?: string;
+  beforeDateInclusive?: boolean;
+}
+
+/** Parse a Date or ISO-8601 timestamp into UTC epoch microseconds (preserving sub-millisecond fractional digits on strings). */
+export function toEpochMicros(value: Date | string): bigint | null {
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? BigInt(Math.trunc(ms)) * 1000n : null;
+  }
+  const s = String(value).trim();
+  if (!s) return null;
+  const iso = /^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?)(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)?)?$/i.exec(s);
+  if (iso) {
+    const base = iso[2]
+      ? `${iso[1]}T${iso[2]}${iso[4] ? (iso[4].toUpperCase() === 'Z' ? 'Z' : iso[4].includes(':') ? iso[4] : `${iso[4].slice(0, 3)}:${iso[4].slice(3)}`) : 'Z'}`
+      : `${iso[1]}T00:00:00Z`;
+    const baseMs = Date.parse(base);
+    if (!Number.isFinite(baseMs)) return null;
+    const frac = (iso[3] ?? '').slice(0, 6).padEnd(6, '0');
+    return BigInt(Math.trunc(baseMs)) * 1000n + BigInt(frac);
+  }
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? BigInt(Math.trunc(ms)) * 1000n : null;
+}
+
+/** Whether a page's effective timestamp (effective_date ?? updated_at ?? created_at) satisfies the caller's date bounds. */
+export function pageSatisfiesDateBounds(
+  page: { effective_date?: Date | string | null; updated_at?: Date | string | null; created_at?: Date | string | null },
+  bounds?: DateBounds,
+): boolean {
+  if (!bounds?.afterDate && !bounds?.beforeDate) return true;
+  const raw = page.effective_date ?? page.updated_at ?? page.created_at;
+  if (raw == null) return false;
+  const pageUs = toEpochMicros(raw);
+  if (pageUs === null) return false;
+  if (bounds.afterDate) {
+    const afterUs = toEpochMicros(bounds.afterDate);
+    if (afterUs === null) return false;
+    if (bounds.afterDateInclusive ? pageUs < afterUs : pageUs <= afterUs) return false;
+  }
+  if (bounds.beforeDate) {
+    const beforeUs = toEpochMicros(bounds.beforeDate);
+    if (beforeUs === null) return false;
+    if (bounds.beforeDateInclusive ? pageUs > beforeUs : pageUs >= beforeUs) return false;
+  }
+  return true;
+}
+
+/** Effective reference timestamp (ms) for temporal cutoff computations; subtracts 1 ms for exclusive boundaries. */
+export function cutoffTimestampMs(bounds?: Pick<DateBounds, 'beforeDate' | 'beforeDateInclusive'>): number | undefined {
+  if (!bounds?.beforeDate) return undefined;
+  const us = toEpochMicros(bounds.beforeDate);
+  if (us === null) return undefined;
+  const ms = Number(us / 1000n);
+  if (!Number.isFinite(ms)) return undefined;
+  return bounds.beforeDateInclusive ? ms : ms - 1;
+}
+
+/** UTC YYYY-MM-DD calendar day corresponding to a temporal cutoff (for EdgeTemporalOpts.asOf). */
+export function cutoffAsOfDay(bounds?: Pick<DateBounds, 'beforeDate' | 'beforeDateInclusive'>): string | undefined {
+  const ms = cutoffTimestampMs(bounds);
+  return ms === undefined ? undefined : new Date(ms).toISOString().slice(0, 10);
+}

@@ -37,7 +37,7 @@ import { isTrustTier, type TrustTier } from '../trust/tier.ts';
 import { hasCJK } from '../cjk.ts';
 import { loadConfigWithEngine } from '../config.ts';
 import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
-import { resolveSearchDateBounds } from './date-bounds.ts';
+import { resolveDateBoundary, resolveSearchDateBounds } from './date-bounds.ts';
 import { requestSignal, withRequestSignal } from '../request-signal.ts';
 
 export type SearchMatch = 'hybrid' | 'keyword';
@@ -55,7 +55,7 @@ export const KEYWORD_COUNT_TIMEOUT_MS = 2_000;
 export const KEYWORD_COUNT_GRACE_MS = 250;
 
 /** Params a keyword `next` carries over unchanged (active values only). */
-const CARRIED_PARAMS = ['limit', 'types', 'source_id', 'source_ids', 'where', 'min_trust', 'snippet_chars', 'return_unit', 'return_window', 'token_budget', 'fields', 'include_meta'] as const;
+const CARRIED_PARAMS = ['limit', 'types', 'source_id', 'source_ids', 'where', 'min_trust', 'since', 'until', 'snippet_chars', 'return_unit', 'return_window', 'token_budget', 'fields', 'include_meta'] as const;
 type CarriedParam = typeof CARRIED_PARAMS[number];
 
 /** `names`: the entity names a first page ORed into the query, so later pages still mark rows found only under another name. */
@@ -75,6 +75,8 @@ interface CanonicalSearchFilters {
   sourceIds: string[] | null;
   where: CanonicalWhere | null;
   minTrust: TrustTier | null;
+  since: string | null;
+  until: string | null;
 }
 
 const compareCodeUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -96,6 +98,7 @@ function carriedParamValue(key: CarriedParam, raw: unknown): unknown {
   }
   if (key === 'where' && isEmptyPlainObject(raw)) return undefined;
   if (key === 'min_trust' && raw === '') return undefined;
+  if (key === 'since' || key === 'until') return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : undefined;
   return raw;
 }
 
@@ -157,28 +160,45 @@ function canonicalMinTrust(raw: unknown): TrustTier | null | typeof INVALID_FILT
   return isTrustTier(raw) ? raw : INVALID_FILTER;
 }
 
+function canonicalDateBound(raw: unknown, boundary: 'since' | 'until'): string | null | typeof INVALID_FILTER {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) return null;
+  if (typeof raw !== 'string') return INVALID_FILTER;
+  try {
+    resolveDateBoundary(raw, boundary);
+    return raw.trim();
+  } catch {
+    return INVALID_FILTER;
+  }
+}
+
 function canonicalSearchFilters(p: Record<string, unknown>): CanonicalSearchFilters {
   const types = canonicalTypes(p.types);
   const sourceId = canonicalSourceId(p.source_id);
   const sourceIds = canonicalSourceIds(p.source_ids);
   const where = canonicalWhere(p.where);
   const minTrust = canonicalMinTrust(p.min_trust);
-  const valid = types !== INVALID_FILTER && sourceId !== INVALID_FILTER && sourceIds !== INVALID_FILTER && where !== INVALID_FILTER && minTrust !== INVALID_FILTER;
+  const since = canonicalDateBound(p.since, 'since');
+  const until = canonicalDateBound(p.until, 'until');
+  const valid = types !== INVALID_FILTER && sourceId !== INVALID_FILTER && sourceIds !== INVALID_FILTER && where !== INVALID_FILTER && minTrust !== INVALID_FILTER && since !== INVALID_FILTER && until !== INVALID_FILTER;
   return {
     valid,
-    hasExtended: (sourceIds !== null && sourceIds !== INVALID_FILTER) || (where !== null && where !== INVALID_FILTER) || (minTrust !== null && minTrust !== INVALID_FILTER),
+    hasExtended: (sourceIds !== null && sourceIds !== INVALID_FILTER) || (where !== null && where !== INVALID_FILTER) || (minTrust !== null && minTrust !== INVALID_FILTER) || (since !== null && since !== INVALID_FILTER) || (until !== null && until !== INVALID_FILTER),
     types: types === INVALID_FILTER ? null : types,
     sourceId: sourceId === INVALID_FILTER ? null : sourceId,
     sourceIds: sourceIds === INVALID_FILTER ? null : sourceIds,
     where: where === INVALID_FILTER ? null : where,
     minTrust: minTrust === INVALID_FILTER ? null : minTrust,
+    since: since === INVALID_FILTER ? null : since,
+    until: until === INVALID_FILTER ? null : until,
   };
 }
 
 function hasRawExtendedFilter(p: Record<string, unknown>): boolean {
   return carriedParamValue('source_ids', p.source_ids) !== undefined
     || carriedParamValue('where', p.where) !== undefined
-    || carriedParamValue('min_trust', p.min_trust) !== undefined;
+    || carriedParamValue('min_trust', p.min_trust) !== undefined
+    || carriedParamValue('since', p.since) !== undefined
+    || carriedParamValue('until', p.until) !== undefined;
 }
 
 /** Exact legacy v1 fingerprint, including raw empty `types` (`[]` / `""`) carried by older servers. */
@@ -192,10 +212,13 @@ function legacyFingerprint(p: Record<string, unknown>): string {
   return createHash('sha256').update(JSON.stringify([p.query, types, p.source_id ?? null])).digest('base64url').slice(0, 12);
 }
 
-/** v2 canonical fingerprint: binds query, types, source_id, source_ids, where, and min_trust. */
+/** v2 canonical fingerprint: binds query, types, source_id, source_ids, where, min_trust, and (when set) since/until. */
 function extendedFingerprint(query: unknown, canon: CanonicalSearchFilters): string {
+  const tuple = canon.since !== null || canon.until !== null
+    ? [2, query, canon.types, canon.sourceId, canon.sourceIds, canon.where, canon.minTrust, canon.since, canon.until]
+    : [2, query, canon.types, canon.sourceId, canon.sourceIds, canon.where, canon.minTrust];
   return createHash('sha256')
-    .update(JSON.stringify([2, query, canon.types, canon.sourceId, canon.sourceIds, canon.where, canon.minTrust]))
+    .update(JSON.stringify(tuple))
     .digest('base64url')
     .slice(0, 16);
 }
@@ -302,6 +325,14 @@ function buildRestartSearchFix(ctx: OperationContext, p: Record<string, unknown>
   if (canon.minTrust !== null) {
     mcpArgs.min_trust = canon.minTrust;
     argv.push('--min-trust', canon.minTrust);
+  }
+  if (canon.since !== null) {
+    mcpArgs.since = canon.since;
+    argv.push('--since', canon.since);
+  }
+  if (canon.until !== null) {
+    mcpArgs.until = canon.until;
+    argv.push('--until', canon.until);
   }
   for (const key of ['limit', 'snippet_chars', 'return_window', 'token_budget'] as const) {
     const v = p[key];
@@ -472,7 +503,7 @@ export function queryKeywordCountFilters(p: Record<string, unknown>, where: Sear
 
 /** The `query` filters the count applied that search's keyword listing cannot take, so that listing holds more pages than the count. */
 export function queryUnlistedCountFilters(p: Record<string, unknown>): string[] {
-  return (['since', 'until', 'lang', 'symbol_kind'] as const).filter(k => typeof p[k] === 'string' && p[k] !== '');
+  return (['lang', 'symbol_kind'] as const).filter(k => typeof p[k] === 'string' && p[k] !== '');
 }
 
 /** Adds count fields (and the unavailable stage) to a built retrieval meta. */

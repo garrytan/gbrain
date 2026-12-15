@@ -64,7 +64,7 @@ export function readGeneratedPages(engine: BrainEngine, list: SearchResult[]): P
 }
 
 export async function applyGeneratedDemotion(engine: BrainEngine, list: SearchResult[], query: string,
-  scope: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean }, generatedRead = readGeneratedPages(engine, list)): Promise<void> {
+  scope: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; beforeDate?: string; beforeDateInclusive?: boolean }, generatedRead = readGeneratedPages(engine, list)): Promise<void> {
   try {
     const ids = pageIds(list);
     const generated = await generatedRead;
