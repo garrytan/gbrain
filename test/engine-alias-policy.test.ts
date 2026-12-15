@@ -455,6 +455,83 @@ describe('per-engine alias and privacy policy', () => {
     }
   }, 120_000);
 
+  test('DegradedEngine first-call and mid-call recovery stay fail-closed before retry beside a relaxed sibling', async () => {
+    const relaxedSibling = await createEngine({ engine: 'pglite' }) as PGLiteEngine;
+    const liveStrict = await createEngine({ engine: 'pglite' }) as PGLiteEngine;
+    const embeddedRelaxed = await openEngine(settings());
+    try {
+      for (const e of [relaxedSibling, liveStrict]) {
+        await e.connect({ engine: 'pglite' } as never);
+        await e.initSchema();
+      }
+      await embeddedRelaxed.initSchema();
+      for (const e of [relaxedSibling, embeddedRelaxed]) {
+        await e.setConfig(HONOR_ALIASES_KEY, 'false');
+        await e.setConfig(REMOTE_PRIVATE_PAGES_KEY, 'visible');
+      }
+
+      // (a) First-call recovery on remotePrivacyRelaxed (watchDegradedRecovery was never registered).
+      expect(await remotePrivacyRelaxed(relaxedSibling)).toBe(true);
+      const healingFirst = createDegradedEngine({
+        initialError: new Error('db down'),
+        minIntervalMs: 0,
+        reconnect: async () => liveStrict,
+      });
+      await expect(remotePrivacyRelaxed(healingFirst)).rejects.toThrow(/RECOVERED/i);
+      expect(withLocalScope(() => isPrivacyPrivatePage(aliased))).toBe(true);
+      expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(true);
+      expect(withLocalScope(() => privatePagesFilterFragment('p'))).toContain('confidentiality');
+
+      // (b) REMOTE_PRIVATE_PAGES_KEY fails while dead, then readHonorAliases triggers recovery in the same call.
+      __resetPrivateVisibilityCacheForTests();
+      expect(await remotePrivacyRelaxed(relaxedSibling)).toBe(true);
+      let attempts = 0;
+      const healingMidCall = createDegradedEngine({
+        initialError: new Error('db down'),
+        minIntervalMs: 0,
+        reconnect: async () => {
+          if (++attempts === 1) throw new Error('still down');
+          return liveStrict;
+        },
+      });
+      await expect(remotePrivacyRelaxed(healingMidCall)).rejects.toThrow(/RECOVERED/i);
+      expect(attempts).toBe(2);
+      expect(withLocalScope(() => isPrivacyPrivatePage(aliased))).toBe(true);
+      expect(withLocalScope(() => currentCallerAccess().hidePrivate)).toBe(true);
+      expect(withLocalScope(() => privatePagesFilterFragment('p'))).toContain('confidentiality');
+
+      // (c) Direct readHonorAliases first-call recovery fails closed before retry.
+      __resetPrivateVisibilityCacheForTests();
+      expect(await remotePrivacyRelaxed(relaxedSibling)).toBe(true);
+      const healingAlias = createDegradedEngine({
+        initialError: new Error('db down'),
+        minIntervalMs: 0,
+        reconnect: async () => liveStrict,
+      });
+      await expect(readHonorAliases(healingAlias, { onError: 'fail_closed' })).rejects.toThrow(/RECOVERED/i);
+      expect(withLocalScope(() => isPrivacyPrivatePage(aliased))).toBe(true);
+
+      // (d) Embedded engine recovery clears cached expose and flips embeddedPolicy fail-closed before retry.
+      __resetPrivateVisibilityCacheForTests();
+      expect(await withEngineScope(embeddedRelaxed, () => remotePrivacyRelaxed(embeddedRelaxed))).toBe(true);
+      const healingEmbedded = createDegradedEngine({
+        initialError: new Error('db down'),
+        minIntervalMs: 0,
+        reconnect: async () => embeddedRelaxed,
+      });
+      await expect(withEngineScope(healingEmbedded, () => remotePrivacyRelaxed(healingEmbedded))).rejects.toThrow(/RECOVERED/i);
+      expect(withEngineScope(healingEmbedded, () => isPrivacyPrivatePage(aliased))).toBe(true);
+      expect(withEngineScope(healingEmbedded, () => currentCallerAccess().hidePrivate)).toBe(true);
+      expect(await withEngineScope(healingEmbedded, () => remotePrivacyRelaxed(healingEmbedded))).toBe(true);
+    } finally {
+      await Promise.all([
+        relaxedSibling.disconnect().catch(() => {}),
+        liveStrict.disconnect().catch(() => {}),
+        embeddedRelaxed.disconnect().catch(() => {}),
+      ]);
+    }
+  }, 120_000);
+
   test('delayed-collection safety (both directions): correctness never depends on GC or FinalizationRegistry timing', async () => {
     // Direction 1: closed/disconnected RELAXED engine retained strongly (no GC) beside live STRICT engine -> MUST stay fail-closed.
     const retainedClosedRelaxed: BrainEngine[] = [];

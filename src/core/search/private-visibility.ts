@@ -914,6 +914,14 @@ const aliasOptOutEngines = new WeakObjectSet<object>();
 const degradedRecoveryWatched = new WeakSet<object>();
 const isRecoveredRetryError = (err: unknown): boolean =>
   typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'GBRAIN_RECOVERED_RETRY';
+function recordFailClosed(engine: BrainEngine, includeExpose: boolean): object | undefined {
+  const key = engineKey(engine); cache.delete(key);
+  const embedded = embeddedKey(engine);
+  if (embedded) { const p = embeddedPolicyOf(embedded); p.honorAliases = true; if (includeExpose) p.expose = false; return undefined; }
+  aliasOptOutEngines.delete(key); honorAliasEngines.add(key);
+  if (includeExpose) { exposeEngines.delete(key); strictEngines.add(key); }
+  return key;
+}
 function watchDegradedRecovery(key: object): void {
   if (!isEngineDegraded(key) || degradedRecoveryWatched.has(key)) return;
   degradedRecoveryWatched.add(key);
@@ -970,13 +978,10 @@ export async function readHonorAliases(
     (optOut ? honorAliasEngines : aliasOptOutEngines).delete(key);
     return !optOut;
   } catch (error) {
-    if (opts?.onError !== 'fail_closed' || isRecoveredRetryError(error)) throw error;
-    const embedded = embeddedKey(engine);
-    if (embedded) { embeddedPolicyOf(embedded).honorAliases = true; return true; }
-    const key = engineKey(engine);
-    aliasOptOutEngines.delete(key);
-    honorAliasEngines.add(key);
-    watchDegradedRecovery(key);
+    if (isRecoveredRetryError(error)) { recordFailClosed(engine, false); throw error; }
+    if (opts?.onError !== 'fail_closed') throw error;
+    const key = recordFailClosed(engine, false);
+    if (key) watchDegradedRecovery(key);
     return true;
   }
 }
@@ -1366,18 +1371,16 @@ export async function remotePrivacyRelaxed(engine: BrainEngine): Promise<boolean
     expose = v === 'visible' || v === 'true' || v === '1';
     readOk = true;
   } catch (error) {
-    if (isRecoveredRetryError(error)) throw error;
+    if (isRecoveredRetryError(error)) { recordFailClosed(engine, true); throw error; }
     expose = false; // config unreadable → enforce (fail-closed)
   }
-  await readHonorAliases(engine, { onError: 'fail_closed' });
+  try { await readHonorAliases(engine, { onError: 'fail_closed' }); }
+  catch (error) { if (isRecoveredRetryError(error)) recordFailClosed(engine, true); throw error; }
   const key = engineKey(engine);
   if (readOk) cache.set(key, { at: Date.now(), expose });
   else cache.delete(key);
   const embedded = embeddedKey(engine);
-  if (embedded) {
-    embeddedPolicyOf(embedded).expose = expose;
-    return expose;
-  }
+  if (embedded) { embeddedPolicyOf(embedded).expose = expose; return expose; }
   (expose ? exposeEngines : strictEngines).add(key);
   (expose ? strictEngines : exposeEngines).delete(key);
   if (!expose) watchDegradedRecovery(key);

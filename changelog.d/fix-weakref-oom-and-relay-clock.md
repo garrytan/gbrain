@@ -1,6 +1,6 @@
-**Stop closed PGLite engines from leaking memory in privacy registries, spread heavy unit tests across CI runners, and fix the relay v1.1 wall-clock test expiry.**
+**Let closed local PGLite databases release their memory, spread heavy test suites across CI runners, and stop relay clock tests from expiring after seven days.**
 
 ### Fixed
-- Replace the four strong engine `Set` registries in `src/core/search/private-visibility.ts` with a `WeakObjectSet` backed by `WeakRef`, `WeakMap`, and `FinalizationRegistry`, normalize lookups through `engineKey` (adding `ENGINE_ROOT` parity to `RustEngine`), and release the underlying PGLite transaction handle in `composablePgliteTransaction` on scope close so unreferenced engines can be garbage-collected without disconnect-hook fail-open leaks (OOM-280503, GBRA-1623).
-- Expand `MEMORY_HEAVY_UNIT_FILES` and spread `test/large-pages*` suites across paired CI runners via two-tier constrained LPT in `scripts/sharding.ts`.
-- Pass explicit simulated timestamps matching `reconcileOnce` to `store.getMessageForChild` in `test/relay-v1-1.test.ts` so the test no longer fails after the 7-day fixture TTL rolls over against live wall-clock time (FIX-280776).
+- Hold engine privacy registrations weakly in `src/core/search/private-visibility.ts` (including recovered degraded engines before retry and `RustEngine` root lookup) and clear PGLite transaction handles when a transaction closes so finished databases can be garbage-collected without weakening privacy checks.
+- Spread memory-heavy unit test files evenly across paired CI runners in `scripts/sharding.ts` so heavy suites do not cluster on the same worker.
+- Pass explicit simulated timestamps in `test/relay-v1-1.test.ts` so relay delivery tests stay deterministic regardless of the current calendar date.
