@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -535,9 +535,11 @@ for (const backend of testBackends()) {
       expect(await resolveTranscriptAtomSlug(engine, SRC, title1, { filePath: filePath1, transcriptKey: 'sessions/2026-09-07-example.jsonl' }, '2026-09-07', slugFn))
         .not.toBe(legacy1);
 
-      // (b) User-deleted page (deleted_at set, no retired_by) at the legacy transcript slug is never revived.
+      // (b) User-deleted atom of the SAME transcript returns legacy so downstream refuses revival instead of cloning at disambiguated;
+      //     a user-deleted atom of a DIFFERENT transcript still disambiguates so deleting transcript A never blocks transcript B.
       const title2 = 'Transcript User Deleted Claim';
       const filePath2 = '/sessions/2026-09-07-deleted.jsonl';
+      const otherFilePath2 = '/sessions/2026-09-07-other.jsonl';
       const legacy2 = slugFn(title2, filePath2, undefined, '2026-09-07');
       await importFromContent(engine, legacy2, [
         '---',
@@ -552,6 +554,8 @@ for (const backend of testBackends()) {
       ].join('\n'), { noEmbed: true, sourceId: SRC });
       await engine.executeRaw('UPDATE pages SET deleted_at = now() WHERE source_id = $1 AND slug = $2', [SRC, legacy2]);
       expect(await resolveTranscriptAtomSlug(engine, SRC, title2, { filePath: filePath2, transcriptKey: 'sessions/2026-09-07-deleted.jsonl' }, '2026-09-07', slugFn))
+        .toBe(legacy2);
+      expect(await resolveTranscriptAtomSlug(engine, SRC, title2, { filePath: otherFilePath2, transcriptKey: 'sessions/2026-09-07-other.jsonl' }, '2026-09-07', slugFn))
         .not.toBe(legacy2);
     }), 120_000);
 
@@ -1029,5 +1033,200 @@ for (const backend of testBackends()) {
       await expect(prepareManagedAtomMutation(engine, putAdmitted, {} as never)).rejects.toMatchObject({ code: 'page_identity_changed' });
       expect((await engine.readPageSnapshot(curatedQuoteSlug, { sourceId: SRC }))!.revision).toBe(curatedSnap.revision);
     }), 120_000);
+
+    test('recorded live.items atoms that later become non-extractor-owned are never retired on unmanaged brains and never wedge managed origins', () => withBrain(backend, async (engine) => {
+      // (a) Unmanaged path: gen 1 records two atoms; one is later converted to imported/curated non-extractor.
+      const unmSource = 'notes/2026-09-13-recorded-unmanaged';
+      await importFromContent(engine, unmSource, [
+        '---',
+        'type: note',
+        'title: Unmanaged Recorded Ownership Origin',
+        'visibility: world',
+        '---',
+        '',
+        'Initial world note text for recorded ownership transition. '.repeat(25),
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      const unmPage1 = (await engine.getPage(unmSource, { sourceId: SRC }))!;
+      const unmRun1 = await runPhaseExtractAtoms(engine, {
+        _transcripts: [],
+        _pages: [{ slug: unmSource, content: unmPage1.compiled_truth, contentHash: unmPage1.content_hash! }],
+        _chat: makeChat([
+          { title: 'Recorded Keep Claim', atom_type: 'insight', body: 'Keep claim body.' },
+          { title: 'Recorded Converted Claim', atom_type: 'insight', body: 'Initial extracted body.' },
+        ]),
+      });
+      expect(unmRun1.status).toBe('ok');
+
+      const convertedSlug = deterministicSlug('Recorded Converted Claim', unmSource, '2026-09-13');
+      const keepSlug = deterministicSlug('Recorded Keep Claim', unmSource, '2026-09-13');
+      // Convert the recorded atom into a non-extractor greenfield-imported private curated atom.
+      await importFromContent(engine, convertedSlug, [
+        '---',
+        'type: atom',
+        'title: Recorded Converted Claim',
+        'atom_type: insight',
+        `source_slug: ${unmSource}`,
+        'imported_from: markdown-greenfield',
+        'access: private',
+        'visibility: private',
+        'readable_by:',
+        `  - ${OWNER}`,
+        `speaker: ${OWNER}`,
+        '---',
+        '',
+        'Owner-curated imported replacement body.',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      const convertedBefore = (await engine.readPageSnapshot(convertedSlug, { sourceId: SRC }))!;
+
+      // Re-extract after editing origin, dropping the converted atom from the model result.
+      await importFromContent(engine, unmSource, [
+        '---',
+        'type: note',
+        'title: Unmanaged Recorded Ownership Origin',
+        'visibility: world',
+        '---',
+        '',
+        'Updated world note text that only yields the kept claim now. '.repeat(25),
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      const unmPage2 = (await engine.getPage(unmSource, { sourceId: SRC }))!;
+      const unmRun2 = await runPhaseExtractAtoms(engine, {
+        _transcripts: [],
+        _pages: [{ slug: unmSource, content: unmPage2.compiled_truth, contentHash: unmPage2.content_hash! }],
+        _chat: makeChat([
+          { title: 'Recorded Keep Claim', atom_type: 'insight', body: 'Updated keep claim body.' },
+        ]),
+      });
+      expect(unmRun2.status).toBe('ok');
+
+      const convertedAfter = await engine.readPageSnapshot(convertedSlug, { sourceId: SRC, includeDeleted: true });
+      expect(convertedAfter?.page.deleted_at).toBeNull();
+      expect(convertedAfter?.revision).toBe(convertedBefore.revision);
+      expect((await engine.getPage(keepSlug, { sourceId: SRC }))?.compiled_truth).toContain('Updated keep claim body.');
+
+      // Direct atomGenerationAdapter.retireItems also refuses to soft-delete a non-extractor curated atom.
+      const unmKey = { sourceId: SRC, kind: ATOM_KIND, ownerKey: atomOwnerKey({ kind: 'page', slug: unmSource }) };
+      await engine.transaction(tx => atomGenerationAdapter.retireItems(tx, unmKey, [convertedSlug], 'extract-atoms'));
+      expect((await engine.readPageSnapshot(convertedSlug, { sourceId: SRC, includeDeleted: true }))?.page.deleted_at).toBeNull();
+
+      // (b) Managed path: gen 1 records two atoms; one becomes non-extractor curated/imported; gen 2 succeeds without wedging.
+      const mgdSource = 'notes/2026-09-13-recorded-managed';
+      await importFromContent(engine, mgdSource, [
+        '---',
+        'type: note',
+        'title: Managed Recorded Ownership Origin',
+        'visibility: world',
+        '---',
+        '',
+        'Initial managed world note text for recorded ownership transition. '.repeat(25),
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, mgdSource, 'operator_curated');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+      const mgdPage1 = (await engine.getPage(mgdSource, { sourceId: SRC }))!;
+      const mgdRun1 = await runPhaseExtractAtoms(engine, {
+        _transcripts: [],
+        _pages: [{ slug: mgdSource, content: mgdPage1.compiled_truth, contentHash: mgdPage1.content_hash! }],
+        _chat: makeChat([
+          { title: 'Managed Keep Claim', atom_type: 'insight', body: 'Managed keep body 1.' },
+          { title: 'Managed Converted Claim', atom_type: 'insight', body: 'Managed initial body.' },
+        ]),
+      });
+      expect(mgdRun1.status).toBe('ok');
+
+      const mgdConvertedSlug = deterministicSlug('Managed Converted Claim', mgdSource, '2026-09-13');
+      const mgdKeepSlug = deterministicSlug('Managed Keep Claim', mgdSource, '2026-09-13');
+      await disposePersistenceConsumer(engine);
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+      await importFromContent(engine, mgdConvertedSlug, [
+        '---',
+        'type: atom',
+        'title: Managed Converted Claim',
+        'atom_type: insight',
+        `source_slug: ${mgdSource}`,
+        'imported_from: markdown-greenfield',
+        'access: private',
+        'visibility: private',
+        'readable_by:',
+        `  - ${OWNER}`,
+        `speaker: ${OWNER}`,
+        '---',
+        '',
+        'Owner-curated managed converted body.',
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await importFromContent(engine, mgdSource, [
+        '---',
+        'type: note',
+        'title: Managed Recorded Ownership Origin',
+        'visibility: world',
+        '---',
+        '',
+        'Updated managed world note text that only yields Managed Keep Claim now. '.repeat(25),
+      ].join('\n'), { noEmbed: true, sourceId: SRC });
+      await setTrustTier(engine, SRC, mgdSource, 'operator_curated');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+      const mgdConvertedBefore = (await engine.readPageSnapshot(mgdConvertedSlug, { sourceId: SRC }))!;
+
+      const mgdPage2 = (await engine.getPage(mgdSource, { sourceId: SRC }))!;
+      const mgdRun2 = await runPhaseExtractAtoms(engine, {
+        _transcripts: [],
+        _pages: [{ slug: mgdSource, content: mgdPage2.compiled_truth, contentHash: mgdPage2.content_hash! }],
+        _chat: makeChat([
+          { title: 'Managed Keep Claim', atom_type: 'insight', body: 'Managed keep body 2.' },
+        ]),
+      });
+      expect(mgdRun2.status).toBe('ok');
+      const mgdConvertedAfter = await engine.readPageSnapshot(mgdConvertedSlug, { sourceId: SRC, includeDeleted: true });
+      expect(mgdConvertedAfter?.page.deleted_at).toBeNull();
+      expect(mgdConvertedAfter?.revision).toBe(mgdConvertedBefore.revision);
+      expect((await engine.getPage(mgdKeepSlug, { sourceId: SRC }))?.compiled_truth).toContain('Managed keep body 2.');
+    }), 120_000);
+
+    for (const managed of [false, true]) {
+      test(`${managed ? 'managed' : 'unmanaged'} transcript extraction refuses to revive or clone a user-deleted same-transcript atom`, () => withBrain(backend, async (engine, home) => {
+        const root = join(home, 'transcripts-root');
+        mkdirSync(root, { recursive: true });
+        const filePath = join(root, '2026-09-14-session.jsonl');
+        const transcriptBody1 = 'First synthetic session discussion with private details. '.repeat(25);
+        writeFileSync(filePath, transcriptBody1);
+        const title = 'User Deleted Transcript Claim';
+        if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+
+        const run1 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath, content: transcriptBody1, contentHash: createHash('sha256').update(transcriptBody1).digest('hex'), root: { path: root, label: 'sessions' } }],
+          _chat: makeChat([{ title, atom_type: 'insight', body: 'Initial transcript claim body.' }]),
+        });
+        expect(run1.status).toBe('ok');
+
+        const atoms1 = await engine.executeRaw<{ slug: string }>(
+          `SELECT slug FROM pages WHERE source_id = $1 AND type = 'atom' AND deleted_at IS NULL ORDER BY slug`, [SRC]);
+        expect(atoms1.length).toBe(1);
+        const legacySlug = atoms1[0]!.slug;
+
+        // User explicitly deletes the transcript atom (deleted_at set, NO retired_by).
+        await disposePersistenceConsumer(engine);
+        if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+        await engine.softDeletePage(legacySlug, { sourceId: SRC });
+        if (managed) await engine.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+
+        // Re-extract updated transcript emitting the same title -> must NOT silently clone/revive under a disambiguated slug.
+        const transcriptBody2 = 'Updated synthetic session discussion still mentioning the deleted claim. '.repeat(25);
+        writeFileSync(filePath, transcriptBody2);
+        const run2 = await runPhaseExtractAtoms(engine, {
+          sourceId: SRC,
+          _pages: [],
+          _transcripts: [{ filePath, content: transcriptBody2, contentHash: createHash('sha256').update(transcriptBody2).digest('hex'), root: { path: root, label: 'sessions' } }],
+          _chat: makeChat([{ title, atom_type: 'insight', body: 'Attempted revival of deleted transcript claim.' }]),
+        });
+        expect(run2.status).not.toBe('ok');
+
+        const liveAfter = await engine.executeRaw<{ slug: string }>(
+          `SELECT slug FROM pages WHERE source_id = $1 AND type = 'atom' AND deleted_at IS NULL ORDER BY slug`, [SRC]);
+        expect(liveAfter).toEqual([]);
+        const tombstone = await engine.readPageSnapshot(legacySlug, { sourceId: SRC, includeDeleted: true });
+        expect(tombstone?.page.deleted_at).not.toBeNull();
+        expect(tombstone?.page.frontmatter.retired_by).toBeUndefined();
+      }), 120_000);
+    }
   });
 }
