@@ -263,6 +263,59 @@ for (const kind of testBackends()) {
         await expect(resolveSourceWithTier(capRefusalProxy, null, neutralCwd)).rejects.toMatchObject({
           code: 'engine_capability_missing',
         });
+
+        // Operational DB errors (timeout, lock, permission, AbortError, StatementDeadlineError) must NOT fail open to sole_non_default.
+        for (const opErr of [
+          Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
+          Object.assign(new Error('could not obtain lock on relation "pages"'), { code: '55P03' }),
+          Object.assign(new Error('permission denied for table pages'), { code: '42501' }),
+          Object.assign(new Error('client went away'), { name: 'AbortError' }),
+          Object.assign(new Error('statement deadline exceeded'), { name: 'StatementDeadlineError' }),
+        ]) {
+          const failingProxy = new Proxy(engine, {
+            get(target, key) {
+              if (key === 'listSourceRoutingRows') {
+                return async () => { throw opErr; };
+              }
+              if (key === 'countSourcePages') {
+                return async () => { throw opErr; };
+              }
+              const value = Reflect.get(target, key, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+          await expect(resolveSourceWithTier(failingProxy, null, neutralCwd)).rejects.toBe(opErr);
+          // MCP stdio degrades fail-closed to seed_default when resolution rejects, keeping --source-guard active.
+          const mcpScope = await resolveMcpStdioSourceScope(failingProxy, neutralCwd);
+          expect(mcpScope.sourceId).toBe('default');
+          expect(mcpScope.tier).toBe('seed_default');
+          expect(await sourceGuardBlocksWrite(engine, mcpScope.tier)).toBe(true);
+        }
+
+        // Legacy missing-schema probe error still keeps pre-guard sole_non_default routing.
+        const missingPagesProxy = new Proxy(engine, {
+          get(target, key) {
+            if (key === 'listSourceRoutingRows') {
+              return async () => { throw new Error('column "archived" does not exist'); };
+            }
+            if (key === 'countSourcePages') {
+              return async () => { throw Object.assign(new Error('relation "pages" does not exist'), { code: '42P01' }); };
+            }
+            const value = Reflect.get(target, key, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        });
+        expect(await resolveSourceWithTier(missingPagesProxy, null, neutralCwd)).toMatchObject({
+          source_id: 'side',
+          tier: 'sole_non_default',
+        });
+
+        // After purging the tombstone, legacy fallback (countSourcePages === 0) routes back to sole_non_default.
+        await delete_page.handler(await bareContext(), { slug: 'notes/alpha-example', purge: true, force: true });
+        expect(await resolveSourceWithTier(legacyProxy, null, neutralCwd)).toMatchObject({
+          source_id: 'side',
+          tier: 'sole_non_default',
+        });
       });
     }, 60_000);
 
