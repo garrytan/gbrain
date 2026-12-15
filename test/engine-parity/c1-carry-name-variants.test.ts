@@ -36,10 +36,11 @@ async function withHome<T>(run: () => Promise<T>): Promise<T> {
 }
 
 interface ToolAnswer { error: string | null; body: Record<string, unknown> | null }
-async function call(engine: BrainEngine, name: string, params: Record<string, unknown>, remote = false): Promise<ToolAnswer> {
+async function call(engine: BrainEngine, name: string, params: Record<string, unknown>, remote = false, allow?: Allowance): Promise<ToolAnswer> {
   const auth = remote ? { token: 'parity', clientId: 'parity', clientName: 'parity', scopes: ['read'], sourceId: 'default' } as never : undefined;
   const result = await dispatchToolCall(engine, name, params, remote ? { remote: true, sourceId: 'default', auth } : { remote: false, sourceId: 'default' });
   const text = (result.content[0] as { text?: string } | undefined)?.text ?? '';
+  if (result.isError && allow?.on && text.includes('engine_capability_missing')) allow.raise();
   if (result.isError) return { error: /"(?:code|error)"\s*:\s*"([a-z_]+)"/.exec(text)?.[1] ?? text.slice(0, 160), body: null };
   try { return { error: null, body: JSON.parse(text) as Record<string, unknown> }; } catch { return { error: 'not_json', body: null }; }
 }
@@ -50,6 +51,40 @@ const nameView = (a: ToolAnswer) => {
   return { error: a.error, found: r?.found ?? null, slug: r?.slug ?? null, match: r?.match ?? null,
     suggestions: (r?.suggestions ?? []).map(x => x.slug), ambiguous: r?.ambiguous ?? false };
 };
+
+const VARIANT_CASE = 'entity resolves a name that has no page to its one name variant, for a local and a remote caller';
+const RETIRED_CASE = 'entity follows a retired name variant to the live page it names';
+const RANK_CASE = 'rank_entities lists title-prefixed person duplicates and names no private one to a remote caller';
+
+/**
+ * EMBER-c1-158 (2c-3): the one allowance in this file. On the Rust arm only, these three verb cases reach raw-SQL reads
+ * outside this row: the entity card's referrer read (mentions/referrers.ts, row 2c-2) and rank_entities' mention-pass
+ * preview (mentions/stale.ts and pass.ts). Each executeRaw refusal is recorded; the case must reach at least one, every
+ * one must be `engine_capability_missing` for capability `raw_sql` and member `executeRaw`, and then the first is
+ * re-raised so the harness counts the case as refused. Any other error, arm, case, code or capability stays strict.
+ * Remaining: all three (VARIANT and RETIRED go at 2c-2; RANK stays until the mention-pass reads are typed).
+ */
+const RUST_RAW_SQL_REFUSAL_ALLOWED = new Set<string>([VARIANT_CASE, RETIRED_CASE, RANK_CASE]);
+type Allowance = { engine: BrainEngine; on: boolean; raise(): never };
+
+/** The case's engine, recording executeRaw refusals for an allowed Rust case; raise() asserts and re-raises them. */
+function allowance(engine: BrainEngine, backend: string, caseName: string): Allowance {
+  const refused: Array<{ code?: string; reason?: string; detail?: string }> = [];
+  const on = backend === 'rust' && RUST_RAW_SQL_REFUSAL_ALLOWED.has(caseName);
+  const spied = !on ? engine : new Proxy(engine, { get(target, prop) {
+    const v = Reflect.get(target, prop) as unknown;
+    if (typeof v !== 'function') return v;
+    if (prop !== 'executeRaw') return (v as (...a: unknown[]) => unknown).bind(target);
+    return (...a: unknown[]) => (v as (...a: unknown[]) => Promise<unknown>).apply(target, a).catch((e: unknown) => { refused.push(e as never); throw e; });
+  } });
+  const raise = (): never => {
+    expect(refused.length).toBeGreaterThan(0);
+    const want = { code: 'engine_capability_missing', capability: 'raw_sql', member: 'executeRaw' };
+    expect(refused.map(e => ({ code: e.code, capability: e.reason, member: /member=(\S+)/.exec(e.detail ?? '')?.[1] }))).toEqual(refused.map(() => want));
+    throw refused[0];
+  };
+  return { engine: spied, on, raise };
+}
 
 const person = (engine: BrainEngine, slug: string, title: string, frontmatter: Record<string, unknown> = {}) =>
   engine.putPage(slug, { type: 'person' as never, title, compiled_truth: `${title} page.`, timeline: '', frontmatter }, { sourceId: 'default' });
@@ -99,33 +134,38 @@ describe('C1 carry: the name-variant reads', () => {
       return { local, world };
     }));
 
-  parityTest('entity resolves a name that has no page to its one name variant, for a local and a remote caller',
+  parityTest(VARIANT_CASE,
     { methods: ['listNameVariantCardCandidates'], timeout: 90_000 },
-    async (engine) => withHome(async () => {
+    async (engine, backend) => withHome(async () => {
+      const allow = allowance(engine, backend, VARIANT_CASE);
       await person(engine, 'people/example-zelda', 'Example Zelda');
       await engine.putPage('notes/zelda-meeting', { type: 'note' as never, title: 'Zelda meeting', compiled_truth: 'Met Zelda Example about the plan.', timeline: '' }, { sourceId: 'default' });
-      const local = nameView(await call(engine, 'entity', { names: ['Zelda Example'] }));
-      const world = nameView(await call(engine, 'entity', { names: ['Zelda Example'] }, true));
+      const local = nameView(await call(allow.engine, 'entity', { names: ['Zelda Example'] }, false, allow));
+      const world = nameView(await call(allow.engine, 'entity', { names: ['Zelda Example'] }, true, allow));
       const want = { error: null, found: true, slug: 'people/example-zelda', match: { kind: 'reordered', via: 'Zelda Example' }, suggestions: [], ambiguous: false };
       expect({ local, world }).toEqual({ local: want, world: want });
+      if (allow.on) allow.raise();
       return { local, world };
     }));
 
-  parityTest('entity follows a retired name variant to the live page it names',
+  parityTest(RETIRED_CASE,
     { methods: ['listNameVariantCardCandidates'], timeout: 90_000 },
-    async (engine) => withHome(async () => {
+    async (engine, backend) => withHome(async () => {
+      const allow = allowance(engine, backend, RETIRED_CASE);
       await person(engine, 'people/example-yara', 'Example Yara', { superseded_by: 'people/yq-current' });
       await person(engine, 'people/yq-current', 'Yq Current');
-      const local = nameView(await call(engine, 'entity', { names: ['Yara Example'] }));
-      const world = nameView(await call(engine, 'entity', { names: ['Yara Example'] }, true));
+      const local = nameView(await call(allow.engine, 'entity', { names: ['Yara Example'] }, false, allow));
+      const world = nameView(await call(allow.engine, 'entity', { names: ['Yara Example'] }, true, allow));
       const want = { error: null, found: true, slug: 'people/yq-current', match: { kind: 'reordered', via: 'Yara Example' }, suggestions: [], ambiguous: false };
       expect({ local, world }).toEqual({ local: want, world: want });
+      if (allow.on) allow.raise();
       return { local, world };
     }));
 
-  parityTest('rank_entities lists title-prefixed person duplicates and names no private one to a remote caller',
+  parityTest(RANK_CASE,
     { methods: ['listNameVariantCandidates', 'listVisibleNameVariantCandidates'], timeout: 90_000 },
-    async (engine) => withHome(async () => {
+    async (engine, backend) => withHome(async () => {
+      const allow = allowance(engine, backend, RANK_CASE);
       await person(engine, 'people/alice-zebraexample', 'Alice Zebraexample');
       await person(engine, 'people/senator-zebraexample', 'Senator Zebraexample');
       await person(engine, 'people/mayor-zebraexample', 'Mayor Zebraexample', { visibility: 'private' });
@@ -136,14 +176,15 @@ describe('C1 carry: the name-variant reads', () => {
       }
       const ranked = (a: ToolAnswer) => ({ error: a.error, entities: ((a.body?.entities ?? []) as Array<{ slug: string; inbound: number; possible_duplicates?: Array<{ slug: string }> }>)
         .map(e => ({ slug: e.slug, inbound: e.inbound, duplicates: (e.possible_duplicates ?? []).map(d => d.slug) })) });
-      const local = ranked(await call(engine, 'rank_entities', { types: ['person'] }));
-      const world = ranked(await call(engine, 'rank_entities', { types: ['person'] }, true));
+      const local = ranked(await call(allow.engine, 'rank_entities', { types: ['person'] }, false, allow));
+      const world = ranked(await call(allow.engine, 'rank_entities', { types: ['person'] }, true, allow));
       expect(local.error).toBeNull();
       expect(local.entities[0]).toEqual({ slug: 'people/alice-zebraexample', inbound: 3, duplicates: ['people/mayor-zebraexample', 'people/senator-zebraexample'] });
       expect(world).toEqual({ error: null, entities: [
         { slug: 'people/alice-zebraexample', inbound: 3, duplicates: ['people/senator-zebraexample'] },
         { slug: 'people/senator-zebraexample', inbound: 2, duplicates: ['people/alice-zebraexample'] },
       ] });
+      if (allow.on) allow.raise();
       return { local, world };
     }));
 
@@ -207,8 +248,10 @@ describe('C1 carry: the name-variant reads', () => {
     });
 });
 
-test('the Rust arm compares every case of this file and refuses none', () => {
+test('the Rust arm compares the other cases and stops exactly the allowed verb cases on their typed refusal', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/c1-carry-name-variants.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 6, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged })
+    .toEqual({ compared: 3, refused: RUST_RAW_SQL_REFUSAL_ALLOWED.size, diverged: 0 });
+  expect(RUST_RAW_SQL_REFUSAL_ALLOWED.size).toBe(3);
 });
