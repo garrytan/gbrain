@@ -10,7 +10,7 @@
 use crate::Result;
 use crate::env::{days_from_civil, days_in_month};
 use crate::error::{
-    DATETIME_FIELD_OVERFLOW, INVALID_BYTE_SEQUENCE, INVALID_DATETIME_FORMAT,
+    DATETIME_FIELD_OVERFLOW, INVALID_ARGUMENT, INVALID_BYTE_SEQUENCE, INVALID_DATETIME_FORMAT,
     INVALID_TIME_ZONE_DISPLACEMENT, StoreError, UNMODELED_INPUT,
 };
 
@@ -18,6 +18,20 @@ use crate::error::{
 const MIN_US: i128 = -210_866_803_200_000_000;
 /// The first instant past the range Postgres stores (294277-01-01 00:00:00), in microseconds since 1970-01-01.
 const END_US: i128 = 9_224_318_016_000_000_000;
+
+/// Postgres refuses text that holds a NUL byte (`22021`): the named check the typed members run on each text argument,
+/// as `{op}: {name} must not contain a NUL byte`.
+pub(crate) fn no_nul(op: &str, parts: &[(&str, &str)]) -> Result<()> {
+    for (name, text) in parts {
+        if text.contains('\0') {
+            return Err(StoreError::new(
+                INVALID_ARGUMENT,
+                format!("{op}: {name} must not contain a NUL byte"),
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Postgres refuses text that holds a NUL byte (SQLSTATE 22021) when it reads a text parameter.
 pub(crate) fn no_nul_pg(parts: &[&str]) -> Result<()> {
@@ -432,5 +446,22 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn the_named_nul_check_names_the_operation_and_the_argument() {
+        assert!(no_nul("readAdmissionSource", &[("sourceId", "default")]).is_ok());
+        let e = no_nul(
+            "readAdmissionSource",
+            &[("sourceId", "ok"), ("slug", "a\0b")],
+        )
+        .unwrap_err();
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            (
+                INVALID_ARGUMENT,
+                "readAdmissionSource: slug must not contain a NUL byte"
+            )
+        );
     }
 }

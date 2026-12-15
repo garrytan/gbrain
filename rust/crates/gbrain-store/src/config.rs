@@ -221,34 +221,22 @@ impl Store {
         Ok(out)
     }
 
-    /// `readJournalLimitRows()`: the `persistence.limits.*` and page body limit config rows by key,
-    /// then one row with key `None` whose value is the largest segmented page's `body_bytes` as text
-    /// (`None` when no segmented page has one). Mirrors `JOURNAL_LIMITS_SQL`; the store has no
-    /// size index that can be invalid, so its value is never `'unindexed'`.
-    pub fn read_journal_limit_rows(&self) -> Result<Vec<JournalLimitRow>> {
-        let read = self.read()?;
-        let mut rows = self.scan_config(&*read, JOURNAL_LIMITS_PREFIX, None)?;
+    /// The config rows of `readJournalLimitRows()` (page_body.rs): the `persistence.limits.*` and
+    /// page body limit config rows from `read`, sorted by key.
+    pub(crate) fn journal_limit_config_rows(
+        &self,
+        read: &dyn KvRead,
+    ) -> Result<Vec<(String, String)>> {
+        let mut rows = self.scan_config(read, JOURNAL_LIMITS_PREFIX, None)?;
         for key in JOURNAL_PAGE_KEYS {
-            let stored = read_config(&*read, key)?;
+            let stored = read_config(read, key)?;
             if let Some(value) = crate::access_flag::assumed_config(self.flag_assumed, key, stored)
             {
                 rows.push((key.to_string(), value));
             }
         }
         rows.sort();
-        let largest = crate::page_body::max_segmented_body_bytes(&*read)?;
-        let mut out: Vec<JournalLimitRow> = rows
-            .into_iter()
-            .map(|(key, value)| JournalLimitRow {
-                key: Some(key),
-                value: Some(value),
-            })
-            .collect();
-        out.push(JournalLimitRow {
-            key: None,
-            value: largest.map(|bytes| bytes.to_string()),
-        });
-        Ok(out)
+        Ok(rows)
     }
 
     /// `scan_config` with the member-access flag read as `'1'` when the open-time scan could not

@@ -759,12 +759,36 @@ pub(crate) fn truth_lead(read: &dyn KvRead, page_id: u64) -> Result<Option<Strin
 /// The largest `body_bytes` of any segmented page (soft-deleted ones included, as PGLite's
 /// `max(body_bytes) FROM pages WHERE body_storage = 'segmented'` counts them), or `None` when no
 /// segmented page holds a non-NULL size. The journal limits read takes it for the page recovery room.
-pub(crate) fn max_segmented_body_bytes(read: &dyn KvRead) -> Result<Option<i64>> {
+fn max_segmented_body_bytes(read: &dyn KvRead) -> Result<Option<i64>> {
     Ok(collect::<BodyState>(read, &kind_key(BODY))?
         .into_iter()
         .filter(|(_, state)| state.body_storage == "segmented")
         .filter_map(|(_, state)| state.body_bytes)
         .max())
+}
+
+impl Store {
+    /// `readJournalLimitRows()`: the `persistence.limits.*` and page body limit config rows by key,
+    /// then one row with key `None` whose value is the largest segmented page's `body_bytes` as text
+    /// (`None` when no segmented page has one), both from one snapshot. Mirrors `JOURNAL_LIMITS_SQL`;
+    /// the store has no size index that can be invalid, so its value is never `'unindexed'`.
+    pub fn read_journal_limit_rows(&self) -> Result<Vec<crate::config::JournalLimitRow>> {
+        let read = self.read()?;
+        let rows = self.journal_limit_config_rows(&*read)?;
+        let largest = max_segmented_body_bytes(&*read)?;
+        let mut out: Vec<crate::config::JournalLimitRow> = rows
+            .into_iter()
+            .map(|(key, value)| crate::config::JournalLimitRow {
+                key: Some(key),
+                value: Some(value),
+            })
+            .collect();
+        out.push(crate::config::JournalLimitRow {
+            key: None,
+            value: largest.map(|bytes| bytes.to_string()),
+        });
+        Ok(out)
+    }
 }
 
 /// The `body_bytes` of segmented page `page_id`: the size a flip published, `Some(0)` for a shell no flip has

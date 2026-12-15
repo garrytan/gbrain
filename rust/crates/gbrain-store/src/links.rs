@@ -193,17 +193,9 @@ pub struct PathOptions {
     pub page: Option<Value>,
 }
 
-/// Postgres refuses text that holds a NUL byte (`22021`).
+/// Postgres refuses text that holds a NUL byte (`22021`). The check lives in core (`pg_input::no_nul`).
 pub(crate) fn no_nul(op: &str, parts: &[(&str, &str)]) -> Result<()> {
-    for (name, text) in parts {
-        if text.contains('\0') {
-            return Err(StoreError::new(
-                INVALID_ARGUMENT,
-                format!("{op}: {name} must not contain a NUL byte"),
-            ));
-        }
-    }
-    Ok(())
+    crate::pg_input::no_nul(op, parts)
 }
 
 /// The keyset page of the path walks, which this engine does not serve.

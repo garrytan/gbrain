@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **682 module pairs** with
-**8,938 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,941 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,11 +104,11 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 384 | 6,457 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
-| Against the order, the importer is in `core` | 50 | 325 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
+| Allowed direction | 384 | 6,458 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Against the order, the importer is in `core` | 50 | 326 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 111 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
-| Against the order, other functions imported | 189 | 1,878 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
+| Against the order, other functions imported | 189 | 1,879 | The facade (the call moves up), or a hook trait in `core` that the higher crate implements and the facade registers. |
 | Against the order, tests only | 15 | 64 | The facade crate's tests, which see every domain. |
 
 Appendix A lists every pair with the crate it lands in.
@@ -329,7 +329,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `(root)` | `trust` | 3 | `trust::WriteTrust` | facade (wiring) |
 | `(root)` | `write_scope` | 2 | `write_scope::ScopeGuardWriter::new`, `write_scope::WriteScope` | facade (wiring) |
 | `(root)` | `write_trust` | 6 | `write_trust::WriteContextSlot`, `write_trust::WriteContextSlot::default`, `write_trust::stamp_context::open` | facade (wiring) |
-| `config` | `access_flag` | 3 | `access_flag::RESTRICTIONS_PRESENT_KEY`, `access_flag::assumed_config` | facade (wiring) |
+| `config` | `access_flag` | 4 | `access_flag::RESTRICTIONS_PRESENT_KEY`, `access_flag::assumed_config` | facade (wiring) |
 | `page_columns` | `trust` | 1 | `trust::page_columns` | facade (wiring) |
 
 ### core → links (2 module pairs, against the target order)
@@ -411,7 +411,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `sources` | `owner_only` | 8 | `owner_only::owner_only_config` | facade (call moves up) |
 | `sources` | `owner_only_marks` | 9 | `owner_only_marks::held`, `owner_only_marks::hold` | facade (call moves up) |
 | `sources` | `trust` | 2 | `trust::write_gate::remove_source_holds` | facade (call moves up) |
-| `write_misc` | `guest_sources` | 1 | `guest_sources::refuse_local_path_on_guest` | facade (call moves up) |
+| `write_misc` | `guest_sources` | 2 | `guest_sources::read_guest_row`, `guest_sources::refuse_local_path_on_guest` | facade (call moves up) |
 | `write_misc` | `owner_only` | 1 | `owner_only::owner_only_config` | facade (call moves up) |
 | `write_misc` | `owner_only_marks` | 1 | `owner_only_marks::hold` | facade (call moves up) |
 
@@ -1192,7 +1192,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `jobs` | `timeline_queries` | 94 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text`, `timeline_queries::timestamptz_text` | dep ops → facts |
 | `persistence` | `facts` | 29 |  | dep ops → facts |
 | `persistence` | `timeline` | 3 | `timeline::TimelineRecord` | dep ops → facts |
-| `persistence` | `timeline_queries` | 4 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text` | dep ops → facts |
+| `persistence` | `timeline_queries` | 5 | `timeline_queries::jsonb_field_text`, `timeline_queries::jsonb_text` | dep ops → facts |
 | `repair_attribution` | `facts` | 7 | `facts::read_fact`, `facts::source_rows`, `facts::store_fact_attribution` | dep ops → facts |
 | `repair_scans` | `facts` | 12 | `facts::PrivacyPolicy`, `facts::md5_hex`, `facts::privacy::page_guarded`, `facts::privacy::page_hidden_with`, +1 | dep ops → facts |
 | `repair_scans` | `timeline` | 3 | `timeline::TimelineRecord` | dep ops → facts |
