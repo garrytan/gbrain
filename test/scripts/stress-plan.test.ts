@@ -219,6 +219,55 @@ describe('shards', () => {
       expect(warm.unit.size).toBe(0);
     });
   });
+
+  test('a single slow file with 9 iterations splits across parallel shards with total iterations strictly equal to 9', () => {
+    const file = 'test/concurrent-facts-consistency.test.ts';
+    const shards = planShards([{ file, perIterationMs: 75_656 }], 9, 12 * 60_000, 1, {
+      maxIterationsPerChunk: 3,
+      minSplitFileMs: 3 * 60_000,
+    });
+    expect(shards).toHaveLength(3);
+    expect(shards.map(s => s.items.map(i => [i.first, i.count]))).toEqual([[[1, 3]], [[4, 3]], [[7, 3]]]);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(shards.every(s => s.estimateMs <= 12 * 60_000)).toBe(true);
+    const its = shards.flatMap(s => s.items).flatMap(i => Array.from({ length: i.count }, (_, k) => i.first + k)).sort((a, b) => a - b);
+    expect(its).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  test('split chunks of one file never repack onto the same shard even when their sum fits under budget', () => {
+    const file = 'test/concurrent-facts-consistency.test.ts';
+    const shards = planShards([{ file, perIterationMs: 50_000, maxIterations: 3 }], 9, 12 * 60_000);
+    expect(shards).toHaveLength(3);
+    expect(shards.every(s => s.items.length === 1 && s.items[0]!.count === 3)).toBe(true);
+    const its = shards.flatMap(s => s.items).flatMap(i => Array.from({ length: i.count }, (_, k) => i.first + k)).sort((a, b) => a - b);
+    expect(its).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  test('minSplitFileMs keeps fast files unsplit while splitting slow files across distinct shards', () => {
+    const shards = planShards(
+      [
+        { file: 'test/slow-db.test.ts', perIterationMs: 75_656 },
+        { file: 'test/fast-unit.test.ts', perIterationMs: 500 },
+      ],
+      10,
+      12 * 60_000,
+      1,
+      { maxIterationsPerChunk: 3, minSplitFileMs: 3 * 60_000 },
+    );
+    expect(shards).toHaveLength(4);
+    for (const shard of shards) {
+      const slowItems = shard.items.filter(i => i.file === 'test/slow-db.test.ts');
+      expect(slowItems.length).toBeLessThanOrEqual(1);
+      expect(slowItems.reduce((n, i) => n + i.count, 0)).toBeLessThanOrEqual(3);
+    }
+    const fastItems = shards.flatMap(s => s.items).filter(i => i.file === 'test/fast-unit.test.ts');
+    expect(fastItems).toHaveLength(1);
+    expect(fastItems[0]!.count).toBe(10);
+    for (const file of ['test/slow-db.test.ts', 'test/fast-unit.test.ts']) {
+      const its = shards.flatMap(s => s.items).filter(i => i.file === file).flatMap(i => Array.from({ length: i.count }, (_, k) => i.first + k)).sort((a, b) => a - b);
+      expect(its).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    }
+  });
 });
 
 

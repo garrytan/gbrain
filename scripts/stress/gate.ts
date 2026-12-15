@@ -36,6 +36,9 @@ import {
 const ROOT = resolve(import.meta.dir, '..', '..');
 export const GATE_SHARD_BUDGET_MS = 12 * 60_000;
 export const GATE_UNMEASURED_QUANTILE = 0.95;
+/** Cap per-shard iterations for slow PR stress files so stale master weights cannot push one shard past stress.yml's 35m cap. */
+export const GATE_MAX_CHUNK_ITERATIONS = 3;
+export const GATE_SPLIT_MIN_FILE_MS = 3 * 60_000;
 /** GitHub refuses a job matrix over 256 entries; past it the gate re-plans at the old 25-minute budget. */
 export const GATE_MAX_SHARDS = 256;
 export const GATE_FALLBACK_SHARD_BUDGET_MS = 25 * 60_000;
@@ -123,7 +126,15 @@ export function planGate(root: string, input: GatePlanInput, weights = loadWeigh
   files = withWrappers(root, files);
   const { stress, notStressed } = classify(root, files, weights, GATE_UNMEASURED_QUANTILE);
   let shards = planShards(stress, DEFAULT_ITERATIONS, GATE_SHARD_BUDGET_MS);
-  if (shards.length > GATE_MAX_SHARDS) shards = planShards(stress, DEFAULT_ITERATIONS, GATE_FALLBACK_SHARD_BUDGET_MS);
+  if (shards.length <= GATE_MAX_SHARDS) {
+    const split = planShards(stress, DEFAULT_ITERATIONS, GATE_SHARD_BUDGET_MS, 1, {
+      maxIterationsPerChunk: GATE_MAX_CHUNK_ITERATIONS,
+      minSplitFileMs: GATE_SPLIT_MIN_FILE_MS,
+    });
+    if (split.length <= GATE_MAX_SHARDS) shards = split;
+  } else {
+    shards = planShards(stress, DEFAULT_ITERATIONS, GATE_FALLBACK_SHARD_BUDGET_MS);
+  }
   if (shards.length > GATE_MAX_SHARDS) return { error: `the plan needs ${shards.length} shards of up to ${GATE_FALLBACK_SHARD_BUDGET_MS / 60_000} minutes, past GitHub's ${GATE_MAX_SHARDS}-job matrix limit. Next: split the PR so each part plans ${GATE_MAX_SHARDS} shards or fewer; this head's stress check stays red until then`,
     why: `GitHub refuses a matrix over ${GATE_MAX_SHARDS} jobs, and stressing only part of the changed files would let the rest land untested` };
   return {
@@ -386,9 +397,10 @@ export function buildReport(r: ReportInput): { summary: string; errors: string[]
   if (byFile.size) {
     lines.push(`### Failed (${byFile.size} file${byFile.size > 1 ? 's' : ''})`, '');
     for (const [file, fs] of byFile) {
-      const iterations = [...new Set(fs.map(f => f.iteration))].sort((a, b) => a - b);
+      const sorted = [...fs].sort((a, b) => a.iteration - b.iteration);
+      const iterations = [...new Set(sorted.map(f => f.iteration))];
       const planned = plan.files.find(p => p.file === file)?.iterations ?? DEFAULT_ITERATIONS;
-      const first = fs[0]!;
+      const first = sorted[0]!;
       const reproduce = reproduceLine({ file, iterations: planned, firstIteration: first.iteration, seed: first.seed - first.iteration + 1, postgres: plan.files.find(p => p.file === file)?.profile === 'postgres-arm' || file.startsWith('test/e2e/') });
       const headline = mode === 'gate'
         ? `failed ${iterations.length} of ${planned} iterations (first: iteration ${first.iteration}). A flaky touched file must be root-caused in this PR`
