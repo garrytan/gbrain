@@ -87,7 +87,7 @@ graph TD
 
 Today the store is one dense graph: every pair of domains imports in both directions. The
 allowlist (`rust/scripts/store-boundaries/allowlist.tsv`) records **680 module pairs** with
-**8,970 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
+**8,972 resolved import sites**. Counts of module pairs per domain pair (row imports column; **bold**
 means against the target order). Resolution now counts use-site references and glob bindings, so
 import-site totals differ from the old lexical count without a runtime dependency change:
 
@@ -104,7 +104,7 @@ import-site totals differ from the old lexical count without a runtime dependenc
 
 | Kind | Module pairs | Import sites | Lands in |
 |---|---:|---:|---|
-| Allowed direction | 382 | 6,473 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
+| Allowed direction | 382 | 6,475 | A crate dependency (`dep`), or a dev-dependency when only tests use it (`dev-dep`). |
 | Against the order, the importer is in `core` | 50 | 326 | The facade (wiring): `Store::open` and the hook lists are built where every domain is visible. |
 | Against the order, only types or constants imported | 18 | 103 | `core`: the type moves down so both sides can see it. |
 | Against the order, only pure Postgres-semantics helpers (and types) imported | 26 | 113 | `core`: the helper moves down (`cli_reads::pg_text`, `pg_jsonb`, `pg_case`, `timeline_queries::timestamptz_text`, `jsonb_field_text`, `dream::int4`, `jsonb_check`, `facts::like`). |
@@ -770,7 +770,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `chunk_queries` | `trust` | 6 | `trust::TrustPolicy`, `trust::TrustTier`, `trust::fingerprint::WithdrawalMatcher::load` | dep search → access |
 | `keyword` | `owner_only` | 5 | `owner_only::OwnerOnlyForm::Closed` | dev-dep search → access |
 | `keyword` | `trust` | 8 | `trust::TrustTier` | dep search → access |
-| `keyword` | `write_scope` | 2 (test) | `write_scope::WriteScope::default` | dev-dep search → access |
+| `keyword` | `write_scope` | 3 | `write_scope::WriteScope::default`, `write_scope::grant::keyword_upkeep_held` | dep search → access |
 | `vectors` | `trust` | 9 | `trust::TrustPolicy::parse`, `trust::TrustTier` | dep search → access |
 
 ### search → links (3 module pairs, against the target order)
@@ -994,7 +994,7 @@ in" says where the import goes after the split: `dep A → B` is a crate depende
 | `engine_migration` | `trust` | 2 | `trust::withdrawals::WITHDRAWAL` | dep sync → access |
 | `restore` | `guest_marks` | 1 (test) | `guest_marks::GuestMarkInsert` | dev-dep sync → access |
 | `restore` | `shared_skill_publication` | 1 | `shared_skill_publication::publication_activated` | dep sync → access |
-| `restore` | `write_scope` | 1 | `write_scope::grant::topology_change` | dep sync → access |
+| `restore` | `write_scope` | 2 | `write_scope::grant::keyword_upkeep_hold`, `write_scope::grant::topology_change` | dep sync → access |
 | `seed` | `access_flag` | 1 | `access_flag::SCAN_DONE` | dep sync → access |
 | `seed` | `guest_marks` | 3 | `guest_marks::MarkRecord`, `guest_marks::remove_mark`, `guest_marks::seed_mark` | dep sync → access |
 | `seed` | `guest_promotions` | 46 | `guest_promotions::Holder` | dep sync → access |
