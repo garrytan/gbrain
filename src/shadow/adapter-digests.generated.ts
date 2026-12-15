@@ -173,6 +173,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/fact-codec.ts", "3e136ccf73f301ed51dff1b6cac49c04933faf1f046b1a4a11e1d9ecbf771a75"],
 
+  ["store-members/fact-pool.ts", "cff7c3385dc52ff86518ea7781d79685645b5773c200f5ecca7bbb5fc2592299"],
+
   ["store-members/facts-cycle.ts", "18955dd38667a5233d96589c7e98358b51c9a139a2b86de7a0e692f01998962a"],
 
   ["store-members/facts-purge.ts", "2f410c7e7373b83cce31e987f799b3168ccb2ff7eff9e2e9cbdc12e84a43c122"],
@@ -181,7 +183,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-trust-reads.ts", "99f72736a1476b555dff3e4cce08f83f13bd5069e8bf4bd7f6f6b41310f3a91a"],
 
-  ["store-members/facts-trust.ts", "a6769ab3a30dc3a4e5b57b1c06c99313ca3f32a8be7ae562d2b0ede8433192d6"],
+  ["store-members/facts-trust.ts", "85fb8c9a9b6db8fc27263d195ac5c1cd2dad495cecde6b6af50409e88e58c268"],
 
   ["store-members/facts-write-path.ts", "45b7557546ad67014dc83f45f65fa4fd64378634c8081057ebcd1f796cf51808"],
 
@@ -369,7 +371,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/pg-integer.ts", "9149c94345e9162d55a4b49da0fdd3c2e92037a38c2216095c868e000cb60e2c"],
 
-  ["store-members/pool-pairs.ts", "2adad555639868d068e46f612fafe8d59d8252664c8b12d97deacba2bab77a9a"],
+  ["store-members/pool-pairs.ts", "3c69489ff63fa6ad4aa32e2a78c3e994bda2f9bcd17fd11ab52a40b1cf4b93ea"],
 
   ["store-members/private-provenance.ts", "bb0f90db42b130e353f6dfa5743a78e182721fa64438dc8f0742c21e8897d1bd"],
 

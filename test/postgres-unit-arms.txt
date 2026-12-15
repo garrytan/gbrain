@@ -282,6 +282,7 @@ test/engine-parity/c1-topology-recoveries.test.ts
 test/engine-parity/c1-true-up.test.ts
 test/engine-parity/c1-valid-time-advisory.test.ts
 test/engine-parity/c1-visibility-refusals.test.ts
+test/engine-parity/c1-world-fact-reads.test.ts
 test/engine-parity/c1-world-pool-reads.test.ts
 test/engine-parity/c1-writer-status.test.ts
 test/engine-parity/calibration-profiles.test.ts
