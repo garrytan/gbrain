@@ -262,7 +262,7 @@ export function settleChatCallUsd(
 ) {
   if (!knownChatUsage(usage)) {
     let partial = 0;
-    if (usage && priceFor(model, 'chat', overrides)) {
+    if (usage) {
       const floorInput = Math.max(reserved?.inputTokens ?? 0, measuredInputTokens(usage));
       const floorOutput = Math.max(reserved?.maxOutputTokens ?? 0, reportedOutputTokens(usage));
       const ceiling = chatCallUsd(model, { inputTokens: floorInput, outputTokens: floorOutput }, overrides).usd;

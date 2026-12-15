@@ -6,7 +6,7 @@ import {
   __setChatTransportForTests, __setGenerateTextTransportForTests, chat, configureGateway, resetGateway, type ChatResult,
 } from '../src/core/ai/gateway.ts';
 import { extractChatUsageFromError, knownChatUsage, measuredInputTokens, summarizeFailedCall } from '../src/core/budget/chat-usage.ts';
-import { chatCallUsd, dailyLedger, FENCE_REPAIR_LEDGER, settleChatCallUsd } from '../src/core/budget/daily-ledger.ts';
+import { chatCallUsd, dailyLedger, estimateChatCallUsd, FENCE_REPAIR_LEDGER, settleChatCallUsd } from '../src/core/budget/daily-ledger.ts';
 import { priceFor } from '../src/core/budget/reservation-cost.ts';
 import { callJudgment } from '../src/core/content-repair/llm.ts';
 import { judgmentParticipant } from '../src/core/content-repair/judgment.ts';
@@ -893,6 +893,35 @@ test('daily partial-usage settlement uses priceFor semantics for daily aliases, 
   expect(settleChatCallUsd('claude-cli:haiku', usage(0, 0), aliasShortFallback, undefined, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd).toBe(0);
   expect(settleChatCallUsd('claude-cli:haiku', { ...usage(0, 0), unknown_usage: true }, aliasShortFallback, undefined, { inputTokens: 95_000, maxOutputTokens: 4_096 }).usd)
     .toBeCloseTo(aliasShortFallback, 10);
+});
+
+test('daily partial-usage settlement keeps unpricedChatCeiling floor for unpriced models under default caps', () => {
+  const unpriced = 'litellm:custom-unpriced';
+  const est = estimateChatCallUsd({ model: unpriced, inputTokens: 1_000, maxOutputTokens: 2_048, capSource: 'default' });
+  expect(est.ok).toBe(true);
+  if (!est.ok) throw new Error('expected default cap to admit unpriced model at ceiling');
+  const fallbackUsd = est.quote.usd;
+  expect(fallbackUsd).toBeCloseTo(0.1124, 10);
+
+  // Partial 200k input with unknown_usage must commit >=$2.00 ceiling (200k in + 2048 reserved out = $2.1024), never $0.1124.
+  const partial200k = { ...usage(200_000, 0), unknown_usage: true };
+  const expected200k = chatCallUsd(unpriced, { inputTokens: 200_000, outputTokens: 2_048 }).usd;
+  expect(expected200k).toBeCloseTo(2.1024, 10);
+  expect(settleChatCallUsd(unpriced, partial200k, fallbackUsd, undefined, { inputTokens: 1_000, maxOutputTokens: 2_048 }).usd)
+    .toBeCloseTo(expected200k, 10);
+
+  // Partial output-only and cache-only unknown usage also retain unpricedChatCeiling bounds.
+  const partialOut = { ...usage(0, 20_000), unknown_usage: true };
+  expect(settleChatCallUsd(unpriced, partialOut, fallbackUsd, undefined, { inputTokens: 1_000, maxOutputTokens: 2_048 }).usd)
+    .toBeCloseTo(chatCallUsd(unpriced, { inputTokens: 1_000, outputTokens: 20_000 }).usd, 10);
+  const partialCache = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 200_000, cache_creation_tokens: 0, unknown_usage: true };
+  expect(settleChatCallUsd(unpriced, partialCache, fallbackUsd, undefined, { inputTokens: 1_000, maxOutputTokens: 2_048 }).usd)
+    .toBeCloseTo(expected200k, 10);
+
+  // True zero stays $0; unknown zero keeps fallback ceiling.
+  expect(settleChatCallUsd(unpriced, usage(0, 0), fallbackUsd, undefined, { inputTokens: 1_000, maxOutputTokens: 2_048 }).usd).toBe(0);
+  expect(settleChatCallUsd(unpriced, { ...usage(0, 0), unknown_usage: true }, fallbackUsd, undefined, { inputTokens: 1_000, maxOutputTokens: 2_048 }).usd)
+    .toBeCloseTo(fallbackUsd, 10);
 });
 
 test('takes-quality retains cycle-1 measured correction floor for identical cycle-2 correction without inflating base prompts', async () => {
