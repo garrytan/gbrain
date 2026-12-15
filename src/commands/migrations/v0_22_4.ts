@@ -28,6 +28,7 @@ import type { BrainEngine } from '../../core/engine.ts';
 import { loadConfig, gbrainPath } from '../../core/config.ts';
 import { connectMigrationEngine } from './run-engine.ts';
 import { scanBrainSources, type AuditReport } from '../../core/brain-writer.ts';
+import { RUST_FRESH_STEP_REASONS, rustFreshStepHeldHere } from './rust-fresh-skip.ts';
 
 /** Test-only injection point for the audit phase. When set, phaseBAudit uses
  *  this engine instead of loading config + creating a fresh one. Mirrors the
@@ -80,6 +81,11 @@ async function phaseBAudit(opts: OrchestratorOpts): Promise<{ phase: Orchestrato
       }
       const { engine, close } = await connectMigrationEngine(config);
       try {
+        // A new Rust brain: read the sources through the store's typed list, since the scan's raw-SQL read does not run there.
+        if (rustFreshStepHeldHere('0.22.4:audit') && (await engine.listLocalPathSources()).every(s => s.archived)) {
+          return { phase: { name: 'audit', status: 'skipped', reason: RUST_FRESH_STEP_REASONS['0.22.4:audit'],
+            detail: 'no_sources_registered (no source has a local path on this new Rust brain)' }, report: null };
+        }
         report = await scanBrainSources(engine);
       } finally {
         await close();

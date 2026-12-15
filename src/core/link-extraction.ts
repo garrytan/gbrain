@@ -20,7 +20,9 @@ import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBrea
 import { inSuppressedRange, roleTriggerText, rolePriorSuppressedRanges } from './machine-sections.ts';
 import { statedRelationTypes } from './line-grammar.ts';
 import { isValidSourceId } from './source-id.ts';
-import { parseQualifiedFrontmatterTarget, resolveQualifiedSlug } from './qualified-link-target.ts';
+import { resolveQualifiedSlug } from './qualified-link-target.ts';
+import { attachResolverBatch, bodyLookup, createLinkTargetMetadataLoader, frontmatterTargets, getResolverBatch,
+  hintedSlugCandidates, preloadBodyTargets, preloadFrontmatterTargets, rethrowInterruptedLinkRead } from './link-target-metadata.ts';
 import { isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
 import { isMaterializedMarkerLine } from './timeline-marker.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
@@ -29,7 +31,7 @@ export { EXACT_SLUG_SHAPE_RE, exactSlugCandidates } from './exact-slug-candidate
 import { SLUG_WORD_CHARS, SLUG_VARIATION_SELECTORS_RE } from './cjk.ts';
 import { foldNonDecomposingLatin } from './latin-fold.ts';
 import { normalizeSlug } from './utils.ts';
-import { followRetirement, isIdentityEntity, isRetiredPageFrontmatter, sameEntityName } from './entities/resolve.ts';
+import { isIdentityEntity, isRetiredPageFrontmatter, sameEntityName } from './entities/resolve.ts';
 // #3190: pack-aware link typing. link-inference imports only manifest-v1
 // (zod) + redos-guard (node:vm) — no cycle back into this module.
 import type { SchemaPackManifest } from './schema-pack/manifest-v1.ts';
@@ -889,7 +891,15 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   const typeFor = makeTypeFor(slug, content, pageType, opts, attendancePending, attendanceResolved);
 
   // 1. Markdown entity refs.
-  for (const [refPass, refs] of entityRefPasses(content).entries()) for (const ref of refs) {
+  const passRefs = entityRefPasses(content);
+  const batch = getResolverBatch(resolver);
+  const lookupFor = (ref: EntityRef, refPass: number) => {
+    if (!resolver.resolveBasenameMatches) return;
+    const href = refPass === 0 ? markdownHrefAt(content, ref.index ?? content.indexOf(ref.name)) : null;
+    return bodyLookup(ref, !!opts.globalBasename, href ? pageRelativeMarkdownSlugs(slug, href) : []);
+  };
+  const lookups = batch && await preloadBodyTargets(batch, passRefs, inWindow, lookupFor);
+  for (const [refPass, refs] of passRefs.entries()) for (const ref of refs) {
     pass = refPass;
     if (!inWindow(ref.index!)) continue;
     // #3190: same-directory markdown link — resolve against THIS page's
@@ -912,6 +922,12 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       }
       continue;
     }
+    const lookup = lookups ? lookups.get(ref) : lookupFor(ref, refPass);
+    const basenameMatches = async () => {
+      if (!lookup) return [];
+      return batch && lookup.filter ? batch.resolveBasenameMatchesFiltered(lookup.name, lookup.filter)
+        : resolver.resolveBasenameMatches!(lookup.name);
+    };
     // Issue #972: refs from the generic `[[bare-name]]` pass carry the
     // literal wikilink text, not a real page slug. When global_basename
     // mode is on AND the resolver implements basename lookup, resolve
@@ -975,20 +991,8 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
       // wikilinks still require the global_basename flag.
       // The EXACT raw literal is excluded — the direct typed candidate
       // above already covers it (#2576), so keeping it would double-emit.
-      let matches: string[] = [];
-      const slugified = ref.slug.includes('/') ? slugifyPath(ref.slug) : '';
-      if (resolver.resolveBasenameMatches && slugified.includes('/')) {
-        const tail = slugified.slice(slugified.lastIndexOf('/') + 1);
-        matches = (await resolver.resolveBasenameMatches(tail))
-          .filter(m => m !== ref.slug && (m === slugified || m.endsWith(`/${slugified}`)));
-      } else if (resolver.resolveBasenameMatches && opts.globalBasename) {
-        // #4062: exclude the root-exact slugified form — the direct typed
-        // candidate above already covers it (same rule the dir-qualified
-        // branch applies to its raw literal). Keeping it would double-emit.
-        matches = (await resolver.resolveBasenameMatches(ref.slug))
-          .filter(m => !bareDirect.has(m));
-      }
-      matches = matches.filter(matched => matched !== slug);
+      const matches = lookup ? (await basenameMatches()).filter(m => m !== slug &&
+        (lookup.filter ? m !== ref.slug && lookup.filter(m) : !bareDirect.has(m))) : [];
       const idx = ref.index ?? content.indexOf(ref.slug);
       const context = idx >= 0 ? excerpt(content, idx, 240) : ref.name;
       const targets = [...new Set([...bareDirect, ...matches])];
@@ -1034,11 +1038,9 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
     let targetSlug = normalizeSlug(resolveRelativeSlug(slug, ref));
     // #6983: a `.md` dir link resolves against this page's directory first,
     // like the FS walker; the root-relative slug stays the fallback.
-    const href = refPass === 0 && resolver.resolveBasenameMatches ? markdownHrefAt(content, idx) : null;
-    const pageRelative = href ? pageRelativeMarkdownSlugs(slug, href) : [];
-    if (pageRelative.length > 0) {
-      const existing = new Set(await resolver.resolveBasenameMatches!(ref.slug.slice(ref.slug.lastIndexOf('/') + 1)));
-      targetSlug = pageRelative.find(s => existing.has(s)) ?? targetSlug;
+    if (lookup?.pageRelative) {
+      const existing = new Set(await basenameMatches());
+      targetSlug = lookup.pageRelative.find(s => existing.has(s)) ?? targetSlug;
     }
     candidates.push({
       targetSlug,
@@ -1768,15 +1770,15 @@ export function makeResolver(
   async function ensureBasenameIndex(): Promise<Map<string, string[]>> {
     if (basenameIndex !== null) return basenameIndex;
     const idx = new Map<string, string[]>();
-    if (opts.basenameIndex) {
-      basenameIndex = await opts.basenameIndex().catch(() => idx);
-      return basenameIndex;
-    }
-    if (typeof engine.getAllSlugs !== 'function') {
-      basenameIndex = idx;
-      return idx;
-    }
     try {
+      if (opts.basenameIndex) {
+        basenameIndex = await opts.basenameIndex();
+        return basenameIndex;
+      }
+      if (typeof engine.getAllSlugs !== 'function') {
+        basenameIndex = idx;
+        return idx;
+      }
       // Issue #972 (codex [P1]): scope the basename index to the resolver's
       // source. getAllSlugs({sourceId}) keeps wikilink resolution from
       // spanning unrelated sources — a bare [[name]] must NOT resolve to a
@@ -1786,32 +1788,39 @@ export function makeResolver(
       // Issue #972 (codex [P2] DRY): one shared index builder for all surfaces.
       basenameIndex = buildBasenameIndex(all);
       return basenameIndex;
-    } catch {
-      // Index build failed — empty map → resolveBasenameMatches finds
-      // nothing, resolver continues as if the flag was off. Never throw.
+    } catch (error) {
+      rethrowInterruptedLinkRead(error);
     }
     basenameIndex = idx;
     return idx;
   }
 
-  const resolveLive = async (slug: string, page?: { source_id?: string; frontmatter?: Record<string, unknown> | null } | null): Promise<string | null> => {
-    if (page && !isRetiredPageFrontmatter(page.frontmatter)) return slug;
-    if (typeof engine.readRetirementHop !== 'function') return page ? null : slug;
-    return (await followRetirement(engine, opts.sourceId ?? page?.source_id ?? 'default', slug))?.slug ?? null;
-  };
-  const liveBasenameMatches = async (name: string): Promise<string[]> => {
-    if (!basenameMatches.has(name)) {
-      const live = new Set<string>();
-      for (const slug of queryBasenameIndex(await ensureBasenameIndex(), name)) {
-        const pg = typeof engine.getPage === 'function' ? await engine.getPage(slug, opts.sourceId ? { sourceId: opts.sourceId } : undefined) : null; // gbrain-allow-unscoped-getpage: read-only retirement check on basename matches
-        const target = await resolveLive(slug, pg); if (target) live.add(target);
-      }
-      basenameMatches.set(name, [...live]);
+  const loader = createLinkTargetMetadataLoader(engine, opts.mode === 'batch' ? 4096 : undefined);
+  const rawBasenameBuckets = new Map<string, string[]>();
+  const basenameCandidates = async (name: string) => {
+    let bucket = rawBasenameBuckets.get(name);
+    if (!bucket) {
+      bucket = queryBasenameIndex(await ensureBasenameIndex(), name);
+      rawBasenameBuckets.set(name, bucket);
     }
-    return [...basenameMatches.get(name)!];
+    return bucket;
+  };
+  const liveBasenameMatches = async (name: string, filter?: (slug: string) => boolean): Promise<string[]> => {
+    if (!filter && basenameMatches.has(name)) return [...basenameMatches.get(name)!];
+    const bucket = await basenameCandidates(name);
+    const candidates = filter ? bucket.filter(filter) : bucket;
+    if (opts.sourceId) await loader.preload(opts.sourceId, candidates);
+    const live = new Set<string>();
+    for (const slug of candidates) {
+      const pg = typeof engine.getPage === 'function' ? await loader.get(slug, opts.sourceId) : null;
+      const target = await loader.resolveLive(slug, pg, opts.sourceId);
+      if (target) live.add(target);
+    }
+    if (!filter) basenameMatches.set(name, [...live]);
+    return [...live];
   };
 
-  return {
+  const resolver: SlugResolver = {
     async resolveAttendance(name: string, dirHint?: string | string[]): Promise<string | null> {
       const sourceId = opts.sourceId ?? 'default';
       const parsed = parseAttendanceEntry(name);
@@ -1836,9 +1845,9 @@ export function makeResolver(
       attendanceCache.set(cacheKey, resolved);
       return resolved;
     },
-    resolveBasenameMatches: liveBasenameMatches,
+    resolveBasenameMatches: name => liveBasenameMatches(name),
     resolveQualified(targetSourceId: string, targetSlug: string): Promise<string | null> {
-      return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug);
+      return resolveQualifiedSlug(engine, cache, exactSlugCandidates, targetSourceId, targetSlug, loader.get);
     },
 
     async resolve(name: string, dirHint?: string | string[], resolveOpts?: ResolveOptions): Promise<string | null> {
@@ -1859,9 +1868,9 @@ export function makeResolver(
       for (const candidate of exactSlugCandidates(trimmed)) {
         // Same source scope as the basename index above (#972): a wikilink in
         // source A must not resolve to a same-slug page in source B.
-        const page = await engine.getPage(candidate, opts.sourceId ? { sourceId: opts.sourceId } : undefined); // gbrain-allow-unscoped-getpage: read-only wikilink resolution; unscoped-when-no-source is the documented single-source behavior
+        const page = await loader.get(candidate, opts.sourceId);
         if (page) {
-          const live = await resolveLive(candidate, page);
+          const live = await loader.resolveLive(candidate, page, opts.sourceId);
           if (live) { cache.set(cacheKey, live); return live; }
           continue;
         }
@@ -1869,8 +1878,8 @@ export function makeResolver(
         // against the old slug keep resolving to the page that moved.
         if (typeof engine.resolveSlugWithAlias === 'function') {
           const canonical = await engine.resolveSlugWithAlias(candidate, opts.sourceId ?? 'default');
-          const aliasPage = canonical !== candidate ? await engine.getPage(canonical, { sourceId: opts.sourceId ?? 'default' }) : null;
-          const live = aliasPage ? await resolveLive(canonical, aliasPage) : null;
+          const aliasPage = canonical !== candidate ? await loader.get(canonical, opts.sourceId ?? 'default') : null;
+          const live = aliasPage ? await loader.resolveLive(canonical, aliasPage, opts.sourceId) : null;
           if (live) { cache.set(cacheKey, live); return live; }
         }
       }
@@ -1880,15 +1889,10 @@ export function makeResolver(
       // while slugifySegment — the page-slug grammar sync mints — keeps them
       // (#3417), so a page synced from `Đức Example.md` lives at the unfolded
       // slug. Exact lookups only, so trying both can never false-positive.
-      const forms = new Set([normalizeBasename(trimmed), slugifySegment(trimmed)]);
-      for (const hint of hints) {
-        if (!hint) continue;
-        for (const form of forms) {
-          const candidate = `${hint}/${form}`;
-          const page = await engine.getPage(candidate, opts.sourceId ? { sourceId: opts.sourceId } : undefined); // gbrain-allow-unscoped-getpage: read-only wikilink resolution; unscoped-when-no-source is the documented single-source behavior
-          const live = page ? await resolveLive(candidate, page) : null;
-          if (live) { cache.set(cacheKey, live); return live; }
-        }
+      for (const candidate of hintedSlugCandidates(trimmed, hints, normalizeBasename)) {
+        const page = await loader.get(candidate, opts.sourceId);
+        const live = page ? await loader.resolveLive(candidate, page, opts.sourceId) : null;
+        if (live) { cache.set(cacheKey, live); return live; }
       }
 
       // Step 2.5 (#5749): with link_resolution.global_basename on, a unique
@@ -1915,9 +1919,9 @@ export function makeResolver(
       for (const hint of searchHints) {
         const match = await engine.findByTitleFuzzy(trimmed, hint, 0.55, opts.sourceId);
         if (!match) continue;
-        const page = await engine.getPage(match.slug, opts.sourceId ? { sourceId: opts.sourceId } : undefined); // gbrain-allow-unscoped-getpage: read-only confidence check on a candidate the fuzzy lookup just returned
+        const page = await loader.get(match.slug, opts.sourceId);
         if (page && (!isIdentityEntity(match.slug, page.type) || sameEntityName(trimmed, page.title, match.slug))) {
-          const live = await resolveLive(match.slug, page);
+          const live = await loader.resolveLive(match.slug, page, opts.sourceId);
           if (live) { cache.set(cacheKey, live); return live; }
         }
       }
@@ -1934,11 +1938,13 @@ export function makeResolver(
               ? results.find(r => hints.some(h => r.slug.startsWith(`${h}/`)))
               : results[0];
             if (top && (!isIdentityEntity(top.slug, top.type) || sameEntityName(trimmed, top.title, top.slug))) {
-              const topPage = typeof engine.getPage === 'function' ? await engine.getPage(top.slug, opts.sourceId ? { sourceId: opts.sourceId } : undefined) : null; // gbrain-allow-unscoped-getpage: read-only retirement check on a live-search candidate
-              const live = await resolveLive(top.slug, topPage); if (live) { cache.set(cacheKey, live); return live; }
+              const topPage = typeof engine.getPage === 'function' ? await loader.get(top.slug, opts.sourceId) : null;
+              const live = await loader.resolveLive(top.slug, topPage, opts.sourceId); if (live) { cache.set(cacheKey, live); return live; }
             }
           }
-        } catch { /* search errors are non-fatal; fall through to null */ }
+        } catch (error) {
+          rethrowInterruptedLinkRead(error);
+        }
       }
 
       // Null = unresolvable. Caller records for the unresolved report.
@@ -1946,6 +1952,11 @@ export function makeResolver(
       return null;
     },
   };
+  const sourceId = opts.sourceId;
+  if (sourceId) attachResolverBatch(resolver, { sourceId, basenameCandidates,
+    preloadSlugs: (slugs, targetSourceId = sourceId) => loader.preload(targetSourceId, slugs),
+    resolveBasenameMatchesFiltered: liveBasenameMatches });
+  return resolver;
 }
 
 // ─── Frontmatter extractor ──────────────────────────────────────
@@ -2036,107 +2047,62 @@ export async function extractFrontmatterLinks(
   const legacyMappings = FRONTMATTER_LINK_MAP.map(mapping => ({
     ...mapping, fields: mapping.fields.filter(field => !overriddenFields.has(field)),
   }));
-  const pageRetired = isRetiredPageFrontmatter(frontmatter);
-  const attendanceOrigin = !pageRetired && isAttendanceOriginPage({ type: pageType, slug, frontmatter });
-  for (const mapping of [...legacyMappings, ...packMappings]) {
-    const isCanonicalAttendanceMapping = mapping.type === 'attended' && mapping.direction === 'incoming';
-    if (pageRetired && mapping.type === 'attended') continue;
-    if (mapping.pageType && (isCanonicalAttendanceMapping ? !attendanceOrigin : mapping.pageType !== pageType)) continue;
-    for (const field of mapping.fields) {
-      const value = frontmatter[field];
-      if (value == null) continue;
-      const entries = Array.isArray(value) ? value : [value];
-
-      for (const entry of entries) {
-        let name: string | null = null;
-        let lookupValue: string | null = null;
-        let contextExtra = '';
-        if (typeof entry === 'string') {
-          name = entry;
-          lookupValue = entry;
-        } else if (entry && typeof entry === 'object') {
-          const obj = entry as Record<string, unknown>;
-          const nonEmpty = (v: unknown) => typeof v === 'string' && v.trim() ? v.trim() : null;
-          const slugPref = isCanonicalAttendanceMapping ? nonEmpty(obj.slug) : null;
-          const email = isCanonicalAttendanceMapping ? nonEmpty(obj.email) : null;
-          const n = nonEmpty(obj.name) ?? nonEmpty(obj.slug) ?? nonEmpty(obj.title);
-          if (n) {
-            name = n;
-            lookupValue = slugPref ?? (email && !n.includes('<') && !n.includes('@') ? `${n} <${email}>` : n);
-            const extras: string[] = [];
-            if (typeof obj.role === 'string') extras.push(obj.role);
-            if (typeof obj.title === 'string' && obj.title !== n) extras.push(obj.title);
-            if (extras.length > 0) contextExtra = ` (${extras.join(', ')})`;
-          } else if (email) {
-            name = email;
-            lookupValue = email;
-          }
-        }
-        if (!name || !lookupValue) continue;
-        const hasExplicitSlugField = Boolean(entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).slug === 'string' && String((entry as Record<string, unknown>).slug).trim());
-        const canonicalAttendance = isCanonicalAttendanceMapping;
-        const parsedAttendance = canonicalAttendance ? parseAttendanceEntry(lookupValue) : null;
-        if (parsedAttendance && !hasExplicitSlugField && (parsedAttendance.negative || parsedAttendance.generic)) continue;
-
-        const trimmedLookup = lookupValue.trim();
-        const linkTarget = unwrapWikilink(lookupValue);
-        const qualified = mapping.direction === 'outgoing' && trimmedLookup.startsWith('[[') && trimmedLookup.endsWith(']]')
-          ? parseQualifiedFrontmatterTarget(linkTarget)
-          : null;
-        const allowBasename = globalBasename && !parsedAttendance?.sourcePrefix;
-        let resolved: string | null = null;
-        if (qualified) {
-          resolved = resolver.resolveQualified
-            ? await resolver.resolveQualified(qualified.sourceId, qualified.slug)
-            : await resolver.resolve(linkTarget, mapping.dirHint);
-        } else {
-          resolved = await (canonicalAttendance && resolver.resolveAttendance
-            ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
-            : parsedAttendance?.sourcePrefix
-              ? Promise.resolve(null)
-              : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
-          if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
-            && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
-            const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
-            if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
-            const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;
-            if (matches.length === 1) resolved = matches[0];
-          }
-        }
-        if (!resolved) {
-          if (mapping.type === 'attended' && (hasExplicitSlugField || isExplicitAttendanceRef(lookupValue) || isExplicitAttendanceRef(name))) attendanceComplete = false;
-          unresolved.push({ field, name, ...(qualified ? { reason: 'missing_target' as const } : {}) });
-          continue;
-        }
-        const targetSourceId = qualified?.sourceId;
-        onResolvedTarget?.(resolved, targetSourceId);
-        const packTargetTypes = packMappings.includes(mapping) ? packFrontmatterTargetTypes(pack, mapping.type, pageType as string) : [];
-        const expectedTypes = canonicalAttendance ? ['person'] : packTargetTypes;
-        if (expectedTypes.length > 0 && (targetType || packTargetTypes.length > 0) && !expectedTypes.includes(targetType?.(resolved, targetSourceId) ?? '')) {
-          if (targetType?.(resolved, targetSourceId) === undefined && mapping.type === 'attended') attendanceComplete = false;
-          unresolved.push({ field, name, reason: 'target_type_mismatch' });
-          continue;
-        }
-
-        // Outgoing: page → resolved. Incoming: resolved → page.
-        const fromSlug = mapping.direction === 'outgoing' ? slug : resolved;
-        const toSlug   = mapping.direction === 'outgoing' ? resolved : slug;
-        // Context enrichment (review Finding 7): readable in backlink panels
-        // and search snippets instead of bare `frontmatter.key_people`.
-        const context = `frontmatter.${field}: ${name}${contextExtra}`;
-
-        candidates.push({
-          fromSlug,
-          targetSlug: toSlug,
-          ...(targetSourceId ? { targetSourceId } : {}),
-          linkType: mapping.type,
-          context,
-          linkSource: 'frontmatter',
-          originSlug: slug,       // the page whose frontmatter created this edge
-          originField: field,
-        });
+  const targets = frontmatterTargets(slug, pageType, frontmatter, [...legacyMappings, ...packMappings], globalBasename, unwrapWikilink);
+  const batch = getResolverBatch(resolver);
+  const entries = batch ? await preloadFrontmatterTargets(batch, targets, normalizeBasename) : targets;
+  for (const { mapping, field, name, lookupValue, contextExtra, hasExplicitSlugField,
+    canonicalAttendance, parsedAttendance, linkTarget, qualified, allowBasename } of entries) {
+    let resolved: string | null = null;
+    if (qualified) {
+      resolved = resolver.resolveQualified
+        ? await resolver.resolveQualified(qualified.sourceId, qualified.slug)
+        : await resolver.resolve(linkTarget, mapping.dirHint);
+    } else {
+      resolved = await (canonicalAttendance && resolver.resolveAttendance
+        ? resolver.resolveAttendance(linkTarget, mapping.dirHint)
+        : parsedAttendance?.sourcePrefix
+          ? Promise.resolve(null)
+          : resolver.resolve(linkTarget, mapping.dirHint, allowBasename ? { globalBasename: true, selfSlug: slug } : undefined));
+      if (!resolved && allowBasename && typeof resolver.resolveBasenameMatches === 'function'
+        && (!(canonicalAttendance && resolver.resolveAttendance) || (lookupValue.trim().startsWith('[[') && !linkTarget.includes('/')))) {
+        const rawMatches = (await resolver.resolveBasenameMatches(linkTarget)).filter((s) => s !== slug);
+        if (canonicalAttendance && !targetType && onResolvedTarget) for (const m of rawMatches) onResolvedTarget(m);
+        const matches = canonicalAttendance && targetType ? rawMatches.filter(s => targetType(s) === 'person') : rawMatches;
+        if (matches.length === 1) resolved = matches[0];
       }
     }
+    if (!resolved) {
+      if (mapping.type === 'attended' && (hasExplicitSlugField || isExplicitAttendanceRef(lookupValue) || isExplicitAttendanceRef(name))) attendanceComplete = false;
+      unresolved.push({ field, name, ...(qualified ? { reason: 'missing_target' as const } : {}) });
+      continue;
+    }
+    const targetSourceId = qualified?.sourceId;
+    onResolvedTarget?.(resolved, targetSourceId);
+    const packTargetTypes = packMappings.includes(mapping) ? packFrontmatterTargetTypes(pack, mapping.type, pageType as string) : [];
+    const expectedTypes = canonicalAttendance ? ['person'] : packTargetTypes;
+    if (expectedTypes.length > 0 && (targetType || packTargetTypes.length > 0) && !expectedTypes.includes(targetType?.(resolved, targetSourceId) ?? '')) {
+      if (targetType?.(resolved, targetSourceId) === undefined && mapping.type === 'attended') attendanceComplete = false;
+      unresolved.push({ field, name, reason: 'target_type_mismatch' });
+      continue;
+    }
+
+    // Outgoing: page → resolved. Incoming: resolved → page.
+    const fromSlug = mapping.direction === 'outgoing' ? slug : resolved;
+    const toSlug   = mapping.direction === 'outgoing' ? resolved : slug;
+    // Context enrichment (review Finding 7): readable in backlink panels
+    // and search snippets instead of bare `frontmatter.key_people`.
+    const context = `frontmatter.${field}: ${name}${contextExtra}`;
+
+    candidates.push({
+      fromSlug,
+      targetSlug: toSlug,
+      ...(targetSourceId ? { targetSourceId } : {}),
+      linkType: mapping.type,
+      context,
+      linkSource: 'frontmatter',
+      originSlug: slug,       // the page whose frontmatter created this edge
+      originField: field,
+    });
   }
 
   return { candidates, unresolved, attendanceComplete };

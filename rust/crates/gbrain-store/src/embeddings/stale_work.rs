@@ -337,9 +337,12 @@ impl Store {
     /// With `all` the chunkless sum is not read and answers 0. `wrapper_pages` lists, for each live page with a
     /// contextual-retrieval mode and at least one counted chunk that is not `fenced_code`, `{ title, mode, wrappable }`
     /// (the number of such chunks), so the caller can add the context wrapper those chunks are embedded with.
+    /// `chunks` counts the chunks summed; `chunkless_pages` counts the chunkless pages (`COUNT(*)`, so a page whose
+    /// sum is NULL counts too), 0 with `all`.
     pub fn sum_embed_backfill_chars(&self, source_id: Option<&str>, all: bool) -> Result<Value> {
         let read = self.read()?;
         let (mut chunk_chars, mut chunkless_chars) = (0u64, 0u64);
+        let (mut chunks, mut chunkless_pages) = (0u64, 0u64);
         let mut wrapper_pages: Vec<Value> = Vec::new();
         for ctx in page_contexts(&*read)? {
             if ctx.page.deleted_at_us.is_some()
@@ -351,6 +354,7 @@ impl Store {
             chunk_chars += counted()
                 .map(|c| c.chunk_text.chars().count() as u64)
                 .sum::<u64>();
+            chunks += counted().count() as u64;
             let wrappable = counted()
                 .filter(|c| c.chunk_source != "fenced_code")
                 .count();
@@ -362,6 +366,9 @@ impl Store {
                     "mode": mode,
                     "wrappable": wrappable,
                 }));
+            }
+            if !all && ctx.chunks.is_empty() {
+                chunkless_pages += 1;
             }
             if !all
                 && ctx.chunks.is_empty()
@@ -375,7 +382,9 @@ impl Store {
         }
         Ok(json!({
             "chunk_chars": chunk_chars,
+            "chunks": chunks,
             "chunkless_chars": chunkless_chars,
+            "chunkless_pages": chunkless_pages,
             "wrapper_pages": wrapper_pages,
         }))
     }

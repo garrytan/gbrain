@@ -21,7 +21,7 @@ async function gbrain(home: string, args: string[]): Promise<{ code: number; out
 }
 const config = (home: string) => JSON.parse(readFileSync(join(home, '.gbrain/config.json'), 'utf8'));
 
-// INIT-CONFIG (Astra 6.3 p9): forced Rust init builds a fresh config object and saveConfig renames it over the old file.
+// INIT-CONFIG (audit p9): forced Rust init builds a fresh config object and saveConfig renames it over the old file.
 function seedConfig(home: string): void {
   const dir = join(home, '.gbrain');
   Bun.spawnSync(['mkdir', '-p', dir]);

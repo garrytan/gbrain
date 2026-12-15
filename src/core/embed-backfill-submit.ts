@@ -23,12 +23,10 @@
  * D19 layered defenses (composed here):
  *   1. Worker-surface gate. PGLite has no persistent worker, so it refuses
  *      instead of accepting a job that cannot drain after submission returns.
- *   2. Per-source cooldown (default 10min). Refuses submission if the most
- *      recent embed-backfill for this source finished or is still active
- *      inside the window.
+ *   2. Per-source cooldown (default 10min). Refuses submission while any
+ *      job is pending or a job finished inside the window.
  *   3. Per-source 24h rolling spend cap (default $25). Computed from the
- *      embed-backfill-tagged rows in the budget audit JSONL. Refuses
- *      submission when spend has hit the cap.
+ *      settled spend, reservations and interrupted attempts in minion_jobs.
  *
  *   4. Stall cap (#6803). Backs off, then refuses, while the source's last
  *      backfills failed identically with nothing embedded and its blockers
@@ -41,6 +39,8 @@
  * Returns a tagged-union status so callers can render the right user signal
  * (`gbrain sources status`, webhook response body, sync completion banner).
  */
+import { DEFAULT_JOB_CAP_USD, EMBED_BACKFILL_ADVISORY_LOCK_SQL, minFiniteUsd, readEmbedBackfill24hLedger, readEmbedBackfillJobCap, type EmbedBackfill24hLedger } from './embed-backfill-spend.ts';
+import { admitJob } from './engine-sql/jobs.ts';
 import type { BrainEngine } from './engine.ts';
 import { cliRenderContext, noticeBlock, renderNotice, type Notice, type RenderedNotice } from './agent-output.ts';
 import { getCompanyBrainProfile } from './company-brain/profile.ts';
@@ -64,7 +64,7 @@ export type SubmitEmbedBackfillResult =
   | { status: 'submitted'; jobId: number; spendCapBypassed: true; spend24hUsd: number }
   | { status: 'cooldown'; reason: 'active_or_waiting'; cooldownRemainingSeconds: null }
   | { status: 'cooldown'; reason: 'recently_finished'; cooldownRemainingSeconds: number }
-  | { status: 'spend_capped'; spend24hUsd: number; spendCapUsd: number }
+  | (EmbedBackfill24hLedger & { status: 'spend_capped'; spend24hUsd: number; spendCapUsd: number; remainingUsd: number; jobStarted: false; inspectCommand: string })
   /** #6803: the last EMBED_BACKFILL_STALL_LIMIT backfills failed identically with nothing embedded, and nothing has changed since. */
   | { status: 'stalled'; failures: number; remaining: number; blocked: number; lastFailedAt: string }
   | { status: 'no_worker_surface'; engineKind: 'pglite' | 'rust' | 'unknown' }
@@ -90,45 +90,6 @@ export interface SubmitEmbedBackfillOpts {
   postureOverride?: SpendPosture;
 }
 
-/**
- * Default 24h-spend aggregator. Reads completed embed-backfill rows in
- * `minion_jobs` and sums their token usage × known-price proxy. We
- * deliberately do NOT read the budget-tracker audit JSONL — the file
- * lives on the worker's local disk and may not be present on the
- * machine submitting the job (e.g. a remote MCP serve-http process).
- *
- * The minion_jobs.tokens_input/output columns ARE populated by the
- * subagent flow but NOT by the embed flow (gateway.embed doesn't go
- * through the chat-completion roll-up). For v0.40 we use a job-COUNT
- * proxy capped at the daily limit: 1 job ≈ default-cap-share. Accepts
- * imprecision in exchange for cross-process visibility.
- *
- * A precise rolling-spend tracker is filed as a v0.41 TODO.
- */
-async function defaultSpend24hForSource(
-  engine: BrainEngine,
-  sourceId: string,
-): Promise<number> {
-  // Conservative proxy: count jobs that completed (or are running) in the
-  // 24h window. Each is treated as worth `DEFAULT_SPEND_CAP_USD / 25` ($1)
-  // toward the cap — i.e. 25 jobs in 24h saturate the default cap.
-  const rows = await engine.executeRaw<{ n: number }>(
-    `SELECT COUNT(*)::int AS n
-       FROM minion_jobs
-      WHERE name = 'embed-backfill'
-        AND data->>'sourceId' = $1
-        AND status IN ('active', 'completed')
-        AND created_at > NOW() - INTERVAL '24 hours'`,
-    [sourceId],
-  );
-  const jobCount = rows[0]?.n ?? 0;
-  return jobCount * 1; // $1 / job placeholder; configurable in a later wave.
-}
-
-/**
- * Look up an integer-valued config key with sane defaults.
- * Returns `def` on missing / NaN / non-positive.
- */
 async function readIntConfig(
   engine: BrainEngine,
   key: string,
@@ -191,6 +152,42 @@ export async function submitEmbedBackfill(
     { docs: 'docs/guides/company-brain-ingestion.md#what-stays-opt-in',
       fix: readFix(`Shows source ${sourceId}'s profile and import state, read-only.`, { argv: ['gbrain', 'sources', 'status', sourceId, '--json'] }) });
 
+  const queue = new MinionQueue(engine);
+  let bypassed: number | undefined;
+  try {
+    const idempotencyKey = `embed-backfill:${sourceId}:${bucketize(opts.nowMs ?? Date.now(), 5 * 60_000)}`;
+    const job = await queue.add('embed-backfill', { sourceId, batchSize: 500, reason: opts.reason }, {
+      priority: opts.priority ?? 5,
+      idempotency_key: idempotencyKey,
+      maxWaiting: 1,
+    }, {
+      admitInTransaction: (db, spec, policy) => db.transaction(async tx => {
+        await tx.executeRaw(EMBED_BACKFILL_ADVISORY_LOCK_SQL, [sourceId]);
+        const gate = await checkBackfillAdmission(tx, sourceId, opts);
+        if (gate.status !== 'allowed') throw new BackfillSkipped(gate);
+        bypassed = gate.bypassed;
+        if (gate.cap !== undefined) {
+          spec.insert.data = { ...(spec.insert.data as object), maxCostUsd: gate.cap, reservedBudgetUsd: gate.cap };
+        }
+        return admitJob(tx, spec, policy);
+      }),
+    });
+    return bypassed !== undefined
+      ? { status: 'submitted', jobId: job.id, spendCapBypassed: true, spend24hUsd: bypassed }
+      : { status: 'submitted', jobId: job.id, spendCapBypassed: false };
+  } catch (error) {
+    if (error instanceof BackfillSkipped) return error.result;
+    throw error;
+  }
+}
+
+class BackfillSkipped extends Error {
+  constructor(readonly result: SubmitEmbedBackfillResult) { super(result.status); }
+}
+
+async function checkBackfillAdmission(engine: BrainEngine, sourceId: string, opts: SubmitEmbedBackfillOpts): Promise<
+  SubmitEmbedBackfillResult | { status: 'allowed'; cap?: number; bypassed?: number }
+> {
   const now = opts.nowMs ?? Date.now();
   const cooldownMin =
     opts.cooldownMinOverride ??
@@ -206,24 +203,12 @@ export async function submitEmbedBackfill(
   // Block re-submission if (a) an embed-backfill is currently active for this
   // source, OR (b) the most-recent embed-backfill finished within the
   // cooldown window.
-  const lastJob = await engine.executeRaw<{
-    finished_at: Date | null;
-    status: string;
-  }>(
-    `SELECT finished_at, status
-       FROM minion_jobs
-      WHERE name = 'embed-backfill'
-        AND data->>'sourceId' = $1
-      ORDER BY id DESC LIMIT 1`,
-    [sourceId],
-  );
-
+  const lastJob = await engine.executeRaw<{ finished_at: Date | null; pending: boolean }>(
+    `SELECT MAX(finished_at) AS finished_at,
+            bool_or(status IN ('waiting','active','delayed','paused','waiting-children')) AS pending
+       FROM minion_jobs WHERE name = 'embed-backfill' AND data->>'sourceId' = $1`, [sourceId]);
   if (lastJob[0]) {
-    if (lastJob[0].status === 'active' || lastJob[0].status === 'waiting' || lastJob[0].status === 'delayed') {
-      // Active or waiting has no truthful retry countdown; keep the payload
-      // required and explicit instead of omitting a branch-dependent field.
-      return { status: 'cooldown', reason: 'active_or_waiting', cooldownRemainingSeconds: null };
-    }
+    if (lastJob[0].pending) return { status: 'cooldown', reason: 'active_or_waiting', cooldownRemainingSeconds: null };
     if (lastJob[0].finished_at) {
       const finishedMs = new Date(lastJob[0].finished_at).getTime();
       const ageMs = now - finishedMs;
@@ -256,37 +241,18 @@ export async function submitEmbedBackfill(
     }
   }
 
-  // ── 24h rolling spend cap ─────────────────────────────────────
-  // v0.42.42.0 (#2139): `spend.posture=tokenmax` waves past the cap (the
-  // operator declared cost isn't the constraint). The per-job BudgetTracker
-  // still ledgers the spend — posture removes the ceiling, not the accounting.
-  // An `off`/`unlimited` cap (Infinity) is likewise never tripped.
-  const spend24hFn = opts.spend24hFn ?? defaultSpend24hForSource;
-  const spend24h = await spend24hFn(engine, sourceId);
-  const spendCapBypassed = posture === 'tokenmax' && spend24h >= spendCap;
-  if (spend24h >= spendCap && !spendCapBypassed) {
-    return {
-      status: 'spend_capped',
-      spend24hUsd: spend24h,
-      spendCapUsd: spendCap,
-    };
+  const jobCap = await readEmbedBackfillJobCap(engine);
+  const settled = await opts.spend24hFn?.(engine, sourceId);
+  const ledger = settled === undefined
+    ? await readEmbedBackfill24hLedger(engine, sourceId, { nowMs: now, defaultJobCapUsd: minFiniteUsd(jobCap) ?? DEFAULT_JOB_CAP_USD })
+    : { settled24hUsd: settled, reservedUsd: 0, unknownCostUsd: 0, unknownCostJobs: 0, totalAccountedUsd: settled, nextRecheckAt: null };
+  const spent = ledger.totalAccountedUsd;
+  if (posture === 'tokenmax') return { status: 'allowed', bypassed: spent >= spendCap ? spent : undefined };
+  if (Number.isFinite(spendCap) && spent >= spendCap) {
+    return { ...ledger, status: 'spend_capped', spend24hUsd: spent, spendCapUsd: spendCap, remainingUsd: 0,
+      jobStarted: false, inspectCommand: `gbrain jobs list --finished-since ${new Date(now - 86_400_000).toISOString()} --name embed-backfill --json` };
   }
-
-  // ── Submission ────────────────────────────────────────────────
-  const queue = new MinionQueue(engine);
-  const job = await queue.add(
-    'embed-backfill',
-    { sourceId, batchSize: 500, reason: opts.reason },
-    {
-      priority: opts.priority ?? 5,
-      idempotency_key: `embed-backfill:${sourceId}:${bucketize(now, 5 * 60_000)}`,
-      maxWaiting: 1,
-    },
-  );
-
-  return spendCapBypassed
-    ? { status: 'submitted', jobId: job.id, spendCapBypassed: true, spend24hUsd: spend24h }
-    : { status: 'submitted', jobId: job.id, spendCapBypassed: false };
+  return { status: 'allowed', cap: minFiniteUsd(jobCap, Math.max(0, spendCap - spent)) };
 }
 
 /** Round timestamp down to the nearest `bucketMs` boundary. */

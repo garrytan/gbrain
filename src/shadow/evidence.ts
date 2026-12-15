@@ -40,7 +40,8 @@ export const MIN_SUCCESSFUL_PER_OP = 100;
  * while a SQL brain orders it by the database collation (rust/README.md "Named limits"), with its sort keys.
  */
 export const KNOWN_COLLATION_ORDER_REPORT = 'Known Rust byte-order differences on non-C sources: scanUnfencedFactRows (entity_slug NULLS FIRST, id); '
-  + 'listPagesTitledIn (source_id, slug; LIMIT 50); listPoolUnbackedKeys (source_id, entity_slug; LIMIT); readHeldCoverageRows (source id).';
+  + 'listPagesTitledIn (source_id, slug; LIMIT 50); listPoolUnbackedKeys (source_id, entity_slug; LIMIT); readHeldCoverageRows (source id); '
+  + 'resolveAliases (alias_norm, source_id, rank, slug).';
 /** Static report context: the one place a Rust brain prints the same rows with another key order (rust/README.md "Named limits"). */
 export const KNOWN_KEY_ORDER_REPORT = 'Known Rust key-order difference (same rows, other key order): timeline --json prints the fresh-brain column order; '
   + 'a SQL brain created before v121 lists event_page_id where its table puts it.';

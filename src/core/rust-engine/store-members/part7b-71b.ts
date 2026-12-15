@@ -5,9 +5,9 @@ import { privateFactFilterForCaller, privatePagesFilterFragment, remoteReadFloor
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { withDates } from '../store-codec.ts';
 import { FACTS_FENCE_BEGIN } from '../../facts-fence.ts';
-import { checkPgIntegers } from './pg-integer.ts';
+import { checkPgIntegerList } from './pg-integer.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { refuseUnmodelledLineage, storePageTextPolicy, storePagePolicy, storePrivacyPolicy } from './private-provenance.ts';
+import { refuseSeededFolderRules, refuseUnmodelledLineage, storePageTextPolicy, storePagePolicy, storePrivacyPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof Part7b71bMembers> = Part7b71bMembers[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
@@ -55,9 +55,14 @@ export const listFencedFactsOfMissingPages: Member<'listFencedFactsOfMissingPage
 /** The store matches the fence marker as plain text, as the SQL's `LIKE '%marker%'` does. */
 export const listFactsReconcileBacklog: Member<'listFactsReconcileBacklog'> = brain =>
   call('listFactsReconcileBacklog', undefined, () => brain.listFactsReconcileBacklog({ marker: FACTS_FENCE_BEGIN }));
-/** The entity travels as the page args' `slug`. */
-export const readHeldAccessState: Member<'readHeldAccessState'> = (brain, sourceId, entity) =>
-  call('readHeldAccessState', sourceId, () => brain.readHeldAccessState({ sourceId, slug: entity }));
+/**
+ * The entity travels as the page args' `slug`. `restricted` judges folder rules, which a seeded copy does not hold: it
+ * refuses, as isFolderRestricted does.
+ */
+export const readHeldAccessState: Member<'readHeldAccessState'> = async (brain, sourceId, entity) => {
+  await refuseSeededFolderRules(brain, 'readHeldAccessState');
+  return call('readHeldAccessState', sourceId, () => brain.readHeldAccessState({ sourceId, slug: entity }));
+};
 export const listHeldMoveRows: Member<'listHeldMoveRows'> = async (brain, sourceId) =>
   dated(await call('listHeldMoveRows', sourceId, () => brain.listHeldMoveRows({ sourceId })), FENCE_DATES);
 export const listStruckHeldRows: Member<'listStruckHeldRows'> = (brain, sourceId) => call('listStruckHeldRows', sourceId, () => brain.listStruckHeldRows({ sourceId }));
@@ -123,7 +128,7 @@ export const listExistingPageFacts: Member<'listExistingPageFacts'> = async (bra
   dated(await call('listExistingPageFacts', sourceId, () => brain.listFactsForPage({ sourceId, slug })), EXISTING_FACT_DATES);
 /** `id = ANY($1::int[])`: an element that is not an int4 is the cast's 22P02 or 22003 with its message, before any read. */
 export const listPageDateFields: Member<'listPageDateFields'> = async (brain, ids) => {
-  checkPgIntegers('int4', ...ids);
+  checkPgIntegerList('int4', ids);
   return call('listPageDateFields', undefined, () => brain.readPageDateFieldsByIds([...ids]));
 };
 /** The page read scope the store applies for `pageReadFilter(.., live = true)`: its sources (the list wins over the single id), the privacy policy, the trust floor and flag suppression. */

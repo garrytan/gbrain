@@ -12,7 +12,7 @@ import { storeCall, type StoreMember } from './common.ts';
 import { checkPgIntegers } from './pg-integer.ts';
 import { withDates } from '../store-codec.ts';
 import { checkedRepairFilter } from '../../engine-sql/generation-repair.ts';
-import { storePageTextPolicy } from './private-provenance.ts';
+import { refuseUnmodelledLineage, storePageTextPolicy } from './private-provenance.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -57,6 +57,8 @@ export const listLivePersonTitles: Member<'listLivePersonTitles'> = async (brain
 export const listLiveEntityPages: Member<'listLiveEntityPages'> = async (brain, sourceId, slugs) => {
   if (!slugs.length) return [];
   const policy = storePageTextPolicy('listLiveEntityPages', () => withoutCallerAccess(() => privatePagesFilterFragment('p')));
+  // `world_readable` judges folder rules and owner-only lineage: a seeded copy or a closed mark refuses, as readPageWorldVisible does.
+  await refuseUnmodelledLineage(brain, 'listLiveEntityPages', policy);
   return call('listLiveEntityPages', () => brain.listLiveEntityPages({ sourceId, slugs: [...slugs], policy }), { sourceId });
 };
 export const listCaptureDuplicateCandidates: Member<'listCaptureDuplicateCandidates'> = async (brain, opts) => {

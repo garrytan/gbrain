@@ -6,6 +6,7 @@ mod common;
 
 use common::{TempDir, open};
 use gbrain_store::Store;
+use gbrain_store::error::StoreError;
 use gbrain_store::pages::{CreateVersionOptions, PageInput, PutPageOptions};
 use gbrain_store::purge_version_bodies::PurgeVersionBodyQuery;
 use serde_json::{Value, json};
@@ -132,5 +133,42 @@ fn a_version_with_a_preimage_keeps_the_read_revision_and_body() {
     assert_eq!(
         row["knowledge_revision"],
         json!("00000000-0000-4000-8000-0000000000ab")
+    );
+}
+
+/// Postgres refuses a NUL byte in a bound text before it reads a row, so the purge's read answers the same refusal (22021)
+/// for the source, the needle and the escaped claim, whether or not any page belongs to the source, and an empty brain too.
+#[test]
+fn a_nul_byte_in_the_source_the_needle_or_the_escaped_claim_is_refused() {
+    let dir = TempDir::new("purge-version-bodies-nul");
+    let store = open(&dir);
+    let nul = || {
+        StoreError::new(
+            "invalid_byte_sequence",
+            "invalid byte sequence for encoding \"UTF8\": 0x00",
+        )
+    };
+    let with = |key: &str| -> PurgeVersionBodyQuery {
+        let mut q = json!({
+            "sourceId": "default", "pageIds": [1], "after": 0,
+            "needle": "alice", "escaped": "alice",
+        });
+        q[key] = json!(format!("{}\0", q[key].as_str().unwrap()));
+        serde_json::from_value(q).unwrap()
+    };
+    for q in [with("sourceId"), with("needle"), with("escaped"), {
+        let mut q = with("sourceId");
+        q.needle.push('\0');
+        q.escaped.push('\0');
+        q
+    }] {
+        assert_eq!(store.list_purge_version_bodies(&q).unwrap_err(), nul());
+    }
+    // Nothing is stored, and a clean query still reads the (empty) answer.
+    assert!(
+        store
+            .list_purge_version_bodies(&query(&[1], 0))
+            .unwrap()
+            .is_empty()
     );
 }

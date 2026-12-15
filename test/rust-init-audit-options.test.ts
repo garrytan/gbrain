@@ -21,7 +21,7 @@ async function gbrain(home: string, args: string[]): Promise<{ code: number; out
 }
 const config = (home: string) => JSON.parse(readFileSync(join(home, '.gbrain/config.json'), 'utf8'));
 
-// INIT-OPTIONS (Astra 6.3 p9): init.ts parses --search-mode / --surface but never hands them to initRust.
+// INIT-OPTIONS (audit p9): init.ts parses --search-mode / --surface but never hands them to initRust.
 test('TS reference: PGLite init persists an explicit --search-mode and pins --surface in its notices', async () => {
   const home = mkdtempSync('/var/tmp/gbrain-init-audit-options-pg-');
   try {

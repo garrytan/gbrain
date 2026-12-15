@@ -18,8 +18,9 @@
 //! by-alias key with no by-page key was written by a writer this reader does not know: the read
 //! refuses with `store_corrupt` rather than guess what the row holds.
 //!
-//! Each read sorts in byte order, as the SQL's `COLLATE "C"` does. Text holding a NUL byte is
-//! `invalid_argument`, as Postgres refuses a NUL in a text parameter.
+//! Each read sorts in byte order, as the SQL's `COLLATE "C"` does. Text holding a NUL byte is refused as Postgres refuses
+//! a NUL in a text parameter (SQLSTATE 22021, its own message), for the lists and texts the statement binds: a read the
+//! member answers with no rows before it runs its statement (an empty list) binds nothing, so it refuses nothing.
 
 use crate::aliases::DerivedAliasValue;
 use crate::error::{Result, STORE_CORRUPT, StoreError};
@@ -27,6 +28,7 @@ use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::read_page;
+use crate::pg_input::reject_nul;
 use crate::{Store, keys};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -75,18 +77,6 @@ pub(crate) fn alias_row_exists(
     Ok(found)
 }
 
-/// Refuses text holding a NUL byte, as Postgres does for a text parameter.
-pub(crate) fn reject_nul<'a>(member: &str, items: impl IntoIterator<Item = &'a str>) -> Result<()> {
-    for item in items {
-        if item.contains('\0') {
-            return Err(StoreError::invalid(format!(
-                "{member}: invalid byte sequence for encoding \"UTF8\": 0x00"
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// One alias key under a scan prefix: the text parts after the prefix, and the value.
 struct AliasKey {
     parts: Vec<String>,
@@ -128,9 +118,9 @@ fn row_value(member: &str, value: &[u8]) -> Result<DerivedAliasValue> {
     serde_json::from_slice(value).map_err(|_| corrupt(member, "holds a value"))
 }
 
-/// The distinct texts of `items` in byte order; a NUL byte is `invalid_argument`.
-fn key_texts<'a>(member: &str, items: &'a [String]) -> Result<BTreeSet<&'a str>> {
-    reject_nul(member, items.iter().map(String::as_str))?;
+/// The distinct texts of `items` in byte order; a NUL byte is the Postgres refusal (22021).
+fn key_texts(items: &[String]) -> Result<BTreeSet<&str>> {
+    reject_nul(items.iter().map(String::as_str))?;
     Ok(items.iter().map(String::as_str).collect())
 }
 
@@ -142,10 +132,9 @@ impl Store {
         if q.title_norms.is_empty() || q.source_ids.is_empty() || q.types.is_empty() {
             return Ok(Vec::new());
         }
-        const MEMBER: &str = "findPagesByTitles";
-        let titles = key_texts(MEMBER, &q.title_norms)?;
-        let sources = key_texts(MEMBER, &q.source_ids)?;
-        let types = key_texts(MEMBER, &q.types)?;
+        let titles = key_texts(&q.title_norms)?;
+        let sources = key_texts(&q.source_ids)?;
+        let types = key_texts(&q.types)?;
         let read = self.read()?;
         let mut hits = Vec::new();
         // Only pages whose lower-cased title is listed can match (`keyed_index.rs`).
@@ -186,8 +175,11 @@ impl Store {
         source_ids: &[String],
     ) -> Result<Vec<Value>> {
         const MEMBER: &str = "resolveCaseSensitiveAliases";
-        let sources = key_texts(MEMBER, source_ids)?;
-        let aliases = key_texts(MEMBER, alias_norms)?;
+        if alias_norms.is_empty() || source_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sources = key_texts(source_ids)?;
+        let aliases = key_texts(alias_norms)?;
         let read = self.read()?;
         let mut rows = Vec::new();
         for &source in &sources {
@@ -223,7 +215,7 @@ impl Store {
     /// `readPageTitle`: the title of the page at `(source_id, slug)`, soft-deleted pages included;
     /// `None` with no page.
     pub fn read_page_title(&self, source_id: &str, slug: &str) -> Result<Option<String>> {
-        reject_nul("readPageTitle", [source_id, slug])?;
+        reject_nul([source_id, slug])?;
         let read = self.read()?;
         Ok(read_page(&*read, source_id, slug)?.map(|p| p.title))
     }
@@ -236,8 +228,11 @@ impl Store {
         slugs: &[String],
     ) -> Result<Vec<Value>> {
         const MEMBER: &str = "readPageAliasRows";
-        let sources = key_texts(MEMBER, source_ids)?;
-        let slugs = key_texts(MEMBER, slugs)?;
+        if source_ids.is_empty() || slugs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sources = key_texts(source_ids)?;
+        let slugs = key_texts(slugs)?;
         let read = self.read()?;
         let mut out = Vec::new();
         for &source in &sources {
@@ -441,14 +436,19 @@ mod tests {
             store.read_page_title("default", "people/none").unwrap(),
             None
         );
+        // A NUL byte is the error Postgres gives for a text parameter: its code and message, no member name.
         let nul = store.read_page_title("default", "a\0b").unwrap_err();
-        assert_eq!(nul.code, crate::error::INVALID_ARGUMENT);
+        assert_eq!(nul.code, crate::error::INVALID_BYTE_SEQUENCE);
+        assert_eq!(
+            nul.message,
+            "invalid byte sequence for encoding \"UTF8\": 0x00"
+        );
         let nul = store
             .find_pages_by_titles(&TitleQuery {
                 title_norms: strings(&["a\0"]),
                 ..q
             })
             .unwrap_err();
-        assert_eq!(nul.code, crate::error::INVALID_ARGUMENT);
+        assert_eq!(nul.code, crate::error::INVALID_BYTE_SEQUENCE);
     }
 }

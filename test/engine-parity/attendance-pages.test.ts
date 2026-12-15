@@ -124,11 +124,24 @@ describe('engine parity: attendance pages', () => {
       expect(result.none).toEqual([]);
       return result;
     });
+
+  parityTest('an email match trims only spaces, as Postgres trim() does, so a tab or a no-break space keeps the address apart',
+    { methods: ['putPage', 'listAttendanceMatches'] },
+    async (engine: BrainEngine) => {
+      await engine.putPage('people/tab-example', page('person', 'Tab Example', { email: '\talice-example@example.com' }));
+      await engine.putPage('people/nbsp-example', page('person', 'Nbsp Example', { emails: ['\u00a0alice-example@example.com'] }));
+      await engine.putPage('people/space-example', page('person', 'Space Example', { email: '  bob-example@example.com  ' }));
+      const ask = (email: string) => engine.listAttendanceMatches('default', { slugs: [], name: '', email, firstPrefix: '', foldedName: '' });
+      const result = { tabbed: await ask('alice-example@example.com'), spaced: await ask('bob-example@example.com') };
+      expect(result.tabbed).toEqual([]);
+      expect(result.spaced).toEqual([{ slug: 'people/space-example', byEmail: true, exact: false, hasEmail: true }]);
+      return result;
+    });
 });
 
 // These members must be served by the Rust store: a typed refusal on any of them fails here and in the cases.
 test('the Rust arm compares every case of this file, refusing none', () => {
   if (!rustArmRequested()) return;
   const tally = rustArmTally('test/engine-parity/attendance-pages.test.ts');
-  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 2, refused: 0, diverged: 0 });
+  expect({ compared: tally.compared, refused: tally.refused, diverged: tally.diverged }).toEqual({ compared: 3, refused: 0, diverged: 0 });
 });

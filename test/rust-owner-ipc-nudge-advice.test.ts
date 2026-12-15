@@ -6,7 +6,7 @@
  *    (engine-sql/takes-reads.ts COALESCE($5, now()); Rust takes/nudges.rs), so a call that passed a past firedAt wrote a
  *    row that "fired since the call began" does not match, and a caller that applied that window would replay it.
  * 2. Fails on: advice that restricts every call to rows "fired since the call began" and never names the firedAt the
- *    call passed (Astra audit part9-413). The advice pin and the backdated flow are red on that advice; the control
+ *    call passed (audit part9-413). The advice pin and the backdated flow are red on that advice; the control
  *    flow (no firedAt) and the four-key read are green guards.
  * 3. Existing coverage: rust-owner-ipc-confirming-reads.test.ts pins the advice of insertFact and the generic template,
  *    not insertTakeNudge; engine-parity/take-nudges-backdated.test.ts proves each engine returns a backdated row by the
@@ -77,7 +77,7 @@ function advisedRow(advice: string, nudge: Nudge, startedAt: number, rows: Nudge
 describe('the advice for a lost insertTakeNudge reply', () => {
   // Value: protects=the advice tells a caller to find the call's own row by what the call named, including the firedAt it
   // passed, so a committed backdated nudge is found and not replayed; fails_when=the advice limits the row to "fired since
-  // the call began" and never names the firedAt; why_new=Astra audit part9-413: nothing pins insertTakeNudge's advice on
+  // the call began" and never names the firedAt; why_new=audit part9-413: nothing pins insertTakeNudge's advice on
   // part 8; seam=none; no_claim=the wording (a proposal, change it together with this pin)
   test('names the firedAt the call passed, and the call-began window only when it passed none', () => {
     expect(confirmingReadAdvice('insertTakeNudge')).toBe(
@@ -92,7 +92,7 @@ describe('a nudge write whose reply was lost, then replayed by a caller that fol
   // Value: protects=a take nudge whose insertTakeNudge forward timed out is logged once when the caller reads the nudges
   // the advice names and replays only when its row is missing, for a call with a past firedAt too; fails_when=the advice
   // limits the row to "fired since the call began", the caller does not find the 2020 row and logs the nudge twice;
-  // why_new=Astra audit part9-413; seam=none; no_claim=how the Rust store orders commits
+  // why_new=audit part9-413; seam=none; no_claim=how the Rust store orders commits
   for (const [label, firedAt] of [
     ['a backdated firedAt (2020-01-01)', '2020-01-01T00:00:00.000Z'],
     // Green guard: with no firedAt the row is stamped now, so the call-began window of the current advice finds it.

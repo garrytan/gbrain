@@ -11,6 +11,7 @@
 # A new whole-body reader never gets a row: use the segment reader, a bounded
 # lead (boundedBodyPrefixSql), body_bytes or content_hash instead.
 # docs/ci-guards.md#page-body-readers
+src/core/cycle/extract-facts.ts	expireDeletedPageFacts	sql	INLINE	reads the deleted page's stored fence through readFenceBlocks, which reads a segmented page as segmented: no fence proof, so its rows expire only when a live generation recorded them (GBRA-161 PR 2)
 src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_ALL_CONNECTORS_OUT_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
 src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_ALL_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
 src/core/engine-sql/atom-backlog.ts	ATOM_BACKLOG_SCOPED_CONNECTORS_OUT_SQL	sql	STREAM	moved from extract-atoms.ts countExtractAtomsBacklog (minCompiledTruthChars): octet_length of a NULL body is not true, so a segmented page is never counted (skip until per-segment extraction)
@@ -40,6 +41,7 @@ src/core/engine-sql/timeline-repair-reads.ts	listTimelineHistoryPages	sql	INLINE
 src/core/engine-sql/timeline-repair-reads.ts	readTimelineVersionBody	sql	INLINE	pure move; caller reads a version body only after its inline witness check
 src/core/engine-sql/write-guards.ts	readInlinePageRegions	sql	INLINE	pure move; caller only uses the stored inline page path
 src/core/engine-sql/writer-release.ts	AUDIT_PAGES_SQL	sql	META	pure move; octet_length calculates audit bytes without reading page body text
+src/core/facts/file-body-guard.ts	replaceableFile	sql	SEGW	a segmented page reads NULL inline columns, so its file is never replaceable and the caller holds it
 src/core/rust-engine/store-members/timeline-repair-reads.ts	page	field	INLINE	pure move of the SQL arm's inline-only timeline repair page row
 src/cli/enforced-member.ts	checkEnforcedWrite	field	INLINE	the stored page comes from storedPage, which refuses a segmented page (assertInlineBody)
 src/cli/enforced-member.ts	markdownLabels	field	NONE	not a stored page body: the parsed markdown a put or a committed file submits
@@ -215,7 +217,7 @@ src/core/eligibility/fence-overlay.ts	loadFenceChunkOverlay	field	STREAM
 src/core/eligibility/fence-overlay.ts	worldLinkContexts	field	INLINE	segmented from page: body never read, its link contexts are emptied for world-only callers (fail closed)
 src/core/eligibility/scan.ts	SELECT	sql	STREAM	
 src/core/eligibility/scan.ts	assess	field	STREAM	
-src/core/embed-stale-images.ts	embedStaleImages	sql	INLINE	
+src/core/embed-stale-images.ts	planStaleImageWork	sql	INLINE	
 src/core/embedding-migration-worst-case.ts	REPROJECTED_PAGE	sql	META	
 src/core/engine-sql/belief-state.ts	readBeliefStateRows	sql	META	size only (the over-1 MiB creation rule); a segmented page counts as large by body_storage
 src/core/engine-sql/chunks.ts	chunklessPagesWhere	sql	META	lane 1e file: body <> '' predicate

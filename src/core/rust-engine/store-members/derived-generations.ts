@@ -6,8 +6,12 @@ import type { LedgerScrubCounts } from '../../engine-sql/generation-ledger.ts';
 import { checkActivationId, type GenerationActivationRecord, type GenerationActivationState, type GenerationOrphanRow, type PendingGenerationMemberRow } from '../../engine-sql/generation-activations.ts';
 import type { SourceIncarnationListRow } from '../../engine-sql/generation-repair.ts';
 import { storeCall, type StoreMember } from './common.ts';
-export const readLiveGenerationRow: StoreMember<[key: GenerationRowKey], LiveGenerationRow | null> = async (brain, key) =>
-  storeCall({ member: 'readLiveGenerationRow', sourceId: key.sourceId }, () => brain.readLiveGenerationRow(key));
+// The SQL engines read the bigint columns through `Number()`; the native store hands a value past 2^53 back as a
+// BigInt, so the same `Number()` here gives the same row.
+export const readLiveGenerationRow: StoreMember<[key: GenerationRowKey], LiveGenerationRow | null> = async (brain, key) => {
+  const row = await storeCall<LiveGenerationRow | null>({ member: 'readLiveGenerationRow', sourceId: key.sourceId }, () => brain.readLiveGenerationRow(key));
+  return row && { ...row, id: Number(row.id), generation: Number(row.generation), input_size: row.input_size === null ? null : Number(row.input_size) };
+};
 
 export const readGenerationRestored: StoreMember<[key: GenerationRowKey], boolean> = async (brain, key) =>
   storeCall({ member: 'readGenerationRestored', sourceId: key.sourceId }, () => brain.readGenerationRestored(key));
@@ -24,8 +28,11 @@ export const listHeldGenerationRows: StoreMember<[sourceIds: readonly string[], 
 
 import type { HeldGenerationRow } from '../../engine-sql/derived-generations.ts';
 import { checkHeldGenerationRow } from '../../engine-sql/derived-generations.ts';
+import { checkPgInteger } from './pg-integer.ts';
 export const recordHeldGenerationRow: StoreMember<[key: GenerationRowKey, row: HeldGenerationRow], void> = async (brain, key, row) => {
   checkHeldGenerationRow(row);
+  // `input_size` is a bigint column: Postgres reads the digits `String(n)` prints, so past 2^53 the store needs the same text.
+  if (row.inputSize != null) checkPgInteger('int8', row.inputSize);
   await storeCall({ member: 'recordHeldGenerationRow', sourceId: key.sourceId }, () => brain.recordHeldGenerationRow(key, row));
 };
 
@@ -33,6 +40,10 @@ export const recordHeldGenerationRow: StoreMember<[key: GenerationRowKey, row: H
 export const activateGenerationRows: StoreMember<[key: GenerationRowKey, liveId: number | null, row: GenerationActivationRow,
   items: readonly GenerationLedgerRow[]], number> = async (brain, key, liveId, row, items) => {
   checkGenerationJsonNumbers('activateGenerationRows', 'completeness', row.completeness);
+  // Bigint binds in the order the SQL engines send them: the supersede's `id`, then `input_size` and `restore_of`.
+  if (liveId !== null) checkPgInteger('int8', liveId);
+  if (row.inputSize != null) checkPgInteger('int8', row.inputSize);
+  if (row.restoreOf != null) checkPgInteger('int8', row.restoreOf);
   return storeCall({ member: 'activateGenerationRows', sourceId: key.sourceId }, () => brain.activateGenerationRows(key, liveId, row, [...items]));
 };
 

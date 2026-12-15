@@ -46,8 +46,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Mutex, MutexGuard};
 
-use serde_json::Value;
-
 use crate::Store;
 use crate::error::{Result, StoreError};
 use crate::facts::FenceContext;
@@ -196,7 +194,7 @@ fn check(name: &'static str, value: &str) -> Result<()> {
         WRITE_TRUST_TIER | WRITE_TRUST_PROMOTION => {
             TrustTier::from_setting(Some(value)).map(|_| ())
         }
-        WRITE_ORIGIN if !value.is_empty() => serde_json::from_str::<Value>(value)
+        WRITE_ORIGIN if !value.is_empty() => crate::jsonb::plain::from_origin_str(value)
             .map(|_| ())
             .map_err(|e| StoreError::invalid(format!("{WRITE_ORIGIN} is not JSON: {e}"))),
         _ => Ok(()),
@@ -292,9 +290,11 @@ impl Store {
             writer: TrustTier::from_setting(text(WRITE_TRUST_TIER))?,
             origin: match text(WRITE_ORIGIN) {
                 None | Some("") => None,
-                Some(origin) => Some(serde_json::from_str(origin).map_err(|e| {
-                    StoreError::invalid(format!("{WRITE_ORIGIN} is not JSON: {e}"))
-                })?),
+                Some(origin) => {
+                    Some(crate::jsonb::plain::from_origin_str(origin).map_err(|e| {
+                        StoreError::invalid(format!("{WRITE_ORIGIN} is not JSON: {e}"))
+                    })?)
+                }
             },
             promotion: TrustTier::from_setting(text(WRITE_TRUST_PROMOTION))?,
             backfill: text(WRITE_TRUST_BACKFILL) == Some("on"),

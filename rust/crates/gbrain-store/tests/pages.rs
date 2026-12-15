@@ -984,6 +984,67 @@ fn prune_inline_versions_by_id_never_touches_an_agent_policy_page() {
 }
 
 #[test]
+fn prune_inline_versions_by_id_refuses_a_negative_keep_before_any_delete() {
+    let dir = TempDir::new("pages-prune-negative-keep");
+    let store = open(&dir);
+    let page = put(&store, "notes/history", "held");
+    let page_id = page["id"].as_i64().unwrap();
+    let source = page["source_id"].as_str().unwrap().to_string();
+    let ids: Vec<i64> = (0..3)
+        .map(|_| {
+            store.create_version("notes/history", None).unwrap()["id"]
+                .as_i64()
+                .unwrap()
+        })
+        .collect();
+    let spec = |v: Value| -> PruneByIdSpec {
+        let mut base = json!({"pageId": page_id, "sourceId": source, "slug": "notes/history", "versionIds": [ids[0]], "keep": -1});
+        base.as_object_mut()
+            .unwrap()
+            .extend(v.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    };
+    let count = || {
+        store
+            .get_versions("notes/history", &VersionsOptions::default())
+            .unwrap()
+            .len()
+    };
+    // SQL raises `LIMIT must not be negative` once the live page passes the fences; it used to clamp to 0 and delete.
+    for keep in [-1, -2, i64::MIN] {
+        let err = store
+            .prune_inline_versions_by_id(&spec(json!({"keep": keep})))
+            .unwrap_err();
+        assert_eq!(err.code, INVALID_ROW_COUNT_IN_LIMIT_CLAUSE, "{keep}");
+    }
+    assert_eq!(count(), 3);
+    // A page that fails a fence, or nothing named, deletes nothing and answers 0, as SQL does before the LIMIT runs.
+    for miss in [
+        json!({"versionIds": []}),
+        json!({"slug": "notes/moved"}),
+        json!({"sourceId": "other"}),
+        json!({"type": "person"}),
+        json!({"pageId": 987_654}),
+        json!({"pageId": -1}),
+    ] {
+        assert_eq!(
+            store
+                .prune_inline_versions_by_id(&spec(miss.clone()))
+                .unwrap(),
+            0,
+            "{miss}"
+        );
+    }
+    assert_eq!(
+        store
+            .prune_inline_versions_by_id(&spec(json!({"keep": 0})))
+            .unwrap(),
+        1
+    );
+    assert_eq!(count(), 2);
+}
+
+#[test]
 fn no_version_prune_touches_an_agent_policy_page() {
     let dir = TempDir::new("pages-policy-prune");
     let store = open(&dir);

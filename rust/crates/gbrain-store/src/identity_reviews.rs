@@ -13,14 +13,13 @@
 //! An apply runs in one `Store::write`, so the decision rows and the identity rows change together
 //! or not at all, and applies run one at a time (the advisory lock of the SQL).
 
-use crate::alias_fanout_reads::reject_nul;
 use crate::cli_reads::entities::is_collapsed;
 use crate::cli_reads::pg_text::timestamptz_text;
 use crate::entity_identities::{
     IdentityRecord, all_records, group_key, group_pages, record, row_key,
 };
 use crate::env::{iso, parse_iso};
-use crate::error::{Result, StoreError};
+use crate::error::{Result, StoreError, UNSUPPORTED_UNICODE_ESCAPE};
 use crate::facts::{PrivacyPolicy, page_hidden};
 use crate::identity_auto::{
     AutoPlan, KeyTokens, Members, generation, link_planned, page_matches_tokens, unlink_broken,
@@ -29,6 +28,7 @@ use crate::identity_auto::{
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::is_retired;
 use crate::pages::{PageRecord, all_pages, read_page};
+use crate::pg_input::{json_holds_nul, reject_nul};
 use crate::sources::read_source;
 use crate::{Store, keys, put_json};
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,102 @@ pub struct ApplyDecisions {
     pub auto: Option<AutoPlan>,
 }
 
+/// A `decided_at` text that is not a timestamp (the statement's `::timestamptz` conversion).
+fn not_a_timestamp(text: &str) -> StoreError {
+    StoreError::invalid(format!(
+        "applyIdentityDecisions: decided_at is not a timestamp: {text}"
+    ))
+}
+
+/// The first refusal of one decision's parameters, in the column order of the upsert: a text parameter holding a NUL is
+/// 22021, a `jsonb` parameter (`members`, and `evidence` when it is not empty, which binds as null) 22P05, and
+/// `decided_at` converts to a timestamp at its own place, so a bad one is refused before any parameter bound after it.
+fn decision_bind_error(d: &DecisionInput) -> Option<StoreError> {
+    let text = |t: &str| reject_nul([t]).err();
+    let opt = |t: &Option<String>| t.as_deref().and_then(text);
+    let json = |holds: bool| {
+        holds.then(|| {
+            StoreError::new(
+                UNSUPPORTED_UNICODE_ESCAPE,
+                "unsupported Unicode escape sequence",
+            )
+        })
+    };
+    let evidence = d.evidence.as_ref().filter(|e| !e.is_empty());
+    text(&d.decision_id)
+        .or_else(|| text(&d.verdict))
+        .or_else(|| json(json_holds_nul(&d.members)))
+        .or_else(|| opt(&d.group_id))
+        .or_else(|| opt(&d.entity_id))
+        .or_else(|| {
+            d.canonical
+                .as_ref()
+                .and_then(|c| text(&c.source_id).or_else(|| text(&c.slug)))
+        })
+        .or_else(|| text(&d.decided_by))
+        .or_else(|| {
+            d.decided_at.as_deref().and_then(|t| {
+                text(t).or_else(|| decided_at_micros(t).is_none().then(|| not_a_timestamp(t)))
+            })
+        })
+        .or_else(|| text(&d.origin))
+        .or_else(|| opt(&d.home_source_id))
+        .or_else(|| opt(&d.git_blob))
+        .or_else(|| json(evidence.is_some_and(|e| e.iter().any(|t| t.contains('\0')))))
+        .or_else(|| opt(&d.git_export))
+}
+
+/// The NUL refusal of the company sweep's plan: the unlink list, then the plan's entity ids, then its source ids. The plan
+/// has one row per member (`flatMap` over each group's members), so a group with no members binds nothing.
+fn plan_bind_error(plan: &AutoPlan) -> Option<StoreError> {
+    let rows = || {
+        plan.link
+            .iter()
+            .flat_map(|g| g.members.iter().map(move |m| (g, m)))
+    };
+    reject_nul(plan.unlink.iter().map(String::as_str))
+        .and_then(|()| reject_nul(rows().map(|(g, _)| g.entity_id.as_str())))
+        .and_then(|()| reject_nul(rows().map(|(_, m)| m.source_id.as_str())))
+        .err()
+}
+
+/// What `applyIdentityDecisions` makes of its decisions before it writes: each one's timestamp, or the first error the
+/// statements raise. A removal is bound first, then each decision in turn (its parameters, then its checks), then the plan.
+fn decide_all(input: &ApplyDecisions) -> Result<Vec<Option<i64>>> {
+    const MEMBER: &str = "applyIdentityDecisions";
+    reject_nul(input.remove.iter().map(String::as_str))?;
+    let mut decided = Vec::with_capacity(input.upsert.len());
+    for d in &input.upsert {
+        if let Some(refused) = decision_bind_error(d) {
+            return Err(refused);
+        }
+        if !matches!(d.verdict.as_str(), "same" | "different") {
+            return Err(StoreError::invalid(format!(
+                "{MEMBER}: verdict must be same or different"
+            )));
+        }
+        if !matches!(d.git_export.as_deref(), None | Some("never")) {
+            return Err(StoreError::invalid(format!(
+                "{MEMBER}: git_export must be never or null"
+            )));
+        }
+        if !matches!(d.origin.as_str(), "database" | "git") {
+            return Err(StoreError::invalid(format!(
+                "{MEMBER}: origin must be database or git"
+            )));
+        }
+        let at = match &d.decided_at {
+            None => None,
+            Some(text) => Some(decided_at_micros(text).ok_or_else(|| not_a_timestamp(text))?),
+        };
+        decided.push(at);
+    }
+    if let Some(refused) = input.auto.as_ref().and_then(plan_bind_error) {
+        return Err(refused);
+    }
+    Ok(decided)
+}
+
 fn review_key(decision_id: &str) -> Vec<u8> {
     let mut key = vec![keys::ENTITY_IDENTITY, REVIEW];
     key.extend_from_slice(decision_id.as_bytes());
@@ -213,16 +309,12 @@ impl Store {
     /// keyset-paged by `(source_id, slug)` in byte order.
     pub fn list_entity_key_rows(&self, opts: &EntityKeyRowsOpts) -> Result<Vec<Value>> {
         const MEMBER: &str = "listEntityKeyRows";
-        reject_nul(
-            MEMBER,
-            opts.types.iter().chain(&opts.keys).map(String::as_str),
-        )?;
+        reject_nul(opts.types.iter().chain(&opts.keys).map(String::as_str))?;
         if let Some(after) = &opts.after {
-            reject_nul(MEMBER, [after.source_id.as_str(), after.slug.as_str()])?;
+            reject_nul([after.source_id.as_str(), after.slug.as_str()])?;
         }
         if let Some(members) = &opts.members {
             reject_nul(
-                MEMBER,
                 members
                     .iter()
                     .flat_map(|m| [m.source_id.as_str(), m.slug.as_str()]),
@@ -230,7 +322,6 @@ impl Store {
         }
         if let Some(tokens) = &opts.tokens {
             reject_nul(
-                MEMBER,
                 tokens
                     .values
                     .iter()
@@ -376,7 +467,6 @@ impl Store {
         policy: &PrivacyPolicy,
     ) -> Result<Vec<Value>> {
         reject_nul(
-            "listRestrictedIdentityMembers",
             members
                 .iter()
                 .flat_map(|m| [m.source_id.as_str(), m.slug.as_str()]),
@@ -396,52 +486,16 @@ impl Store {
     /// `applyIdentityDecisions(input)`: `{ upserted, removed, linked, unlinked }`, or with `stale:
     /// true` and nothing written when `expect_revision` is not the revision of the rows now.
     pub fn apply_identity_decisions(&self, input: &ApplyDecisions) -> Result<Value> {
-        const MEMBER: &str = "applyIdentityDecisions";
-        reject_nul(MEMBER, input.remove.iter().map(String::as_str))?;
-        let mut decided = Vec::with_capacity(input.upsert.len());
-        for d in &input.upsert {
-            let texts = [&d.group_id, &d.entity_id, &d.home_source_id, &d.git_blob];
-            reject_nul(
-                MEMBER,
-                [
-                    d.decision_id.as_str(),
-                    d.verdict.as_str(),
-                    d.decided_by.as_str(),
-                    d.origin.as_str(),
-                ]
-                .into_iter()
-                .chain(texts.iter().filter_map(|t| t.as_deref()))
-                .chain(d.evidence.iter().flatten().map(String::as_str)),
-            )?;
-            if !matches!(d.verdict.as_str(), "same" | "different") {
-                return Err(StoreError::invalid(format!(
-                    "{MEMBER}: verdict must be same or different"
-                )));
-            }
-            if !matches!(d.git_export.as_deref(), None | Some("never")) {
-                return Err(StoreError::invalid(format!(
-                    "{MEMBER}: git_export must be never or null"
-                )));
-            }
-            if !matches!(d.origin.as_str(), "database" | "git") {
-                return Err(StoreError::invalid(format!(
-                    "{MEMBER}: origin must be database or git"
-                )));
-            }
-            let at = match &d.decided_at {
-                None => None,
-                Some(text) => Some(decided_at_micros(text).ok_or_else(|| {
-                    StoreError::invalid(format!("{MEMBER}: decided_at is not a timestamp: {text}"))
-                })?),
-            };
-            decided.push(at);
-        }
+        // The SQL answers a stale revision before it binds a removal or a decision, so what the input holds is refused
+        // inside the write, after that check, and the first refusal is the one the statements reach first.
+        let decided = decide_all(input);
         self.write(|tx| {
             if let Some(expect) = &input.expect_revision
                 && revision(&all_reviews(tx)?) != *expect
             {
                 return Ok(json!({ "upserted": 0, "removed": 0, "linked": 0, "unlinked": 0, "stale": true }));
             }
+            let decided = decided.clone()?;
             let mut removed = 0;
             let gone: HashSet<&str> = input.remove.iter().map(String::as_str).collect();
             for id in gone {

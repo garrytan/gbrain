@@ -63,6 +63,9 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   // import's retired chunk vectors (import-chunk-reuse.ts): raw statements on master that ended at the claim clock's deadline.
   listSourceRecords: (e) => e.listSourceRecords(),
   readRetiredChunkVectors: (e) => e.readRetiredChunkVectors(1, [1], 'embedding'),
+  readReflexPages: (e) => e.readReflexPages({ sourceIds: ['default'], privacy: 'none' }, { kind: 'slugs', slugs: ['people/a'] }),
+  readSiblingGroupRows: (e) => e.readSiblingGroupRows('default', ['people/a']),
+  readRetirementHop: (e) => e.readRetirementHop('default', 'people/a', 'none'),
 };
 
 test('labelledOnlyFor reads only the wanted member ids, one bounded by-id statement each', async () => {

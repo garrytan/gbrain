@@ -1,4 +1,4 @@
-// Astra 6.3 P8-G1-4: concept discovery reads the atom pages through
+// Audit P8-G1-4: concept discovery reads the atom pages through
 // listDreamAtomPages, which the Rust engine can refuse with the typed
 // engine_capability_missing code. A refused discovery is not "no atoms": the
 // phase must surface the refusal (as extract_atoms does) instead of reporting

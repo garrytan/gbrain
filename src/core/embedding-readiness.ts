@@ -1,12 +1,12 @@
 import type { BrainEngine } from './engine.ts';
 import { readProjectionSnapshot, queuePageProjection, preparePageProjection, installPageProjection } from './page-state/projections.ts';
-import { resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
+import { resolveWriteEmbeddingColumnFromEngine } from './search/embedding-column.ts';
 import type { EmbedPendingScope } from './engine-sql/embedding-readiness-reads.ts';
 import { isMultimodalEnabled } from './sync.ts';
 import { buildSegmentedProjection } from './page-body/projection.ts';
 
 export async function countArchivedEmbeddingWork(engine: BrainEngine, opts: { sourceId?: string; signature?: string; includeNullSignature?: boolean; includeUnsealed?: boolean } = {}, activeColumn?: string | null): Promise<number> {
-  const column = activeColumn === undefined ? (await resolveActiveEmbeddingColumnFromEngine(engine)).name : activeColumn;
+  const column = activeColumn === undefined ? (await resolveWriteEmbeddingColumnFromEngine(engine)).name : activeColumn;
   const n = await engine.countArchivedEmbeddingWork({ sourceId: opts.sourceId, signature: opts.signature, includeNullSignature: opts.includeNullSignature, includeUnsealed: opts.includeUnsealed, column });
   if (!Number.isSafeInteger(n) || n < 0) throw new Error('Cannot determine archived embedding work.');
   return n;
@@ -17,7 +17,7 @@ type ProjectionScope = { sourceId?: string; existingChunksOnly?: boolean; active
 /** `opts` as the typed members' scope, with the active vector column resolved once when the scope has a stale rule. */
 async function pendingScope(engine: BrainEngine, opts: ProjectionScope): Promise<EmbedPendingScope> {
   const scope: EmbedPendingScope = { sourceId: opts.sourceId, existingChunksOnly: opts.existingChunksOnly, activeSourcesOnly: opts.activeSourcesOnly };
-  if (opts.stale) scope.stale = { column: (await resolveActiveEmbeddingColumnFromEngine(engine)).name, signature: opts.stale.signature, includeNullSignature: opts.stale.includeNullSignature };
+  if (opts.stale) scope.stale = { column: (await resolveWriteEmbeddingColumnFromEngine(engine)).name, signature: opts.stale.signature, includeNullSignature: opts.stale.includeNullSignature };
   return scope;
 }
 

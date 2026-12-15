@@ -96,6 +96,10 @@ pub const INTERVAL_FIELD_OVERFLOW: &str = "interval_field_overflow";
 /// A text parameter holds a NUL byte (Postgres SQLSTATE 22021, `character_not_in_repertoire`, `invalid byte sequence for
 /// encoding "UTF8": 0x00`). The message is the one Postgres gives; the engine raises the SQL error code with it.
 pub const INVALID_BYTE_SEQUENCE: &str = "invalid_byte_sequence";
+/// A `jsonb` parameter holds a NUL byte in a string (Postgres SQLSTATE 22P05, `untranslatable_character`,
+/// `unsupported Unicode escape sequence`): the text is not a text parameter, so 22021 does not apply. The engine raises
+/// the SQL error code with the message.
+pub const UNSUPPORTED_UNICODE_ESCAPE: &str = "unsupported_unicode_escape";
 /// A date or time text with a field past its range, or a timestamp outside the range Postgres stores (SQLSTATE 22008,
 /// `datetime_field_overflow`: `date/time field value out of range: "<text>"`, `timestamp out of range: "<text>"`). The
 /// message is the one Postgres gives, the text included; the engine raises the SQL error code with it.

@@ -30,6 +30,25 @@ pub(crate) fn no_nul_pg(parts: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// `no_nul_pg` for each text of a list, in order.
+pub(crate) fn reject_nul<'a>(items: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    items.into_iter().try_for_each(|item| no_nul_pg(&[item]))
+}
+
+/// Whether a `jsonb` parameter holds a NUL byte in a string or an object key (Postgres cannot store the `\u0000` it becomes,
+/// SQLSTATE 22P05).
+pub(crate) fn json_holds_nul(v: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => s.contains('\0'),
+        Value::Array(items) => items.iter().any(json_holds_nul),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, v)| k.contains('\0') || json_holds_nul(v)),
+        _ => false,
+    }
+}
+
 /// The white space Postgres skips around a date or time field (`isspace` in the C locale: bytes 9 to 13 and 32). U+0085
 /// and the other Unicode spaces are not.
 fn is_c_space(c: char) -> bool {
@@ -254,9 +273,49 @@ fn fraction_us(digits: &str) -> i64 {
     (value * 1_000_000.0).round_ties_even() as i64
 }
 
+/// A JavaScript number as the `bigint` Postgres reads from the text node-postgres binds for it (`String(n)`): a whole number
+/// takes the digits JavaScript prints for it, which is its shortest round-trip form padded with zeros, so a number past 2^53
+/// is the bigint those digits spell, not the exact value the double holds (`2**62` is `4611686018427388000`). `None` for a
+/// number that is not whole, is not finite, or spells a value past the `bigint` range. (Rust prints a double the same way, and
+/// never in exponent form.)
+pub fn js_bigint(value: f64) -> Option<i64> {
+    if !value.is_finite() || value.fract() != 0.0 {
+        return None;
+    }
+    if value == 0.0 {
+        return Some(0);
+    }
+    format!("{value}").parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_javascript_number_is_the_bigint_its_text_spells() {
+        // `String(n)` in JavaScript, then `int8in`.
+        for (number, want) in [
+            (0.0, Some(0)),
+            (-0.0, Some(0)),
+            (2_147_483_648.0, Some(2_147_483_648)),
+            (4_294_967_296.0, Some(4_294_967_296)),
+            (9_007_199_254_740_992.0, Some(9_007_199_254_740_992)),
+            (9_007_199_254_740_994.0, Some(9_007_199_254_740_994)),
+            (-9_007_199_254_740_992.0, Some(-9_007_199_254_740_992)),
+            // `String(2 ** 62)` is "4611686018427388000", not the 4611686018427387904 the double holds.
+            (4_611_686_018_427_387_904.0, Some(4_611_686_018_427_388_000)),
+            // `String(2 ** 63)` is "9223372036854776000", past the bigint range.
+            (9_223_372_036_854_775_808.0, None),
+            (-9_223_372_036_854_775_808.0, None),
+            (1e21, None),
+            (1.5, None),
+            (f64::NAN, None),
+            (f64::INFINITY, None),
+        ] {
+            assert_eq!(js_bigint(number), want, "{number}");
+        }
+    }
 
     const CASES: &str = include_str!("pg_input_cases.tsv");
 

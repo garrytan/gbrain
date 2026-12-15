@@ -131,7 +131,7 @@ parityTest('a take before-state is the stored row, by id or by row number, with 
   return { byId, byRow, listed, none, otherPage };
 });
 
-// Astra 6.3 P8-G5-3: an incoming row whose fields are accessors on a class (not own data properties) is still a row.
+// Audit P8-G5-3: an incoming row whose fields are accessors on a class (not own data properties) is still a row.
 // `listTakePreimages` reads each field; `readTakePreimages` spread the row (`{ ...take }`), which drops accessors, so the
 // Rust arm saw no incoming row and returned no before-state for a claim the write replaces.
 class IncomingRow {

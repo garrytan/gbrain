@@ -57,6 +57,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'access.serves_since', reason: 'when the brain first served several people, set once by the v309 trigger and never cleared; it starts the unscoped-read grace (access/requester-scope.ts)' },
   { key: 'access.restrictions_present', reason: 'sticky member-access marker a v282 trigger sets once a page names readers or a member exists (search/private-visibility.ts); clearing it would send remote reads down the unrestricted fast path' },
   { key: '_internal.link_extraction_generation', reason: 'link-extraction watermark generation (link-extraction-watermark.ts)' },
+  { key: '_internal.brain.audience_origin', reason: 'marks automatic init/setup brain.audience=personal stamps so explicit shared declarations or multi-user conversion take precedence (facts/writeback-audience.ts, #11372)' },
   { key: 'extract.all_db.links_progress', reason: 'cross-rerun links-walk resume state for gbrain extract all --source db (core/extract-db-progress.ts, #10477)' },
   { key: 'code.cluster_generation', reason: 'code-intel traversal cache generation counter' },
   { key: 'embedding_migration.state', reason: 'gbrain migrate-embeddings resume state' },
@@ -194,6 +195,9 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/rust-engine/store-members/config.ts', expr: 'key', why: P },
   // Caller-supplied sync-admission config key, paired with its checkpoint operation and fingerprint.
   { file: 'src/core/rust-engine/store-members/doctor-checkpoints.ts', expr: 'key', why: P },
+  // readConfigForUpdate's one src caller (src/core/repair/content-receipt-root.ts) passes the receipt key
+  // readContentReceiptBinding builds, shared_skills.content.v1.<source>.<incarnation> (internal state above).
+  { file: 'src/core/rust-engine/store-members/part7b-7375-t.ts', expr: 'key', why: P },
   { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
   { file: 'src/core/rust-engine/store-members/stats.ts', expr: 'brain', why: P },
   { file: 'src/core/search/evidence-delivery.ts', expr: 'key', why: P },

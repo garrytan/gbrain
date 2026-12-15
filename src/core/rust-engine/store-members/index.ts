@@ -119,6 +119,7 @@ import * as jobsHealth from './jobs-health.ts';
 import * as openLoops from './open-loops.ts';
 import * as cliSources from './cli-sources.ts';
 import * as cliReadsImport from './cli-reads-import.ts';
+import * as linkTimelineReads from './link-timeline-reads.ts';
 import * as cliEntities from './cli-entities.ts';
 import * as importMembers from './import-members.ts';
 import * as jobs from './jobs.ts';
@@ -226,7 +227,7 @@ const BASE_STORE_MEMBERS = {
   ...jobsHealth,
   // Import-path members: source and resolver reads, persistence identity and mode, cycle locks, the seal read.
   ...fileClaims, ...pageMutationReads, ...mentionPass, ...projectionRebuild, ...notifier,
-  ...cliSources, ...cliReadsImport, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
+  ...cliSources, ...cliReadsImport, ...linkTimelineReads, ...cliEntities, ...importMembers, ...jobs, ...persistenceIdentity, ...persistence, ...writerAdmin,
   // Access reads the store answers (rust/docs/store/access-members.md).
   ...retrievalState, ...poolPairs, ...originPurgeReads, ...tokenGrantWrites, ...tokenLockTouch, ...tokenLiveGrants, ...accessPolicyMutations, ...accessPolicyRevisions, ...accessPolicyState, ...accessPolicyReads, ...accessSetupReads, ...accessIdentity, ...linkEvidence, ...trustFence, ...quotedTakes, ...pageSpend, ...wakeReads, ...dreamConfig, ...dreamCycle, ...timelineRepairReads, ...oauthClientReads, ...oauthCodes, ...jobsAccessTokens, ...c1Privacy, ...lexicalReads, ...repairPlanScans, ...handoverReads, ...sourceArchive, ...factsTrust, ...pagePurgeSweep, ...pagePurge, ...retentionPurge, ...pagePurgeHolds, ...ontologyRepair, ...doctorAcc, ...telemetry, ...retrievalFeedback, ...pageVisibility, ...access, ...housekeeping, ...persistenceAdmission, ...gitDurability, ...topologyStoreMembers, ...managedSyncStore, ...syncHoldStore, ...effectWorker, ...noopSettle, ...gitHolds, ...takesReads, ...writeMisc, ...trustWithdrawals, ...memoryMutationReads, ...listReads, ...writeContext, ...factsRemember, ...cliReadsOps, ...retrievalCoverage, ...purgeReceipt, ...cliReadsExport, ...writeGuards, ...factsCycle, ...fenceHolds, ...syncRunReads, ...factsWritePath, ...pagePurgeScrubs, ...doctorPersistence, ...checkpointValidation, ...derivedGenerations, ...ownerScans, ...beliefPurge, ...beliefLedger, ...pagePurgeJournal, ...purgePlanReads, writerReleaseStore, ...groupPublishStore, ...persistenceUpkeep, ...beliefPurgeLedger, ...factsPurge, ...fenceCensus, ...doctorCheckpoints, ...fenceRepairRecords, ...c1CarryReads, ...c1CarryReads2, ...pageEmbeddingBudget, ...c1CarryJournal, ...c1CarryPurge, ...c1CarryTrust, ...c1CarrySources, ...c1CarrySyncAnchor, ...c1CarryDedupe,
 advanceSourceCommit: producer0,

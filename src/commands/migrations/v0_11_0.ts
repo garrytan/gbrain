@@ -28,6 +28,7 @@ import type { Migration, OrchestratorOpts, OrchestratorResult, OrchestratorPhase
 import { gbrainChildCommand } from './in-process.ts';
 import { releaseRunEngine } from './run-engine.ts';
 import { phaseFInstall } from './v0_11_0-install.ts';
+import { RUST_FRESH_STEP_REASONS, rustFreshStepHeldHere } from './rust-fresh-skip.ts';
 import { cliChildStdio } from '../../core/cli-force-exit.ts';
 import { savePreferences, loadPreferences } from '../../core/preferences.ts';
 import { configPath, gbrainPath } from '../../core/config.ts';
@@ -88,6 +89,10 @@ async function phaseASchema(opts: OrchestratorOpts): Promise<OrchestratorPhaseRe
 
 function phaseBSmoke(opts: OrchestratorOpts): OrchestratorPhaseResult {
   if (opts.dryRun) return { name: 'smoke', status: 'skipped', detail: 'dry-run' };
+  if (rustFreshStepHeldHere('0.11.0:smoke')) {
+    return { name: 'smoke', status: 'skipped', reason: RUST_FRESH_STEP_REASONS['0.11.0:smoke'],
+      detail: 'Minion workers do not run on the Rust engine yet (they read the job tables with raw SQL), so the job-queue smoke test is skipped on this new Rust brain and is not re-run.' };
+  }
   try {
     execSync(gbrainChildCommand('gbrain jobs smoke'), { stdio: cliChildStdio(), timeout: 30_000, env: process.env });
     return { name: 'smoke', status: 'complete' };

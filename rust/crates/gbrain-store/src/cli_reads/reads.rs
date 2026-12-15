@@ -169,6 +169,15 @@ impl EntityTypeFilter {
             .map_or(&self.types, |b| &b.types);
         list.contains(&page.page_type)
     }
+
+    /// The texts `entityTypePredicateSql` binds: `types` always, and each per-source id and list when there is one.
+    pub(crate) fn bound_texts(&self) -> impl Iterator<Item = &str> {
+        let per_source = self
+            .per_source
+            .iter()
+            .flat_map(|b| std::iter::once(&b.source_id).chain(&b.types));
+        self.types.iter().chain(per_source).map(String::as_str)
+    }
 }
 
 /// `remote: { excludePrivate, policy }` of the whois and rank_entities statements. With
@@ -681,7 +690,7 @@ impl Store {
             !input.emails_only && (!probes.title_keys.is_empty() || !probes.title_raw.is_empty());
         let phone_arm = !input.emails_only && !probes.phones.is_empty();
         // Only what the statement binds is checked (engine-sql/exact-identity.ts): the title and
-        // phone probes inside their arms, and the source ids inside any arm.
+        // phone probes inside their arms, the source ids inside any arm, and the type filter whatever the arms.
         let any_arm = title_arm
             || phone_arm
             || !probes.basenames.is_empty()
@@ -703,6 +712,8 @@ impl Store {
             .chain(&probes.emails)
             .chain(phones_bound)
             .chain(sources_bound)
+            .map(String::as_str)
+            .chain(input.types.bound_texts())
             .try_for_each(|text| no_nul_pg(&[text]))?;
         let read = self.read()?;
         let mut sources = Sources::new(&*read);

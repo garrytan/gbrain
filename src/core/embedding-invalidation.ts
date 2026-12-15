@@ -28,7 +28,7 @@
 
 import type { BrainEngine } from './engine.ts';
 import {
-  resolveActiveEmbeddingColumnFromEngine,
+  resolveWriteEmbeddingColumnFromEngine,
   quoteIdentifier,
 } from './search/embedding-column.ts';
 import { pageBudgetLimitedFilter } from './page-size-policy.ts';
@@ -85,7 +85,7 @@ function targetSignature(toModel: string, toDims: number): string {
  * guess a column.
  */
 async function activeColId(engine: Pick<BrainEngine, 'executeRaw'>): Promise<string> {
-  const col = await resolveActiveEmbeddingColumnFromEngine(engine);
+  const col = await resolveWriteEmbeddingColumnFromEngine(engine);
   return quoteIdentifier(col.name);
 }
 
@@ -120,7 +120,7 @@ export async function countFalseStampedChunks(
   toModel: string,
   toDims: number,
 ): Promise<{ pages: number; chunks: number; chars: number }> {
-  const col = await resolveActiveEmbeddingColumnFromEngine(engine);
+  const col = await resolveWriteEmbeddingColumnFromEngine(engine);
   return engine.readFalseStampedChunkCounts(col.name, targetSignature(toModel, toDims), toModel);
 }
 
@@ -167,7 +167,7 @@ export async function measureRestampOnlyChunks(
   engine: Pick<BrainEngine, 'executeRaw'>,
   opts: { signature: string; sourceId?: string; includeNullSignature?: boolean },
 ): Promise<{ chunks: number; chars: number }> {
-  const colId = quoteIdentifier((await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name);
+  const colId = quoteIdentifier((await resolveWriteEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name);
   const { model, dims } = splitEmbeddingSignature(opts.signature);
   const sigClause = opts.includeNullSignature
     ? '(p.embedding_signature IS NULL OR p.embedding_signature <> $1)'
@@ -273,7 +273,7 @@ export async function hasSignatureDrift(
   engine: Pick<BrainEngine, 'executeRaw' | 'hasEmbeddingSignatureDrift'>,
   opts: { signature: string; sourceId?: string; includeNullSignature?: boolean; nullSignatureOnly?: boolean },
 ): Promise<boolean> {
-  const column = (await resolveActiveEmbeddingColumnFromEngine(engine)).name;
+  const column = (await resolveWriteEmbeddingColumnFromEngine(engine)).name;
   return engine.hasEmbeddingSignatureDrift({
     column, signature: opts.signature, sourceId: opts.sourceId ?? null,
     includeNullSignature: opts.includeNullSignature ?? false, nullSignatureOnly: opts.nullSignatureOnly ?? false,

@@ -196,7 +196,7 @@ fn be_id(bytes: &[u8]) -> Option<u64> {
 
 fn decode(bytes: Option<&[u8]>) -> Result<Option<Value>> {
     bytes
-        .map(|b| serde_json::from_slice::<Value>(b).map_err(StoreError::from))
+        .map(|b| crate::jsonb::plain::from_record_slice(b).map_err(StoreError::from))
         .transpose()
 }
 
@@ -677,6 +677,7 @@ pub(crate) mod grant {
 
     thread_local! {
         static TOPOLOGY: Cell<bool> = const { Cell::new(false) };
+        static UPKEEP_HELD: Cell<bool> = const { Cell::new(false) };
         static UPSERT: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
     }
 
@@ -703,6 +704,19 @@ pub(crate) mod grant {
         TOPOLOGY.with(Cell::get)
     }
 
+    /// Holds the keyword pre-fold (`keyword/index_writer.rs`) for the writes until the scope drops.
+    /// A write that must change only the records it names (a restore's one transaction,
+    /// `restore.rs`) takes it: its flush still stages every touched document, so the index stays
+    /// in step with the records, but runs no upkeep step, so no pending record of another document
+    /// is moved into its postings. Results never change either way (`keyword/prefold.rs`).
+    pub(crate) fn keyword_upkeep_hold() -> Scope {
+        enter(&UPKEEP_HELD)
+    }
+
+    pub(crate) fn keyword_upkeep_held() -> bool {
+        UPKEEP_HELD.with(Cell::get)
+    }
+
     /// Restores the enclosing page upsert when dropped.
     pub(crate) struct UpsertScope(Option<Vec<u8>>);
 
@@ -722,6 +736,18 @@ pub(crate) mod grant {
 
     pub(super) fn upsert(key: &[u8]) -> bool {
         UPSERT.with(|g| g.borrow().as_deref() == Some(key))
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn a_reserved_key_holding_a_string_is_not_raw_json() {
+        let bytes = br#"{"frontmatter":{"$serde_json::private::RawValue":"0"}}"#;
+        let row = decode(Some(bytes)).unwrap().unwrap();
+        assert_eq!(row["frontmatter"]["$serde_json::private::RawValue"], "0");
     }
 }
 

@@ -889,8 +889,8 @@ export async function importFromContent(
       const msg = err instanceof Error ? err.message : String(err);
       if (/expected \d+ dimensions, not \d+/.test(msg)) {
         try {
-          const { resolveActiveEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
-          activeColName = (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
+          const { resolveWriteEmbeddingColumnFromEngine } = await import('./search/embedding-column.ts');
+          activeColName = (await resolveWriteEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
         } catch { /* keep the plane-agnostic wording */ }
       }
       throw decorateEmbeddingDimError(err, slug, activeColName);
@@ -1852,10 +1852,6 @@ export async function importImageFile(
   }
 
   const ext = extname(relativePath).toLowerCase();
-  const slug = slugifyPath(relativePath); // strips .md/.mdx; for images ext stays in path
-  // Image slug includes the extension (otherwise foo.png and foo.jpg collide
-  // and slugifyPath would already preserve it). Recompute with the file
-  // extension preserved so the page slug is stable + collision-free.
   const imageSlug = relativePath.replace(/[\\\/]/g, '/').toLowerCase();
   // Scoped to the exact (source_id, slug) row the write targets — same
   // unscoped-check/scoped-write fix as importFromContent/importCodeFile
@@ -1866,6 +1862,9 @@ export async function importImageFile(
     ? { fromSourceId: opts.sourceId, toSourceId: opts.sourceId, originSourceId: opts.sourceId }
     : undefined;
   const buf = opts.prepare && opts.bytes ? opts.bytes : readSourceFileSync(filePath);
+  if (buf.byteLength === 0) {
+    return { slug: imageSlug, status: 'error', chunks: 0, error: `Cannot import empty image: ${relativePath}. Restore the original file and retry.` };
+  }
   if (buf.byteLength > MAX_IMAGE_BYTES) return { slug: imageSlug, status: 'error', chunks: 0, error: `Image too large (max ${MAX_IMAGE_BYTES} bytes).` };
   const hash = createHash('sha256').update(buf).digest('hex');
 

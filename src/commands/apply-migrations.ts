@@ -27,6 +27,7 @@ import { loadCompletedMigrations, appendCompletedMigration, type CompletedMigrat
 import { migrations, compareVersions, type Migration, type OrchestratorOpts, type OrchestratorResult } from './migrations/index.ts';
 import { setRunEngineSharing, withRunEngineSession } from './migrations/run-engine.ts';
 import { migrationDeclinedError, readDeclinedMigrations, readHostWorkMigrations } from './migrations/opt-out.ts';
+import { RUST_DEFERRED_MIGRATION, withoutRustDeferred } from './migrations/rust-fresh-skip.ts';
 import {
   indexCompletedEntries,
   statusForVersion as ledgerStatusForVersion,
@@ -917,6 +918,8 @@ async function runLockedMigrations(
     return 1;
   }
   if (dbProbe.status === 'unreachable') reportDatabaseUnreachable(dbProbe);
+  const fresh = withoutRustDeferred(plan.pending_fresh_install);
+  if (fresh !== plan.pending_fresh_install) { plan.pending_fresh_install = fresh; doc.deferred = [RUST_DEFERRED_MIGRATION]; }
 
   // A Postgres schema without gbrain_cycle_locks had no lease yet; the
   // preflight above created the table, so take the lease before orchestrating.
@@ -1176,7 +1179,7 @@ function upToDateOrWedged(report: RunReport): number {
   report.doc.status = 'up_to_date';
   const owed = report.hostWorkOwed ?? [];
   if (owed.length) report.doc.wedged_host_work = owed.map(m => m.version);
-  console.log(owed.length ? othersUpToDate(owed) : 'All migrations up to date.');
+  console.log(owed.length ? othersUpToDate(owed) : report.doc.deferred ? 'Every other migration is up to date.' : 'All migrations up to date.');
   return 0;
 }
 

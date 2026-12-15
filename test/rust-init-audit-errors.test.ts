@@ -21,7 +21,7 @@ async function gbrain(home: string, args: string[]): Promise<{ code: number; out
 }
 const config = (home: string) => JSON.parse(readFileSync(join(home, '.gbrain/config.json'), 'utf8'));
 
-// INIT-ERRORS (Astra 6.3 p9, should-fix): init-rust.ts throws a plain Error on a failed embedding preflight.
+// INIT-ERRORS (audit p9, should-fix): init-rust.ts throws a plain Error on a failed embedding preflight.
 const BAD_DIMS = ['--embedding-model', 'openai:text-embedding-3-small', '--embedding-dimensions', '7', '--skip-embed-check', '--non-interactive', '--json'];
 
 test('TS reference: PGLite init reports a failed embedding preflight as config_error/preflight_failed', async () => {

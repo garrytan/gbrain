@@ -37,7 +37,7 @@ import { openSegmentedBody, projectedLayout, projectedOutline, projectedUnits, r
 import { remoteReadStrips } from '../remote-body.ts';
 import { requireLegacyPart5Sql } from '../legacy-part5-surface.ts';
 import { TIMELINE_SEPARATOR, spanHoldsChunk } from './document.ts';
-import { DATE, sliceWindow, slabWindow, windowAround, windowForBytes, windowFrom, type DocumentSlab, type OutlineEntry, type PageOutline, type WindowSlice } from './window.ts';
+import { DateRange, sliceWindow, slabWindow, windowAround, windowForBytes, windowFrom, type DocumentSlab, type OutlineEntry, type PageOutline, type WindowSlice } from './window.ts';
 
 export type ViewAudience = 'trusted' | 'remote';
 
@@ -401,17 +401,6 @@ async function storedDates(doc: SegmentedDocument, rowIndexes: number[]): Promis
       AND staging_id IS NULL AND gen_from<=$3 AND (gen_to IS NULL OR gen_to>$3)`, [doc.body.pageId, [...byOccurrence.keys()], doc.body.generation]);
   for (const r of rows) if (r.date_min && r.date_max) out.set(byOccurrence.get(Number(r.occurrence_id))!, { min: r.date_min, max: r.date_max });
   return out;
-}
-
-class DateRange {
-  min?: string;
-  max?: string;
-  add(min: string, max = min): void {
-    if (!this.min || min < this.min) this.min = min;
-    if (!this.max || max > this.max) this.max = max;
-  }
-  scan(text: string): void { for (const m of text.matchAll(DATE)) this.add(m[0]); }
-  fields(): { date_min?: string; date_max?: string } { return this.min ? { date_min: this.min, date_max: this.max } : {}; }
 }
 
 /**

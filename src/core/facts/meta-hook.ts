@@ -45,7 +45,7 @@ import { partitionForActivation, suppressionSummary, type ActivationPartition, t
 import { trustFields } from '../eligibility/labels.ts';
 import { factsFromQuotedPages, fenceTranscriptText, isQuotedFactSource, quoteFacts } from '../search/transcript-quote.ts';
 import { eligibilityCacheField, readTrustGeneration } from '../eligibility/generation.ts';
-import { callerRelaxesPrivacy, privateFactSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { callerRelaxesPrivacy, currentOwnerOnlyForm, privateFactSources, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { isConfigTruthy } from '../config.ts';
 import { callerIdentityKey, ownedPageWithdrawalSubject } from '../access/member-facts.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
@@ -563,7 +563,8 @@ export async function getBrainHotMemoryMeta(
   const pageTier = !excludePrivate ? 'world+private-pages' : callerRelaxesPrivacy() ? 'world+private-pages-readers' : 'world';
   // GBRA-575: a world-only read under a private-facts grant admits private facts in the granted sources, so it has its own tier.
   const granted = worldOnly ? [...privateFactSources()].sort().join(',') : '';
-  const tier = ctx.remote === false ? 'all' : !worldOnly ? `private-facts+${pageTier}` : granted ? `${pageTier}+xpf=${granted}` : pageTier;
+  const applyPolicy = ctx.remote !== false || excludePrivate;
+  const tier = !applyPolicy ? 'all' : !worldOnly ? `private-facts+${pageTier}` : granted ? `${pageTier}+xpf=${granted}` : pageTier;
   // encodeCacheField (F5): source_id / session_id are caller-controlled and
   // may contain the '::' delimiter; percent-encode ':' so bumpHotMemoryCache's
   // split('::') can never mis-slice a component.
@@ -624,7 +625,8 @@ export async function getBrainHotMemoryMeta(
   // session-only, quoting, topK, ranking mode, widened-fallback opt-in, tail scoring,
   // and attested caller identity.
   const engineKey = engineCacheField(ctx.engine);
-  const identityKey = ctx.remote === false ? '' : callerIdentityKey();
+  const identityKey = !applyPolicy ? '' : callerIdentityKey();
+  const ownerOnlyFormKey = !applyPolicy ? 'all' : currentOwnerOnlyForm();
   const cacheKey = JSON.stringify([
     engineKey,
     sourceId,
@@ -639,6 +641,7 @@ export async function getBrainHotMemoryMeta(
     allowWidenedFallback,
     tailScoring,
     identityKey,
+    ownerOnlyFormKey,
   ]);
 
   // Cache hit?

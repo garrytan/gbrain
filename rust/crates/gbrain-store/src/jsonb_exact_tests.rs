@@ -265,3 +265,81 @@ fn a_kept_scale_equals_the_integer_it_reads_as() {
         exact_map(r#"{"n": 1, "big": 98765432109876543211}"#)
     );
 }
+
+/// Round 2: the Postgres text of a frontmatter with a nested reserved RawValue key and the
+/// largest f64 prints the same digits as the value itself, so `with_text` keeps no text. A
+/// reread that turns the nested object into its raw-value transport must not decide otherwise.
+#[test]
+fn part8_r2_nested_reserved_key_with_max_float_keeps_no_text() {
+    let raw = format!(
+        r#"{{"max": 17976931348623157{}, "data": {{"$serde_json::private::RawValue": "0"}}}}"#,
+        "0".repeat(292)
+    );
+    let mut value = Map::new();
+    let mut data = Map::new();
+    data.insert(
+        "$serde_json::private::RawValue".into(),
+        Value::String("0".into()),
+    );
+    value.insert("data".into(), Value::Object(data));
+    value.insert("max".into(), serde_json::json!(f64::MAX));
+    let exact = Exact::with_text(crate::jsonb::order_map(value), &raw);
+    assert!(exact.kept().is_none(), "kept {:?}", exact.kept());
+}
+
+/// Round 2 case-4 variant: the record the store writes for a frontmatter with a nested reserved
+/// RawValue key and 1e21. serde spells the number "1e21" and Postgres 1000000000000000000000, so
+/// `may_lose_digits` is true and `with_text` compares against `reread` on every build; the number
+/// is serde's own spelling, so no digits need keeping. A reread that turns the nested object into
+/// its raw-value transport must not make `with_text` keep text.
+#[test]
+fn part8_r2_nested_reserved_key_beside_serde_spelled_float_keeps_no_text() {
+    let raw = r#"{"big":1e21,"data":{"$serde_json::private::RawValue":"0"}}"#;
+    let mut value = Map::new();
+    let mut data = Map::new();
+    data.insert(
+        "$serde_json::private::RawValue".into(),
+        Value::String("0".into()),
+    );
+    value.insert("big".into(), serde_json::json!(1e21));
+    value.insert("data".into(), Value::Object(data));
+    let exact = Exact::with_text(crate::jsonb::order_map(value), raw);
+    assert!(exact.kept().is_none(), "kept {:?}", exact.kept());
+}
+
+/// `kept()` is Some, and carries the reserved RawValue key as data, when a frontmatter beside the
+/// key holds a number Postgres spells with digits serde would drop (`1.50`). The expected text
+/// is `SELECT '<raw>'::jsonb::text` on PostgreSQL 16. Test only: the routing code is frozen.
+#[test]
+fn part8_reserved_key_beside_lost_digits_keeps_text_directly() {
+    for (value, raw, pg) in [
+        (
+            json!({"data": {"$serde_json::private::RawValue": "0"}, "price": 1.5}),
+            r#"{"data":{"$serde_json::private::RawValue":"0"},"price":1.50}"#,
+            r#"{"data": {"$serde_json::private::RawValue": "0"}, "price": 1.50}"#,
+        ),
+        (
+            json!({"$serde_json::private::RawValue": "0", "price": 1.5}),
+            r#"{"$serde_json::private::RawValue":"0","price":1.50}"#,
+            r#"{"price": 1.50, "$serde_json::private::RawValue": "0"}"#,
+        ),
+        (
+            json!({"$serde_json::private::RawValue": {"price": 1.5}}),
+            r#"{"$serde_json::private::RawValue":{"price":1.50}}"#,
+            r#"{"$serde_json::private::RawValue": {"price": 1.50}}"#,
+        ),
+    ] {
+        let Value::Object(map) = value else {
+            unreachable!()
+        };
+        let exact = Exact::with_text(crate::jsonb::order_map(map), raw);
+        let kept = exact.kept();
+        assert!(kept.is_some(), "kept is None for {raw}");
+        assert_eq!(
+            kept.map(|k| k.text()).as_deref(),
+            Some(pg),
+            "kept text for {raw}"
+        );
+        assert_eq!(exact.pg_text(), pg, "pg_text for {raw}");
+    }
+}

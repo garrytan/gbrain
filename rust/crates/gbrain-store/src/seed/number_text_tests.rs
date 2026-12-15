@@ -466,3 +466,115 @@ fn a_stamp_writes_the_number_it_sends() {
     assert_eq!(holders(&s, id), one("atoms/a", id));
     assert_eq!(holders(&s, "1.5"), one("atoms/b", "1.5"));
 }
+
+/// Ordinary stored SQL frontmatter takes PageRecord's real serializer and decoder on every
+/// write/read. JS putPage cannot supply the scale or integer digits in this seed text.
+#[test]
+fn ordinary_frontmatter_keeps_exact_digits_through_page_record_and_sibling_text() {
+    use crate::cli_reads::entities::SiblingCandidateQuery;
+    use crate::pages::{read_page, write_page};
+    let s = configured_native_store();
+    let raw = r#"{"price":1.50,"big":98765432109876543210,"identity":{"price":1.50,"big":98765432109876543210,"nested":[1.50,{},"caf\u00e9"]}}"#;
+    // Same import_relation path as the Postgres shadow seed; no test-only raw KV insertion.
+    import(
+        &s,
+        "pages",
+        vec![page_row("1", "people/exact-ordinary", raw)],
+    );
+    s.write(|tx| {
+        let page = read_page(tx, "default", "people/exact-ordinary")?.unwrap();
+        write_page(tx, &page)
+    })
+    .unwrap();
+    let read = s.read().unwrap();
+    let page = read_page(&*read, "default", "people/exact-ordinary")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        page.frontmatter.field_text("price").as_deref(),
+        Some("1.50")
+    );
+    assert_eq!(
+        page.frontmatter.field_text("big").as_deref(),
+        Some("98765432109876543210")
+    );
+    drop(read);
+    let rows = s
+        .read_identity_sibling_candidates(
+            "default",
+            &SiblingCandidateQuery {
+                types: vec!["person".into()],
+                subject: "alice example".into(),
+                limit: 1,
+                ..SiblingCandidateQuery::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].identity.as_deref(),
+        Some("{\"big\": 98765432109876543210, \"price\": 1.50, \"nested\": [1.50, {}, \"café\"]}")
+    );
+}
+
+#[test]
+fn postgres_maximum_float_text_imports_and_reads_after_reopen() {
+    let dir = std::path::PathBuf::from(format!(
+        "/var/tmp/p8-floatrt-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let s = Store::open_dir(&dir, crate::OpenOptions::default()).unwrap();
+    s.configure_seed_fingerprint_context("seed-1", "native-v1")
+        .unwrap();
+    let digits = format!("{}{}", "17976931348623157", "0".repeat(292));
+    let fm = format!(r#"{{"identity":{},"price":1.50}}"#, digits);
+    import(&s, "pages", vec![page_row("1", "people/max-float", &fm)]);
+    drop(s);
+    let s = Store::open_dir(&dir, crate::OpenOptions::default()).unwrap();
+    let read = s.read().unwrap();
+    let page = crate::pages::read_page(&*read, "default", "people/max-float")
+        .unwrap()
+        .unwrap();
+    assert_eq!(page.frontmatter.field_text("identity"), Some(digits));
+    assert_eq!(
+        page.frontmatter.field_text("price").as_deref(),
+        Some("1.50")
+    );
+    drop(read);
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn ordinary_wide_float_keeps_its_bits_after_page_record_reopen() {
+    let dir = std::path::PathBuf::from(format!(
+        "/var/tmp/p8-floatrt-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let s = Store::open_dir(&dir, crate::OpenOptions::default()).unwrap();
+    s.configure_seed_fingerprint_context("seed-1", "native-v1")
+        .unwrap();
+    let mut fm = Map::new();
+    let value = 29149138723805094000.0_f64;
+    fm.insert("value".into(), Value::from(value));
+    put_frontmatter(&s, "people/wide-float", fm);
+    drop(s);
+    let s = Store::open_dir(&dir, crate::OpenOptions::default()).unwrap();
+    let read = s.read().unwrap();
+    let page = crate::pages::read_page(&*read, "default", "people/wide-float")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        page.frontmatter["value"].as_f64().unwrap().to_bits(),
+        value.to_bits()
+    );
+    drop(read);
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+}

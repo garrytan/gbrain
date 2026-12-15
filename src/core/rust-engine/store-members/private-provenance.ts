@@ -593,6 +593,17 @@ export async function refuseSeededCopyRead(brain: StoreBrain | null | undefined,
   }
 }
 
+/**
+ * The gate of a read that judges pages by their folder rules or pending prefixes with no caller policy of its own
+ * (isFolderRestricted, the held-access state, the entity hints, the open-twin scan): a seeded copy holds no folder
+ * rules or stamps (the swap seed copies neither), so its answers would call a restricted page open. Only a native
+ * store serves; a missing handle cannot be proven native and fails closed with the same refusal.
+ */
+export async function refuseSeededFolderRules(brain: StoreBrain | null | undefined, member: string): Promise<void> {
+  if (brain && await storeNativeCached(brain)) return;
+  refuseMember(member, 'the folder rules of a seeded copy: the seed copies no rules or stamps', 'folder_rules_unseeded');
+}
+
 export async function refuseUnmodelledLineage(
   brain: StoreBrain | null | undefined,
   member: string,

@@ -220,7 +220,7 @@ fn enrollable_sources_skip_archived_and_filter_by_both_lists() {
     assert_eq!(none, json!([]));
 }
 
-// Astra 6.3 P8-G5-13. `LIMIT $3` with a negative count is 2201W in Postgres; the issue rolls back whole.
+// Audit P8-G5-13. `LIMIT $3` with a negative count is 2201W in Postgres; the issue rolls back whole.
 #[test]
 fn a_negative_retained_batches_refuses_and_rolls_the_issue_back() {
     let b = brain("ssm-retain-negative");
@@ -249,7 +249,7 @@ fn a_negative_retained_batches_refuses_and_rolls_the_issue_back() {
     assert_eq!(m["desired_view"], "v1");
 }
 
-// Astra 6.3 P8-G5-18. A bigint or int4 column that a counter would pass is 22003 in Postgres, never a wrap or a panic.
+// Audit P8-G5-18. A bigint or int4 column that a counter would pass is 22003 in Postgres, never a wrap or a panic.
 #[test]
 fn the_epoch_and_sequence_counters_refuse_to_pass_their_column_types() {
     let b = brain("ssm-counter-range");

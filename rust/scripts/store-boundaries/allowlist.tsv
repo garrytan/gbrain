@@ -307,10 +307,8 @@ code_edges	pages
 code_edges	sources
 edge_proposals	extraction
 edge_proposals	pages
-entity_identities	alias_fanout_reads
 entity_identities	pages
 identity_auto	pages
-identity_reviews	alias_fanout_reads
 identity_reviews	pages
 identity_reviews	sources
 link_queries	generations

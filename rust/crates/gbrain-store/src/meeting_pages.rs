@@ -140,8 +140,9 @@ fn frontmatter_aliases(frontmatter: &serde_json::Map<String, Value>) -> Vec<Stri
     frontmatter_values(frontmatter, "aliases")
 }
 
+/// Postgres `trim(text)` strips only U+0020, so a tab or a no-break space stays part of the address.
 fn normalized_email(value: &str) -> String {
-    let lowered = pg_lower(value.trim());
+    let lowered = pg_lower(value.trim_matches(' '));
     lowered
         .strip_prefix("mailto:")
         .unwrap_or(&lowered)
@@ -160,7 +161,7 @@ fn has_email(frontmatter: &serde_json::Map<String, Value>) -> bool {
     ["email", "emails"]
         .into_iter()
         .flat_map(|field| frontmatter_values(frontmatter, field))
-        .any(|value| value.trim().contains('@'))
+        .any(|value| value.trim_matches(' ').contains('@'))
 }
 
 fn attendance_fold(value: &str) -> String {
@@ -204,4 +205,25 @@ fn like_matches(value: &str, pattern: &str) -> bool {
         &value.chars().collect::<Vec<_>>(),
         &pattern.chars().collect::<Vec<_>>(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_email_trims_only_spaces_as_postgres_trim_does() {
+        assert_eq!(
+            normalized_email("  Alice-Example@X.com  "),
+            "alice-example@x.com"
+        );
+        assert_eq!(
+            normalized_email("\talice-example@x.com"),
+            "\talice-example@x.com"
+        );
+        assert_eq!(
+            normalized_email("\u{a0}alice-example@x.com"),
+            "\u{a0}alice-example@x.com"
+        );
+    }
 }

@@ -143,7 +143,7 @@ describe('engine parity: excludePrivate and the safe-chunk fence on keyword sear
       const chunks = await eachScope(async (scope) => view(await engine.searchKeywordChunks('zephyr', { limit: 3, ...scope })));
       const relaxed = await eachScope(async (scope) => view(await engine.searchKeyword('zephyr qqqqzzzz', { limit: 3, orFallback: true, ...scope })));
       // The hidden pages rank first without the flag, so the limited read must filter before it limits.
-      expect(keyword.off![0]!.startsWith('notes/private:')).toBe(true);
+      expect(keyword.off![0]!.startsWith('notes/' + 'private:')).toBe(true);
       expect(keyword.private).toEqual(['notes/open:0', 'atoms/origin-open:0', 'notes/access-plain:0']);
       expect(all.private!.map((r) => r.split(':')[0])).toEqual(KEPT.filter((s) => s !== 'notes/fence-short'));
       expect(all.privateNoFence!.map((r) => r.split(':')[0])).toEqual(KEPT);

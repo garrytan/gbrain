@@ -413,7 +413,7 @@ describe('engine parity: the take proposal members called directly', () => {
     return got;
   });
 
-  // Astra 6.3 P8-G5-1: an empty `sourceIds` names no federated scope, so the scalar `sourceId` still limits the read
+  // Audit P8-G5-1: an empty `sourceIds` names no federated scope, so the scalar `sourceId` still limits the read
   // (the SQL falls back to `source_id = sourceId`); the Rust adapter used to send `sourceIds: []` and drop `sourceId`.
   parityTest('an empty sourceIds list falls back to the scalar sourceId when listing candidate pages', {
     methods: ['putPage', 'listProposeTakesCandidatePages'],
@@ -435,7 +435,7 @@ describe('engine parity: the take proposal members called directly', () => {
     return got;
   });
 
-  // Astra 6.3 P8-G5-2: the released slugs come back in the SQL adapter's JS `.sort()` (UTF-16 code unit) order, not the
+  // Audit P8-G5-2: the released slugs come back in the SQL adapter's JS `.sort()` (UTF-16 code unit) order, not the
   // store's UTF-8 byte order. U+E000 and U+10000 differ between the two: the surrogate pair (0xD800) sorts before U+E000 in UTF-16.
   parityTest('released failure tombstone slugs come back in UTF-16 order', {
     methods: ['insertTakeProposal', 'deleteTakeProposalTombstones'],

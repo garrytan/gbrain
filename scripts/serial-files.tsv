@@ -514,3 +514,4 @@ test/migrations-v0_28_0-engines.serial.test.ts	global-state	global-state: spawns
 test/rust-init-db-only.serial.test.ts	global-state	global-state: runs real init CLI children across PGLite, Postgres and Rust homes
 test/rust-init-embedding-width.serial.test.ts	global-state	global-state: starts a local embedding server and real CLI children across all engine homes
 test/rust-large-page-refusal.serial.test.ts	global-state	global-state: spawns real gbrain CLI children (src/cli.ts) on on-disk Rust brains in temp GBRAIN_HOME dirs, and the SQL-arm case swaps console.log and scopes GBRAIN_HOME with withEnv around runImport
+test/astra-w1-models-money.serial.test.ts	global-state	global-state: mutates module-level AI gateway via configureGateway/resetGateway and __setGenerateTextTransportForTests, stubs globalThis.fetch, registers a chat usage sink, and sets env via withEnv

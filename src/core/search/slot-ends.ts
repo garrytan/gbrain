@@ -17,7 +17,7 @@ import { readSlotRows, readUnslottedTransitionRows, type FactPoolScope } from '.
  * vocabulary (or none) has no slot to end, so rows that are all like that cost no read.
  */
 export async function applySlotEnds<T extends { id: number; source_id: string; entity_slug: string | null; valid_until?: Date | string | null; dimension?: string | null }>(
-  engine: BrainEngine, scope: FactPoolScope, rows: T[], opts: { activeOnly: boolean; entities?: ReadonlyArray<{ source_id: string; slugs: readonly string[] }> }): Promise<T[]> {
+  engine: BrainEngine, scope: FactPoolScope, rows: T[], opts: { activeOnly: boolean; requireComplete?: boolean; entities?: ReadonlyArray<{ source_id: string; slugs: readonly string[] }> }): Promise<T[]> {
   const key = (source: string, slug: string) => source + '\u0000' + slug;
   const keyed = new Map<string, { source_id: string; entity_slug: string }>();
   const dimsByKey = new Map<string, Set<string>>();
@@ -67,6 +67,7 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
   try {
     slotRows = await readSlotRows(engine, scope, slots, { includeScoped });
   } catch (err) {
+    if (opts.requireComplete) throw err;
     rethrowCapabilityRefusal(err);
     return rows;
   }
@@ -89,6 +90,7 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
     try {
       unslottedRows = await readUnslottedTransitionRows(engine, scope, activeEntities, { minValidFrom: new Date(earliestMs) });
     } catch (err) { // silent-read-ok: auxiliary unslotted transition read falls back to already-fetched slotRows ends
+      if (opts.requireComplete) throw err;
       rethrowCapabilityRefusal(err);
       unslottedRows = [];
     }

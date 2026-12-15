@@ -411,7 +411,7 @@ describe('engine parity: shared-skill membership', () => {
     return result;
   });
 
-  // Astra 6.3 P8-G5-12. The SQL reads the whole row: twelve columns, among them the request id, the creation time and the stored size.
+  // Audit P8-G5-12. The SQL reads the whole row: twelve columns, among them the request id, the creation time and the stored size.
   parityTest('the stored revision is the whole row the SQL reads', {
     methods: ['readSharedSkillRevision', 'readSourceMembership'],
   }, async (engine, backend) => {
@@ -439,7 +439,7 @@ describe('engine parity: shared-skill membership', () => {
     return { before, after };
   });
 
-  // Astra 6.3 P8-G5-11. The SQL hides a head with COALESCE((metadata->>'private')::boolean, false): text and numbers read as
+  // Audit P8-G5-11. The SQL hides a head with COALESCE((metadata->>'private')::boolean, false): text and numbers read as
   // Postgres reads a boolean, a missing or null value is false, and any other text is 22P02 whatever the LIMIT.
   parityTest('hidePrivate casts metadata.private as Postgres casts text to boolean', {
     methods: ['listSharedSkillCatalogHeads', 'readSourceMembership'],
@@ -476,7 +476,7 @@ describe('engine parity: shared-skill membership', () => {
     });
   }
 
-  // Astra 6.3 P8-G5-13. LIMIT $3 with a negative count is 2201W in Postgres, and the whole issue rolls back.
+  // Audit P8-G5-13. LIMIT $3 with a negative count is 2201W in Postgres, and the whole issue rolls back.
   parityTest('a negative retainedBatches refuses with 2201W and rolls the issue back', {
     methods: ['lockSharedSkillBrainId', 'enrollSharedSkillMember', 'issueSharedSkillDeliveryBatch', 'readSharedSkillDeliveryBatch', 'readSharedSkillMember', 'transaction'],
   }, async (engine) => {
@@ -491,7 +491,7 @@ describe('engine parity: shared-skill membership', () => {
     return result;
   });
 
-  // Astra 6.3 P8-G5-18. A bigint a value cannot fit is 22003: a rebind to epoch 2**63 stays refused, the epoch unchanged.
+  // Audit P8-G5-18. A bigint a value cannot fit is 22003: a rebind to epoch 2**63 stays refused, the epoch unchanged.
   parityTest('a rebind epoch past bigint refuses with 22003 and keeps the epoch', {
     methods: ['lockSharedSkillBrainId', 'enrollSharedSkillMember', 'rebindSharedSkillMember', 'readSharedSkillMember', 'transaction'],
   }, async (engine) => {

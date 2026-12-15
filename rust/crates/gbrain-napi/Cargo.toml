@@ -10,6 +10,11 @@ description = "Node-API binding for the gbrain Rust engine; the only crate that 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Test-only: the result-conversion probe (`store_binding.rs`, `probeResultConversion`). The release addon is
+# built without it.
+binding-probes = []
+
 [dependencies]
 napi = { version = "3", features = ["napi8", "serde-json"] }
 gbrain-store = { path = "../gbrain-store" }

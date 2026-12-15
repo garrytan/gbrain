@@ -1,5 +1,5 @@
 /**
- * P8-G2-3 verifier (Astra audit 2): `listLatestTakeGrades` (`gbrain takes grades`) picks one deterministic newest grade
+ * P8-G2-3 verifier (audit 2): `listLatestTakeGrades` (`gbrain takes grades`) picks one deterministic newest grade
  * per take when two or more cached grades of that take share the same `graded_at`.
  *
  * The rule pinned here: among a take's rows with the newest `graded_at`, the winner is the first in primary-key order,
@@ -15,8 +15,8 @@
  * (4) Real PGLite, real Postgres with DATABASE_URL, and the Rust arm with GBRAIN_TEST_RUST_ARM=1.
  */
 import { describe, expect } from 'bun:test';
-import { parityArms } from './engine-parity/harness.ts';
-import { testBackends } from './helpers/test-backends.ts';
+import { parityArms } from './harness.ts';
+import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
 

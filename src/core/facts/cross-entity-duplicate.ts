@@ -22,12 +22,16 @@ import type { BrainEngine } from '../engine.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { boundedReads } from '../persistence/bounded-reads.ts';
+import type { ClaimPhaseClock } from '../persistence/claim-phase.ts';
+import { withReadDeadline } from '../read-deadline.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { parseEmbedding } from '../utils.ts';
 import { claimsDivergeWithVeto, NEAR_DUPLICATE_THRESHOLD } from './capture-dedup.ts';
 import { cosineSimilarity } from './classify.ts';
 import { readDedupVetoMode } from './idf-veto.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
+import { factFingerprintsLateralSql, notWithdrawnFactSql } from './withdrawal-join-sql.ts';
 
 export interface CrossEntityDuplicateMatch {
   id: number;
@@ -64,14 +68,19 @@ function allowedByPrefixes(row: { entity_slug: string | null; source_markdown_sl
 }
 
 export async function findCrossEntityDuplicates(
-  engine: BrainEngine,
+  sourceEngine: BrainEngine,
   opts: CrossEntityDuplicateLookupOpts,
+  clock?: ClaimPhaseClock,
 ): Promise<CrossEntityDuplicateMatch[]> {
   const trimmed = opts.fact.trim();
   if (!trimmed) return [];
 
   try {
-    const excludePrivate = opts.remote ? await resolveExcludePrivatePages(engine, true) : false;
+    const engine = boundedReads(sourceEngine, clock);
+    const privacy = () => resolveExcludePrivatePages(sourceEngine, true);
+    const excludePrivate = !opts.remote ? false : engine === sourceEngine
+      ? await privacy()
+      : await withReadDeadline(clock?.deadlineAt, privacy, clock?.signal);
     const memberPageSlug = opts.memberPageSlug ?? null;
     const slotScope = {
       sourceId: opts.sourceId,
@@ -105,7 +114,7 @@ export async function findCrossEntityDuplicates(
       && !(vetoMode && claimsDivergeWithVeto(trimmed, row.fact, { mode: vetoMode })),
     );
     const exactCurrent = exactFiltered.length > 0
-      ? await applySlotEnds(engine, slotScope, exactFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true })
+      ? await applySlotEnds(engine, slotScope, exactFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true, requireComplete: true })
       : [];
     for (const row of exactCurrent) {
       if (matches.length >= MAX_MATCHES) break;
@@ -158,7 +167,7 @@ export async function findCrossEntityDuplicates(
       return true;
     });
     const semanticCurrent = semanticFiltered.length > 0
-      ? await applySlotEnds(engine, slotScope, semanticFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true })
+      ? await applySlotEnds(engine, slotScope, semanticFiltered.map(r => ({ ...r, id: Number(r.id), source_id: opts.sourceId })), { activeOnly: true, requireComplete: true })
       : [];
     for (const row of semanticCurrent) {
       if (matches.length >= MAX_MATCHES) break;

@@ -32,7 +32,7 @@ use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::{PageRecord, VersionRecord, all_pages, read_page_by_id, versions_of};
 use crate::persistence::all_effects;
-use crate::{get_json, keys, put_json};
+use crate::{get_json, keys};
 
 /// `listVersionsByChangeReason({ sourceId, reasons })`.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -160,7 +160,7 @@ impl Store {
                     });
                     if holds {
                         v.change_reason = Some(q.replacement.clone());
-                        put_json(tx, &keys::version(page.id, v.id), &v)?;
+                        crate::pages::put_version_record(tx, &v)?;
                         set.push(v.id);
                     }
                 }
@@ -376,7 +376,7 @@ impl Store {
             for mut v in versions {
                 tx.delete(&keys::version(from, v.id))?;
                 v.page_id = to;
-                put_json(tx, &keys::version(to, v.id), &v)?;
+                crate::pages::put_version_record(tx, &v)?;
                 ids.push(v.id);
             }
             ids.sort_unstable();

@@ -113,8 +113,6 @@ pub mod repair_previews;
 pub mod rest_sites;
 pub mod saved_match;
 pub mod session_takes;
-#[cfg(test)]
-mod single_snapshot_tests;
 pub mod take_purges;
 pub mod text_repair;
 pub mod trust;
@@ -2727,6 +2725,8 @@ mod contest_entity_scan_tests;
 mod owner_only_once_tests;
 #[cfg(test)]
 mod replacement_target_snapshot_tests;
+#[cfg(test)]
+mod single_snapshot_tests;
 #[cfg(test)]
 mod withdrawal_reader_locale_tests;
 

@@ -13,6 +13,7 @@
  */
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, renderFactsTable } from '../facts-fence.ts';
 import { locateOutsideCode, repeatsOutsideCode, scanMarkdownCode } from '../fence-scan.ts';
 import type { BodyStorage } from '../page-body/types.ts';
@@ -176,9 +177,23 @@ export async function clearFenceHold(tx: BrainEngine, key: GenerationKey): Promi
 /** A held fence result, as doctor, `get_page` and `gbrain sync status` list it. */
 export interface FenceHold { source_id: string; kind: FenceGenerationKind; slug: string; reason: HeldReason; read: string; rows: number; since: string; writer: string | null }
 
+/**
+ * The held rows `listFenceHolds` reads. An engine that serves raw SQL (PGLite, Postgres, a transaction handle or a stub)
+ * sends master's statement through executeRaw; only an engine without `raw_sql` (the Rust engine) uses the typed member.
+ */
+async function readFenceHoldRows(db: BrainEngine, sources: readonly string[], slug?: string): Promise<Array<{ source_id: string; kind: string; owner_key: string; held_reason: string; held_context: Record<string, unknown> | null; created_at: string }>> {
+  if (lacksRawSql(db)) return db.listFenceHoldRows(sources, FENCE_GENERATION_KINDS, slug === undefined ? undefined : fenceOwnerKey(slug));
+  const params: unknown[] = [[...sources], [...FENCE_GENERATION_KINDS]];
+  if (slug !== undefined) params.push(fenceOwnerKey(slug));
+  return db.executeRaw<{ source_id: string; kind: FenceGenerationKind; owner_key: string; held_reason: HeldReason; held_context: Record<string, unknown> | null; created_at: string }>(
+    `SELECT source_id, kind, owner_key, held_reason, held_context, created_at::text AS created_at FROM derived_generations
+      WHERE source_id = ANY($1::text[]) AND kind = ANY($2::text[]) AND state = 'held'${slug === undefined ? '' : ' AND owner_key = $3'}
+      ORDER BY created_at, id`, params);
+}
+
 /** The held fence results of `sources` (one page with `slug`), oldest first. */
 export async function listFenceHolds(db: BrainEngine, sources: readonly string[], slug?: string): Promise<FenceHold[]> {
-  const rows = await db.listFenceHoldRows(sources, FENCE_GENERATION_KINDS, slug === undefined ? undefined : fenceOwnerKey(slug));
+  const rows = await readFenceHoldRows(db, sources, slug);
   return rows.map(row => ({ source_id: row.source_id, kind: row.kind as FenceGenerationKind, slug: fenceSlugOf(row.owner_key) ?? row.owner_key, reason: row.held_reason as HeldReason,
     read: String(row.held_context?.read ?? 'absent'), rows: Number(row.held_context?.rows ?? 0), since: row.created_at,
     writer: typeof row.held_context?.writer === 'string' ? row.held_context.writer : null }));

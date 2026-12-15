@@ -95,6 +95,19 @@ export function deadlineFailure(error: unknown): boolean {
   return error instanceof StatementDeadlineError || cancelled(error);
 }
 
+/**
+ * The codes of work a deadline or its clock ended, besides `deadlineFailure`: the read deadline's own refusal
+ * (read-deadline.ts `ReadDeadlineError`), and what a preparation's bounded engine view (persistence/bounded-reads.ts
+ * `boundedReads`, which sets the read deadline again inside a typed read) turns a deadline or its clock's abort into:
+ * `preparation_deadline`, or the clock's abort reason.
+ */
+const DEADLINE_END_CODES: ReadonlySet<string> = new Set(['read_deadline', 'preparation_deadline', 'consumer_stopping', 'claim_lost', 'group_member_waiting']);
+
+/** Whether a deadline or its clock ended the work `error` comes from: a fail-open catch must let it through. */
+export function deadlineEnded(error: unknown): boolean {
+  return deadlineFailure(error) || DEADLINE_END_CODES.has(String((error as { code?: unknown } | null)?.code));
+}
+
 function cancelled(error: unknown): boolean {
   const e = error as { code?: unknown; name?: unknown; message?: unknown } | null;
   return e?.code === '57014' || e?.name === 'AbortError' || /canceling statement|statement timeout/i.test(String(e?.message ?? ''));

@@ -4,7 +4,8 @@
  * One synthetic fixture brain (test/fixtures/rust-cli-parity-brain, 20 pages with frontmatter, tags, aliases, links
  * and timeline lines) is written into two brains through the real CLI entry (`src/cli.ts`, one child process per
  * command): `import --no-embed`, then `extract all --source db`. One brain's config says `engine: 'pglite'`, the
- * other's says `engine: 'rust'` (the opt-in engine value). Then every read command below runs with `--json` on both
+ * other's says `engine: 'rust'` (the opt-in engine value). After setup every page of every brain takes one shared
+ * `updated_at` (`stampOnce`), so page ages never depend on which import wrote first. Then every read command below runs with `--json` on both
  * brains, and the stdout BYTES are compared (with the exit code) after only what no two runs can share is replaced in
  * the text: each brain's temp path, UUIDs, time stamps (the digits only: the spelling stays), serial row ids, timings
  * and clock-derived values. Key order, whitespace, escapes, number spelling and the final newline are never
@@ -47,6 +48,7 @@ import { join, resolve } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { openRustEngine } from '../src/core/rust-engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { OWNER_MEMBER_KEY } from '../src/core/search/private-visibility.ts';
 
@@ -238,6 +240,13 @@ const SETUP: string[][] = [
 ];
 
 /** Every read command with `--json` that runs keyless on the fixture. */
+/**
+ * The one `updated_at` every page of every brain takes after setup (see `stampOnce`): six days before this file
+ * loads, in microseconds. `anomalies` reads the pages touched on a target day, so it names this day.
+ */
+const STAMP_MS = Date.now() - 6 * 86_400_000;
+const STAMP_DAY = new Date(STAMP_MS).toISOString().slice(0, 10);
+
 const COMMANDS: string[][] = [
   ['get', 'people/alice-example', '--json'],
   ['get', 'companies/acme-example', '--json'],
@@ -264,7 +273,7 @@ const COMMANDS: string[][] = [
   ['entity', 'Alice Example', '--json'],
   ['recall', 'people/alice-example', '--json'],
   ['salience', '--json'],
-  ['anomalies', '--json'],
+  ['anomalies', '--since', STAMP_DAY, '--json'],
   ['day', '--date', '2026-03-02', '--json'],
   ['on-this-day', '--date', '2026-03-02', '--json'],
   ['since', '--date', '2026-01-01', '--json'],
@@ -284,7 +293,7 @@ const table: Row[] = [];
 const setupRows: Row[] = [];
 let rustArm: 'on' | 'no-engine' = 'on';
 
-const label = (args: string[]) => args.map((a) => (a === FIXTURE ? '<fixture>' : /\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
+const label = (args: string[]) => args.map((a) => (a === FIXTURE ? '<fixture>' : a === STAMP_DAY ? '<stamp day>' : /\s/.test(a) ? JSON.stringify(a) : a)).join(' ');
 
 interface SetupResult { rows: Row[]; useMirror: boolean; arm: 'on' | 'no-engine' }
 
@@ -394,6 +403,7 @@ describe.skipIf(!HAVE_ADDON)('the CLI on a Rust brain answers like the CLI on a 
     setupRows.push(...setup.rows);
     useMirror = setup.useMirror;
     rustArm = setup.arm;
+    if (rustArm === 'on') await stampOnce();
   }, 600_000);
 
   afterAll(() => {
@@ -525,6 +535,37 @@ describe.skipIf(!HAVE_ADDON)('a refused Rust setup write is compared with a mirr
     expect(setup.rows.map((r) => [r.state, r.note])).toEqual([['refused', 'putPage'], ['equal', 'the Rust brain and the mirror hold the same 0 pages']]);
   }, 240_000);
 });
+
+/**
+ * One stamp for every page of every brain: each page's `updated_at` becomes `STAMP_MS`, six days before the
+ * commands run, written through the typed `restorePageUpdatedAt` member each engine has. Without it the brains keep
+ * the wall-clock stamps their own imports wrote, seconds apart because the imports run side by side, and salience's
+ * decayed scores differ by that skew and not by anything an engine does. Six days of age also keep the scores steady
+ * against the half second or less between the two command processes reading "now" (PGLite starts more slowly): at
+ * that age a 0.5 s gap moves a decayed score by under one part in a million. Every page is read back to prove it took
+ * the stamp.
+ */
+async function stampOnce(): Promise<void> {
+  const stampUs = (BigInt(STAMP_MS) * 1000n).toString();
+  const stampIso = new Date(STAMP_MS).toISOString();
+  const rust = openRustEngine({ addon: await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: ADDON } }), databasePath: brains.rust.db });
+  await rust.connect({ engine: 'rust', database_path: brains.rust.db } as never);
+  const engines: Array<[string, Pick<PGLiteEngine, 'listPages' | 'restorePageUpdatedAt' | 'disconnect'>]> = [['rust', rust]];
+  for (const name of ['pglite', 'mirror'] as const) {
+    const engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite', database_path: brains[name].db });
+    engines.push([name, engine]);
+  }
+  try {
+    for (const [name, engine] of engines) {
+      for (const page of await engine.listPages({ limit: 10_000 })) await engine.restorePageUpdatedAt(page.id, stampUs);
+      const left = (await engine.listPages({ limit: 10_000 })).filter((page) => (page.updated_at as Date).toISOString() !== stampIso);
+      if (left.length > 0) throw new Error(`stampOnce: ${left.length} ${name} pages did not take the stamp`);
+    }
+  } finally {
+    for (const [, engine] of engines) await engine.disconnect();
+  }
+}
 
 // ---- whoami `shared` on brains with members, tokens and sign-in apps ----------------------------------------------
 

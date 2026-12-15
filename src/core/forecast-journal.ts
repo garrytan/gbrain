@@ -37,7 +37,7 @@ export interface JournalEntry {
 export interface JournalTotals { predictions: number; resolved: number; unresolved: number; open: number; overdue: number; undated: number; certified_prediction_times: number }
 export interface JournalQuery {
   sourceId?: string; sourceIds?: string[]; holder?: string; holders?: string[]; about?: string; since?: string; until?: string;
-  state?: JournalState; asOf?: Date; limit?: number;
+  state?: JournalState; asOf?: Date; limit?: number; excludePrivate?: boolean;
 }
 export interface ScorecardGroup {
   key: string; n: number; correct: number; incorrect: number; partial: number; unresolvable: number;
@@ -61,8 +61,8 @@ interface TakeRow {
 
 async function readPredictions(engine: BrainEngine, q: JournalQuery): Promise<TakeRow[]> {
   const sources = q.sourceIds?.length ? q.sourceIds : q.sourceId ? [q.sourceId] : null;
-  const holders = q.holders?.length ? q.holders : q.holder ? [q.holder] : null;
-  return engine.readForecastPredictions({ sourceIds: sources, holders, about: q.about ?? null, since: q.since ?? null, until: q.until ?? null });
+  const holders = q.holder ? (q.holders?.filter(h => h === q.holder) ?? [q.holder]) : q.holders ?? null;
+  return engine.readForecastPredictions({ sourceIds: sources, holders, about: q.about ?? null, since: q.since ?? null, until: q.until ?? null, excludePrivate: q.excludePrivate === true });
 }
 
 interface LedgerRow { source_id: string; slug: string; event_type: string; subject_key: string | null; at: string | Date }

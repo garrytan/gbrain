@@ -17,6 +17,23 @@ const restoreBody = (): string => { const source = text('src/core/backup/snapsho
 const WRITES = /\b(?:UPDATE|INSERT INTO|DELETE FROM)\s+([a-z_]+)/g;
 const tablesIn = (source: string): string[] => [...new Set([...source.matchAll(WRITES)].map(m => m[1]!))].sort();
 
+/** The SQL text of one `export const NAME = { ... } as const;` table in an engine-sql file. */
+const engineSql = (path: string, name: string): string => {
+  const source = text(path);
+  const at = source.indexOf(`export const ${name} =`);
+  if (at < 0) throw new Error(`${name} is not in ${path}`);
+  return source.slice(at, source.indexOf('} as const;', at));
+};
+/**
+ * Typed engine members a restore transaction calls, with the SQL each one runs on PGLite and Postgres. A write moved
+ * behind a typed member is still a restore write, so its tables need a Rust disposition too.
+ */
+const TYPED_WRITERS: Record<string, () => string> = {
+  expireAllOauthCredentials: () => engineSql('src/core/engine-sql/access-credentials.ts', 'OAUTH_EXPIRE_ALL_SQL'),
+};
+const TX_MEMBER = /\btx\.([A-Za-z]+)\(/g;
+const typedCalls = (source: string): string[] => [...new Set([...source.matchAll(TX_MEMBER)].map(m => m[1]!))].filter(name => name !== 'executeRaw').sort();
+
 const SAFETY = 'test/rust-engine-restore-safety.test.ts';
 const ROUNDTRIP = 'test/backup-rust-roundtrip.test.ts';
 const SCENARIO = { file: SAFETY, title: 'Rust: the typed restore ends in the same state' };
@@ -50,7 +67,12 @@ const DISPOSITIONS: Record<string, { how: string; outcome: { file: string; title
 };
 
 describe('every SQL write of the PGLite restore has a Rust disposition', () => {
-  const written = tablesIn(restoreBody() + text('src/core/shared-skills/restore.ts') + text('src/core/backup/quarantine.ts') + text('src/core/persistence/receipt-true-up.ts'));
+  const source = restoreBody() + text('src/core/shared-skills/restore.ts') + text('src/core/backup/quarantine.ts') + text('src/core/persistence/receipt-true-up.ts');
+  const written = tablesIn(source + typedCalls(source).map(name => TYPED_WRITERS[name]?.() ?? '').join('\n'));
+
+  test('every typed member a restore transaction calls has its SQL listed, so a write behind it is still counted', () => {
+    expect(typedCalls(source).filter(name => !(name in TYPED_WRITERS))).toEqual([]);
+  });
 
   test('no table is written without a disposition, and none is listed that the restore no longer writes', () => {
     expect(written).toEqual(Object.keys(DISPOSITIONS).sort());

@@ -20,7 +20,7 @@ const CHANNEL = 'derive:timeline';
 
 async function pageInputs(engine: BrainEngine, refs: Array<{ source_id: string; slug: string }>): Promise<Map<string, TaintInput>> {
   const rows = await engine.listPageTrustTiersByKey(refs);
-  return new Map(rows.map(row => [`${row.source_id}:${row.slug}`, { table: 'pages', id: row.id, tier: storedTrustTier(row.trust_tier) }]));
+  return new Map(rows.map(row => [`${row.source_id}:${row.slug}`, { table: 'pages', id: Number(row.id), tier: storedTrustTier(row.trust_tier) }]));
 }
 
 /**

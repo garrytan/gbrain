@@ -52,8 +52,9 @@ test('valid arguments reach the store in its wire shape and its answers read as 
   expect(calls[9]!.args).toEqual(['w', { before: null, limit: 5 }]);
 });
 
-test('the replay schema is answered without the store: every listed store and optional table is present', async () => {
+test('the replay schema is answered by the store only for its liveness check: every listed store and optional table is present', async () => {
   const { brain, calls } = recording();
   expect(await run.readPurgeReplaySchema!(brain, ['pages', 'facts'])).toEqual({ stores: ['pages', 'facts'], changeReason: true, persistenceBrain: true, derivationInputs: true, beliefEvents: true });
-  expect(calls).toEqual([]);
+  // One liveness ping for the named stores (610951bc40), so a closed store fails as the SQL engines do.
+  expect(calls).toEqual([{ method: 'pingStoreWith', args: [['pages', 'facts'], false] }]);
 });

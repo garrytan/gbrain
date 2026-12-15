@@ -1978,10 +1978,10 @@ const MINUTE_US: i64 = 60_000_000;
 /// keeps Unix microseconds in an `i64`, so the last years of that range (past `i64::MAX`) are refused too.
 fn lease_expiry(now: i64, interval_us: i64) -> Result<i64> {
     let at = i128::from(now) + i128::from(interval_us);
-    if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&at) {
-        if let Ok(at) = i64::try_from(at) {
-            return Ok(at);
-        }
+    if (MIN_TIMESTAMP_US..END_TIMESTAMP_US).contains(&at)
+        && let Ok(at) = i64::try_from(at)
+    {
+        return Ok(at);
     }
     Err(StoreError::new(
         TIMESTAMP_OUT_OF_RANGE,

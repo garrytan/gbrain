@@ -19,7 +19,7 @@ const MASTER_FEATURES_ROW = [
   '--all', '--apply', '--auto', '--auto-fix', '--background', '--batch-size', '--brain', '--by-mention',
   '--catch-up', '--concurrency', '--dir', '--embedding-model', '--expect', '--explain', '--facts', '--force',
   '--from-meetings', '--held', '--help', '--images', '--include-frontmatter', '--include-null-signature',
-  '--infer-dates', '--json', '--kind', '--limit', '--max-cost', '--max-usd', '--member', '--ner',
+  '--infer-dates', '--json', '--kind', '--limit', '--max-cost', '--max-usd', '--member', '--ner', '--no-images',
   '--non-interactive', '--only', '--oversized', '--overwrite', '--pace', '--pace-max-concurrency', '--pack',
   '--page', '--path', '--priority', '--probe', '--prune-orphans', '--rebuild', '--refresh', '--retry-held',
   '--save', '--since', '--slugs', '--source', '--source-id', '--stale', '--target', '--token', '--trust',
