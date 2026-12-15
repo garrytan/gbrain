@@ -1367,7 +1367,7 @@
         {
           "category": "ops",
           "elapsed_ms": "<volatile>",
-          "message": "RLS enabled on 203/203 public tables",
+          "message": "RLS enabled on 216/216 public tables",
           "name": "rls",
           "priority": "p0",
           "status": "ok"
@@ -1434,7 +1434,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "All 203 table(s) the applied migrations create exist.",
+          "message": "All 216 table(s) the applied migrations create exist.",
           "name": "schema_missing_tables",
           "priority": "p0",
           "status": "ok"

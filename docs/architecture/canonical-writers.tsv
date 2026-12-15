@@ -247,6 +247,7 @@ src/core/persistence/effects.ts	1	coordinator	The embedding effect clears only t
 src/core/schema-migrations/v002-slugify-existing-pages.ts	2	schema	Schema installation and forward-reference DDL; coordinated activation quiesces canonical writers.
 src/core/schema-migrations/v009-timeline-dedup-index.ts	1	schema	Schema installation and forward-reference DDL; coordinated activation quiesces canonical writers.
 src/core/schema-migrations/v020-sources-table-additive.ts	1	schema	Schema installation and forward-reference DDL; coordinated activation quiesces canonical writers.
+src/core/gnosis/provision.ts	2	coordinator	GST-5810 Gnosis local-owner provisioning (trusted local CLI only): updates only sources.config->'gnosis_profile' (enable / resume_classic) after owner maintenancePreflight, cycleLockIdFor lock, authorizeWrite, source incarnation FOR UPDATE lock, classicBusy check, and gnosis_fence_classic trigger; writes no canonical page content, checkpoints, identity, or files.
 src/core/schema-migrations/v028-cathedral-ii-chunk-fts-backfill.ts	1	schema	Schema installation and forward-reference DDL; coordinated activation quiesces canonical writers.
 src/core/schema-migrations/v034-destructive-guard-columns.ts	2	schema	Schema installation and forward-reference DDL; coordinated activation quiesces canonical writers.
 src/core/schema-migrations/v043-takes-resolved-quality-and-drift-decisions.ts	2	schema	Schema installation and forward-reference DDL; coordinated activation quiesces canonical writers.

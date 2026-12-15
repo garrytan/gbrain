@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 350;
+export const PGLITE_FRESH_SCHEMA_VERSION = 352;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -1916,6 +1916,80 @@ EXCEPTION WHEN data_exception THEN
   RETURN NULL;
 END \$function\$;
 
+CREATE OR REPLACE FUNCTION public.gnosis_fence_classic()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+BEGIN
+  IF pg_catalog.row_security_active('public.gnosis_profiles') THEN
+    RAISE EXCEPTION 'Private profile state is not visible to this writer';
+  END IF;
+  IF EXISTS (SELECT 1 FROM gnosis_profiles WHERE incarnation = OLD.incarnation) THEN
+    RAISE EXCEPTION 'Resume classic extraction explicitly';
+  END IF;
+  RETURN NEW;
+END \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gnosis_refuse_rewrite()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+BEGIN
+  RAISE EXCEPTION 'Private decisions are immutable';
+END \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gnosis_track_grant()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+BEGIN
+  NEW.grant_id := gen_random_uuid();
+  RETURN NEW;
+END \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gnosis_track_origin()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+BEGIN
+  IF NEW.body_change_epoch IS DISTINCT FROM OLD.body_change_epoch THEN
+    RAISE EXCEPTION 'Page body epoch is maintained by the database';
+  END IF;
+  NEW.body_change_epoch := OLD.body_change_epoch + 1;
+  RETURN NEW;
+END \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gnosis_track_policy()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+BEGIN
+  NEW.policy_version := OLD.policy_version + 1;
+  RETURN NEW;
+END \$function\$;
+
+CREATE OR REPLACE FUNCTION public.gnosis_track_readers()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SET search_path TO 'pg_catalog', 'public', 'pg_temp'
+AS \$function\$
+BEGIN
+  IF TG_TABLE_NAME = 'gnosis_generation_heads' THEN
+    NEW.reader_epoch := OLD.reader_epoch + 1;
+    RETURN NEW;
+  ELSIF TG_TABLE_NAME = 'gnosis_source_readers' THEN
+    UPDATE gnosis_generation_heads SET reader_epoch = reader_epoch + 1 WHERE incarnation IN (OLD.incarnation, NEW.incarnation);
+  ELSE
+    UPDATE gnosis_generation_heads SET reader_epoch = reader_epoch + 1 WHERE page_id IN (OLD.page_id, NEW.page_id);
+  END IF;
+  RETURN NULL;
+END \$function\$;
+
 CREATE OR REPLACE FUNCTION public.update_chunk_search_vector()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -3137,6 +3211,213 @@ CREATE TABLE public."git_canonical_brain" (
 
 ALTER TABLE public."git_canonical_brain" ENABLE ROW LEVEL SECURITY;
 
+CREATE TABLE public."gnosis_actions" (
+  page_id bigint NOT NULL,
+  actor text NOT NULL,
+  request_id uuid NOT NULL,
+  kind text NOT NULL,
+  pin text NOT NULL,
+  work_id uuid NOT NULL,
+  recorded_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."gnosis_actions" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_actions" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_annotations" (
+  page_id bigint NOT NULL,
+  actor text NOT NULL,
+  request_id uuid NOT NULL,
+  pin text NOT NULL,
+  epoch bigint NOT NULL,
+  revision uuid NOT NULL,
+  attestation jsonb NOT NULL,
+  recorded_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."gnosis_annotations" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_annotations" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_attempts" (
+  work_id uuid NOT NULL,
+  stage text NOT NULL,
+  target text NOT NULL,
+  input_hash text NOT NULL,
+  input_ref uuid DEFAULT gen_random_uuid() NOT NULL,
+  state text NOT NULL,
+  receipt jsonb,
+  response jsonb,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."gnosis_attempts" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_attempts" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_generation_heads" (
+  page_id bigint NOT NULL,
+  incarnation uuid NOT NULL,
+  idea_id uuid DEFAULT gen_random_uuid() NOT NULL,
+  origin_ref uuid DEFAULT gen_random_uuid() NOT NULL,
+  source_policy_ref uuid DEFAULT gen_random_uuid() NOT NULL,
+  attestation jsonb,
+  annotation_pin text,
+  processing_actor text,
+  generation integer DEFAULT 0 NOT NULL,
+  page_readers text[] DEFAULT '{}'::text[] NOT NULL,
+  reader_epoch bigint DEFAULT 1 NOT NULL,
+  last_tick timestamp with time zone,
+  last_result text,
+  last_correlation uuid,
+  reviewer text,
+  process_allowed boolean DEFAULT false NOT NULL,
+  idea_allowed boolean DEFAULT false NOT NULL,
+  policy_version bigint DEFAULT 1 NOT NULL
+);
+
+ALTER TABLE public."gnosis_generation_heads" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_generation_heads" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_grants" (
+  page_id bigint NOT NULL,
+  enabled boolean DEFAULT false NOT NULL,
+  purpose text NOT NULL,
+  classification text NOT NULL,
+  grant_id uuid DEFAULT gen_random_uuid() NOT NULL,
+  intent_epoch bigint DEFAULT 1 NOT NULL,
+  profile_version uuid NOT NULL,
+  profile text NOT NULL,
+  recipe_hash text NOT NULL,
+  schema_hash text NOT NULL,
+  vectors_hash text NOT NULL,
+  route_hash text NOT NULL,
+  expires_at timestamp with time zone NOT NULL,
+  budget integer NOT NULL,
+  reserved integer DEFAULT 0 NOT NULL,
+  spent integer DEFAULT 0 NOT NULL
+);
+
+ALTER TABLE public."gnosis_grants" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_grants" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_history" (
+  page_id bigint NOT NULL,
+  generation integer NOT NULL,
+  pin text NOT NULL,
+  epoch bigint NOT NULL,
+  actor text NOT NULL,
+  request_id uuid NOT NULL,
+  decided_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."gnosis_history" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_history" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_idea_policies" (
+  page_id bigint NOT NULL,
+  idea_id uuid DEFAULT gen_random_uuid() NOT NULL,
+  policy_ref uuid DEFAULT gen_random_uuid() NOT NULL,
+  readers text[] DEFAULT '{}'::text[] NOT NULL,
+  permitted boolean DEFAULT false NOT NULL,
+  policy_version bigint DEFAULT 1 NOT NULL
+);
+
+ALTER TABLE public."gnosis_idea_policies" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_idea_policies" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_previews" (
+  pin text NOT NULL,
+  page_id bigint NOT NULL,
+  revision uuid NOT NULL,
+  work_id uuid,
+  expected_head integer NOT NULL,
+  restore_of integer,
+  payload jsonb NOT NULL,
+  reviewed boolean NOT NULL,
+  grant_pin text NOT NULL
+);
+
+ALTER TABLE public."gnosis_previews" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_previews" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_profiles" (
+  incarnation uuid NOT NULL,
+  actor text NOT NULL,
+  binding_hash text NOT NULL,
+  enabled boolean NOT NULL,
+  capacity integer NOT NULL,
+  budget integer NOT NULL,
+  version uuid DEFAULT gen_random_uuid() NOT NULL
+);
+
+ALTER TABLE public."gnosis_profiles" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_profiles" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_scans" (
+  profile text NOT NULL,
+  incarnation uuid,
+  cursor_id bigint DEFAULT 0 NOT NULL,
+  high_water bigint DEFAULT 0 NOT NULL
+);
+
+ALTER TABLE public."gnosis_scans" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_scans" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_source_readers" (
+  incarnation uuid NOT NULL,
+  readers text[] DEFAULT '{}'::text[] NOT NULL
+);
+
+ALTER TABLE public."gnosis_source_readers" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_source_readers" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_span_readers" (
+  page_id bigint NOT NULL,
+  revision text NOT NULL,
+  start_byte integer NOT NULL,
+  end_byte integer NOT NULL,
+  quote_hash text NOT NULL,
+  readers text[] DEFAULT '{}'::text[] NOT NULL
+);
+
+ALTER TABLE public."gnosis_span_readers" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_span_readers" FROM PUBLIC;
+
+CREATE TABLE public."gnosis_work" (
+  id uuid DEFAULT gen_random_uuid() NOT NULL,
+  page_id bigint NOT NULL,
+  work_key text NOT NULL,
+  epoch bigint NOT NULL,
+  revision uuid NOT NULL,
+  input_hash text NOT NULL,
+  grant_pin text NOT NULL,
+  expected_head integer NOT NULL,
+  target uuid,
+  base_digest text,
+  retry_of uuid,
+  state text NOT NULL,
+  reason text,
+  lease_token uuid,
+  lease_until timestamp with time zone,
+  payload jsonb,
+  created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+ALTER TABLE public."gnosis_work" ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public."gnosis_work" FROM PUBLIC;
+
 CREATE TABLE public."guest_marks" (
   page_id integer NOT NULL,
   source_id text NOT NULL,
@@ -4083,7 +4364,8 @@ CREATE TABLE public."pages" (
   folder_rule_ids text[],
   version_history_gap_at timestamp with time zone,
   content_author text,
-  content_author_hash text
+  content_author_hash text,
+  body_change_epoch bigint DEFAULT 1 NOT NULL
 );
 
 CREATE TABLE public."people_candidate_labels" (
@@ -5357,7 +5639,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '350');
+INSERT INTO public.config (key, value) VALUES ('version', '352');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -5622,6 +5904,74 @@ ALTER TABLE public.git_canonical_brain ADD CONSTRAINT git_canonical_brain_pkey P
 ALTER TABLE public.git_canonical_brain ADD CONSTRAINT git_canonical_brain_singleton_check CHECK ((singleton = 1));
 
 ALTER TABLE public.git_canonical_brain ADD CONSTRAINT git_canonical_brain_strict_sources_check CHECK ((strict_sources >= 0));
+
+ALTER TABLE public.gnosis_actions ADD CONSTRAINT gnosis_actions_pkey PRIMARY KEY (actor, request_id);
+
+ALTER TABLE public.gnosis_annotations ADD CONSTRAINT gnosis_annotations_pin_key UNIQUE (pin);
+
+ALTER TABLE public.gnosis_annotations ADD CONSTRAINT gnosis_annotations_pkey PRIMARY KEY (actor, request_id);
+
+ALTER TABLE public.gnosis_attempts ADD CONSTRAINT gnosis_attempts_input_ref_key UNIQUE (input_ref);
+
+ALTER TABLE public.gnosis_attempts ADD CONSTRAINT gnosis_attempts_pkey PRIMARY KEY (work_id, stage, target);
+
+ALTER TABLE public.gnosis_attempts ADD CONSTRAINT gnosis_attempts_stage_check CHECK ((stage = ANY (ARRAY['extract'::text, 'rewrite'::text, 'rate'::text])));
+
+ALTER TABLE public.gnosis_attempts ADD CONSTRAINT gnosis_attempts_state_check CHECK ((state = ANY (ARRAY['reserved'::text, 'sent'::text, 'replied'::text, 'completed'::text, 'skipped'::text, 'failed'::text, 'unknown'::text])));
+
+ALTER TABLE public.gnosis_generation_heads ADD CONSTRAINT gnosis_generation_heads_idea_id_key UNIQUE (idea_id);
+
+ALTER TABLE public.gnosis_generation_heads ADD CONSTRAINT gnosis_generation_heads_origin_ref_key UNIQUE (origin_ref);
+
+ALTER TABLE public.gnosis_generation_heads ADD CONSTRAINT gnosis_generation_heads_pkey PRIMARY KEY (page_id);
+
+ALTER TABLE public.gnosis_grants ADD CONSTRAINT gnosis_grants_budget_check CHECK ((budget >= 0));
+
+ALTER TABLE public.gnosis_grants ADD CONSTRAINT gnosis_grants_check CHECK (((reserved + spent) <= budget));
+
+ALTER TABLE public.gnosis_grants ADD CONSTRAINT gnosis_grants_grant_id_key UNIQUE (grant_id);
+
+ALTER TABLE public.gnosis_grants ADD CONSTRAINT gnosis_grants_pkey PRIMARY KEY (page_id);
+
+ALTER TABLE public.gnosis_grants ADD CONSTRAINT gnosis_grants_reserved_check CHECK ((reserved >= 0));
+
+ALTER TABLE public.gnosis_grants ADD CONSTRAINT gnosis_grants_spent_check CHECK ((spent >= 0));
+
+ALTER TABLE public.gnosis_history ADD CONSTRAINT gnosis_history_actor_request_id_key UNIQUE (actor, request_id);
+
+ALTER TABLE public.gnosis_history ADD CONSTRAINT gnosis_history_pin_key UNIQUE (pin);
+
+ALTER TABLE public.gnosis_history ADD CONSTRAINT gnosis_history_pkey PRIMARY KEY (page_id, generation);
+
+ALTER TABLE public.gnosis_idea_policies ADD CONSTRAINT gnosis_idea_policies_pkey PRIMARY KEY (idea_id);
+
+ALTER TABLE public.gnosis_idea_policies ADD CONSTRAINT gnosis_idea_policies_policy_ref_key UNIQUE (policy_ref);
+
+ALTER TABLE public.gnosis_previews ADD CONSTRAINT gnosis_previews_page_id_pin_key UNIQUE (page_id, pin);
+
+ALTER TABLE public.gnosis_previews ADD CONSTRAINT gnosis_previews_pkey PRIMARY KEY (pin);
+
+ALTER TABLE public.gnosis_profiles ADD CONSTRAINT gnosis_profiles_budget_check CHECK (((budget >= 1) AND (budget <= 10000)));
+
+ALTER TABLE public.gnosis_profiles ADD CONSTRAINT gnosis_profiles_capacity_check CHECK (((capacity >= 1) AND (capacity <= 1000)));
+
+ALTER TABLE public.gnosis_profiles ADD CONSTRAINT gnosis_profiles_pkey PRIMARY KEY (incarnation);
+
+ALTER TABLE public.gnosis_scans ADD CONSTRAINT gnosis_scans_pkey PRIMARY KEY (profile);
+
+ALTER TABLE public.gnosis_source_readers ADD CONSTRAINT gnosis_source_readers_pkey PRIMARY KEY (incarnation);
+
+ALTER TABLE public.gnosis_span_readers ADD CONSTRAINT gnosis_span_readers_pkey PRIMARY KEY (page_id, revision, start_byte, end_byte, quote_hash);
+
+ALTER TABLE public.gnosis_work ADD CONSTRAINT gnosis_work_check CHECK ((((state = 'proposed'::text) IS NOT TRUE) OR (payload IS NOT NULL)));
+
+ALTER TABLE public.gnosis_work ADD CONSTRAINT gnosis_work_pkey PRIMARY KEY (id);
+
+ALTER TABLE public.gnosis_work ADD CONSTRAINT gnosis_work_retry_of_key UNIQUE (retry_of);
+
+ALTER TABLE public.gnosis_work ADD CONSTRAINT gnosis_work_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'leased'::text, 'sent'::text, 'held'::text, 'proposed'::text, 'complete_zero'::text, 'accepted'::text, 'rejected'::text])));
+
+ALTER TABLE public.gnosis_work ADD CONSTRAINT gnosis_work_work_key_key UNIQUE (work_key);
 
 ALTER TABLE public.guest_marks ADD CONSTRAINT guest_marks_pkey PRIMARY KEY (page_id);
 
@@ -6469,6 +6819,10 @@ CREATE INDEX fact_relink_attempts_outcome_idx ON public.fact_relink_attempts USI
 
 CREATE INDEX facts_typed_claim_idx ON public.facts USING btree (entity_slug, claim_metric, valid_from) WHERE (claim_metric IS NOT NULL);
 
+CREATE INDEX gnosis_work_active ON public.gnosis_work USING btree (page_id, created_at) WHERE (state = ANY (ARRAY['pending'::text, 'sent'::text, 'leased'::text, 'proposed'::text]));
+
+CREATE INDEX gnosis_work_page ON public.gnosis_work USING btree (page_id, epoch);
+
 CREATE INDEX guest_marks_audience_saved_idx ON public.guest_marks USING btree (audience_member, saved_at);
 
 CREATE INDEX guest_promotions_guest_page_idx ON public.guest_promotions USING btree (guest_page_id);
@@ -7111,6 +7465,42 @@ ALTER TABLE public.files ADD CONSTRAINT files_page_id_fkey FOREIGN KEY (page_id)
 
 ALTER TABLE public.files ADD CONSTRAINT files_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
+ALTER TABLE public.gnosis_actions ADD CONSTRAINT gnosis_actions_page_id_fkey FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_actions ADD CONSTRAINT gnosis_actions_work_id_fkey FOREIGN KEY (work_id) REFERENCES gnosis_work(id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_annotations ADD CONSTRAINT gnosis_annotations_page_id_fkey FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_attempts ADD CONSTRAINT gnosis_attempts_work_id_fkey FOREIGN KEY (work_id) REFERENCES gnosis_work(id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_generation_heads ADD CONSTRAINT gnosis_generation_heads_incarnation_fkey FOREIGN KEY (incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_generation_heads ADD CONSTRAINT gnosis_generation_heads_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_grants ADD CONSTRAINT gnosis_grants_page_id_fkey FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_history ADD CONSTRAINT gnosis_history_page_id_pin_fkey FOREIGN KEY (page_id, pin) REFERENCES gnosis_previews(page_id, pin) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_idea_policies ADD CONSTRAINT gnosis_idea_policies_page_id_fkey FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_previews ADD CONSTRAINT gnosis_previews_page_id_fkey FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_previews ADD CONSTRAINT gnosis_previews_work_id_fkey FOREIGN KEY (work_id) REFERENCES gnosis_work(id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_profiles ADD CONSTRAINT gnosis_profiles_incarnation_fkey FOREIGN KEY (incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_scans ADD CONSTRAINT gnosis_scans_incarnation_fkey FOREIGN KEY (incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_source_readers ADD CONSTRAINT gnosis_source_readers_incarnation_fkey FOREIGN KEY (incarnation) REFERENCES sources(incarnation) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_span_readers ADD CONSTRAINT gnosis_span_readers_page_id_fkey FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_work ADD CONSTRAINT gnosis_work_page_id_fkey FOREIGN KEY (page_id) REFERENCES gnosis_generation_heads(page_id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_work ADD CONSTRAINT gnosis_work_retry_of_fkey FOREIGN KEY (retry_of) REFERENCES gnosis_work(id) ON DELETE CASCADE;
+
+ALTER TABLE public.gnosis_work ADD CONSTRAINT gnosis_work_target_fkey FOREIGN KEY (target) REFERENCES gnosis_idea_policies(idea_id) ON DELETE CASCADE;
+
 ALTER TABLE public.guest_marks ADD CONSTRAINT guest_marks_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
 
 ALTER TABLE public.guest_promotions ADD CONSTRAINT guest_promotions_guest_page_id_fkey FOREIGN KEY (guest_page_id) REFERENCES pages(id) ON DELETE CASCADE;
@@ -7399,6 +7789,28 @@ CREATE CONSTRAINT TRIGGER trust_generation_update AFTER UPDATE ON facts DEFERRAB
 
 CREATE TRIGGER trust_tier_stamp BEFORE INSERT OR UPDATE ON public.facts FOR EACH ROW EXECUTE FUNCTION gbrain_stamp_trust_tier();
 
+CREATE TRIGGER gnosis_immutable_action BEFORE UPDATE ON public.gnosis_actions FOR EACH ROW EXECUTE FUNCTION gnosis_refuse_rewrite();
+
+CREATE TRIGGER gnosis_immutable_annotation BEFORE UPDATE ON public.gnosis_annotations FOR EACH ROW EXECUTE FUNCTION gnosis_refuse_rewrite();
+
+CREATE TRIGGER gnosis_page_acl BEFORE UPDATE OF page_readers ON public.gnosis_generation_heads FOR EACH ROW WHEN ((new.page_readers IS DISTINCT FROM old.page_readers)) EXECUTE FUNCTION gnosis_track_readers();
+
+CREATE TRIGGER gnosis_track_policy BEFORE UPDATE OF reviewer, process_allowed, idea_allowed, processing_actor, attestation, annotation_pin ON public.gnosis_generation_heads FOR EACH ROW WHEN (((new.reviewer IS DISTINCT FROM old.reviewer) OR (new.process_allowed IS DISTINCT FROM old.process_allowed) OR (new.idea_allowed IS DISTINCT FROM old.idea_allowed) OR (new.processing_actor IS DISTINCT FROM old.processing_actor) OR (new.attestation IS DISTINCT FROM old.attestation) OR (new.annotation_pin IS DISTINCT FROM old.annotation_pin))) EXECUTE FUNCTION gnosis_track_policy();
+
+CREATE TRIGGER gnosis_track_grant BEFORE UPDATE OF enabled, purpose, classification, profile, profile_version, recipe_hash, schema_hash, vectors_hash, route_hash, expires_at, budget, intent_epoch ON public.gnosis_grants FOR EACH ROW EXECUTE FUNCTION gnosis_track_grant();
+
+CREATE TRIGGER gnosis_immutable_event BEFORE UPDATE ON public.gnosis_history FOR EACH ROW EXECUTE FUNCTION gnosis_refuse_rewrite();
+
+CREATE TRIGGER gnosis_idea_policy BEFORE UPDATE OF permitted, policy_ref, readers ON public.gnosis_idea_policies FOR EACH ROW WHEN (((new.permitted IS DISTINCT FROM old.permitted) OR (new.policy_ref IS DISTINCT FROM old.policy_ref) OR (new.readers IS DISTINCT FROM old.readers))) EXECUTE FUNCTION gnosis_track_policy();
+
+CREATE TRIGGER gnosis_immutable_preview BEFORE UPDATE ON public.gnosis_previews FOR EACH ROW EXECUTE FUNCTION gnosis_refuse_rewrite();
+
+CREATE TRIGGER gnosis_source_acl AFTER INSERT OR DELETE OR UPDATE ON public.gnosis_source_readers FOR EACH ROW EXECUTE FUNCTION gnosis_track_readers();
+
+CREATE TRIGGER gnosis_span_acl AFTER INSERT OR DELETE OR UPDATE ON public.gnosis_span_readers FOR EACH ROW EXECUTE FUNCTION gnosis_track_readers();
+
+CREATE TRIGGER gnosis_immutable_proposal BEFORE UPDATE ON public.gnosis_work FOR EACH ROW WHEN (((old.payload IS NOT NULL) AND ((old.payload IS DISTINCT FROM new.payload) OR (old.page_id IS DISTINCT FROM new.page_id) OR (old.expected_head IS DISTINCT FROM new.expected_head) OR (old.revision IS DISTINCT FROM new.revision) OR (old.grant_pin IS DISTINCT FROM new.grant_pin) OR (old.epoch IS DISTINCT FROM new.epoch)))) EXECUTE FUNCTION gnosis_refuse_rewrite();
+
 CREATE TRIGGER guest_marks_immutable BEFORE UPDATE ON public.guest_marks FOR EACH ROW EXECUTE FUNCTION gbrain_guard_guest_records();
 
 CREATE TRIGGER guest_source_database_only BEFORE INSERT OR UPDATE OF source_id ON public.guest_sources FOR EACH ROW EXECUTE FUNCTION gbrain_guard_guest_records();
@@ -7439,6 +7851,8 @@ CREATE TRIGGER bump_page_generation_clock_trg AFTER INSERT OR DELETE OR UPDATE O
 CREATE TRIGGER bump_page_generation_trg BEFORE INSERT OR UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION bump_page_generation_fn();
 
 CREATE TRIGGER gbrain_owner_only_row_deleted_trg BEFORE DELETE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_owner_only_row_deleted();
+
+CREATE TRIGGER gnosis_track_origin BEFORE UPDATE ON public.pages FOR EACH ROW WHEN (((new.body_change_epoch IS DISTINCT FROM old.body_change_epoch) OR (new.body_generation IS DISTINCT FROM old.body_generation) OR (new.deleted_at IS DISTINCT FROM old.deleted_at) OR (new.source_id IS DISTINCT FROM old.source_id) OR (new.compiled_truth IS DISTINCT FROM old.compiled_truth))) EXECUTE FUNCTION gnosis_track_origin();
 
 CREATE TRIGGER managed_writer_guard BEFORE INSERT OR DELETE OR UPDATE ON public.pages FOR EACH ROW EXECUTE FUNCTION gbrain_require_managed_writer();
 
@@ -7509,6 +7923,8 @@ CREATE TRIGGER git_canonical_sources_count_delete AFTER DELETE ON public.sources
 CREATE TRIGGER git_canonical_sources_count_insert AFTER INSERT ON public.sources FOR EACH ROW WHEN (((new.config ->> 'canonical'::text) = 'git'::text)) EXECUTE FUNCTION gbrain_count_git_canonical_sources();
 
 CREATE TRIGGER git_canonical_sources_count_update AFTER UPDATE ON public.sources FOR EACH ROW WHEN (((old.config ->> 'canonical'::text) IS DISTINCT FROM (new.config ->> 'canonical'::text))) EXECUTE FUNCTION gbrain_count_git_canonical_sources();
+
+CREATE TRIGGER gnosis_fence_classic BEFORE UPDATE OF config ON public.sources FOR EACH ROW WHEN ((((old.config ->> 'gnosis_profile'::text) IS NOT NULL) AND ((old.config ->> 'gnosis_profile'::text) IS DISTINCT FROM (new.config ->> 'gnosis_profile'::text)))) EXECUTE FUNCTION gnosis_fence_classic();
 
 CREATE TRIGGER guest_source_database_only BEFORE UPDATE OF local_path ON public.sources FOR EACH ROW EXECUTE FUNCTION gbrain_guard_guest_records();
 

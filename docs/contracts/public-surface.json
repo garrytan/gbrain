@@ -94,6 +94,7 @@
     "gbrain get",
     "gbrain get_links",
     "gbrain git",
+    "gbrain gnosis",
     "gbrain google",
     "gbrain graph",
     "gbrain graph-query",

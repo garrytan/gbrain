@@ -109,6 +109,7 @@
       "founder": [
         "./commands/founder-scorecard.ts"
       ],
+      "gnosis": [],
       "graph-query": [
         "./commands/graph-query.ts"
       ],

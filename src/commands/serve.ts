@@ -201,6 +201,7 @@ export interface ServeOptions {
   // data or a foreground request trips. Defaults to runIdleUpkeep as runner
   // 'serve' (on and due only, small budget, never at boot); retryParked is true on the process's first run.
   upkeep?: IdleUpkeep;
+  gnosis?: import('../core/gnosis/tick.ts').SyntheticTick;
   // Kill switch seam for the idle sweep. Defaults to
   // `process.env.GBRAIN_SWEEP !== '0'` when omitted.
   sweepEnabled?: boolean;
@@ -712,6 +713,34 @@ function installResidentTickers(engine: BrainEngine, opts: ServeOptions, deps: S
   return { stop: async () => { const settledHead = headWatcher.stop(); const settledFacts = factsDrain?.stop(); movementWatch.stop(); mcpLogPrune?.stop(); await Promise.allSettled([settledHead, settledFacts]); } };
 }
 
+async function runServeGnosisUpkeep(
+  e: BrainEngine,
+  signal: AbortSignal,
+  opts: ServeOptions,
+  log: (msg: string) => void,
+): Promise<void> {
+  if (signal.aborted) return;
+  switch (e.kind) {
+    case 'pglite':
+      break;
+    case 'postgres':
+    case 'rust':
+      return;
+    default: {
+      const unreachable: never = e.kind;
+      void unreachable;
+      return;
+    }
+  }
+  if (opts.gnosis) {
+    const { runSyntheticTick } = await import('../core/gnosis/tick.ts');
+    await runSyntheticTick(e, opts.gnosis, AbortSignal.any([signal, AbortSignal.timeout(20_000)]), true);
+  } else if (await e.getConfig('cycle.gnosis.enabled') === 'true') {
+    const { dormantSummaries } = await import('../core/gnosis/status.ts');
+    for (const summary of await dormantSummaries(e, signal)) if (!signal.aborted) log(JSON.stringify(summary));
+  }
+}
+
 function installStdioLifecycle(
   engine: BrainEngine,
   args: string[],
@@ -755,7 +784,11 @@ function installStdioLifecycle(
   let idleSweepTimer: unknown = null;
   let idleSweepAbort: AbortController | null = null;
   let idleTimer: (() => void) | null = null;
-  const idleUpkeep = idleUpkeepSlot(opts.upkeep ?? defaultIdleUpkeep(deps.log)); // GBRA-438
+  const freeUpkeep = opts.upkeep ?? defaultIdleUpkeep(deps.log);
+  const idleUpkeep = idleUpkeepSlot(async (e, signal, first) => {
+    await freeUpkeep(e, signal, first);
+    await runServeGnosisUpkeep(e, signal, opts, deps.log);
+  });
   let activateIdleActivityTracking = (): void => {};
   let factsDrain: { stop(): Promise<void> } | null = null;
   let stdioCliSocket: { close(): void } | null = null;

@@ -1043,6 +1043,13 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
+      "gnosis": {
+        "hasSwitchCase": true,
+        "phase": "post-connect",
+        "preConnectRules": [],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "google": {
         "hasSwitchCase": false,
         "phase": "pre-connect",

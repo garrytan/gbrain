@@ -1,11 +1,12 @@
 {
   "golden": {
-    "count": 345,
+    "count": 346,
     "gaps": [
       17,
       18,
       19,
-      100
+      100,
+      351
     ],
     "helpers": {
       "ACTIVATION_SERVED_REVISION": "4ae2affe24656313c50011f09ed465dd8a9bc48b6d5af255ff39a06070d82e66",
@@ -121,7 +122,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 350,
+    "latest": 352,
     "records": [
       {
         "handler": {
@@ -5782,6 +5783,19 @@
         "transaction": "absent",
         "verify": "absent",
         "version": 350
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "gnosis_private_store",
+        "sql": {
+          "length": 13755,
+          "sha256": "b128b63af1544e6c38d2c8c7a009be11e200383ceab8cacd5fbd710aa31d79c5"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 352
       }
     ],
     "versions": [
@@ -6129,7 +6143,8 @@
       347,
       348,
       349,
-      350
+      350,
+      352
     ]
   },
   "normalizer": "migrations-record-v1"

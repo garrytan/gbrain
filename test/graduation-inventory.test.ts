@@ -44,7 +44,7 @@ afterAll(async () => {
 
 /** Self-referencing FKs the copy handles in two passes; any other self-reference or cycle must be designed for first. */
 const KNOWN_SELF_FKS = [
-  'facts(superseded_by)', 'minion_jobs(budget_owner_job_id)', 'minion_jobs(parent_job_id)', 'minion_jobs(private_queue_owner_job_id)',
+  'facts(superseded_by)', 'gnosis_work(retry_of)', 'minion_jobs(budget_owner_job_id)', 'minion_jobs(parent_job_id)', 'minion_jobs(private_queue_owner_job_id)',
 ];
 
 async function expectCode(promise: Promise<unknown>, code: string): Promise<OperationError> {
@@ -60,7 +60,7 @@ describe('graduation inventory', () => {
     expect(new Set(names).size).toBe(names.length);
     const counts: Record<string, number> = {};
     for (const e of GRADUATION_INVENTORY.entries) counts[e.class] = (counts[e.class] ?? 0) + 1;
-    expect(counts).toEqual({ carry: 185, rebind: 2, rebuild: 3, discard: 12, schema_owned: 4 });
+    expect(counts).toEqual({ carry: 198, rebind: 2, rebuild: 3, discard: 12, schema_owned: 4 });
     for (const e of GRADUATION_INVENTORY.entries) {
       expect({ relation: e.relation, reason: e.reason.length > 5, present: e.engines.pglite || e.engines.postgres })
         .toEqual({ relation: e.relation, reason: true, present: true });
@@ -69,7 +69,8 @@ describe('graduation inventory', () => {
     expect(expectedRelations('postgres').filter(r => !expectedRelations('pglite').includes(r))).toEqual(['file_migration_ledger']);
     expect(GRADUATION_INVENTORY.entries.filter(e => e.lossKind === 'security').map(e => e.relation).sort()).toEqual([
       'access_group_members', 'access_groups', 'access_handovers', 'access_member_links', 'access_member_sources', 'access_members', 'access_pending_coverage', 'access_policy_revisions',
-      'access_policy_state', 'access_rules', 'access_tokens', 'guest_marks', 'guest_sources', 'oauth_clients', 'oauth_codes', 'oauth_grant_audit', 'oauth_refresh_rotations', 'oauth_tokens',
+      'access_policy_state', 'access_rules', 'access_tokens', 'gnosis_grants', 'gnosis_idea_policies', 'gnosis_profiles', 'gnosis_source_readers', 'gnosis_span_readers',
+      'guest_marks', 'guest_sources', 'oauth_clients', 'oauth_codes', 'oauth_grant_audit', 'oauth_refresh_rotations', 'oauth_tokens',
       'owner_only_marks', 'page_label_guards', 'persistence_local_writers', 'shared_skill_state', 'slug_rename_history']);
   });
 

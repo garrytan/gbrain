@@ -273,6 +273,7 @@ test('applyForwardReferenceBootstrap covers every forward reference declared in 
       -- The v283 folder-rule stamp trigger fires on UPDATE OF slug, source_id;
       -- a pre-v0.18 brain predates it (v283 recreates it).
       DROP TRIGGER IF EXISTS pages_access_stamp_folder_rules ON pages;
+      DROP TRIGGER IF EXISTS gnosis_track_origin ON pages;
       ALTER TABLE pages DROP COLUMN IF EXISTS source_id;
       DROP TABLE IF EXISTS sources CASCADE;
 
@@ -456,6 +457,7 @@ test('after bootstrap, PGLITE_SCHEMA_SQL replays without crashing on missing for
       -- The v283 folder-rule stamp trigger fires on UPDATE OF slug, source_id;
       -- a pre-v0.18 brain predates it (v283 recreates it).
       DROP TRIGGER IF EXISTS pages_access_stamp_folder_rules ON pages;
+      DROP TRIGGER IF EXISTS gnosis_track_origin ON pages;
       ALTER TABLE pages DROP COLUMN IF EXISTS source_id;
       DROP TABLE IF EXISTS sources CASCADE;
       DROP INDEX IF EXISTS idx_links_source;

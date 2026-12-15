@@ -20,6 +20,7 @@ export const EXTRACT_ATOMS_PHASE_WARN_HOURS = 48;
  */
 export async function stampExtractAtomsRun(engine: BrainEngine, sourceId: string, result: PhaseResult): Promise<void> {
   const d = (result.details ?? {}) as Record<string, unknown>;
+  if (d.gnosis) return;
   const processed = Number(d.transcripts_processed ?? 0) + Number(d.pages_processed ?? 0);
   if (result.status !== 'ok' && !(result.status === 'warn' && processed > 0)) return;
   try { await engine.updateSourceConfig(sourceId, { [LAST_EXTRACT_ATOMS_AT_KEY]: new Date().toISOString() }); }
