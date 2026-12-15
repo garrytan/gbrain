@@ -138,6 +138,7 @@ function derivedItem(member: string, origin: DerivedLinkOrigin, links: LinkBatch
   const options = takeOptions(member, opts, ['includeFrontmatter', 'preserveExisting', 'includeLegacyNullProducer', 'expectedEndpoints'],
     ['semanticsPrimed']) as DerivedLinkReplacementOptions;
   if (origin.snapshot !== undefined) refuseMember(member, 'a caller-read origin snapshot');
+  if (links.some(link => link.link_type === 'supersedes')) refuseMember(member, 'supersedes link visibility requires the SQL engine');
   const { producers, rows } = derivedLinkRows(origin, links, opts ?? {});
   return {
     origin: { slug: origin.slug, sourceId: origin.sourceId, expectedRevision: origin.expectedRevision ?? undefined, sourceIncarnation: origin.sourceIncarnation },

@@ -193,7 +193,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/link-evidence.ts", "8f4bcd8ce422bed63f67fd84625b6b19aa06ebed734758ff225f7c1160b05d1d"],
 
-  ["store-members/link-queries.ts", "e21ac8bf974ce5c897ea19671e1b6d25224109e9549cde7a9393dc5b5a60ed0c"],
+  ["store-members/link-queries.ts", "664e47389e36a2cd64e289eaeab9a00c3b531c9d0991aabc5c026b0af8aee31b"],
 
   ["store-members/link-temporal-producers6a.ts", "0034670cf1f1d114dc20db13c100e2d64f53e44a3c21d1b5634af2888acd9740"],
 

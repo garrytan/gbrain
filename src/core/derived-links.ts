@@ -15,6 +15,7 @@ import { effectiveRangesEnabled, LINK_EXTRACTION_GENERATION_KEY, type LineGramma
 import { isAttendanceOriginPage } from './attendance-extraction.ts';
 import { isRetiredPageFrontmatter } from './entities/resolve.ts';
 import { DerivedLinkLockBusyError, withDerivedLinkLockTimeout } from './derived-link-lock.ts';
+import { filterReadableSupersedesRows } from './engine-sql/supersedes-visibility.ts';
 
 export interface DerivedLinkOrigin {
   slug: string;
@@ -163,6 +164,7 @@ function derivedLinkRows(origin: DerivedLinkOrigin, links: LinkBatchInput[], opt
     if (row.from_slug !== origin.slug || row.from_source_id !== origin.sourceId) {
       if (row.to_slug !== origin.slug || row.to_source_id !== origin.sourceId) throw new TypeError('Derived links must reference their origin');
     }
+    if (row.link_type === 'supersedes' && (row.from_slug === row.to_slug || row.from_source_id !== origin.sourceId || row.to_source_id !== origin.sourceId)) continue;
     const key = JSON.stringify([row.from_source_id, row.from_slug, row.to_source_id, row.to_slug, row.link_type ?? '', producer]);
     if (!unique.has(key)) unique.set(key, row);
   }
@@ -386,6 +388,7 @@ async function publishDerivedLinks(tx: BrainEngine, origin: DerivedLinkOrigin, p
         WHERE p.type <> 'person' LIMIT 1`, [], [{ rows: reversed }]);
     if (invalid.length) throw new TypeError('Canonical attendance requires person endpoints');
   }
+  if (rows.some(row => row.link_type === 'supersedes')) rows = await filterReadableSupersedesRows(tx, origin, rows);
   if (opts.preserveExisting) {
     const identity = (row: Pick<LinkBatchInput, 'from_source_id' | 'from_slug' | 'to_source_id' | 'to_slug' | 'link_type'>
       & { link_source?: string | null; origin_slug?: string | null }) => JSON.stringify([row.from_source_id, row.from_slug,

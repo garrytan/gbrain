@@ -5,6 +5,7 @@ import { isAttendanceOriginPage, parseAttendanceEntry } from './attendance-extra
 import { followRetirement, isRetiredPageFrontmatter } from './entities/resolve.ts';
 import { exactSlugCandidates } from './exact-slug-candidates.ts';
 import { parseQualifiedFrontmatterTarget } from './qualified-link-target.ts';
+import { exactSupersedesSlugCandidates, parseSameSourceSupersedesRef } from './supersedes-links.ts';
 import { slugifyPath, slugifySegment } from './sync.ts';
 import { isMissingSchemaObject, normalizeSlug } from './utils.ts';
 
@@ -226,6 +227,14 @@ export async function preloadFrontmatterTargets(batch: ResolverBatchHooks, targe
   const bySource = new Map<string, Set<string>>();
   for (const { qualified, linkTarget, mapping, canonicalAttendance } of entries) {
     if (canonicalAttendance) continue;
+    if (mapping.type === 'supersedes') {
+      const parsed = parseSameSourceSupersedesRef(linkTarget, batch.sourceId);
+      if (parsed.crossSource || !parsed.target) continue;
+      const slugs = bySource.get(batch.sourceId) ?? new Set<string>();
+      bySource.set(batch.sourceId, slugs);
+      for (const slug of exactSupersedesSlugCandidates(parsed.target)) slugs.add(slug);
+      continue;
+    }
     const sourceId = qualified?.sourceId ?? batch.sourceId;
     const slugs = bySource.get(sourceId) ?? new Set<string>();
     bySource.set(sourceId, slugs);

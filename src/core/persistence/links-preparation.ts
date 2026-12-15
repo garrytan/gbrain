@@ -6,6 +6,7 @@ import { buildBasenameIndex, extractPageLinks, isGlobalBasenameEnabled, makeReso
 import { loadActivePackForLocalEngine } from '../schema-pack/best-effort.ts';
 import { DerivedLinkEndpointChangedError } from '../derived-links.ts';
 import { capturedLinkEndpoints, indexLinkSources, loadLinkSourcePolicy, makeLinkSourceResolver } from '../link-reconciliation.ts';
+import { filterReadableSupersedesRows } from '../engine-sql/supersedes-visibility.ts';
 import { collectWantedLinks, isWantedPagesEnabled, possibleWantedRows, wantedReadAt } from '../wanted-links.ts';
 import { readFix } from '../ops/op-fix.ts';
 import { readLineGrammarSettings, type LineGrammarSettings } from '../line-grammar.ts';
@@ -131,9 +132,12 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     if (targetSrc && targetSrc !== sourceId) foreignTargets.add(target);
   } });
   // A link written against a renamed page's old slug follows its slug alias, like get_page does.
-  const aliases = await liveSlugAliases(engine, sourceId, initial.candidates.map(c => c.targetSlug));
-  const retarget = <T extends { targetSlug: string; targetSourceId?: string }>(c: T): T =>
-    aliases.has(c.targetSlug) && (c.targetSourceId ?? sourceId) === sourceId ? { ...c, targetSlug: aliases.get(c.targetSlug)! } : c;
+  const aliases = await liveSlugAliases(engine, sourceId, initial.candidates.flatMap(c => c.fromSlug ? [c.targetSlug, c.fromSlug] : [c.targetSlug]).filter(s => s !== slug));
+  const retarget = <T extends { fromSlug?: string; targetSlug: string; targetSourceId?: string }>(c: T): T => {
+    const nextTarget = c.targetSlug !== slug && aliases.has(c.targetSlug) && (c.targetSourceId ?? sourceId) === sourceId ? aliases.get(c.targetSlug)! : c.targetSlug;
+    const nextFrom = c.fromSlug && c.fromSlug !== slug && aliases.has(c.fromSlug) ? aliases.get(c.fromSlug)! : c.fromSlug;
+    return nextTarget !== c.targetSlug || nextFrom !== c.fromSlug ? { ...c, ...(nextFrom !== undefined ? { fromSlug: nextFrom } : {}), targetSlug: nextTarget } : c;
+  };
   const keys = [...new Set([...referenced, ...initial.candidates.map(retarget).flatMap(c => [c.targetSlug, c.fromSlug ?? slug])])].sort();
   for (const c of initial.candidates) if (c.targetSourceId && c.targetSourceId !== sourceId) foreignTargets.add(c.targetSlug);
   // Another source's same-slug page only decides a slug the origin lacks (a counted cross_source drop) or one a link names there.
@@ -173,9 +177,10 @@ export async function prepareAutomaticLinks(engine: BrainEngine, slug: string,
     // A page stored in segments is never read here: its temporal inputs come from preparation.
     const stored = isSegmentedPage(snapshot.page) ? { temporalBody: temporalBody ?? temporalBodyOf(page) } : {};
     try {
+      const admittedRows = await filterReadableSupersedesRows(tx, { slug, sourceId }, rows);
       const result = await tx.replaceDerivedLinks({ slug, sourceId, expectedRevision: snapshot.revision,
-        sourceIncarnation: snapshot.sourceIncarnation, snapshot }, rows, { preserveExisting: true, semanticsPrimed: primeSemantics, lineGrammar: settings, wanted: { ...wanted, producers: [...wanted.producers] },
-        expectedEndpoints: capturedLinkEndpoints(rows, metadata, { slug, sourceId }), ...stored });
+        sourceIncarnation: snapshot.sourceIncarnation, snapshot }, admittedRows, { preserveExisting: true, semanticsPrimed: primeSemantics, lineGrammar: settings, wanted: { ...wanted, producers: [...wanted.producers] },
+        expectedEndpoints: capturedLinkEndpoints(admittedRows, metadata, { slug, sourceId }), ...stored });
       if (fenceLinks) {
         const fence = await projectLinksFence(tx, snapshot.page, fenceLinks);
         result.created += fence.created;

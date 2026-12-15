@@ -21,6 +21,7 @@ import { inSuppressedRange, roleTriggerText, rolePriorSuppressedRanges } from '.
 import { statedRelationTypes } from './line-grammar.ts';
 import { isValidSourceId } from './source-id.ts';
 import { resolveQualifiedSlug } from './qualified-link-target.ts';
+import { attachSupersedesResolver, exactSupersedesSlugCandidates, markSupersedesUnresolved, parseSameSourceSupersedesRef, resolveSupersedesTarget } from './supersedes-links.ts';
 import { attachResolverBatch, bodyLookup, createLinkTargetMetadataLoader, frontmatterTargets, getResolverBatch,
   hintedSlugCandidates, preloadBodyTargets, preloadFrontmatterTargets, rethrowInterruptedLinkRead } from './link-target-metadata.ts';
 import { isDatedTimelineLine, parseInlineCitationTimelineEntries, TIMELINE_LINE_RE, TIMELINE_LINE_RE_CN } from './timeline-citations.ts';
@@ -1633,6 +1634,8 @@ export const FRONTMATTER_LINK_MAP: FrontmatterFieldMapping[] = [
   { fields: ['sources'], type: 'discussed_in', direction: 'incoming', dirHint: ['source', 'media'] },
   { fields: ['source'], type: 'source', direction: 'outgoing', dirHint: '' /* already slug-shaped */ },
   { fields: ['related', 'see_also'], type: 'related_to', direction: 'outgoing', dirHint: '' },
+  { fields: ['supersedes'], type: 'supersedes', direction: 'outgoing', dirHint: '' },
+  { fields: ['superseded_by'], type: 'supersedes', direction: 'incoming', dirHint: '' },
 ];
 
 // ─── Slug resolver ──────────────────────────────────────────────
@@ -1965,6 +1968,20 @@ export function makeResolver(
     },
   };
   const sourceId = opts.sourceId;
+  const supSource = sourceId ?? 'default';
+  attachSupersedesResolver(resolver, async (raw: string) => {
+    const parsed = parseSameSourceSupersedesRef(raw, supSource);
+    if (parsed.crossSource) return { slug: null, crossSource: true };
+    if (!parsed.target) return { slug: null };
+    for (const candidate of exactSupersedesSlugCandidates(parsed.target)) {
+      if (await loader.get(candidate, supSource)) return { slug: candidate };
+      if (typeof engine.resolveSlugWithAlias === 'function') {
+        const canonical = await engine.resolveSlugWithAlias(candidate, supSource);
+        if (canonical !== candidate && await loader.get(canonical, supSource)) return { slug: canonical };
+      }
+    }
+    return { slug: null };
+  });
   if (sourceId) attachResolverBatch(resolver, { sourceId, basenameCandidates,
     preloadSlugs: (slugs, targetSourceId = sourceId) => loader.preload(targetSourceId, slugs),
     resolveBasenameMatchesFiltered: liveBasenameMatches });
@@ -2049,7 +2066,8 @@ export async function extractFrontmatterLinks(
           && (!mapping.pageType || mapping.pageType === pageType));
         const declared = FRONTMATTER_LINK_MAP.find(mapping => mapping.type === type
           && (!mapping.pageType || mapping.pageType === pageType));
-        packMappings.push({ fields: [field], type, direction: declared?.direction ?? 'outgoing',
+        const direction = legacy?.type === type ? legacy.direction : declared?.direction ?? 'outgoing';
+        packMappings.push({ fields: [field], type, direction,
           dirHint: prefixes?.length ? prefixes : legacy?.dirHint ?? '' });
       }
     }
@@ -2064,8 +2082,13 @@ export async function extractFrontmatterLinks(
   const entries = batch ? await preloadFrontmatterTargets(batch, targets, normalizeBasename) : targets;
   for (const { mapping, field, name, lookupValue, contextExtra, hasExplicitSlugField,
     canonicalAttendance, parsedAttendance, linkTarget, qualified, allowBasename } of entries) {
+    const isSupersedes = mapping.type === 'supersedes';
     let resolved: string | null = null;
-    if (qualified) {
+    if (isSupersedes) {
+      const hit = await resolveSupersedesTarget(resolver, linkTarget, slug, batch?.sourceId);
+      if (hit.self) continue;
+      resolved = hit.slug;
+    } else if (qualified) {
       resolved = resolver.resolveQualified
         ? await resolver.resolveQualified(qualified.sourceId, qualified.slug)
         : await resolver.resolve(linkTarget, mapping.dirHint);
@@ -2085,10 +2108,11 @@ export async function extractFrontmatterLinks(
     }
     if (!resolved) {
       if (mapping.type === 'attended' && (hasExplicitSlugField || isExplicitAttendanceRef(lookupValue) || isExplicitAttendanceRef(name))) attendanceComplete = false;
-      unresolved.push({ field, name, ...(qualified ? { reason: 'missing_target' as const } : {}) });
+      const ref: UnresolvedFrontmatterRef = { field, name, ...(!isSupersedes && qualified ? { reason: 'missing_target' as const } : {}) };
+      unresolved.push(isSupersedes ? markSupersedesUnresolved(ref) : ref);
       continue;
     }
-    const targetSourceId = qualified?.sourceId;
+    const targetSourceId = isSupersedes ? undefined : qualified?.sourceId;
     onResolvedTarget?.(resolved, targetSourceId);
     const packTargetTypes = packMappings.includes(mapping) ? packFrontmatterTargetTypes(pack, mapping.type, pageType as string) : [];
     const expectedTypes = canonicalAttendance ? ['person'] : packTargetTypes;

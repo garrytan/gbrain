@@ -69,7 +69,7 @@ import {
   type UnresolvedFrontmatterRef, type LinkCandidate, type LinkExtractionPack,
 } from '../core/link-extraction.ts';
 import { withPageSlug } from '../core/link-target-roles.ts';
-// #3190: pack-aware link typing on every extract surface (db/stale/fs).
+import { attachFsSupersedesResolver } from '../core/supersedes-links.ts';
 import { loadActivePackForLocalEngine } from '../core/schema-pack/best-effort.ts';
 import { resolveIncludeFrontmatter } from '../core/extract-frontmatter.ts';
 import { inferLinkTypeFromPack, ownsAttendanceInference } from '../core/schema-pack/link-inference.ts';
@@ -633,9 +633,8 @@ export async function extractLinksFromFile(
         return null;
       },
     };
-    // #3190: thread the pack so pack-declared frontmatter_links fire on the
-    // FS path too (globalBasename false here — the synthetic resolver has no
-    // basename index).
+    // #3190: thread pack on FS path (globalBasename false); exact same-source supersedes via attachFsSupersedesResolver.
+    attachFsSupersedesResolver(fsResolver, opts?.sourceId ?? 'default', allSlugs, canonical);
     const fmLinks = await extractFrontmatterLinks(slug, guessedPageType as never, fm, fsResolver, false, pack,
       target => opts?.pageTypes?.get(target) ?? parseMarkdown('', `${target}.md`, { activePack }).type);
     for (const c of fmLinks.candidates) {

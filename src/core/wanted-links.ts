@@ -16,6 +16,7 @@ import type { BrainEngine } from './engine.ts';
 import type { LinkCandidate, UnresolvedFrontmatterRef } from './link-extraction.ts';
 import { normalizeBasename, unwrapWikilink } from './link-extraction.ts';
 import { isValidSourceId } from './source-id.ts';
+import { isSupersedesFrontmatterField, isSupersedesUnresolved } from './supersedes-links.ts';
 import type { WantedLinkInput } from './wanted-links-store.ts';
 
 export type { WantedLinkInput, WantedLinksReplacement, WantedProducer } from './wanted-links-store.ts';
@@ -57,19 +58,19 @@ export function collectWantedLinks(input: {
     if (resolved || !missing) continue;
     const ref = first.authoredRef!;
     const targetSourceId = ref.targetSourceId ?? input.originSourceId;
-    if (targetSourceId !== input.originSourceId && !input.crossSourceAllowed) continue;
+    if (targetSourceId !== input.originSourceId && (first.linkType === 'supersedes' || !input.crossSourceAllowed)) continue;
     add({ producer: 'body', ref_kind: ref.kind, target_source_id: targetSourceId, target_ref: ref.target,
       link_type: first.linkType, context: first.context.slice(0, 240) });
   }
   for (const unresolved of input.frontmatterUnresolved ?? []) {
     if (unresolved.reason) continue;
-    let target = unwrapWikilink(unresolved.name);
+    let target = unwrapWikilink(unresolved.name).trim();
     let targetSourceId = input.originSourceId;
     const colon = target.indexOf(':');
     if (colon > 0 && isValidSourceId(target.slice(0, colon))) {
       targetSourceId = target.slice(0, colon);
       target = target.slice(colon + 1);
-      if (targetSourceId !== input.originSourceId && !input.crossSourceAllowed) continue;
+      if (targetSourceId !== input.originSourceId && (isSupersedesUnresolved(unresolved) || isSupersedesFrontmatterField(unresolved.field) || !input.crossSourceAllowed)) continue;
     }
     const slugShaped = /^[a-z0-9][a-z0-9_-]*(\/[a-z0-9][a-z0-9._-]*)+$/.test(target);
     const ref = slugShaped ? target : normalizeBasename(target);
