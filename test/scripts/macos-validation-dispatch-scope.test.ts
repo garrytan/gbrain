@@ -134,6 +134,7 @@ describe('macos-validation.yml: the dispatch gate step', () => {
       const r = spawnSync('bash', ['-c', step.run!], { cwd: work, encoding: 'utf8',
         env: { PATH: `${dir}:${process.env.PATH}`, HOME: process.env.HOME ?? dir, REPO: 'example/repo', OWNER: 'example', REF_NAME: 'branch', GITHUB_SHA: 'abc', GITHUB_OUTPUT: output, FORCE: '', ...env } });
       expect(r.status, r.stderr).toBe(0);
+      expect(r.stderr).not.toContain('unexpected gh');
       return { output: readFileSync(output, 'utf8').trim(), skips: r.stdout.split('\n').filter(line => line.startsWith('GSTACK_SKIP ')) };
     } finally { rmSync(dir, { recursive: true, force: true }); }
   };
@@ -190,7 +191,7 @@ describe('macos-validation.yml: the dispatch gate step', () => {
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }, { filename: 'src/core/backup/archive.ts' }]) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'scripts/check-trailing-newline.sh' }]) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/moved.md', previous_filename: 'scripts/check-trailing-newline.sh' }]) })).toEqual(ran);
-    expect(exec(trainEnv({ FORCE: 'true' }), { pullsJson: [] })).toEqual(ran);
+    expect(exec(trainEnv({ FORCE: 'true' }), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }]) })).toEqual(ran);
     // Gate-input drift on a PR-less shadow branch also fails closed to macos=run.
     appendFileSync(join(work, 'scripts/ci-macos-scope.sh'), '\n');
     git(work, 'commit', '-q', '-am', 'shadow branch edits scope script');
@@ -203,15 +204,16 @@ describe('macos-validation.yml: the dispatch gate step', () => {
 
     // (c) Compare API failure, pulls failure, >=300-file truncation, empty/behind/identical compare, SHA mismatch, or 2+ open PRs fail closed.
     expect(exec(trainEnv(), { pullsJson: [], compareCmd: 'exit 1' })).toEqual(ran);
-    expect(exec(trainEnv(), { pulls: 'exit 1' })).toEqual(ran);
+    const skipCompare = comparePayload([{ filename: 'docs/a.md' }]);
+    expect(exec(trainEnv(), { pulls: 'exit 1', compare: skipCompare })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload(Array.from({ length: 300 }, (_, i) => ({ filename: `docs/page-${i}.md` }))) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload(Array.from({ length: 301 }, (_, i) => ({ filename: `docs/page-${i}.md` }))) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([]) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }], { status: 'identical', ahead_by: 0 }) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }], { status: 'behind', ahead_by: 0 }) })).toEqual(ran);
-    expect(exec(trainEnv({ GITHUB_SHA: '0'.repeat(40) }), { pullsJson: [] })).toEqual(ran);
-    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }, { number: 8 }] })).toEqual(ran);
-    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }], pr: pr(1, base, 'rust-engine/main') })).toEqual(ran);
+    expect(exec(trainEnv({ GITHUB_SHA: '0'.repeat(40) }), { pullsJson: [], compare: skipCompare })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }, { number: 8 }], compare: skipCompare })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }], pr: pr(1, base, 'rust-engine/main'), compare: skipCompare })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [{ number: 7 }], pr: pr(1, base, 'master'), files: files(['docs/a.md']) })).toEqual(skipped);
 
     // (d) Non-gbrain-train/* PR-less refs, tags, empty suffixes, mismatched GITHUB_REF, and query-unsafe names fail closed without calling compare.

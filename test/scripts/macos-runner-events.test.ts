@@ -198,6 +198,7 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
       const result = spawnSync('bash', ['-c', (env.EVENT === 'workflow_dispatch' ? scopeStep : step).run!], { cwd: work, encoding: 'utf8',
         env: { PATH: `${dir}:${process.env.PATH}`, HOME: process.env.HOME ?? dir, REPO: 'example/repo', OWNER: 'example', REF_NAME: 'branch', GITHUB_SHA: 'abc', GITHUB_OUTPUT: output, FORCE: '', REUSE: '', SOURCE: '', ...env } });
       expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).not.toContain('unexpected gh');
       return { output: readFileSync(output, 'utf8').trim(), skips: result.stdout.split('\n').filter(line => line.startsWith('GSTACK_SKIP ')) };
     } finally { rmSync(dir, { recursive: true, force: true }); }
   };
@@ -318,7 +319,7 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
     // (b) PR-less gbrain-train/* touching any macOS-relevant file (direct, renamed out, forced, or gate-input drift) resolves macos=run.
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }, { filename: 'src/core/guarded-http.ts' }]) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/moved.md', previous_filename: 'src/core/backup/archive.ts' }]) })).toEqual(ran);
-    expect(exec(trainEnv({ FORCE: 'true' }), { pullsJson: [] })).toEqual(ran);
+    expect(exec(trainEnv({ FORCE: 'true' }), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }]) })).toEqual(ran);
     git(upstream, 'checkout', '-q', '--detach', base);
     appendFileSync(join(upstream, 'scripts/ci-macos-scope.sh'), '\n');
     git(upstream, 'commit', '-q', '-am', 'master changes scope script');
@@ -331,18 +332,19 @@ describe('the planning job\'s macOS step (GST-4289) and the macos-scope job\'s (
 
     // (c) Compare API error, pulls API error, >=300-file truncation, empty/behind/identical compare, SHA mismatch, or 2+ open PRs fail closed to macos=run.
     expect(exec(trainEnv(), { pullsJson: [], compareCmd: 'exit 1' })).toEqual(ran);
-    expect(exec(trainEnv(), { pulls: 'exit 1' })).toEqual(ran);
+    const skipCompare = comparePayload([{ filename: 'docs/a.md' }]);
+    expect(exec(trainEnv(), { pulls: 'exit 1', compare: skipCompare })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload(Array.from({ length: 300 }, (_, i) => ({ filename: `docs/page-${i}.md` }))) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload(Array.from({ length: 301 }, (_, i) => ({ filename: `docs/page-${i}.md` }))) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([]) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }], { status: 'identical', ahead_by: 0 }) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: 'docs/a.md' }], { status: 'behind', ahead_by: 0 }) })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [], compare: comparePayload([{ filename: '' }]) })).toEqual(ran);
-    expect(exec(trainEnv({ GITHUB_SHA: '0'.repeat(40) }), { pullsJson: [] })).toEqual(ran);
-    expect(exec(trainEnv({ GITHUB_SHA: 'not-a-sha' }), { pullsJson: [] })).toEqual(ran);
-    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }, { number: 8 }] })).toEqual(ran);
+    expect(exec(trainEnv({ GITHUB_SHA: '0'.repeat(40) }), { pullsJson: [], compare: skipCompare })).toEqual(ran);
+    expect(exec(trainEnv({ GITHUB_SHA: 'not-a-sha' }), { pullsJson: [], compare: skipCompare })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }, { number: 8 }], compare: skipCompare })).toEqual(ran);
     // An open PR on gbrain-train/* uses the PR path and never falls back to compare when the PR check fails closed.
-    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }], pr: pr(base, 1, 'rust-engine/main') })).toEqual(ran);
+    expect(exec(trainEnv(), { pullsJson: [{ number: 7 }], pr: pr(base, 1, 'rust-engine/main'), compare: skipCompare })).toEqual(ran);
     expect(exec(trainEnv(), { pullsJson: [{ number: 7 }], pr: pr(base, 1, 'master'), files: files(['docs/a.md']) }))
       .toEqual({ output: 'macos=skip', skips: darwinSkips });
 
