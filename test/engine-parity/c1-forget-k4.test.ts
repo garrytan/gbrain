@@ -20,10 +20,11 @@
  *  - Seam: none. Real engines and the real persistence consumer on a database-only source. Ids differ between arms, so
  *    facts are named by their text and pages by slug.
  *
- * Named limit (Rust, PRIVACY): a remote forget reads its target under the remote provenance floor, which the Rust store
- * refuses by name (store-members/memory-mutation-reads.ts, follow-up remote-floor). On the journal the remote forget
- * stops one read earlier, at its tier read (trust/supersede-handlers.ts:142, raw_sql). The last case pins that stop and
- * that nothing is written.
+ * Named limit (Rust): a remote forget from an OAuth client stops at the client's grant read (persistence/authority.ts
+ * readOAuthClientWriteGrant, which needs the persistence_journal capability). The Rust store now reads under the remote
+ * provenance floor (store-members/remote-floor.ts), so the forget passes its tier read (trust/supersede-handlers.ts),
+ * which used to refuse as raw_sql, and stops at that grant read instead. The last case pins that stop and that nothing
+ * is written.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -247,7 +248,7 @@ for (const backend of BACKENDS) {
     });
   }, 120_000);
 
-  test(`forget ${backend}: a remote forget ${backend === 'rust' ? 'stops at the tier read before the remote floor' : 'of an unregistered client refuses'} and writes nothing`, async () => {
+  test(`forget ${backend}: a remote forget ${backend === 'rust' ? 'passes the remote floor and stops at the OAuth client grant read' : 'of an unregistered client refuses'} and writes nothing`, async () => {
     const out = await onArm(backend, async (ctx, engine) => {
       const a = await engine.insertFact({ fact: FACT, entity_slug: ENTITY, source: 'chat', visibility: 'world' }, { source_id: 'default' });
       const r = await settle(() => submitForgetMutation(ctx, 'forget', { id: String(a.id), reason: 'outdated', request_id: randomUUID() }, 20_000));
@@ -255,11 +256,10 @@ for (const backend of BACKENDS) {
       return { reply: ok ? { expired: ok.expired } : r, facts: await factsOf(engine),
         withdrawn: await engine.isFactWithdrawn('default', 'world', FACT, ENTITY, null) };
     }, true);
-    // Named stop (Rust, journal): the remote forget's tier read (trust/supersede-handlers.ts:142, guardRemoteForget) is
-    // raw SQL, so the forget refuses there, before the remote-floor read whose refusal names the member (trunk :141
-    // reads readRemoteForgetTier). The SQL engines go on and refuse the client this case never registered.
+    // Every engine reads the tier and the target under the remote floor. The SQL engines go on and refuse the client this
+    // case never registered; Rust stops at the grant read (named limit).
     const refusal = backend === 'rust'
-      ? { code: 'engine_capability_missing', message: "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran." }
+      ? { code: 'engine_capability_missing', message: "This brain's engine does not support readOAuthClientWriteGrant yet (it needs the persistence_journal capability), so nothing ran." }
       : { code: 'permission_denied', message: 'The owning OAuth client is revoked or its source changed.' };
     expect(out).toEqual({ reply: { error: refusal }, facts: [{ fact: FACT, active: true, context: null }], withdrawn: false });
   }, 120_000);

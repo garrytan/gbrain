@@ -253,7 +253,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/managed-sync-store.ts", "e4942a583becb4e22ae89a9b605c1c3324df733b7c0ae8fcde8a69ff83baeaa3"],
 
-  ["store-members/memory-mutation-reads.ts", "5b76da640e31df12475fbce577f571c4c9ba017eed39807ef3567cb3bedd25f3"],
+  ["store-members/memory-mutation-reads.ts", "c9070786fa3c10318f2622c93782487d111374db8feba7b339c2d2a9d066d228"],
 
   ["store-members/mention-pass.ts", "e6c3f7b842d0028d3ae54bc54de18846882f5f334fd4fedc207143f2d08373ec"],
 
@@ -390,6 +390,8 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["store-members/raw-files.ts", "185100d6ba410e534c7762d06bdd807d4289325bdd73959553b0fbe9c815c847"],
 
   ["store-members/relations.ts", "995bf1262d7d1a0bf7186477a01f6b6f491ba1b1e91cab8eea1bd3cee9bbafa6"],
+
+  ["store-members/remote-floor.ts", "e45dc8e4c9f70a40b357ee828ac46c821263b3aff0b6d7efa0e52bf35ab05913"],
 
   ["store-members/remote-links.ts", "249f0a71eeecd05e8dbb28b9623efd9351077de79d80744a8cd5978654c111a8"],
 

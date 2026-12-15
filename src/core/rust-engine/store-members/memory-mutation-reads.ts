@@ -3,15 +3,13 @@ import { MEMBER_PAGE_PREFIX } from '../../access/member-facts.ts';
 import { ownerReadPolicyFragment } from '../../search/private-visibility.ts';
 import { withDates } from '../store-codec.ts';
 import { lockingReadCheck, refuseMember, storeCall, type StoreMember } from './common.ts';
+import { storeRemoteFloor } from './remote-floor.ts';
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 export const readSourceWriteRow: Member<'readSourceWriteRow'> = (brain, sourceId) =>
   storeCall({ member: 'readSourceWriteRow' }, () => brain.readSourceWriteRow(sourceId));
 
 export const hasLiveFileBackedPage: Member<'hasLiveFileBackedPage'> = (brain, sourceId, slugs) =>
   storeCall({ member: 'hasLiveFileBackedPage' }, () => brain.hasLiveFileBackedPage(sourceId, [...slugs]));
-
-/** The remote provenance floor is rendered per caller (remoteProvenanceFloorSql); this slice does not model it, so a read under it refuses. */
-const REMOTE_FLOOR = 'a remote provenance floor (follow-up remote-floor)';
 
 function requireInteger(member: string, value: number): void {
   if (!Number.isSafeInteger(value)) refuseMember(member, 'a fact id that is not an integer');
@@ -20,22 +18,22 @@ function requireInteger(member: string, value: number): void {
 export const readRemoteForgetTier: Member<'readRemoteForgetTier'> = (brain, spec) => {
   const member = 'readRemoteForgetTier';
   requireInteger(member, spec.factId);
-  if (spec.remoteFloor) refuseMember(member, REMOTE_FLOOR);
-  return storeCall({ member }, () => brain.readRemoteForgetTier({ factId: spec.factId, sourceId: spec.sourceId, remoteFloor: null }));
+  const remoteFloor = spec.remoteFloor ? storeRemoteFloor(member) : null;
+  return storeCall({ member }, () => brain.readRemoteForgetTier({ factId: spec.factId, sourceId: spec.sourceId, remoteFloor }));
 };
 
 export const readForgetTarget: Member<'readForgetTarget'> = async (brain, spec) => {
   const member = 'readForgetTarget';
   requireInteger(member, spec.id);
   const own = spec.ownPage;
-  if (!own && spec.remoteFloor) refuseMember(member, REMOTE_FLOOR);
+  const remoteFloor = !own && spec.remoteFloor ? storeRemoteFloor(member) : null;
   // `lock` is FOR UPDATE in the SQL: the store's one writer needs no row lock, but a read-only transaction refuses it.
   if (spec.lock) await lockingReadCheck(brain, member, own ? [spec.sourceId, own] : [spec.sourceId], 'SELECT FOR UPDATE');
   const row = await storeCall({ member }, () => brain.readForgetTarget({
     id: spec.id,
     sourceId: spec.sourceId,
     worldOnly: spec.worldOnly,
-    remoteFloor: null,
+    remoteFloor,
     ownPage: own ? { slug: own, reader: `member:${own.slice(MEMBER_PAGE_PREFIX.length)}` } : null,
   }));
   return row ? withDates(row as ForgetTargetRow, ['expired_at']) : null;
@@ -49,14 +47,16 @@ export const isFactEntityUnbacked: Member<'isFactEntityUnbacked'> = (brain, id, 
 export const readLinkedFactCopies: Member<'readLinkedFactCopies'> = async (brain, spec) => {
   const member = 'readLinkedFactCopies';
   requireInteger(member, spec.id);
-  if (spec.remoteFloor) refuseMember(member, REMOTE_FLOOR);
-  return storeCall({ member }, () => brain.readLinkedFactCopies({ id: spec.id, sourceId: spec.sourceId, worldOnly: spec.worldOnly, remoteFloor: null })) as Promise<LinkedFactCopy[]>;
+  const remoteFloor = spec.remoteFloor ? storeRemoteFloor(member) : null;
+  return storeCall({ member }, () => brain.readLinkedFactCopies({ id: spec.id, sourceId: spec.sourceId, worldOnly: spec.worldOnly, remoteFloor })) as Promise<LinkedFactCopy[]>;
 };
 
-/** Always judged under the remote provenance floor (hasHiddenFactCopy has no floor-less form), so it refuses until the floor is modelled. */
-export const hasHiddenFactCopy: Member<'hasHiddenFactCopy'> = (_brain, spec) => {
-  requireInteger('hasHiddenFactCopy', spec.id);
-  return refuseMember('hasHiddenFactCopy', REMOTE_FLOOR);
+/** Always judged under the remote provenance floor (hasHiddenFactCopy has no floor-less form). */
+export const hasHiddenFactCopy: Member<'hasHiddenFactCopy'> = (brain, spec) => {
+  const member = 'hasHiddenFactCopy';
+  requireInteger(member, spec.id);
+  const remoteFloor = storeRemoteFloor(member);
+  return storeCall({ member }, () => brain.hasHiddenFactCopy({ id: spec.id, sourceId: spec.sourceId, remoteFloor }));
 };
 
 export const ownerReachesFact: Member<'ownerReachesFact'> = (brain, spec) => {
@@ -71,8 +71,7 @@ export const ownerReachesFact: Member<'ownerReachesFact'> = (brain, spec) => {
 export const readFactWithdrawalClaim: Member<'readFactWithdrawalClaim'> = (brain, spec) => {
   const member = 'readFactWithdrawalClaim';
   if (!Number.isSafeInteger(spec.id)) refuseMember(member, 'a fact id that is not an integer');
-  if (spec.remoteFloor) refuseMember(member, 'a remote provenance floor not yet ported to this slice');
-  const remoteFloor = null;
+  const remoteFloor = spec.remoteFloor ? storeRemoteFloor(member) : null;
   return storeCall({ member }, () => brain.readFactWithdrawalClaim({
     id: spec.id, sourceId: spec.sourceId, worldOnly: spec.worldOnly, memberPage: spec.memberPage, remoteFloor,
   })) as Promise<FactWithdrawalClaim | null>;

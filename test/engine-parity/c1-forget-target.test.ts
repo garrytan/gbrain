@@ -20,10 +20,9 @@
  *  - Seam: the recording case runs PostgresEngine on the recording fake (no database). The arm case uses real engines;
  *    spyOn records the members' arguments without replacing them.
  *
- * Named limits (Rust, src/core/rust-engine/store-members/memory-mutation-reads.ts): a read under the remote provenance
- * floor refuses (readForgetTarget without ownPage :28, readLinkedFactCopies :49, hasHiddenFactCopy always :56), and
- * ownerReachesFact refuses an owner bound to a member (:64). Each is engine_capability_missing naming the member and the
- * follow-up; before, each refused as raw_sql.
+ * Reads under the remote provenance floor now run on Rust too (store-members/remote-floor.ts) and answer as the SQL
+ * engines do. Named limit (Rust, src/core/rust-engine/store-members/memory-mutation-reads.ts): ownerReachesFact refuses
+ * an owner bound to a member, engine_capability_missing naming the member and the follow-up (owner-reach-policy).
  */
 import { afterAll, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -206,13 +205,12 @@ test('remember with replaces, and the forget reads in a transaction, answer on e
   expect(ran.includes('rust')).toBe(rustArmRequested());
   const refused = (member: string, what: string) =>
     ({ error: `engine_capability_missing: This brain's engine does not support ${member} (${what}) yet (it needs the facts capability), so nothing ran.` });
-  const FLOOR = 'a remote provenance floor (follow-up remote-floor)';
   const asks = [{ id: 'old', sourceId: 'default', worldOnly: false, remoteFloor: false, lock: false, ownPage: null }];
   // The replaced fact is expired by the supersede; the reads still find it (a forget names expired facts too).
   const answered = { first: 'inserted', second: { status: 'superseded', replaced: true }, asks, inTx: { ok: { found: true, entity: 'people/alice-example', expired: true } },
     reach: { ok: true }, floor: { ok: true }, hidden: { ok: null }, memberOwner: { ok: true }, forgetRaw: [] };
-  // Rust: remember with replaces now lands; the floor reads and a member-bound owner stop with named refusals (named limits).
-  const rust = { ...answered, floor: refused('readForgetTarget', FLOOR), hidden: refused('hasHiddenFactCopy', FLOOR),
+  // Rust: remember with replaces lands and the floor reads answer; a member-bound owner stops with a named refusal (named limit).
+  const rust = { ...answered,
     memberOwner: refused('ownerReachesFact', 'an owner bound to a member (follow-up owner-reach-policy)') };
   expect(outcomes).toEqual(ran.map(backend => ({ backend, outcome: backend === 'rust' ? rust : answered })));
 }, 120_000);
