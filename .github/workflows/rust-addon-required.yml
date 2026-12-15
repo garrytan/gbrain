@@ -158,6 +158,15 @@ jobs:
           lane backup-rust-cli all:6 test/backup-rust-cli.serial.test.ts "$t"
           lane init-rust "test:1:init --rust creates an unmanaged Rust brain without edited config" test/init-rust.test.ts "$t"
           lane setup-migration-rust all:1 test/c1-carry-fresh-rust-setup.test.ts "$t"
+          # The other C1 carry files that load the addon: fresh init --rust, doctor, the put-page guard, MCP lineage and
+          # serve; the refused-write file also runs its Postgres arm.
+          lane c1-doctor-check-vocabulary all:4 test/c1-carry-doctor-check-vocabulary.test.ts "$t"
+          lane c1-fresh-rust-capabilities all:6 test/c1-carry-fresh-rust-capabilities.test.ts "$t"
+          lane c1-fresh-rust-doctor all:3 test/c1-carry-fresh-rust-doctor.test.ts "$t"
+          lane c1-fresh-rust-put-page-guard all:3 test/c1-carry-fresh-rust-put-page-guard.test.ts "$t"
+          lane c1-refused-write-leaves-no-writer all:49 test/c1-carry-refused-write-leaves-no-writer.test.ts "$pg $t"
+          lane c1-fresh-rust-mcp-lineage all:5 test/c1-carry-fresh-rust-mcp-lineage.test.ts "$t"
+          lane c1-serve-vector-refusal all:2 test/c1-carry-serve-vector-refusal.test.ts "$t"
           lane chronicle-activation-config all:3 test/c1-chronicle-activation-config.test.ts "$pg $t"
           lane segmented-list-columns all:2 test/large-pages/segmented-list-columns.test.ts "$t"
           lane rust-large-page-refusal all:14 test/rust-large-page-refusal.serial.test.ts "$pg $t"
