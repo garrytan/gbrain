@@ -108,19 +108,32 @@ export async function conflictNeighbours(
   band: S9ConflictBand = DEFAULT_S9_CONFLICT_BAND,
 ): Promise<ConflictCandidateRow[]> {
   const rows = await engine.executeRaw<ConflictCandidateRow>(
-    `SELECT c.id, c.source_id, c.entity_slug, c.fact, c.visibility, c.expired_at, c.valid_until, c.source_markdown_slug,
-            c.source, c.valid_from, c.created_at, (1 - (c.embedding <=> n.embedding))::float8 AS similarity
-       FROM facts n JOIN facts c
-         ON c.source_id = n.source_id AND c.entity_slug = n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
-      WHERE n.id = $1 AND n.source_id = $3
-        AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
-        AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model AND c.embedded_text_hash = md5(c.fact)
-        AND (c.source_markdown_slug IS NULL OR c.source_markdown_slug = n.entity_slug OR c.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%')
-        AND c.source <> ALL($2::text[])
-        AND (1 - (c.embedding <=> n.embedding))::float8 >= $5::float8
-        AND ($6::float8 IS NULL OR (1 - (c.embedding <=> n.embedding))::float8 < $6::float8)
-      ORDER BY c.embedding <=> n.embedding, c.id
-      LIMIT $4`,
+    `SELECT nearest.id, nearest.source_id, nearest.entity_slug, nearest.fact, nearest.visibility,
+            nearest.expired_at, nearest.valid_until, nearest.source_markdown_slug,
+            nearest.source, nearest.valid_from, nearest.created_at,
+            (1 - nearest.distance)::float8 AS similarity
+       FROM facts n
+       CROSS JOIN LATERAL (
+         SELECT c.id, c.source_id, c.entity_slug, c.fact, c.visibility,
+                c.expired_at, c.valid_until, c.source_markdown_slug,
+                c.source, c.valid_from, c.created_at,
+                (c.embedding <=> n.embedding) AS distance
+           FROM facts c
+          WHERE c.source_id = n.source_id
+            AND c.entity_slug = n.entity_slug
+            AND c.visibility = n.visibility
+            AND c.id <> n.id
+            AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
+            AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model AND c.embedded_text_hash = md5(c.fact)
+            AND (c.source_markdown_slug IS NULL OR c.source_markdown_slug = n.entity_slug OR c.source LIKE '${CONVERSATION_FACTS_SOURCE_PREFIX}%')
+            AND c.source <> ALL($2::text[])
+            AND ($6::float8 IS NULL OR (1 - (c.embedding <=> n.embedding))::float8 < $6::float8)
+          ORDER BY c.embedding <=> n.embedding
+          LIMIT $4
+       ) nearest
+      WHERE n.id = $1 AND n.source_id = $3 AND n.embedding IS NOT NULL
+        AND (1 - nearest.distance)::float8 >= $5::float8
+      ORDER BY nearest.distance, nearest.id`,
     [factId, [...AUDIT_ROW_SOURCES], sourceId, CONFLICT_NEIGHBOURS, band.min, band.max],
   );
   return rows.map((r) => ({ ...r, id: Number(r.id), similarity: Number(r.similarity) }));

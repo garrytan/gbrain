@@ -108,38 +108,41 @@ function buildVisibilityClause(opts: {
   slugPrefixes: readonly string[] | null | undefined;
   eligibility: ReadEligibility | undefined;
   nextParam: number;
-}): { sql: string; params: unknown[] } {
-  const parts: string[] = [`AND ${projectionEligibleSql('facts', 'f', opts.eligibility)}`];
+}): { sql: string; scalarSql: string; correlatedSql: string; params: unknown[] } {
+  const scalarParts: string[] = [];
+  const correlatedParts: string[] = [projectionEligibleSql('facts', 'f', opts.eligibility)];
   const params: unknown[] = [];
   let paramIdx = opts.nextParam;
 
   if (opts.memberPageSlug) {
     // Member-page saves enforce live page readers/folder policy (memberFactAdmitSql) plus entity-page restrictions.
-    parts.push(`AND f.source_markdown_slug = $${paramIdx++}`);
+    scalarParts.push(`AND f.source_markdown_slug = $${paramIdx++}`);
     params.push(opts.memberPageSlug);
     if (opts.remote) {
-      parts.push(`AND ${memberFactAdmitSql('f')}`);
-      parts.push(`AND ${privateEntityFilterForCaller('f', true)}`);
+      correlatedParts.push(memberFactAdmitSql('f'));
+      correlatedParts.push(privateEntityFilterForCaller('f', true));
     }
   } else {
-    parts.push(`AND NOT ${onOwnedMemoryPageSql('f')}`);
+    scalarParts.push(`AND NOT ${onOwnedMemoryPageSql('f')}`);
     if (opts.remote) {
-      parts.push("AND f.visibility = 'world'");
-      parts.push(`AND ${privateFactFilterForReader('f', true)}`);
-      if (opts.excludePrivate) parts.push(`AND ${remoteProvenanceFloorSql('f')}`);
+      scalarParts.push("AND f.visibility = 'world'");
+      correlatedParts.push(privateFactFilterForReader('f', true));
+      if (opts.excludePrivate) correlatedParts.push(remoteProvenanceFloorSql('f'));
     } else if (opts.visibility === 'world') {
-      parts.push("AND f.visibility = 'world'");
+      scalarParts.push("AND f.visibility = 'world'");
     } else {
-      parts.push("AND f.visibility IN ('world', 'private')");
+      scalarParts.push("AND f.visibility IN ('world', 'private')");
     }
   }
 
   const pfx = buildSlugPrefixClause(opts.slugPrefixes, paramIdx);
   if (pfx.sql) {
-    parts.push(pfx.sql);
+    scalarParts.push(pfx.sql);
     params.push(...pfx.params);
   }
-  return { sql: parts.join(' '), params };
+  const scalarSql = scalarParts.join(' ');
+  const correlatedSql = correlatedParts.join(' AND ');
+  return { sql: [scalarSql, `AND ${correlatedSql}`].filter(Boolean).join(' '), scalarSql, correlatedSql, params };
 }
 
 const NOT_WITHDRAWN_SQL = notWithdrawnFactSql({
@@ -147,6 +150,12 @@ const NOT_WITHDRAWN_SQL = notWithdrawnFactSql({
   sourceIdExpr: '$1',
   fpExpr: 'fp.fp',
   fpV1Expr: 'fp.fp_v1',
+});
+
+const NOT_WITHDRAWN_SEMANTIC_SQL = notWithdrawnFactSql({
+  subjectSql: withdrawalCoversFactSql('w', 'f'),
+  sourceIdExpr: '$1',
+  keyMatch: 'equal',
 });
 
 const SAVED_ROW_ACTIVE_SQL = `EXISTS (
@@ -241,8 +250,10 @@ export async function findCrossEntityDuplicates(
     // Semantic near-identical check (reuses the saved row's stored embedding; zero extra provider calls).
     // Wrapped separately so a semantic-stage error never drops exact matches already found.
     try {
-    const [savedRow] = await engine.executeRaw<{ embedding: unknown; embedding_model: string | null }>(
-      `SELECT embedding, embedding_model FROM facts
+    const [savedRow] = await engine.executeRaw<{ embedding: unknown; embedding_model: string | null; embedding_type?: string | null; embedding_typmod?: number | string | null }>(
+      `SELECT embedding, embedding_model, pg_typeof(embedding)::text AS embedding_type,
+              (SELECT a.atttypmod FROM pg_attribute a WHERE a.attrelid = to_regclass('facts') AND a.attname = 'embedding' AND NOT a.attisdropped) AS embedding_typmod
+       FROM facts
        WHERE id = $1 AND source_id = $2
          AND expired_at IS NULL AND superseded_by IS NULL AND (valid_until IS NULL OR valid_until > now())`,
       [opts.savedId, opts.sourceId],
@@ -250,6 +261,11 @@ export async function findCrossEntityDuplicates(
     const savedEmbedding = parseEmbedding(savedRow?.embedding);
     const embeddingModel = savedRow?.embedding_model ?? null;
     if (!savedEmbedding || !embeddingModel) return matches;
+
+    const embeddingType = typeof savedRow?.embedding_type === 'string' ? savedRow.embedding_type.toLowerCase() : '';
+    const vectorCast = embeddingType === 'halfvec' || embeddingType.endsWith('.halfvec') ? '::halfvec' : '::vector';
+    const typmod = savedRow?.embedding_typmod != null ? Number(savedRow.embedding_typmod) : -1;
+    const declaredDims = Number.isFinite(typmod) && typmod > 0;
 
     const calibrated = (await readSupersessionThreshold(engine, embeddingModel, savedEmbedding.length)).threshold;
     const floor = Math.max(calibrated ?? NEAR_DUPLICATE_THRESHOLD, NEAR_DUPLICATE_THRESHOLD);
@@ -261,45 +277,53 @@ export async function findCrossEntityDuplicates(
       excludePrivate,
       slugPrefixes: opts.slugPrefixes,
       eligibility: opts.eligibility,
-      nextParam: 9,
+      nextParam: declaredDims ? 8 : 9,
     });
 
+    const semanticParams: unknown[] = [
+      opts.sourceId,
+      opts.savedId,
+      opts.entitySlug,
+      embeddingModel,
+      [...AUDIT_ROW_SOURCES],
+      vecLiteral,
+      trimmed,
+      ...(declaredDims ? [] : [savedEmbedding.length]),
+      ...visSemantic.params,
+    ];
+
     const semanticRows = await engine.executeRaw<CandidateRow>(
-      `SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until, f.embedding,
-              (fp.fp = gbrain_fact_fingerprint($8) AND ((${factWithdrawalSubjectSql('f')} = '*') OR EXISTS (
+      `SELECT nearest.id, nearest.entity_slug, nearest.source_markdown_slug, nearest.fact, nearest.dimension, nearest.valid_until, nearest.embedding,
+              (gbrain_fact_fingerprint(nearest.fact) = gbrain_fact_fingerprint($7) AND ((${factWithdrawalSubjectSql('nearest')} = '*') OR EXISTS (
                 SELECT 1 FROM facts sf
                 WHERE sf.id = $2 AND sf.source_id = $1
-                  AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('f')})
+                  AND (${factWithdrawalSubjectSql('sf')} = '*' OR ${factWithdrawalSubjectSql('sf')} = ${factWithdrawalSubjectSql('nearest')})
               ))) AS withdrawal_covers_survivor
-       FROM facts f ${factFingerprintsLateralSql()}
-       WHERE f.source_id = $1
-         AND f.id != $2
-         AND ${SAVED_ROW_ACTIVE_SQL}
-         AND f.entity_slug IS DISTINCT FROM $3
-         AND f.expired_at IS NULL
-         AND f.superseded_by IS NULL
-         AND (f.valid_until IS NULL OR f.valid_until > now())
-         AND f.embedding IS NOT NULL
-         AND f.embedding_model = $4
-         AND f.embedded_text_hash = md5(f.fact)
-         AND vector_dims(f.embedding) = $5
-         AND (f.embedding <=> $7::vector) <= ${COARSE_DISTANCE_CEILING}
-         AND f.source != ALL($6::text[])
-         AND ${NOT_WITHDRAWN_SQL}
-         ${visSemantic.sql}
-       ORDER BY 1 - (f.embedding <=> $7::vector) DESC, f.id DESC
-       LIMIT ${SEMANTIC_CANDIDATE_LIMIT}`,
-      [
-        opts.sourceId,
-        opts.savedId,
-        opts.entitySlug,
-        embeddingModel,
-        savedEmbedding.length,
-        [...AUDIT_ROW_SOURCES],
-        vecLiteral,
-        trimmed,
-        ...visSemantic.params,
-      ],
+       FROM (
+         SELECT f.id, f.entity_slug, f.source_markdown_slug, f.fact, f.dimension, f.valid_until, f.embedding, f.source_id,
+                (f.embedded_text_hash = md5(f.fact)) AS hash_current,
+                (f.embedding <=> $6${vectorCast}) AS distance
+         FROM facts f
+         WHERE f.source_id = $1
+           AND f.id != $2
+           AND ${SAVED_ROW_ACTIVE_SQL}
+           AND f.entity_slug IS DISTINCT FROM $3
+           AND f.expired_at IS NULL
+           AND f.superseded_by IS NULL
+           AND (f.valid_until IS NULL OR f.valid_until > now())
+           AND f.embedding IS NOT NULL
+           AND f.embedding_model = $4
+           ${declaredDims ? '' : 'AND vector_dims(f.embedding) = $8'}
+           AND f.source != ALL($5::text[])
+           ${visSemantic.scalarSql}
+           AND CASE WHEN (${visSemantic.correlatedSql} AND ${NOT_WITHDRAWN_SEMANTIC_SQL}) THEN true ELSE false END
+         ORDER BY f.embedding <=> $6${vectorCast}
+         LIMIT ${SEMANTIC_CANDIDATE_LIMIT}
+       ) nearest
+       WHERE nearest.hash_current
+         AND nearest.distance <= ${COARSE_DISTANCE_CEILING}
+       ORDER BY nearest.distance ASC, nearest.id DESC`,
+      semanticParams,
       { jitOff: true },
     );
 

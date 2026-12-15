@@ -31,7 +31,7 @@ import { resolveSlotPolicy, type SlotPolicy } from './policy.ts';
 import { writeReceipts } from './receipts.ts';
 import { reviewWithdrawOn } from '../../facts/withdrawal.ts';
 import { withdrawalCoversFactSql } from '../../access/member-facts.ts';
-import { factFingerprintsLateralSql, isWithdrawnFactSql } from '../../facts/withdrawal-join-sql.ts';
+import { isWithdrawnFactSql } from '../../facts/withdrawal-join-sql.ts';
 import { flushDecideWrites, hmacRef, listCalibrations, receiptSalt, recentResolvedModels } from './store.ts';
 import { DecideError, partialOf, type ChoiceAnswer, type DecideQuestion, type EvidenceItem } from './types.ts';
 
@@ -154,14 +154,25 @@ async function deferQueue(engine: BrainEngine, row: QueueRow, reason: string): P
  */
 export async function requeueWithdrawnAnchorsNear(engine: BrainEngine, sourceId: string, factId: number): Promise<number> {
   const rows = await engine.executeRaw<{ id: number | string }>(
-    `SELECT c.id FROM facts n JOIN facts c
-        ON c.source_id = n.source_id AND c.entity_slug = n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
-        ${factFingerprintsLateralSql('c', 'fp')}
-      WHERE n.id = $1 AND n.source_id = $2 AND c.expired_at IS NOT NULL
-        AND c.embedding IS NOT NULL AND n.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
-        AND (1 - (c.embedding <=> n.embedding)) >= $3
-        AND ${isWithdrawnFactSql({ factAlias: 'c', subjectSql: "(w.subject = '*' OR w.subject = c.entity_slug)", fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })}
-      ORDER BY c.embedding <=> n.embedding, c.id LIMIT 2`, [factId, sourceId, CONFLICT_MIN_COSINE]);
+    `SELECT nearest.id
+      FROM facts n
+      CROSS JOIN LATERAL (
+        SELECT c.id, (c.embedding <=> n.embedding) AS distance
+          FROM facts c
+         WHERE c.source_id = n.source_id
+           AND c.entity_slug = n.entity_slug
+           AND c.visibility = n.visibility
+           AND c.id <> n.id
+           AND c.expired_at IS NOT NULL
+           AND c.embedding IS NOT NULL
+           AND c.embedding_model = n.embedding_model
+           AND CASE WHEN ${isWithdrawnFactSql({ factAlias: 'c', subjectSql: "(w.subject = '*' OR w.subject = c.entity_slug)" })} THEN true ELSE false END
+         ORDER BY c.embedding <=> n.embedding
+         LIMIT 2
+      ) nearest
+     WHERE n.id = $1 AND n.source_id = $2 AND n.embedding IS NOT NULL
+       AND (1 - nearest.distance) >= $3
+     ORDER BY nearest.distance, nearest.id`, [factId, sourceId, CONFLICT_MIN_COSINE]);
   for (const r of rows) {
     await engine.executeRaw(`INSERT INTO decide_review_queue(kind,source_id,a_ref) VALUES ('withdraw',$1,$2)
       ON CONFLICT (kind, source_id, a_ref, b_ref) DO UPDATE SET next_attempt_at = LEAST(decide_review_queue.next_attempt_at, now())`, [sourceId, String(r.id)]);
@@ -215,15 +226,24 @@ async function withdrawAnchor(engine: BrainEngine, row: QueueRow, cfg: DecideCon
   // A forgotten private claim is sent only when the owner explicitly allows private egress (not by key default).
   if (anchor.visibility === 'private' && cfg.egressPrivate !== 'allow') return { skip: 'egress_private_denied' };
   const rows = await engine.executeRaw<{ id: number | string; fact: string; visibility: 'private' | 'world'; text_hash: string }>(
-    `SELECT c.id, c.fact, c.visibility, md5(c.fact) AS text_hash
-       FROM facts n JOIN facts c
-         ON c.source_id = n.source_id AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug AND c.visibility = n.visibility AND c.id <> n.id
-      WHERE n.id = $1 AND n.source_id = $2
-        AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
-        AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
-        AND gbrain_fact_fingerprint(c.fact) <> gbrain_fact_fingerprint(n.fact)
-        AND (1 - (c.embedding <=> n.embedding)) >= $3
-      ORDER BY c.embedding <=> n.embedding, c.id LIMIT $4`, [anchorId, row.source_id, CONFLICT_MIN_COSINE, CONFLICT_NEIGHBOURS]);
+    `SELECT nearest.id, nearest.fact, nearest.visibility, md5(nearest.fact) AS text_hash
+       FROM facts n
+       CROSS JOIN LATERAL (
+         SELECT c.id, c.fact, c.visibility, (c.embedding <=> n.embedding) AS distance
+           FROM facts c
+          WHERE c.source_id = n.source_id
+            AND c.entity_slug IS NOT DISTINCT FROM n.entity_slug
+            AND c.visibility = n.visibility
+            AND c.id <> n.id
+            AND c.expired_at IS NULL AND (c.valid_until IS NULL OR c.valid_until > now())
+            AND c.embedding IS NOT NULL AND c.embedding_model = n.embedding_model
+            AND gbrain_fact_fingerprint(c.fact) <> gbrain_fact_fingerprint(n.fact)
+          ORDER BY c.embedding <=> n.embedding
+          LIMIT $4
+       ) nearest
+      WHERE n.id = $1 AND n.source_id = $2 AND n.embedding IS NOT NULL
+        AND (1 - nearest.distance) >= $3
+      ORDER BY nearest.distance, nearest.id`, [anchorId, row.source_id, CONFLICT_MIN_COSINE, CONFLICT_NEIGHBOURS]);
   const subject = anchor.entity_slug ?? '*';
   return {
     a_ref: row.a_ref, subject, visibility: anchor.visibility,
