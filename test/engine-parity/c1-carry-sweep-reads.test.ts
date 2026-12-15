@@ -34,6 +34,7 @@ import { importFromContent } from '../../src/core/import-file.ts';
 import { runMaintenanceSweep } from '../../src/core/sweep.ts';
 import { lookupRefsForSlugs } from '../../src/core/link-reconciliation.ts';
 import { readOnlyCheckout } from '../../src/core/persistence/mirror-read-only.ts';
+import { dateFromIso, shortRunId } from '../../src/core/extract/receipt-writer.ts';
 import { createSource, parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -78,8 +79,6 @@ const FACT_HEADER = '| # | claim | kind | confidence | visibility | notability |
 const FENCED = `# Fence Example\n\n<!--- gbrain:facts:begin -->\n${FACT_HEADER}`
   + '| 1 | Prefers email | preference | 1.0 | world | medium | 2026-01-01 |  | chat |  |\n'
   + '| 2 | Rides a bike | preference | 1.0 | private | medium | 2026-01-01 |  | chat |  |\n<!--- gbrain:facts:end -->\n';
-/** The refusal text of the one Rust gap the fenced-page sweep case pins, regex-escaped. */
-const RECEIPT_REFUSAL = "readPageIndexingState: This brain's engine does not support readPageIndexingState yet \\(it needs the pages capability\\), so nothing ran\\.";
 const page = (body: string) => ({ type: 'note', title: 'Note', compiled_truth: body, timeline: '', frontmatter: {} });
 
 function fixturePages(): Array<{ slug: string; content: string }> {
@@ -217,12 +216,10 @@ describe('C1 carry: the maintenance sweep reads', () => {
   // (`facts_fence_error`) and indexed none of its claims.
   parityTest(
     'sweep --once indexes the claims of a fenced page, in a plain source and a read-only mirror, with no error skip',
-    { methods: ['putPage', 'listFactsFencePages', 'readSourceCloneRow', 'listPageTrustTiersByKey', 'listFactsForPage'], timeout: 60_000,
-      // The run's receipt page (extract-facts.ts writeReceipt -> resealSafeChunks -> page-state/projections.ts indexingContext)
-      // reads readPageIndexingState, which no Rust store member serves yet; writeReceipt catches and logs it, so the claims
-      // are indexed and only the refusal list remembers it. Pinned to that one refusal per source; fails once Rust serves it.
-      rustKnownGap: { reason: 'readPageIndexingState is not served on Rust, so the facts.fence receipt page is not written',
-        error: new RegExp(`^\\[rust\\] typed refusals: ${[0, 1].map(() => RECEIPT_REFUSAL).join(' \\| ')} \\(the case had caught 2 typed refusal\\(s\\) before this\\)$`) } },
+    // The run's receipt page (extract-facts.ts writeReceipt -> resealSafeChunks) goes through the four re-seal members
+    // (c1-carry-reseal.test.ts); writeReceipt catches and logs a failure, so the receipts are compared here.
+    { methods: ['putPage', 'listFactsFencePages', 'readSourceCloneRow', 'listPageTrustTiersByKey', 'listFactsForPage', 'listPages',
+      'readPageIndexingState', 'readChunkKeepState', 'clearUnkeptChunkVectors', 'setProjectionChunkerVersion'], timeout: 60_000 },
     async (raw, backend) => {
       const refusals: string[] = [];
       const engine = strict(raw, backend, refusals);
@@ -233,11 +230,19 @@ describe('C1 carry: the maintenance sweep reads', () => {
         const report = await runMaintenanceSweep(engine, { sourceId, budgetMs: 60_000, batchLimit: 8 });
         const facts = (await raw.listFactsForPage(sourceId, 'people/fence-example'))
           .map(f => ({ row: Number(f.row_num), fact: f.fact, visibility: f.visibility })).sort((a, b) => a.row - b.row);
-        out[sourceId] = { reconciled: report.factsReconciled, skipped: report.skipped.map(s => s.reason).sort(), facts };
+        // The run's receipt page, byte for byte apart from its run id and time (the date sits in its slug).
+        const receipts = (await raw.listPages({ sourceId, limit: 100 })).filter(p => p.slug.startsWith('extracts/')).map(p => {
+          const run = String(p.frontmatter.run_id);
+          const stamp = (text: string) => text.split(run).join('RUN').split(String(p.frontmatter.extracted_at)).join('TS');
+          return { slug: stamp(p.slug).replace(`/${dateFromIso(String(p.frontmatter.extracted_at))}/`, '/DAY/').replace(`/${shortRunId(run)}/`, '/RUN8/'), type: p.type, title: p.title,
+            frontmatter: stamp(JSON.stringify(p.frontmatter)), body: stamp(p.compiled_truth) };
+        });
+        out[sourceId] = { reconciled: report.factsReconciled, skipped: report.skipped.map(s => s.reason).sort(), facts, receipts };
       }
       // The fence outcome first, so a refused pass shows as claims not indexed; then the refusal list.
       expect(out).toEqual(Object.fromEntries(['default', 'mirror'].map(id => [id, { reconciled: 2, skipped: [],
-        facts: [{ row: 1, fact: 'Prefers email', visibility: 'world' }, { row: 2, fact: 'Rides a bike', visibility: 'private' }] }])));
+        facts: [{ row: 1, fact: 'Prefers email', visibility: 'world' }, { row: 2, fact: 'Rides a bike', visibility: 'private' }],
+        receipts: [expect.objectContaining({ slug: `extracts/DAY/facts.fence/${id}/RUN8/round-single`, type: 'extract_receipt', title: `facts.fence — single — ${id}` })] }])));
       if (refusals.length > 0) throw new Error(`typed refusals: ${refusals.join(' | ')}`);
       return out;
     },
