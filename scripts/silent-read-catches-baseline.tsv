@@ -1843,7 +1843,6 @@ src/core/vector-index.ts#monitorBuild	capability_refusal_swallowed	1
 src/core/vector-index.ts#monitorBuild	catch_empty	1
 src/core/verbs/conformance.ts#runConformance	catch_empty	1
 src/core/verbs/entity-card-identity.ts#readSiblingIdentity	promise_catch_empty	1
-src/core/verbs/entity-card.ts#assembleCard	capability_refusal_swallowed	1
 src/core/verbs/entity-card.ts#assembleCard	catch_empty	1
 src/core/verbs/entity-card.ts#assembleCard	promise_catch_empty	1	audit contract-02, memory-13: card edges, facts, timeline and backlink count read as empty when the read fails; contract-10: trust lookup
 src/core/verbs/entity-card.ts#nearMissSuggestions	catch_empty	1

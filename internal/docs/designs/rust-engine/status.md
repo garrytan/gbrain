@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**1509 of 1721 members (87.7%)** run on the Rust engine: 62 lifecycle members the engine class handles itself and 1447 served by the store. 211 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**1513 of 1724 members (87.8%)** run on the Rust engine: 62 lifecycle members the engine class handles itself and 1451 served by the store. 210 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -26,7 +26,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | embeddings | 35 | 35 | yes |
 | entity_identities | 1 | 1 | yes |
 | eval_capture | 43 | 43 | yes |
-| facts | 246 | 249 | no |
+| facts | 247 | 250 | no |
 | files | 20 | 20 | yes |
 | graph | 9 | 9 | yes |
 | health | 21 | 22 | no |
@@ -38,10 +38,10 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | ontology | 5 | 5 | yes |
 | page_body | 34 | 37 | no |
 | page_versions | 16 | 16 | yes |
-| pages | 235 | 327 | no |
+| pages | 238 | 330 | no |
 | persistence_journal | 229 | 272 | no |
 | raw_data | 2 | 2 | yes |
-| raw_sql | 1 | 40 | no |
+| raw_sql | 1 | 39 | no |
 | salience | 5 | 5 | yes |
 | schema | 9 | 9 | yes |
 | sources | 86 | 86 | yes |
