@@ -260,10 +260,19 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
       atRiskShown.add(key);
       dynamicNotices.push(core.atRisk);
     }
-    const rememberTool =
-      availableTools && typeof (availableTools as Iterable<unknown>)[Symbol.iterator] === 'function'
-        ? [...availableTools].some((t) => typeof t === 'string' && /(^|[_.:-])remember$/.test(t))
-        : false;
+    let rememberTool = false;
+    if (availableTools != null && typeof availableTools !== 'string' && typeof (availableTools as Iterable<unknown>)[Symbol.iterator] === 'function') {
+      try {
+        for (const t of availableTools as Iterable<unknown>) {
+          if (typeof t === 'string' && /(^|[_.:-])remember$/.test(t)) {
+            rememberTool = true;
+            break;
+          }
+        }
+      } catch { // silent-read-ok: malformed availableTools iterator must not abort core lane
+        rememberTool = false;
+      }
+    }
     const growth = Math.max(0, estimatedTokens - (lastTokens.get(key) ?? estimatedTokens));
     lastTokens.set(key, estimatedTokens);
     if (gate?.enabled && rememberTool && window > 0 && !warned.has(key) && process.env.GBRAIN_PRESSURE !== '0'

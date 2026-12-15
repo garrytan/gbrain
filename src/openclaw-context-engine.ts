@@ -268,6 +268,12 @@ function hookScopeAllowed(
   const eventKey = typeof event?.sessionKey === 'string' && event.sessionKey.trim() ? event.sessionKey.trim() : undefined;
   const ctxSid = typeof ctx?.sessionId === 'string' && ctx.sessionId.trim() ? ctx.sessionId.trim() : undefined;
   const eventSid = typeof event?.sessionId === 'string' && event.sessionId.trim() ? event.sessionId.trim() : undefined;
+  if (
+    (ctx?.sessionKey !== undefined && ctx.sessionKey !== null && typeof ctx.sessionKey !== 'string') ||
+    (event?.sessionKey !== undefined && event.sessionKey !== null && typeof event.sessionKey !== 'string')
+  ) {
+    return { allowed: false, sessionId: ctxSid ?? eventSid, sessionKey: ctxKey ?? eventKey };
+  }
   // Fail closed when event and hook context disagree on session target identity.
   if (ctxKey && eventKey && ctxKey.toLowerCase() !== eventKey.toLowerCase()) {
     return { allowed: false, sessionId: ctxSid ?? eventSid, sessionKey: ctxKey };

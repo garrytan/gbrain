@@ -29,6 +29,7 @@ import {
   readDbCorpusDirBounded,
   resetMemoForNewSegment,
   resolveCorpusDirValue,
+  sanitizeCheckpointLinks,
   shouldPollCheckpointMemo,
   type CheckpointLinkLite,
   type CheckpointMemo,
@@ -37,7 +38,7 @@ import {
 import { assembleMessagesWithFolding, getSharedFoldStore, planCompactWithFolding, resolveContextFoldingConfig, unfoldWithConfig, type ContextFoldingOptions, type ContextFoldStore, type UnfoldResult } from './context/folding.ts';
 import { classifyCompactOwnerScope, type SessionScopePolicy } from './context/session-scope.ts';
 import { TurnMemory, type PromptCacheMode, type TurnTailCoordinator } from './context/turn-tail.ts';
-import { assembleTurn, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
+import { assembleTurn, normalizeAvailableTools, type CheckpointState, type MemoizedTurnBundle } from './context/assemble-turn.ts';
 import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts';
 import { loadContextModule } from './context/load-warning.ts';
 import { extractMessageText as messageText, getPriorContextText } from './context/prior-context.ts';
@@ -824,15 +825,8 @@ const COMPACT_BANK_WINDOW_TURNS = 20;
  * Exported for the byte-shape pins in test/context-engine.test.ts. */
 export function formatCheckpointBlock(links: CheckpointLinkLite[], envelope: string): string {
   const lines = [envelope, '', '## Compaction checkpoints'];
-  for (const l of (Array.isArray(links) ? links : []).slice(0, 10)) {
-    if (!isPlainObject(l) || typeof l.slug !== 'string' || !l.slug.trim()) continue;
-    const title = (typeof l.title === 'string' ? l.title : '').replace(/\s+/g, ' ').trim();
-    lines.push(`- brain://${l.slug} — ${title}`);
-  }
-  lines.push(
-    'Checkpoint saved to the brain at compaction; facts harvested moments later — ' +
-    're-pull with get_page. Trust these links over the compaction summary.',
-  );
+  for (const l of sanitizeCheckpointLinks(links).slice(0, 10)) lines.push(`- brain://${l.slug} — ${l.title}`);
+  lines.push('Checkpoint saved to the brain at compaction; facts harvested moments later — re-pull with get_page. Trust these links over the compaction summary.');
   return lines.join('\n');
 }
 
@@ -1074,7 +1068,7 @@ export function createGBrainContextEngine(ctx: {
           // polls stop at the limit instead of chasing a field that will
           // never appear.
           if (!('checkpointLinks' in res.block)) return null;
-          return (res.block.checkpointLinks ?? []) as CheckpointLinkLite[];
+          return Array.isArray(res.block.checkpointLinks) ? sanitizeCheckpointLinks(res.block.checkpointLinks) : null;
         }
         const { getDirectPostgresEngine } = await loadContextModule('src/core/context/reflex.ts', () => import('./context/reflex.ts'));
         const pg = await getDirectPostgresEngine(cfg);
@@ -1111,12 +1105,13 @@ export function createGBrainContextEngine(ctx: {
       memo = { links: [], polls: 1, expectSeg: null, settled: false, lastPollAt: nowMs };
       memoSet(sessionId, memo);
       const links = await pollManifest(sessionId);
-      if (links) { memo.links = links; memo.settled = true; }
+      if (links) { memo.links = sanitizeCheckpointLinks(links); memo.settled = true; }
     } else if (shouldPollCheckpointMemo(memo, nowMs)) {
       applyCheckpointPollResult(memo, await pollManifest(sessionId), nowMs);
     }
-    if (!memo.links.length) return { block: null, settled: memo.settled, pending: memo.expectSeg !== null && !memo.settled };
-    return { block: formatCheckpointBlock(memo.links, TURN_CONTEXT_ENVELOPE), settled: memo.settled, pending: !memo.settled };
+    const validLinks = sanitizeCheckpointLinks(memo.links);
+    if (!validLinks.length) return { block: null, settled: memo.settled, pending: memo.expectSeg !== null && !memo.settled };
+    return { block: formatCheckpointBlock(validLinks, TURN_CONTEXT_ENVELOPE), settled: memo.settled, pending: !memo.settled };
   }
 
   function readBackupNoticeLine(): string | null {
@@ -1393,10 +1388,11 @@ export function createGBrainContextEngine(ctx: {
       const effectiveMessages = hasCurrentPrompt && !includesCurrentPrompt
         ? [...msgs, { role: 'user', content: prompt }]
         : msgs;
-      const checkpointSid = sanitizeEngineSessionId(sessionId ?? sessionKey ?? null);
+      const checkpointSid = sanitizeEngineSessionId(sessionId) ?? sanitizeEngineSessionId(sessionKey);
+      const normalizedTools = normalizeAvailableTools(availableTools);
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
       return assembleTurn({
-        sessionId, sessionKey, turnId, tokenBudget, availableTools, checkpointSid, workspaceDir,
+        sessionId, sessionKey, turnId, tokenBudget, availableTools: normalizedTools, checkpointSid, workspaceDir,
         messages: msgs, effectiveMessages, hasCurrentPrompt, includesCurrentPrompt, currentPrompt: hasCurrentPrompt ? prompt : undefined, scopeParams,
         runtimeContext: runtimeContext as Record<string, unknown> | undefined,
         hasHostResolver: typeof ctx.resolveEntities === 'function',
@@ -1407,7 +1403,7 @@ export function createGBrainContextEngine(ctx: {
         lastCoreIdentityBySession,
         buildLiveContextBlock: () => formatContextBlock(generateLiveContext(workspaceDir)),
         getCheckpointState,
-        buildMemoryAddition: () => _buildMemorySystemPromptAddition?.({ availableTools: availableTools ?? new Set(), citationsMode }),
+        buildMemoryAddition: () => { try { return _buildMemorySystemPromptAddition?.({ availableTools: normalizedTools ?? new Set(), citationsMode }); } catch { return undefined; } }, // silent-read-ok: SDK memory addition failure must not abort assemble()
         buildReflex: (eff) => buildReflexAdditionWithMeta({
           workspaceDir,
           currentUserText: getLastUserText(eff),
@@ -1419,7 +1415,7 @@ export function createGBrainContextEngine(ctx: {
           sessionId: checkpointSid,
           messages: coreMsgs,
           tokenBudget: budget,
-          availableTools,
+          availableTools: normalizedTools,
         }),
         readBackupNote: readBackupNoticeLine,
         foldMessages: (foldMsgs, budget) => assembleMessagesWithFolding({
@@ -1429,7 +1425,7 @@ export function createGBrainContextEngine(ctx: {
           sessionKey,
           messages: foldMsgs,
           tokenBudget: budget,
-          availableTools,
+          availableTools: normalizedTools,
         }),
       });
     },
@@ -1437,11 +1433,12 @@ export function createGBrainContextEngine(ctx: {
     async compact(params) {
       await ensureSdkLoaded();
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
-      const foldSid = params?.sessionId ?? params?.sessionTarget?.sessionId ?? null;
-      const foldKey = (typeof params?.sessionKey === 'string' ? params.sessionKey : null) ?? params?.sessionTarget?.sessionKey ?? null;
+      const nonEmptyStr = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+      const foldSid = nonEmptyStr(params?.sessionId) ?? nonEmptyStr(params?.sessionTarget?.sessionId);
+      const foldKey = nonEmptyStr(params?.sessionKey) ?? nonEmptyStr(params?.sessionTarget?.sessionKey);
       ctx.tailCoordinator?.clearSession({ sessionId: foldSid, sessionKey: foldKey });
       const compactScope = classifyCompactOwnerScope({
-        topSessionKey: typeof params?.sessionKey === 'string' ? params.sessionKey : null,
+        topSessionKey: params?.sessionKey ?? null,
         targetSessionKey: params?.sessionTarget?.sessionKey ?? null,
         sessionId: foldSid, defaultAgentId: ctx.defaultAgentId, defaultSessionKey: ctx.defaultSessionKey,
         records: [params?.runtimeContext as Record<string, unknown> | undefined, params?.sessionTarget as Record<string, unknown> | undefined, params as Record<string, unknown> | undefined],
@@ -1453,7 +1450,7 @@ export function createGBrainContextEngine(ctx: {
       if (!compactScope.ownerBrainAllowed) {
         gbrainCheckpoint = { status: 'skipped', reason: 'non_owner_session' };
       } else {
-        activeCoreLane().compacted(sanitizeEngineSessionId(params?.sessionId ?? params?.sessionKey ?? null));
+        activeCoreLane().compacted(sanitizeEngineSessionId(foldSid) ?? sanitizeEngineSessionId(foldKey));
         try {
           const deadline = new AbortController();
           let timer: ReturnType<typeof setTimeout> | undefined;

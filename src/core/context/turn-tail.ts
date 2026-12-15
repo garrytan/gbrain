@@ -318,8 +318,12 @@ export function computePreTurnHistoryDigest(messages: readonly unknown[]): strin
     } else if (rec.content !== undefined) {
       try {
         body = JSON.stringify(rec.content) ?? '';
-      } catch {
-        body = String(rec.content);
+      } catch { // silent-read-ok: circular or non-serializable content falls back to safe string coercion
+        try {
+          body = String(rec.content);
+        } catch { // silent-read-ok: null-prototype or non-coercible content falls back to empty digest body
+          body = '';
+        }
       }
     }
   }

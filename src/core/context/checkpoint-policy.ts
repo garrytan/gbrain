@@ -114,6 +114,25 @@ export function shouldPollCheckpointMemo(memo: CheckpointMemo, nowMs: number): b
   return false;
 }
 
+export function sanitizeCheckpointLinks(raw: unknown): CheckpointLinkLite[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CheckpointLinkLite[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.slug !== 'string') continue;
+    const slug = rec.slug.replace(/[\n\r\t\x00-\x1F\x7F]+/g, ' ').trim();
+    if (!slug) continue;
+    const title = typeof rec.title === 'string' ? rec.title.replace(/\s+/g, ' ').trim() : '';
+    const link: CheckpointLinkLite = { slug, title };
+    if (typeof rec.at === 'string') link.at = rec.at;
+    if (typeof rec.n === 'number') link.n = rec.n;
+    if (typeof rec.seg === 'string') link.seg = rec.seg;
+    out.push(link);
+  }
+  return out;
+}
+
 /** Apply a manifest poll result to a checkpoint memo. */
 export function applyCheckpointPollResult(
   memo: CheckpointMemo,
@@ -122,9 +141,10 @@ export function applyCheckpointPollResult(
 ): void {
   memo.lastPollAt = nowMs;
   memo.polls += 1;
-  if (links) {
-    memo.links = links;
-    if (!memo.expectSeg || links.some((l) => l.seg === memo.expectSeg)) {
+  if (Array.isArray(links)) {
+    const clean = sanitizeCheckpointLinks(links);
+    memo.links = clean;
+    if (!memo.expectSeg || clean.some((l) => l.seg === memo.expectSeg)) {
       memo.settled = true;
       memo.deferred = false;
     }

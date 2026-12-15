@@ -340,7 +340,12 @@ function patternExplicitlyScopesCron(pattern: string): boolean {
   );
 }
 
+function isPresentNonString(value: unknown): boolean {
+  return value !== undefined && value !== null && typeof value !== 'string';
+}
+
 function classifyInternal(input: SessionScopeInput, depth: number): SessionScopeDecision {
+  const hasNonStringSessionKey = isPresentNonString(input.sessionKey);
   const rawKey = typeof input.sessionKey === 'string' ? input.sessionKey.trim() : '';
   const explicitAgentId = typeof input.agentId === 'string' && input.agentId.trim() ? input.agentId.trim().toLowerCase() : null;
   const keyAgentId = extractAgentIdFromSessionKey(rawKey);
@@ -503,6 +508,10 @@ function classifyInternal(input: SessionScopeInput, depth: number): SessionScope
     return { ownerBrainAllowed: false, sessionClass: keyClass, agentId: effectiveAgentId, reason: 'session_not_in_owner_patterns' };
   }
 
+  if (hasNonStringSessionKey) {
+    return { ownerBrainAllowed: false, sessionClass: 'unknown', agentId: effectiveAgentId, reason: 'session_key_unverified' };
+  }
+
   if (audienceKind === 'owner-private') {
     return { ownerBrainAllowed: true, sessionClass: 'owner', agentId: effectiveAgentId, reason: 'audience_owner_private' };
   }
@@ -618,12 +627,19 @@ export function classifyCompactOwnerScope(opts: {
   const topKey = typeof opts.topSessionKey === 'string' && opts.topSessionKey.trim() ? opts.topSessionKey.trim() : null;
   const targetKey = typeof opts.targetSessionKey === 'string' && opts.targetSessionKey.trim() ? opts.targetSessionKey.trim() : null;
   const fallbackKey = typeof opts.defaultSessionKey === 'string' && opts.defaultSessionKey.trim() ? opts.defaultSessionKey.trim() : null;
+  const invalidKey = isPresentNonString(opts.targetSessionKey)
+    ? opts.targetSessionKey
+    : isPresentNonString(opts.topSessionKey)
+      ? opts.topSessionKey
+      : isPresentNonString(opts.defaultSessionKey)
+        ? opts.defaultSessionKey
+        : null;
   const factoryRec = opts.defaultAgentId ? { agentId: opts.defaultAgentId } : undefined;
   const ctxSignals = readScopeContextFromRecords(factoryRec, ...opts.records);
 
   const primaryKey = targetKey ?? topKey ?? fallbackKey;
   const primary = classifySessionOwnerScope({
-    sessionKey: primaryKey,
+    sessionKey: invalidKey !== null ? (invalidKey as unknown as string) : primaryKey,
     sessionId: opts.sessionId,
     ...ctxSignals,
     policy: opts.policy,

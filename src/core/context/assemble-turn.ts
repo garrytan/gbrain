@@ -143,10 +143,27 @@ function buildCoordinatorPartitionKey(workspaceDir: string, partition: TurnMemor
   ].join('\0');
 }
 
+export function normalizeAvailableTools(raw: unknown): Set<string> | undefined {
+  if (raw == null || typeof raw === 'string' || typeof (raw as Iterable<unknown>)[Symbol.iterator] !== 'function') {
+    return undefined;
+  }
+  try {
+    const out = new Set<string>();
+    for (const item of raw as Iterable<unknown>) {
+      if (typeof item === 'string') out.add(item);
+    }
+    return out;
+  } catch { // silent-read-ok: malformed availableTools iterator must not abort assemble()
+    return undefined;
+  }
+}
+
 function buildPreBuildPartition(
   params: AssembleTurnParams,
   scope: { sessionClass: string; agentId: string | null },
   deliveryMode: EphemeralDeliveryMode,
+  coordinatorSessionId: string | undefined,
+  coordinatorSessionKey: string | undefined,
 ): {
   sessionPartitionId: string;
   withdrawalVersion: number;
@@ -157,10 +174,7 @@ function buildPreBuildPartition(
   partitionKey: string;
 } {
   const sessionPartitionId =
-    params.checkpointSid ??
-    ((typeof params.sessionKey === 'string' && params.sessionKey.trim()) ||
-      (typeof params.sessionId === 'string' && params.sessionId.trim()) ||
-      'default');
+    params.checkpointSid ?? coordinatorSessionKey ?? coordinatorSessionId ?? 'default';
   const withdrawalVersion = currentWithdrawalVersion();
   const knownCoreId = params.lastCoreIdentityBySession.get(sessionPartitionId) ?? null;
   const fileConfig = loadConfigFileOnly();
@@ -192,6 +206,8 @@ async function assembleTailEphemeral(
   params: AssembleTurnParams,
   scope: { sessionClass: string; agentId: string | null },
   deliveryMode: EphemeralDeliveryMode,
+  coordinatorSessionId: string | undefined,
+  coordinatorSessionKey: string | undefined,
   hasInBandUserMessage: boolean,
   preTurnMessageCount: number,
   historyDigest: string,
@@ -215,11 +231,11 @@ async function assembleTailEphemeral(
     brainPartition,
     partition,
     partitionKey: preBuildPartitionKey,
-  } = buildPreBuildPartition(params, scope, deliveryMode);
+  } = buildPreBuildPartition(params, scope, deliveryMode, coordinatorSessionId, coordinatorSessionKey);
 
   const preserved = coordinator.getPreservedMidTurnTail({
-    sessionId: params.sessionId,
-    sessionKey: params.sessionKey,
+    sessionId: coordinatorSessionId,
+    sessionKey: coordinatorSessionKey,
     turnId: explicitTurnId,
     hasPrompt: params.hasCurrentPrompt,
     hasInBandUserMessage,
@@ -230,7 +246,7 @@ async function assembleTailEphemeral(
     partitionKey: preBuildPartitionKey,
   });
   if (preserved) {
-    coordinator.armPreservedRetryRebind({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    coordinator.armPreservedRetryRebind({ sessionId: coordinatorSessionId, sessionKey: coordinatorSessionKey });
     const foldingBudget =
       params.tokenBudget !== undefined ? Math.max(1, params.tokenBudget - preserved.estimatedTailTokens) : undefined;
     const assembledMessages = params.foldMessages(params.messages, foldingBudget);
@@ -276,8 +292,8 @@ async function assembleTailEphemeral(
       const carriedNotices = identityUnverifiable
         ? []
         : coordinator.getPendingOneShotNotices({
-            sessionId: params.sessionId,
-            sessionKey: params.sessionKey,
+            sessionId: coordinatorSessionId,
+            sessionKey: coordinatorSessionKey,
             turnId: explicitTurnId,
             hasPrompt: params.hasCurrentPrompt,
             messageCount: preTurnMessageCount,
@@ -338,9 +354,9 @@ async function assembleTailEphemeral(
   // by omitting private additions and not staging stale content.
   if (currentWithdrawalVersion() !== withdrawalVersion) {
     if (attempt < 1) {
-      return assembleTailEphemeral(params, scope, deliveryMode, hasInBandUserMessage, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt, attempt + 1);
+      return assembleTailEphemeral(params, scope, deliveryMode, coordinatorSessionId, coordinatorSessionKey, hasInBandUserMessage, preTurnMessageCount, historyDigest, rawMessageCount, rawHistoryDigest, currentPrompt, attempt + 1);
     }
-    coordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    coordinator.clearSession({ sessionId: coordinatorSessionId, sessionKey: coordinatorSessionKey });
     return {
       messages: assembledMessages,
       estimatedTokens: estimateMessageTokens(assembledMessages),
@@ -354,8 +370,8 @@ async function assembleTailEphemeral(
   });
 
   coordinator.stageTurnTail({
-    sessionId: params.sessionId,
-    sessionKey: params.sessionKey,
+    sessionId: coordinatorSessionId,
+    sessionKey: coordinatorSessionKey,
     turnId: explicitTurnId,
     preTurnMessageCount,
     preTurnHistoryDigest: historyDigest,
@@ -380,25 +396,30 @@ async function assembleTailEphemeral(
 
 export async function assembleTurn(params: AssembleTurnParams): Promise<AssembleTurnResult> {
   const factoryRec = params.defaultAgentId ? { agentId: params.defaultAgentId } : undefined;
-  const effectiveSessionKey =
-    (typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined)
-    ?? (typeof params.defaultSessionKey === 'string' && params.defaultSessionKey.trim() ? params.defaultSessionKey.trim() : undefined);
+  const paramKeyInvalid = params.sessionKey !== undefined && params.sessionKey !== null && typeof params.sessionKey !== 'string';
+  const defaultKeyInvalid = params.defaultSessionKey !== undefined && params.defaultSessionKey !== null && typeof params.defaultSessionKey !== 'string';
+  const validParamKey = typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined;
+  const validDefaultKey = typeof params.defaultSessionKey === 'string' && params.defaultSessionKey.trim() ? params.defaultSessionKey.trim() : undefined;
+  const effectiveSessionKey = validParamKey ?? validDefaultKey;
+  const coordinatorSessionId = typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : undefined;
+  const coordinatorSessionKey = effectiveSessionKey;
+  const scopeSessionKey = paramKeyInvalid
+    ? (params.sessionKey as unknown as string)
+    : (validParamKey ?? (defaultKeyInvalid ? (params.defaultSessionKey as unknown as string) : validDefaultKey));
   const scopeSignals = readScopeContextFromRecords(factoryRec, params.runtimeContext, params.scopeParams);
   let scope = classifySessionOwnerScope({
-    sessionKey: effectiveSessionKey,
+    sessionKey: scopeSessionKey,
     sessionId: params.sessionId,
     ...scopeSignals,
     policy: params.sessionScopePolicy,
   });
   if (
     scope.ownerBrainAllowed &&
-    typeof params.defaultSessionKey === 'string' &&
-    params.defaultSessionKey.trim() &&
-    effectiveSessionKey &&
-    params.defaultSessionKey.trim().toLowerCase() !== effectiveSessionKey.toLowerCase()
+    (defaultKeyInvalid ||
+      (validDefaultKey && effectiveSessionKey && validDefaultKey.toLowerCase() !== effectiveSessionKey.toLowerCase()))
   ) {
     const factoryScope = classifySessionOwnerScope({
-      sessionKey: params.defaultSessionKey,
+      sessionKey: defaultKeyInvalid ? (params.defaultSessionKey as unknown as string) : validDefaultKey,
       sessionId: params.sessionId,
       ...scopeSignals,
       policy: params.sessionScopePolicy,
@@ -407,7 +428,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
   }
 
   if (!scope.ownerBrainAllowed) {
-    params.tailCoordinator?.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    params.tailCoordinator?.clearSession({ sessionId: coordinatorSessionId, sessionKey: coordinatorSessionKey });
     if (scope.reason === 'agent_excluded') {
       return {
         messages: params.messages,
@@ -422,7 +443,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
   }
 
   const mode: PromptCacheMode = resolvePromptCacheMode({ pluginMode: params.promptCacheMode });
-  if (mode === 'tail_ephemeral' && params.tailCoordinator) {
+  if (mode === 'tail_ephemeral' && params.tailCoordinator && (coordinatorSessionId || coordinatorSessionKey)) {
     const explicitTurnId = extractExplicitTurnId({
       turnId: params.turnId,
       runtimeContext: params.runtimeContext,
@@ -439,16 +460,18 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
     const rawHistoryDigest = computeRawTranscriptDigest(params.messages);
     const currentPrompt = resolveCurrentPromptText(params);
     const currentMode = params.tailCoordinator.effectiveMode({
-      sessionId: params.sessionId,
-      sessionKey: params.sessionKey,
+      sessionId: coordinatorSessionId,
+      sessionKey: coordinatorSessionKey,
     });
     const preCheckPartitionKey =
-      currentMode !== 'legacy' ? buildPreBuildPartition(params, scope, currentMode).partitionKey : null;
+      currentMode !== 'legacy'
+        ? buildPreBuildPartition(params, scope, currentMode, coordinatorSessionId, coordinatorSessionKey).partitionKey
+        : null;
     const preserved =
       preCheckPartitionKey !== null
         ? params.tailCoordinator.getPreservedMidTurnTail({
-            sessionId: params.sessionId,
-            sessionKey: params.sessionKey,
+            sessionId: coordinatorSessionId,
+            sessionKey: coordinatorSessionKey,
             turnId: explicitTurnId,
             hasPrompt: params.hasCurrentPrompt,
             hasInBandUserMessage,
@@ -462,7 +485,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
     const deliveryMode = preserved
       ? currentMode
       : params.tailCoordinator.checkPreviousTurnLiveness(
-        { sessionId: params.sessionId, sessionKey: params.sessionKey },
+        { sessionId: coordinatorSessionId, sessionKey: coordinatorSessionKey },
         explicitTurnId,
         {
           hasPrompt: params.hasCurrentPrompt,
@@ -478,6 +501,8 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
         params,
         scope,
         deliveryMode,
+        coordinatorSessionId,
+        coordinatorSessionKey,
         hasInBandUserMessage,
         preTurnMessageCount,
         historyDigest,
@@ -486,7 +511,7 @@ export async function assembleTurn(params: AssembleTurnParams): Promise<Assemble
         currentPrompt,
       );
     }
-    params.tailCoordinator.clearSession({ sessionId: params.sessionId, sessionKey: params.sessionKey });
+    params.tailCoordinator.clearSession({ sessionId: coordinatorSessionId, sessionKey: coordinatorSessionKey });
   }
 
   // Explicit legacy opt-out or automatic tail_ephemeral fallback when no hook channel is active.
