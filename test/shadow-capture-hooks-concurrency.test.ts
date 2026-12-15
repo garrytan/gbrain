@@ -1,26 +1,25 @@
 /**
  * Concurrency, deadlock-retry, and manifest-ownership tests for src/shadow/capture-hooks.ts (#11827).
  *
- * 1. Protects: parent-first relation lock order (sources -> pages -> children), PG14+ CREATE OR REPLACE TRIGGER
- *    (avoiding ACCESS EXCLUSIVE locks during install/repair), bounded 40P01 deadlock retry, and per-attempt manifest
- *    ownership tokens across installCaptureHooks, removeCaptureHooks, and ensureCaptureHooks.
+ * 1. Protects: parent-first relation lock order (page_projection_jobs -> sources -> pages -> children),
+ *    PG14+ CREATE OR REPLACE TRIGGER (avoiding ACCESS EXCLUSIVE locks during install/repair), bounded
+ *    40P01 deadlock retry, and per-attempt manifest ownership held across COMMIT and finalization.
  * 2. Regressions caught (all verified red-first before the fix):
- *    - #11827: unordered DROP TRIGGER / alphabetical CREATE TRIGGER locking pages before sources (40P01).
- *    - GBRA-1579 Pass-2 specialist-batched#1 (:378): installCaptureHooks finally restoring prior='installed' after a
- *      superseding removeCaptureHooks, or deleting a superseding install's live manifest.
- *    - GBRA-1579 Pass-2 red-team#1 (:390): removeCaptureHooks retrying 40P01 outside HOOKS_LOCK without re-checking
- *      manifest ownership, dropping a concurrent fresh install and deleting its manifest.
- *    - GBRA-1579 Pass-2 red-team#2 (:380, :404): post-commit writeManifest / rmSync running outside HOOKS_LOCK without
- *      attempt ownership checks, clobbering superseding manifest transitions.
+ *    - Unordered DROP TRIGGER / alphabetical CREATE TRIGGER locking pages before sources (40P01).
+ *    - Superseded installCaptureHooks finally restoring a prior manifest after a concurrent removal,
+ *      deleting a superseding install's live manifest, or restoring a dead transient installing manifest.
+ *    - removeCaptureHooks retrying 40P01 outside HOOKS_LOCK without re-checking manifest ownership.
+ *    - Commit-to-manifest split-brain between pre-COMMIT ownership check and post-COMMIT manifest write.
+ *    - removeCaptureHooks creating an empty shadow dir on no-op or leaving a stuck removing manifest on a clean brain.
+ *    - Lock-busy timeout masking primary DB errors in finally, and missing-dir recreation under createDir:false.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import {
-  CAPTURE_FUNCTION,
   CAPTURE_TRIGGERS,
   captureManifestPath,
   ensureCaptureHooks,
@@ -28,6 +27,7 @@ import {
   readCaptureManifest,
   removeCaptureHooks,
 } from '../src/shadow/capture-hooks.ts';
+import { lifecycleLockPath, takeLifecycleLock } from '../src/shadow/lifecycle-lock.ts';
 
 const dirs: string[] = [];
 const tmp = (): string => {
@@ -47,6 +47,7 @@ function makeFakePg(opts: {
   beforeCommit?: (txId: number, kind: 'install' | 'remove' | 'other') => void | Promise<void>;
   afterCommit?: (txId: number, kind: 'install' | 'remove' | 'other') => void | Promise<void>;
   shouldDeadlock?: (txId: number, sql: string) => boolean;
+  shouldLockTimeout?: (txId: number, sql: string) => boolean;
 } = {}) {
   const serverVersion = opts.serverVersion ?? '160004';
   const relations = opts.relations ?? ['fact_purges', 'fact_withdrawals', 'links', 'page_projection_jobs', 'pages', 'sources'];
@@ -62,7 +63,7 @@ function makeFakePg(opts: {
     new Map([...src.entries()].map(([k, v]) => [k, new Set(v)]));
 
   const handleRead = (sql: string, state: { triggers: Map<string, Set<string>>; hasTables: boolean; hasFunction: boolean; marked: boolean }): unknown[] => {
-    if (sql.includes("server_version_num")) return [{ v: serverVersion }];
+    if (sql.includes('server_version_num')) return [{ v: serverVersion }];
     if (sql.includes('current_schema() AS s')) return [{ s: 'public' }];
     if (sql.includes('obj_description(')) return [];
     if (sql.includes('NOT IN (')) return [{ n: 0 }];
@@ -75,7 +76,7 @@ function makeFakePg(opts: {
     }
     if (sql.includes('AS ok')) return [{ ok: state.marked && state.hasTables }];
     if (sql.includes('SELECT c.relname::text AS rel, t.tgname::text AS name')) {
-      // Return pages BEFORE sources intentionally to test deterministic sorting.
+      // Return pages BEFORE sources intentionally to verify deterministic lock-order sorting.
       const out: Array<{ rel: string; name: string }> = [];
       const order = ['pages', 'links', 'page_projection_jobs', 'fact_withdrawals', 'fact_purges', 'sources'];
       for (const rel of order) {
@@ -121,6 +122,9 @@ function makeFakePg(opts: {
           }
           if (opts.shouldDeadlock?.(txId, sql)) {
             throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+          }
+          if (opts.shouldLockTimeout?.(txId, sql)) {
+            throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
           }
           await opts.onSql?.(sql, txId);
           if (sql.includes('CREATE UNLOGGED TABLE')) { draft.hasTables = true; return []; }
@@ -209,7 +213,7 @@ describe('#11827 capture-hooks lock ordering, deadlock retry, and concurrency sa
     expect(dropped[2]).toContain('"pages"');
     expect(existsSync(captureManifestPath(dir))).toBe(false);
 
-    // Exhausted 40P01 on empty dir cleans up its own transient removing manifest.
+    // Exhausted 40P01 on empty dir cleans up without writing a stuck removing manifest.
     let exhaustedAttempts = 0;
     const alwaysDeadlock = {
       transaction: async () => {
@@ -247,9 +251,11 @@ describe('#11827 capture-hooks lock ordering, deadlock retry, and concurrency sa
     expect(ddl16.length).toBeGreaterThan(0);
     expect(ddl16.every((s) => s.startsWith('CREATE OR REPLACE TRIGGER'))).toBe(true);
     expect(pg16.executedSql.some((s) => s.startsWith('DROP TRIGGER'))).toBe(false);
+    const firstProjIdx = ddl16.findIndex((s) => s.includes('ON "page_projection_jobs"'));
     const firstSourcesIdx = ddl16.findIndex((s) => s.includes('ON "sources"'));
     const firstPagesIdx = ddl16.findIndex((s) => s.includes('ON "pages"'));
-    expect(firstSourcesIdx).toBeGreaterThanOrEqual(0);
+    expect(firstProjIdx).toBeGreaterThanOrEqual(0);
+    expect(firstProjIdx).toBeLessThan(firstSourcesIdx);
     expect(firstSourcesIdx).toBeLessThan(firstPagesIdx);
 
     const d13 = tmp();
@@ -260,7 +266,7 @@ describe('#11827 capture-hooks lock ordering, deadlock retry, and concurrency sa
     expect(pg13.executedSql.some((s) => s.startsWith('CREATE OR REPLACE TRIGGER'))).toBe(false);
   });
 
-  test('Round-2 specialist-batched#1 (:378): superseded installCaptureHooks finally preserves superseding remove and install manifests', async () => {
+  test('superseded installCaptureHooks finally preserves superseding remove/install manifests and never restores transient installing manifests', async () => {
     // Case 1: prior='installed', superseded under HOOKS_LOCK by removeCaptureHooks -> manifest stays null (not resurrected).
     const d1 = tmp();
     const pg1 = makeFakePg();
@@ -272,7 +278,6 @@ describe('#11827 capture-hooks lock ordering, deadlock retry, and concurrency sa
       onSql: async (sql) => {
         if (!removedUnderLock && sql.includes('pg_advisory_xact_lock')) {
           removedUnderLock = true;
-          // Simulate a concurrent removeCaptureHooks completing before this install runs DDL.
           rmSync(captureManifestPath(d1), { force: true });
         }
       },
@@ -295,58 +300,99 @@ describe('#11827 capture-hooks lock ordering, deadlock retry, and concurrency sa
     await expect(installCaptureHooks(pg2Race.engine, d2)).rejects.toThrow('capture install superseded');
     expect(readCaptureManifest(d2)).toEqual(winner);
 
-    // Negative control: ordinary non-superseded failure still restores prior (or deletes when prior=null).
+    // Case 3: overlapping install B supersedes uncommitted install A on an already-installed DB, then B fails 55P03.
+    // B must restore the last settled 'installed' manifest (M0), NEVER dead attempt A's transient 'installing' manifest.
     const d3 = tmp();
-    const prior3 = { version: 1 as const, state: 'installed' as const, at: new Date().toISOString(), relations: ['sources', 'pages'], attempt: 'prior-attempt' };
-    writeFileSync(captureManifestPath(d3), `${JSON.stringify(prior3)}\n`);
-    const failing = makeFakePg({
+    const m0 = { version: 1 as const, state: 'installed' as const, at: '2026-12-15T00:00:00.000Z', relations: ['sources', 'pages'], attempt: 'settled-m0' };
+    writeFileSync(captureManifestPath(d3), `${JSON.stringify(m0)}\n`);
+    let releaseA!: () => void;
+    const aPaused = new Promise<void>((r) => { releaseA = r; });
+    let aEnteredLock!: () => void;
+    const waitAInLock = new Promise<void>((r) => { aEnteredLock = r; });
+    const pg3A = makeFakePg({
+      onSql: async (sql) => {
+        if (sql.includes('CREATE OR REPLACE FUNCTION')) {
+          aEnteredLock();
+          await aPaused;
+        }
+      },
+    });
+    const pg3B = makeFakePg({
       onSql: (sql) => {
         if (sql.includes('CREATE OR REPLACE FUNCTION')) throw Object.assign(new Error('lock timeout'), { code: '55P03' });
       },
     });
-    await expect(installCaptureHooks(failing.engine, d3)).rejects.toThrow('lock timeout');
-    expect(readCaptureManifest(d3)).toEqual(prior3);
+    const installA = installCaptureHooks(pg3A.engine, d3);
+    await waitAInLock;
+    // Install B supersedes A's installing manifest and then fails 55P03.
+    await expect(installCaptureHooks(pg3B.engine, d3)).rejects.toThrow('lock timeout');
+    // Manifest must already be restored to settled M0 (never A's transient installing manifest, and no ABA revival of A).
+    expect(readCaptureManifest(d3)).toEqual(m0);
+    releaseA();
+    await expect(installA).rejects.toThrow('capture install superseded');
+    expect(readCaptureManifest(d3)).toEqual(m0);
 
+    // Case 4: overlapping install B supersedes uncommitted install A on a clean DB, then B fails 55P03.
+    // Manifest must be absent (null), never stuck 'installing', and A must abort superseded (no ABA revival).
     const d4 = tmp();
-    await expect(installCaptureHooks(failing.engine, d4)).rejects.toThrow('lock timeout');
+    let releaseA4!: () => void;
+    const a4Paused = new Promise<void>((r) => { releaseA4 = r; });
+    let a4EnteredLock!: () => void;
+    const waitA4InLock = new Promise<void>((r) => { a4EnteredLock = r; });
+    const pg4A = makeFakePg({
+      onSql: async (sql) => {
+        if (sql.includes('SET LOCAL lock_timeout')) {
+          a4EnteredLock();
+          await a4Paused;
+        }
+      },
+    });
+    const pg4B = makeFakePg({
+      onSql: (sql) => {
+        if (sql.includes('CREATE OR REPLACE FUNCTION')) throw Object.assign(new Error('lock timeout'), { code: '55P03' });
+      },
+    });
+    const installA4 = installCaptureHooks(pg4A.engine, d4);
+    await waitA4InLock;
+    await expect(installCaptureHooks(pg4B.engine, d4)).rejects.toThrow('lock timeout');
+    expect(readCaptureManifest(d4)).toBeNull();
+    releaseA4();
+    await expect(installA4).rejects.toThrow('capture install superseded');
     expect(readCaptureManifest(d4)).toBeNull();
   });
 
-  test('Round-2 red-team#1 (:390): removeCaptureHooks 40P01 retry superseded by a fresh install aborts without dropping the fresh install or deleting its manifest', async () => {
+  test('removeCaptureHooks 40P01 retry superseded by a fresh install aborts without dropping the fresh install or deleting its manifest', async () => {
     const dir = tmp();
-    let removeAttempt2Dropped = 0;
     const pg = makeFakePg();
-    // Seed initial install so removeCaptureHooks has triggers to drop.
     await installCaptureHooks(pg.engine, dir);
     expect(pg.triggerCount()).toBe(24);
 
-    // Now build a deterministic interleaving: attempt 1 hits 40P01 on DROP TRIGGER; during backoff,
-    // a concurrent installCaptureHooks completes; attempt 2 acquires HOOKS_LOCK and MUST abort.
     let remAttempts = 0;
+    let removeAttempt2Dropped = 0;
     const baseTx = pg.engine.transaction.bind(pg.engine);
     const raceEngine = {
       executeRaw: pg.engine.executeRaw.bind(pg.engine),
       transaction: async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> => {
         remAttempts++;
         if (remAttempts === 1) {
-          // Attempt 1 enters HOOKS_LOCK then hits 40P01.
           try {
             return await baseTx(async (tx) => {
               const wrappedTx = {
                 executeRaw: async (sql: string) => {
-                  if (sql.startsWith('DROP TRIGGER')) throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+                  if (sql.startsWith('DROP TRIGGER')) {
+                    throw Object.assign(new Error('deadlock detected'), { code: '40P01' });
+                  }
                   return tx.executeRaw(sql);
                 },
               } as unknown as BrainEngine;
               return fn(wrappedTx);
             });
           } catch (err) {
-            // During retry backoff (outside HOOKS_LOCK), a fresh installCaptureHooks completes!
+            // During retry backoff (outside HOOKS_LOCK), a fresh installCaptureHooks completes.
             await installCaptureHooks(pg.engine, dir);
             throw err;
           }
         }
-        // Attempt 2: record whether any DROP statement runs!
         return baseTx(async (tx) => {
           const wrappedTx = {
             executeRaw: async (sql: string) => {
@@ -368,63 +414,204 @@ describe('#11827 capture-hooks lock ordering, deadlock retry, and concurrency sa
     expect(readCaptureManifest(dir)?.state).toBe('installed');
   });
 
-  test('Round-2 red-team#2 (:380, :404): post-commit manifest updates and mid-DDL supersession never clobber a superseding transition', async () => {
-    // Case A (:380): installCaptureHooks commits, then removeCaptureHooks runs before install's post-commit writeManifest.
+  test('commit-to-manifest window is protected by manifest lock across COMMIT: overlapping install/remove never split-brains Postgres and manifest', async () => {
+    // Case A: install A pauses during COMMIT while overlapping failing install B arrives.
+    // B must wait for A to finish COMMIT and write 'installed', inherit A as prior, fail 55P03, and restore A's 'installed'.
     const dA = tmp();
-    let ranRemovePostCommit = false;
+    let releaseCommitA!: () => void;
+    const commitGateA = new Promise<void>((r) => { releaseCommitA = r; });
+    let inCommitA!: () => void;
+    const waitInCommitA = new Promise<void>((r) => { inCommitA = r; });
+    let bDone = false;
+
     const pgA = makeFakePg({
-      afterCommit: async (_txId, kind) => {
-        if (!ranRemovePostCommit && kind === 'install') {
-          ranRemovePostCommit = true;
-          await removeCaptureHooks(pgA.engine, dA);
+      beforeCommit: async (_txId, kind) => {
+        if (kind === 'install') {
+          inCommitA();
+          await commitGateA;
         }
       },
     });
-    await expect(installCaptureHooks(pgA.engine, dA)).rejects.toThrow('capture install superseded');
-    expect(pgA.triggerCount()).toBe(0);
-    expect(readCaptureManifest(dA)).toBeNull();
+    const pgAFailB = makeFakePg({
+      onSql: (sql) => {
+        if (sql.includes('CREATE OR REPLACE FUNCTION')) throw Object.assign(new Error('lock timeout'), { code: '55P03' });
+      },
+    });
+    const installA = installCaptureHooks(pgA.engine, dA);
+    await waitInCommitA;
+    // Launch overlapping failing install B while A is mid-COMMIT.
+    const installB = installCaptureHooks(pgAFailB.engine, dA).then(
+      () => { bDone = true; return 'ok'; },
+      (err) => { bDone = true; return (err as { code?: string }).code ?? 'err'; },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    // B must still be blocked on the manifest lock while A is committing.
+    expect(bDone).toBe(false);
+    releaseCommitA();
+    await installA;
+    expect(await installB).toBe('55P03');
+    // Both Postgres triggers and settled 'installed' manifest agree (zero split-brain).
+    expect(pgA.triggerCount()).toBe(24);
+    expect(readCaptureManifest(dA)?.state).toBe('installed');
+    expect(readCaptureManifest(dA)?.prior).toBeUndefined();
 
-    // Case B (:404): removeCaptureHooks commits, then a fresh installCaptureHooks runs before remove's post-commit rmSync.
+    // Case B: remove R pauses during COMMIT while overlapping failing install B arrives.
+    // R must commit and delete manifest without throwing 'superseded'; B sees null prior, fails 55P03, and leaves manifest null.
     const dB = tmp();
-    let ranInstallPostCommit = false;
+    let releaseCommitB!: () => void;
+    const commitGateB = new Promise<void>((r) => { releaseCommitB = r; });
+    let inCommitB!: () => void;
+    const waitInCommitB = new Promise<void>((r) => { inCommitB = r; });
+    let b2Done = false;
+
     const pgB = makeFakePg({
-      afterCommit: async (_txId, kind) => {
-        if (!ranInstallPostCommit && kind === 'remove') {
-          ranInstallPostCommit = true;
-          await installCaptureHooks(pgB.engine, dB);
+      beforeCommit: async (_txId, kind) => {
+        if (kind === 'remove') {
+          inCommitB();
+          await commitGateB;
         }
       },
     });
     await installCaptureHooks(pgB.engine, dB);
-    await expect(removeCaptureHooks(pgB.engine, dB)).rejects.toThrow('capture removal superseded');
-    expect(pgB.triggerCount()).toBe(24);
-    expect(readCaptureManifest(dB)?.state).toBe('installed');
+    const removeR = removeCaptureHooks(pgB.engine, dB);
+    await waitInCommitB;
+    const installB2 = installCaptureHooks(pgAFailB.engine, dB).then(
+      () => { b2Done = true; return 'ok'; },
+      (err) => { b2Done = true; return (err as { code?: string }).code ?? 'err'; },
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    expect(b2Done).toBe(false);
+    releaseCommitB();
+    expect(await removeR).toBe(24);
+    expect(await installB2).toBe('55P03');
+    expect(pgB.triggerCount()).toBe(0);
+    expect(readCaptureManifest(dB)).toBeNull();
 
-    // Case C: mid-DDL supersession before COMMIT rolls back install instead of committing stale triggers.
+    // Case C: COMMIT itself throws after commitLock is acquired -> lock is released cleanly and manifest rolls back.
     const dC = tmp();
-    let supersededMidDdl = false;
     const pgC = makeFakePg({
+      beforeCommit: async (_txId, kind) => {
+        if (kind === 'install') throw Object.assign(new Error('connection closed during COMMIT'), { code: '08006' });
+      },
+    });
+    await expect(installCaptureHooks(pgC.engine, dC)).rejects.toThrow('connection closed during COMMIT');
+    expect(pgC.triggerCount()).toBe(0);
+    expect(readCaptureManifest(dC)).toBeNull();
+    expect(readdirSync(dC)).toEqual([]);
+
+    // Case D: mid-DDL supersession before COMMIT rolls back install instead of committing stale triggers.
+    const dD = tmp();
+    let supersededMidDdl = false;
+    const pgD = makeFakePg({
       onSql: async (sql) => {
         if (!supersededMidDdl && sql.includes("VALUES ('', 'M', '')")) {
           supersededMidDdl = true;
-          // Simulate a concurrent removeCaptureHooks writing its removing manifest while install holds HOOKS_LOCK.
-          writeFileSync(captureManifestPath(dC), `${JSON.stringify({ version: 1, state: 'removing', at: new Date().toISOString(), relations: [], attempt: 'concurrent-rm' })}\n`);
+          writeFileSync(captureManifestPath(dD), `${JSON.stringify({ version: 1, state: 'removing', at: new Date().toISOString(), relations: [], attempt: 'concurrent-rm' })}\n`);
         }
       },
     });
-    await expect(installCaptureHooks(pgC.engine, dC)).rejects.toThrow('capture install superseded');
-    expect(pgC.triggerCount()).toBe(0);
-    expect(readCaptureManifest(dC)?.state).toBe('removing');
-    expect(readCaptureManifest(dC)?.attempt).toBe('concurrent-rm');
+    await expect(installCaptureHooks(pgD.engine, dD)).rejects.toThrow('capture install superseded');
+    expect(pgD.triggerCount()).toBe(0);
+    expect(readCaptureManifest(dD)?.state).toBe('removing');
+    expect(readCaptureManifest(dD)?.attempt).toBe('concurrent-rm');
   });
 
-  test('ensureCaptureHooks sorts sources-before-pages, retries 40P01, and rolls back returning false if superseded mid-repair', async () => {
+  test('removeCaptureHooks avoids creating missing dir on no-op and never leaves stuck removing manifest on a clean brain', async () => {
+    // Case 1: dir does not exist -> no-op removal creates neither dir nor manifest.
+    const missingParent = tmp();
+    const missingDir = join(missingParent, 'never-created');
+    const pg1 = makeFakePg();
+    expect(await removeCaptureHooks(pg1.engine, missingDir)).toBe(0);
+    expect(existsSync(missingDir)).toBe(false);
+
+    // Case 2: dir exists with no manifest -> failing removal leaves no manifest behind.
+    const emptyDir = tmp();
+    const failEngine = {
+      transaction: async () => { throw Object.assign(new Error('lock timeout'), { code: '55P03' }); },
+    } as unknown as BrainEngine;
+    await expect(removeCaptureHooks(failEngine, emptyDir)).rejects.toThrow('lock timeout');
+    expect(existsSync(captureManifestPath(emptyDir))).toBe(false);
+
+    // Case 3: clean brain with uncommitted 'installing' manifest -> superseding remove that fails 55P03 cleans up to null.
+    const d3 = tmp();
+    writeFileSync(captureManifestPath(d3), `${JSON.stringify({ version: 1, state: 'installing', at: new Date().toISOString(), relations: ['pages'], attempt: 'uncommitted-install' })}\n`);
+    await expect(removeCaptureHooks(failEngine, d3)).rejects.toThrow('lock timeout');
+    expect(readCaptureManifest(d3)).toBeNull();
+
+    // Case 4: clean brain with transient 'removing' manifest (no prior) -> superseding remove that fails 55P03 cleans up to null.
+    const d4 = tmp();
+    writeFileSync(captureManifestPath(d4), `${JSON.stringify({ version: 1, state: 'removing', at: new Date().toISOString(), relations: [], attempt: 'transient-rm' })}\n`);
+    await expect(removeCaptureHooks(failEngine, d4)).rejects.toThrow('lock timeout');
+    expect(readCaptureManifest(d4)).toBeNull();
+  });
+
+  test('manifest lock respects createDir:false, stays async on contention, times out cleanly, and never masks primary DB errors in finally', async () => {
+    // 1. takeLifecycleLock with createDir:false throws ENOENT and never recreates deleted dir.
+    const parent = tmp();
+    const vanished = join(parent, 'deleted-dir');
+    expect(() => takeLifecycleLock(captureManifestPath(vanished), 'capture-manifest', new Date(), undefined, { createDir: false })).toThrow();
+    expect(existsSync(vanished)).toBe(false);
+
+    // 2. Live lock holder causes async wait (event loop keeps firing timers) and times out cleanly.
+    const dBusy = tmp();
+    const holder = takeLifecycleLock(captureManifestPath(dBusy), 'capture-manifest');
+    expect(holder.ok).toBe(true);
+    // Backdate lock file >250ms so takeLifecycleLock returns busy immediately without contender spin.
+    const lockPrefix = `${captureManifestPath(dBusy)}.lifecycle.lock.h-`;
+    for (const f of readdirSync(dBusy)) {
+      const full = join(dBusy, f);
+      if (full.startsWith(lockPrefix)) utimesSync(full, new Date(Date.now() - 2000), new Date(Date.now() - 2000));
+    }
+    let timerTicks = 0;
+    const ticker = setInterval(() => { timerTicks++; }, 15);
+    const pgBusy = makeFakePg();
+    try {
+      await expect(installCaptureHooks(pgBusy.engine, dBusy, { manifestLockTimeoutMs: 120 })).rejects.toThrow('capture manifest lock busy');
+      expect(timerTicks).toBeGreaterThanOrEqual(2);
+    } finally {
+      clearInterval(ticker);
+      if (holder.ok) holder.release();
+    }
+
+    // 3. Primary DB error (55P03) is preserved even if manifest lock is busy during finally cleanup (with cleanupError attached).
+    const dMask = tmp();
+    const heldDuringFinally: { current: ReturnType<typeof takeLifecycleLock> | null } = { current: null };
+    const pgMask = makeFakePg({
+      onSql: (sql) => {
+        if (sql.includes('CREATE OR REPLACE FUNCTION')) {
+          heldDuringFinally.current = takeLifecycleLock(captureManifestPath(dMask), 'capture-manifest');
+          const prefix = `${lifecycleLockPath(captureManifestPath(dMask))}.h-`;
+          for (const f of readdirSync(dMask)) {
+            const full = join(dMask, f);
+            if (full.startsWith(prefix)) utimesSync(full, new Date(Date.now() - 2000), new Date(Date.now() - 2000));
+          }
+          throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+        }
+      },
+    });
+    try {
+      let caught: (Error & { code?: string; cleanupError?: Error }) | undefined;
+      try {
+        await installCaptureHooks(pgMask.engine, dMask, { manifestLockTimeoutMs: 80 });
+      } catch (err) {
+        caught = err as Error & { code?: string; cleanupError?: Error };
+      }
+      expect(caught?.code).toBe('55P03');
+      expect(caught?.message).toContain('lock timeout');
+      expect(caught?.cleanupError?.message).toContain('capture manifest lock busy');
+    } finally {
+      if (heldDuringFinally.current?.ok) heldDuringFinally.current.release();
+    }
+  });
+
+  test('ensureCaptureHooks enforces lock order, PG14+ vs PG13 DDL, 40P01 retry, and attempt-mismatch abort under HOOKS_LOCK', async () => {
+    // PG16: repairs with page_projection_jobs < sources < pages and CREATE OR REPLACE TRIGGER (no DROP TRIGGER).
     const dir = tmp();
     const pg = makeFakePg({ serverVersion: '160004' });
     await installCaptureHooks(pg.engine, dir);
+    pg.executedSql.length = 0;
     pg.disableTrigger('pages', CAPTURE_TRIGGERS.upd);
 
-    // Retry 40P01 once and succeed on attempt 2.
     let deadlockOnce = true;
     const retrying = {
       executeRaw: pg.engine.executeRaw.bind(pg.engine),
@@ -438,9 +625,54 @@ describe('#11827 capture-hooks lock ordering, deadlock retry, and concurrency sa
     } as unknown as BrainEngine;
     expect(await ensureCaptureHooks(retrying, dir)).toBe(true);
     expect(pg.triggerCount()).toBe(24);
+    const repairDdl16 = pg.executedSql.filter((s) => s.startsWith('DROP TRIGGER') || (s.startsWith('CREATE') && s.includes(' TRIGGER ')));
+    expect(repairDdl16.length).toBeGreaterThan(0);
+    expect(repairDdl16.every((s) => s.startsWith('CREATE OR REPLACE TRIGGER'))).toBe(true);
+    expect(repairDdl16.some((s) => s.startsWith('DROP TRIGGER'))).toBe(false);
+    const projIdx = repairDdl16.findIndex((s) => s.includes('ON "page_projection_jobs"'));
+    const srcIdx = repairDdl16.findIndex((s) => s.includes('ON "sources"'));
+    const pagesIdx = repairDdl16.findIndex((s) => s.includes('ON "pages"'));
+    expect(projIdx).toBeGreaterThanOrEqual(0);
+    expect(projIdx).toBeLessThan(srcIdx);
+    expect(srcIdx).toBeLessThan(pagesIdx);
+
+    // PG13 fallback in ensureCaptureHooks uses DROP TRIGGER + CREATE TRIGGER.
+    const d13 = tmp();
+    const pg13 = makeFakePg({ serverVersion: '130015' });
+    await installCaptureHooks(pg13.engine, d13);
+    pg13.executedSql.length = 0;
+    pg13.disableTrigger('pages', CAPTURE_TRIGGERS.upd);
+    expect(await ensureCaptureHooks(pg13.engine, d13)).toBe(true);
+    expect(pg13.executedSql.some((s) => s.startsWith('DROP TRIGGER IF EXISTS'))).toBe(true);
+    expect(pg13.executedSql.some((s) => s.startsWith('CREATE TRIGGER '))).toBe(true);
+    expect(pg13.executedSql.some((s) => s.startsWith('CREATE OR REPLACE TRIGGER'))).toBe(false);
+
+    // Same-state ('installed') different-attempt abort under HOOKS_LOCK (no DDL runs).
+    pg.disableTrigger('pages', CAPTURE_TRIGGERS.upd);
+    pg.executedSql.length = 0;
+    let mutatedSameState = false;
+    const sameStateMismatch = {
+      executeRaw: pg.engine.executeRaw.bind(pg.engine),
+      transaction: async <T>(fn: (tx: BrainEngine) => Promise<T>): Promise<T> =>
+        pg.engine.transaction(async (tx) => {
+          const wrappedTx = {
+            executeRaw: async (sql: string) => {
+              const rows = await tx.executeRaw(sql);
+              if (!mutatedSameState && sql.includes('pg_advisory_xact_lock')) {
+                mutatedSameState = true;
+                writeFileSync(captureManifestPath(dir), `${JSON.stringify({ version: 1, state: 'installed', at: new Date().toISOString(), relations: ['pages'], attempt: 'newer-attempt' })}\n`);
+              }
+              return rows;
+            },
+          } as unknown as BrainEngine;
+          return fn(wrappedTx);
+        }),
+    } as unknown as BrainEngine;
+    expect(await ensureCaptureHooks(sameStateMismatch, dir)).toBe(false);
+    expect(pg.executedSql.some((s) => s.includes('TRIGGER'))).toBe(false);
+    expect(pg.triggerCount()).toBe(23);
 
     // Superseded mid-repair by a removeCaptureHooks manifest transition: rolls back and returns false.
-    pg.disableTrigger('pages', CAPTURE_TRIGGERS.upd);
     let flipped = false;
     const superseded = {
       executeRaw: pg.engine.executeRaw.bind(pg.engine),
@@ -460,32 +692,42 @@ describe('#11827 capture-hooks lock ordering, deadlock retry, and concurrency sa
         }),
     } as unknown as BrainEngine;
     expect(await ensureCaptureHooks(superseded, dir)).toBe(false);
-    expect(pg.triggerCount()).toBe(23); // rolled back!
+    expect(pg.triggerCount()).toBe(23);
     expect(readCaptureManifest(dir)?.state).toBe('removing');
   });
 
-  test('20-iteration randomized concurrency stress test keeps DB triggers and disk manifest strictly consistent with zero leftover lock/tmp files', async () => {
+  test('20-iteration randomized concurrency stress test (with 40P01 deadlocks and 55P03 lock timeouts) keeps DB triggers and disk manifest strictly consistent with zero leftover lock/tmp files', async () => {
     for (let iter = 0; iter < 20; iter++) {
       const dir = tmp();
+      let faultsArmed = false;
       let deadlockBudget = 2;
+      let timeoutBudget = iter % 2 === 0 ? 1 : 0;
       const pg = makeFakePg({
         onSql: async (sql) => {
-          if (sql.includes('pg_advisory_xact_lock') || sql.startsWith('DROP TRIGGER') || sql.startsWith('CREATE OR REPLACE TRIGGER')) {
+          if (faultsArmed && (sql.includes('pg_advisory_xact_lock') || sql.startsWith('DROP TRIGGER') || sql.startsWith('CREATE OR REPLACE TRIGGER'))) {
             await new Promise((r) => setTimeout(r, (iter * 3 + pg.executedSql.length) % 4));
           }
         },
-        afterCommit: async () => {
-          await new Promise((r) => setTimeout(r, iter % 5));
+        beforeCommit: async () => {
+          if (faultsArmed) await new Promise((r) => setTimeout(r, iter % 4));
         },
         shouldDeadlock: (_txId, sql) => {
-          if (deadlockBudget > 0 && (sql.startsWith('DROP TRIGGER') || sql.startsWith('CREATE OR REPLACE TRIGGER')) && ((iter + pg.executedSql.length) % 7 === 0)) {
+          if (faultsArmed && deadlockBudget > 0 && (sql.startsWith('DROP TRIGGER') || sql.startsWith('CREATE OR REPLACE TRIGGER')) && ((iter + pg.executedSql.length) % 7 === 0)) {
             deadlockBudget--;
+            return true;
+          }
+          return false;
+        },
+        shouldLockTimeout: (_txId, sql) => {
+          if (faultsArmed && timeoutBudget > 0 && sql.includes('CREATE OR REPLACE FUNCTION') && ((iter + pg.executedSql.length) % 5 === 0)) {
+            timeoutBudget--;
             return true;
           }
           return false;
         },
       });
       if (iter % 2 === 0) await installCaptureHooks(pg.engine, dir);
+      faultsArmed = true;
 
       const ops = [
         installCaptureHooks(pg.engine, dir),
@@ -495,31 +737,37 @@ describe('#11827 capture-hooks lock ordering, deadlock retry, and concurrency sa
       ];
       const settled = await Promise.allSettled(ops);
 
-      // Every rejection must be a clean supersession (never an unhandled crash or unretried lock corruption).
       for (const r of settled) {
         if (r.status === 'rejected') {
-          expect((r.reason as { code?: string })?.code).toBe('capture_unavailable');
+          const code = (r.reason as { code?: string })?.code ?? '';
+          expect(['capture_unavailable', '55P03']).toContain(code);
         }
       }
 
-      // DB and disk manifest must strictly agree: never 'installed' with 0 triggers, never null with live triggers.
+      // DB and disk manifest must strictly agree: never 'installing' left behind, never 'installed' with 0 triggers, never null with live triggers.
       const manifest = readCaptureManifest(dir);
       const count = pg.triggerCount();
+      expect(manifest?.state).not.toBe('installing');
       if (count > 0) {
         expect(count).toBe(24);
-        expect(manifest?.state).toBe('installed');
-        expect(typeof manifest?.attempt).toBe('string');
+        expect(['installed', 'removing']).toContain(manifest?.state ?? '');
+        if (manifest?.state === 'installed') {
+          expect(typeof manifest.attempt).toBe('string');
+          expect(manifest.prior).toBeUndefined();
+        }
       } else {
         expect(manifest).toBeNull();
       }
 
       // Zero leftover lock or tmp files in dir.
-      const files = readdirSync(dir);
-      expect(files.filter((f) => f !== 'capture-hooks.json')).toEqual([]);
+      if (existsSync(dir)) {
+        const files = readdirSync(dir);
+        expect(files.filter((f) => f !== 'capture-hooks.json')).toEqual([]);
+      }
     }
   });
 
-  test('two real OS processes mutating the same capture manifest directory concurrently never leave torn JSON or lock/tmp leftovers', async () => {
+  test('two real OS processes mutating the same capture manifest directory concurrently never leave torn JSON, transient states, or lock/tmp leftovers', async () => {
     const dir = tmp();
     const script = [
       "import { installCaptureHooks, removeCaptureHooks } from './src/shadow/capture-hooks.ts';",
@@ -563,11 +811,14 @@ describe('#11827 capture-hooks lock ordering, deadlock retry, and concurrency sa
       });
     });
     await Promise.all([runChild('a'), runChild('b')]);
-    const manifest = readCaptureManifest(dir);
-    if (manifest !== null) {
-      expect(manifest.version).toBe(1);
-      expect(['installed', 'removing', 'installing']).toContain(manifest.state);
-      expect(typeof manifest.attempt).toBe('string');
+    const manifestPath = captureManifestPath(dir);
+    if (existsSync(manifestPath)) {
+      // Parse directly (never via readCaptureManifest, which swallows JSON.parse SyntaxError).
+      const raw = JSON.parse(readFileSync(manifestPath, 'utf8')) as Record<string, unknown>;
+      expect(raw.version).toBe(1);
+      expect(raw.state).toBe('installed');
+      expect(typeof raw.attempt).toBe('string');
+      expect(raw.prior).toBeUndefined();
     }
     expect(readdirSync(dir).filter((f) => f !== 'capture-hooks.json')).toEqual([]);
   }, 30_000);

@@ -629,8 +629,8 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
     await e.executeRaw(`INSERT INTO pages (source_id, slug, type, title, compiled_truth) VALUES ('default', 'notes/capture-stress', 'note', 'stress', 'stress') ON CONFLICT (source_id, slug) DO NOTHING`);
     const other = postgres(urlOf(e), { max: 2, onnotice: () => undefined });
     try {
-      const { readdirSync } = await import('node:fs');
-      const { readCaptureManifest, ensureCaptureHooks } = await import('../../src/shadow/capture-hooks.ts');
+      const { existsSync, readdirSync, readFileSync } = await import('node:fs');
+      const { captureManifestPath, ensureCaptureHooks } = await import('../../src/shadow/capture-hooks.ts');
       for (let iter = 0; iter < 20; iter++) {
         const reader = other.begin(async (t) => {
           await t.unsafe('SELECT id FROM sources LIMIT 1');
@@ -648,13 +648,17 @@ const TRIGGER_NAMES = Object.values(CAPTURE_TRIGGERS);
           }
         }
         const triggers = await triggerCount(e);
-        const manifest = readCaptureManifest(d);
+        const manifestFile = captureManifestPath(d);
+        const manifest = existsSync(manifestFile) ? JSON.parse(readFileSync(manifestFile, 'utf8')) as Record<string, unknown> : null;
         if (triggers > 0) {
           expect(manifest?.state).toBe('installed');
+          expect(manifest?.prior).toBeUndefined();
         } else {
           expect(manifest).toBeNull();
         }
-        expect(readdirSync(d).filter((f) => f !== 'capture-hooks.json')).toEqual([]);
+        if (existsSync(d)) {
+          expect(readdirSync(d).filter((f) => f !== 'capture-hooks.json')).toEqual([]);
+        }
       }
     } finally {
       await other.end({ timeout: 5 });

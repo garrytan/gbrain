@@ -91,9 +91,9 @@ function blocker(path: string, mine: string, faults?: LifecycleLockFaults): { ho
 }
 
 /** Takes the lock for `phase`, or returns the live holder. Never waits for a holder. */
-export function takeLifecycleLock(dir: string, phase: string, now: Date = new Date(), faults?: LifecycleLockFaults): LifecycleLock {
+export function takeLifecycleLock(dir: string, phase: string, now: Date = new Date(), faults?: LifecycleLockFaults, opts?: { createDir?: boolean }): LifecycleLock {
   const path = lifecycleLockPath(dir);
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  if (opts?.createDir !== false) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const me: LifecycleHolder = { pid: process.pid, phase, started_at: now.toISOString() };
   let last: { holder: LifecycleHolder | null; age: number } | null = null;
   for (let attempt = 0; attempt < RETRIES; attempt++) {

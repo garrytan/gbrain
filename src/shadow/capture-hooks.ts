@@ -67,7 +67,8 @@ export const CAPTURED_RELATIONS: readonly string[] = Object.keys(RELATIONS);
 /** Lock order aligned with persistence consumer probes (page_projection_jobs -> sources -> pages) and FK hierarchy (sources -> pages -> links). */
 const RELATION_LOCK_ORDER: readonly string[] = ['page_projection_jobs', 'sources', 'pages', 'links', 'fact_withdrawals', 'fact_purges'];
 const CAPTURE_DEADLOCK_ATTEMPTS = 4;
-const MANIFEST_LOCK_TIMEOUT_MS = 5_000;
+/** Must exceed lifecycle-lock UNREADABLE_GRACE_MS (10s) so a torn lock file ages out and is reaped before timing out. */
+const MANIFEST_LOCK_TIMEOUT_MS = 15_000;
 
 function relationLockRank(rel: string): number {
   const idx = RELATION_LOCK_ORDER.indexOf(rel);
@@ -81,18 +82,18 @@ function sortByRelationLockOrder<T>(items: readonly T[], relOf: (item: T) => str
     || (secondaryOf ? secondaryOf(a).localeCompare(secondaryOf(b)) : 0));
 }
 
+function isDeadlockError(error: unknown): boolean {
+  return (error as { code?: unknown })?.code === '40P01';
+}
+
 async function retryCaptureOnDeadlock<T>(run: () => Promise<T>, attempt = 1): Promise<T> {
   try {
     return await run();
   } catch (error) {
-    if ((error as { code?: unknown })?.code !== '40P01' || attempt >= CAPTURE_DEADLOCK_ATTEMPTS) throw error;
+    if (!isDeadlockError(error) || attempt >= CAPTURE_DEADLOCK_ATTEMPTS) throw error;
     await new Promise((r) => setTimeout(r, 25 * attempt + Math.floor(Math.random() * 25)));
     return retryCaptureOnDeadlock(run, attempt + 1);
   }
-}
-
-function pauseSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 const as = (expr: string, alias: string): string => expr.replace(/\bA\./g, `${alias}.`).replace(/\(A\)/g, `(${alias})`);
@@ -272,13 +273,45 @@ const WORKING_SQL = `SELECT c.relname::text AS name, count(*)::int AS n FROM pg_
   GROUP BY 1`;
 
 export function captureManifestPath(dir: string): string { return join(dir, 'capture-hooks.json'); }
-export interface CaptureManifest { version: 1; state: 'installing' | 'installed' | 'removing'; at: string; relations: string[]; attempt?: string }
+export interface SettledCaptureManifest { version: 1; state: 'installed'; at: string; relations: string[]; attempt?: string }
+export interface CaptureManifest {
+  version: 1;
+  state: 'installing' | 'installed' | 'removing';
+  at: string;
+  relations: string[];
+  attempt?: string;
+  /** Last settled installed manifest carried across transient transitions so failed superseding calls never restore a dead transient token. */
+  prior?: SettledCaptureManifest;
+}
 export function readCaptureManifest(dir: string): CaptureManifest | null {
   // silent-read-ok: a missing or torn manifest only means no install was recorded; removal reads the catalog itself.
   try { const m = JSON.parse(readFileSync(captureManifestPath(dir), 'utf8')) as CaptureManifest; return m?.version === 1 ? m : null; } catch { return null; }
 }
-function writeManifestUnlocked(dir: string, m: CaptureManifest): void {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+function settledInstalled(m: CaptureManifest | null): SettledCaptureManifest | null {
+  if (!m) return null;
+  if (m.state === 'installed' && typeof m.at === 'string' && Array.isArray(m.relations)) {
+    return {
+      version: 1,
+      state: 'installed',
+      at: m.at,
+      relations: [...m.relations],
+      ...(m.attempt !== undefined ? { attempt: m.attempt } : {}),
+    };
+  }
+  const p = m.prior;
+  if (p?.version === 1 && p.state === 'installed' && typeof p.at === 'string' && Array.isArray(p.relations)) {
+    return {
+      version: 1,
+      state: 'installed',
+      at: p.at,
+      relations: [...p.relations],
+      ...(p.attempt !== undefined ? { attempt: p.attempt } : {}),
+    };
+  }
+  return null;
+}
+function writeManifestUnlocked(dir: string, m: CaptureManifest, opts: { createDir?: boolean } = {}): void {
+  if (opts.createDir) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = captureManifestPath(dir);
   const tmp = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   try {
@@ -289,49 +322,98 @@ function writeManifestUnlocked(dir: string, m: CaptureManifest): void {
     throw err;
   }
 }
+interface ManifestLock { release(): void }
 function tryTakeManifestLock(target: string, createDir: boolean): ReturnType<typeof takeLifecycleLock> | 'missing' {
   try {
-    return takeLifecycleLock(target, 'capture-manifest');
+    return takeLifecycleLock(target, 'capture-manifest', new Date(), undefined, { createDir });
   } catch (err) {
     if (!createDir && (err as NodeJS.ErrnoException)?.code === 'ENOENT') return 'missing';
     throw err;
   }
 }
-function withManifestLock<T>(dir: string, fn: () => T, opts: { createDir: true }): T;
-function withManifestLock<T>(dir: string, fn: () => T, opts?: { createDir?: false }): T | undefined;
-function withManifestLock<T>(dir: string, fn: () => T, opts: { createDir?: boolean } = {}): T | undefined {
-  if (opts.createDir) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  else if (!existsSync(dir)) return undefined;
+async function acquireManifestLock(dir: string, opts: { createDir: true; timeoutMs?: number }): Promise<ManifestLock>;
+async function acquireManifestLock(dir: string, opts?: { createDir?: false; timeoutMs?: number }): Promise<ManifestLock | null>;
+async function acquireManifestLock(dir: string, opts: { createDir?: boolean; timeoutMs?: number } = {}): Promise<ManifestLock | null> {
+  const createDir = opts.createDir === true;
+  if (createDir) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  else if (!existsSync(dir)) return null;
   const target = captureManifestPath(dir);
-  const deadline = Date.now() + MANIFEST_LOCK_TIMEOUT_MS;
+  const timeoutMs = opts.timeoutMs ?? MANIFEST_LOCK_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   while (true) {
-    const lock = tryTakeManifestLock(target, opts.createDir === true);
-    if (lock === 'missing') return undefined;
+    const lock = tryTakeManifestLock(target, createDir);
+    if (lock === 'missing') return null;
     if (lock.ok) {
-      try {
-        if (!opts.createDir && !existsSync(dir)) return undefined;
-        return fn();
-      } finally {
+      if (!createDir && !existsSync(dir)) {
         lock.release();
+        return null;
       }
+      return { release: lock.release };
     }
     if (Date.now() >= deadline) throw new CaptureUnavailable('capture manifest lock busy');
-    pauseSync(10 + Math.floor(Math.random() * 20));
+    const remaining = deadline - Date.now();
+    const waitMs = Math.min(Math.max(1, remaining), 15 + Math.floor(Math.random() * 25));
+    await new Promise((r) => setTimeout(r, waitMs));
   }
 }
 function assertManifestOwnership(dir: string, expectedState: CaptureManifest['state'], attempt: string, message: string): void {
   const cur = readCaptureManifest(dir);
   if (cur?.state !== expectedState || cur.attempt !== attempt) throw new CaptureUnavailable(message);
 }
-function updateManifestIfOwned(dir: string, expectedState: CaptureManifest['state'], attempt: string, update: () => void): boolean {
-  const pre = readCaptureManifest(dir);
-  if (pre?.state !== expectedState || pre.attempt !== attempt) return false;
-  return withManifestLock(dir, () => {
-    const cur = readCaptureManifest(dir);
-    if (cur?.state !== expectedState || cur.attempt !== attempt) return false;
-    update();
-    return true;
-  }) === true;
+function assertRemovalOwnership(dir: string, wroteManifest: boolean, attempt: string): void {
+  if (wroteManifest) assertManifestOwnership(dir, 'removing', attempt, 'capture removal superseded');
+  else if (existsSync(captureManifestPath(dir))) throw new CaptureUnavailable('capture removal superseded');
+}
+function restoreOwnedManifestUnlocked(
+  dir: string,
+  expectedState: CaptureManifest['state'],
+  attempt: string,
+  prior: SettledCaptureManifest | null,
+): void {
+  const cur = readCaptureManifest(dir);
+  if (cur?.state !== expectedState || cur.attempt !== attempt) return;
+  if (prior) writeManifestUnlocked(dir, prior, { createDir: false });
+  else rmSync(captureManifestPath(dir), { force: true });
+}
+function handoffAttemptLock(
+  attemptLock: { current: ManifestLock | null },
+  commitLock: { current: ManifestLock | null },
+  err: unknown,
+): void {
+  if (!attemptLock.current) return;
+  if (isDeadlockError(err)) attemptLock.current.release();
+  else commitLock.current = attemptLock.current;
+  attemptLock.current = null;
+}
+function recordPrimaryError(holder: { current: unknown }, err: unknown): void {
+  holder.current = err;
+}
+function recordCleanupError(primary: unknown, cleanup: unknown): void {
+  if (primary && typeof primary === 'object') {
+    (primary as { cleanupError?: unknown }).cleanupError = cleanup;
+  }
+}
+async function restoreOwnedManifestBestEffort(
+  dir: string,
+  expectedState: CaptureManifest['state'],
+  attempt: string,
+  prior: SettledCaptureManifest | null,
+  primaryError: unknown,
+  timeoutMs?: number,
+): Promise<void> {
+  try {
+    const pre = readCaptureManifest(dir);
+    if (pre?.state !== expectedState || pre.attempt !== attempt) return;
+    const lock = await acquireManifestLock(dir, { createDir: false, timeoutMs });
+    if (!lock) return;
+    try {
+      restoreOwnedManifestUnlocked(dir, expectedState, attempt, prior);
+    } finally {
+      lock.release();
+    }
+  } catch (cleanupErr) {
+    recordCleanupError(primaryError, cleanupErr);
+  }
 }
 
 async function presentRelations(engine: BrainEngine): Promise<string[]> {
@@ -413,95 +495,184 @@ async function closeCaptureTables(tx: BrainEngine): Promise<void> {
  * Installs the capture: tables, function and triggers in one transaction with a short lock timeout, under the hooks lock. A failure
  * (a role that may not create a trigger or a table, a busy table, an old server) rolls everything back and throws: nothing is left.
  */
-export async function installCaptureHooks(engine: BrainEngine, dir: string, o: { now?: () => Date } = {}): Promise<string[]> {
+export async function installCaptureHooks(engine: BrainEngine, dir: string, o: { now?: () => Date; manifestLockTimeoutMs?: number } = {}): Promise<string[]> {
   const serverVersion = await serverVersionNum(engine);
   if (!(serverVersion >= CAPTURE_MIN_SERVER)) throw new CaptureUnavailable(`server ${Number.isFinite(serverVersion) ? serverVersion : 'unknown'} is older than PostgreSQL 13`);
   const relations = sortByRelationLockOrder(await presentRelations(engine), (r) => r);
   if (!relations.includes('pages')) throw new CaptureUnavailable('no pages table');
   const attempt = randomUUID();
-  const prior = withManifestLock(dir, () => {
-    const existing = readCaptureManifest(dir);
-    writeManifestUnlocked(dir, { version: 1, state: 'installing', at: (o.now?.() ?? new Date()).toISOString(), relations, attempt });
-    return existing;
-  }, { createDir: true });
+  const preLock = await acquireManifestLock(dir, { createDir: true, timeoutMs: o.manifestLockTimeoutMs });
+  let prior: SettledCaptureManifest | null;
+  try {
+    prior = settledInstalled(readCaptureManifest(dir));
+    writeManifestUnlocked(dir, {
+      version: 1,
+      state: 'installing',
+      at: (o.now?.() ?? new Date()).toISOString(),
+      relations,
+      attempt,
+      ...(prior ? { prior } : {}),
+    }, { createDir: true });
+  } finally {
+    preLock.release();
+  }
+  const commitLock: { current: ManifestLock | null } = { current: null };
   let committed = false;
+  const primaryError: { current: unknown } = { current: undefined };
   try {
     const replaceOk = serverVersion >= 140000;
-    await retryCaptureOnDeadlock(() => engine.transaction(async (tx) => {
-      await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
-      await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
-      assertManifestOwnership(dir, 'installing', attempt, 'capture install superseded');
-      const foreign = await foreignTables(tx);
-      if (foreign.length) throw new CaptureUnavailable(`a table named ${foreign.join(', ')} is here and is not the capture's own`);
-      if (await foreignNamed(tx)) throw new CaptureUnavailable(`a trigger or function named like the capture's is here and is not the capture's own`);
-      if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL); // present tables are left alone: CREATE INDEX and ENABLE ROW LEVEL SECURITY lock them against every writer
-      await closeCaptureTables(tx); // also on present tables: a REVOKE takes no lock on the table
-      await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
-      for (const rel of relations) {
-        const stmts = replaceOk ? createTriggers(rel, true) : [...dropTriggers(rel), ...createTriggers(rel, false)];
-        for (const sql of stmts) await tx.executeRaw(sql);
+    await retryCaptureOnDeadlock(async () => {
+      const attemptLock: { current: ManifestLock | null } = { current: null };
+      try {
+        await engine.transaction(async (tx) => {
+          await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
+          await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+          assertManifestOwnership(dir, 'installing', attempt, 'capture install superseded');
+          const foreign = await foreignTables(tx);
+          if (foreign.length) throw new CaptureUnavailable(`a table named ${foreign.join(', ')} is here and is not the capture's own`);
+          if (await foreignNamed(tx)) throw new CaptureUnavailable(`a trigger or function named like the capture's is here and is not the capture's own`);
+          if (!(await tablesPresent(tx))) await tx.executeRaw(CAPTURE_TABLES_SQL); // present tables are left alone: CREATE INDEX and ENABLE ROW LEVEL SECURITY lock them against every writer
+          await closeCaptureTables(tx); // also on present tables: a REVOKE takes no lock on the table
+          await tx.executeRaw(captureFunctionSql(await schemaOf(tx)));
+          for (const rel of relations) {
+            const stmts = replaceOk ? createTriggers(rel, true) : [...dropTriggers(rel), ...createTriggers(rel, false)];
+            for (const sql of stmts) await tx.executeRaw(sql);
+          }
+          for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
+          // Strict lock order: HOOKS_LOCK -> manifest lock (pre-tx writes release manifest lock before acquiring HOOKS_LOCK).
+          // Hold manifest lock across COMMIT and post-commit manifest finalization so no concurrent call can supersede in the gap.
+          const lock = await acquireManifestLock(dir, { createDir: false, timeoutMs: o.manifestLockTimeoutMs });
+          if (!lock) throw new CaptureUnavailable('capture install superseded');
+          try {
+            assertManifestOwnership(dir, 'installing', attempt, 'capture install superseded');
+          } catch (err) {
+            lock.release();
+            throw err;
+          }
+          attemptLock.current = lock;
+        });
+        commitLock.current = attemptLock.current;
+        attemptLock.current = null;
+      } catch (err) {
+        handoffAttemptLock(attemptLock, commitLock, err);
+        throw err;
       }
-      for (const sql of NEW_GENERATION) await tx.executeRaw(sql);
-      assertManifestOwnership(dir, 'installing', attempt, 'capture install superseded');
-    }));
+    });
     committed = true;
+    writeManifestUnlocked(dir, { version: 1, state: 'installed', at: (o.now?.() ?? new Date()).toISOString(), relations, attempt }, { createDir: false });
+  } catch (err) {
+    recordPrimaryError(primaryError, err);
+    throw err;
   } finally {
     if (!committed) {
-      updateManifestIfOwned(dir, 'installing', attempt, () => {
-        if (prior) writeManifestUnlocked(dir, prior);
-        else rmSync(captureManifestPath(dir), { force: true });
-      });
+      if (commitLock.current) {
+        try {
+          restoreOwnedManifestUnlocked(dir, 'installing', attempt, prior);
+        } catch (cleanupErr) {
+          recordCleanupError(primaryError.current, cleanupErr);
+        }
+      } else {
+        await restoreOwnedManifestBestEffort(dir, 'installing', attempt, prior, primaryError.current, o.manifestLockTimeoutMs);
+      }
     }
+    commitLock.current?.release();
+    commitLock.current = null;
   }
-  const finalized = updateManifestIfOwned(dir, 'installing', attempt, () => {
-    writeManifestUnlocked(dir, { version: 1, state: 'installed', at: (o.now?.() ?? new Date()).toISOString(), relations, attempt });
-  });
-  if (!finalized) throw new CaptureUnavailable('capture install superseded');
   return relations;
 }
 
 /** Drops the capture's own triggers (whatever the manifest says) and function, and the three tables and the sequence (only those that carry the capture's own comment), all in the brain's schema, then the manifest. Idempotent. */
-export async function removeCaptureHooks(engine: BrainEngine, dir: string): Promise<number> {
+export async function removeCaptureHooks(engine: BrainEngine, dir: string, o: { manifestLockTimeoutMs?: number } = {}): Promise<number> {
   const attempt = randomUUID();
-  const hadManifest = withManifestLock(dir, () => {
-    const exists = existsSync(captureManifestPath(dir));
-    const existing = readCaptureManifest(dir);
-    writeManifestUnlocked(dir, { version: 1, state: 'removing', at: new Date().toISOString(), relations: existing?.relations ?? [], attempt });
-    return exists;
-  }, { createDir: true });
-  let committed = false;
-  let removed = 0;
-  try {
-    removed = await retryCaptureOnDeadlock(() => engine.transaction(async (tx) => {
-      await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
-      await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
-      assertManifestOwnership(dir, 'removing', attempt, 'capture removal superseded');
-      // Only the brain schema's own capture objects, schema-qualified: another schema on the search path, and an application's trigger or function of the same name, stay.
-      const schema = quotedSchema(await schemaOf(tx));
-      const ours = sortByRelationLockOrder(
-        await tx.executeRaw<{ rel: string; name: string }>(OUR_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS)]),
-        (t) => t.rel,
-        (t) => t.name,
-      );
-      for (const t of ours) await tx.executeRaw(`DROP TRIGGER ${quoted(t.name)} ON ${schema}.${quoted(t.rel)}`);
-      if ((await tx.executeRaw(OUR_FUNCTION_SQL)).length) await tx.executeRaw(`DROP FUNCTION ${schema}.${CAPTURE_FUNCTION}()`);
-      const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
-      for (const t of CAPTURE_OBJECTS) if (!foreign.has(t)) await tx.executeRaw(`DROP ${t === CAPTURE_LOST ? 'SEQUENCE' : 'TABLE'} IF EXISTS ${schema}.${quoted(t)}`);
-      assertManifestOwnership(dir, 'removing', attempt, 'capture removal superseded');
-      return ours.length;
-    }));
-    committed = true;
-  } finally {
-    if (!committed && !hadManifest) {
-      updateManifestIfOwned(dir, 'removing', attempt, () => {
-        rmSync(captureManifestPath(dir), { force: true });
-      });
+  let wroteManifest = false;
+  let priorInstalled: SettledCaptureManifest | null = null;
+  const preLock = await acquireManifestLock(dir, { createDir: false, timeoutMs: o.manifestLockTimeoutMs });
+  if (preLock) {
+    try {
+      if (existsSync(captureManifestPath(dir))) {
+        const existing = readCaptureManifest(dir);
+        priorInstalled = settledInstalled(existing);
+        writeManifestUnlocked(dir, {
+          version: 1,
+          state: 'removing',
+          at: new Date().toISOString(),
+          relations: existing?.relations ?? [],
+          attempt,
+          ...(priorInstalled ? { prior: priorInstalled } : {}),
+        }, { createDir: false });
+        wroteManifest = true;
+      }
+    } finally {
+      preLock.release();
     }
   }
-  const cleared = updateManifestIfOwned(dir, 'removing', attempt, () => {
-    rmSync(captureManifestPath(dir), { force: true });
-  });
-  if (!cleared) throw new CaptureUnavailable('capture removal superseded');
+  const commitLock: { current: ManifestLock | null } = { current: null };
+  let committed = false;
+  const primaryError: { current: unknown } = { current: undefined };
+  let removed = 0;
+  try {
+    removed = await retryCaptureOnDeadlock(async () => {
+      const attemptLock: { current: ManifestLock | null } = { current: null };
+      try {
+        const count = await engine.transaction(async (tx) => {
+          await tx.executeRaw(`SET LOCAL lock_timeout = '5s'`);
+          await tx.executeRaw(`SELECT ${HOOKS_LOCK}`);
+          assertRemovalOwnership(dir, wroteManifest, attempt);
+          // Only the brain schema's own capture objects, schema-qualified: another schema on the search path, and an application's trigger or function of the same name, stay.
+          const schema = quotedSchema(await schemaOf(tx));
+          const ours = sortByRelationLockOrder(
+            await tx.executeRaw<{ rel: string; name: string }>(OUR_TRIGGERS_SQL, [Object.values(CAPTURE_TRIGGERS)]),
+            (t) => t.rel,
+            (t) => t.name,
+          );
+          for (const t of ours) await tx.executeRaw(`DROP TRIGGER ${quoted(t.name)} ON ${schema}.${quoted(t.rel)}`);
+          if ((await tx.executeRaw(OUR_FUNCTION_SQL)).length) await tx.executeRaw(`DROP FUNCTION ${schema}.${CAPTURE_FUNCTION}()`);
+          const foreign = new Set(await foreignTables(tx)); // a table of the same name that is not the capture's own stays
+          for (const t of CAPTURE_OBJECTS) if (!foreign.has(t)) await tx.executeRaw(`DROP ${t === CAPTURE_LOST ? 'SEQUENCE' : 'TABLE'} IF EXISTS ${schema}.${quoted(t)}`);
+          // Strict lock order: HOOKS_LOCK -> manifest lock, held across COMMIT and post-commit manifest removal.
+          const lock = await acquireManifestLock(dir, { createDir: false, timeoutMs: o.manifestLockTimeoutMs });
+          if (wroteManifest && !lock) throw new CaptureUnavailable('capture removal superseded');
+          if (lock) {
+            try {
+              assertRemovalOwnership(dir, wroteManifest, attempt);
+            } catch (err) {
+              lock.release();
+              throw err;
+            }
+            attemptLock.current = lock;
+          } else {
+            assertRemovalOwnership(dir, false, attempt);
+          }
+          return ours.length;
+        });
+        commitLock.current = attemptLock.current;
+        attemptLock.current = null;
+        return count;
+      } catch (err) {
+        handoffAttemptLock(attemptLock, commitLock, err);
+        throw err;
+      }
+    });
+    committed = true;
+    if (wroteManifest) rmSync(captureManifestPath(dir), { force: true });
+  } catch (err) {
+    recordPrimaryError(primaryError, err);
+    throw err;
+  } finally {
+    if (!committed && wroteManifest && !priorInstalled) {
+      if (commitLock.current) {
+        try {
+          restoreOwnedManifestUnlocked(dir, 'removing', attempt, null);
+        } catch (cleanupErr) {
+          recordCleanupError(primaryError.current, cleanupErr);
+        }
+      } else {
+        await restoreOwnedManifestBestEffort(dir, 'removing', attempt, null, primaryError.current, o.manifestLockTimeoutMs);
+      }
+    }
+    commitLock.current?.release();
+    commitLock.current = null;
+  }
   return removed;
 }
 
