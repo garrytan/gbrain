@@ -35,7 +35,7 @@ import { captureHookSessionCwd } from '../core/session-cwd.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { AIGatewayConfig } from '../core/ai/types.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import { OperationError, type OperationMeta } from '../core/ops/contract.ts';
+import { OperationError, type OperationMeta, opError, opOwnsSource } from '../core/ops/contract.ts';
 import { cliOps } from './op-manifest.ts';
 import { openRequestConfigSnapshot, withoutRequestConfigSnapshot } from '../core/config-snapshot.ts';
 import { resolveSourceIdEngineFree } from '../core/source-resolver.ts';
@@ -54,12 +54,12 @@ import { curatedFlagError } from './help/validate.ts';
 import { cliCommandOf, exitCliError, exitOnRepairFailed, reportInBandFailure, unknownFlagError, usageError, writeCliError, writeCliNotice, writeFatalCliError } from './cli-error.ts';
 import type { Notice } from '../core/agent-output.ts';
 import { migrationsNotice, pendingUpgradeMigrationsNotice } from './migrations-notice.ts';
-import { opError, opOwnsSource } from '../core/ops/contract.ts';
+import { isSkillBundleWriter, skillBundlePreviewError } from '../core/shared-skills/bundle-preview.ts';
 import { PAGE_MAX_BYTES } from '../core/page-size-policy.ts';
-import { opBooleanValue, opFlagValue, opParamValue, opStructuredValue } from './op-param-values.ts';
+import { missingOpFlagValue, opBooleanValue, opFlagValue, opParamValue, opStructuredValue } from './op-param-values.ts';
 import { parseGlobalFlags, setCliOptions, getCliOptions, THIN_CLIENT_BRAIN_FLAG_MESSAGE } from '../core/cli-options.ts';
 import { runCliPreflight } from '../core/cli-preflight.ts';
-import { isBooleanLiteral, isKnownOpFlag } from '../core/op-flag-tokens.ts';
+import { hasDryRunFlag, isBooleanLiteral, isKnownOpFlag } from '../core/op-flag-tokens.ts';
 import { conceptNudge } from '../core/search/query-intent.ts';
 import { redactRetrievalOutput } from '../core/search/output-redaction.ts';
 import { pageCapLine } from '../core/search/remote-page-cap.ts';
@@ -302,8 +302,8 @@ async function main() {
   // The stripped argv is what the command sees.
   const rawArgs = process.argv.slice(2);
   const { cliOpts, rest: args } = parseGlobalFlags(rawArgs);
+  if (hasDryRunFlag(rawArgs)) cliOpts.rawDryRun = true;
   setCliOptions(cliOpts);
-
   let command = args[0];
   installCliRoutingFor(() => command, args);
   // #8426: a serve the hook launcher started reads the session directory from GBRAIN_HOOK_CWD, before any brain or source resolution.
@@ -553,7 +553,7 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   if (!meta) exitCliError(usageError(`Unknown command: ${command}`, 'Run `gbrain --help` for available commands.', { code: 'unknown_command' }), command);
   const { loadOperation } = await import('../core/operation-load.ts');
   const op = (await loadOperation(meta.name))!;
-
+  if (isSkillBundleWriter(op.name) && cliOpts.rawDryRun) exitCliError(skillBundlePreviewError(op.name), command);
   // v0.31.1 (Issue #734, CDX-1): parse CLI args BEFORE engine connect so
   // the routing seam below can decide local-vs-remote without paying a
   // PGLite migration replay on thin-client installs. The arg parser, image transform and required-param
@@ -1111,9 +1111,9 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
           continue;
         }
         const def = op.params[key];
-        if (def) {
+        if (def || key === 'source') {
           const raw = arg.slice(eq + 1);
-          params[key] = def.type === 'boolean' ? opBooleanValue(op, key, raw) : opFlagValue(op, key, def, raw, params[key]);
+          params[key] = def?.type === 'boolean' ? opBooleanValue(op, key, raw) : opFlagValue(op, key, def, raw, params[key]);
           continue;
         }
       }
@@ -1168,10 +1168,10 @@ export function parseOpArgs(op: OperationMeta, args: string[]): Record<string, u
               fileHint = ` If '${prevValue}' is a file you meant to ingest, use: gbrain capture --file ${prevValue} --slug <slug>`; // nosemgrep: javascript.express.security.injection.raw-html-format.raw-html-format -- stderr text, never HTML
             }
           } catch { /* best-effort hint */ }
-          process.stderr.write(
-            `Warning: --${key.replace(/_/g, '-')} overwrites the positional value '${String(prevValue)}'.${fileHint}\n`,
-          );
+          process.stderr.write(`Warning: --${key.replace(/_/g, '-')} overwrites the positional value '${String(prevValue)}'.${fileHint}\n`);
         }
+      } else if ((paramDef || key === 'source') && op.cliHints?.stdin !== key) {
+        throw missingOpFlagValue(op, key, arg);
       }
     } else if (posIdx < positional.length) {
       const key = positional[posIdx++];
@@ -1276,9 +1276,8 @@ export function applyThinClientSourceScope(
 ): AmbientSourceBinding | null {
   if (opOwnsSource(op)) return null;
   assertSingleSourceScopeFlag(op, params);
-  const explicit = typeof params.source === 'string' && params.source.length > 0
-    ? (params.source as string)
-    : null;
+  if (params.source === '' || params.source_id === '') throw missingOpFlagValue(op, params.source === '' ? 'source' : 'source_id', params.source === '' ? '--source' : '--source-id');
+  const explicit = typeof params.source === 'string' ? params.source : null;
   delete params.source; // never a wire param on these ops — don't leak it
   // Explicit per-call scope already on the wire wins over ambient tiers.
   if (params.source_id !== undefined || params.all_sources === true) return null;

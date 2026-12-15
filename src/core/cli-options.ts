@@ -13,6 +13,7 @@ import type { ProgressOptions } from './progress.ts';
 import { opError } from './ops/contract.ts';
 
 export interface CliOptions {
+  rawDryRun?: boolean;
   quiet: boolean;
   progressJson: boolean;
   progressInterval: number; // ms

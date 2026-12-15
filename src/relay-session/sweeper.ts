@@ -11,6 +11,7 @@ import type { RelayV2PubSub } from './operations.ts';
 import type { RelayV2ArtifactQuarantine } from './quarantine.ts';
 import type { RelayV2Store } from './store.ts';
 import { sha256Hex } from './store-rows.ts';
+import { sweepExpiredMailboxMessagesInTx } from './mailbox-store.ts';
 import { enqueueWebhookDeliveriesForEventInTx } from './webhooks.ts';
 
 export const RELAY_V2_SWEEPER_DEFAULT_INTERVAL_MS = 5_000;
@@ -29,6 +30,7 @@ export interface RelayV2SweepSummary {
   reaped_quarantine_objects: number;
   swept_nonces: number;
   swept_event_dedupe: number;
+  purged_mailbox_messages: number;
 }
 
 export interface SweepRelayV2OnceOpts {
@@ -308,6 +310,54 @@ function sweepStoppingSessionsInTx(
  * Execute one complete atomic sweeper pass over Relay v2 sessions, leased
  * commands, handoffs, approvals, targets, nonces, dedupe, and quarantine.
  */
+function rescueStrandedReconcilingSessionsInTx(
+  store: RelayV2Store,
+  nowMs: number,
+  nowIso: string,
+  affectedTargets: Set<string>,
+): void {
+  const strandedRec = store
+    .prepareStatement(
+      `SELECT s.session_id, s.owner_principal_id, s.grant_id, s.lease_owner_target_id, s.lease_epoch, t.worker_incarnation_id
+       FROM relay_v2_sessions s
+       JOIN relay_v2_targets t ON t.target_id = s.lease_owner_target_id AND t.status = 'online'
+       WHERE s.status = 'reconciling'
+         AND NOT EXISTS (
+           SELECT 1 FROM relay_v2_commands c
+           WHERE c.session_id = s.session_id AND c.kind = 'reconcile' AND c.status IN ('queued', 'leased')
+         )`,
+    )
+    .all() as Array<{
+    session_id: string;
+    owner_principal_id: string;
+    grant_id: string;
+    lease_owner_target_id: string;
+    lease_epoch: number;
+    worker_incarnation_id: string;
+  }>;
+  for (const s of strandedRec) {
+    const alreadyUnconfirmable = store
+      .prepareStatement(
+        `SELECT 1 FROM relay_v2_commands
+         WHERE session_id = ? AND target_id = ? AND kind = 'reconcile' AND status = 'applied' AND expected_epoch = ?
+           AND json_extract(result_json, '$.outcome') = 'native_unconfirmable'
+           AND json_extract(result_json, '$.worker_incarnation_id') = ?
+         LIMIT 1`,
+      )
+      .get(s.session_id, s.lease_owner_target_id, s.lease_epoch, s.worker_incarnation_id);
+    if (alreadyUnconfirmable) continue;
+    enqueueReconcileIfMissingInTx(
+      store,
+      s,
+      'stranded_reconciling_retry',
+      `reconcile:retry:${s.session_id}:${s.worker_incarnation_id}:${Math.floor(nowMs / 30_000)}`,
+      nowMs,
+      nowIso,
+    );
+    affectedTargets.add(s.lease_owner_target_id);
+  }
+}
+
 export function sweepRelayV2Once(
   store: RelayV2Store,
   opts: SweepRelayV2OnceOpts = {},
@@ -527,46 +577,7 @@ export function sweepRelayV2Once(
     }
 
     // 5b. Rescue stranded reconciling sessions (skip incarnations that already answered native_unconfirmable).
-    const strandedRec = store
-      .prepareStatement(
-        `SELECT s.session_id, s.owner_principal_id, s.grant_id, s.lease_owner_target_id, s.lease_epoch, t.worker_incarnation_id
-         FROM relay_v2_sessions s
-         JOIN relay_v2_targets t ON t.target_id = s.lease_owner_target_id AND t.status = 'online'
-         WHERE s.status = 'reconciling'
-           AND NOT EXISTS (
-             SELECT 1 FROM relay_v2_commands c
-             WHERE c.session_id = s.session_id AND c.kind = 'reconcile' AND c.status IN ('queued', 'leased')
-           )`,
-      )
-      .all() as Array<{
-      session_id: string;
-      owner_principal_id: string;
-      grant_id: string;
-      lease_owner_target_id: string;
-      lease_epoch: number;
-      worker_incarnation_id: string;
-    }>;
-    for (const s of strandedRec) {
-      const alreadyUnconfirmable = store
-        .prepareStatement(
-          `SELECT 1 FROM relay_v2_commands
-           WHERE session_id = ? AND target_id = ? AND kind = 'reconcile' AND status = 'applied' AND expected_epoch = ?
-             AND json_extract(result_json, '$.outcome') = 'native_unconfirmable'
-             AND json_extract(result_json, '$.worker_incarnation_id') = ?
-           LIMIT 1`,
-        )
-        .get(s.session_id, s.lease_owner_target_id, s.lease_epoch, s.worker_incarnation_id);
-      if (alreadyUnconfirmable) continue;
-      enqueueReconcileIfMissingInTx(
-        store,
-        s,
-        'stranded_reconciling_retry',
-        `reconcile:retry:${s.session_id}:${s.worker_incarnation_id}:${Math.floor(nowMs / 30_000)}`,
-        nowMs,
-        nowIso,
-      );
-      affectedTargets.add(s.lease_owner_target_id);
-    }
+    rescueStrandedReconcilingSessionsInTx(store, nowMs, nowIso, affectedTargets);
 
     // 7. Nonce, event-dedupe, and ephemeral injected token housekeeping.
     if (opts.ephemeralInjectedTokens && opts.ephemeralInjectedTokens.size > 0) {
@@ -581,6 +592,7 @@ export function sweepRelayV2Once(
     }
     const sweptNonces = store.sweepExpiredNonces(nowIso);
     const sweptEventDedupe = store.sweepExpiredEventDedupe(nowIso);
+    const purgedMailboxMessages = sweepExpiredMailboxMessagesInTx(store, nowIso);
 
     return {
       reconciled_lease_sessions: [...new Set(reconciledLeaseSessions)],
@@ -593,6 +605,7 @@ export function sweepRelayV2Once(
       offlined_targets: offlinedTargets,
       swept_nonces: sweptNonces,
       swept_event_dedupe: sweptEventDedupe,
+      purged_mailbox_messages: purgedMailboxMessages,
     };
   });
 

@@ -3101,6 +3101,11 @@ DO \$rls\$ BEGIN
   END IF;
 END \$rls\$;
 
+CREATE TABLE IF NOT EXISTS conversation_publication_clock (
+  page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+  seq     BIGINT  NOT NULL CHECK (seq > 0)
+);
+
 -- Last statement: pg_temp ends every gbrain function's pinned search_path (#7632), after any CREATE OR REPLACE above reset it.
 DO \$harden\$
 DECLARE f RECORD;

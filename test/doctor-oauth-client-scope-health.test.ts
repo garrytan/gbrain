@@ -49,6 +49,35 @@ describe('checkOauthClientScopeHealth', () => {
     expect(r.message).toMatch(/consistent/i);
   });
 
+  test('labels inactive write and read grants separately and ignores revoked and no-source grants', async () => {
+    await engine.executeRaw(`INSERT INTO sources (id, name, archived) VALUES ('src-a','src-a',true), ('src-b','src-b',true)`);
+    await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_name, scope, source_id, federated_read, source_grant, deleted_at) VALUES
+      ('example-client','example-client','read write','src-a','{default,src-b,src-c}',NULL,NULL),
+      ('example-none','example-none','read','src-a','{src-c}','none',NULL),
+      ('example-revoked','example-revoked','read','src-a','{src-c}',NULL,now())`);
+    const r = await checkOauthClientScopeHealth(engine);
+    expect(r).toMatchObject({ name: 'oauth_client_scope_health', status: 'warn' });
+    expect(r.message).toContain('write src-a (archived)');
+    expect(r.message).toContain('read src-b (archived)');
+    expect(r.message).toContain('read src-c (missing)');
+    expect(r.message).not.toMatch(/example-none|example-revoked|default/);
+    expect(r.message).toContain('rescope-client');
+  });
+
+  test('pre-v203 client without source_grant or a source FK still reports a missing write source', async () => {
+    await engine.executeRaw(`CREATE TEMP TABLE oauth_clients AS
+      SELECT client_id, client_name, scope, source_id, federated_read, deleted_at, grant_revision FROM oauth_clients WITH NO DATA`);
+    try {
+      await engine.executeRaw(`INSERT INTO oauth_clients (client_id, client_name, scope, source_id, federated_read)
+        VALUES ('example-client','example-client','read write','src-missing','{default}')`);
+      const r = await checkOauthClientScopeHealth(engine);
+      expect(r.status).toBe('warn');
+      expect(r.message).toContain('write src-missing (missing)');
+    } finally {
+      await engine.executeRaw('DROP TABLE pg_temp.oauth_clients');
+    }
+  });
+
   test('dangling federated grant + orphaned empty workspace → both warn', async () => {
     // (a) live client granted a read on a source that no longer exists.
     await engine.executeRaw(
