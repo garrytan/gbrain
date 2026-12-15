@@ -109,14 +109,19 @@ export async function classifyUnwithdrawnFacts(db: BrainEngine, sourceIds: strin
          AND jsonb_typeof(i.preimage) = 'object' AND i.preimage ? 'id' AND i.preimage->>'expired_at' IS NULL AND i.preimage->>'row_num' IS NOT NULL
          AND ($2::text IS NULL OR g.owner_key = 'page:' || $2::text)
        ORDER BY (i.preimage->>'id')::bigint, g.id DESC
+    ), active AS MATERIALIZED (
+      -- Fingerprinted once per active fact of the candidates' pages, not once per candidate and fact.
+      SELECT a.source_id, a.source_markdown_slug AS slug, a.entity_slug, a.attributed_to, gbrain_fact_fingerprint(a.fact) AS fp
+        FROM facts a
+       WHERE a.source_id = ANY($1::text[]) AND a.source_markdown_slug IN (SELECT slug FROM retired) AND a.expired_at IS NULL
+         AND (a.valid_until IS NULL OR a.valid_until > now())
     )
     SELECT f.id, r.source_id, r.slug, f.fact, f.visibility, f.entity_slug, f.attributed_to, f.superseded_by IS NOT NULL AS superseded, r.generation_id, r.generation,
            r.retired_at, ${INSTANT('f.expired_at')} AS expired_at, r.preimage, fp.fp AS fingerprint,
            p.id AS page_id, p.deleted_at IS NOT NULL AS page_deleted, p.version_history_gap_at IS NOT NULL AS history_gap,
            ${isWithdrawnFactSql({ subjectSql: withdrawalCoversFactSql('w', 'f'), fpExpr: 'fp.fp', fpV1Expr: 'fp.fp_v1' })} AS withdrawn,
-           EXISTS (SELECT 1 FROM facts a WHERE a.source_id = f.source_id AND a.source_markdown_slug = r.slug
-             AND a.expired_at IS NULL AND (a.valid_until IS NULL OR a.valid_until > now())
-             AND gbrain_fact_fingerprint(a.fact) = fp.fp AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug
+           EXISTS (SELECT 1 FROM active a WHERE a.source_id = f.source_id AND a.slug = r.slug
+             AND a.fp = fp.fp AND a.entity_slug IS NOT DISTINCT FROM f.entity_slug
              AND (a.attributed_to IS NULL OR f.attributed_to IS NULL OR a.attributed_to = f.attributed_to)) AS active_duplicate
       FROM retired r
       JOIN facts f ON f.id = r.fact_id AND f.source_id = r.source_id
