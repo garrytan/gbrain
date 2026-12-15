@@ -29,7 +29,7 @@ import { InvalidTokenError } from '@modelcontextprotocol/sdk/server/auth/errors.
 import type { OAuthTokenVerifier } from '@modelcontextprotocol/sdk/server/auth/provider.js';
 import { createAdminLimiters } from './serve-http-admin-limits.ts';
 import { mountOAuth, mountOAuthConsent, mountOwnerLoginLinks } from './serve-http-oauth.ts';
-import { createRequireAdmin, mountAdminApi, mountAdminLogin } from './serve-http-admin-api.ts';
+import { buildRelayAdminContext, closeRelayResources, createRequireAdmin, mountAdminApi, mountAdminLogin, mountRelayAdmin, type RelayStore } from './serve-http-admin-api.ts';
 import { mountSpa } from './serve-http-spa.ts';
 import { mountMcp, type ScopedGrantStore, type RelayAuditSink } from './serve-http-mcp.ts';
 import { createWebhookLimiters, mountWebhooks } from './serve-http-webhooks.ts';
@@ -412,7 +412,7 @@ interface ServeHttpOptions {
   /** A status-only serve's bound listener: recovery swaps its handler to this app instead of binding (serve-http-listen.ts). */
   adoptServer?: AdoptableServer;
   /** Optional GBRAIN_HOME override for loopback /admin/api/usage/* sidecar reads (tests/isolated instances). */
-  usageGbrainHome?: string; scopedGrants?: ScopedGrantStore; relayAudit?: RelayAuditSink;
+  usageGbrainHome?: string; scopedGrants?: ScopedGrantStore; relayAudit?: RelayAuditSink; relayStore?: RelayStore; relayAdminToken?: string;
 }
 
 /**
@@ -507,7 +507,7 @@ export interface ServeHttpContext {
   metricsCounters: MetricsCounters;
   sseClients: Set<express.Response>;
   broadcastEvent: (event: Record<string, unknown>) => void;
-  usageGbrainHome?: string; scopedGrants?: ScopedGrantStore; relayAudit?: RelayAuditSink;
+  usageGbrainHome?: string; scopedGrants?: ScopedGrantStore; relayAudit?: RelayAuditSink; relayStore?: RelayStore; relayAdminTokenHash?: string; requireRelayAdmin: RequestHandler;
 }
 
 /**
@@ -826,7 +826,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   const requireAdmin = createRequireAdmin(adminSessions);
   const { ingestRateLimiter, githubWebhookLimiter } = createWebhookLimiters();
   const ctx: ServeHttpContext = {
-    noticeLedger: new NoticeLedger(), advisoryDedup: createSessionAdvisoryDedup(), readinessCache: createReadinessCache(), engine, config, sql, bind, enableDcr, logFullParams, surface: options.surface, advertise: options.advertise ?? null, mcpOperationsBase, ...(options.scopedGrants ? { scopedGrants: options.scopedGrants } : {}), ...(options.relayAudit ? { relayAudit: options.relayAudit } : {}),
+    noticeLedger: new NoticeLedger(), advisoryDedup: createSessionAdvisoryDedup(), readinessCache: createReadinessCache(), engine, config, sql, bind, enableDcr, logFullParams, surface: options.surface, advertise: options.advertise ?? null, mcpOperationsBase, ...buildRelayAdminContext(adminSessions, { ...options, issuerUrl }),
     issuerUrl, mcpResourceUrl, resourceMetadataUrl, oauthProvider, resourceVerifier,
     bootstrapHash, adminSessions, adminCookie,
     magicLinkNonces: new Map<string, number>(),
@@ -842,7 +842,7 @@ export async function buildServeHttpApp(app: express.Express, engine: BrainEngin
   mountOwnerLoginLinks(app, ctx);
   mountOAuthConsent(app, oauthProvider, requireAdmin, adminLimits.consent);
   mountMetrics(app, ctx);
-  mountAdminApi(app, ctx);
+  mountAdminApi(app, ctx); mountRelayAdmin(app, ctx);
   await mountSpa(app, ctx);
   mountMcp(app, ctx);
   mountWebhooks(app, ctx);
@@ -935,7 +935,7 @@ ${bootstrapFromEnv
       movementWatch.stop();
       await factsDrain.stop();
       await stopDelegatedSync(1_000);
-      await options.relayAudit?.close().catch(() => {}); await engine.disconnect();
+      await closeRelayResources(options.relayStore, options.relayAudit); await engine.disconnect();
     });
     try {
       await waitForHttpServerLifecycle(httpServer);
@@ -943,7 +943,7 @@ ${bootstrapFromEnv
       await headWatcher.stop();
       movementWatch.stop();
       await factsDrain.stop();
-      await stopDelegatedSync(); await options.relayAudit?.close().catch(() => {});
+      await stopDelegatedSync(); await closeRelayResources(options.relayStore, options.relayAudit);
       // Close the IPC listener + reap the socket file on orderly shutdown
       // (abnormal termination goes through the registered cleanup above).
       ipcBinding.close();

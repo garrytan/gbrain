@@ -21,6 +21,8 @@ import { mountAdminRegistration } from './serve-http-registration.ts';
 import { parseAdminGrantRequest, grantHttpStatus, GRANT_TOKEN_IMPLICATIONS, mountAdminGrantDiscovery, mountAdminGrantEdits } from './serve-http-grants.ts';
 import { mountAdminAccess, mountAdminMemoryProposals, mountAdminPolicy } from './serve-http-access.ts';
 import { mountAdminUsage } from './serve-http-usage.ts';
+export { buildRelayAdminContext, closeRelayResources, mountRelayAdmin } from './serve-http-relay-admin.ts';
+export type { RelayStore } from '../mcp/relay-store.ts';
 import { probeHealth } from './serve-http-metrics.ts';
 import type { ServeHttpContext } from './serve-http.ts';
 
