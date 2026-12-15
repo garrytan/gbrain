@@ -24,7 +24,7 @@ import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope, SearchResult } from '../types.ts';
 import type { ChunkWindowPage, ChunkWindowRequest } from './chunk-windows.ts';
-import { redactPageText, type HiddenCitationRedactor } from './evidence-redaction.ts';
+import { redactedBody, type HiddenCitationRedactor } from './evidence-redaction.ts';
 import { estimateTokens as cl100kTokens, cl100kAvailable } from '../chunkers/token-estimate.ts';
 import { estimateTokens as heuristicTokens } from './token-budget.ts';
 import { atomicRedactionSplit, redactRetrievalOutput } from './output-redaction.ts';
@@ -1276,7 +1276,8 @@ export async function deliverEvidence(
         });
         for (const p of rows) {
           if (p.segmented) continue;
-          if (opts.redactor && await redactPageText(p, opts.redactor)) redactedPages.add(p.page_id);
+          const view = opts.redactor ? await redactedBody(p.source_id, p.compiled_truth ?? '', p.timeline ?? '', p.chunks, opts.redactor) : null;
+          if (view) { [p.compiled_truth, p.timeline] = view; redactedPages.add(p.page_id); }
           p.fenceOverlay = await loadFenceChunkOverlay(engine, { sourceId: p.source_id, slug: p.slug, compiled_truth: p.compiled_truth, timeline: p.timeline }, { hideHeld: worldOnlyFacts(scope.requireSafeChunks) });
         }
         return rows;
