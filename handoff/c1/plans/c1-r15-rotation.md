@@ -192,6 +192,16 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 - Re-dry-count ~605 gross, over 551. report34 proposes 2c-2a (listReferrerTargetSources, readReferrerTypes, countReferrerRows, readReferrerRows, readReferrerPageDetails, readReferrerGroupRows; cap ~375) then 2c-2b (readReferrerTargetCounts, readReferrerRecordCandidates, readReferrerRecordPages, listRecordMetadataRows; cap ~230). Waits for EMBER-c1-164.
 - Then row 2c-5: site 1 entity-facts.ts:54 first (readEntityNewestFacts + main's rethrowCapabilityRefusal catch), then sites 2/6/7. Journal owns sites 4 and 5.
 
+- EMBER-c1-164: split approved. 2c-2a get_backlinks reads (cap ~375, tol ~413); 2c-2b card record reads (cap ~230, tol ~253) with case 5 Rust compare, VARIANT/RETIRED allowances and the swap.sh Rust rerun. Site 1 goes first. New cap unit: gross added src (generated excluded) + strict net; 10% tolerance only for bytecopy overage.
+
+### Site 1 (entity-facts.ts:54; review branch vorflux/c1-carry-s1-review = 63be3830d3, tree 9ad97f2851; CHECKPOINT report35, awaiting EMBER-c1-165)
+- 10e1d8ed4c red test (test/engine-parity/c1-carry-entity-saved-facts.test.ts), f082bb34ac fix, f3af597534 private-page case, 63be3830d3 postgres-unit-arms.txt sort fix (check:postgres-lanes was rc=1).
+- entity-facts.ts byte-equal to main; Rust store member readEntityNewestFacts ported from main (grant refusal, remote policy, worldOnly, minTrust) plus the carry's refuseUnmodelledLineage. src +26/-22, net +4; bytecopy 20 of 25 match.
+- Red: PGLite 1/3, pg17 1/3, Rust 0/4. Green 4/0 on all arms (Rust 2 equal, 1 refusal by name). Mutants m1-m6 killed. Logs /var/tmp/c1/r28/.
+- Census on 63be3830d3: 2808 / 5 known / 53 / 47; page-purge Rust 2/0. final.sh now runs check:postgres-lanes and the new parity file.
+- CI audit: 7 carry unit files with Rust cases run in no addon lane (doctor-check-vocabulary, fresh-rust-capabilities, fresh-rust-doctor, fresh-rust-mcp-lineage, fresh-rust-put-page-guard, refused-write-leaves-no-writer, serve-vector-refusal). Ask b proposes lanes in rust-addon-required.yml.
+- After a = YES: push 63be3830d3 FF to vorflux/c1-carry, delete the review branch, then 2c-2a.
+
 ## whoami (rust-cli-parity.serial, 8 cases) - not carry's
 - Cause: src/core/readiness.ts:205 RUST_EMBEDDING_UPGRADE_UNAVAILABLE / rustEnablement() from 04a27c56ab (shared base of carry, part 8 and journal; not on master). Rust gives consent [] and requires_exclusive false; PGLite gives the init --force argv.
 - carry 74d891a58b: 0/8 (readiness.ts blob 80aebc9756, last commit dd05a26921). journal c3ea888b54: same blob (its addon builds cleanly with its own target dir; see the 2c-1 addendum).
