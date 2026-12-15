@@ -1,5 +1,8 @@
 # HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k4 pushed)
 
+10k CLOSED (ruling -76 a): k1-k4 accepted at `c3ea888b54`. Next, in order: the store-boundaries DECISION, then the k5
+DECISION (both sent; no code before the lead rules). Ruling -76 b: the segmented-page stop is Named limit 20.
+
 10k update (k4, ruling -75 b): `vorflux/c1-journal` is now at `c3ea888b54` (tree be8ba2455e), one FF commit on
 a0b3f66058, no force. k4 moves the last three statements a local forget sent itself to typed members:
 hasLiveFileBackedPage (memory-mutations.ts:546), appendFactForgetReason (forget-prepare.ts:196) and
@@ -171,7 +174,7 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 45aad7a8ab | 10k: withdrawal unit stub answers the typed members (gk1 part7-exact21 fix), test only | accepted -75 |
 | e623b892d6 | 10k k3: page block through listSegmentedPages, invalidateWithdrawnPages, new deleteChunksForPages, readWithdrawalDiscovery target_pages | accepted -75 |
 | a0b3f66058 | 10k k3 guard fix: listWithdrawalChunks local-only read, deleteChunksForPages confirming read, rule409 list | accepted -75 |
-| c3ea888b54 | 10k k4: forget through hasLiveFileBackedPage, appendFactForgetReason, listSimilarActiveFacts; purge label skip on Rust | reported (final 10k CHECKPOINT) |
+| c3ea888b54 | 10k k4: forget through hasLiveFileBackedPage, appendFactForgetReason, listSimilarActiveFacts; purge label skip on Rust | accepted -76 |
 
 ## Gate
 
@@ -254,9 +257,14 @@ jsonb-pattern and jsonb-params rc 0 (`evidence/g10k-4/`). The full runner's file
 the related list and the per-commit checks, not in "full". The as-run related list also held 10 non-test paths
 (fixtures and helpers from the caller scan); each exits 1 with 0 tests (`g10k-4/related-k4-as-run.txt`); the committed
 `related-k4.txt` drops them.
-Pre-existing, outside every gate list: test/persistence-reconcile.test.ts "concurrent same-ID callers replay a winner
-committed between lookup and live CAS" times out at 120000 ms (50 pass / 1 fail) on c3ea888b54's parent a0b3f66058 and
-on 4b279d122f, the same way (`evidence/s10k-k4/reconcile-*.txt`). k4 does not cause it.
+JOURNAL FINDING (was "pre-existing"), outside every gate list: test/persistence-reconcile.test.ts "concurrent same-ID
+callers replay a winner committed between lookup and live CAS" times out at 120000 ms (50 pass / 1 fail) on c3ea888b54,
+a0b3f66058 and 4b279d122f (`evidence/s10k-k4/reconcile-*.txt`). It passes on master b843c22206 (51/0). Cause: journal
+commit a098c34694 routes getWriteRequest (journal.ts:243) through engine.readWriteRequest, but the test still wraps
+engine.executeRaw to pause the lookup, so the pause never fires. Trunk 31dafce26a's test wraps readWriteRequest (+7/-6);
+with it the journal tree gives 51/0. Port proposed in the store-boundaries DECISION (ask c). Also a JOURNAL FINDING:
+`cargo fmt --check` fails in 3 journal-only rust files (page_mutation_reads.rs:76, persistence/effects.rs:583/:590,
+persistence/worktree_claim_tests.rs:564); CI runs it (rust-engine.yml:350). Fix proposed (ask b).
 Known flake, not one of the 5 known failures: test/managed-sync-drain.test.ts "a
 transaction open elsewhere in the cluster, holding back the cluster xmin, does not keep the drain from folding its stamp
 into the last import". Cause guess: the cluster xmin depends on timing when other connections run at the same time in the
@@ -359,6 +367,7 @@ All moves sit inside the single evidence-epoch reset of -24.
 - Step 10c: on Rust, a metadata-only rewrite of an eligible page queues facts extraction as PGLite and Postgres do,
   instead of refusing at the backstop's raw extraction reads. The SQL text is unchanged.
 - The PRIVACY FLAG (10c) line above, verbatim.
+- Named limit (-76 b), verbatim: "on Rust, forget of a fact carried by a segmented page (body over 1 MiB) stops at page-body/segment-rewrite.ts:174 (trunk readSegmentedRewritePage); nothing is written."
 - Named limit (-73, carry ruling EMBER-c1-148), verbatim: "After the bake-off: Rust put/edit/append/capture of an
   existing page refuses at trust/page-write.ts:315 (raw `SELECT trust_tier`, recordAgentPageLowering from
   page-prepare.ts:1397/:979/:1438, page-append.ts:511, prepared-maintenance.ts:739); next raw read :318 (pending
@@ -425,8 +434,11 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
     page-prepare.ts:1397/:979/:1438, page-append.ts:511, prepared-maintenance.ts:739); next raw read :318 (pending
     lower_page). Fix = readStoredPageTier (on carry) + new member pendingTrustProposalsFor, byte copies from
     rust-engine/main 31dafce26a. Not a C1 verb; fails closed." Do not start it before the bake-off.
-19. Step 10k (until it closes): CLI `gbrain forget` on Rust refuses (unavailable, raw_sql) at facts/withdrawal.ts:78.
-    "forget unknown id" already matches PGLite on Rust (not_found, since -72 :521).
+19. Step 10k is CLOSED (-76 a). Old text: CLI `gbrain forget` on Rust refused (unavailable, raw_sql) at
+    facts/withdrawal.ts:78. Now CLI forget and a direct withdrawal commit on Rust for database-only and inline pages.
+    A remote forget still stops at trust/supersede-handlers.ts:142 (k5 DECISION pending). `forget --purge` stays a named
+    limit out of C1 (-76 a).
+20. Ruling -76 b, verbatim: "on Rust, forget of a fact carried by a segmented page (body over 1 MiB) stops at page-body/segment-rewrite.ts:174 (trunk readSegmentedRewritePage); nothing is written."
 
 ## Named gaps
 
