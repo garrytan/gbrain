@@ -384,6 +384,8 @@ export function extractInternalLinkTargets(
       const candidates = [...new Set([
         ...pageRelativeMarkdownSlugs(pageSlug, rawTarget),
         ...(rootSlug ? [rootSlug] : []),
+        // The slugified form link extraction also offers (`people/Alice%20Smith.md` -> people/alice-smith).
+        ...(rootSlug && slugifyPath(rootSlug) ? [slugifyPath(rootSlug)] : []),
       ])];
       if (candidates.length === 0) {
         unresolvableRefs.push({ raw: rawTarget, line });
