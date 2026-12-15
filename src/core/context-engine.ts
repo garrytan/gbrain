@@ -212,7 +212,8 @@ export const ENGINE_VERSION = ENGINE_API_VERSION;
 function loadJsonFile<T = unknown>(filePath: string): T | null {
   try {
     if (!existsSync(filePath)) return null;
-    return JSON.parse(readFileSync(filePath, 'utf8'));
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+    return isPlainObject(parsed) ? parsed as T : null;
   } catch {
     return null;
   }
@@ -628,12 +629,9 @@ function generateLiveContext(workspaceDir: string): LiveContext {
   // Batch-load every workspace file once per assemble() so we don't pay 4+
   // sync disk reads on the hot path. Each path can independently miss; null
   // values flow through cleanly.
-  const rawHb = loadJsonFile<HeartbeatState>(join(workspaceDir, 'memory', 'heartbeat-state.json'));
-  const rawFlights = loadJsonFile<FlightData>(join(workspaceDir, 'memory', 'upcoming-flights.json'));
-  const rawCalendar = loadJsonFile<CalendarCache>(join(workspaceDir, 'memory', 'calendar-cache.json'));
-  const hb = isPlainObject(rawHb) ? rawHb as HeartbeatState : null;
-  const flights = isPlainObject(rawFlights) ? rawFlights as FlightData : null;
-  const calendarCache = isPlainObject(rawCalendar) ? rawCalendar as CalendarCache : null;
+  const hb = loadJsonFile<HeartbeatState>(join(workspaceDir, 'memory', 'heartbeat-state.json'));
+  const flights = loadJsonFile<FlightData>(join(workspaceDir, 'memory', 'upcoming-flights.json'));
+  const calendarCache = loadJsonFile<CalendarCache>(join(workspaceDir, 'memory', 'calendar-cache.json'));
 
   const location = resolveLocation(hb, flights);
   const homeLocation = resolveHomeLocation(hb);
