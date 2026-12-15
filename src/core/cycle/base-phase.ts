@@ -171,6 +171,11 @@ export abstract class BaseCyclePhase {
     return this.meter.check(estimate);
   }
 
+  /** Refund a pre-charged estimate when a send-time policy preflight refused the call before dispatch. */
+  protected refundBudget(estimatedCostUsd: number, label: string, reason: string): void {
+    this.meter?.refundCall(estimatedCostUsd, label, reason);
+  }
+
   /** Read-only pre-check before paid pre-judge work (e.g., query embeddings/reranking). */
   protected canAffordBudget(estimate: SubmitEstimate): boolean {
     if (!this.meter || typeof this.meter.canAfford !== 'function') return true;

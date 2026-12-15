@@ -30,6 +30,15 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { resolveOwnerHolders } from '../owner-holder.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { chat as gatewayChat, getChatModel } from '../ai/gateway.ts';
+import { withAIInvocationMeter } from '../ai/invocation-guard.ts';
+import {
+  BackgroundChatRefusedError,
+  checkBackgroundChatSource,
+  intersectBackgroundChatScope,
+  listPermittedBackgroundChatSources,
+  withBackgroundChatPreflight,
+  type BackgroundChatSourceRef,
+} from '../background-chat-policy.ts';
 import { gateVoice, type VoiceGateGenerator, type VoiceGateJudge } from '../calibration/voice-gate.ts';
 import { patternStatementTemplate, type PatternStatementSlots } from '../calibration/templates.ts';
 // v0.41 T10 — domain widening. The aggregator module resolves the active
@@ -354,10 +363,30 @@ class CalibrationProfilePhase extends BaseCyclePhase {
     ctx: OperationContext,
     opts: CalibrationProfileOpts,
   ): Promise<{ summary: string; details: Record<string, unknown>; status?: PhaseStatus }> {
+    const permitted = await listPermittedBackgroundChatSources(engine);
+    if (!permitted.ok) {
+      return {
+        summary: `calibration_profile: skipped — source policy lookup failed (${permitted.error})`,
+        details: { profile_written: false, reason: 'source_policy_lookup_failed', error: permitted.error },
+        status: 'skipped',
+      };
+    }
+    const effective = intersectBackgroundChatScope(scope, permitted.sourceIds);
+    if (effective.empty) {
+      return {
+        summary: 'calibration_profile: skipped — all scoped sources have background_chat withheld',
+        details: { profile_written: false, reason: 'source_background_chat_off', withheld_sources: effective.withheldIds },
+        status: 'skipped',
+      };
+    }
+    const effectiveScope: ScopedReadOpts = scope.sourceId && effective.sourceIds.length === 1 && effective.sourceIds[0] === scope.sourceId
+      ? { sourceId: scope.sourceId }
+      : { sourceIds: effective.sourceIds };
     const resolvedOwner = await resolveOwnerHolders(engine, {
       override: opts.holder,
       configValue: await engine.getConfig('emotional_weight.user_holder'),
       remote: ctx.remote !== false,
+      requireBackgroundChatPermitted: true,
     });
     const holder = resolvedOwner.canonical;
     const holders = resolvedOwner.holders;
@@ -405,14 +434,14 @@ class CalibrationProfilePhase extends BaseCyclePhase {
 
     // Load the holder's scorecard (aggregating owner aliases when resolving owner).
     const scorecard = holders.length > 1
-      ? await engine.getScorecard({ ...scope }, holders)
-      : await engine.getScorecard({ ...scope, holder }, undefined);
+      ? await engine.getScorecard({ ...effectiveScope }, holders)
+      : await engine.getScorecard({ ...effectiveScope, holder }, undefined);
     result.total_resolved = scorecard.resolved;
     result.brier = scorecard.brier;
 
     // Cold-brain branch: distinguish unresolved/undated takes from an unmapped holder.
     if (scorecard.resolved < 5) {
-      return buildColdStartCalibrationResult(engine, { holder, holders, scope, scorecard, result, remote: ctx.remote !== false });
+      return buildColdStartCalibrationResult(engine, { holder, holders, scope: effectiveScope, scorecard, result, remote: ctx.remote !== false });
     }
 
     // The profile is a function of the scorecard and the model: when neither
@@ -449,11 +478,26 @@ class CalibrationProfilePhase extends BaseCyclePhase {
       return lines.join('\n');
     };
 
+    const provenanceIds = [...new Set([...effective.sourceIds, ...(resolvedOwner.ownerEntitySourceId ? [resolvedOwner.ownerEntitySourceId] : [])])];
+    const provenanceRefs: BackgroundChatSourceRef[] = [];
+    for (const id of provenanceIds) {
+      const verdict = await checkBackgroundChatSource(engine, id);
+      if (!verdict.permitted) {
+        return {
+          summary: `calibration_profile: skipped — source ${id} has background_chat withheld (${verdict.reason})`,
+          details: { ...result, reason: 'source_background_chat_off', source_id: id },
+          status: 'skipped',
+        };
+      }
+      provenanceRefs.push({ sourceId: id, expectedIncarnation: verdict.incarnation });
+    }
+
     // Budget gate before invoking the LLM-driven gate.
     const budget = this.checkBudget({
       modelId,
       estimatedInputTokens: 800,
       maxOutputTokens: 500,
+      label: `calibration_profile:${holder}`,
     });
     if (!budget.allowed) {
       result.warnings.push(`budget exhausted before profile generation (cap $${budget.budgetUsd.toFixed(2)})`);
@@ -464,16 +508,40 @@ class CalibrationProfilePhase extends BaseCyclePhase {
       };
     }
 
+    let dispatchedCalls = 0;
+    const trackedGenerate: typeof generate = async (...args) => {
+      const out = await generate(...args);
+      dispatchedCalls += 1;
+      return out;
+    };
     const gateInput: Parameters<typeof gateVoice<PatternStatementSlots>>[0] = {
       mode: 'pattern_statement',
-      generate,
+      generate: trackedGenerate,
       templateFallback: {
         fn: patternStatementTemplate,
         slots: pickFallbackSlots(scorecard),
       },
     };
     if (opts.voiceGateJudge) gateInput.judge = opts.voiceGateJudge;
-    const gated = await gateVoice<PatternStatementSlots>(gateInput);
+    let gated: Awaited<ReturnType<typeof gateVoice<PatternStatementSlots>>>;
+    try {
+      gated = await withAIInvocationMeter(
+        (ev) => { if (ev.outcome !== 'refused') dispatchedCalls += 1; },
+        () => withBackgroundChatPreflight(engine, provenanceRefs, () => gateVoice<PatternStatementSlots>(gateInput)),
+      );
+    } catch (err) {
+      if (err instanceof BackgroundChatRefusedError) {
+        if (dispatchedCalls === 0) {
+          this.refundBudget(budget.estimatedCostUsd, `calibration_profile:${holder}`, 'source_background_chat_off');
+        }
+        return {
+          summary: `calibration_profile: skipped — background_chat withheld mid-flight`,
+          details: { ...result, reason: 'source_background_chat_off' },
+          status: 'skipped',
+        };
+      }
+      throw err;
+    }
 
     result.voice_gate_passed = gated.passed;
     result.voice_gate_attempts = gated.attempts;
@@ -485,10 +553,17 @@ class CalibrationProfilePhase extends BaseCyclePhase {
       .map(l => l.trim())
       .filter(l => l.length > 0);
 
-    // Bias tags from the patterns. Best-effort; failure is non-fatal.
+    // Bias tags from the patterns. Best-effort; failure is non-fatal, except background_chat refusal skips write.
     try {
-      result.active_bias_tags = await biasTagsGenerator(result.pattern_statements);
+      result.active_bias_tags = await withBackgroundChatPreflight(engine, provenanceRefs, () => biasTagsGenerator(result.pattern_statements));
     } catch (err) {
+      if (err instanceof BackgroundChatRefusedError) {
+        return {
+          summary: `calibration_profile: skipped — background_chat withheld before bias tagging`,
+          details: { ...result, reason: 'source_background_chat_off' },
+          status: 'skipped',
+        };
+      }
       result.warnings.push(`bias_tags_generator failed: ${err instanceof Error ? err.message : String(err)}`);
     }
 

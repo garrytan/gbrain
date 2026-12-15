@@ -1,7 +1,8 @@
 /**
  * `facts-absorb` Minion job handler (built-in; registered by registerBuiltinHandlers in src/commands/jobs.ts).
  */
-import { withAIAttribution } from '../../ai/invocation-guard.ts';
+import { withAIAttribution, withAIInvocationMeter } from '../../ai/invocation-guard.ts';
+import { BackgroundChatRefusedError, checkBackgroundChatSource, invalidSourceConfigHint, isExplicitBackgroundChatOptOut } from '../../background-chat-policy.ts';
 import type { BrainEngine } from '../../engine.ts';
 import type { MinionHandler } from '../types.ts';
 import { loadConfig, loadConfigWithEngine } from '../../config.ts';
@@ -54,6 +55,11 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     const slug = typeof job.data.slug === 'string' ? job.data.slug : '';
     if (!slug) throw new Error('facts-absorb job requires data.slug');
     const sourceId = typeof job.data.sourceId === 'string' ? job.data.sourceId : 'default';
+    const bgVerdict = await checkBackgroundChatSource(engine, sourceId);
+    if (!bgVerdict.permitted) {
+      if (isExplicitBackgroundChatOptOut(bgVerdict.reason)) return { skipped: 'source_background_chat_off', slug, sourceId };
+      throw new JobDeferredError(bgVerdict.reason, bgVerdict.error ?? invalidSourceConfigHint(sourceId), FACTS_ABSORB_KEYLESS_RETRY_MS);
+    }
     const { readFactsBackstopJobPage } = await import('../../persistence/effect-facts.ts');
     const input = await readFactsBackstopJobPage(engine, job.data);
     if ('skipped' in input) return { skipped: input.skipped, slug, sourceId };
@@ -87,7 +93,7 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
     const { isSegmentedPage } = await import('../../page-body/page-shape.ts');
     const segmented = isSegmentedPage(page);
     const { truthLead } = await import('../../page-body/segment-blocks.ts');
-    const result = await runFactsBackstop(
+    const run = async () => runFactsBackstop(
       {
         slug: page.slug,
         type: page.type,
@@ -108,7 +114,20 @@ export function makeFactsAbsorbHandler(engine: BrainEngine): MinionHandler {
         abortSignal: job.signal,
         deadlineAtMs: job.deadlineAtMs,
       },
-    ).catch(refuse);
+    );
+    let dispatchedCalls = 0;
+    const result = await withAIInvocationMeter(event => {
+      if (event.outcome !== 'refused') dispatchedCalls++;
+    }, run).catch(async (err) => {
+      if (err instanceof BackgroundChatRefusedError) {
+        if (!isExplicitBackgroundChatOptOut(err.reason)) {
+          if (dispatchedCalls) return refuse(err);
+          throw new JobDeferredError(err.reason, err.lookupError ?? err.message, FACTS_ABSORB_KEYLESS_RETRY_MS);
+        }
+        return { mode: 'inline' as const, inserted: 0, duplicate: 0, superseded: 0, fact_ids: [], skipped: 'source_background_chat_off' as const };
+      }
+      return refuse(err);
+    });
     // An aborted run returns empty counts; completing it would consume the page's extraction.
     if (job.signal.aborted) throw job.signal.reason instanceof Error ? job.signal.reason : new Error('facts-absorb aborted');
     // Execution-time chat_unavailable in a KEYED worker is config drift —

@@ -47,6 +47,7 @@ import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import { hasCapability } from '../engine-capabilities.ts';
 import { utcDate } from './cycle-date.ts';
 import { resolveOwnerContactAnchor, type OwnerContactAnchor } from '../enrich/owner-contact.ts';
+import { listPermittedBackgroundChatSources } from '../background-chat-policy.ts';
 import { DEFAULT_THIN_THRESHOLD } from '../enrich/thin.ts';
 import { isAvailable } from '../ai/gateway.ts';
 import { listSources } from '../sources-ops.ts';
@@ -341,7 +342,19 @@ export async function runPhaseEnrichThin(
 
   const maxTotalWalltimeMs = cfg.maxTotalWalltimeMin * 60_000;
   const { withoutGuestSources } = await import('../guests/derived.ts');
-  const sources = await withoutGuestSources(engine, 'enrich_thin', await listSources(engine), src => src.id);
+  const permitted = await listPermittedBackgroundChatSources(engine);
+  if (!permitted.ok) {
+    return {
+      phase: 'enrich_thin',
+      status: 'skipped',
+      duration_ms: Date.now() - startedAt,
+      summary: `enrich_thin: skipped — source policy lookup failed (${permitted.error})`,
+      details: { reason: 'source_policy_lookup_failed', error: permitted.error },
+    };
+  }
+  const permittedSet = new Set(permitted.sourceIds);
+  const sources = (await withoutGuestSources(engine, 'enrich_thin', await listSources(engine), src => src.id))
+    .filter(src => permittedSet.has(src.id));
   if (sources.length === 0) {
     return {
       phase: 'enrich_thin',
@@ -394,6 +407,7 @@ export async function runPhaseEnrichThin(
         model: cfg.model,
         dryRun: opts.dryRun,
         maxCostUsd: perSourceCap,
+        backgroundChatGuarded: true,
       }, opts.signal);
       perSourceResults[src.id] = r;
       totalSpent += r.spent_usd ?? 0;

@@ -10,6 +10,7 @@
  * slot can tell complete coverage from partial coverage.
  */
 import { randomUUID } from 'node:crypto';
+import { isAIInvocationPolicyError } from '../invocation-guard.ts';
 import { runDecide, type DecideContext } from './index.ts';
 import { MIN_STAGE_MS } from './runtime.ts';
 import { DecideError, type DecideAnswer, type DecideQuestion, type DecideRequest, type DecideResult, type EvidenceItem } from './types.ts';
@@ -72,6 +73,7 @@ export async function runDecideUnpacked(
   let allowed = Math.max(1, Math.floor(opts.concurrency));
   let next = 0;
   let stop = false;
+  let policyError: unknown;
   let firstReason: string | undefined;
   const fail = (id: string, reason: string) => {
     failed[id] = reason;
@@ -83,6 +85,7 @@ export async function runDecideUnpacked(
     const left = opts.deadlineAt - now();
     if (left < MIN_STAGE_MS) { releaseLane(); fail(q.id, 'late'); return; }
     try {
+      if (policyError) return;
       const r = await runDecide({ ...req, questions: [q], deadlineMs: left }, ctx);
       provider = r.provider;
       alias = r.model_alias;
@@ -106,6 +109,11 @@ export async function runDecideUnpacked(
       }
       fail(q.id, reason);
     } catch (err) {
+      if (isAIInvocationPolicyError(err)) {
+        stop = true;
+        policyError ??= err;
+        return;
+      }
       const reason = err instanceof DecideError ? err.reason : 'provider_error';
       if (reason === 'rate_limited') allowed = 1;
       fail(q.id, reason);
@@ -116,6 +124,7 @@ export async function runDecideUnpacked(
   await Promise.all(Array.from({ length: Math.min(allowed, req.questions.length) }, async (_, worker) => {
     while (!stop && next < req.questions.length && worker < allowed) await one(req.questions[next++]!);
   }));
+  if (policyError) throw policyError;
   for (const q of req.questions.slice(next)) failed[q.id] ??= firstReason ?? 'late';
   if (models.size > 1) {
     for (const id of Object.keys(answers)) failed[id] = 'mixed_model';

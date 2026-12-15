@@ -104,6 +104,7 @@ import { OperationError } from '../ops/contract.ts';
 import { isRetryableConnError } from '../retry-matcher.ts';
 import { backoffUntil, recordUnreliableTriage, responseDiagnostic, triageBackoffDetails, TRIAGE_UNRELIABLE_BACKOFF, VerdictCacheWrites, type TriageDiagnostic, type VerdictCacheFailure } from './triage-backoff.ts';
 import { resolveGroundingDecide } from './grounding-decide.ts';
+import { checkSynthesizeBackgroundChat, classifySynthesisChildren, rethrowIfBackgroundChatRefused, skippedSynthesisChildren, withSynthesizePreflight } from './synthesize-background-chat.ts';
 import { passesTriageGate, rescueConfigOf, DEFAULT_RESCUE_FLOOR, DEFAULT_RESCUE_MIN_SEGMENTS, DEFAULT_RESCUE_CONTENT_TYPES, DEFAULT_RESCUE_CONFIG, type RescueConfig, type RescueVerdictLike } from './triage-rescue.ts';
 
 // Slug grammar from validatePageSlug — shared via PAGE_SLUG_SEG (#738).
@@ -439,6 +440,8 @@ async function runPhaseSynthesizeInner(
   const { brainDir } = opts;
   try {
     throwIfAborted(opts.signal, '[dream] synthesize');
+    const bg = await checkSynthesizeBackgroundChat(engine, opts.sourceId ?? 'default');
+    if (!bg.permitted) return bg.skipResult;
     const since = (await engine.getConfig('dream.synthesize.since'))?.trim();
     const sinceMs = since === undefined ? undefined : parseTranscriptDate(since);
     if (sinceMs === null) {
@@ -541,7 +544,7 @@ async function runPhaseSynthesizeInner(
     const { completed, retainedSkips, successfulV2Keys, synthesisIdentity } = await partitionCompletedSynthesis(engine, transcripts, opts.sourceId ?? 'default', maintenance, opts.dryRun);
     const synthesisState = { candidates: transcripts.length - completed.size, already_synthesized: completed.size };
     if (synthesisState.candidates === 0 && !maintenance && !opts.dryRun) return noNewTranscripts(engine, transcripts, { retainedSkips, successfulV2Keys, synthesisIdentity });
-    const pass = await runTriagePass(engine, transcripts.filter(t => !completed.has(t.filePath)), {
+    const pass = await withSynthesizePreflight(engine, bg.ref, async () => runTriagePass(engine, transcripts.filter(t => !completed.has(t.filePath)), {
       model: config.triage.model,
       maxChars: config.triage.maxChars,
       maxTokens: config.triage.maxTokens,
@@ -550,7 +553,7 @@ async function runPhaseSynthesizeInner(
       maxMs: config.triage.maxMs, now: opts.triageNow,
       signal: opts.signal,
       rescue: rescueConfigOf(config.triage), decide: await resolveTriageDecide(engine),
-    }, opts.yieldDuringPhase);
+    }, opts.yieldDuringPhase));
     pass.reports.push(...transcripts.filter(t => completed.has(t.filePath)).map(t => ({ filePath: t.filePath,
       worth: true, score: null, content_type: null, cached: true, reasons: ['retained_completed_output'] })));
     const verdicts = pass.reports;
@@ -927,7 +930,7 @@ async function runPhaseSynthesizeInner(
           require_writes: true, ...(t.corpusSource ? { corpus_source: t.corpusSource } : {}), // #7850: re-resolved when the child runs
           // #1586: scope every child tool call to the cycle's resolved source
           // so put_page writes land there instead of the hardcoded 'default'.
-          ...(opts.sourceId ? { source_id: opts.sourceId } : {}),
+          ...(opts.sourceId ? { source_id: opts.sourceId } : {}), ...(bg.ref.expectedIncarnation ? { source_incarnation: bg.ref.expectedIncarnation, prompt_sources: [bg.ref] } : { prompt_sources: [bg.ref] }),
         };
         // Keep producer identity stable when the corpus root moves. Source and
         // complete filename remain explicit so equal bytes in different source
@@ -1084,7 +1087,7 @@ async function runPhaseSynthesizeInner(
 
     // Wait for every child to reach a terminal state. Tick yieldDuringPhase
     // every 5 min so the cycle lock TTL refreshes.
-    const childOutcomes: Array<{ jobId: number; status: string; turns?: number; synth_mode_used?: string; fallback_reason?: string }> = [];
+    const childOutcomes: Array<{ jobId: number; status: string; errorText?: string | null; turns?: number; synth_mode_used?: string; fallback_reason?: string }> = [];
     const prunedReattachedPaths = new Set<string>();
     for (const { id: jobId, origin } of children) {
       try {
@@ -1111,6 +1114,7 @@ async function runPhaseSynthesizeInner(
         const turns = jr?.turns_count;
         childOutcomes.push({
           jobId, status: job.status,
+          ...(job.error_text ? { errorText: job.error_text } : {}),
           ...(typeof turns === 'number' && Number.isFinite(turns) ? { turns } : {}),
           ...(typeof jr?.synth_mode_used === 'string' ? { synth_mode_used: jr.synth_mode_used } : {}),
           ...(typeof jr?.fallback_reason === 'string' ? { fallback_reason: jr.fallback_reason } : {}),
@@ -1163,10 +1167,10 @@ async function runPhaseSynthesizeInner(
     } else if (config.quoteVerify && writtenRefs.length > 0) {
       const transcriptsForVerify = new Map<string, TranscriptForVerify>(worthProcessing.map(t => [t.filePath, { content: t.content }]));
       try {
-        quoteVerifyStats = await verifyAndRepairDreamPages(engine, writtenRefs, transcriptsForVerify,
-          { since: verifySince, sinceByTranscript, checkedAt: summaryDate, signal: opts.signal, grounding, meetingTranscriptsDir: config.meetingTranscriptsDir });
+        quoteVerifyStats = await withSynthesizePreflight(engine, bg.ref, () => verifyAndRepairDreamPages(engine, writtenRefs, transcriptsForVerify,
+          { since: verifySince, sinceByTranscript, checkedAt: summaryDate, signal: opts.signal, grounding, meetingTranscriptsDir: config.meetingTranscriptsDir }));
       } catch (e) {
-        throwIfAborted(opts.signal, '[dream] quote verify');
+        throwIfAborted(opts.signal, '[dream] quote verify'); rethrowIfBackgroundChatRefused(e);
         process.stderr.write(`[dream] quote verify pass failed open: ${e instanceof Error ? e.message : String(e)}\n`);
       }
     }
@@ -1181,9 +1185,10 @@ async function runPhaseSynthesizeInner(
 
     const summarySlug = buildDreamSummarySlug(config.outputRoot, summaryDate);
     const writtenSlugs = writtenRefs.map(r => r.slug);
-    if (SUMMARY_SLUG_RE.test(summarySlug) && !publishPending) {
+    const { nonPolicyChildren, deadChildren, allPolicySkipped, allDead } = classifySynthesisChildren(childOutcomes);
+    if (SUMMARY_SLUG_RE.test(summarySlug) && !publishPending && (!allPolicySkipped || writtenSlugs.length)) {
       const preserveSummary = !writtenRefs.length && await engine.readPageSnapshot(summarySlug, { sourceId: cycleSourceId });
-      if (!preserveSummary) await writeSummaryPage(engine, brainDir, summarySlug, summaryDate, finalizedRefs.map(r => r.slug), childOutcomes, cycleSourceId, opts.signal, maintenance, summaryRevision)
+      if (!preserveSummary) await writeSummaryPage(engine, brainDir, summarySlug, summaryDate, finalizedRefs.map(r => r.slug), nonPolicyChildren, cycleSourceId, opts.signal, maintenance, summaryRevision)
         .then(held => held && fileHolds.push(held), (e: unknown) => { deferPublishOrThrow(e, summarySlug); publishPending++; });
     }
 
@@ -1295,22 +1300,12 @@ async function runPhaseSynthesizeInner(
         : null,
     };
 
-    // CDX-4 phase outcome gate: dead children must not masquerade as a clean
-    // phase. Vocabulary discipline: 'dead'/'cancelled' are TERMINAL failures
-    // (nothing will ever be written for that key); 'timeout' means the PARENT
-    // stopped waiting — the child's real outcome is unknown and may still
-    // land, so it degrades the phase but is never grounds for the ALL-DEAD
-    // error. ALL children terminally failed → the phase itself failed (mirror
-    // patterns.ts's outcome gate — "22 dead jobs, zero pages, phase ok" was
-    // barely better than the #4217 incident). ANY child non-completed → the
-    // cooldown stamp is SKIPPED: dead jobs release their idempotency keys
-    // (queue.ts), so the next nightly run retries exactly the failed
-    // transcripts instead of being suppressed for cooldown_hours.
-    const deadChildren = childOutcomes.filter(o => o.status === 'dead' || o.status === 'cancelled');
+    // A timeout is not terminal. Every non-completion, including a policy skip, still prevents cooldown.
+    if (allPolicySkipped) return skippedSynthesisChildren(childOutcomes, transcripts.length, start, spendBlock);
     const failedChildren = childOutcomes.filter(o => o.status !== 'completed');
-    if (childOutcomes.length > 0 && deadChildren.length === childOutcomes.length) {
+    if (allDead) {
       return failed(makeError('InternalError', 'SYNTH_ALL_CHILDREN_DEAD',
-        `all ${childOutcomes.length} synthesis child job(s) ended '${deadChildren[0].status}' ` +
+        `all ${deadChildren.length} synthesis child job(s) ended '${deadChildren[0].status}' ` +
         `(${deadChildren.map(o => `${o.jobId}:${o.status}`).slice(0, 5).join(', ')}${deadChildren.length > 5 ? ', …' : ''}); ` +
         `nothing was written — see minion_jobs error_text for the cause`),
         // Keep fan-out observability on the failure path: operators (and the

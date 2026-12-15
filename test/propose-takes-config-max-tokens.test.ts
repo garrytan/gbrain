@@ -124,6 +124,9 @@ describe('defaultExtractor configurable caps (#4494)', () => {
 function buildMockEngine(config: Record<string, string>): BrainEngine {
   return {
     kind: 'pglite',
+    async listActiveSourceConfigs() { return [{ id: 'default', config: {}, archived: false }]; },
+    async readSourceRow(id: string) { return { id, local_path: null, config: {}, archived: false }; },
+    async readSourceIncarnation(_id: string) { return { config: {}, incarnation: 'fixture' }; },
     async getConfig(key: string): Promise<string | null> {
       return config[key] ?? null;
     },

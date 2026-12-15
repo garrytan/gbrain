@@ -7,6 +7,7 @@
  * (facts/slots.ts). A failed call leaves the facts without slots; abort and an exhausted budget propagate.
  */
 import { chat, isAvailable } from '../ai/gateway.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import type { BrainEngine } from '../engine.ts';
 import { fallbackSlugify, isFactEntityPage, retiredPageSql } from '../entities/resolve.ts';
@@ -151,7 +152,7 @@ export async function tagSlots<T extends TaggableRow>(engine: BrainEngine, sourc
     if (result.stopReason === 'length') return { rows, called: true, failed: true };
     text = result.text;
   } catch (err) {
-    if (err instanceof BudgetExhausted || abortSignal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+    if (isAIInvocationPolicyError(err) || err instanceof BudgetExhausted || abortSignal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
     return { rows, called: true, failed: true };
   }
   let slots: unknown;

@@ -156,7 +156,9 @@ export interface RepairPlanOptions { apply: boolean; expect?: string; includeAmb
   /** `visibility` (GST-2476): set the named pages' readers (`--readers`, `--allow-without-owner`, `--slugs-file`; repair/readers.ts). */
   readers?: ReadersRequest;
   /** `prune-noisy-mentions` (GST-5451): rows deleted per short batch transaction (`--batch-size`, default 10,000). */
-  batchSize?: number }
+  batchSize?: number;
+  /** Cycle-initiated unattended run: enforce per-source `background_chat` policy on paid LLM tiers while keeping deterministic tiers running. */
+  unattended?: boolean }
 
 export interface RepairHandler {
   kind: RepairKind;
@@ -174,7 +176,7 @@ export interface RepairHandler {
    * cap), so the kind caps its own reservation at it. `deadline` (epoch ms) is when the run stops starting work; a
    * kind bounds its own provider calls by it. `noLlm` and `expect` repeat the run's options.
    */
-  apply(ctx: OperationContext, item: RepairItem, opts?: { embed: boolean; runId?: string; llmAllowanceUsd?: number; deadline?: number; noLlm?: boolean; expect?: string; stop?: AbortSignal }): Promise<boolean | RepairItemOutcome>;
+  apply(ctx: OperationContext, item: RepairItem, opts?: { embed: boolean; runId?: string; llmAllowanceUsd?: number; deadline?: number; noLlm?: boolean; expect?: string; stop?: AbortSignal; unattended?: boolean }): Promise<boolean | RepairItemOutcome>;
   /**
    * GBRA-443: apply a run of consecutive items at once (at most the run's admission window, each page once), so their writes
    * are admitted together and published in groups instead of one admission and wait per item. One settlement per item, in
@@ -418,7 +420,7 @@ function writerHeld(error: unknown): error is OperationError {
  */
 export async function runRepair(ctx: OperationContext, handler: RepairHandler, scope: RepairScope,
   opts: { apply: boolean; limit?: number; embeddingModel?: string; sourceFlag?: string; embed?: boolean; applyArgs?: string[];
-    explicit?: boolean; expect?: string; includeAmbiguous?: boolean; includeCrossEntity?: boolean; only?: string[]; skip?: string[]; slugs?: string[]; noLlm?: boolean;
+    explicit?: boolean; expect?: string; includeAmbiguous?: boolean; includeCrossEntity?: boolean; only?: string[]; skip?: string[]; slugs?: string[]; noLlm?: boolean; unattended?: boolean;
     prefer?: 'file' | 'database'; requests?: string[]; allDrifted?: boolean; driftClass?: string; since?: string; held?: boolean; side?: string; state?: string;
     provenance?: string; cursor?: string; progress?: ProgressReporter;
     keep?: 'prior' | 'disk' | 'withdrawn'; requestId?: string; olderThan?: string; includeFailures?: boolean; force?: boolean; from?: string; close?: boolean; afterPage?: number; generations?: GenerationsSelection; day?: string; rules?: string[];
@@ -634,7 +636,7 @@ async function runRepairScoped(ctx: OperationContext, handler: RepairHandler, sc
       const applied = prefetched ? await ('error' in prefetched ? Promise.reject(prefetched.error) : prefetched.value)
         : await step(() => handler.apply({ ...ctx, sourceId: item.source_id, ...(unresolved.length ? { writeWaitMs: 0 } : {}) }, item, { embed: opts.embed === true, runId,
           ...(llm && opts.maxLlmUsd !== undefined ? { llmAllowanceUsd: opts.maxLlmUsd - llmSpent } : {}),
-          ...(opts.deadline !== undefined ? { deadline: opts.deadline } : {}), ...(opts.noLlm ? { noLlm: true } : {}), ...(opts.expect ? { expect: opts.expect } : {}), ...(opts.stop ? { stop: opts.stop } : {}) }));
+          ...(opts.deadline !== undefined ? { deadline: opts.deadline } : {}), ...(opts.noLlm ? { noLlm: true } : {}), ...(opts.expect ? { expect: opts.expect } : {}), ...(opts.stop ? { stop: opts.stop } : {}), ...(opts.unattended ? { unattended: true } : {}) }));
       if (llm && typeof applied === 'object' && applied.llm_usd) {
         llmSpent += applied.llm_usd;
         result.cost = { ...result.cost, llm_usd: llmSpent, llm_cap_remaining_usd: llmLeft(llmSpent) };

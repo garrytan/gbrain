@@ -32,6 +32,7 @@
 
 import { readProviderFailureSignals } from './ai/errors.ts';
 import { chat, thinkingOffOutputCap, type ChatOpts, type ChatResult } from './ai/gateway.ts';
+import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { logSynopsisFailure, type SynopsisFailureKind } from './audit-synopsis.ts';
 import { sanitizeSynopsis } from './embedding-context.ts';
 import { resolveTierDefault } from './model-config.ts';
@@ -193,6 +194,7 @@ export async function generatePerChunkSynopsis(
   try {
     result = await chat(chatOpts);
   } catch (err) {
+    if (isAIInvocationPolicyError(err)) throw err;
     const classified = classifyChatError(err);
     logSynopsisFailure({
       pageSlug: args.pageSlug,

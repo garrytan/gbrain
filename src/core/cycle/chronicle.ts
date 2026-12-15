@@ -43,6 +43,7 @@ import {
   RETIRE_REASONS, SUPERSEDED_EXTRACTION_SQL, chronicleDailyRemaining, decideChronicle, pruneChronicleReservations, upsertChronicleRow,
 } from '../chronicle/ledger.ts';
 import { CHRONICLE_REASONS, type ChronicleReasonCode } from '../chronicle/reasons.ts';
+import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut } from '../background-chat-policy.ts';
 
 export interface ChroniclePhaseOpts {
   dryRun?: boolean;
@@ -62,7 +63,7 @@ const DISCOVERY_PER_SOURCE = 200;
 
 /** Record a row for every chronicle-shaped page changed since activation that has none for its live content. */
 async function discover(engine: BrainEngine, sourceId: string, ctx: {
-  managed: boolean; enabled: boolean; activatedAt: Date; settings: Awaited<ReturnType<typeof chronicleSettings>>; now: Date; dryRun: boolean;
+  managed: boolean; enabled: boolean; activatedAt: Date; settings: Awaited<ReturnType<typeof chronicleSettings>>; now: Date; dryRun: boolean; bgPermitted: boolean;
 }): Promise<number> {
   const prefixes = RESCUE_SLUG_PREFIXES.map((p) => `${p}%`);
   const pages = await engine.executeRaw<{
@@ -95,6 +96,7 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
       await upsertChronicleRow(engine, { ...base, state: 'skipped', reason: 'not_chronicle_shaped', nextAttemptAt: ctx.now });
       continue;
     }
+    if (!ctx.bgPermitted) continue;
     if (ctx.managed) {
       await upsertChronicleRow(engine, { ...base, state: 'skipped', reason: 'no_write_decision', nextAttemptAt: null });
       continue;
@@ -109,19 +111,19 @@ async function discover(engine: BrainEngine, sourceId: string, ctx: {
 }
 
 /** Claimable rows of one source, retire-only rows first, then automatic, then backfill, oldest decision first. */
-async function candidates(engine: BrainEngine, sourceId: string, enabled: boolean, limit: number): Promise<ChronicleLedgerRow[]> {
+async function candidates(engine: BrainEngine, sourceId: string, enabled: boolean, limit: number, bgPermitted: boolean): Promise<ChronicleLedgerRow[]> {
   return engine.executeRaw<ChronicleLedgerRow>(
     `SELECT c.* FROM chronicle_page_state c
        JOIN pages p ON p.id=c.page_id AND p.source_id=c.source_id AND p.content_hash=c.content_hash AND p.deleted_at IS NULL
       WHERE c.source_id=$1 AND c.extractor_version=$2
         AND (c.next_attempt_at IS NULL OR c.next_attempt_at <= now())
-        AND ((c.state='pending' AND ($3 OR c.trigger='backfill') AND (c.max_attempts IS NULL OR c.attempts < c.max_attempts))
-          OR (c.state='failed' AND c.attempts < COALESCE(c.max_attempts, $4) AND ($3 OR c.trigger='backfill')
+        AND (($7 AND c.state='pending' AND ($3 OR c.trigger='backfill') AND (c.max_attempts IS NULL OR c.attempts < c.max_attempts))
+          OR ($7 AND c.state='failed' AND c.attempts < COALESCE(c.max_attempts, $4) AND ($3 OR c.trigger='backfill')
             AND (c.next_attempt_at IS NOT NULL OR c.reason IN ('judge_llm_unavailable','no_pricing')))
           OR (c.state='skipped' AND c.next_attempt_at IS NOT NULL AND c.reason = ANY($5::text[])))
       ORDER BY (c.state='skipped') DESC, (c.trigger='auto') DESC, c.decided_at, c.page_id
       LIMIT $6`,
-    [sourceId, CHRONICLE_EXTRACTOR_VERSION, enabled, CHRONICLE_DEFAULTS.maxAttempts, [...RETIRE_REASONS], limit]);
+    [sourceId, CHRONICLE_EXTRACTOR_VERSION, enabled, CHRONICLE_DEFAULTS.maxAttempts, [...RETIRE_REASONS], limit, bgPermitted]);
 }
 
 function result(status: PhaseStatus, summary: string, details: ChronicleRunDetails & Record<string, unknown>): PhaseResult {
@@ -165,8 +167,11 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
   const sources = await withoutGuestSources(engine, 'chronicle',
     (await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE NOT archived ORDER BY id')).map((s) => s.id), id => id);
   details.sources = sources.length;
+  const bgPermittedBySource = new Map<string, boolean>();
   for (const sourceId of sources) {
-    await discover(engine, sourceId, { managed, enabled, activatedAt, settings, now: now(), dryRun });
+    const v = await checkBackgroundChatSource(engine, sourceId);
+    bgPermittedBySource.set(sourceId, v.permitted);
+    await discover(engine, sourceId, { managed, enabled, activatedAt, settings, now: now(), dryRun, bgPermitted: v.permitted });
   }
   if (!dryRun) {
     // C-6: a deleted depth page's events retire through `originGone` (no model call, so no chat provider needed).
@@ -177,7 +182,7 @@ export async function runPhaseChronicle(engine: BrainEngine, opts: ChroniclePhas
   }
   const queues = new Map<string, ChronicleLedgerRow[]>();
   for (const sourceId of sources) {
-    const rows = await candidates(engine, sourceId, enabled, maxItems);
+    const rows = await candidates(engine, sourceId, enabled, maxItems, bgPermittedBySource.get(sourceId) === true);
     if (rows.length) queues.set(sourceId, rows);
     details.candidates += rows.length;
     details.per_source[sourceId] = { candidates: rows.length, judged: 0 };

@@ -53,6 +53,7 @@ import { factReadsToReadersOfSql } from '../core/access/member-facts.ts';
 import { serializeMarkdown } from '../core/markdown.ts';
 import { listSources } from '../core/sources-ops.ts';
 import { resolveOwnerContactAnchor, type OwnerContactAnchor } from '../core/enrich/owner-contact.ts';
+import { BackgroundChatRefusedError, checkBackgroundChatSource, withBackgroundChatPreflight, type BackgroundChatSourceRef } from '../core/background-chat-policy.ts';
 import {
   loadOpCheckpoint,
   recordCompleted,
@@ -147,6 +148,8 @@ export interface EnrichCoreOpts {
   minContextChars?: number;
   /** Skip pages enriched within this many ms. Default DEFAULT_REENRICH_DAYS. */
   reenrichAfterMs?: number;
+  /** Enforce sources.config.background_chat + send-time preflight (used by enrich_thin and background jobs). */
+  backgroundChatGuarded?: boolean;
   /** Cost cap (USD) when budgetTracker is NOT passed. Default DEFAULT_MAX_COST_USD. */
   maxCostUsd?: number;
   /** Externally-managed tracker. If present, used as-is (no withBudgetTracker wrap). */
@@ -337,6 +340,7 @@ async function retrieveEvidence(
   sourceId: string,
   slug: string,
   title: string,
+  backgroundChatGuarded = false,
 ): Promise<RetrievedEvidence> {
   const facts: EnrichEvidence[] = [];
   const backlinks: EnrichEvidence[] = [];
@@ -398,6 +402,7 @@ async function retrieveEvidence(
     const hits = await hybridSearch(engine, title || slug, {
       ...INTERNAL_BREADTH_SEARCH_OPTS,
       ...LITERAL_QUERY_OPERATORS,
+      ...(backgroundChatGuarded ? { expansion: false, decide: { off: true } as const, crossModal: 'text' as const } : {}),
       limit: HYBRID_SEARCH_LIMIT,
       sourceId,
       requireSafeChunks: true,
@@ -428,6 +433,7 @@ async function retrieveEvidence(
 interface EnrichOneCtx {
   engine: BrainEngine;
   sourceId: string;
+  bgSourceRef?: BackgroundChatSourceRef;
   model: string;
   minContextChars: number;
   dryRun: boolean;
@@ -474,7 +480,9 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   const requestId = randomUUID();
 
   const kind = inferEnrichKind(page.type, slug);
-  const retrieved = await retrieveEvidence(engine, sourceId, slug, page.title || slug);
+  const retrieved = await (ctx.bgSourceRef
+    ? withBackgroundChatPreflight(engine, [ctx.bgSourceRef], () => retrieveEvidence(engine, sourceId, slug, page.title || slug, true))
+    : retrieveEvidence(engine, sourceId, slug, page.title || slug, false));
   const evidence = retrieved.evidence;
   // GST-3815: the stub as every reader of the page reads it, so no private fence row or take reaches the prose.
   const omitRows = await heldRowsForCaller(engine, true, { sourceId, slug, compiled_truth: page.compiled_truth ?? '', timeline: page.timeline });
@@ -509,7 +517,15 @@ async function enrichOneLocked(ctx: EnrichOneCtx, candidate: EnrichCandidate): P
   // cap. That is the documented best-effort posture (overshoot ~1 call/worker
   // under --workers > 1; pin --workers 1 for a hard ceiling). A true in-flight
   // cancel would require a shared runSlidingPool API change (used by embed/eval).
-  const raw = await ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal });
+  let raw: string;
+  try {
+    raw = await (ctx.bgSourceRef
+      ? withBackgroundChatPreflight(engine, [ctx.bgSourceRef], () => ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal }))
+      : ctx.synthesizeFn({ system, user, model: ctx.model, abortSignal: ctx.signal }));
+  } catch (err) {
+    if (err instanceof BackgroundChatRefusedError) return;
+    throw err;
+  }
   const parsed = parseSynthesis(raw);
   if (parsed.skip || !parsed.body.trim()) {
     ctx.result.pages_skipped_insufficient++;
@@ -609,6 +625,12 @@ export async function runEnrichCore(
 
   if (await (await import('../core/storage-manifest/door.ts')).isStorageManifestSource(engine, opts.sourceId)) return result;
   const sourceId = opts.sourceId;
+  let bgSourceRef: BackgroundChatSourceRef | undefined;
+  if (opts.backgroundChatGuarded) {
+    const bgVerdict = await checkBackgroundChatSource(engine, sourceId);
+    if (!bgVerdict.permitted) return result;
+    bgSourceRef = { sourceId, expectedIncarnation: bgVerdict.incarnation };
+  }
   const types = opts.types && opts.types.length > 0 ? opts.types : DEFAULT_TYPES;
   const order: EnrichOrder = ENRICH_ORDERS.includes(opts.order as EnrichOrder)
     ? (opts.order as EnrichOrder)
@@ -676,6 +698,7 @@ export async function runEnrichCore(
     const oneCtx: EnrichOneCtx = {
       engine,
       sourceId,
+      ...(bgSourceRef ? { bgSourceRef } : {}),
       model,
       minContextChars,
       dryRun,

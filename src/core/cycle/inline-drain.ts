@@ -34,6 +34,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { cancelBackgroundChatSkip, isBackgroundChatSkippedSubagentResult } from '../minions/handlers/subagent-background-chat.ts';
 import type { BrainEngine } from '../engine.ts';
 import { MinionQueue } from '../minions/queue.ts';
 import type { MinionHandler, MinionJob, MinionJobContext } from '../minions/types.ts';
@@ -373,11 +374,12 @@ async function drainLoop(
       }
       const record = async (): Promise<void> => {
         if (handlerRan) {
-          await queue.completeJob(
-            job.id,
-            lockToken,
-            result != null ? (typeof result === 'object' ? result as Record<string, unknown> : { value: result }) : undefined,
-          );
+          const stored = result != null ? (typeof result === 'object' ? result as Record<string, unknown> : { value: result }) : undefined;
+          if (isBackgroundChatSkippedSubagentResult(stored)) {
+            await cancelBackgroundChatSkip(engine, job.id, lockToken);
+            return;
+          }
+          await queue.completeJob(job.id, lockToken, stored);
           return;
         }
         // Worker-parity outcome routing (#4217 CDX-3 + #4194):

@@ -104,7 +104,8 @@ export async function countDeadDreamSubmissions(engine: BrainEngine): Promise<De
               COALESCE(data->>'source_id', 'default') AS source_id, status, queue, finished_at
          FROM minion_jobs
         WHERE name = 'subagent' AND finished_at > now() - interval '24 hours'
-          AND (status = 'dead' OR (status = 'cancelled' AND tokens_input + tokens_output > 0))
+          AND (status = 'dead' OR (status = 'cancelled' AND tokens_input + tokens_output > 0
+            AND error_text IS DISTINCT FROM 'source_background_chat_off'))
      ), counted AS (
        SELECT base_key, queue, finished_at, base_key AS content_key FROM ended
         WHERE status = 'dead' AND left(base_key, ${DREAM_BREAKER_KEY_PREFIXES[0].length}) = $1

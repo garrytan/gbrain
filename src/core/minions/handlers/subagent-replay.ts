@@ -13,6 +13,7 @@ import {
 } from '../tool-write-identity.ts';
 import { acquireLease, releaseLease, RateLeaseUnavailableError, renewLeaseWithBackoff } from '../rate-leases.ts';
 import { logSubagentHeartbeat } from './subagent-audit.ts';
+import { isAIInvocationPolicyError } from '../../ai/invocation-guard.ts';
 import {
   loadPriorMessages,
   persistMessage,
@@ -329,7 +330,7 @@ export async function reconcileGatewayReplay(args: ReconcileGatewayArgs): Promis
               () => toolDef.execute(call.input, { engine, jobId, remote: true, signal }));
             await persistToolExecComplete(engine, jobId, msg.message_idx, callIdx, call.toolCallId, rawOutcome);
           } catch (e) {
-            if (isPendingToolWrite(e)) throw e;
+            if (isPendingToolWrite(e) || isAIInvocationPolicyError(e)) throw e;
             const errText = e instanceof Error ? (e.stack ?? e.message) : String(e);
             await persistToolExecFailed(engine, jobId, msg.message_idx, callIdx, call.toolCallId, call.toolName, call.input, errText);
             rawOutcome = errText;
@@ -525,7 +526,7 @@ export async function dispatchDirectToolRound(args: DirectToolRoundArgs): Promis
             });
           }
         } catch (e) {
-          if (isPendingToolWrite(e)) throw e;
+          if (isPendingToolWrite(e) || isAIInvocationPolicyError(e)) throw e;
           const errText = e instanceof Error ? (e.stack ?? e.message) : String(e);
           await persistToolExecFailed(engine, ctx.id, assistantIdx, useOrdinal, use.id, use.name, use.input, errText);
           rawOutcome = errText;

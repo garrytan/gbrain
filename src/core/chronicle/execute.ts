@@ -24,6 +24,7 @@ import type { BrainEngine } from '../engine.ts';
 import { BudgetTracker, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { recordOnTracker } from '../ai/budget-record.ts';
 import { getCurrentBudgetTracker, withBudgetTracker } from '../ai/gateway.ts';
+import { withAIInvocationMeter } from '../ai/invocation-guard.ts';
 import type { ExtractAtomsCostGate } from '../cycle/extract-atoms-cost-gate.ts';
 import type { MaintenanceAuthority } from '../persistence/prepared-maintenance.ts';
 import type { Page } from '../types.ts';
@@ -39,7 +40,13 @@ import {
   type ChronicleDropCounts, type ChronicleJudge, type ChronicleJudgeResult,
 } from './extract-events.ts';
 import { endedInviteProposal, markInviteEvents } from './invite-projection.ts';
-import { RETIRE_REASONS, reserveChronicleSlot } from './ledger.ts';
+import { RETIRE_REASONS, releaseChronicleSlot, reserveChronicleSlot } from './ledger.ts';
+import {
+  BackgroundChatRefusedError,
+  checkBackgroundChatSource,
+  isExplicitBackgroundChatOptOut,
+  withBackgroundChatPreflight,
+} from '../background-chat-policy.ts';
 import { CAMPAIGN_PRICING_POLICY, rowMaxAttempts } from './campaign.ts';
 import { CHRONICLE_RETIRED_BY, pinDepth, publishChronicleGeneration, type ChronicleDepthPin } from './publish.ts';
 import { describeMalformedProposals, diagnoseMalformedProposals, type MalformedProposalDiagnostics } from './proposal-diagnostics.ts';
@@ -87,7 +94,7 @@ function key(row: ChronicleLedgerRow) {
 export async function claimChronicleRow(engine: BrainEngine, row: ChronicleLedgerRow): Promise<ChronicleLedgerRow | null> {
   requireLegacyPart5Sql(engine, 'chronicleStore');
   const [claimed] = await engine.executeRaw<ChronicleLedgerRow>(
-    `UPDATE chronicle_page_state SET next_attempt_at = now() + ($5::int * interval '1 millisecond'),
+    `UPDATE chronicle_page_state SET next_attempt_at = date_trunc('milliseconds', now()) + ($5::int * interval '1 millisecond'),
        attempts = attempts + CASE WHEN campaign_id IS NOT NULL AND state IN ('pending','failed') THEN 1 ELSE 0 END
       WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 AND state=$6
         AND (next_attempt_at IS NULL OR next_attempt_at <= now())
@@ -302,13 +309,38 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
       return done(prior.refused ? 'skipped' : 'failed', reason);
     }
   }
-  if (auto && !invite && !(await reserveChronicleSlot(engine, settings.dailyLimit, { sourceId: row.source_id, pageId: Number(row.page_id), contentHash: row.content_hash }))) {
-    await setNextAttempt(engine, row, null);
-    return { kind: 'deferred', reason: 'daily_limit' };
+  const restoreRefusedClaim = async (reason: BackgroundChatRefusedError['reason'], attempts: number): Promise<ChronicleRowOutcome> => {
+    const prior = campaignAttempt(row) ? row.attempts - 1 : row.attempts;
+    const optedOut = isExplicitBackgroundChatOptOut(reason);
+    const next = optedOut ? (row.state === 'failed' ? now : null) : backoff(prior + 1, now, rowMaxAttempts(row) + 1);
+    await engine.executeRaw(
+      `UPDATE chronicle_page_state SET attempts=$7, next_attempt_at=$8::timestamptz
+        WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4
+          AND attempts=$5 AND next_attempt_at=$6::timestamptz`,
+      [...key(row), attempts, row.next_attempt_at, prior, next?.toISOString() ?? null]);
+    return { kind: 'waiting', reason: optedOut ? 'source_background_chat_off' : reason };
+  };
+  const sourceRef = { sourceId: row.source_id, expectedIncarnation: pin.incarnation };
+  if (!invite) {
+    const bgVerdict = await checkBackgroundChatSource(engine, sourceRef);
+    if (!bgVerdict.permitted) return restoreRefusedClaim(bgVerdict.reason, row.attempts);
+  }
+  let reservationId: number | null = null;
+  if (auto && !invite) {
+    reservationId = await reserveChronicleSlot(engine, settings.dailyLimit, { sourceId: row.source_id, pageId: Number(row.page_id), contentHash: row.content_hash });
+    if (reservationId === null) {
+      await setNextAttempt(engine, row, null);
+      return { kind: 'deferred', reason: 'daily_limit' };
+    }
   }
   const attempts = campaignAttempt(row) ? row.attempts : (await engine.executeRaw<{ attempts: number }>(
-    `UPDATE chronicle_page_state SET attempts=attempts+1 WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4 RETURNING attempts`,
-    [...key(row)]))[0].attempts;
+    `UPDATE chronicle_page_state SET attempts=attempts+1 WHERE source_id=$1 AND page_id=$2 AND content_hash=$3 AND extractor_version=$4
+       AND attempts=$5 AND next_attempt_at=$6::timestamptz RETURNING attempts`,
+    [...key(row), row.attempts, row.next_attempt_at]))[0]?.attempts;
+  if (attempts == null) {
+    if (reservationId !== null) await releaseChronicleSlot(engine, reservationId);
+    return { kind: 'waiting', reason: 'lease_lost' };
+  }
   const maxAttempts = rowMaxAttempts(row);
   // #6199: a campaign row runs under its stamped cap, whatever the settings or gate say now.
   const stampedCap = row.pricing_policy === CAMPAIGN_PRICING_POLICY && row.attempt_cap_usd != null ? Number(row.attempt_cap_usd) : undefined;
@@ -320,16 +352,24 @@ export async function executeChronicleRow(ctx: ChronicleExecContext, row: Chroni
   });
   let result: ChronicleJudgeResult | null = null;
   let thrown: unknown = null;
+  let dispatchedCalls = 0;
   const parent = getCurrentBudgetTracker();
   try {
-    result = await withBudgetTracker(tracker, () => (invite ? Promise.resolve({ events: [invite] }) : judge(judgeCtx.input)));
+    result = await withBudgetTracker(tracker, () => (invite
+      ? Promise.resolve({ events: [invite] })
+      : withAIInvocationMeter(event => { if (event.outcome !== 'refused') dispatchedCalls++; },
+        () => withBackgroundChatPreflight(engine, [sourceRef], () => judge(judgeCtx.input)))));
   } catch (error) {
     if ((error as Error)?.name === 'AbortError') throw error;
     thrown = error ?? new Error('judge failed');
   } finally {
     propagateSpend(parent, tracker);
   }
-  const models = tracker.snapshot().models;
+  const { callsRecorded, models } = tracker.snapshot();
+  if (thrown instanceof BackgroundChatRefusedError && !dispatchedCalls && callsRecorded === 0 && tracker.totalSpent === 0) {
+    if (reservationId !== null) await releaseChronicleSlot(engine, reservationId);
+    return restoreRefusedClaim(thrown.reason, attempts);
+  }
   const unpriced = models.some((m) => m.cost_usd === null && m.calls > 0);
   const spend = { costUsd: unpriced ? null : tracker.totalSpent, unpriced };
   const judged = { judged: !invite, ...spend };

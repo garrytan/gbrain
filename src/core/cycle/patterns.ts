@@ -118,6 +118,7 @@ export interface PatternsPhaseOpts {
  * working.
  */
 import { CYCLE_DEADLINE_RESERVE_MS } from './base-phase.ts';
+import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut } from '../background-chat-policy.ts';
 import { patternsCadenceKey, patternsCadenceSkip, patternsChildReadBudgetBytes, recordPatternsLastRun, sizePatternsRun } from './patterns-plan.ts';
 export { CYCLE_DEADLINE_RESERVE_MS };
 
@@ -178,10 +179,21 @@ export async function runPhasePatterns(
     evidenceKey = source ? `${LAST_EVIDENCE_KEY}.${opts.sourceId ?? 'default'}.${source.incarnation}` : LAST_EVIDENCE_KEY;
     cadenceKey = await patternsCadenceKey(engine, opts.sourceId ?? 'default');
 
-    // Gather reflections within lookback window.
-    reflections = await gatherReflections(engine, config.lookbackDays, config.sourceSlugPrefix, opts.sourceId ?? 'default');
+    const cycleSourceId = opts.sourceId ?? 'default';
     // GBRA-130 A-23: before any gate can skip the pass, so a failed append never waits on new evidence or a paid child.
-    if (!opts.dryRun) retried = await retryPendingAppends(engine, opts, opts.sourceId ?? 'default');
+    if (!opts.dryRun) retried = await retryPendingAppends(engine, opts, cycleSourceId);
+    const bgVerdict = await checkBackgroundChatSource(engine, cycleSourceId);
+    if (!bgVerdict.permitted) {
+      return withAppendRetry(
+        skipped(
+          isExplicitBackgroundChatOptOut(bgVerdict.reason) ? 'source_background_chat_off' : bgVerdict.reason,
+          `source ${cycleSourceId} has background_chat withheld (${bgVerdict.reason})`,
+        ),
+        retried,
+      );
+    }
+    // Gather reflections within lookback window.
+    reflections = await gatherReflections(engine, config.lookbackDays, config.sourceSlugPrefix, cycleSourceId);
   } catch (e) {
     return failed(makeError('InternalError', 'PATTERNS_PHASE_FAIL',
       e instanceof Error ? (e.message || 'patterns phase threw') : String(e)));
@@ -211,7 +223,6 @@ function insufficientOriginsSkip(
 /** One patterns child over one partition of the reflections; `keys` are that partition's evidence watermark and cadence stamp. */
 async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, config: PatternsConfig,
   reflections: ReflectionRef[], keys: { evidence: string; cadence: string }): Promise<PhaseResult> {
-  const start = Date.now();
   let ownedPrivateQueue: { queue: MinionQueue; name: string } | null = null;
   try {
     const resolveOrigin = buildCohortOriginResolver(reflections);
@@ -335,7 +346,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
       ...await patternsChildReadBudgetBytes(engine).then(bytes => bytes ? { read_budget_bytes: bytes } : {}), // #6297: get_page results past it come back summarized
       // #1586: scope every child tool call to the cycle's resolved source so
       // put_page writes land there instead of the hardcoded 'default'.
-      ...(opts.sourceId ? { source_id: opts.sourceId } : {}), ...(maintenance ? { stage_writes: true } : {}), // GBRA-60: managed pages stage, then publish as one batch
+      ...(opts.sourceId ? { source_id: opts.sourceId } : {}), ...(maintenance ? { source_incarnation: maintenance.writer.sourceIncarnation, prompt_sources: [{ sourceId: opts.sourceId ?? 'default', expectedIncarnation: maintenance.writer.sourceIncarnation }], stage_writes: true } : { prompt_sources: [{ sourceId: opts.sourceId ?? 'default' }] }), // GBRA-60: managed pages stage, then publish as one batch
     };
     const submitOpts: Partial<MinionJobInput> = {
       ...(maintenance ? { idempotency_key: `dream:patterns:${digest({ source: maintenance.writer.sourceIncarnation,
@@ -411,8 +422,9 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     }
 
     await recordPatternsLastRun(engine, { duration_ms: Date.now() - submittedAt, reflections: submitted.length, outcome, error_text: errorText }); // #6177: every child, timed out or failed too
-    if (outcome === 'completed') await engine.setConfig(keys.cadence, new Date().toISOString()); // #6297: cadence counts from completed runs
-    if (outcome === 'completed' && submitOpts.idempotency_key) await clearPatternsSourceDeaths(engine, opts.sourceId ?? 'default'); // #6236: only consecutive deaths trip
+    const policySkipped = outcome === 'cancelled' && errorText === 'source_background_chat_off';
+    if (outcome === 'completed' || policySkipped) await engine.setConfig(keys.cadence, new Date().toISOString());
+    if (policySkipped || (outcome === 'completed' && submitOpts.idempotency_key)) await clearPatternsSourceDeaths(engine, opts.sourceId ?? 'default');
 
     if (opts.yieldDuringPhase) {
       try { await opts.yieldDuringPhase(); } catch { /* best-effort */ }
@@ -446,6 +458,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // pattern pages were written — a silent no-op for days.
     if (outcome !== 'completed') {
       if (finalized.length === 0 && appends.length === 0 && appendedUnverified === 0) {
+        if (policySkipped) return skipped('source_background_chat_off', `subagent job ${job.id} withheld: source background_chat is off`);
         return {
           phase: 'patterns',
           status: 'fail',
@@ -505,7 +518,6 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
         );
       }
     }
-    void start;
   }
 }
 

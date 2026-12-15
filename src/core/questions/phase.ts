@@ -25,6 +25,7 @@ import { LAST_PHASE_RUN_KEY } from './receipt.ts';
 import { EST_INPUT_TOKENS, answerTooLongCap, isFullRefresh, refreshPin, resolveMaxOutputTokens, resolveQuestionModel, type QuestionChatFn, type RefreshHooks } from './refresh.ts';
 import { listPins, pinId, type PinRow } from './store.ts';
 import { DEFAULT_BUDGET_USD } from './service.ts';
+import { listPermittedBackgroundChatSources } from '../background-chat-policy.ts';
 
 export interface StandingQuestionsPhaseOpts {
   dryRun: boolean;
@@ -60,11 +61,13 @@ export async function runPhaseStandingQuestions(engine: BrainEngine, opts: Stand
     try { if ((await syncQuestionPage(ctx, pin)) !== 'unchanged') pagesSynced++; }
     catch (e) { process.stderr.write(`[questions] page sync for ${pinId(pin)} failed: ${(e as Error).message}\n`); }
   }
+  const permitted = await listPermittedBackgroundChatSources(engine);
+  const permittedSet = permitted.ok ? new Set(permitted.sourceIds) : new Set<string>();
   const now = Date.now();
   const maxTokens = await resolveMaxOutputTokens(engine);
   const candidates: Array<{ pin: PinRow; rank: number; needsFull: boolean }> = [];
   const tooLong: string[] = [];
-  for (const pin of pins.filter(p => p.state === 'active')) {
+  for (const pin of pins.filter(p => p.state === 'active' && permittedSet.has(p.source_id))) {
     // #7306: an answer that did not fit the output cap fails the same way at that cap; it waits for the cap to be raised.
     const failedCap = answerTooLongCap(pin.last_error);
     if (failedCap !== null && failedCap >= maxTokens) { tooLong.push(pinId(pin)); continue; }

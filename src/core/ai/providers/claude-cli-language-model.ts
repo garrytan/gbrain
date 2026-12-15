@@ -36,6 +36,7 @@
 import { randomUUIDv7 } from 'bun';
 import { spawn, spawnSync } from '../../spawn.ts';
 import { abortableSleep } from '../../retry.ts';
+import { runAIInvocationPreflight } from '../invocation-guard-scope.ts';
 import { mkdirSync } from 'node:fs';
 import {
   claudeCliConfigDir,
@@ -730,6 +731,7 @@ async function runClaudeWithSpawnRetry(
   const delays = [...claudeCliSpawnRetry.delaysMs];
   for (let attempt = 0; ; attempt++) {
     if (signal?.aborted) throw abortError(signal);
+    if (attempt > 0) await runAIInvocationPreflight({ operation: 'claude_cli.spawn', kind: 'chat', model });
     try {
       return await runClaude(systemPrompt, userBlocks, model, signal, maxOutputTokens, attempt > 0);
     } catch (err) {

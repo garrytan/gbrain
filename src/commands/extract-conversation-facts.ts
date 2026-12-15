@@ -109,7 +109,7 @@ import {
   mergeSaveTimeResolutionCounts,
 } from '../core/entities/resolve-on-save.ts';
 import { conversationEntityHints } from '../core/facts/conversation-entity-hints.ts';
-import { extractConversationWindowOrHalves, nonExtractableAuditFact, outcomeSession, regularPageVersionToken, terminalAuditFact, type DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
+import { extractConversationWindowOrHalves, isConversationFactsBgPolicyRefusal, nonExtractableAuditFact, outcomeSession, regularPageVersionToken, resolveConversationFactsBgRef, runWithConversationFactsBgPreflight, terminalAuditFact, type DeclinedWindow } from '../core/facts/conversation-window-extract.ts';
 export { segmentObservationDate } from '../core/facts/conversation-window-extract.ts';
 import { processSegmentedConversationPage, type GrammarPreview } from '../core/facts/conversation-incremental.ts';
 import { countDryRunWholePageWindows, filterCronExcludedPages, mergeNoiseResultCounts, parseIncludeCronFlag, printNoiseSummaryLines, resolveConversationNoisePolicy, shouldReopenNoiseOutcome, skipCronPageByPolicy, type ConversationNoisePolicy } from '../core/facts/conversation-noise-policy.ts';
@@ -266,7 +266,7 @@ export interface ExtractConversationFactsCoreOpts {
   budgetTracker?: BudgetTracker;
   /** Bypass `facts.extraction_enabled=false`. Power-user escape. */
   overrideDisabled?: boolean;
-  skipReceiptPage?: boolean; disableSidecarRead?: boolean; noEmbed?: boolean; deadlineAtMs?: number;
+  skipReceiptPage?: boolean; disableSidecarRead?: boolean; noEmbed?: boolean; deadlineAtMs?: number; backgroundChatGuarded?: boolean;
   lockPageGuard?: (page: Page, revision: string) => boolean;
   /**
    * v0.41.15.0 (D9 wrapper): in-process worker count for the per-page
@@ -673,7 +673,7 @@ interface ExtractCoreState {
    * caller overrides; when undefined the production fail-hard
    * `extractFactsFromTurnWithOutcome` path runs.
    */
-  extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>; noEmbed?: boolean; disableSidecarRead?: boolean;
+  extractor?: (input: ExtractInput) => Promise<ExtractedFact[]>; noEmbed?: boolean; disableSidecarRead?: boolean; backgroundChatGuarded?: boolean; bgSourceRef?: import('../core/background-chat-policy.ts').BackgroundChatSourceRef;
   /**
    * v0.41.15.0 (D11): shared per-(sourceId, slug) checkpoint map mutated
    * in place from processPage callers. Map.set is atomic in JS's single-
@@ -1127,9 +1127,9 @@ export async function runExtractConversationFactsCore(
   signal?: AbortSignal,
 ): Promise<ExtractConversationFactsResult> {
   const sourceId = opts.sourceId;
-  if (!sourceId) {
-    throw new Error('runExtractConversationFactsCore: opts.sourceId is required');
-  }
+  if (!sourceId) throw new Error('runExtractConversationFactsCore: opts.sourceId is required');
+  const bgSourceRef = opts.backgroundChatGuarded ? await resolveConversationFactsBgRef(engine, sourceId) : undefined;
+  if (opts.backgroundChatGuarded && !bgSourceRef) return emptyExtractConversationFactsResult();
   const noisePolicy = await resolveConversationNoisePolicy(engine, opts.includeCron);
   const managed = await managedConversationPublisher(engine, sourceId, { ...opts, excludeCron: (noisePolicy.scrubberMode === 'on' || noisePolicy.explicitIncludeCron) && noisePolicy.cronPolicy.kind !== 'all', ...(noisePolicy.cronPolicy.kind === 'allowlist' ? { allowedCronJobs: noisePolicy.cronPolicy.jobs } : {}) });
 
@@ -1190,7 +1190,7 @@ export async function runExtractConversationFactsCore(
 
   const state: ExtractCoreState = {
     result, engine, sourceId, managed, dryRun, sleepMs, segmentLimit, types, factVisibility, signal,
-    extractor: opts.extractor, noEmbed: opts.noEmbed, disableSidecarRead: opts.disableSidecarRead,
+    extractor: opts.extractor, noEmbed: opts.noEmbed, disableSidecarRead: opts.disableSidecarRead, backgroundChatGuarded: opts.backgroundChatGuarded, bgSourceRef: bgSourceRef ?? undefined,
     cpMap: new Map(), llmFallbackModel, scrubberMode: noisePolicy.scrubberMode, noisePolicy,
   };
 
@@ -1402,7 +1402,7 @@ export async function runExtractConversationFactsCore(
   try {
     if (opts.budgetTracker) {
       // Caller-managed scope — use as-is, no wrap (nested wrap REPLACES tracker per gateway.ts AsyncLocalStorage).
-      try { await body(); } finally { result.spent_usd = Math.max(0, opts.budgetTracker.totalSpent - externalStartSpent); }
+      try { await runWithConversationFactsBgPreflight(engine, bgSourceRef ?? undefined, body); } finally { result.spent_usd = Math.max(0, opts.budgetTracker.totalSpent - externalStartSpent); }
     } else {
       const pricingOverrides = await loadPricingOverrides(engine);
       const tracker = new BudgetTracker({
@@ -1411,14 +1411,13 @@ export async function runExtractConversationFactsCore(
         pricingOverrides,
       });
       ownedTracker = tracker;
-      try {
-        await withBudgetTracker(tracker, body);
-      } finally {
+      try { await withBudgetTracker(tracker, () => runWithConversationFactsBgPreflight(engine, bgSourceRef ?? undefined, body)); } finally {
         result.spent_usd = tracker.totalSpent;
       }
     }
   } catch (err) {
     await flushManagedBatch(state, { afterError: true }); // spent model work still publishes
+    if (isConversationFactsBgPolicyRefusal(err)) return result;
     if (err instanceof BudgetExhausted) {
       Object.assign(result, { budget_exhausted: true, budget_reason: err.reason, budget_model: err.modelId });
       if (err.pricing) result.budget_pricing = err.pricing;

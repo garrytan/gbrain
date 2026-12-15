@@ -473,7 +473,7 @@ const submit_agent: Operation = {
       prompt: p.prompt, max_turns: maxTurns, model: resolvedModel,
       allowed_tools: requestedTools, allowed_slug_prefixes: requestedSlugPrefixes,
       source_id: snapshot.sourceId, __owner_client_id: clientId,
-      __delegation_grant: snapshot,
+      __delegation_grant: snapshot, explicit_interactive: true,
     };
     const authority = await prepareRemoteAgent(ctx, jobData);
     if (ctx.dryRun) {

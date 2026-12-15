@@ -56,6 +56,12 @@ function buildMockEngine(opts: {
 
   const engine = {
     kind: 'pglite',
+    async listActiveSourceConfigs() { return [{ id: 'default', config: {}, archived: false }]; },
+    async readSourceRow(id: string) { return id === 'default' ? { id, local_path: null, config: {}, archived: false } : null; },
+    async readSourceIncarnation(id: string) { return id === 'default' ? { config: {}, incarnation: 'fixture' } : null; },
+    async readPageTrustRows({ ids }: { ids: number[] }) {
+      return ids.map(id => ({ id, source_id: 'default', byId: true }));
+    },
     async listTakes() {
       return opts.takes;
     },

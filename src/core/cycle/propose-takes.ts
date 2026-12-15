@@ -41,6 +41,8 @@ import { observationDateLine, observationDateRule, resolveObservationDate, type 
 import { isConsumerDateGroundingOn } from '../facts/extract.ts';
 import { randomUUID, createHash } from 'node:crypto';
 import { BaseCyclePhase, CYCLE_DEADLINE_RESERVE_MS, type ScopedReadOpts, type BasePhaseOpts } from './base-phase.ts';
+import { withAIInvocationMeter } from '../ai/invocation-guard.ts';
+import { BackgroundChatRefusedError, backgroundChatPermittedSql, checkBackgroundChatSource, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { locateOutsideCode, unclosedCodeFenceStart } from '../fence-scan.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
 import { defaultTimeoutMsFor } from '../minions/handler-timeouts.ts';
@@ -195,6 +197,7 @@ export type ProposeTakesExtractor = (input: {
   pagePath: string;
   pageBody: string;
   existingTakes: Array<{ claim: string; kind: string; holder: string; weight: number }>;
+  onTruncated?: () => void;
   modelHint?: string;
   /**
    * #4494: output cap for the extractor call (default
@@ -313,6 +316,7 @@ async function listCandidatePages(
   limit: number,
   types: string[] | null = null,
 ): Promise<ProposeTakesPageRow[]> {
+  if (Array.isArray(scope.sourceIds) && scope.sourceIds.length === 0) return [];
   const where = [
     'deleted_at IS NULL',
     "type IS DISTINCT FROM 'extract_receipt'",
@@ -323,6 +327,7 @@ async function listCandidatePages(
     "COALESCE(frontmatter->>'extracted_by', '') NOT LIKE 'extract_atoms%'",
     "COALESCE(frontmatter->>'synthesized_by', '') NOT LIKE 'synthesize_concepts%'",
     guestSourceExclusionSql('propose_takes', 'pages'),
+    backgroundChatPermittedSql('pages.source_id'),
   ];
   const params: unknown[] = [];
   if (scope.sourceIds && scope.sourceIds.length > 0) {
@@ -588,6 +593,7 @@ export async function defaultExtractor(
       `[propose_takes] WARN: extractor output truncated at maxTokens=${baseMaxTokens} ` +
       `(${input.pagePath}); retrying once at ${retryMaxTokens}\n`,
     );
+    input.onTruncated?.();
     result = await call(retryMaxTokens);
     if (result.stopReason === 'length') {
       throw new Error(
@@ -784,6 +790,37 @@ export function resolveProposeTakesDeadlineMs(
   const fractioned = Math.floor(remaining * PHASE_DEADLINE_FRACTION_OF_JOB);
   if (fractioned < MIN_PROPOSE_TAKES_BUDGET_MS) return null;
   return Math.min(fractioned, PROPOSE_TAKES_FALLBACK_DEADLINE_MS);
+}
+
+async function guardedProposeExtract(
+  engine: BrainEngine,
+  sourceId: string,
+  extractor: ProposeTakesExtractor,
+  input: Parameters<ProposeTakesExtractor>[0],
+  checkBudget: () => ReturnType<BaseCyclePhase['checkBudget']>,
+  refundBudget: (usd: number, label: string, reason: string) => void,
+): Promise<{ kind: 'ok'; proposals: ProposedTake[] } | { kind: 'withheld' } | { kind: 'budget'; budget: ReturnType<BaseCyclePhase['checkBudget']> }> {
+  const verdict = await checkBackgroundChatSource(engine, sourceId);
+  if (!verdict.permitted) return { kind: 'withheld' };
+  const budget = checkBudget();
+  if (!budget.allowed) return { kind: 'budget', budget };
+  let dispatched = false;
+  const markDispatched = () => { dispatched = true; };
+  try {
+    const proposals = await withAIInvocationMeter(
+      (ev) => { if (ev.outcome !== 'refused') markDispatched(); },
+      () => withBackgroundChatPreflight(engine, [{ sourceId, expectedIncarnation: verdict.incarnation }], () => extractor({ ...input, onTruncated: markDispatched })),
+    );
+    return { kind: 'ok', proposals };
+  } catch (err) {
+    if (err instanceof BackgroundChatRefusedError) {
+      if (!dispatched) {
+        refundBudget(budget.estimatedCostUsd, `propose_takes:${input.pagePath}`, 'source_background_chat_off');
+      }
+      return { kind: 'withheld' };
+    }
+    throw err;
+  }
 }
 
 class ProposeTakesPhase extends BaseCyclePhase {
@@ -1025,39 +1062,23 @@ class ProposeTakesPhase extends BaseCyclePhase {
       }
       result.cache_misses += 1;
 
-      // Budget pre-check before the LLM call. Estimate: ~1500 input tokens + 500 output.
-      const budget = this.checkBudget({
-        modelId,
-        estimatedInputTokens: 1500,
-        maxOutputTokens: 500,
-      });
-      if (!budget.allowed) {
-        result.budget_exhausted = true;
-        result.warnings.push(
-          `budget exhausted at page ${result.pages_scanned}/${pages.length} (cumulative $${budget.cumulativeCostUsd.toFixed(4)} / cap $${budget.budgetUsd.toFixed(2)})`,
-        );
-        break;
-      }
-
-      // Call the extractor. Per-page errors log a warning and continue —
-      // UNLESS they classify as a whole-run condition (#3044): auth/billing
-      // halts on the first hit (a revoked key or exhausted spend limit fails
-      // identically on every remaining page); a bare rate_limit halts only
-      // after RATE_LIMIT_HALT_STREAK consecutive hits (a burst 429 can clear
-      // between pages).
       let proposals: ProposedTake[];
       try {
-        proposals = await extractor({
-          pagePath: page.slug,
-          pageBody: publicBody(body),
-          existingTakes,
-          modelHint: opts.model,
-          // #4494: configurable output caps (see resolution above).
-          maxTokens: extractorMaxTokens,
-          retryMaxTokens: extractorRetryMaxTokens,
-          ...phaseBoundedCallTimeout(callTimeout.value, deadlineMs - (nowMs() - phaseStartMs)),
-          attributionRules, dateGrounding,
-        });
+        const outcome = await guardedProposeExtract(
+          engine, sourceId, extractor,
+          { pagePath: page.slug, pageBody: publicBody(body), existingTakes, modelHint: opts.model,
+            maxTokens: extractorMaxTokens, retryMaxTokens: extractorRetryMaxTokens,
+            ...phaseBoundedCallTimeout(callTimeout.value, deadlineMs - (nowMs() - phaseStartMs)), attributionRules, dateGrounding },
+          () => this.checkBudget({ modelId, estimatedInputTokens: 1500, maxOutputTokens: 500, label: `propose_takes:${page.slug}` }),
+          (usd, label, reason) => this.refundBudget(usd, label, reason),
+        );
+        if (outcome.kind === 'withheld') continue;
+        if (outcome.kind === 'budget') {
+          result.budget_exhausted = true;
+          result.warnings.push(`budget exhausted at page ${result.pages_scanned}/${pages.length} (cumulative $${outcome.budget.cumulativeCostUsd.toFixed(4)} / cap $${outcome.budget.budgetUsd.toFixed(2)})`);
+          break;
+        }
+        proposals = outcome.proposals;
       } catch (err) {
         // GBRA-130: a run-scoped error (abort, lost connection, failed
         // transaction) stops the phase and records nothing. Every failure feeds

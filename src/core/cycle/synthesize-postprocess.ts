@@ -24,6 +24,8 @@ import { storedPageTier } from '../trust/page-write.ts';
 import { emptyQuoteVerifyStats, groundSource, isDreamOwnedPage, resolveVerifyPrior, verifyDreamPage, type GroundedSource } from './synthesize-verify.ts';
 import { attributionChecksEnabled } from './attribution-checks.ts';
 import { resolveGroundingDecide, type GroundingDecide } from './grounding-decide.ts';
+import { checkBackgroundChatSource } from '../background-chat-policy.ts';
+import { runGuardedGrounding } from './synthesize-background-chat.ts';
 import { resolveCycleDate } from './cycle-date.ts';
 import { DEFERRED_READ_LABEL, isPostprocessReadTimeout, pendingOutputsFor, readPostprocessDeferrals, recordPostprocessPass,
   type DeferredRead, type PendingOutput, type PostprocessDeferral } from './synthesize-postprocess-deferral.ts';
@@ -437,7 +439,7 @@ export async function postprocessManagedSynthesis(
           if (prior) stats.preexisting_diffed++;
           const source = grounded?.path === transcript.filePath ? grounded : (grounded = groundSource(transcript.filePath, transcript.content));
           const mechanical = verifyDreamPage(page, [source], { prior, checkedAt: opts.cycleDate, supersession }, stats);
-          const verified = opts.grounding ? await opts.grounding.apply(mechanical, [source], `page:${ref.source_id}:${ref.slug}`, opts.cycleDate) : mechanical;
+          const verified = opts.grounding ? await runGuardedGrounding(engine, ref.source_id, mechanical, () => opts.grounding!.apply(mechanical, [source], `page:${ref.source_id}:${ref.slug}`, opts.cycleDate)) : mechanical;
           if (verified.changed) stats.pages_repaired++;
           page = { ...page, compiled_truth: verified.compiled_truth, timeline: verified.timeline, frontmatter: verified.frontmatter as typeof page.frontmatter };
         }
@@ -597,7 +599,7 @@ export async function finishDeferredPostprocess(engine: BrainEngine,
   const config = await loadConfig(engine);
   const processed = await postprocessManagedSynthesis(engine, authority, [], [], new Map(), [], {
     cycleDate: await resolveCycleDate(engine, { explicitDate: opts.date ?? opts.cycleDate, now: opts.now }), quoteVerify: config.quoteVerify,
-    sinceByTranscript: new Map(), signal: opts.signal, grounding: config.quoteVerify ? await resolveGroundingDecide(engine) : undefined,
+    sinceByTranscript: new Map(), signal: opts.signal, grounding: config.quoteVerify && (await checkBackgroundChatSource(engine, opts.sourceId ?? 'default')).permitted ? await resolveGroundingDecide(engine) : undefined,
     meetingTranscriptsDir: config.meetingTranscriptsDir });
   const written = processed.writtenRefs.map(r => r.slug);
   const resumed = written.length ? { ...result, summary: `${result.summary}; ${written.length} deferred output page(s) postprocessed`,

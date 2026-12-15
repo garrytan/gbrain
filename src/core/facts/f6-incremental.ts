@@ -40,6 +40,7 @@ import { configureGatewayIfUninitialized, isAvailable, withBudgetTracker } from 
 import { BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { extractRawTranscriptPath } from '../conversation-parser/body.ts';
 import { isFactsExtractionEnabled, resolveFactsExtractionModel } from './extract.ts';
+import { checkBackgroundChatSource, isExplicitBackgroundChatOptOut } from '../background-chat-policy.ts';
 import { conversationFactsCostCap } from './conversation-budget.ts';
 import {
   ALLOWED_TYPES,
@@ -285,6 +286,10 @@ async function runIncrementalF6ForSlugs(
     if (skipsGuestNote('facts_backstop', await isGuestSource(engine, sourceId))) {
       return { ran: false, skipped: 'guest_source' };
     }
+    const bgVerdict = await checkBackgroundChatSource(engine, sourceId);
+    if (!bgVerdict.permitted) {
+      return { ran: false, skipped: isExplicitBackgroundChatOptOut(bgVerdict.reason) ? 'source_background_chat_off' : bgVerdict.reason };
+    }
     if (!(await isFactsExtractionEnabled(engine))) {
       return { ran: false, skipped: 'extraction_disabled' };
     }
@@ -356,6 +361,7 @@ async function runIncrementalF6ForSlugs(
             disableSidecarRead,
             noEmbed: opts.noEmbed,
             deadlineAtMs,
+            backgroundChatGuarded: true,
             lockPageGuard: (currentPage, revision) => {
               const expected = opts.expectedRevisions?.get(currentPage.slug);
               if (expected) {

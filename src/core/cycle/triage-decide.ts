@@ -42,6 +42,7 @@
  * decide rows it is written from the S7 decision (pass).
  */
 import type { BrainEngine, DreamVerdict, TriageSegment } from '../engine.ts';
+import { BackgroundChatRefusedError } from '../background-chat-policy.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { extractEntities } from '../enrichment-service.ts';
 import { safeSplitIndex } from '../text-safe.ts';
@@ -403,6 +404,7 @@ export async function resolveTriageDecide(engine: BrainEngine, opts: { decisionM
         d = await decideTranscript(slot, t, deadlineAt, opts.signal);
       } catch (err) {
         throwIfAborted(opts.signal, '[dream] decide triage');
+        if (err instanceof BackgroundChatRefusedError) throw err;
         d = { outcome: null, score: null, windows: [], values: [], reason: err instanceof DecideError ? err.reason : 'provider_error' };
       }
       account(d);
@@ -441,6 +443,7 @@ export async function resolveTriageDecide(engine: BrainEngine, opts: { decisionM
       try {
         d = await decideTranscript(slot, t, Date.now() + decisionMs);
       } catch (err) {
+        if (err instanceof BackgroundChatRefusedError) throw err;
         d = { outcome: null, score: null, windows: [], values: [], reason: err instanceof DecideError ? err.reason : 'provider_error' };
       }
       account(d);

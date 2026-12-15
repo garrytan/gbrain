@@ -66,7 +66,7 @@ export async function runFenceRepairPhase(engine: BrainEngine | null, opts: Fenc
   try {
     const runner = await repairRunner(engine, { apply: !opts.dryRun, logger: { info() {}, warn: console.warn, error: console.error },
       ...(opts.registry ? { registry: opts.registry } : {}) });
-    result = await runner.run('fences', await resolveRepairScope(engine), { deadline: start + timeBudgetMs });
+    result = await runner.run('fences', await resolveRepairScope(engine), { deadline: start + timeBudgetMs, unattended: true });
   } catch (error) {
     if (isUncontainedPhaseError(error, opts.signal)) throw error;
     const rawCode = (error as { code?: unknown } | null)?.code;

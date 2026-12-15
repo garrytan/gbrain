@@ -17,6 +17,8 @@
  * numbers only.
  */
 import type { BrainEngine } from '../engine.ts';
+import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
+import { BackgroundChatRefusedError, withBackgroundChatPreflight } from '../background-chat-policy.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { measuredInputTokens } from '../budget/chat-usage.ts';
 import { estimateChatCallUsd, settleChatCallUsd, type DailyLedger } from '../budget/daily-ledger.ts';
@@ -179,11 +181,13 @@ export interface Tier3Deps {
   now: () => Date;
   /** #6377: re-run the analysis once the classifier judged tails prose (the fences it names may close). */
   reanalyze?: (tailProse: ReadonlySet<string>) => Promise<FenceAnalysis>;
+  engine?: BrainEngine;
+  unattended?: boolean;
 }
 
 export type Tier3Outcome =
   | { ok: true; after: FencePage; spentUsd: number; claim: AttemptClaim; cleared: FenceReason[] }
-  | { ok: false; reason: FenceReason | 'claimed_elsewhere'; spentUsd: number; message: string; gate?: GateLetter; rows?: number[];
+  | { ok: false; reason: FenceReason | 'claimed_elsewhere' | 'source_background_chat_off'; spentUsd: number; message: string; gate?: GateLetter; rows?: number[];
     /** The whole run should stop (the daily ledger refused the call). */
     stop?: boolean; resetsAt?: string; memoHit?: boolean; guidance?: NoPricingGuidance };
 
@@ -257,7 +261,21 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
         await deps.store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
         return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
       }
-      const answer = await callTailClassifier(req, { model: deps.model, timeoutMs: deps.timeoutMs });
+      const runTail = () => callTailClassifier(req, { model: deps.model, timeoutMs: deps.timeoutMs });
+      let answer: Awaited<ReturnType<typeof callTailClassifier>>;
+      try {
+        answer = deps.unattended && deps.engine ? await withBackgroundChatPreflight(deps.engine, [target.sourceId], runTail) : await runTail();
+      } catch (error) {
+        if (isAIInvocationPolicyError(error)) {
+          await deps.ledger.settle(reserved.reservation.id, 0);
+          await deps.store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
+          await deps.store.transient(claim, error instanceof BackgroundChatRefusedError ? 'source_background_chat_off' : 'invocation_refused');
+          if (error instanceof BackgroundChatRefusedError) {
+            return { ok: false, reason: 'source_background_chat_off', spentUsd: spent, message: error.message };
+          }
+        }
+        throw error;
+      }
       const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides, budget).usd;
       const settle = await deps.ledger.settle(reserved.reservation.id, actual);
       spent += settle.settled ? settle.actualUsd : actual;
@@ -323,7 +341,21 @@ export async function runTier3(target: FenceTarget, initial: Extract<FenceAnalys
         await deps.store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
         return transient('ledger_unavailable', 'The spend ledger refused to dispatch the reservation, so no model call was made.');
       }
-      const answer = await callTier3(req, { model: deps.model, timeoutMs: deps.timeoutMs, ...(correction ? { correction: { answer: prior!, gate: correction.gate, rows: correction.rows } } : {}) });
+      const runCall = () => callTier3(req, { model: deps.model, timeoutMs: deps.timeoutMs, ...(correction ? { correction: { answer: prior!, gate: correction.gate, rows: correction.rows } } : {}) });
+      let answer: Awaited<ReturnType<typeof callTier3>>;
+      try {
+        answer = deps.unattended && deps.engine ? await withBackgroundChatPreflight(deps.engine, [target.sourceId], runCall) : await runCall();
+      } catch (error) {
+        if (isAIInvocationPolicyError(error)) {
+          await deps.ledger.settle(reserved.reservation.id, 0);
+          await deps.store.settled(claim).then(r => { if (r.ok) claim = r.claim; });
+          await deps.store.transient(claim, error instanceof BackgroundChatRefusedError ? 'source_background_chat_off' : 'invocation_refused');
+          if (error instanceof BackgroundChatRefusedError) {
+            return { ok: false, reason: 'source_background_chat_off', spentUsd: spent, message: error.message };
+          }
+        }
+        throw error;
+      }
       const measuredIn = measuredInputTokens(answer.result?.usage);
       if (!correction && measuredIn > 0) measuredInputByRequest.set(index, Math.max(measuredInputByRequest.get(index) ?? 0, measuredIn));
       const actual = settleChatCallUsd(deps.model, answer.result?.usage, estimate, deps.overrides, budget).usd;

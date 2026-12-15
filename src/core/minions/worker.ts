@@ -1,4 +1,5 @@
 import { assertNoUnreviewedJobs, authorizeJobExecution, withSubmissionAuthority } from './submission-authority.ts';
+import { cancelBackgroundChatSkip, isBackgroundChatSkippedSubagentResult } from './handlers/subagent-background-chat.ts';
 /**
  * MinionWorker — Concurrent in-process job worker with BullMQ-inspired patterns.
  *
@@ -1518,14 +1519,7 @@ export class MinionWorker extends EventEmitter {
     // process-isolation child wires the exact same DB-backed callbacks.
     const context: MinionJobContext | null = isolated
       ? null
-      : buildJobContext(
-          this.engine,
-          this.queue,
-          job,
-          lockToken,
-          abort.signal,
-          this.shutdownAbort.signal,
-        );
+      : buildJobContext(this.engine, this.queue, job, lockToken, abort.signal, this.shutdownAbort.signal);
 
     let childExecutionStopped = false;
     try {
@@ -1557,12 +1551,16 @@ export class MinionWorker extends EventEmitter {
         // job so chat_usage_log rows carry `phase = 'job:<name>'`.
         : await withEngineScope(this.engine, () => withSubmissionAuthority(authority, () => withChatPhase(`job:${job.name}`, () => runWithJobSpend(this.engine, job, context as MinionJobContext, handler)), abort.signal));
 
-      // The child spawned and ran — the spawn path is healthy again.
       this._consecutiveChildSpawnFailures = 0;
-
       clearInterval(lockTimer);
 
       const stored = result != null ? (typeof result === 'object' ? result as Record<string, unknown> : { value: result }) : undefined;
+      if (isBackgroundChatSkippedSubagentResult(stored)) {
+        await cancelBackgroundChatSkip(this.engine, job.id, lockToken);
+        const execution = this.executions.get(lockToken);
+        if (execution) execution.stopped = true;
+        return;
+      }
       const verdict = jobResultOutcome(stored);
       const completed = verdict.outcome === 'failed'
         ? await this.queue.failJob(job.id, lockToken, verdict.reason!, 'failed', 0, jobOutcomeResult(stored, verdict))

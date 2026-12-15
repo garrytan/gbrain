@@ -76,20 +76,21 @@ import { embeddingModelNotFoundHint, gatewayModelNotFoundHint } from './model-no
 import { fitMatryoshkaPrefix, isEmbeddingZeroNormError, screenAlignedEmbeddings, screenEmbeddings, sendableEmbeddingInputs } from './embedding-guard.ts';
 import { getProviderCapabilities } from './capabilities.ts';
 import { runGuardrails, hasGuardrails, type GuardrailHook } from '../guardrails.ts';
-import { loadConfig } from '../config.ts';
-import type { GBrainConfig } from '../config.ts';
+import { loadConfig, type GBrainConfig } from '../config.ts';
 import { mergedProviderEnv } from './provider-env.ts';
 import { redactProviderKeys } from './key-redact.ts';
 import { applyVoyageOutputDimension, embeddingDimMismatchError } from './voyage-gateway.ts';
 import { reportEmbeddingAuthFailure } from './key-warnings.ts';
 import { buildGatewayConfig, foldNativeBaseUrlsFromFilePlane } from './build-gateway-config.ts';
-import { invokeAI, sdkInvocationUsage, responseInvocationUsage, hasAIInvocationGuard, isAIInvocationPolicyError } from './invocation-guard.ts';
+import { invokeAI, sdkInvocationUsage, responseInvocationUsage, isAIInvocationPolicyError } from './invocation-guard.ts';
+import { hasAIInvocationGuardForKind, runAIInvocationPreflight } from './invocation-guard-scope.ts';
 import { installAICallLogFromEnv } from './call-log.ts';
 import { cachedQueryEmbedding, clearQueryEmbedCache, queryEmbedCacheKey, queryEmbedGeneration, storeQueryEmbedding } from './query-embed-cache.ts';
 import { createGuardedGeneration, chatInvocation } from './guarded-generation.ts';
 installAiSdkWarningWriter();
-const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS);
-const guardedExpansion = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS, 'gateway.expand');
+function hasActiveBudgetTracker(): boolean { return getCurrentBudgetTracker() !== null; }
+const guardedGeneration = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS, 'gateway.generate', hasActiveBudgetTracker);
+const guardedExpansion = createGuardedGeneration(() => DEFAULT_MAX_OUTPUT_TOKENS, 'gateway.expand', hasActiveBudgetTracker);
 
 // ---- Gateway-wide AI-HTTP timeout (v0.42.20.0, #1762/#1775) ----
 //
@@ -1673,7 +1674,7 @@ export async function embed(texts: string[], opts?: EmbedOpts): Promise<Float32A
   // Under a cap or a job's spend guard each provider request is admitted and
   // settled on its own, so split where the SDK would otherwise split one
   // invocation into several requests behind a single hold.
-  const bounded = hasAIInvocationGuard() || __budgetStore.getStore()?.cap !== undefined;
+  const bounded = hasAIInvocationGuardForKind('embedding') || __budgetStore.getStore()?.cap !== undefined;
   const perCall: unknown = bounded && planned.length ? await model.maxEmbeddingsPerCall : undefined;
   const batches = typeof perCall === 'number' && Number.isSafeInteger(perCall) && perCall > 0
     ? planned.flatMap(batch => capBatchItems(batch, perCall)) : planned;
@@ -1785,7 +1786,7 @@ async function embedSubBatch(
   const record = { modelId: servedModel, reservation, requestedModelId, embeddingDims: expectedDims, kind: 'embed' as const };
   try {
     // A guard or a cap admits one attempt per hold, so the SDK's hidden retries are off; an uncapped metered page step makes only the attempts it reserved for.
-    const maxRetries = hasAIInvocationGuard() || capped ? 0 : opts?.maxRetries ?? tracker?.providerRetries;
+    const maxRetries = hasAIInvocationGuardForKind('embedding') || capped ? 0 : opts?.maxRetries ?? tracker?.providerRetries;
     let sent = false;
     const callTransport = () => invokeAI({ operation: 'gateway.embed', kind: 'embedding', model: servedModel,
       maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate }, () => (sent = true, _embedTransport({
@@ -1869,7 +1870,7 @@ export async function embedQuery(
   const dims = opts?.dimensions ?? cfg.embedding_dimensions ?? DEFAULT_EMBEDDING_DIMENSIONS;
   const state = gw();
   const key = queryEmbedCacheKey(recipe.id, modelId, state.cacheTag + (cfg.base_urls?.[recipe.id] ?? ''), dims, input);
-  const cached = hasAIInvocationGuard() ? undefined : cachedQueryEmbedding(key);
+  const cached = hasAIInvocationGuardForKind('embedding') ? undefined : cachedQueryEmbedding(key);
   if (cached) return cached;
   const generation = queryEmbedGeneration();
   const [v] = await embed([input], {
@@ -2744,7 +2745,7 @@ export async function generateOcrText(imageBytes: Buffer, mime: string): Promise
       ],
     });
   } catch (err) {
-    if (isAIInvocationPolicyError(err)) throw err;
+    if (isAIInvocationPolicyError(err)) { tracker?.release(reservation); throw err; }
     recordOcr('gateway.ocr.failed', failedCallUsage(err, {
       inputTokens: estimatedOcrInputTokens,
       outputTokens: OCR_MAX_OUTPUT_TOKENS,
@@ -3435,14 +3436,10 @@ function applyConfiguredChatProviderOptions(
  * intentionally sees ONLY the user/query/tool-input text — never system
  * prompts, assistant/tool messages, full history, tool output, or LLM output.
  */
-async function classifyGatewayGuardrail(input: {
-  hook: GuardrailHook;
-  content: string;
-  metadata?: Record<string, unknown>;
-}): Promise<void> {
-  if (!hasGuardrails()) return;
-  const content = input.content.trim();
+async function classifyGatewayGuardrail(input: { hook: GuardrailHook; content: string; metadata?: Record<string, unknown> }): Promise<void> {
+  const content = hasGuardrails() ? input.content.trim() : '';
   if (!content) return;
+  await runAIInvocationPreflight({ operation: 'guardrail.classify', kind: 'chat', model: typeof input.metadata?.model === 'string' ? input.metadata.model : 'guardrail' });
   try {
     await runGuardrails({ hook: input.hook, content, metadata: input.metadata });
   } catch {

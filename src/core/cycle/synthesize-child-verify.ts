@@ -17,6 +17,7 @@ import { CONVERSATION_PAGE_URI_PREFIX } from './transcript-discovery.ts';
 import { emptyQuoteVerifyStats, groundSource, verifyDreamPage, type QuoteVerifyStats, type VerifiablePage } from './synthesize-verify.ts';
 import { attributionChecksEnabled } from './attribution-checks.ts';
 import { resolveGroundingDecide, type GroundingStats } from './grounding-decide.ts';
+import { runGuardedGrounding } from './synthesize-background-chat.ts';
 
 const GROUNDING_COUNTS = ['pages', 'units', 'pass', 'quarantine', 'insufficient_context', 'margin_hold', 'kept_on_error', 'input_tokens', 'cost_usd'] as const;
 /** The S8 grounding counts one child page added: the phase reports them in its own grounding stats. */
@@ -78,7 +79,7 @@ export async function verifyChildPages(engine: BrainEngine, spec: DreamOutputSpe
         const prior = existing ? { compiled_truth: existing.compiled_truth, timeline: existing.timeline ?? '', frontmatter: existing.frontmatter ?? {} } : null;
         if (prior) stats.preexisting_diffed++;
         const mechanical = verifyDreamPage(page, [source], { prior, checkedAt: spec.cycle_date, supersession }, stats);
-        const verified = grounding ? await grounding.apply(mechanical, [source], `page:${sourceId}:${slug}`, spec.cycle_date) : mechanical;
+        const verified = grounding ? await runGuardedGrounding(engine, sourceId, mechanical, () => grounding.apply(mechanical, [source], `page:${sourceId}:${slug}`, spec.cycle_date)) : mechanical;
         if (verified.changed) stats.pages_repaired++;
         page = { compiled_truth: verified.compiled_truth, timeline: verified.timeline, frontmatter: verified.frontmatter };
       }

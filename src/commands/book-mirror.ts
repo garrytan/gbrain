@@ -478,6 +478,7 @@ export async function runBookMirrorCmd(engine: BrainEngine, args: string[]): Pro
   for (const ch of chapters) {
     const data: SubagentHandlerData = {
       prompt: buildChapterPrompt(ch, chapters.length, bookTitle, flags.author, contextPack),
+      explicit_interactive: true,
       model: flags.model,
       max_turns: flags.maxTurns,
       // CODEX HIGH-1 FIX: read-only tool allowlist. Subagents cannot call
