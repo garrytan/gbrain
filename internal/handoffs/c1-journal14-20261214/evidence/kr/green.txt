@@ -1,0 +1,10 @@
+   Compiling gbrain-store v0.0.0 (/code/garrytan/gbrain/rust/crates/gbrain-store)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.87s
+     Running tests/key_registry.rs (/var/tmp/j14/cargo-target/debug/build/gbrain-store/e26359f13d439bca/out/key_registry-e26359f13d439bca)
+
+running 2 tests
+test the_scan_sees_the_kinds_it_exists_to_tell_apart ... ok
+test no_two_record_kinds_share_a_family_and_sub_tag ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+

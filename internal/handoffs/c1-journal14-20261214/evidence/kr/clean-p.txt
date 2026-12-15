@@ -1,0 +1,2 @@
+     Removed 20806 files, 91.9GiB total
+clean rc=0

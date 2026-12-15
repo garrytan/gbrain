@@ -1,0 +1,28 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.36s
+     Running tests/key_registry.rs (/var/tmp/j14/cargo-target/debug/build/gbrain-store/e26359f13d439bca/out/key_registry-e26359f13d439bca)
+
+running 2 tests
+test no_two_record_kinds_share_a_family_and_sub_tag ... FAILED
+test the_scan_sees_the_kinds_it_exists_to_tell_apart ... FAILED
+
+failures:
+
+---- no_two_record_kinds_share_a_family_and_sub_tag stdout ----
+
+thread 'no_two_record_kinds_share_a_family_and_sub_tag' (2015667) panicked at crates/gbrain-store/tests/key_registry.rs:127:59:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- the_scan_sees_the_kinds_it_exists_to_tell_apart stdout ----
+
+thread 'the_scan_sees_the_kinds_it_exists_to_tell_apart' (2015668) panicked at crates/gbrain-store/tests/key_registry.rs:127:59:
+called `Result::unwrap()` on an `Err` value: Os { code: 2, kind: NotFound, message: "No such file or directory" }
+
+
+failures:
+    no_two_record_kinds_share_a_family_and_sub_tag
+    the_scan_sees_the_kinds_it_exists_to_tell_apart
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p gbrain-store --test key_registry`

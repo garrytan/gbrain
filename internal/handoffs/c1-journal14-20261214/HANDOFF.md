@@ -1,4 +1,11 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k4 and -77 a-c pushed)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j, 10l; 10k k1-k4, -77 a-c and -78 A pushed)
+
+-78 update (ruling -78 A + addendum): `vorflux/c1-journal` is now at `2fee37ea18` (tree 2caf6f7688), one FF commit on
+d8a31de481, no force. -77 a-c ACCEPTED (-78). 2fee37ea18 moves `#[cfg(test)] mod single_snapshot_tests;` from facts.rs:115-116
+to the end-of-file test mods (alphabetical, after replacement_target_snapshot_tests, before
+withdrawal_reader_locale_tests, above `mod tests {`); rust/ +2 / -2. The new facts.rs blob 1f6240fe31 equals part 8's fix
+722d4446f3 and 3014436d18. key_registry red (:200) then green 2 / 0; full store cargo test 3597 / 0. Addon not rebuilt: the
+line moves only under #[cfg(test)]. Gate gkr clean. k5 is next (-78 B; -77 d/e unchanged). See "Step -78 A".
 
 -77 update (ruling -77 a, b, c): `vorflux/c1-journal` is now at `d8a31de481` (tree 8d9f70a263), three FF commits on
 c3ea888b54, one push, no force. dc8a18d041 (a, Variant A) fixes the store-boundaries JOURNAL FINDING: the NUL check moves
@@ -185,9 +192,10 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | e623b892d6 | 10k k3: page block through listSegmentedPages, invalidateWithdrawnPages, new deleteChunksForPages, readWithdrawalDiscovery target_pages | accepted -75 |
 | a0b3f66058 | 10k k3 guard fix: listWithdrawalChunks local-only read, deleteChunksForPages confirming read, rule409 list | accepted -75 |
 | c3ea888b54 | 10k k4: forget through hasLiveFileBackedPage, appendFactForgetReason, listSimilarActiveFacts; purge label skip on Rust | accepted -76 |
-| dc8a18d041 | -77 a (Variant A): NUL check into core (pg_input.rs), journal-limits reader into pages (page_body.rs); doc counts regenerated with --edges | reported (CHECKPOINT after -77) |
-| 3df156da5f | -77 b: formatting only, `cargo fmt -p gbrain-store` on 3 journal-only files | reported (CHECKPOINT after -77) |
-| d8a31de481 | -77 c: persistence-reconcile test pauses readWriteRequest, byte-equal to trunk 31dafce26a, test only | reported (CHECKPOINT after -77) |
+| dc8a18d041 | -77 a (Variant A): NUL check into core (pg_input.rs), journal-limits reader into pages (page_body.rs); doc counts regenerated with --edges | accepted -78 |
+| 3df156da5f | -77 b: formatting only, `cargo fmt -p gbrain-store` on 3 journal-only files | accepted -78 |
+| d8a31de481 | -77 c: persistence-reconcile test pauses readWriteRequest, byte-equal to trunk 31dafce26a, test only | accepted -78 |
+| 2fee37ea18 | -78 A: facts.rs single_snapshot_tests declared with the end-of-file test mods (blob equal to part 8 722d4446f3), key_registry passes | reported (CHECKPOINT -78 A) |
 
 ## Gate
 
@@ -270,6 +278,10 @@ jsonb-pattern and jsonb-params rc 0 (`evidence/g10k-4/`). The full runner's file
 the related list and the per-commit checks, not in "full". The as-run related list also held 10 non-test paths
 (fixtures and helpers from the caller scan); each exits 1 with 0 tests (`g10k-4/related-k4-as-run.txt`); the committed
 `related-k4.txt` drops them.
+-78 gate gkr on 2fee37ea18 (tree 2caf6f7688, addon d8a31de4, status clean; `evidence/gkr/`): full 219 files 3125 pass /
+0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start =
+end = commit tree; targeted 93 files 1653 pass / 5 fail, the same 5 (`gkr/targeted-fails-diff.txt` empty); related
+(`related-sb.txt`, 150 files) 3552 pass / 0 fail; jsonb-pattern and jsonb-params rc 0; head and tree equal at end.
 -77 gate gsb on d8a31de481 (tree 8d9f70a263, addon d8a31de4, status clean; `evidence/gsb/`): full 219 files 3125 pass /
 0 fail / 10 skip / 1 todo, NONZERO [], guards 624 / 0, every check rc 0, overall rc=0, "receipt: clean", tree start =
 end = commit tree; targeted 93 files 1653 pass / 5 fail, the same 5 (`gsb/targeted-fails.txt`, equal to
@@ -1411,7 +1423,7 @@ c1-journal-put-pages 11 / 0 (10 equal) (`sbfix/step/`). `cargo test -p gbrain-st
 fail / 24 ignored, 279 binaries (`sbfix/step-cargo-test-nff.txt`); the one failure is the pre-existing key_registry
 JOURNAL FINDING below, which fails the same on c3ea888b54 (`sbfix/key-registry-c3ea888b54.txt`).
 
-JOURNAL FINDING (key_registry; pre-existing, not caused by -77 a-c; fix asked in the -77 CHECKPOINT): `cargo test -p
+JOURNAL FINDING (key_registry; FIXED by 2fee37ea18, -78 A; pre-existing, not caused by -77 a-c): `cargo test -p
 gbrain-store --test key_registry` fails `the_scan_sees_the_kinds_it_exists_to_tell_apart` at tests/key_registry.rs:200
 ("the scan found no declaration of keys::FACT 0x12"). registry() scans only the text before the first
 `#[cfg(test)]\nmod `. Journal commit cb7f780e47 (Dec 12) added `#[cfg(test)] mod single_snapshot_tests;` at
@@ -1423,7 +1435,36 @@ the end of facts.rs (a rust/ edit; needs a ruling).
 Different-family review list (-77 a; Gemini carbon + neon + Astra): rust/crates/gbrain-store/src/config.rs, links.rs,
 page_body.rs, pg_input.rs and write_misc.rs (dc8a18d041), plus docs/designs/RUST_STORE_CRATE_BOUNDARIES.md.
 
+## Step -78 A (key_registry)
+
+| Commit | Red | Green | rust/ +/- | Evidence |
+|---|---|---|---|---|
+| 2fee37ea18 | key_registry on d8a31de481: 1 / 1, panics at tests/key_registry.rs:200 "the scan found no declaration of keys::FACT 0x12" (`kr/red.txt`) | 2 / 0 (`kr/green.txt`); store cargo test --no-fail-fast 3597 pass / 0 fail / 24 ignored, 279 binaries (`kr/cargo-nff.txt`); cargo fmt --check rc 0; rust-engine-store-boundaries 281 / 0 | +2 / -2 | `kr/` |
+
+Placement: the same two-line form as part 8 722d4446f3, in its alphabetical slot among journal's end-of-file test mods;
+journal has every neighbour mod 3014436d18 has. facts.rs blob 1f6240fe31 = 722d4446f3 = 3014436d18.
+Addon not rebuilt: with the `#[cfg(test)]\nmod single_snapshot_tests;` pair removed, facts.rs hashes the same at
+d8a31de481 and 2fee37ea18, and facts.rs is the only file changed (`kr/addon-skip-proof.txt`); the addon stays
+gbrain_engine.d8a31de4.node.
+Scratch merge-tree (`git merge-tree --write-tree --name-only 2fee37ea18 3014436d18`, `kr/merge-tree.txt`,
+`kr/merge-tree-facts.txt`): merged tree a111369349; facts.rs not in the conflict list; merged facts.rs blob 1f6240fe31;
+`grep -c 'mod single_snapshot_tests;'` = 1 (:2727-2728). The 25 conflicts are the same list as without A
+(`kr/merge-tree-noA.txt`); without A the merge already took 3014436d18's placement, so A changes no merge outcome.
+Red note: the first red run used a stale key_registry binary from the removed wt-c3 worktree in the shared
+CARGO_TARGET_DIR (NotFound at :127, `kr/red-stale-wtc3-binary.txt`); after `cargo clean -p gbrain-store` the red run
+fails at :200 as expected.
+
+SHARED FINDING (-78): carry and part 8 carry the same facts.rs test-mod line; at the merge take journal's placement (end of
+file). Carry 34ff9e20dd (FF on bbd84298c9) has it at facts.rs:116-117, part 8 head 7cae05f87a at :115-116. part 8 fixed
+it in 722d4446f3 (in base 3014436d18); journal A matches that placement; carry keeps the mid-file line until it merges the
+base.
+
 ## Losses
+
+- -78 A: the first red run read a stale test binary. The shared CARGO_TARGET_DIR held a key_registry build from the
+  removed wt-c3 worktree (its CARGO_MANIFEST_DIR baked in), and cargo treated it as fresh. Fixed with `cargo clean -p
+  gbrain-store`. Lesson: one CARGO_TARGET_DIR per worktree, or `cargo clean -p` after switching trees (the carry lane hit
+  the same trap with part 8's build).
 
 - 10k k4: four k4 mutants survived the first run (see "Step 10k (k4)"); three cases were added and the rerun kills them.
   The first gk4 related list carried 10 non-test paths from the caller scan; they ran no tests and are dropped.
@@ -1510,8 +1551,8 @@ page_body.rs, pg_input.rs and write_misc.rs (dc8a18d041), plus docs/designs/RUST
   - dc8a18d041 doc lines (RUST_STORE_CRATE_BOUNDARIES.md): doc lines conflict with carry/part 8/trunk/master; regenerate from the merged tree with --edges, never hand-merge.
   - d8a31de481: master journal.ts:250 still uses executeRaw, so at the master merge the test keeps the journal/trunk form
     (test/persistence-reconcile.test.ts wraps readWriteRequest).
-  - key_registry (if the fix is ruled): carry and part 8 keep the base facts.rs:115/116 line, so moving it to the end of
-    facts.rs should merge clean; check the scan in the merged-tree run.
+  - key_registry (-78 A, 2fee37ea18): facts.rs equals 3014436d18 (722d4446f3); carry and part 8 carry the same facts.rs
+    test-mod line; at the merge take journal's placement (end of file).
 
 - -75 MERGE NOTES:
   - confirming-reads.ts holds the listWithdrawalChunks, deleteChunksForPages, hasLiveFileBackedPage and
@@ -1549,7 +1590,7 @@ page_body.rs, pg_input.rs and write_misc.rs (dc8a18d041), plus docs/designs/RUST
   terminated with signal 7 [Bus error]". rust/target was 80G. Removed: `cargo clean --profile dev` in rust/ (78.9GiB,
   twice; the first cargo test refilled it) and `git worktree prune`. After: /code 15G used / 79G free
   (`df-after-clean.txt`). The store tests (279 binaries) need about 92G, so cargo test runs with
-  `CARGO_TARGET_DIR=/var/tmp/j14/cargo-target` on the root fs (delete it when no longer needed). No cited evidence and
+  `CARGO_TARGET_DIR=/var/tmp/j14/cargo-target` on the root fs; deleted after the -78 A cargo test (/ 159G -> 67G used). No cited evidence and
   no runner was deleted; the bun cache was kept.
 - Runners (-77): gate.sh and run1a.sh take `ADDON=` (default d938fc48), run1a.sh takes `TMO=`; related-sb.txt is the
   gsb related list.

@@ -1,0 +1,4 @@
+(first "red rc=101" line = stale wt-c3 binary, red-stale-wtc3-binary.txt; second = after cargo clean -p gbrain-store, red.txt)
+red head d8a31de481573b309a528e186c2e15a494ff4b0d tree 8d9f70a263f77de553b6a61183c759650ffb10cd status=[]
+red rc=101
+red rc=101

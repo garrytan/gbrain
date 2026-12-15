@@ -1,0 +1,12 @@
+== merged tree a111369349aa9f183cc1ebc83e70b5decc574c79
+facts.rs in conflict list: 0
+merged facts.rs blob 1f6240fe31332b34e4207760fca35031cf526174
+3014436d18 facts.rs blob 1f6240fe31332b34e4207760fca35031cf526174
+journal-with-A facts.rs blob 1f6240fe31332b34e4207760fca35031cf526174
+grep -c 'mod single_snapshot_tests;' merged: 1
+2727-#[cfg(test)]
+2728:mod single_snapshot_tests;
+conflicts with A: 25
+== without A: d8a31de481 vs 3014436d18
+conflicts without A: 25; facts.rs lines: 0
+noA merged single_snapshot count: 1
