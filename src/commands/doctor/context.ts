@@ -56,6 +56,8 @@ export interface DoctorEntry {
    * running, and the ops report stays complete.
    */
   opsPglite?: 'not_applicable';
+  /** When false, the entry produces no checks for this run and is skipped before expired-budget unknowns or last-known tracking. */
+  appliesTo?(ctx: DoctorContext): boolean;
   run(ctx: DoctorContext): Promise<Check[] | typeof STOP_DOCTOR>;
 }
 
