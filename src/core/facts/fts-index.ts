@@ -23,9 +23,11 @@ const OLD = 'idx_facts_fts_old';
 
 export type FactsFtsSwapStep = 'built' | 'renamed';
 
+const isPostgres = (engine: BrainEngine): boolean => engine.kind === 'postgres';
+
 async function indexState(engine: BrainEngine, name: string, lang: string): Promise<'missing' | 'current' | 'stale' | 'invalid' | 'building'> {
   const [row] = await engine.executeRaw<{ valid: boolean; def: string; building?: boolean }>(
-    engine.kind === 'postgres'
+    isPostgres(engine)
       ? `SELECT i.indisvalid AS valid, pg_get_indexdef(i.indexrelid) AS def,
            EXISTS (SELECT 1 FROM pg_stat_progress_create_index p
                    WHERE p.relid = i.indrelid AND p.index_relid IN (i.indexrelid, 0)) AS building
@@ -41,7 +43,7 @@ async function indexState(engine: BrainEngine, name: string, lang: string): Prom
 }
 
 async function dropIndex(engine: BrainEngine, version: number, name: string): Promise<void> {
-  await engine.runMigration(version, engine.kind === 'postgres' ? `DROP INDEX CONCURRENTLY IF EXISTS ${name}` : `DROP INDEX IF EXISTS ${name}`);
+  await engine.runMigration(version, isPostgres(engine) ? `DROP INDEX CONCURRENTLY IF EXISTS ${name}` : `DROP INDEX IF EXISTS ${name}`);
 }
 
 /** Leaves a valid `idx_facts_fts` under `lang`; `swapped` when it built and swapped in a new one. */
@@ -59,7 +61,7 @@ export async function ensureFactsFtsIndex(
     await dropIndex(engine, version, OLD);
     return 'present';
   }
-  if (nextState === 'stale' || (nextState === 'invalid' && engine.kind !== 'postgres')) await dropIndex(engine, version, NEXT);
+  if (nextState === 'stale' || (nextState === 'invalid' && !isPostgres(engine))) await dropIndex(engine, version, NEXT);
   const built = await buildIndexOnline(engine, version, { name: NEXT, table: 'facts', sql: factsFtsIndexSql(NEXT, lang) }, { notice: opts.notice, reportBuilding: true });
   if (built === 'building') throw new Error(`${NEXT} is being built by another session; rerun once it finishes`);
   await opts.onStep?.('built');
