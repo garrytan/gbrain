@@ -15,6 +15,7 @@ import { configDir } from '../config.ts';
 import { bunSpawn } from '../spawn.ts';
 import { claudeUserMcpConfigPath, codexConfigPath } from '../bootstrap/host-specs.ts';
 import { renderAgentLauncher } from '../agent-install/launcher.ts';
+import { stableGbrainExecPath } from '../../cli/bun-global-bytecode-paths.ts';
 import { assertNoSymlinks, confinedPath, sha256 } from '../agent-install/state.ts';
 import { isValidName, shellQuote, validateToken } from '../mcp-registration.ts';
 import { dropCachedToken, readCachedToken, tokenCacheKey, writeCachedToken } from '../remote-token-cache.ts';
@@ -100,7 +101,7 @@ export function renderHeadersHelperLauncher(p: {
   const nameFlag = p.name === 'gbrain' ? '' : ` --name ${shellQuote(p.name)}`;
   return renderAgentLauncher({
     root: p.storeRoot,
-    bunPath: process.execPath,
+    bunPath: stableGbrainExecPath(process.execPath),
     cliPath: p.sourceCli.includes('$bunfs') ? undefined : p.sourceCli,
     mode: 'thin-client',
     dependencies: !p.sourceCli.includes('$bunfs') && existsSync(join(p.sourceTree, 'bun.lock')) && existsSync(join(p.sourceTree, 'node_modules'))

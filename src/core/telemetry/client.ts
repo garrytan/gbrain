@@ -449,6 +449,7 @@ export function deploymentOf(cfg: GBrainConfig | null, transport: Transport = 'n
 
 function installMethod(): string {
   const exec = process.execPath ?? '';
+  if (exec.replace(/\\/g, '/').includes('/install/global/node_modules/')) return 'bun_global';
   if (!/[/\\](bun|node)(\.exe)?$/.test(exec)) return 'release_binary';
   const entry = (process.argv[1] ?? '').replace(/\\/g, '/');
   if (entry.includes('/install/global/node_modules/')) return 'bun_global';

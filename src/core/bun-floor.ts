@@ -24,6 +24,7 @@ import { execFileSync } from './spawn.ts';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { VERSION } from '../version.ts';
+import { isBunRuntimeExec } from '../cli/bun-global-bytecode-paths.ts';
 import { BUN_VERSION_RE, bunVersionMeets, compareBunVersions } from './runtime-version.ts';
 import { gitChildEnv } from './git-env.ts';
 
@@ -160,7 +161,7 @@ export function readHostBun(): HostBun | null {
   const pathVersion = pathBin ? bunVersionAt(pathBin) : null;
   if (!pathBin || !pathVersion) return null;
   const onPath: HostBun = { label: 'bun on PATH', path: pathBin, version: pathVersion };
-  if (typeof Bun === 'undefined' || process.execPath === pathBin) return onPath;
+  if (typeof Bun === 'undefined' || process.execPath === pathBin || !isBunRuntimeExec(process.execPath)) return onPath;
   const execVersion = bunVersionAt(process.execPath) ?? Bun.version;
   if (!BUN_VERSION_RE.test(execVersion)) return onPath;
   const running: HostBun = { label: 'the running Bun', path: process.execPath, version: execVersion };

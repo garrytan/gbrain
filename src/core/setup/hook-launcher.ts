@@ -30,6 +30,7 @@ import { basename, dirname, isAbsolute, join, win32 } from 'node:path';
 import { configDir } from '../config.ts';
 import { isScriptRuntime } from '../cli-preflight.ts';
 import { msysToNativePath } from '../path-confine.ts';
+import { isBunGlobalBytecodeBinary, resolveHostBunExecutable } from '../../cli/bun-global-bytecode-paths.ts';
 
 export const HOOK_LAUNCHER_NAME = 'gbrain-hook';
 export const HOOK_LAUNCHER_DIR = 'hook-launcher';
@@ -77,10 +78,13 @@ const sameFile = (a: string, b: string) => { try { return realpathSync(a) === re
  * a per-version directory that a Bun upgrade deletes, while the PATH entry survives it.
  */
 export function launcherRuntimeDir(searchPath?: string): string | null {
-  if (!isScriptRuntime() || typeof Bun === 'undefined') return null;
+  if (typeof Bun === 'undefined') return null;
+  const bunGlobalCompiled = !isScriptRuntime() && isBunGlobalBytecodeBinary(process.execPath);
+  if (!isScriptRuntime() && !bunGlobalCompiled) return null;
   const self = /^bun(\.exe)?$/i.test(basename(process.execPath)) ? process.execPath : null;
   const onPath = Bun.which('bun', searchPath === undefined ? undefined : { PATH: searchPath });
-  const bun = onPath && isAbsolute(onPath) && (self === null || sameFile(onPath, self)) ? onPath : self;
+  const fallback = bunGlobalCompiled ? resolveHostBunExecutable(process.execPath, { whichBun: onPath }) : self;
+  const bun = onPath && isAbsolute(onPath) && (self === null || sameFile(onPath, self)) ? onPath : fallback;
   return bun ? hookShellPath(dirname(bun)) : null;
 }
 

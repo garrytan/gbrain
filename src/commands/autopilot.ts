@@ -23,6 +23,7 @@ import { exitCliError } from '../cli/cli-error.ts';
 import { autopilotNoRepoRefusal, autopilotPgliteRefusal } from './autopilot-refusals.ts';
 import { readGlobalMaintenanceVerdict } from '../core/minions/global-maintenance-stall.ts';
 import { readAutopilotStatusHeartbeat } from '../core/autopilot-heartbeat.ts';
+import { bunRuntimeBinDir } from '../cli/bun-global-bytecode-paths.ts';
 import { detectExecutionEnvironment } from '../core/execution-env.ts';
 import { join, dirname, isAbsolute, resolve as resolvePath } from 'path';
 import { execSync } from '../core/spawn.ts';
@@ -834,7 +835,7 @@ export function writeWrapperScript(repoPath: string, target: InstallTarget, job:
   // dirname('') === '.', so guard the degenerate/empty case — otherwise a missing
   // execPath would prepend '.' (cwd) onto a cron PATH. Empty prefix falls back to
   // the #3305 behavior exactly.
-  const runtimeDir = dirname(process.execPath || '');
+  const runtimeDir = bunRuntimeBinDir(process.execPath || '');
   const runtimePathPrefix = runtimeDir && runtimeDir !== '.'
     ? `'${runtimeDir.replace(/'/g, "'\\''")}':`
     : '';

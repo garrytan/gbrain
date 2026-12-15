@@ -9,6 +9,7 @@ import { claudeUserMcpConfigPath, codexConfigPath, opencodeGlobalConfigPath, ope
 import { writeCodexHttpServerBlock, removeCodexHttpServerBlock, codexToolPolicy, codexToolsOutsideBlock } from '../bootstrap/codex-toml.ts';
 import { writeOpencodeMcpEntry, removeOpencodeMcpEntry, parseOpencodeConfig } from '../bootstrap/opencode-json.ts';
 import { renderAgentLauncher } from '../agent-install/launcher.ts';
+import { stableGbrainExecPath } from '../../cli/bun-global-bytecode-paths.ts';
 import { isValidName, shellQuote } from '../mcp-registration.ts';
 import { GBRAIN_MCP_INSTRUCTIONS } from '../../mcp/instructions.ts';
 import { harnessAdapter } from './registry.ts';
@@ -1025,7 +1026,7 @@ function renderThinClientFiles(p: {
   const instructionsHead = `${p.brainFirst === 'declined' ? '' : renderBrainFirstSnippet(p.opts.harness, { kind: 'cli', launcher }, 're-run gbrain connect with --no-instructions')}${skillsIndex}`;
   return [
     { path: '.gbrain/config.json', text: `${JSON.stringify(p.config, null, 2)}\n`, mode: 0o600 },
-    { path: 'bin/gbrain', text: renderAgentLauncher({ root: p.root, bunPath: process.execPath, cliPath: p.sourceCli.includes('$bunfs') ? undefined : p.sourceCli, mode: 'thin-client',
+    { path: 'bin/gbrain', text: renderAgentLauncher({ root: p.root, bunPath: stableGbrainExecPath(process.execPath), cliPath: p.sourceCli.includes('$bunfs') ? undefined : p.sourceCli, mode: 'thin-client',
       dependencies: !p.sourceCli.includes('$bunfs') && existsSync(join(p.sourceTree, 'bun.lock')) && existsSync(join(p.sourceTree, 'node_modules')) ? p.sourceTree : undefined,
       repairHint: `Reinstall GBrain in this environment, then repeat: gbrain connect ${shellQuote(p.c.mcp_url)} --harness ${shellQuote(p.opts.harness)} --credentials-file <private-handoff-file> --root ${shellQuote(p.root)} --install` }), mode: 0o700 },
     { path: 'GBRAIN-INSTRUCTIONS.md', text: `${instructionsHead ? `${instructionsHead}\n` : ''}${GBRAIN_MCP_INSTRUCTIONS}\n\nRun commands with the absolute launcher: ${launcher}\nThis is a hosted connection. The host grant controls sources and permissions.\n`, mode: 0o600 },

@@ -22,6 +22,7 @@
  */
 import { chmodSync, existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { bunRuntimeBinDir } from '../cli/bun-global-bytecode-paths.ts';
 import { gbrainPath, isThinClient, loadConfig } from '../core/config.ts';
 import { resolveAutopilotJob } from '../core/autopilot-paths.ts';
 import { detectExecutionEnvironment, type ExecutionEnvironment } from '../core/execution-env.ts';
@@ -172,7 +173,7 @@ export interface ScheduleEnv {
 }
 
 export function defaultScheduleEnv(): ScheduleEnv {
-  const runtimeDir = dirname(process.execPath || '');
+  const runtimeDir = bunRuntimeBinDir(process.execPath || '');
   return {
     platform: process.platform,
     executionEnv: detectExecutionEnvironment(),

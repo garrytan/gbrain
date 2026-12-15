@@ -11,7 +11,7 @@ export const RELAY_V2_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
   ["src/commands/relay-v2-worker.ts", "c7fc57ebf73589bf8c40177b5285174c77ec6fbb7df4b0b38c858d5b94717a8a"],
   ["src/commands/relay-v2.ts", "1a66935cbd9019f18f1aed50a27e37876858228583cd1e00bf3bae5ce712ff01"],
   ["src/commands/relay.ts", "11c8e17bead49ea94e3c46135e43202ad95f495254b56726f9325dd82822e1c1"],
-  ["src/core/env-trust.ts", "8e18a59a53a042809d2ac0ba81310e8c18d6dc9f1953913b2d07b3e808d4a1dc"],
+  ["src/core/env-trust.ts", "2a9b1fbed32a89034144aadd9b80fc965486ef152bddda763e07436d864a94b8"],
   ["src/core/fs-durable.ts", "3cf97c7e94c85053a3430345be0976219b30a4b52e63bc89a0d8b4e97e763c9d"],
   ["src/core/net-guard.ts", "fd1f850eff26b149add042910f7137f98e9db86110ed48b618fe386c4efd0aad"],
   ["src/core/page-size-policy.ts", "a54d6d5ad613bb0a93fa038ccdc2e484f5fffa311f6e5ef3b70cb61301f4638d"],

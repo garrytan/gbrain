@@ -466,6 +466,7 @@ describe('#7619 split rules', () => {
       'src/relay-session/handoff-git.ts': 'git child argv',
       'src/relay-session/handoff-stage.ts': 'git child argv',
       'src/commands/upgrade.ts': 'bun child argv (--backend=copyfile)',
+      'src/cli/bun-global-bytecode.ts': 'bun child argv (--config=/dev/null)',
       'src/cli/edit-file-args.ts': 'op command preprocessor for edit_page (--edits-file=/--section-file= parsed before parseOpArgs)',
     };
     const READER = [/['"`]--[a-z0-9-]+=/, /(?:startsWith|indexOf|===)\(?\s*`\$\{\w+\}=`/, /startsWith\(\w+ \+ '='\)/];

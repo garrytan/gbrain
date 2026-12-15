@@ -23,6 +23,7 @@
 import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { resolveGbrainBin } from '../gbrain-bin.ts';
+import { stableGbrainExecPath } from '../../cli/bun-global-bytecode-paths.ts';
 import { addPermissionsAllowEntry, removePermissionsAllowEntry } from '../bootstrap/hooks.ts';
 import { claudeUserSettingsPath } from '../bootstrap/host-specs.ts';
 import { spawnSync } from '../spawn.ts';
@@ -58,7 +59,7 @@ export function skillsRefreshCommand(harness: string): string {
 
 /** The absolute gbrain an index should name when no --gbrain-bin is given: this compiled binary, else the one on PATH. */
 export function indexLauncher(): string | null {
-  if (basename(process.execPath).startsWith('gbrain')) return process.execPath;
+  if (basename(process.execPath).startsWith('gbrain')) return stableGbrainExecPath(process.execPath);
   return resolveGbrainBin();
 }
 

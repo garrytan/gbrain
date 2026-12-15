@@ -18,6 +18,7 @@ import { parseGlobalFlags } from './core/cli-options.ts';
 import { runCliPreflight } from './core/cli-preflight.ts';
 import { printHelp } from './cli/top-help.ts';
 import { withLocalScope } from './core/engine-scope-store.ts';
+import { bunGlobalPackageRootFromCliEntry, isBunGlobalBytecodeBinary } from './cli/bun-global-bytecode-paths.ts';
 
 /**
  * The fast path main() would take for `argv`, or null when the dispatcher must
@@ -79,6 +80,10 @@ if (import.meta.main && process.env.GBRAIN_INTERNAL_IMAGE_DECODE === '1') {
         process.exit(1);
       },
     );
+} else if (import.meta.main && process.env.GBRAIN_INTERNAL_BYTECODE_BUILD === '1') {
+  void import('./cli/bun-global-bytecode.ts')
+    .then((m) => m.runBunGlobalBytecodeBuildFromEnv())
+    .then((code) => process.exit(code), () => process.exit(0));
 } else if (import.meta.main) {
   exitOnUnsupportedBun(process.argv[2], VERSION);
   // v0.41.6.0 D5: cleanup registry + signal handlers for SIGTERM/SIGHUP/SIGPIPE/
@@ -93,13 +98,23 @@ if (import.meta.main && process.env.GBRAIN_INTERNAL_IMAGE_DECODE === '1') {
   // #4383: CLI_ONLY payloads (console.log / bare process.stdout.write) get
   // delivery-exact serialized writes; `serve` keeps native streaming stdout.
   if (shouldForceExitAfterMain()) installStdoutPipeDelivery(agentJsonGuardMode(process.argv.slice(2)));
-  const fastPath = cliFastPath(process.argv.slice(2));
-  if (fastPath) {
-    withLocalScope(() => runFastPath(fastPath)).then(
-      () => flushThenExit(currentExitCode()),
-      async (e) => (await import('./cli/main.ts')).exitOnFatalCliError(e),
-    );
-  } else {
-    void withLocalScope(() => import('./cli/main.ts').then((m) => m.runCli()));
-  }
+  const dispatchCli = async (): Promise<void> => {
+    if (process.env.GBRAIN_NO_BYTECODE === '1' && isBunGlobalBytecodeBinary()) {
+      const code = (await import('./cli/bun-global-bytecode.ts')).maybePassThroughNoBytecode();
+      if (code !== null) process.exit(code);
+    }
+    if (bunGlobalPackageRootFromCliEntry(process.argv[1]) !== null) {
+      (await import('./cli/bun-global-bytecode.ts')).maybeScheduleBunGlobalBytecode();
+    }
+    const fastPath = cliFastPath(process.argv.slice(2));
+    if (fastPath) {
+      await withLocalScope(() => runFastPath(fastPath)).then(
+        () => flushThenExit(currentExitCode()),
+        async (e) => (await import('./cli/main.ts')).exitOnFatalCliError(e),
+      );
+    } else {
+      await withLocalScope(() => import('./cli/main.ts').then((m) => m.runCli()));
+    }
+  };
+  void dispatchCli();
 }

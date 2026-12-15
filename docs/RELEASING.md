@@ -670,7 +670,14 @@ with it. `bun scripts/check-bytecode-parity.ts`, a step in the Test workflow's
 verify job, builds the release compile line for the host with and without the
 two flags and requires the same stdout, stderr and exit code from a fixed set
 of commands on a temporary PGLite brain; only clock, ids and timings are
-masked. Installs through `bun install -g` run the source and are unaffected.
+masked. On POSIX `bun install -g` installs, the first source-mode CLI run
+schedules a detached background build (`src/cli/bun-global-bytecode.ts`) that
+compiles `src/cli.ts` and the skill-resolver hook worker with `--bytecode`
+ESM + `autoloadBunfig: false`, verifies the binary, and atomically points the
+global `bin/gbrain` symlink at `<pkg>/.gbrain-bytecode/gbrain`. Set
+`GBRAIN_NO_BYTECODE=1` to bypass compiled bytecode and run `src/cli.ts`
+directly; any build, disk, codesign, or smoke failure falls back to
+`src/cli.ts`. `bun link`, `bun src/cli.ts`, and Windows remain source-mode.
 
 ### Offline ML-DSA-65 release signing & key-pinning runbook
 

@@ -29,6 +29,7 @@ import {
 } from '../core/bun-floor.ts';
 import { askBunForBinDir, bunShimDir, moveAsideOrphanedShim, shimLinked } from './upgrade-windows-shim.ts';
 import { printAlphaBinaryFailure, printStableBinaryFailure } from './upgrade-binary-hints.ts';
+import { isBunVirtualEntry, resolveHostBunExecutable } from '../cli/bun-global-bytecode-paths.ts';
 export { binaryKeyRecoveryHint } from './upgrade-binary-hints.ts';
 
 const GBRAIN_GITHUB_REPO = 'garrytan/gbrain';
@@ -480,7 +481,9 @@ function installedGbrain(method: string): [string, ...string[]] {
   if (method === 'binary') return [process.execPath && existsSync(process.execPath) ? process.execPath : 'gbrain'];
   const root = method === 'bun' ? join(resolveBunGlobalRoot(), 'node_modules', 'gbrain') : method === 'bun-link' ? detectBunLink()?.repoRoot : undefined;
   const entry = root ? join(root, 'src', 'cli.ts') : undefined;
-  return entry && existsSync(entry) ? [process.execPath, entry] : ['gbrain'];
+  if (!entry || !existsSync(entry)) return ['gbrain'];
+  const bunBin = resolveHostBunExecutable(process.execPath);
+  return bunBin ? [bunBin, entry] : ['gbrain'];
 }
 
 /**
@@ -1425,10 +1428,11 @@ export function detectBunLink(): { repoRoot: string } | null {
 function classifyBunInstall(): 'canonical' | 'suspect' {
   try {
     const argv1 = process.argv[1];
-    if (!argv1) return 'suspect';
+    const startPath = argv1 && !isBunVirtualEntry(argv1) ? argv1 : process.execPath;
+    if (!startPath) return 'suspect';
 
-    // Walk up from argv1 looking for the package.json that owns this install.
-    let dir = dirname(realpathSync(argv1));
+    // Walk up from argv1 (or execPath for a bun-global compiled binary) looking for the package.json that owns this install.
+    let dir = dirname(realpathSync(startPath));
     for (let i = 0; i < 6; i++) {
       const pkgPath = join(dir, 'package.json');
       if (existsSync(pkgPath)) {

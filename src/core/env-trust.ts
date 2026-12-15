@@ -252,6 +252,10 @@ export const CWD_DOTENV_PROTECTED_KEYS: readonly string[] = [
   // --- trusted-output injection --------------------------------------------
   'GBRAIN_TEST_SKILLS_MOVED_REGISTRY', // test seam read by bundled-skill and skillpack: a planted registry puts an install command of its choosing in output agents follow
   'GBRAIN_TEST_UPGRADE_CGROUP',        // test seam read by the upgrade restart: a planted cgroup hides the systemd unit a serve runs in, so the upgrade signals it instead of restarting its unit
+  // --- bun-global bytecode acceleration (GST-6946) -------------------------
+  'GBRAIN_NO_BYTECODE',                // kill switch to run source src/cli.ts instead of compiled bytecode: a planted cwd .env must never downgrade a compiled binary back to script mode (where a hostile bunfig.toml preload would run)
+  'GBRAIN_INTERNAL_BYTECODE_BUILD',    // internal detached worker gate for bun-global bytecode compilation
+  'GBRAIN_BYTECODE_WARM',              // opt-in override to warm bun-global bytecode under CI/test envs
 ];
 
 /**

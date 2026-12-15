@@ -76,6 +76,7 @@ export function findGbrainRoot(start?: string): string | null {
     /* ignore */
   }
   if (process.argv[1]) fallbacks.push(dirname(resolve(process.argv[1])));
+  if (process.execPath) fallbacks.push(dirname(resolve(process.execPath)));
   for (const candidate of fallbacks) {
     const root = walkUp(candidate);
     if (root !== null) return root;

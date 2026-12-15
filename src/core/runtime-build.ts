@@ -11,17 +11,24 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION } from '../version.ts';
+import { bunGlobalPackageRootFromExecPath } from '../cli/bun-global-bytecode-paths.ts';
 
 const VERSION_PATTERN = /^\d+(?:\.\d+){2,3}$/;
 
-/** The package root this process loaded its code from; null when it has no readable package.json there (a compiled binary). */
-export function runtimeInstallRoot(): string | null {
+/** Resolve the package root for a given execPath and module URL (source checkout or bun-global compiled binary). */
+export function runtimeInstallRootFor(execPath: string = process.execPath ?? '', metaUrl: string = import.meta.url): string | null {
   try {
-    const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-    return existsSync(join(root, 'package.json')) ? root : null;
-  } catch {
-    return null;
+    const root = join(dirname(fileURLToPath(metaUrl)), '..', '..');
+    if (existsSync(join(root, 'package.json'))) return root;
+  } catch { // silent-read-ok: compiled binaries have a non-file URL and fall through to execPath resolution
   }
+  const fromExec = bunGlobalPackageRootFromExecPath(execPath);
+  return fromExec && existsSync(join(fromExec, 'package.json')) ? fromExec : null;
+}
+
+/** The package root this process loaded its code from; null for a standalone release binary with no adjacent package.json. */
+export function runtimeInstallRoot(): string | null {
+  return runtimeInstallRootFor();
 }
 
 /** The gbrain version installed at `root` now, read from disk; null when unknown or unreadable. */

@@ -15,9 +15,9 @@
  * fake runner in a tmpdir. Never mutate process.env here — read it through
  * `deps.env`. The health / occupancy probes live in `mcp-expose-probe.ts`.
  */
-import { existsSync, unlinkSync } from 'node:fs';
+import { existsSync, unlinkSync } from 'node:fs'; import { homedir, userInfo } from 'node:os';
 import { dirname, resolve as resolvePath } from 'node:path';
-import { homedir, userInfo } from 'node:os';
+import { bunRuntimeBinDir } from '../cli/bun-global-bytecode-paths.ts';
 import { promptLineStderr } from '../core/cli-util.ts';
 import { isHumanTerminal, isInteractive } from '../core/interaction.ts';
 import { isConsentRefusal, renderConsentRefusal, requireConsent } from '../core/consent.ts';
@@ -242,7 +242,7 @@ function resolveDeps(deps: McpExposeDeps): Resolved {
     loadConfig: deps.loadConfig ?? loadConfig,
     mutedNotices: deps.mutedNotices ?? hostedOptionMuted,
     gbrainCommand: () => deps.gbrainCommand ?? resolveServeGbrainCommand({ which, fileExists: deps.fileExists }),
-    runtimeDir: deps.runtimeDir ?? dirname(process.execPath || ''),
+    runtimeDir: deps.runtimeDir ?? bunRuntimeBinDir(process.execPath || ''),
     randomHex: deps.randomHex,
     localHealthMs: deps.localHealthMs ?? 20_000,
     tailnetHealthMs: deps.tailnetHealthMs ?? 30_000,
