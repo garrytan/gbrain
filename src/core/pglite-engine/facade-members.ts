@@ -188,6 +188,7 @@ import * as c1Privacy from '../engine-sql/c1-privacy.ts';
 import * as c1Count from '../engine-sql/c1-count.ts';
 import * as c1FenceRowTrust from '../engine-sql/c1-fence-row-trust.ts';
 import * as c1EntityCardRows from '../engine-sql/c1-entity-card-rows.ts';
+import * as c1MentionCoverage from '../engine-sql/c1-mention-coverage.ts';
 import * as c1EntityCardReads from '../engine-sql/c1-entity-card-reads.ts';
 import * as c1NameVariants from '../engine-sql/c1-name-variants.ts';
 import * as sweepReadsImpl from '../engine-sql/sweep-reads.ts';
@@ -662,6 +663,12 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     countBrainLivePages() { return c1Count.countBrainLivePages(this); }
     listFenceRowTrust(keys: readonly c1FenceRowTrust.FenceRowKey[]) { return c1FenceRowTrust.listFenceRowTrust(this.rawRead, keys); }
     readEntityCardRows(sourceId: string, match: c1EntityCardRows.EntityCardMatch, opts?: { excludePrivate?: boolean }) { return c1EntityCardRows.readEntityCardRows(unscopedExecutor(this.engineSql, 'entities: entity card candidates ran unscoped through executeRaw'), sourceId, match, opts); }
+    readMentionIndexStatus(sourceIds: readonly string[]) { return c1MentionCoverage.readMentionIndexStatus(unscopedExecutor(this.engineSql, 'entities: mention-index status ran unscoped through executeRaw'), sourceIds); }
+    countLivePagesInSource(sourceId: string, opts?: c1MentionCoverage.CoverageCountOpts) { return c1MentionCoverage.countLivePagesInSource(unscopedExecutor(this.engineSql, 'entities: live-page count ran unscoped through executeRaw'), sourceId, opts); }
+    countMentionDueSince(sourceId: string, since: string, mentionVersion: number, opts?: c1MentionCoverage.CoverageCountOpts) { return c1MentionCoverage.countMentionDueSince(unscopedExecutor(this.engineSql, 'entities: mention due-since count ran unscoped through executeRaw'), sourceId, since, mentionVersion, opts); }
+    recountMentionIndexStatus(sourceId: string, recount: c1MentionCoverage.MentionIndexRecount) { return c1MentionCoverage.recountMentionIndexStatus(this.engineSql, sourceId, recount); }
+    countPagesDueForMentions(q: c1MentionCoverage.MentionDueQuery) { return c1MentionCoverage.countPagesDueForMentions(unscopedExecutor(this.engineSql, 'entities: mention-due count ran unscoped through executeRaw'), q); }
+    countPagesDueForMentionsAt(q: c1MentionCoverage.MentionDueQuery) { return c1MentionCoverage.countPagesDueForMentionsAt(unscopedExecutor(this.engineSql, 'entities: mention-due count ran unscoped through executeRaw'), q); }
     countInboundLinks(slug: string, sourceId: string, opts: { excludePrivate: boolean; originSameSource: boolean }) { return c1EntityCardReads.countInboundLinks(unscopedExecutor(this.engineSql, 'link reads: master engine.executeRaw, unscoped'), slug, sourceId, opts); }
     readEntityInboundEdges(slug: string, sourceId: string, opts: { excludePrivate: boolean; originSameSource: boolean }) { return c1EntityCardReads.readEntityInboundEdges(unscopedExecutor(this.engineSql, 'link reads: master engine.executeRaw, unscoped'), slug, sourceId, opts); }
     countWorldFacts(opts: c1EntityCardReads.EntityFactCountOpts) { return c1EntityCardReads.countWorldFacts(this.rawRead, opts); }
@@ -890,6 +897,7 @@ expireFactRows(sourceId: string, ids: readonly number[]) { return factsImpl.expi
     readSourceLocalPath(sourceId: string) { return memoryMutationReads.readSourceLocalPath(this, sourceId); }
     readPageFileOrigin(sourceId: string, slug: string, opts?: { includeDeleted?: boolean }) { return factsCycleImpl.readPageFileOrigin(this.rawRead, sourceId, slug, opts); }
     listMentionSourceIds() { return mentionPassImpl.listMentionSourceIds(this); }
+    writeMentionIndexStatus(sourceId: string, patch: mentionPassImpl.MentionStatusPatch) { return mentionPassImpl.writeMentionIndexStatus(this, sourceId, patch); }
     readPageStampTimes(slugs: string[], sourceIds: string[]) { return mentionReadsImpl.readPageStampTimes(this, slugs, sourceIds); }
     readPageRevisionForShare(sourceId: string, slug: string) { return mentionReadsImpl.readPageRevisionForShare(this, sourceId, slug); }
     readExplainPage(sourceId: string, slug: string) { return mentionReadsImpl.readExplainPage(this, sourceId, slug); }

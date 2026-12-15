@@ -24,10 +24,13 @@ import { PART886_MEMBERS } from './members/part8-86.ts';
 export type MemberClass = 'implemented' | Capability;
 
 export const RUST_ENGINE_MEMBERS = {
+  // C1 carry row 2c-4: mention coverage's typed members (store-members/c1-mention-coverage.ts).
   readMentionIndexStatus: 'pages',
-  recountMentionIndexStatus: 'pages',
+  countLivePagesInSource: 'pages',
   countMentionDueSince: 'pages',
-  countIndexDuePagesTyped: 'pages',
+  recountMentionIndexStatus: 'pages',
+  countPagesDueForMentions: 'pages',
+  countPagesDueForMentionsAt: 'pages',
   insertAccessReadLogRows: 'telemetry',
   pruneAccessReadLogRows: 'telemetry',
   // implemented

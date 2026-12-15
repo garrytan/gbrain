@@ -24,6 +24,7 @@ export const PAGES_MEMBERS = {
   readStoredPageHead: 'pages',
   readPageDatabaseOnlyReason: 'pages',
   listMentionSourceIds: 'pages',
+  writeMentionIndexStatus: 'pages',
   readPageStampTimes: 'pages',
   // Extraction watermark, receipts, link-extraction lag, revision filter, attendance lookup and the pending-review list.
   readPageExtractionWatermark: 'pages',
