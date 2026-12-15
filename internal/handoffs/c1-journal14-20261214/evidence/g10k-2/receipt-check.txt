@@ -1,0 +1,4 @@
+receipt: a step rc is non-zero: gate rc=1 guards rc=1 
+receipt: gate NONZERO list is not empty: [('test/part5-rule409-surface-absence.test.ts', 1, 1), ('test/rust-owner-ipc-confirming-reads.test.ts', 1, 1), ('test/part5-rule409-surface-absence.test.ts', 1, 1)]
+receipt: gate fail total is not 0
+receipt: guards fail=1

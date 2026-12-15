@@ -1,0 +1,110 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-withdrawal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+142 |     const covering = (hash: string, fact: string) => ['default', 'world', hash, fact, ENTITY];
+143 |     const HASH_A = '46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963';
+144 |     const HASH_B = 'a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854';
+145 |     const queued = (ref: string) => [{ op: 'enqueue', kind: 'withdraw', source_id: 'default', a_ref: ref, b_ref: '*' }];
+146 |     if (backend !== 'rust') {
+147 |       expect(result).toEqual({ sent: [], value: {
+                           ^
+error: expect(received).toEqual(expected)
+
+@@ -93,31 +93,11 @@
+              "worldOnly": false,
+            },
+          ],
+          [
+            {
+-             "id": "a",
+-             "lock": true,
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+              "id": "b",
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+-             "id": "b",
+-             "lock": true,
+              "memberPage": null,
+              "remoteFloor": false,
+              "sourceId": "default",
+              "worldOnly": false,
+            },
+
+- Expected  - 20
++ Received  + 0
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:147:22)
+(fail) forget pglite: the withdrawal reads and writes through the typed members [626.96ms]
+142 |     const covering = (hash: string, fact: string) => ['default', 'world', hash, fact, ENTITY];
+143 |     const HASH_A = '46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963';
+144 |     const HASH_B = 'a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854';
+145 |     const queued = (ref: string) => [{ op: 'enqueue', kind: 'withdraw', source_id: 'default', a_ref: ref, b_ref: '*' }];
+146 |     if (backend !== 'rust') {
+147 |       expect(result).toEqual({ sent: [], value: {
+                           ^
+error: expect(received).toEqual(expected)
+
+@@ -93,31 +93,11 @@
+              "worldOnly": false,
+            },
+          ],
+          [
+            {
+-             "id": "a",
+-             "lock": true,
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+              "id": "b",
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+-             "id": "b",
+-             "lock": true,
+              "memberPage": null,
+              "remoteFloor": false,
+              "sourceId": "default",
+              "worldOnly": false,
+            },
+
+- Expected  - 20
++ Received  + 0
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:147:22)
+(fail) forget postgres: the withdrawal reads and writes through the typed members [498.89ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+(pass) forget rust: the withdrawal reads and writes through the typed members, up to the named stop [110.05ms]
+[pglite arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 1 pass
+ 2 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [8.14s]

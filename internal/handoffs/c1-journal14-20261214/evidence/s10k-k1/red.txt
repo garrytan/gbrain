@@ -1,0 +1,654 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-withdrawal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+142 |     const covering = (hash: string, fact: string) => ['default', 'world', hash, fact, ENTITY];
+143 |     const HASH_A = '46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963';
+144 |     const HASH_B = 'a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854';
+145 |     const queued = (ref: string) => [{ op: 'enqueue', kind: 'withdraw', source_id: 'default', a_ref: ref, b_ref: '*' }];
+146 |     if (backend !== 'rust') {
+147 |       expect(result).toEqual({ sent: [], value: {
+                           ^
+error: expect(received).toEqual(expected)
+
+@@ -1,133 +1,119 @@
+  {
+-   "calls": {
+-     "applyDecideReviewQueue": {
+-       "count": 2,
+-       "distinct": [
+-         [
+-           {
+-             "a_ref": "String(a)",
+-             "b_ref": "*",
+-             "kind": "withdraw",
+-             "op": "enqueue",
+-             "source_id": "default",
+-           },
+-         ],
+-         [
+-           {
+-             "a_ref": "String(b)",
+-             "b_ref": "*",
+-             "kind": "withdraw",
+-             "op": "enqueue",
+-             "source_id": "default",
+-           },
+-         ],
+-       ],
+-     },
+-     "hasCoveringFactWithdrawal": {
+-       "count": 7,
+-       "distinct": [
+-         [
+-           "default",
+-           "world",
+-           "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
+-           "Alice-example drinks green tea every morning",
+-           "people/alice-example",
+-         ],
+-         [
+-           "default",
+-           "world",
+-           "a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854",
+-           "Alice-example walks to work on Fridays",
+-           "people/alice-example",
+-         ],
+-       ],
+-     },
+-     "insertFactWithdrawal": {
+-       "count": 3,
+-       "distinct": [
+-         [
+-           "default",
+-           "world",
+-           "Alice-example drinks green tea every morning",
+-           "people/alice-example",
+-           "time",
+-         ],
+-         [
+-           "default",
+-           "world",
+-           "Alice-example walks to work on Fridays",
+-           "people/alice-example",
+-           null,
+-         ],
+-       ],
+-     },
+-     "insertWithdrawalEffects": {
+-       "count": 1,
+-       "distinct": [
+-         [
+-           {
+-             "requestId": "uuid",
+-             "sourceId": "default",
+-             "targets": [],
+-           },
+-         ],
+-       ],
+-     },
+-     "lockSourceRow": {
+-       "count": 1,
+-       "distinct": [
+-         [
+-           "default",
+-         ],
+-       ],
+-     },
+-     "readFactWithdrawalClaim": {
+-       "count": 10,
+-       "distinct": [
+-         [
+-           {
+-             "id": "a",
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+-             "id": "a",
+-             "lock": true,
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+-             "id": "b",
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+-             "id": "b",
+-             "lock": true,
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-       ],
+-     },
+-   },
+-   "sent": [],
++   "calls": {},
++   "sent": [
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject FROM facts WHERE id=$1 AND source_id=$2
++         AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text)) FOR UPDATE"
++ ,
++     
++ "INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
++         VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash"
++ ,
++     "INSERT INTO decide_review_queue(kind,source_id,a_ref) VALUES ('withdraw',$1,$2) ON CONFLICT DO NOTHING",
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject FROM facts WHERE id=$1 AND source_id=$2
++         AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text)) FOR UPDATE"
++ ,
++     
++ "INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
++         VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash"
++ ,
++     "SELECT id FROM sources WHERE id=$1 FOR UPDATE",
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject FROM facts WHERE id=$1 AND source_id=$2
++         AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text)) FOR UPDATE"
++ ,
++     
++ "INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
++         VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash"
++ ,
++     "INSERT INTO decide_review_queue(kind,source_id,a_ref) VALUES ('withdraw',$1,$2) ON CONFLICT DO NOTHING",
++     
++ "INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
++           SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id
++           FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
++           CROSS JOIN (VALUES ('withdrawal-mirror'),('git'),('embedding')) AS k(kind)
++           WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING"
++ ,
++   ],
+    "value": {
+      "again": {
+        "ok": {
+          "expired": false,
+          "state": "committed",
+
+- Expected  - 127
++ Received  + 113
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:147:22)
+(fail) forget pglite: the withdrawal reads and writes through the typed members [615.55ms]
+142 |     const covering = (hash: string, fact: string) => ['default', 'world', hash, fact, ENTITY];
+143 |     const HASH_A = '46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963';
+144 |     const HASH_B = 'a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854';
+145 |     const queued = (ref: string) => [{ op: 'enqueue', kind: 'withdraw', source_id: 'default', a_ref: ref, b_ref: '*' }];
+146 |     if (backend !== 'rust') {
+147 |       expect(result).toEqual({ sent: [], value: {
+                           ^
+error: expect(received).toEqual(expected)
+
+@@ -1,133 +1,119 @@
+  {
+-   "calls": {
+-     "applyDecideReviewQueue": {
+-       "count": 2,
+-       "distinct": [
+-         [
+-           {
+-             "a_ref": "String(a)",
+-             "b_ref": "*",
+-             "kind": "withdraw",
+-             "op": "enqueue",
+-             "source_id": "default",
+-           },
+-         ],
+-         [
+-           {
+-             "a_ref": "String(b)",
+-             "b_ref": "*",
+-             "kind": "withdraw",
+-             "op": "enqueue",
+-             "source_id": "default",
+-           },
+-         ],
+-       ],
+-     },
+-     "hasCoveringFactWithdrawal": {
+-       "count": 7,
+-       "distinct": [
+-         [
+-           "default",
+-           "world",
+-           "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
+-           "Alice-example drinks green tea every morning",
+-           "people/alice-example",
+-         ],
+-         [
+-           "default",
+-           "world",
+-           "a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854",
+-           "Alice-example walks to work on Fridays",
+-           "people/alice-example",
+-         ],
+-       ],
+-     },
+-     "insertFactWithdrawal": {
+-       "count": 3,
+-       "distinct": [
+-         [
+-           "default",
+-           "world",
+-           "Alice-example drinks green tea every morning",
+-           "people/alice-example",
+-           "time",
+-         ],
+-         [
+-           "default",
+-           "world",
+-           "Alice-example walks to work on Fridays",
+-           "people/alice-example",
+-           null,
+-         ],
+-       ],
+-     },
+-     "insertWithdrawalEffects": {
+-       "count": 1,
+-       "distinct": [
+-         [
+-           {
+-             "requestId": "uuid",
+-             "sourceId": "default",
+-             "targets": [],
+-           },
+-         ],
+-       ],
+-     },
+-     "lockSourceRow": {
+-       "count": 1,
+-       "distinct": [
+-         [
+-           "default",
+-         ],
+-       ],
+-     },
+-     "readFactWithdrawalClaim": {
+-       "count": 10,
+-       "distinct": [
+-         [
+-           {
+-             "id": "a",
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+-             "id": "a",
+-             "lock": true,
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+-             "id": "b",
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+-             "id": "b",
+-             "lock": true,
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-       ],
+-     },
+-   },
+-   "sent": [],
++   "calls": {},
++   "sent": [
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject FROM facts WHERE id=$1 AND source_id=$2
++         AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text)) FOR UPDATE"
++ ,
++     
++ "INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
++         VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash"
++ ,
++     "INSERT INTO decide_review_queue(kind,source_id,a_ref) VALUES ('withdraw',$1,$2) ON CONFLICT DO NOTHING",
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject FROM facts WHERE id=$1 AND source_id=$2
++         AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text)) FOR UPDATE"
++ ,
++     
++ "INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
++         VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash"
++ ,
++     "SELECT id FROM sources WHERE id=$1 FOR UPDATE",
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT 1 FROM fact_withdrawals
++     WHERE source_id=$1 AND visibility=$2 AND fact_hash IN ($3,gbrain_fact_fingerprint_v1($5)) AND (subject='*' OR subject=$4) LIMIT 1"
++ ,
++     
++ "SELECT visibility,fact,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject FROM facts WHERE id=$1 AND source_id=$2
++         AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text)) FOR UPDATE"
++ ,
++     
++ "INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at)
++         VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),COALESCE($5::timestamptz,now())) ON CONFLICT DO NOTHING RETURNING fact_hash"
++ ,
++     "INSERT INTO decide_review_queue(kind,source_id,a_ref) VALUES ('withdraw',$1,$2) ON CONFLICT DO NOTHING",
++     
++ "INSERT INTO persistence_effects(request_id,kind,data,source_id,source_incarnation,worktree_id)
++           SELECT $1::uuid,k.kind,$3::text::jsonb,s.id,s.incarnation,b.worktree_id
++           FROM sources s LEFT JOIN persistence_source_bindings b ON b.source_id=s.id AND b.source_incarnation=s.incarnation
++           CROSS JOIN (VALUES ('withdrawal-mirror'),('git'),('embedding')) AS k(kind)
++           WHERE s.id=$2 ON CONFLICT(request_id,kind) DO NOTHING"
++ ,
++   ],
+    "value": {
+      "again": {
+        "ok": {
+          "expired": false,
+          "state": "committed",
+
+- Expected  - 127
++ Received  + 113
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:147:22)
+(fail) forget postgres: the withdrawal reads and writes through the typed members [462.17ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+159 |       } });
+160 |       return;
+161 |     }
+162 |     // Named stop (Rust, journal): each forget stops in discovery after the claim read; nothing is written.
+163 |     const STOP = { error: { code: 'engine_capability_missing', message: "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran." } };
+164 |     expect(result).toEqual({ sent: [], value: { remembered: ['inserted', 'inserted'], first: STOP, again: STOP, direct: STOP, commitMeta: {}, withdrawn: [false, false] },
+                         ^
+error: expect(received).toEqual(expected)
+
+@@ -1,77 +1,42 @@
+  {
+-   "calls": {
+-     "hasCoveringFactWithdrawal": {
+-       "count": 3,
+-       "distinct": [
+-         [
+-           "default",
+-           "world",
+-           "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
+-           "Alice-example drinks green tea every morning",
+-           "people/alice-example",
+-         ],
+-         [
+-           "default",
+-           "world",
+-           "a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854",
+-           "Alice-example walks to work on Fridays",
+-           "people/alice-example",
+-         ],
+-       ],
+-     },
+-     "lockSourceRow": {
+-       "count": 1,
+-       "distinct": [
+-         [
+-           "default",
+-         ],
+-       ],
+-     },
+-     "readFactWithdrawalClaim": {
+-       "count": 3,
+-       "distinct": [
+-         [
+-           {
+-             "id": "a",
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-         [
+-           {
+-             "id": "b",
+-             "memberPage": null,
+-             "remoteFloor": false,
+-             "sourceId": "default",
+-             "worldOnly": false,
+-           },
+-         ],
+-       ],
+-     },
+-   },
+-   "sent": [],
++   "calls": {},
++   "sent": [
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     
++ "SELECT visibility,fact,gbrain_fact_fingerprint(fact) AS fact_hash,CASE WHEN (starts_with(COALESCE(facts.source_markdown_slug, ''), 'memory/members/') OR COALESCE(facts.source_markdown_slug, '') = 'memory/scope') THEN facts.source_markdown_slug WHEN COALESCE(strpos(facts.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
++     WHERE unbacked_page.source_id = facts.source_id AND unbacked_page.slug = facts.entity_slug AND unbacked_page.deleted_at IS NULL), false) THEN '*'
++     ELSE COALESCE(facts.entity_slug, '*') END AS subject,expired_at IS NOT NULL AS expired FROM facts WHERE id=$1 AND source_id=$2
++       AND NOT (facts.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND facts.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND ($3::boolean=false OR visibility='world' OR (visibility='private' AND source_markdown_slug=$4::text))"
++ ,
++     "SELECT id FROM sources WHERE id=$1 FOR UPDATE",
++   ],
+    "value": {
+      "again": {
+        "error": {
+          "code": "engine_capability_missing",
+-         "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
++         "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+        },
+      },
+-     "commitMeta": {},
++     "commitMeta": {
++       "expiredIds": undefined,
++     },
+      "direct": {
+        "error": {
+          "code": "engine_capability_missing",
+-         "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
++         "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+        },
+      },
+      "first": {
+        "error": {
+          "code": "engine_capability_missing",
+-         "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
++         "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+        },
+      },
+      "remembered": [
+        "inserted",
+        "inserted",
+
+- Expected  - 57
++ Received  + 22
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:164:20)
+(fail) forget rust: the withdrawal reads and writes through the typed members, up to the named stop [114.54ms]
+[pglite arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 3 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [10.16s]

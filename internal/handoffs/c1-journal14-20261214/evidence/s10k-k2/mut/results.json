@@ -1,0 +1,416 @@
+{
+ "head": "801bdd6f190b9cbd57e70a57a50f6fe9f9423692",
+ "src_sha": {
+  "src/core/facts/withdrawal-discovery.ts": "8f09021c1f6cfff1",
+  "src/core/engine-sql/withdrawal-discovery.ts": "85dd585538e5ef88",
+  "src/core/rust-engine/store-members/chunk-queries.ts": "89462bbf7adbcaa2",
+  "src/core/rust-engine/store-members/withdrawal-discovery.ts": "3f03ec4d43bd006a",
+  "src/core/rust-engine/members.ts": "e70fc428f4773a45",
+  "src/core/rust-engine/store-members/index.ts": "44bf57b8d82ca44b",
+  "src/core/pglite-engine/facade-members.ts": "d176bee4a9780ec0",
+  "src/core/postgres-engine/facade-members.ts": "be4abf1a5cf21cc7",
+  "src/core/rust-engine/member-access.ts": "768f1586d5f46163"
+ },
+ "oracle_sha": "32a39c47ddebbe26",
+ "mutants": {
+  "K2a-site-provenance-keys-empty": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.22ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:discovery not reached"
+   ]
+  },
+  "K2b-site-inline-after-skips": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.17ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:discovery not reached"
+   ]
+  },
+  "K2c-site-inline-subjects-narrowed": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.17ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:discovery not reached"
+   ]
+  },
+  "K2d-site-segment-after-skips": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.17ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:discovery not reached"
+   ]
+  },
+  "K2e-site-segment-subjects-narrowed": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.21ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:discovery not reached"
+   ]
+  },
+  "K2f-site-chunks-keys-empty": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.16ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:discovery not reached"
+   ]
+  },
+  "K2g-site-chunks-after-skips": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.17ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:discovery not reached"
+   ]
+  },
+  "K2h-site-chunks-limit-zero": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.17ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:discovery not reached"
+   ]
+  },
+  "K2i-site-chunks-subjects-narrowed": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.15ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:discovery not reached"
+   ]
+  },
+  "K2j-sql-provenance-keys-unbound": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.21ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an",
+    "C1 journal: withdrawal discovery through typed members > provenance_pages answers the provenance, else entity, pages of the facts that carry a key's clai"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:provenance_pages not reached"
+   ]
+  },
+  "K2k-sql-inline-after-limit-swapped": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.20ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an",
+    "C1 journal: withdrawal discovery through typed members > inline_fence_pages answers the inline pages with a facts fence whose lowered body holds every pa"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:inline_fence_pages not reached"
+   ]
+  },
+  "K2l-sql-segment-after-order-swapped": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "postgres"
+   ],
+   "failed": [
+    "(unnamed) [0.22ms]",
+    "C1 journal: withdrawal discovery through typed members > segment_fence_rows answers the live segmented rows one of whose whole facts slots holds every pa"
+   ],
+   "errors": [
+    "error: [postgres] expect(received).toEqual(expected)",
+    "error: postgres:segment_fence_rows not reached"
+   ]
+  },
+  "K2m-sql-chunks-after-limit-swapped": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.24ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an",
+    "C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their"
+   ],
+   "errors": [
+    "TypeError: [pglite] undefined is not an object (evaluating 'all[0].id')",
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:listWithdrawalChunks not reached"
+   ]
+  },
+  "K2n-sql-chunks-subjects-dropped": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.23ms]",
+    "C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:listWithdrawalChunks not reached"
+   ]
+  },
+  "K2o-rust-chunks-subject-star": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "(unnamed) [0.25ms]",
+    "C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)",
+    "error: rust:listWithdrawalChunks not reached"
+   ]
+  },
+  "K2p-rust-chunks-page-id-from-id": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "(unnamed) [0.25ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an",
+    "C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)",
+    "error: rust:listWithdrawalChunks not reached"
+   ]
+  },
+  "K2q-rust-chunks-after-dropped": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "(unnamed) [0.18ms]",
+    "C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)",
+    "error: rust:listWithdrawalChunks not reached"
+   ]
+  },
+  "K2r-rust-discovery-ids-unmapped": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "(unnamed) [0.21ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an",
+    "C1 journal: withdrawal discovery through typed members > inline_fence_pages answers the inline pages with a facts fence whose lowered body holds every pa",
+    "C1 journal: withdrawal discovery through typed members > provenance_pages answers the provenance, else entity, pages of the facts that carry a key's clai",
+    "C1 journal: withdrawal discovery through typed members > segment_fence_rows answers the live segmented rows one of whose whole facts slots holds every pa"
+   ],
+   "errors": [
+    "error: [rust] discovery: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery (a cursor, limit or page id that is not an integer) yet (it needs the facts cap",
+    "error: [rust] expect(received).toEqual(expected)",
+    "error: rust:provenance_pages not reached"
+   ]
+  },
+  "K2s-members-chunks-raw-sql": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an",
+    "C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K2t-members-discovery-raw-sql": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an",
+    "C1 journal: withdrawal discovery through typed members > inline_fence_pages answers the inline pages with a facts fence whose lowered body holds every pa",
+    "C1 journal: withdrawal discovery through typed members > provenance_pages answers the provenance, else entity, pages of the facts that carry a key's clai",
+    "C1 journal: withdrawal discovery through typed members > sample_slugs lists the matched slugs in the engine's order: bytes on PGLite and Rust, the databa",
+    "C1 journal: withdrawal discovery through typed members > segment_fence_rows answers the live segmented rows one of whose whole facts slots holds every pa"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K2u-store-index-spread-dropped": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "(unnamed) [0.17ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an",
+    "C1 journal: withdrawal discovery through typed members > inline_fence_pages answers the inline pages with a facts fence whose lowered body holds every pa",
+    "C1 journal: withdrawal discovery through typed members > provenance_pages answers the provenance, else entity, pages of the facts that carry a key's clai",
+    "C1 journal: withdrawal discovery through typed members > sample_slugs lists the matched slugs in the engine's order: bytes on PGLite and Rust, the databa",
+    "C1 journal: withdrawal discovery through typed members > segment_fence_rows answers the live segmented rows one of whose whole facts slots holds every pa"
+   ],
+   "errors": [
+    "error: [rust] discovery: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery yet (it needs the facts capability), so nothing ran.) (the case had caught 1 ty",
+    "error: [rust] inline_fence_pages: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery yet (it needs the facts capability), so nothing ran.) (the case had ca",
+    "error: [rust] provenance_pages: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery yet (it needs the facts capability), so nothing ran.) (the case had caug",
+    "error: [rust] sample_order: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery yet (it needs the facts capability), so nothing ran.) (the case had caught 1",
+    "error: [rust] segment_fence_rows: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery yet (it needs the facts capability), so nothing ran.) (the case had ca",
+    "error: rust:provenance_pages not reached"
+   ]
+  },
+  "K2v-pglite-facade-keys-dropped": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.22ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an",
+    "C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their"
+   ],
+   "errors": [
+    "TypeError: [pglite] undefined is not an object (evaluating 'all[0].id')",
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:listWithdrawalChunks not reached"
+   ]
+  },
+  "K2w-postgres-facade-keys-dropped": {
+   "test": "test/engine-parity/c1-withdrawal-discovery.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "postgres"
+   ],
+   "failed": [
+    "(unnamed) [0.26ms]",
+    "C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, an",
+    "C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their"
+   ],
+   "errors": [
+    "TypeError: [postgres] undefined is not an object (evaluating 'all[0].id')",
+    "error: [postgres] expect(received).toEqual(expected)",
+    "error: postgres:listWithdrawalChunks not reached"
+   ]
+  },
+  "K2x-read-members-dropped": {
+   "test": "test/rust-engine-member-access.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [1.58ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  }
+ },
+ "restored": true
+}

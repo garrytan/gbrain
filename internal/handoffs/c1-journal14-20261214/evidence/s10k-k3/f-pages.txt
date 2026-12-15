@@ -1,0 +1,20 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [314.54ms]
+(pass) C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that revision [247.82ms]
+(pass) C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [233.26ms]
+(pass) withdrawal pglite: the page block runs through the typed members [184.95ms]
+(pass) withdrawal postgres: the page block runs through the typed members [126.54ms]
+(pass) withdrawal rust: the page block runs through the typed members, up to the named stop [66.00ms]
+[pglite arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 33 expect() calls
+Ran 6 tests across 1 file. [5.64s]

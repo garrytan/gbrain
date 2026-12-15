@@ -1,0 +1,14 @@
+bun test v1.4.4 (38afee6c8)
+
+test/withdrawal-discovery-reads-sql-pin.test.ts:
+(pass) claim_keys and provenance_pages send the old keying and provenance statements [2.60ms]
+(pass) inline_fence_pages and segment_fence_rows send the old shortlist statements with their cursors in the old order [0.42ms]
+(pass) claim_matches sends the old fingerprint match statement [0.24ms]
+(pass) split_fence_slots sends the old split fence statement [0.20ms]
+(pass) target_pages and sample_slugs send the old page reads [0.17ms]
+(pass) listWithdrawalChunks sends the old chunk scan with the keys as JSON text and the cursor, limit and subjects in the old order [0.23ms]
+
+ 6 pass
+ 0 fail
+ 9 expect() calls
+Ran 6 tests across 1 file. [345.00ms]

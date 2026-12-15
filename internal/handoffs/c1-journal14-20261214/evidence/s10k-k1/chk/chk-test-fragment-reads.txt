@@ -1,0 +1,2 @@
+$ bash scripts/check-test-fragment-reads.sh
+OK: no test reads a changelog.d fragment from the repository.

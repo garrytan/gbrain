@@ -1,0 +1,20 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-discovery.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal: withdrawal discovery through typed members > provenance_pages answers the provenance, else entity, pages of the facts that carry a key's claim [402.99ms]
+(pass) C1 journal: withdrawal discovery through typed members > inline_fence_pages answers the inline pages with a facts fence whose lowered body holds every pattern, by id after a cursor [220.92ms]
+(pass) C1 journal: withdrawal discovery through typed members > segment_fence_rows answers the live segmented rows one of whose whole facts slots holds every pattern, with the whole slots' text [261.43ms]
+(pass) C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their page, by id after a cursor [223.23ms]
+(pass) C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, and sends no statement of its own [329.14ms]
+(pass) C1 journal: withdrawal discovery through typed members > sample_slugs lists the matched slugs in the engine's order: bytes on PGLite and Rust, the database collation on Postgres (named difference) [201.10ms]
+[pglite arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 6 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 6 pass
+ 0 fail
+ 60 expect() calls
+Ran 6 tests across 1 file. [8.26s]

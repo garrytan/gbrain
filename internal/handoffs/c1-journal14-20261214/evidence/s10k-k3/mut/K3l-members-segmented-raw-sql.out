@@ -1,0 +1,42 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "listSegmentedPages answers the segmented pages among the slugs in the source",
+    "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:426:19)
+(fail) C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [309.68ms]
+(pass) C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that revision [246.51ms]
+(pass) C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [257.99ms]
+(pass) withdrawal pglite: the page block runs through the typed members [157.16ms]
+(pass) withdrawal postgres: the page block runs through the typed members [120.37ms]
+(pass) withdrawal rust: the page block runs through the typed members, up to the named stop [79.80ms]
+[pglite arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-pages.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 5 pass
+ 1 fail
+ 30 expect() calls
+Ran 6 tests across 1 file. [6.41s]

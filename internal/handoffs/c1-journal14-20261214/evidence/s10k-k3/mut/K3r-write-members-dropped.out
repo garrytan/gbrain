@@ -1,0 +1,35 @@
+bun test v1.4.4 (38afee6c8)
+
+test/rust-engine-member-access.test.ts:
+19 |     for (const member of served) {
+20 |       const sets = [READ_MEMBERS.has(member), WRITE_MEMBERS.has(member), SELF_ADMITTED_MEMBERS.has(member)].filter(Boolean).length;
+21 |       if (sets === 0) unlisted.push(member);
+22 |       if (sets > 1) twice.push(member);
+23 |     }
+24 |     expect({ unlisted, twice }).toEqual({ unlisted: [], twice: [] });
+                                     ^
+error: expect(received).toEqual(expected)
+
+  {
+    "twice": [],
+-   "unlisted": [],
++   "unlisted": [
++     "deleteChunksForPages",
++     "invalidateWithdrawnPages",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 4
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/rust-engine-member-access.test.ts:24:33)
+(fail) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [1.27ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [2.52ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.32ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.08ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.06ms]
+
+ 4 pass
+ 1 fail
+ 9 expect() calls
+Ran 5 tests across 1 file. [309.00ms]

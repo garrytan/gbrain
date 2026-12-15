@@ -1,0 +1,10 @@
+bun test v1.4.4 (38afee6c8)
+
+test/postgres-engine-gauge-golden.test.ts:
+(pass) EO9 checkoutGauge golden (fake connection) > gauge snapshot after each step of the fixed op sequence matches master [32.02ms]
+(pass) EO9 checkoutGauge golden (fake connection) > per-method gauge acquires for the W1 domain cases match master, and every acquire is released [854.34ms]
+
+ 2 pass
+ 0 fail
+ 7 expect() calls
+Ran 2 tests across 1 file. [1225.00ms]

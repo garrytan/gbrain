@@ -1,0 +1,10 @@
+bun test v1.4.4 (38afee6c8)
+
+test/native-locks-package-boundary.test.ts:
+(pass) native/locks package boundary (#6026) > exists, is private, and declares nothing that changes resolution or publishing [0.46ms]
+(pass) native/locks package boundary (#6026) > stays out of the prebuild input digest and out of prebuilds/ [0.21ms]
+
+ 2 pass
+ 0 fail
+ 17 expect() calls
+Ran 2 tests across 1 file. [135.00ms]

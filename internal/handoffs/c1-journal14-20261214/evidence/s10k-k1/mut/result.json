@@ -1,0 +1,69 @@
+{
+ "head": "4b279d122fd93fd8fdb35200c3363ce19b5bbba6",
+ "src_sha": {
+  "src/core/facts/withdrawal.ts": "a767a91403ab191a"
+ },
+ "oracle_sha": "4f58e4a28ddfc90a",
+ "mutants": {
+  "K1a-plan-claim-worldOnly-flipped": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "failed": [
+    "forget pglite: the withdrawal reads and writes through the typed members [625.06ms]",
+    "forget postgres: the withdrawal reads and writes through the typed members [503.37ms]",
+    "forget rust: the withdrawal reads and writes through the typed members, up to the named stop [111.46ms]"
+   ]
+  },
+  "K1b-covering-subject-star": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "failed": [
+    "forget pglite: the withdrawal reads and writes through the typed members [655.82ms]",
+    "forget postgres: the withdrawal reads and writes through the typed members [431.01ms]",
+    "forget rust: the withdrawal reads and writes through the typed members, up to the named stop [118.39ms]"
+   ]
+  },
+  "K1c-lockSourceRow-dropped": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "failed": [
+    "forget pglite: the withdrawal reads and writes through the typed members [608.23ms]",
+    "forget postgres: the withdrawal reads and writes through the typed members [409.58ms]",
+    "forget rust: the withdrawal reads and writes through the typed members, up to the named stop [128.97ms]"
+   ]
+  },
+  "K1d-writer-claim-unlocked": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "failed": [
+    "forget pglite: the withdrawal reads and writes through the typed members [626.96ms]",
+    "forget postgres: the withdrawal reads and writes through the typed members [498.89ms]"
+   ]
+  },
+  "K1e-insert-withdrawnAt-dropped": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "failed": [
+    "forget pglite: the withdrawal reads and writes through the typed members [636.36ms]",
+    "forget postgres: the withdrawal reads and writes through the typed members [381.84ms]"
+   ]
+  },
+  "K1f-queue-bref-empty": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "failed": [
+    "forget pglite: the withdrawal reads and writes through the typed members [624.31ms]",
+    "forget postgres: the withdrawal reads and writes through the typed members [345.06ms]"
+   ]
+  },
+  "K1g-effects-dropped": {
+   "rc": 1,
+   "verdict": "KILLED",
+   "failed": [
+    "forget pglite: the withdrawal reads and writes through the typed members [715.33ms]",
+    "forget postgres: the withdrawal reads and writes through the typed members [507.31ms]"
+   ]
+  }
+ },
+ "restored": true
+}

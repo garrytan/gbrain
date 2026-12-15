@@ -1,0 +1,287 @@
+{
+ "head": "45aad7a8ab8ba703f3dfdc40335481f8f762e98a",
+ "src_sha": {
+  "src/core/facts/withdrawal.ts": "60ab1f6616544d52",
+  "src/core/engine-sql/withdrawal-pages.ts": "d4392d0861d48630",
+  "src/core/rust-engine/store-members/chunk-queries.ts": "6dfd020f7846e818",
+  "src/core/rust-engine/store-members/withdrawal-pages.ts": "b5547683422dde6c",
+  "src/core/rust-engine/members.ts": "3db8140af5973c63",
+  "src/core/rust-engine/store-members/index.ts": "637c62e7a38d4160",
+  "src/core/pglite-engine/facade-members.ts": "316bb48ef5e34162",
+  "src/core/postgres-engine/facade-members.ts": "22b8dd47dc7c48fa",
+  "src/core/rust-engine/member-access.ts": "86d396f30fd8b036",
+  "src/shadow/write-map.ts": "bd911f2a311c282c"
+ },
+ "oracle_sha": "669d16a23f3f720b",
+ "mutants": {
+  "K3a-site-segmented-slugs-empty": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "withdrawal pglite: the page block runs through the typed members [156.33ms]",
+    "withdrawal postgres: the page block runs through the typed members [127.41ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K3b-site-invalidate-slugs-empty": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "withdrawal pglite: the page block runs through the typed members [227.43ms]",
+    "withdrawal postgres: the page block runs through the typed members [213.04ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K3c-site-delete-ids-empty": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "withdrawal pglite: the page block runs through the typed members [216.49ms]",
+    "withdrawal postgres: the page block runs through the typed members [139.84ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K3d-site-target-ids-empty": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "withdrawal pglite: the page block runs through the typed members [182.34ms]",
+    "withdrawal postgres: the page block runs through the typed members [134.91ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K3e-site-revision-mapping": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "withdrawal pglite: the page block runs through the typed members [184.47ms]",
+    "withdrawal postgres: the page block runs through the typed members [153.43ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K3f-sql-delete-ids-unbound": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [0.24ms]",
+    "C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [153.44ms]"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:deleteChunksForPages not reached"
+   ]
+  },
+  "K3g-rust-segmented-slugs-empty": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "(unnamed) [0.18ms]",
+    "C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [394.92ms]"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)",
+    "error: rust:listSegmentedPages not reached"
+   ]
+  },
+  "K3h-rust-invalidate-slugs-empty": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "(unnamed) [0.18ms]",
+    "C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that re"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)",
+    "error: rust:invalidateWithdrawnPages not reached"
+   ]
+  },
+  "K3i-rust-delete-ids-empty": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "(unnamed) [0.20ms]",
+    "C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [292.90ms]"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)",
+    "error: rust:deleteChunksForPages not reached"
+   ]
+  },
+  "K3j-rust-ids-unnumbered": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "(unnamed) [0.19ms]",
+    "C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that re",
+    "C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [319.73ms]"
+   ],
+   "errors": [
+    "error: [rust] expect(received).toEqual(expected)",
+    "error: rust:listSegmentedPages not reached"
+   ]
+  },
+  "K3k-members-delete-raw-sql": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [280.50ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K3l-members-segmented-raw-sql": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [309.68ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K3m-members-invalidate-raw-sql": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that re"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K3n-store-index-spread-dropped": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "rust"
+   ],
+   "failed": [
+    "(unnamed) [0.18ms]",
+    "C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that re",
+    "C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [313.49ms]"
+   ],
+   "errors": [
+    "error: [rust] invalidateWithdrawnPages: typed refusal is a parity failure (This brain's engine does not support invalidateWithdrawnPages yet (it needs the facts capability), so nothing ran.) (the case",
+    "error: [rust] listSegmentedPages: typed refusal is a parity failure (This brain's engine does not support listSegmentedPages yet (it needs the facts capability), so nothing ran.) (the case had caught ",
+    "error: rust:listSegmentedPages not reached"
+   ]
+  },
+  "K3o-pglite-facade-noop": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "pglite"
+   ],
+   "failed": [
+    "(unnamed) [1.63ms]",
+    "C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [115.81ms]"
+   ],
+   "errors": [
+    "error: [pglite] expect(received).toEqual(expected)",
+    "error: pglite:deleteChunksForPages not reached"
+   ]
+  },
+  "K3p-postgres-facade-noop": {
+   "test": "test/engine-parity/c1-withdrawal-pages.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [
+    "postgres"
+   ],
+   "failed": [
+    "(unnamed) [0.24ms]",
+    "C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [255.60ms]"
+   ],
+   "errors": [
+    "error: [postgres] expect(received).toEqual(expected)",
+    "error: postgres:deleteChunksForPages not reached"
+   ]
+  },
+  "K3q-read-member-dropped": {
+   "test": "test/rust-engine-member-access.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [1.53ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K3r-write-members-dropped": {
+   "test": "test/rust-engine-member-access.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [1.27ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  },
+  "K3s-write-map-unmapped-dropped": {
+   "test": "test/shadow-follow-producer.test.ts",
+   "rc": 1,
+   "verdict": "KILLED",
+   "arms": [],
+   "failed": [
+    "write map coverage > every PGLite engine member is a mirrored read, a transaction, raw, ignored, read-named or mapped [43.68ms]"
+   ],
+   "errors": [
+    "error: expect(received).toEqual(expected)"
+   ]
+  }
+ },
+ "restored": true
+}

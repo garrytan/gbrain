@@ -1,0 +1,63 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [365.47ms]
+(pass) C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that revision [334.76ms]
+120 |       await installChunks(engine, 'notes/b', [chunk(0, 'three')]);
+121 |       await installChunks(engine, 'notes/c', [chunk(0, 'four')]);
+122 |       await engine.deleteChunksForPages([await pageId(engine, 'notes/a'), await pageId(engine, 'notes/c'), 999_999]);
+123 |       await engine.deleteChunksForPages([]);
+124 |       const out = Object.fromEntries(await Promise.all(['notes/a', 'notes/b', 'notes/c'].map(async slug => [slug, (await engine.getChunks(slug)).map(c => c.chunk_text)])));
+125 |       expect(out).toEqual({ 'notes/a': [], 'notes/b': ['three'], 'notes/c': [] });
+                        ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+-   "notes/a": [],
++   "notes/a": [
++     "one",
++     "two",
++   ],
+    "notes/b": [
+      "three",
+    ],
+-   "notes/c": [],
++   "notes/c": [
++     "four",
++   ],
+  }
+
+- Expected  - 2
++ Received  + 7
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-pages.test.ts:125:19)
+      at async strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-pages.test.ts:44:30)
+(fail) C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [153.44ms]
+(pass) withdrawal pglite: the page block runs through the typed members [239.59ms]
+(pass) withdrawal postgres: the page block runs through the typed members [163.50ms]
+(pass) withdrawal rust: the page block runs through the typed members, up to the named stop [82.82ms]
+[pglite arm] test/engine-parity/c1-withdrawal-pages.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-pages.test.ts: 2 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-pages.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+46 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+47 |     throw error;
+48 |   }
+49 | }
+50 | /** Every selected arm ran every member case to its end. */
+51 | afterAll(() => { for (const backend of selected()) for (const name of CASES) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true); });
+                                                                                                                                                              ^
+error: pglite:deleteChunksForPages not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-pages.test.ts:51:154)
+(fail) (unnamed) [0.24ms]
+
+ 5 pass
+ 2 fail
+ 28 expect() calls
+Ran 7 tests across 1 file. [8.31s]

@@ -1,0 +1,241 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-discovery.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+117 |         owned: await pages([key('alice keeps bees', 'memory/members/alice-example')]),
+118 |         private: await pages([key('alice keeps bees', '*', 'private')]),
+119 |         hashOnly: await pages([{ ...key(null), fact_hash: sha('bob bakes bread') }]),
+120 |         none: await pages([key('nobody keeps bees')]),
+121 |       };
+122 |       expect(out).toEqual({
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "any": [
+-     "memory/members/alice-example",
+-     "notes/open",
+-     "people/e-example",
++     "id 1",
++     "id 3",
++     "id 5",
+    ],
+    "entity": [
+-     "people/e-example",
++     "id 1",
+    ],
+    "hashOnly": [
+-     "notes/bread",
++     "id 6",
+    ],
+    "none": [],
+    "owned": [
+-     "memory/members/alice-example",
++     "id 5",
+    ],
+    "private": [
+-     "notes/second",
++     "id 4",
+    ],
+  }
+
+- Expected  - 7
++ Received  + 7
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:122:19)
+      at async strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:43:30)
+(fail) C1 journal: withdrawal discovery through typed members > provenance_pages answers the provenance, else entity, pages of the facts that carry a key's claim [392.30ms]
+150 |         limited: await read({ limit: 1 }),
+151 |         subjects: await read({ subjects: ['notes/timeline'] }),
+152 |         subjectKey: await read({ keys: [key('alice keeps bees', 'notes/truth')] }),
+153 |         noPatterns: (await read({ keys: [key(null)] })).map(r => r.slug).sort(),
+154 |       };
+155 |       expect(out).toEqual({
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "after": [
+      {
+-       "same": true,
+-       "slug": "notes/timeline",
++       "same": false,
++       "slug": "id 2",
+        "timeline": true,
+        "truth": false,
+      },
+    ],
+    "all": [
+      {
+-       "same": true,
+-       "slug": "notes/truth",
++       "same": false,
++       "slug": "id 1",
+        "timeline": false,
+        "truth": true,
+      },
+      {
+-       "same": true,
+-       "slug": "notes/timeline",
++       "same": false,
++       "slug": "id 2",
+        "timeline": true,
+        "truth": false,
+      },
+    ],
+    "limited": [
+      {
+-       "same": true,
+-       "slug": "notes/truth",
++       "same": false,
++       "slug": "id 1",
+        "timeline": false,
+        "truth": true,
+      },
+    ],
+    "noPatterns": [
+-     "notes/other-claim",
+-     "notes/timeline",
+-     "notes/truth",
++     "id 1",
++     "id 2",
++     "id 4",
+    ],
+    "subjectKey": [
+      {
+-       "same": true,
+-       "slug": "notes/truth",
++       "same": false,
++       "slug": "id 1",
+        "timeline": false,
+        "truth": true,
+      },
+    ],
+    "subjects": [
+      {
+-       "same": true,
+-       "slug": "notes/timeline",
++       "same": false,
++       "slug": "id 2",
+        "timeline": true,
+        "truth": false,
+      },
+    ],
+  }
+
+- Expected  - 15
++ Received  + 15
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:155:19)
+      at async strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:43:30)
+(fail) C1 journal: withdrawal discovery through typed members > inline_fence_pages answers the inline pages with a facts fence whose lowered body holds every pattern, by id after a cursor [233.17ms]
+188 |         limited: await read({ limit: 1 }),
+189 |         subjects: await read({ subjects: ['notes/seg-b'] }),
+190 |       };
+191 |       const first = { row: 'a0', slug: 'notes/seg-a', page: 'a', fences: ['bees'] };
+192 |       const second = { row: 'b0', slug: 'notes/seg-b', page: 'b', fences: ['bees', 'bread'] };
+193 |       expect(out).toEqual({ all: [first, second], after: [second], limited: [first], subjects: [second] });
+                        ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "after": [
+      {
+        "fences": [
+          "bees",
+          "bread",
+        ],
+-       "page": "b",
++       "page": "2",
+        "row": "b0",
+        "slug": "notes/seg-b",
+      },
+    ],
+    "all": [
+      {
+        "fences": [
+          "bees",
+        ],
+-       "page": "a",
++       "page": "1",
+        "row": "a0",
+        "slug": "notes/seg-a",
+      },
+      {
+        "fences": [
+          "bees",
+          "bread",
+        ],
+-       "page": "b",
++       "page": "2",
+        "row": "b0",
+        "slug": "notes/seg-b",
+      },
+    ],
+    "limited": [
+      {
+        "fences": [
+          "bees",
+        ],
+-       "page": "a",
++       "page": "1",
+        "row": "a0",
+        "slug": "notes/seg-a",
+      },
+    ],
+    "subjects": [
+      {
+        "fences": [
+          "bees",
+          "bread",
+        ],
+-       "page": "b",
++       "page": "2",
+        "row": "b0",
+        "slug": "notes/seg-b",
+      },
+    ],
+  }
+
+- Expected  - 5
++ Received  + 5
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:193:19)
+      at async strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:43:30)
+(fail) C1 journal: withdrawal discovery through typed members > segment_fence_rows answers the live segmented rows one of whose whole facts slots holds every pattern, with the whole slots' text [269.61ms]
+(pass) C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their page, by id after a cursor [222.62ms]
+40 | const CASES = ['provenance_pages', 'inline_fence_pages', 'segment_fence_rows', 'listWithdrawalChunks', 'discovery', 'sample_order'] as const;
+41 | /** Runs one case; a typed refusal (engine_capability_missing) fails it instead of passing as a stop. */
+42 | async function strict<T>(backend: ParityBackend, name: typeof CASES[number], body: () => Promise<T>): Promise<T> {
+43 |   try { const result = await body(); reached.add(`${backend}:${name}`); return result; }
+44 |   catch (error) {
+45 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+                                                                                                   ^
+error: [rust] discovery: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery (a cursor, limit or page id that is not an integer) yet (it needs the facts capability), so nothing ran.) (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:45:95)
+(fail) C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, and sends no statement of its own [281.47ms]
+(pass) C1 journal: withdrawal discovery through typed members > sample_slugs lists the matched slugs in the engine's order: bytes on PGLite and Rust, the database collation on Postgres (named difference) [149.46ms]
+[pglite arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+45 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+46 |     throw error;
+47 |   }
+48 | }
+49 | /** Every selected arm ran every case to its end. */
+50 | afterAll(() => { for (const backend of selected()) for (const name of CASES) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true); });
+                                                                                                                                                              ^
+error: rust:provenance_pages not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:50:154)
+(fail) (unnamed) [0.21ms]
+
+ 2 pass
+ 5 fail
+ 56 expect() calls
+Ran 7 tests across 1 file. [6.37s]

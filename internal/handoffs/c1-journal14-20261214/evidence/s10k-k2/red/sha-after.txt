@@ -1,0 +1,11 @@
+3b50d1be27a1b530ead90b52da22acfa1937b728f33465a0b82813a731d2ce7d  src/core/engine-members/read-statements.ts
+85dd585538e5ef88c0e00f9ce9b59c77df71d5cecc998a80a839bbbf1afbea16  src/core/engine-sql/withdrawal-discovery.ts
+8f09021c1f6cfff164a2faa93d70a418791f76c2423f6b35c6118ff8335397fc  src/core/facts/withdrawal-discovery.ts
+d176bee4a9780ec0692bdfa47aa501cc377c312de85b94fe8f641f0ac11ecff8  src/core/pglite-engine/facade-members.ts
+be4abf1a5cf21cc7cccda9854aba89fc425f80e6710418ea290ed0f639f4bab9  src/core/postgres-engine/facade-members.ts
+768f1586d5f461638b309d456544c19a1759c080de081028b008bd0e7dda56fb  src/core/rust-engine/member-access.ts
+e70fc428f4773a45d81680b7aed5e69dc8d86bda745700e6c651bc15d00e67ba  src/core/rust-engine/members.ts
+89462bbf7adbcaa2f9a20cb9b88bb58df7b464ac4830e29e3761043a34b45857  src/core/rust-engine/store-members/chunk-queries.ts
+44bf57b8d82ca44b2cb0411bb11490c125e73df00260c4804419a64f18a69265  src/core/rust-engine/store-members/index.ts
+455957ae20344ad6eff66b742e1301ed79e21d8a831d1a3ea715d3a8c919f47f  src/shadow/adapter-digests.generated.ts
+3f03ec4d43bd006a0b9f284f48a992c069754d3916ac7b0d243aa20823df34fd  src/core/rust-engine/store-members/withdrawal-discovery.ts

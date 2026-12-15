@@ -1,0 +1,64 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-discovery.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal: withdrawal discovery through typed members > provenance_pages answers the provenance, else entity, pages of the facts that carry a key's claim [347.24ms]
+(pass) C1 journal: withdrawal discovery through typed members > inline_fence_pages answers the inline pages with a facts fence whose lowered body holds every pattern, by id after a cursor [180.75ms]
+(pass) C1 journal: withdrawal discovery through typed members > segment_fence_rows answers the live segmented rows one of whose whole facts slots holds every pattern, with the whole slots' text [229.84ms]
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their page, by id after a cursor",
+    "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:426:19)
+(fail) C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their page, by id after a cursor [165.30ms]
+553 |     return;
+554 |   }
+555 | 
+556 |   // It returned. A case that reaches a refusing member, or caught a refusal, must not finish as if nothing happened.
+557 |   expect({ backend: 'rust', case: c.name, reachesRefusingMember: refusing.length > 0 && capabilities.size > 0, caughtRefusals: caught })
+558 |     .toEqual({ backend: 'rust', case: c.name, reachesRefusingMember: false, caughtRefusals: 0 });
+           ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "rust",
+    "case": "discovery finds every page that carries the claim through the members, in byte order of slug, and sends no statement of its own",
+    "caughtRefusals": 0,
+-   "reachesRefusingMember": false,
++   "reachesRefusingMember": true,
+  }
+
+- Expected  - 1
++ Received  + 1
+
+      at checkRustArm (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:558:6)
+      at async <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:426:19)
+(fail) C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, and sends no statement of its own [224.72ms]
+(pass) C1 journal: withdrawal discovery through typed members > sample_slugs lists the matched slugs in the engine's order: bytes on PGLite and Rust, the database collation on Postgres (named difference) [122.81ms]
+[pglite arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 4 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 4 pass
+ 2 fail
+ 54 expect() calls
+Ran 6 tests across 1 file. [6.35s]

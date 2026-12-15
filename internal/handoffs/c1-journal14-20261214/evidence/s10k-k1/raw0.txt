@@ -1,0 +1,5 @@
+FAIL: scripts/engine-raw-sql-baseline.tsv:447 stale row: src/core/facts/withdrawal.ts execute_raw: baseline 13, actual 6
+      Fix:  lower the row to 6; counts only fall (or: bun scripts/check-engine-raw-sql-ratchet.ts --prune)
+Why:  raw SQL outside the engines falls, and a raise needs a written reason; it moves behind typed engine methods (D6, docs/designs/RUST_ENGINE.md "Track 2 rules").
+See:  docs/ci-guards.md#engine-raw-sql-ratchet
+check-engine-raw-sql-ratchet: 1 violation(s)

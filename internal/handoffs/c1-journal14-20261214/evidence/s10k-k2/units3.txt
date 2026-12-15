@@ -1,0 +1,76 @@
+bun test v1.4.4 (38afee6c8)
+
+test/export-surface-normalization.test.ts:
+(pass) export spelling preservation never hides changed member or catalog types [6.31ms]
+(pass) export spelling preservation keeps equivalent optional and field-order spelling [1.61ms]
+(pass) export spelling preservation keeps equivalent array and optional-intersection syntax [2.07ms]
+(pass) export spelling preservation does not erase a changed alias target [1.67ms]
+(pass) export spelling preservation keeps observed private member inventory [0.17ms]
+(pass) export spelling preservation only restores independently verified private moves [0.12ms]
+(pass) private move verification rejects comment-only facade helpers [0.59ms]
+(pass) private move verification rejects type-only facade helpers [0.78ms]
+(pass) compiler source overrides support virtual files without leaking to another host [0.71ms]
+(pass) export capture sourceOverrides does not treat comments as the restored private helper [21081.80ms]
+(pass) export normalization preserves punctuation inside literal types [0.44ms]
+(pass) export capture preserves optional-union syntax inside literal types [1157.95ms]
+(pass) export capture preserves literal replacement metacharacters [1037.85ms]
+(pass) export capture rejects unknown explicit subpath filters [0.25ms]
+(pass) import qualifier normalization preserves literal contents and union spelling [0.29ms]
+(pass) import qualifier normalization preserves interpolated template literals [0.10ms]
+(pass) canonical type spelling treats nested Array syntax as equivalent [0.31ms]
+(pass) canonical type spelling preserves call overload order [0.33ms]
+(pass) canonical type spelling preserves construct overload order [0.15ms]
+(pass) canonical type spelling only sorts distinct ordinary properties [0.40ms]
+(pass) checker-path method comparison rejects a narrowed facade parameter [342.60ms]
+(pass) checker-path method comparison preserves rest and optional parameter contracts [347.64ms]
+
+test/rust-engine-member-access.test.ts:
+(pass) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [1.03ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [5.70ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.79ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.11ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.08ms]
+
+test/export-surface-golden.test.ts:
+(pass) export-surface golden > runtime export names per subpath and engine prototype methods match master [336.53ms]
+(pass) export-surface golden > .d.ts-level type surface per subpath matches master [41764.55ms]
+(pass) export-surface golden > every registered error code (RegistryCode) is still registered [0.66ms]
+(pass) export-surface golden > external consumer fixture imports every subpath through the package name [2.10ms]
+
+test/withdrawal-discovery-reads-sql-pin.test.ts:
+(pass) claim_keys and provenance_pages send the old keying and provenance statements [5.08ms]
+(pass) inline_fence_pages and segment_fence_rows send the old shortlist statements with their cursors in the old order [0.26ms]
+(pass) claim_matches sends the old fingerprint match statement [0.15ms]
+(pass) split_fence_slots sends the old split fence statement [0.11ms]
+(pass) target_pages and sample_slugs send the old page reads [0.13ms]
+(pass) listWithdrawalChunks sends the old chunk scan with the keys as JSON text and the cursor, limit and subjects in the old order [0.19ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.40ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.64ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.42ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [1249.79ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.09ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.05ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.13ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [3.14ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.68ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [0.74ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [1.63ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [0.72ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [1.04ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.67ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): upsertChronicleRow [1.03ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [0.81ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [3.06ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [7.59ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [5.44ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [1.11ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [7.80ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.71ms]
+
+ 59 pass
+ 0 fail
+ 249 expect() calls
+Ran 59 tests across 5 files. [70.34s]

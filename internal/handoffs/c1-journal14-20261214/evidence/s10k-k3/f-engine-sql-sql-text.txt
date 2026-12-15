@@ -1,0 +1,93 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-sql-sql-text.test.ts:
+FAIL: golden /var/tmp/j14/wt-k/test/fixtures/goldens/sql-text/_classification.json differs from the current output
+Why: goldens pin behavior; a diff is either a regression or an intentional change.
+Fix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.
+See: test/fixtures/goldens/README.md
+146 |   if (text !== expected) {
+147 |     console.error(
+148 |       `FAIL: golden ${file} differs from the current output\nWhy: goldens pin behavior; a diff is either a regression or an intentional change.\nFix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.\nSee: test/fixtures/goldens/README.md`,
+149 |     );
+150 |   }
+151 |   expect(text).toBe(expected);
+                     ^
+error: expect(received).toBe(expected)
+
+@@ -380,11 +380,11 @@
+        "out-of-scope:versions (member=readVersionContent; SQL=src/core/engine-sql/part7b-7375-t.ts; parity=test/engine-parity/part7b-7375-t.test.ts; exact master SQL/binds pinned by test/part7b-7375-t-master-sql-pin.test.ts)": 1,
+        "out-of-scope:wanted-links (born in engine-sql/wanted-links.ts; pinned by test/engine-parity/wanted-links.test.ts)": 2,
+        "out-of-scope:withdrawal-discovery (born in engine-sql/withdrawal-discovery.ts; master text pinned by test/n3-sql-move-parity.test.ts)": 1,
+        "out-of-scope:withdrawal-discovery (born in engine-sql/withdrawal-discovery.ts; text pinned by test/withdrawal-discovery-reads-sql-pin.test.ts, answers compared across engines by test/engine-parity/c1-withdrawal-discovery.test.ts)": 1,
+        "out-of-scope:withdrawal-fence (born in engine-sql/withdrawal-fence.ts; pinned by test/withdrawal-fence-sql-pin.test.ts)": 1,
+-       "out-of-scope:withdrawal-pages (born in engine-sql/withdrawal-pages.ts; pinned by test/withdrawal-pages-sql-pin.test.ts)": 2,
++       "out-of-scope:withdrawal-pages (born in engine-sql/withdrawal-pages.ts; pinned by test/withdrawal-pages-sql-pin.test.ts; answers compared across engines by test/engine-parity/c1-withdrawal-pages.test.ts)": 3,
+        "out-of-scope:worktree-claim (born in engine-sql/worktree-claim.ts; pinned by test/engine-parity/write-misc.test.ts)": 1,
+        "out-of-scope:write-guards (born in engine-sql/write-guards.ts; pinned by test/engine-parity/write-guards.test.ts and test/fold-hook-noop-6712.test.ts)": 3,
+        "out-of-scope:write-misc (born in engine-sql/write-misc.ts; pinned by test/write-misc-sql-pin.test.ts)": 23,
+        "out-of-scope:writer-admin (born in engine-sql/writer-admin.ts; pinned by test/engine-parity/writer-admin.test.ts)": 3,
+        "out-of-scope:writer-release (born in engine-sql/writer-release.ts; pinned by test/engine-parity/writer-release.test.ts)": 1,
+@@ -617,10 +617,11 @@
+        "deleteAccessGroup": "out-of-scope:part5 ../engine-sql/access-members (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "deleteCanonicalTakeRows": "out-of-scope:page-write-rows (born in engine-sql/timeline.ts and takes.ts; pinned by test/engine-parity/timeline.test.ts and takes.test.ts)",
+        "deleteCanonicalTimelineRows": "out-of-scope:timeline-reads (born in engine-sql/timeline-reads.ts; pinned by test/engine-parity/timeline-reads.test.ts)",
+        "deleteChunks": "chunks",
+        "deleteChunksExcept": "out-of-scope:import-writes (born in engine-sql/chunks.ts, tags.ts, pages.ts; pinned by test/engine-parity/import-writes.test.ts)",
++       "deleteChunksForPages": "out-of-scope:withdrawal-pages (born in engine-sql/withdrawal-pages.ts; pinned by test/withdrawal-pages-sql-pin.test.ts; answers compared across engines by test/engine-parity/c1-withdrawal-pages.test.ts)",
+        "deleteCodeEdgesForChunks": "code-edges",
+        "deleteConversationOutcomeRows": "out-of-scope:own33-caller-raw-sql (Own-33 33 caller conversions plus readStaleFactEmbeddingCensus/listStaleFactEmbeddingBatch support reads; exact master SQL/binds pinned by test/part7-facts-master-sql-pin.test.ts and test/part7-repair33-master-sql.test.ts; behavior exercised by test/engine-parity/part7-facts21.test.ts and test/engine-parity/part7-repair33.test.ts)",
+        "deleteCycleLock": "out-of-scope:cycle-locks (gbrain_cycle_locks leases, born in engine-sql/cycle-locks.ts; pinned by test/engine-parity/cycle-locks.test.ts)",
+        "deleteCycleLockIfStale": "out-of-scope:cycle-locks (gbrain_cycle_locks leases, born in engine-sql/cycle-locks.ts; pinned by test/engine-parity/cycle-locks.test.ts)",
+        "deleteDecideState": "out-of-scope:decide-store (born in engine-sql/decide-store.ts; pinned by test/engine-parity/decide-store.test.ts)",
+@@ -915,11 +916,11 @@
+        "installChunkEmbeddings": "out-of-scope:embedding-install (born in engine-sql/embedding-install.ts; pinned by test/engine-parity/embedding-install.test.ts and test/persistence-embedding-effects.test.ts)",
+        "installFactEmbeddings": "out-of-scope:own33-caller-raw-sql (Own-33 33 caller conversions plus readStaleFactEmbeddingCensus/listStaleFactEmbeddingBatch support reads; exact master SQL/binds pinned by test/part7-facts-master-sql-pin.test.ts and test/part7-repair33-master-sql.test.ts; behavior exercised by test/engine-parity/part7-facts21.test.ts and test/engine-parity/part7-repair33.test.ts)",
+        "installSegmentedVectors": "out-of-scope:part5 ../engine-sql/segmented-writes (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "invalidateContentDriftEmbeddings": "chunks",
+        "invalidateStaleSignatureEmbeddings": "chunks",
+-       "invalidateWithdrawnPages": "out-of-scope:withdrawal-pages (born in engine-sql/withdrawal-pages.ts; pinned by test/withdrawal-pages-sql-pin.test.ts)",
++       "invalidateWithdrawnPages": "out-of-scope:withdrawal-pages (born in engine-sql/withdrawal-pages.ts; pinned by test/withdrawal-pages-sql-pin.test.ts; answers compared across engines by test/engine-parity/c1-withdrawal-pages.test.ts)",
+        "isAccessStateUnreadable": "out-of-scope:part5 ../engine-sql/doctor-acc (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "isDeferredReplacementHeld": "out-of-scope:projection-rebuild (born in engine-sql/projection-rebuild.ts; pinned by test/engine-parity/forget-rebuild.test.ts, test/engine-parity/projection-rebuild-steps.test.ts, test/engine-parity/chunk-input-hashes.test.ts and test/projection-rebuild-sql-pin.test.ts)",
+        "isFactEntityUnbacked": "out-of-scope:part5 ../engine-sql/memory-mutation-reads (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "isFactPurged": "out-of-scope:trust-withdrawals (born in engine-sql/trust-withdrawals.ts; pinned by test/engine-parity/trust-withdrawals.test.ts and test/engine-parity/fact-purge-ledger.test.ts)",
+        "isFactWithdrawn": "out-of-scope:part5 ../engine-sql/trust-withdrawals (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+@@ -1276,11 +1277,11 @@
+        "listRevivalPages": "out-of-scope:part5 ../engine-sql/write-guards (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "listSegmentChunkRows": "out-of-scope:part5 ../engine-sql/segmented-writes (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "listSegmentedLabelPages": "out-of-scope:part7b-74-b-caller-raw-sql (conversation-labels and redacted-facts repair callers; exact master SQL/binds pinned by test/part7b-74-b-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-b.test.ts)",
+        "listSegmentedPageBodies": "out-of-scope:facts-purge-sites (the purge, held-move and receipt statements of engine-sql/facts-purge.ts; pinned by test/facts-purge-sites-sql-pin.test.ts and test/engine-parity/facts-purge-sites.test.ts)",
+        "listSegmentedPageSlugs": "out-of-scope:part7b-74-d (typed read of live segmented pages among named pairs; exact master SQL pinned by test/part7b-74-d-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-d.test.ts)",
+-       "listSegmentedPages": "out-of-scope:withdrawal-pages (born in engine-sql/withdrawal-pages.ts; pinned by test/withdrawal-pages-sql-pin.test.ts)",
++       "listSegmentedPages": "out-of-scope:withdrawal-pages (born in engine-sql/withdrawal-pages.ts; pinned by test/withdrawal-pages-sql-pin.test.ts; answers compared across engines by test/engine-parity/c1-withdrawal-pages.test.ts)",
+        "listSegmentedSourcePageSlugs": "out-of-scope:repair-plan-scans (member=listSegmentedSourcePageSlugs; SQL=src/core/engine-sql/part7b-7375-s.ts; parity=test/engine-parity/part7b-7375-s.test.ts; exact master SQL/binds pinned by test/part7b-7375-s-master-sql-pin.test.ts)",
+        "listSegmentedStaleRows": "out-of-scope:part5 ../engine-sql/segmented-writes (typed engine member family; facade extraction preserves the existing call boundary and this census entry)",
+        "listSegmentedVersionBodies": "out-of-scope:facts-purge-sites (the purge, held-move and receipt statements of engine-sql/facts-purge.ts; pinned by test/facts-purge-sites-sql-pin.test.ts and test/engine-parity/facts-purge-sites.test.ts)",
+        "listSegmentedVersionsForPurge": "out-of-scope:fact-purge-sites (the fact purge plan, transaction and segment-storage statements of engine-sql/facts-purge.ts; pinned by test/fact-purge-sites-sql-pin.test.ts and test/engine-parity/fact-purge-sites.test.ts)",
+        "listSessionFactTwins": "out-of-scope:part7b-74-a1-caller-raw-sql (repair previews of agent-session-facts, captured-facts and facts-rehome; exact master SQL/binds pinned by test/part7b-74-a1-master-sql-pin.test.ts; behavior exercised by test/engine-parity/part7b-74-a1.test.ts)",
+
+- Expected  - 3
++ Received  + 4
+
+      at expectGolden (/var/tmp/j14/wt-k/test/helpers/golden.ts:151:16)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-sql-sql-text.test.ts:45:5)
+(fail) EO8 classification > every PostgresEngine prototype member is classified exactly once [11.50ms]
+(pass) EO8 classification > every in-scope method has at least one case and every case targets an in-scope method [2.19ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > pages: every method completes and its SQL text matches master [110.24ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > links: every method completes and its SQL text matches master [68.59ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > tags: every method completes and its SQL text matches master [7.08ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > timeline: every method completes and its SQL text matches master [7.47ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > sources: every method completes and its SQL text matches master [3.60ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > files: every method completes and its SQL text matches master [2.12ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > chunks: every method completes and its SQL text matches master [32.40ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > facts: every method completes and its SQL text matches master [14.85ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > takes: every method completes and its SQL text matches master [8.33ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > salience: every method completes and its SQL text matches master [7.68ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > code-edges: every method completes and its SQL text matches master [4.73ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > cjk-search: every method completes and its SQL text matches master [9.90ms]
+(pass) EO8 SQL-text goldens (fake sql, flag off) > driver facts (tagged vs unsafe, param count, unsafe options) match master [68.44ms]
+
+ 14 pass
+ 1 fail
+ 57 expect() calls
+Ran 15 tests across 1 file. [731.00ms]

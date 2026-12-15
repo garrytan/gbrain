@@ -1,0 +1,52 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+41 | const CASES = ['listSegmentedPages', 'invalidateWithdrawnPages', 'deleteChunksForPages'] as const;
+42 | /** Runs one member case; a typed refusal (engine_capability_missing) fails it instead of passing as a stop. */
+43 | async function strict<T>(backend: ParityBackend, name: typeof CASES[number], body: () => Promise<T>): Promise<T> {
+44 |   try { const result = await body(); reached.add(`${backend}:${name}`); return result; }
+45 |   catch (error) {
+46 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+                                                                                                   ^
+error: [rust] listSegmentedPages: typed refusal is a parity failure (This brain's engine does not support listSegmentedPages yet (it needs the facts capability), so nothing ran.) (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-pages.test.ts:46:95)
+(fail) C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [313.49ms]
+41 | const CASES = ['listSegmentedPages', 'invalidateWithdrawnPages', 'deleteChunksForPages'] as const;
+42 | /** Runs one member case; a typed refusal (engine_capability_missing) fails it instead of passing as a stop. */
+43 | async function strict<T>(backend: ParityBackend, name: typeof CASES[number], body: () => Promise<T>): Promise<T> {
+44 |   try { const result = await body(); reached.add(`${backend}:${name}`); return result; }
+45 |   catch (error) {
+46 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+                                                                                                   ^
+error: [rust] invalidateWithdrawnPages: typed refusal is a parity failure (This brain's engine does not support invalidateWithdrawnPages yet (it needs the facts capability), so nothing ran.) (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-pages.test.ts:46:95)
+(fail) C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that revision [257.50ms]
+(pass) C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [260.85ms]
+(pass) withdrawal pglite: the page block runs through the typed members [157.55ms]
+(pass) withdrawal postgres: the page block runs through the typed members [114.81ms]
+(pass) withdrawal rust: the page block runs through the typed members, up to the named stop [79.49ms]
+[pglite arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-pages.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+46 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+47 |     throw error;
+48 |   }
+49 | }
+50 | /** Every selected arm ran every member case to its end. */
+51 | afterAll(() => { for (const backend of selected()) for (const name of CASES) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true); });
+                                                                                                                                                              ^
+error: rust:listSegmentedPages not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-pages.test.ts:51:154)
+(fail) (unnamed) [0.18ms]
+
+ 4 pass
+ 3 fail
+ 30 expect() calls
+Ran 7 tests across 1 file. [6.17s]

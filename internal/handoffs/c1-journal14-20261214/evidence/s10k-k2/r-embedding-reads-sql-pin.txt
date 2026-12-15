@@ -1,0 +1,15 @@
+bun test v1.4.4 (38afee6c8)
+
+test/embedding-reads-sql-pin.test.ts:
+(pass) embedding migration reads keep their Postgres text byte for byte > readEmbeddingColumnTypmod/default (src/core/embedding-migration.ts:542 readDimPinnedWidths (one table's declared vector width; at 85ad984039)) [2.48ms]
+(pass) embedding migration reads keep their Postgres text byte for byte > readEmbeddingSignatureCensus/default (src/core/embedding-migration.ts:808 readMigrationStatus (the signature census; at 85ad984039)) [0.26ms]
+(pass) embedding migration reads keep their Postgres text byte for byte > countUnembeddedLiveFacts/default (src/core/embedding-migration.ts:818 readMigrationStatus (facts pending; at 85ad984039)) [0.27ms]
+(pass) embedding migration reads keep their Postgres text byte for byte > countSynopsisTierPages/default (src/core/embedding-migration.ts:829 readMigrationStatus (the synopsis tier; at 85ad984039)) [0.21ms]
+(pass) embedding migration reads keep their Postgres text byte for byte > countEmbedSkipNullChunks/default (src/core/embedding-migration.ts:845 readMigrationStatus (embed_skip chunks with no vector; at 85ad984039)) [0.13ms]
+(pass) embedding migration reads keep their Postgres text byte for byte > readFalseStampedChunkCounts/default (src/core/embedding-invalidation.ts:124 countFalseStampedChunks (#4305; at 85ad984039)) [0.31ms]
+(pass) embedding migration reads keep their Postgres text byte for byte > filterPageIdsByFrontmatter/default (src/core/search/frontmatter-where.ts:104 keepFrontmatterMatches (at 26a78ed132)) [0.50ms]
+
+ 7 pass
+ 0 fail
+ 14 expect() calls
+Ran 7 tests across 1 file. [282.00ms]

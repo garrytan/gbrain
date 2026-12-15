@@ -1,0 +1,79 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-discovery.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+40 | const CASES = ['provenance_pages', 'inline_fence_pages', 'segment_fence_rows', 'listWithdrawalChunks', 'discovery', 'sample_order'] as const;
+41 | /** Runs one case; a typed refusal (engine_capability_missing) fails it instead of passing as a stop. */
+42 | async function strict<T>(backend: ParityBackend, name: typeof CASES[number], body: () => Promise<T>): Promise<T> {
+43 |   try { const result = await body(); reached.add(`${backend}:${name}`); return result; }
+44 |   catch (error) {
+45 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+                                                                                                   ^
+error: [rust] provenance_pages: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery yet (it needs the facts capability), so nothing ran.) (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:45:95)
+(fail) C1 journal: withdrawal discovery through typed members > provenance_pages answers the provenance, else entity, pages of the facts that carry a key's claim [446.78ms]
+40 | const CASES = ['provenance_pages', 'inline_fence_pages', 'segment_fence_rows', 'listWithdrawalChunks', 'discovery', 'sample_order'] as const;
+41 | /** Runs one case; a typed refusal (engine_capability_missing) fails it instead of passing as a stop. */
+42 | async function strict<T>(backend: ParityBackend, name: typeof CASES[number], body: () => Promise<T>): Promise<T> {
+43 |   try { const result = await body(); reached.add(`${backend}:${name}`); return result; }
+44 |   catch (error) {
+45 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+                                                                                                   ^
+error: [rust] inline_fence_pages: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery yet (it needs the facts capability), so nothing ran.) (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:45:95)
+(fail) C1 journal: withdrawal discovery through typed members > inline_fence_pages answers the inline pages with a facts fence whose lowered body holds every pattern, by id after a cursor [227.19ms]
+40 | const CASES = ['provenance_pages', 'inline_fence_pages', 'segment_fence_rows', 'listWithdrawalChunks', 'discovery', 'sample_order'] as const;
+41 | /** Runs one case; a typed refusal (engine_capability_missing) fails it instead of passing as a stop. */
+42 | async function strict<T>(backend: ParityBackend, name: typeof CASES[number], body: () => Promise<T>): Promise<T> {
+43 |   try { const result = await body(); reached.add(`${backend}:${name}`); return result; }
+44 |   catch (error) {
+45 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+                                                                                                   ^
+error: [rust] segment_fence_rows: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery yet (it needs the facts capability), so nothing ran.) (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:45:95)
+(fail) C1 journal: withdrawal discovery through typed members > segment_fence_rows answers the live segmented rows one of whose whole facts slots holds every pattern, with the whole slots' text [274.17ms]
+(pass) C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their page, by id after a cursor [250.95ms]
+40 | const CASES = ['provenance_pages', 'inline_fence_pages', 'segment_fence_rows', 'listWithdrawalChunks', 'discovery', 'sample_order'] as const;
+41 | /** Runs one case; a typed refusal (engine_capability_missing) fails it instead of passing as a stop. */
+42 | async function strict<T>(backend: ParityBackend, name: typeof CASES[number], body: () => Promise<T>): Promise<T> {
+43 |   try { const result = await body(); reached.add(`${backend}:${name}`); return result; }
+44 |   catch (error) {
+45 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+                                                                                                   ^
+error: [rust] discovery: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery yet (it needs the facts capability), so nothing ran.) (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:45:95)
+(fail) C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, and sends no statement of its own [311.26ms]
+40 | const CASES = ['provenance_pages', 'inline_fence_pages', 'segment_fence_rows', 'listWithdrawalChunks', 'discovery', 'sample_order'] as const;
+41 | /** Runs one case; a typed refusal (engine_capability_missing) fails it instead of passing as a stop. */
+42 | async function strict<T>(backend: ParityBackend, name: typeof CASES[number], body: () => Promise<T>): Promise<T> {
+43 |   try { const result = await body(); reached.add(`${backend}:${name}`); return result; }
+44 |   catch (error) {
+45 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+                                                                                                   ^
+error: [rust] sample_order: typed refusal is a parity failure (This brain's engine does not support readWithdrawalDiscovery yet (it needs the facts capability), so nothing ran.) (the case had caught 1 typed refusal(s) before this)
+      at strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:45:95)
+(fail) C1 journal: withdrawal discovery through typed members > sample_slugs lists the matched slugs in the engine's order: bytes on PGLite and Rust, the database collation on Postgres (named difference) [151.58ms]
+[pglite arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 6 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 1 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+45 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+46 |     throw error;
+47 |   }
+48 | }
+49 | /** Every selected arm ran every case to its end. */
+50 | afterAll(() => { for (const backend of selected()) for (const name of CASES) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true); });
+                                                                                                                                                              ^
+error: rust:provenance_pages not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:50:154)
+(fail) (unnamed) [0.17ms]
+
+ 1 pass
+ 6 fail
+ 48 expect() calls
+Ran 7 tests across 1 file. [8.53s]

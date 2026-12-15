@@ -1,0 +1,106 @@
+{
+ "value": {
+  "remembered": [
+   "inserted",
+   "inserted"
+  ],
+  "first": {
+   "error": {
+    "code": "engine_capability_missing",
+    "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."
+   }
+  },
+  "again": {
+   "error": {
+    "code": "engine_capability_missing",
+    "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."
+   }
+  },
+  "direct": {
+   "error": {
+    "code": "engine_capability_missing",
+    "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."
+   }
+  },
+  "commitMeta": {},
+  "withdrawn": [
+   false,
+   false
+  ]
+ },
+ "sent": [],
+ "calls": {
+  "readFactWithdrawalClaim": {
+   "count": 4,
+   "distinct": [
+    [
+     {
+      "id": "a",
+      "sourceId": "default",
+      "worldOnly": false,
+      "memberPage": null,
+      "remoteFloor": false
+     }
+    ],
+    [
+     {
+      "id": "b",
+      "sourceId": "default",
+      "worldOnly": false,
+      "memberPage": null,
+      "remoteFloor": false
+     }
+    ],
+    [
+     {
+      "id": "b",
+      "sourceId": "default",
+      "worldOnly": false,
+      "memberPage": null,
+      "remoteFloor": false,
+      "lock": true
+     }
+    ]
+   ]
+  },
+  "hasCoveringFactWithdrawal": {
+   "count": 3,
+   "distinct": [
+    [
+     "default",
+     "world",
+     "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
+     "Alice-example drinks green tea every morning",
+     "people/alice-example"
+    ],
+    [
+     "default",
+     "world",
+     "a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854",
+     "Alice-example walks to work on Fridays",
+     "people/alice-example"
+    ]
+   ]
+  },
+  "lockSourceRow": {
+   "count": 1,
+   "distinct": [
+    [
+     "default"
+    ]
+   ]
+  },
+  "insertFactWithdrawal": {
+   "count": 1,
+   "distinct": [
+    [
+     "default",
+     "world",
+     "Alice-example walks to work on Fridays",
+     "people/alice-example",
+     null
+    ]
+   ]
+  }
+ }
+}

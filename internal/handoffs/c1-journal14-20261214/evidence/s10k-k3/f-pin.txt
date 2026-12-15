@@ -1,0 +1,11 @@
+bun test v1.4.4 (38afee6c8)
+
+test/withdrawal-pages-sql-pin.test.ts:
+(pass) listSegmentedPages sends the old segmented-page statement [1.58ms]
+(pass) invalidateWithdrawnPages sends the old page-invalidation statement [0.21ms]
+(pass) deleteChunksForPages sends the old chunk delete, the page ids bound as one integer array [0.19ms]
+
+ 3 pass
+ 0 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [237.00ms]

@@ -1,0 +1,1 @@
+regen:all --check: all 26 generated artifacts fresh.

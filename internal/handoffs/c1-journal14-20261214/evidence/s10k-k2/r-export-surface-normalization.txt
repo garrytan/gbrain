@@ -1,0 +1,30 @@
+bun test v1.4.4 (38afee6c8)
+
+test/export-surface-normalization.test.ts:
+(pass) export spelling preservation never hides changed member or catalog types [5.46ms]
+(pass) export spelling preservation keeps equivalent optional and field-order spelling [1.49ms]
+(pass) export spelling preservation keeps equivalent array and optional-intersection syntax [2.02ms]
+(pass) export spelling preservation does not erase a changed alias target [1.55ms]
+(pass) export spelling preservation keeps observed private member inventory [0.17ms]
+(pass) export spelling preservation only restores independently verified private moves [0.10ms]
+(pass) private move verification rejects comment-only facade helpers [0.47ms]
+(pass) private move verification rejects type-only facade helpers [0.68ms]
+(pass) compiler source overrides support virtual files without leaking to another host [0.70ms]
+(pass) export capture sourceOverrides does not treat comments as the restored private helper [20729.60ms]
+(pass) export normalization preserves punctuation inside literal types [0.48ms]
+(pass) export capture preserves optional-union syntax inside literal types [940.53ms]
+(pass) export capture preserves literal replacement metacharacters [887.31ms]
+(pass) export capture rejects unknown explicit subpath filters [0.25ms]
+(pass) import qualifier normalization preserves literal contents and union spelling [0.23ms]
+(pass) import qualifier normalization preserves interpolated template literals [0.09ms]
+(pass) canonical type spelling treats nested Array syntax as equivalent [0.26ms]
+(pass) canonical type spelling preserves call overload order [0.36ms]
+(pass) canonical type spelling preserves construct overload order [0.19ms]
+(pass) canonical type spelling only sorts distinct ordinary properties [0.40ms]
+(pass) checker-path method comparison rejects a narrowed facade parameter [287.32ms]
+(pass) checker-path method comparison preserves rest and optional parameter contracts [299.94ms]
+
+ 22 pass
+ 0 fail
+ 62 expect() calls
+Ran 22 tests across 1 file. [23.43s]

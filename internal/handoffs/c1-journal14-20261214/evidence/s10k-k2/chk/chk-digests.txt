@@ -1,0 +1,1 @@
+wrote src/shadow/adapter-digests.generated.ts

@@ -1,0 +1,148 @@
+bun test v1.4.4 (38afee6c8)
+
+test/export-surface-golden.test.ts:
+FAIL: golden /var/tmp/j14/wt-k/test/fixtures/goldens/exports/runtime.json differs from the current output
+Why: goldens pin behavior; a diff is either a regression or an intentional change.
+Fix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.
+See: test/fixtures/goldens/README.md
+146 |   if (text !== expected) {
+147 |     console.error(
+148 |       `FAIL: golden ${file} differs from the current output\nWhy: goldens pin behavior; a diff is either a regression or an intentional change.\nFix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.\nSee: test/fixtures/goldens/README.md`,
+149 |     );
+150 |   }
+151 |   expect(text).toBe(expected);
+                     ^
+error: expect(received).toBe(expected)
+
+@@ -974,10 +974,11 @@
+          "listWaitingByQueue",
+          "listWakeWatches",
+          "listWalkChunkRows",
+          "listWantedPages",
+          "listWaveAppliedTakeIds",
++         "listWithdrawalChunks",
+          "listWithdrawalSlugs",
+          "listWriteGateHoldRows",
+          "listWriteGateReceiptsFor",
+          "listWriteRequestRows",
+          "listWriteRequestsByRequestId",
+@@ -2784,10 +2785,11 @@
+          "listWaitingByQueue",
+          "listWakeWatches",
+          "listWalkChunkRows",
+          "listWantedPages",
+          "listWaveAppliedTakeIds",
++         "listWithdrawalChunks",
+          "listWithdrawalSlugs",
+          "listWriteGateHoldRows",
+          "listWriteGateReceiptsFor",
+          "listWriteRequestRows",
+          "listWriteRequestsByRequestId",
+
+- Expected  - 0
++ Received  + 2
+
+      at expectGolden (/var/tmp/j14/wt-k/test/helpers/golden.ts:151:16)
+      at <anonymous> (/var/tmp/j14/wt-k/test/export-surface-golden.test.ts:53:5)
+(fail) export-surface golden > runtime export names per subpath and engine prototype methods match master [449.42ms]
+FAIL: golden /var/tmp/j14/wt-k/test/fixtures/goldens/exports/types.json differs from the current output
+Why: goldens pin behavior; a diff is either a regression or an intentional change.
+Fix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.
+See: test/fixtures/goldens/README.md
+146 |   if (text !== expected) {
+147 |     console.error(
+148 |       `FAIL: golden ${file} differs from the current output\nWhy: goldens pin behavior; a diff is either a regression or an intentional change.\nFix: if intentional, GBRAIN_TEST_UPDATE_GOLDENS=1 bun test <this file>, review the fixture diff and explain it in the PR body.\nSee: test/fixtures/goldens/README.md`,
+149 |     );
+150 |   }
+151 |   expect(text).toBe(expected);
+                     ^
+error: expect(received).toBe(expected)
+
+@@ -975,10 +975,11 @@
+            "listWaitingByQueue: () => Promise<WaitingByQueueRow[]>",
+            "listWakeWatches: (filter: WakeWatchFilter) => Promise<WakeWatchRow[]>",
+            "listWalkChunkRows: (chunkIds: readonly number[]) => Promise<WalkChunkRow[]>",
+            "listWantedPages: (opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number; }) => Promise<{ total: number; rows: WantedPageRow[]; }>",
+            "listWaveAppliedTakeIds: (waveVersion: string) => Promise<number[]>",
++           "listWithdrawalChunks: (sourceId: string, keys: WithdrawalChunkKey[], opts: { after: number; limit: number; subjects: string[] | null; }) => Promise<WithdrawalChunkRow[]>",
+            "listWithdrawalSlugs: (sourceId: string, visibility: string, factHash: string, subject: string) => Promise<Array<{ slug: string; }>>",
+            "listWriteGateHoldRows: (opts: WriteGateHoldListOpts) => Promise<WriteGateHoldRow[]>",
+            "listWriteGateReceiptsFor: (targetTable: string, targetId: string, limit: number) => Promise<WriteGateReceiptRow[]>",
+            "listWriteRequestRows: (principalKind: string, principalId: string, sourceId: string, filter: WriteRequestListFilter) => Promise<WriteRequest[]>",
+            "listWriteRequestsByRequestId: (requestId: string) => Promise<WriteRequest[]>",
+@@ -3561,10 +3562,11 @@
+            "listWaitingByQueue: () => Promise<WaitingByQueueRow[]>",
+            "listWakeWatches: (filter: WakeWatchFilter) => Promise<WakeWatchRow[]>",
+            "listWalkChunkRows: (chunkIds: readonly number[]) => Promise<WalkChunkRow[]>",
+            "listWantedPages: (opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number; }) => Promise<{ total: number; rows: WantedPageRow[]; }>",
+            "listWaveAppliedTakeIds: (waveVersion: string) => Promise<number[]>",
++           "listWithdrawalChunks: (sourceId: string, keys: WithdrawalChunkKey[], opts: { after: number; limit: number; subjects: string[] | null; }) => Promise<WithdrawalChunkRow[]>",
+            "listWithdrawalSlugs: (sourceId: string, visibility: string, factHash: string, subject: string) => Promise<Array<{ slug: string; }>>",
+            "listWriteGateHoldRows: (opts: WriteGateHoldListOpts) => Promise<WriteGateHoldRow[]>",
+            "listWriteGateReceiptsFor: (targetTable: string, targetId: string, limit: number) => Promise<WriteGateReceiptRow[]>",
+            "listWriteRequestRows: (principalKind: string, principalId: string, sourceId: string, filter: WriteRequestListFilter) => Promise<WriteRequest[]>",
+            "listWriteRequestsByRequestId: (requestId: string) => Promise<WriteRequest[]>",
+@@ -4149,11 +4151,11 @@
+            "readVersionContent: (versionId: number, pageId: number) => Promise<OverwriteContentRow | null>",
+            "readVolunteerUsage: (sourceIds: readonly string[], days: number) => Promise<VolunteerUsageRow[]>",
+            "readWedgeSignals: (queue: string, handlerNames: readonly string[], opts?: { signal?: AbortSignal; }) => Promise<QueueWedgeSignals>",
+            "readWindowChunk: (chunkId: number, pageId: number) => Promise<WindowChunkRow | null>",
+            "readWithdrawalAnchor: (factId: number, sourceId: string) => Promise<{ withdrawn: boolean; } | null>",
+-           "readWithdrawalDiscovery: <K extends WithdrawalDiscoveryKind>(read: Extract<{ kind: \"claim_keys\"; sourceId: string; claims: Array<{ visibility: string; fact_hash: string; subject: string; claim: string | null; }>; }, { kind: K; }> | Extract<{ kind: \"claim_matches\"; incoming: WithdrawalDiscoveryCandidate[]; keys: WithdrawalDiscoveryKey[]; }, { kind: K; }> | Extract<{ kind: \"split_fence_slots\"; sourceId: string; subjects: string[] | null; after: [page: number, region: string, openStart: number]; limit: number; }, { kind: K; }> | Extract<{ kind: \"target_pages\"; sourceId: string; ids: number[]; }, { kind: K; }> | Extract<{ kind: \"sample_slugs\"; sourceId: string; ids: number[]; }, { kind: K; }>) => Promise<WithdrawalDiscoveryRows[K]>",
++           "readWithdrawalDiscovery: <K extends WithdrawalDiscoveryKind>(read: Extract<{ kind: \"claim_keys\"; sourceId: string; claims: Array<{ visibility: string; fact_hash: string; subject: string; claim: string | null; }>; }, { kind: K; }> | Extract<{ kind: \"provenance_pages\"; sourceId: string; keys: WithdrawalDiscoveryKey[]; }, { kind: K; }> | Extract<{ kind: \"claim_matches\"; incoming: WithdrawalDiscoveryCandidate[]; keys: WithdrawalDiscoveryKey[]; }, { kind: K; }> | Extract<{ kind: \"inline_fence_pages\"; sourceId: string; keys: WithdrawalDiscoveryKey[]; after: number; limit: number; subjects: string[] | null; }, { kind: K; }> | Extract<{ kind: \"segment_fence_rows\"; sourceId: string; keys: WithdrawalDiscoveryKey[]; after: [page: number, occurrence: number]; limit: number; subjects: string[] | null; }, { kind: K; }> | Extract<{ kind: \"split_fence_slots\"; sourceId: string; subjects: string[] | null; after: [page: number, region: string, openStart: number]; limit: number; }, { kind: K; }> | Extract<{ kind: \"target_pages\"; sourceId: string; ids: number[]; }, { kind: K; }> | Extract<{ kind: \"sample_slugs\"; sourceId: string; ids: number[]; }, { kind: K; }>) => Promise<WithdrawalDiscoveryRows[K]>",
+            "readWorktreeAdmission: (key: WorktreeAdmissionKey, opts?: { lockRefresh?: boolean; }) => Promise<WorktreeAdmission>",
+            "readWorktreeManifest: (worktreeId: string) => Promise<StoredWorktreeManifest | null>",
+            "readWriteRequest: (principalKind: string, principalId: string, requestId: string) => Promise<WriteRequest | null>",
+            "readWriteRequestById: (id: string, opts?: { signal?: AbortSignal; }) => Promise<WriteRequest | null>",
+            "readWriteRequestProgress: (id: string, opts?: { signal?: AbortSignal; }) => Promise<WriteRequestProgress | null>",
+@@ -7775,10 +7777,11 @@
+            "listWaitingByQueue: () => Promise<WaitingByQueueRow[]>",
+            "listWakeWatches: (filter: WakeWatchFilter) => Promise<WakeWatchRow[]>",
+            "listWalkChunkRows: (chunkIds: readonly number[]) => Promise<WalkChunkRow[]>",
+            "listWantedPages: (opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number; }) => Promise<{ total: number; rows: WantedPageRow[]; }>",
+            "listWaveAppliedTakeIds: (waveVersion: string) => Promise<number[]>",
++           "listWithdrawalChunks: (sourceId: string, keys: WithdrawalChunkKey[], opts: { after: number; limit: number; subjects: string[] | null; }) => Promise<WithdrawalChunkRow[]>",
+            "listWithdrawalSlugs: (sourceId: string, visibility: string, factHash: string, subject: string) => Promise<Array<{ slug: string; }>>",
+            "listWriteGateHoldRows: (opts: WriteGateHoldListOpts) => Promise<WriteGateHoldRow[]>",
+            "listWriteGateReceiptsFor: (targetTable: string, targetId: string, limit: number) => Promise<WriteGateReceiptRow[]>",
+            "listWriteRequestRows: (principalKind: string, principalId: string, sourceId: string, filter: WriteRequestListFilter) => Promise<WriteRequest[]>",
+            "listWriteRequestsByRequestId: (requestId: string) => Promise<WriteRequest[]>",
+@@ -13118,10 +13121,11 @@
+            "listWaitingByQueue: () => Promise<jobsHealth.WaitingByQueueRow[]>",
+            "listWakeWatches: (filter: jobsWake.WakeWatchFilter) => Promise<jobsWake.WakeWatchRow[]>",
+            "listWalkChunkRows: (chunkIds: readonly number[]) => Promise<chunkReadsImpl.WalkChunkRow[]>",
+            "listWantedPages: (opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number; }) => Promise<{ total: number; rows: cliReadsOpsImpl.WantedPageRow[]; }>",
+            "listWaveAppliedTakeIds: (waveVersion: string) => Promise<number[]>",
++           "listWithdrawalChunks: (sourceId: string, keys: withdrawalDiscoveryReads.WithdrawalChunkKey[], opts: { after: number; limit: number; subjects: string[] | null; }) => Promise<withdrawalDiscoveryReads.WithdrawalChunkRow[]>",
+            "listWithdrawalSlugs: (sourceId: string, visibility: string, factHash: string, subject: string) => Promise<Array<{ slug: string; }>>",
+            "listWriteGateHoldRows: (opts: trustWriteGateImpl.WriteGateHoldListOpts) => Promise<trustWriteGateImpl.WriteGateHoldRow[]>",
+            "listWriteGateReceiptsFor: (targetTable: string, targetId: string, limit: number) => Promise<trustWriteGateImpl.WriteGateReceiptRow[]>",
+            "listWriteRequestRows: (principalKind: string, principalId: string, sourceId: string, filter: persistenceJournalImpl.WriteRequestListFilter) => Promise<WriteRequest[]>",
+            "listWriteRequestsByRequestId: (requestId: string) => Promise<WriteRequest[]>",
+@@ -13686,11 +13690,11 @@
+            "readVersionContent: (versionId: number, pageId: number) => Promise<OverwriteContentRow | null>",
+            "readVolunteerUsage: (sourceIds: readonly string[], days: number) => Promise<volunteerEventsImpl.VolunteerUsageRow[]>",
+            "readWedgeSignals: (queue: string, handlerNames: readonly string[], opts?: { signal?: AbortSignal; }) => Promise<jobsHealth.QueueWedgeSignals>",
+            "readWindowChunk: (chunkId: number, pageId: number) => Promise<WindowChunkRow | null>",
+            "readWithdrawalAnchor: (factId: number, sourceId: string) => Promise<{ withdrawn: boolean; } | null>",
+-           "readWithdrawalDiscovery: <K extends withdrawalDiscoveryReads.WithdrawalDiscoveryKind>(read: Extract<{ kind: \"claim_keys\"; sourceId: string; claims: Array<{ visibility: string; fact_hash: string; subject: string; claim: string | null; }>; }, { kind: K; }> | Extract<{ kind: \"claim_matches\"; incoming: withdrawalDiscoveryReads.WithdrawalDiscoveryCandidate[]; keys: withdrawalDiscoveryReads.WithdrawalDiscoveryKey[]; }, { kind: K; }> | Extract<{ kind: \"split_fence_slots\"; sourceId: string; subjects: string[] | null; after: [page: number, region: string, openStart: number]; limit: number; }, { kind: K; }> | Extract<{ kind: \"target_pages\"; sourceId: string; ids: number[]; }, { kind: K; }> | Extract<{ kind: \"sample_slugs\"; sourceId: string; ids: number[]; }, { kind: K; }>) => Promise<withdrawalDiscoveryReads.WithdrawalDiscoveryRows[K]>",
++           "readWithdrawalDiscovery: <K extends withdrawalDiscoveryReads.WithdrawalDiscoveryKind>(read: Extract<{ kind: \"claim_keys\"; sourceId: string; claims: Array<{ visibility: string; fact_hash: string; subject: string; claim: string | null; }>; }, { kind: K; }> | Extract<{ kind: \"provenance_pages\"; sourceId: string; keys: withdrawalDiscoveryReads.WithdrawalDiscoveryKey[]; }, { kind: K; }> | Extract<{ kind: \"claim_matches\"; incoming: withdrawalDiscoveryReads.WithdrawalDiscoveryCandidate[]; keys: withdrawalDiscoveryReads.WithdrawalDiscoveryKey[]; }, { kind: K; }> | Extract<{ kind: \"inline_fence_pages\"; sourceId: string; keys: withdrawalDiscoveryReads.WithdrawalDiscoveryKey[]; after: number; limit: number; subjects: string[] | null; }, { kind: K; }> | Extract<{ kind: \"segment_fence_rows\"; sourceId: string; keys: withdrawalDiscoveryReads.WithdrawalDiscoveryKey[]; after: [page: number, occurrence: number]; limit: number; subjects: string[] | null; }, { kind: K; }> | Extract<{ kind: \"split_fence_slots\"; sourceId: string; subjects: string[] | null; after: [page: number, region: string, openStart: number]; limit: number; }, { kind: K; }> | Extract<{ kind: \"target_pages\"; sourceId: string; ids: number[]; }, { kind: K; }> | Extract<{ kind: \"sample_slugs\"; sourceId: string; ids: number[]; }, { kind: K; }>) => Promise<withdrawalDiscoveryReads.WithdrawalDiscoveryRows[K]>",
+            "readWorktreeAdmission: (key: persistenceAdmissionImpl.WorktreeAdmissionKey, opts?: { lockRefresh?: boolean; }) => Promise<persistenceAdmissionImpl.WorktreeAdmission>",
+            "readWorktreeManifest: (worktreeId: string) => Promise<StoredWorktreeManifest | null>",
+            "readWriteRequest: (principalKind: string, principalId: string, requestId: string) => Promise<WriteRequest | null>",
+            "readWriteRequestById: (id: string, opts?: { signal?: AbortSignal; }) => Promise<WriteRequest | null>",
+            "readWriteRequestProgress: (id: string, opts?: { signal?: AbortSignal; }) => Promise<persistenceJournalImpl.WriteRequestProgress | null>",
+
+- Expected  - 2
++ Received  + 6
+
+      at expectGolden (/var/tmp/j14/wt-k/test/helpers/golden.ts:151:16)
+      at <anonymous> (/var/tmp/j14/wt-k/test/export-surface-golden.test.ts:58:5)
+(fail) export-surface golden > .d.ts-level type surface per subpath matches master [38924.15ms]
+(pass) export-surface golden > every registered error code (RegistryCode) is still registered [0.83ms]
+(pass) export-surface golden > external consumer fixture imports every subpath through the package name [1.90ms]
+
+ 2 pass
+ 2 fail
+ 105 expect() calls
+Ran 4 tests across 1 file. [39.85s]

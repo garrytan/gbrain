@@ -1,0 +1,67 @@
+bun test v1.4.4 (38afee6c8)
+
+test/rust-engine-member-access.test.ts:
+(pass) Rust engine member access > every served member is a read, a write or a transaction member, and exactly one of them [0.97ms]
+(pass) Rust engine member access > every listed member is a served member of the engine [2.45ms]
+(pass) Rust engine member access > every served member is in the engine member table [0.23ms]
+(pass) Rust engine member access > a member in neither set counts as a write [0.07ms]
+(pass) Rust engine member access > keyword rebuild and source-lock members wait for an open writer [0.05ms]
+
+test/withdrawal-discovery-reads-sql-pin.test.ts:
+(pass) claim_keys and provenance_pages send the old keying and provenance statements [2.07ms]
+(pass) inline_fence_pages and segment_fence_rows send the old shortlist statements with their cursors in the old order [0.30ms]
+(pass) claim_matches sends the old fingerprint match statement [0.15ms]
+(pass) split_fence_slots sends the old split fence statement [0.13ms]
+(pass) target_pages and sample_slugs send the old page reads [0.20ms]
+(pass) listWithdrawalChunks sends the old chunk scan with the keys as JSON text and the cursor, limit and subjects in the old order [0.26ms]
+
+test/engine-surface-coverage.test.ts:
+(pass) BrainEngine surface — mechanical enumeration (D9) > every interface method exists as a function on the PGLite prototype [0.38ms]
+467 |       (n) =>
+468 |         !n.startsWith('_') &&
+469 |         !INTERFACE_METHODS.includes(n) &&
+470 |         !ENGINE_INTERNAL_HELPERS.includes(n),
+471 |     );
+472 |     expect(unclassified).toEqual([]);
+                               ^
+error: expect(received).toEqual(expected)
+
+- []
++ [
++   "listWithdrawalChunks",
++ ]
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-surface-coverage.test.ts:472:26)
+(fail) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.73ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > classification lists carry no stale rows [0.44ms]
+(pass) BrainEngine surface — mechanical enumeration (D9) > UNCALLED equals the set of methods with zero references in the rest of test/ (shrink-only) [1049.01ms]
+  Setting up brain schema (v350)...
+(pass) uncovered-method smokes (seeded PGLite) > kind discriminator (readonly instance property, not on the prototype) [0.12ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke map covers exactly the UNCALLED allowlist [0.07ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readSyncConversionRows [0.12ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readChronicleRow [4.69ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: hasPendingAutoChronicleRow [0.78ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: countRecentChronicleReservations [1.02ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: reserveChronicleJudgeSlot [2.21ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: pruneChronicleReservations [1.02ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: insertConfigIfAbsent [1.54ms]
+(pass) uncovered-method smokes (seeded PGLite) > smoke: readPageTruthLead [0.95ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): upsertChronicleRow [1.53ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): chronicleStore [1.32ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): readChronicleBackfillBatch [6.39ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listPrefixSampledPages [8.89ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): listCorpusSample [5.57ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): getPageTimestamps [0.99ms]
+(pass) uncovered-method smokes (seeded PGLite) > shape pin (ex-UNCALLED): rewriteLinks [8.15ms]
+(pass) uncovered-method smokes (seeded PGLite) > getTakeEmbeddings shape pin (ex-UNCALLED): Float32Array rehydration + omissions [1.47ms]
+
+1 tests failed:
+(fail) BrainEngine surface — mechanical enumeration (D9) > no unclassified public members on the prototype (new methods must be listed) [1.73ms]
+
+ 32 pass
+ 1 fail
+ 82 expect() calls
+Ran 33 tests across 3 files. [4.17s]

@@ -1,0 +1,2 @@
+$ bun scripts/build-rust-engine-status.ts
+wrote /var/tmp/j14/wt-k/internal/docs/designs/rust-engine/status.md

@@ -1,0 +1,478 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-withdrawal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+118 |       const withdrawn = await engine.isFactWithdrawn('default', 'world', FACT, ENTITY, null);
+119 |       return { remembered: (remembered as { status?: unknown }).status, first, again, withdrawn };
+120 |     });
+121 |     const result = { ...out, calls: out.calls.map(([name, args]) => [name, ...args.map(a => shown(a, factId))]) };
+122 |     await Bun.write(`/var/tmp/j14/ev/k1/out-${backend}.json`, JSON.stringify(result, null, 1));
+123 |     expect(result).toEqual({} as never);
+                         ^
+error: expect(received).toEqual(expected)
+
+- {}
++ {
++   "calls": [
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "lock": true,
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "insertFactWithdrawal",
++       "default",
++       "world",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++       "2026-12-15T05:42:55.019Z",
++     ],
++     [
++       "applyDecideReviewQueue",
++       {
++         "a_ref": "String(fact)",
++         "b_ref": "*",
++         "kind": "withdraw",
++         "op": "enqueue",
++         "source_id": "default",
++       },
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "lock": true,
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "insertFactWithdrawal",
++       "default",
++       "world",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++       "2026-12-15T05:42:55.128Z",
++     ],
++   ],
++   "sent": [],
++   "value": {
++     "again": {
++       "ok": {
++         "expired": false,
++         "status": null,
++         "withdrawn": null,
++       },
++     },
++     "first": {
++       "ok": {
++         "expired": true,
++         "status": null,
++         "withdrawn": null,
++       },
++     },
++     "remembered": "inserted",
++     "withdrawn": true,
++   },
++ }
+
+- Expected  - 1
++ Received  + 179
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:123:20)
+(fail) forget pglite: the withdrawal reads and writes through the typed members [642.35ms]
+118 |       const withdrawn = await engine.isFactWithdrawn('default', 'world', FACT, ENTITY, null);
+119 |       return { remembered: (remembered as { status?: unknown }).status, first, again, withdrawn };
+120 |     });
+121 |     const result = { ...out, calls: out.calls.map(([name, args]) => [name, ...args.map(a => shown(a, factId))]) };
+122 |     await Bun.write(`/var/tmp/j14/ev/k1/out-${backend}.json`, JSON.stringify(result, null, 1));
+123 |     expect(result).toEqual({} as never);
+                         ^
+error: expect(received).toEqual(expected)
+
+- {}
++ {
++   "calls": [
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "lock": true,
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "insertFactWithdrawal",
++       "default",
++       "world",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++       "2026-12-15T05:42:55.442Z",
++     ],
++     [
++       "applyDecideReviewQueue",
++       {
++         "a_ref": "String(fact)",
++         "b_ref": "*",
++         "kind": "withdraw",
++         "op": "enqueue",
++         "source_id": "default",
++       },
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "lock": true,
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "insertFactWithdrawal",
++       "default",
++       "world",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++       "2026-12-15T05:42:55.524Z",
++     ],
++   ],
++   "sent": [],
++   "value": {
++     "again": {
++       "ok": {
++         "expired": false,
++         "status": null,
++         "withdrawn": null,
++       },
++     },
++     "first": {
++       "ok": {
++         "expired": true,
++         "status": null,
++         "withdrawn": null,
++       },
++     },
++     "remembered": "inserted",
++     "withdrawn": true,
++   },
++ }
+
+- Expected  - 1
++ Received  + 179
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:123:20)
+(fail) forget postgres: the withdrawal reads and writes through the typed members [400.55ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+118 |       const withdrawn = await engine.isFactWithdrawn('default', 'world', FACT, ENTITY, null);
+119 |       return { remembered: (remembered as { status?: unknown }).status, first, again, withdrawn };
+120 |     });
+121 |     const result = { ...out, calls: out.calls.map(([name, args]) => [name, ...args.map(a => shown(a, factId))]) };
+122 |     await Bun.write(`/var/tmp/j14/ev/k1/out-${backend}.json`, JSON.stringify(result, null, 1));
+123 |     expect(result).toEqual({} as never);
+                         ^
+error: expect(received).toEqual(expected)
+
+- {}
++ {
++   "calls": [
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++     [
++       "readFactWithdrawalClaim",
++       {
++         "id": "fact",
++         "memberPage": null,
++         "remoteFloor": false,
++         "sourceId": "default",
++         "worldOnly": false,
++       },
++     ],
++     [
++       "hasCoveringFactWithdrawal",
++       "default",
++       "world",
++       "46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963",
++       "Alice-example drinks green tea every morning",
++       "people/alice-example",
++     ],
++   ],
++   "sent": [],
++   "value": {
++     "again": {
++       "error": {
++         "code": "engine_capability_missing",
++         "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
++       },
++     },
++     "first": {
++       "error": {
++         "code": "engine_capability_missing",
++         "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
++       },
++     },
++     "remembered": "inserted",
++     "withdrawn": false,
++   },
++ }
+
+- Expected  - 1
++ Received  + 57
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:123:20)
+(fail) forget rust: the withdrawal reads and writes through the typed members, up to the named stop [104.03ms]
+[pglite arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 3 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [7.05s]

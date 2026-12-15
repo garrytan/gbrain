@@ -1,0 +1,61 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-pages.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+87 |       await engine.putPage('notes/inline', note('x'));
+88 |       const seg = await segmented(engine, 'notes/seg', 'plain text');
+89 |       const rows = await engine.listSegmentedPages('default', ['notes/inline', 'notes/seg', 'notes/missing']);
+90 |       const out = { rows: rows.map(r => ({ slug: r.slug, same: r.id === seg, numeric: typeof r.id === 'number' })),
+91 |         none: await engine.listSegmentedPages('default', ['notes/inline']), empty: await engine.listSegmentedPages('default', []) };
+92 |       expect(out).toEqual({ rows: [{ slug: 'notes/seg', same: true, numeric: true }], none: [], empty: [] });
+                       ^
+error: [rust] expect(received).toEqual(expected)
+
+  {
+    "empty": [],
+    "none": [],
+-   "rows": [
+-     {
+-       "numeric": true,
+-       "same": true,
+-       "slug": "notes/seg",
+-     },
+-   ],
++   "rows": [],
+  }
+
+- Expected  - 7
++ Received  + 1
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-pages.test.ts:92:19)
+      at async strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-pages.test.ts:44:30)
+(fail) C1 journal: a withdrawal's page members > listSegmentedPages answers the segmented pages among the slugs in the source [394.92ms]
+(pass) C1 journal: a withdrawal's page members > invalidateWithdrawnPages gives the inline pages among the slugs a new revision and answers id, slug and that revision [329.23ms]
+(pass) C1 journal: a withdrawal's page members > deleteChunksForPages deletes every chunk of the named pages and no other [312.92ms]
+(pass) withdrawal pglite: the page block runs through the typed members [175.25ms]
+(pass) withdrawal postgres: the page block runs through the typed members [149.54ms]
+(pass) withdrawal rust: the page block runs through the typed members, up to the named stop [77.74ms]
+[pglite arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-pages.test.ts: 3 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-pages.test.ts: 2 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+46 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+47 |     throw error;
+48 |   }
+49 | }
+50 | /** Every selected arm ran every member case to its end. */
+51 | afterAll(() => { for (const backend of selected()) for (const name of CASES) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true); });
+                                                                                                                                                              ^
+error: rust:listSegmentedPages not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-pages.test.ts:51:154)
+(fail) (unnamed) [0.18ms]
+
+ 5 pass
+ 2 fail
+ 36 expect() calls
+Ran 7 tests across 1 file. [7.50s]

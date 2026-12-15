@@ -1,0 +1,1 @@
+FILES 219 TOTALS {'pass': 3122, 'fail': 3, 'skip': 10, 'todo': 1} NONZERO [('test/part5-rule409-surface-absence.test.ts', 1, 1), ('test/rust-owner-ipc-confirming-reads.test.ts', 1, 1), ('test/part5-rule409-surface-absence.test.ts', 1, 1)]

@@ -1,0 +1,44 @@
+digests rc=0
+coverage-write rc=0
+regen-all rc=0
+typecheck rc=0
+test-names rc=0
+test-fragment-reads rc=0
+test-isolation rc=0
+test-placeholders rc=0
+silent-read-catches rc=0
+raw-sql rc=0
+module-size rc=0
+function-size rc=0
+engine-sql-ratchet rc=0
+postgres-lanes rc=0
+jsonb-pattern rc=0
+jsonb-params rc=0
+getpage-scoped rc=0
+engine-dyn rc=0
+verify rc=0
+ M internal/docs/designs/rust-engine/status.md
+ M scripts/engine-raw-sql-baseline.tsv
+ M src/core/engine-members/ledgers.ts
+ M src/core/engine-sql/withdrawal-pages.ts
+ M src/core/facts/withdrawal.ts
+ M src/core/pglite-engine/facade-members.ts
+ M src/core/postgres-engine/facade-members.ts
+ M src/core/rust-engine/member-access.ts
+ M src/core/rust-engine/members.ts
+ M src/core/rust-engine/store-members/chunk-queries.ts
+ M src/core/rust-engine/store-members/index.ts
+ M src/shadow/adapter-digests.generated.ts
+ M src/shadow/write-map.ts
+ M test/engine-parity/coverage.ts
+ M test/engine-parity/coverage.tsv
+ M test/engine-surface-coverage.test.ts
+ M test/fixtures/goldens/exports/runtime.json
+ M test/fixtures/goldens/exports/types.json
+ M test/fixtures/goldens/rls-scope-inventory.json
+ M test/fixtures/goldens/sql-text/_classification.json
+ M test/helpers/postgres-engine-sql-cases.ts
+ M test/postgres-unit-arms.txt
+ M test/withdrawal-pages-sql-pin.test.ts
+?? src/core/rust-engine/store-members/withdrawal-pages.ts
+?? test/engine-parity/c1-withdrawal-pages.test.ts

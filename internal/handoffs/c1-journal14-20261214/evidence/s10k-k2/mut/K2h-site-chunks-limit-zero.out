@@ -1,0 +1,59 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-discovery.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) C1 journal: withdrawal discovery through typed members > provenance_pages answers the provenance, else entity, pages of the facts that carry a key's claim [355.16ms]
+(pass) C1 journal: withdrawal discovery through typed members > inline_fence_pages answers the inline pages with a facts fence whose lowered body holds every pattern, by id after a cursor [175.30ms]
+(pass) C1 journal: withdrawal discovery through typed members > segment_fence_rows answers the live segmented rows one of whose whole facts slots holds every pattern, with the whole slots' text [218.50ms]
+(pass) C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their page, by id after a cursor [185.34ms]
+240 |       } as BrainEngine['executeRaw']);
+241 |       let targets;
+242 |       try { targets = await discoverWithdrawalTargets(engine, 'default', [{ visibility: 'world', fact_hash: sha('alice keeps bees'), subject: '*', claim: 'Alice keeps bees' }]); }
+243 |       finally { raw.mockRestore(); }
+244 |       const out = { slugs: targets.map(t => t.slug), revisions: targets.every(t => typeof t.revision === 'string' && t.revision.length === 36), sent };
+245 |       expect(out).toEqual({ slugs: ['notes/a-c', 'notes/ab', 'notes/seg', 'people/e-example'], revisions: true, sent: [] });
+                        ^
+error: [pglite] expect(received).toEqual(expected)
+
+  {
+    "revisions": true,
+    "sent": [],
+    "slugs": [
+-     "notes/a-c",
+      "notes/ab",
+      "notes/seg",
+      "people/e-example",
+    ],
+  }
+
+- Expected  - 1
++ Received  + 0
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:245:19)
+      at async strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:43:30)
+(fail) C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, and sends no statement of its own [106.00ms]
+(pass) C1 journal: withdrawal discovery through typed members > sample_slugs lists the matched slugs in the engine's order: bytes on PGLite and Rust, the database collation on Postgres (named difference) [123.04ms]
+[pglite arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 5 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 5 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+45 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+46 |     throw error;
+47 |   }
+48 | }
+49 | /** Every selected arm ran every case to its end. */
+50 | afterAll(() => { for (const backend of selected()) for (const name of CASES) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true); });
+                                                                                                                                                              ^
+error: pglite:discovery not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:50:154)
+(fail) (unnamed) [0.17ms]
+
+ 5 pass
+ 2 fail
+ 57 expect() calls
+Ran 7 tests across 1 file. [6.26s]

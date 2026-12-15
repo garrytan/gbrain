@@ -1,0 +1,105 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-withdrawal-discovery.test.ts:
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+78 | 
+79 | /** One withdrawal discovery read (WithdrawalDiscoveryRead), as its call site ran it. */
+80 | export async function readWithdrawalDiscovery<K extends WithdrawalDiscoveryKind>(
+81 |   exec: Raw, read: Extract<WithdrawalDiscoveryRead, { kind: K }>,
+82 | ): Promise<WithdrawalDiscoveryRows[K]> {
+83 |   const { text, params } = statement(read);
+                                ^
+TypeError: [postgres] Cannot destructure property 'text' from null or undefined value
+      at readWithdrawalDiscovery (/var/tmp/j14/wt-k/src/core/engine-sql/withdrawal-discovery.ts:83:28)
+      at readWithdrawalDiscovery (/var/tmp/j14/wt-k/src/core/postgres-engine.ts:3729:205)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:336:64)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:113:23)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:115:20)
+      at async strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:43:30)
+(fail) C1 journal: withdrawal discovery through typed members > provenance_pages answers the provenance, else entity, pages of the facts that carry a key's claim [107.41ms]
+78 | 
+79 | /** One withdrawal discovery read (WithdrawalDiscoveryRead), as its call site ran it. */
+80 | export async function readWithdrawalDiscovery<K extends WithdrawalDiscoveryKind>(
+81 |   exec: Raw, read: Extract<WithdrawalDiscoveryRead, { kind: K }>,
+82 | ): Promise<WithdrawalDiscoveryRows[K]> {
+83 |   const { text, params } = statement(read);
+                                ^
+TypeError: [postgres] Cannot destructure property 'text' from null or undefined value
+      at readWithdrawalDiscovery (/var/tmp/j14/wt-k/src/core/engine-sql/withdrawal-discovery.ts:83:28)
+      at readWithdrawalDiscovery (/var/tmp/j14/wt-k/src/core/postgres-engine.ts:3729:205)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:336:64)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:143:23)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:146:25)
+      at async strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:43:30)
+(fail) C1 journal: withdrawal discovery through typed members > inline_fence_pages answers the inline pages with a facts fence whose lowered body holds every pattern, by id after a cursor [31.93ms]
+78 | 
+79 | /** One withdrawal discovery read (WithdrawalDiscoveryRead), as its call site ran it. */
+80 | export async function readWithdrawalDiscovery<K extends WithdrawalDiscoveryKind>(
+81 |   exec: Raw, read: Extract<WithdrawalDiscoveryRead, { kind: K }>,
+82 | ): Promise<WithdrawalDiscoveryRows[K]> {
+83 |   const { text, params } = statement(read);
+                                ^
+TypeError: [postgres] Cannot destructure property 'text' from null or undefined value
+      at readWithdrawalDiscovery (/var/tmp/j14/wt-k/src/core/engine-sql/withdrawal-discovery.ts:83:28)
+      at readWithdrawalDiscovery (/var/tmp/j14/wt-k/src/core/postgres-engine.ts:3729:205)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:336:64)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:181:23)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:186:20)
+      at async strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:43:30)
+(fail) C1 journal: withdrawal discovery through typed members > segment_fence_rows answers the live segmented rows one of whose whole facts slots holds every pattern, with the whole slots' text [50.55ms]
+200 |       for (const slug of ['notes/c1', 'notes/c2']) await engine.putPage(slug, note('x'));
+201 |       await engine.upsertChunks('notes/c1', [chunk(0, 'Alice KEEPS bees in the yard'), chunk(1, 'nothing to see')]);
+202 |       await engine.upsertChunks('notes/c2', [chunk(0, '| 1 | alice keeps bees | fact | 1.0 | world |')]);
+203 |       const pages = new Map<number, string>([[await pageId(engine, 'notes/c1'), 'notes/c1'], [await pageId(engine, 'notes/c2'), 'notes/c2']]);
+204 |       const read = async (opts: { after?: number; limit?: number; subjects?: string[] | null; keys?: WithdrawalDiscoveryKey[] } = {}) =>
+205 |         (await engine.listWithdrawalChunks('default', opts.keys ?? [key('alice keeps bees')], { after: opts.after ?? 0, limit: opts.limit ?? 128, subjects: opts.subjects ?? null }))
+                            ^
+TypeError: [postgres] engine.listWithdrawalChunks is not a function. (In 'engine.listWithdrawalChunks("default", opts.keys ?? [key("alice keeps bees")], { after: opts.after ?? 0, limit: opts.limit ?? 128, subjects: opts.subjects ?? null })', 'engine.listWithdrawalChunks' is undefined)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:205:23)
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:207:25)
+      at async strict (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:43:30)
+(fail) C1 journal: withdrawal discovery through typed members > listWithdrawalChunks answers the chunks whose lowered text holds every pattern of a key of their page, by id after a cursor [38.70ms]
+447 |         } finally {
+448 |           // A case may already have disconnected it; a second disconnect is harmless or refused.
+449 |           for (const engine of extra) await engine.disconnect().catch(() => undefined);
+450 |         }
+451 |         const missing = opts.methods.filter((m) => !calls.has(m));
+452 |         expect({ backend: arm.backend, declaredButNotCalled: missing }).toEqual({ backend: arm.backend, declaredButNotCalled: [] });
+                                                                              ^
+error: expect(received).toEqual(expected)
+
+  {
+    "backend": "postgres",
+-   "declaredButNotCalled": [],
++   "declaredButNotCalled": [
++     "listWithdrawalChunks",
++   ],
+  }
+
+- Expected  - 1
++ Received  + 3
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/harness.ts:452:73)
+(fail) C1 journal: withdrawal discovery through typed members > discovery finds every page that carries the claim through the members, in byte order of slug, and sends no statement of its own [63.33ms]
+(pass) C1 journal: withdrawal discovery through typed members > sample_slugs lists the matched slugs in the engine's order: bytes on PGLite and Rust, the database collation on Postgres (named difference) [26.61ms]
+[postgres arm] test/engine-parity/c1-withdrawal-discovery.test.ts: 1 served, 0 typed refusals, 0 capability exclusions
+45 |     if ((error as { code?: unknown } | null)?.code === 'engine_capability_missing') throw new Error(`${name}: typed refusal is a parity failure (${(error as Error).message})`);
+46 |     throw error;
+47 |   }
+48 | }
+49 | /** Every selected arm ran every case to its end. */
+50 | afterAll(() => { for (const backend of selected()) for (const name of CASES) expect(reached.has(`${backend}:${name}`), `${backend}:${name} not reached`).toBe(true); });
+                                                                                                                                                              ^
+error: postgres:provenance_pages not reached
+
+Expected: true
+Received: false
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-withdrawal-discovery.test.ts:50:154)
+(fail) (unnamed) [0.27ms]
+
+ 1 pass
+ 6 fail
+ 11 expect() calls
+Ran 7 tests across 1 file. [3.16s]

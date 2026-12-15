@@ -1,0 +1,7 @@
+    at rebuildPendingSegmentedProjections (/var/tmp/j14/wt-k/src/core/page-body/projection.ts:235:29) :: SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation
+    at rebuildPendingSegmentedProjections (/var/tmp/j14/wt-k/src/core/page-body/projection.ts:235:29) :: SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation
+    at submitForgetMutation (/var/tmp/j14/wt-k/src/core/persistence/memory-mutations.ts:546:61) :: SELECT 1 FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at I
+    at submitForgetMutation (/var/tmp/j14/wt-k/src/core/persistence/memory-mutations.ts:546:61) :: SELECT 1 FROM pages WHERE source_id=$1 AND slug=ANY($2::text[]) AND deleted_at I
+    at rebuildPendingSegmentedProjections (/var/tmp/j14/wt-k/src/core/page-body/projection.ts:235:29) :: SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation
+    at rebuildPendingSegmentedProjections (/var/tmp/j14/wt-k/src/core/page-body/projection.ts:235:29) :: SELECT s.id AS source_id, j.source_incarnation::text AS source_incarnation
+    at dropWithdrawnLabels (/var/tmp/j14/wt-k/src/core/people/purge.ts:39:30) :: SELECT to_regclass('people_candidate_labels') IS NOT NULL AS labels

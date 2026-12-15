@@ -1,0 +1,150 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/c1-forget-withdrawal.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+142 |     const covering = (hash: string, fact: string) => ['default', 'world', hash, fact, ENTITY];
+143 |     const HASH_A = '46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963';
+144 |     const HASH_B = 'a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854';
+145 |     const queued = (ref: string) => [{ op: 'enqueue', kind: 'withdraw', source_id: 'default', a_ref: ref, b_ref: '*' }];
+146 |     if (backend !== 'rust') {
+147 |       expect(result).toEqual({ sent: [], value: {
+                           ^
+error: expect(received).toEqual(expected)
+
+@@ -88,11 +88,11 @@
+            {
+              "id": "a",
+              "memberPage": null,
+              "remoteFloor": false,
+              "sourceId": "default",
+-             "worldOnly": false,
++             "worldOnly": true,
+            },
+          ],
+          [
+            {
+              "id": "a",
+@@ -107,11 +107,11 @@
+            {
+              "id": "b",
+              "memberPage": null,
+              "remoteFloor": false,
+              "sourceId": "default",
+-             "worldOnly": false,
++             "worldOnly": true,
+            },
+          ],
+          [
+            {
+              "id": "b",
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:147:22)
+(fail) forget pglite: the withdrawal reads and writes through the typed members [625.06ms]
+142 |     const covering = (hash: string, fact: string) => ['default', 'world', hash, fact, ENTITY];
+143 |     const HASH_A = '46aa9f46271d6dbde02e0807fa15fda427356e099cb0a547c4044963ecfba963';
+144 |     const HASH_B = 'a97acdd0c4f10cbdff8569217b7caa8ef01198a19153c8d4c6cd6b55ffe1d854';
+145 |     const queued = (ref: string) => [{ op: 'enqueue', kind: 'withdraw', source_id: 'default', a_ref: ref, b_ref: '*' }];
+146 |     if (backend !== 'rust') {
+147 |       expect(result).toEqual({ sent: [], value: {
+                           ^
+error: expect(received).toEqual(expected)
+
+@@ -88,11 +88,11 @@
+            {
+              "id": "a",
+              "memberPage": null,
+              "remoteFloor": false,
+              "sourceId": "default",
+-             "worldOnly": false,
++             "worldOnly": true,
+            },
+          ],
+          [
+            {
+              "id": "a",
+@@ -107,11 +107,11 @@
+            {
+              "id": "b",
+              "memberPage": null,
+              "remoteFloor": false,
+              "sourceId": "default",
+-             "worldOnly": false,
++             "worldOnly": true,
+            },
+          ],
+          [
+            {
+              "id": "b",
+
+- Expected  - 2
++ Received  + 2
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:147:22)
+(fail) forget postgres: the withdrawal reads and writes through the typed members [503.37ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+159 |       } });
+160 |       return;
+161 |     }
+162 |     // Named stop (Rust, journal): each forget stops in discovery after the claim read; nothing is written.
+163 |     const STOP = { error: { code: 'engine_capability_missing', message: "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran." } };
+164 |     expect(result).toEqual({ sent: [], value: { remembered: ['inserted', 'inserted'], first: STOP, again: STOP, direct: STOP, commitMeta: {}, withdrawn: [false, false] },
+                         ^
+error: expect(received).toEqual(expected)
+
+@@ -34,20 +34,20 @@
+            {
+              "id": "a",
+              "memberPage": null,
+              "remoteFloor": false,
+              "sourceId": "default",
+-             "worldOnly": false,
++             "worldOnly": true,
+            },
+          ],
+          [
+            {
+              "id": "b",
+              "memberPage": null,
+              "remoteFloor": false,
+              "sourceId": "default",
+-             "worldOnly": false,
++             "worldOnly": true,
+            },
+          ],
+        ],
+      },
+    },
+@@ -57,11 +57,13 @@
+        "error": {
+          "code": "engine_capability_missing",
+          "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
+        },
+      },
+-     "commitMeta": {},
++     "commitMeta": {
++       "expiredIds": undefined,
++     },
+      "direct": {
+        "error": {
+          "code": "engine_capability_missing",
+          "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
+        },
+
+- Expected  - 3
++ Received  + 5
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/c1-forget-withdrawal.test.ts:164:20)
+(fail) forget rust: the withdrawal reads and writes through the typed members, up to the named stop [111.46ms]
+[pglite arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/c1-forget-withdrawal.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 0 pass
+ 3 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [8.59s]

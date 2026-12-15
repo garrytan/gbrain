@@ -1,0 +1,117 @@
+bun test v1.4.4 (38afee6c8)
+
+test/engine-parity/zz-k2-probe.test.ts:
+  Setting up brain schema (v350)...
+  Setting up brain schema (v350)...
+  345 migration(s) applied
+(pass) forget pglite: the withdrawal reads and writes through the typed members [537.63ms]
+(pass) forget postgres: the withdrawal reads and writes through the typed members [333.16ms]
+[persistence] phase=execution reason=storage_error message="This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran."; unfinished work remains tracked; fix: gbrain sources writer status --json; docs: docs/ENGINES.md#persistence-consumer-log
+162 |       } });
+163 |       return;
+164 |     }
+165 |     // Named stop (Rust, journal): each forget stops in discovery after the claim read; nothing is written.
+166 |     const STOP = { error: { code: 'engine_capability_missing', message: "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran." } };
+167 |     expect(result).toEqual({ sent: [], value: { remembered: ['inserted', 'inserted'], first: STOP, again: STOP, direct: STOP, commitMeta: { expiredIds: undefined }, withdrawn: [false, false] },
+                         ^
+error: expect(received).toEqual(expected)
+
+@@ -17,20 +17,32 @@
+            "Alice-example walks to work on Fridays",
+            "people/alice-example",
+          ],
+        ],
+      },
++     "insertFactWithdrawal": {
++       "count": 1,
++       "distinct": [
++         [
++           "default",
++           "world",
++           "Alice-example walks to work on Fridays",
++           "people/alice-example",
++           null,
++         ],
++       ],
++     },
+      "lockSourceRow": {
+        "count": 1,
+        "distinct": [
+          [
+            "default",
+          ],
+        ],
+      },
+      "readFactWithdrawalClaim": {
+-       "count": 3,
++       "count": 4,
+        "distinct": [
+          [
+            {
+              "id": "a",
+              "memberPage": null,
+@@ -40,10 +52,20 @@
+            },
+          ],
+          [
+            {
+              "id": "b",
++             "memberPage": null,
++             "remoteFloor": false,
++             "sourceId": "default",
++             "worldOnly": false,
++           },
++         ],
++         [
++           {
++             "id": "b",
++             "lock": true,
+              "memberPage": null,
+              "remoteFloor": false,
+              "sourceId": "default",
+              "worldOnly": false,
+            },
+@@ -54,26 +76,26 @@
+    "sent": [],
+    "value": {
+      "again": {
+        "error": {
+          "code": "engine_capability_missing",
+-         "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
++         "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+        },
+      },
+      "commitMeta": {
+        "expiredIds": undefined,
+      },
+      "direct": {
+        "error": {
+          "code": "engine_capability_missing",
+-         "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
++         "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+        },
+      },
+      "first": {
+        "error": {
+          "code": "engine_capability_missing",
+-         "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
++         "message": "This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.",
+        },
+      },
+      "remembered": [
+        "inserted",
+        "inserted",
+
+- Expected  - 4
++ Received  + 26
+
+      at <anonymous> (/var/tmp/j14/wt-k/test/engine-parity/zz-k2-probe.test.ts:167:20)
+(fail) forget rust: the withdrawal reads and writes through the typed members, up to the named stop [118.69ms]
+[pglite arm] test/engine-parity/zz-k2-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[postgres arm] test/engine-parity/zz-k2-probe.test.ts: 0 served, 0 typed refusals, 0 capability exclusions
+[rust arm] test/engine-parity/zz-k2-probe.test.ts: 0 equal to PGLite, 0 stopped on a typed refusal, 0 expected divergences
+
+ 2 pass
+ 1 fail
+ 3 expect() calls
+Ran 3 tests across 1 file. [5.36s]
