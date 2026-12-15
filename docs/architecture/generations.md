@@ -51,8 +51,13 @@ A partial result (an input cut at its cap, #6503) publishes additively: it write
 live generation forward, retires nothing and completes nothing.
 
 Adapters (`contract.ts`) own one kind each: `adapters/atoms.ts` (atoms, one key per origin page or transcript) in this
-release. An atom's identity leaves out the provenance a managed writer stamps (`source_kind`, `ingested_via`,
-`ingested_at`, `trust_tier` and the other content-hash ephemeral keys), so a managed write never reads as an edit.
+release. An adapter may implement `prepareItems` to validate and preserve proposed items against stored rows before
+planning, set hashing, held-proposal recording, and activation (`publish.ts` and `managed.ts` align `setHash`,
+`operationId`, and `recordHeld` to the prepared proposal). `adapters/atoms.ts` uses `prepareItems`, `publishItems`,
+and `completeItems` (`persistence/atom-preservation.ts`) to refuse non-extractor or user-deleted atom targets and
+monotonically preserve stricter ACLs and editorial metadata before hashing. An atom's identity leaves out the
+provenance a managed writer stamps (`source_kind`, `ingested_via`, `ingested_at`, `trust_tier` and the other
+content-hash ephemeral keys), so a managed write never reads as an edit.
 
 ### Facts and takes (PR 2)
 
