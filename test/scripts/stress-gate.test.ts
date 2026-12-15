@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GitHubClient } from '../../scripts/lib/gh-issue.ts';
 import {
-  RACE_FLOOR_MAX_SHARDS, RACE_MAX_SHARDS, RACE_MIN_ITERATIONS, RACE_SHARD_BUDGET_MS, buildReport, loadExemptions, matchExemption, missingWork,
+  GATE_MAX_SHARDS, RACE_FLOOR_MAX_SHARDS, RACE_MAX_SHARDS, RACE_MIN_ITERATIONS, RACE_SHARD_BUDGET_MS, buildReport, loadExemptions, matchExemption, missingWork,
   parseExemptionBlocks, planGate, planRaceHunt, shardTimings, type GhIssue, type Plan, type StressFailure,
 } from '../../scripts/stress/gate.ts';
 import type { Weights } from '../../scripts/stress/plan.ts';
@@ -430,6 +430,142 @@ describe('exemption trust', () => {
     expect(report.exit).toBe(1);
     expect(report.summary).toContain('Exemption lookup incomplete');
   });
+});
+
+describe('gate parallel chunk splitting', () => {
+  test('replays the #11807 workload without packing 9 sequential iterations of a slow file onto one shard', () => {
+    const { root, base } = repo({
+      'test/concurrent-facts-consistency.test.ts': "test('a', () => {});\n",
+      'test/concept-rebuild-purge-9653.test.ts': "test('b', () => {});\n",
+      'test/graduation-inventory.test.ts': "test('c', () => {});\n",
+      'test/part7-exact21-caller-output-capture.test.ts': "test('d', () => {});\n",
+      'test/part7-facts-caller-output-capture.test.ts': "test('e', () => {});\n",
+    });
+    const head = commit(root, {
+      'test/concurrent-facts-consistency.test.ts': "test('a2', () => {});\n",
+      'test/concept-rebuild-purge-9653.test.ts': "test('b2', () => {});\n",
+      'test/graduation-inventory.test.ts': "test('c2', () => {});\n",
+      'test/part7-exact21-caller-output-capture.test.ts': "test('d2', () => {});\n",
+      'test/part7-facts-caller-output-capture.test.ts': "test('e2', () => {});\n",
+    });
+    const unit = new Map<string, number>([
+      ['test/concurrent-facts-consistency.test.ts', 75_656],
+      ['test/concept-rebuild-purge-9653.test.ts', 33_834],
+      ['test/part7-facts-caller-output-capture.test.ts', 32_720],
+      ['test/graduation-inventory.test.ts', 2_493],
+      ['test/part7-exact21-caller-output-capture.test.ts', 6],
+    ]);
+    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit }));
+    expect(plan.shards.length).toBe(4);
+    expect(plan.shards.length).toBeLessThanOrEqual(GATE_MAX_SHARDS);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(plan.shards.every(s => s.estimateMs <= 12 * 60_000)).toBe(true);
+
+    const slowChunks = plan.shards.map(s => s.items.filter(i => i.file === 'test/concurrent-facts-consistency.test.ts'));
+    expect(slowChunks.every(items => items.length === 1 && items[0]!.count <= 3)).toBe(true);
+    expect(slowChunks.flatMap(items => items).map(i => i.count).sort()).toEqual([1, 3, 3, 3]);
+
+    for (const file of unit.keys()) {
+      const its = plan.shards
+        .flatMap(s => s.items)
+        .filter(i => i.file === file)
+        .flatMap(i => Array.from({ length: i.count }, (_, k) => i.first + k))
+        .sort((a, b) => a - b);
+      expect(its).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    }
+
+    const shardManifests = plan.shards.map(s => ({
+      sha: 'abc', bun: '1.4.4', run_id: '1', artifact: '', setup_ms: 0, run_ms: 0, failures: [] as StressFailure[],
+      files: s.items.map(i => ({
+        file: i.file, status: 'pass', firstIteration: i.first,
+        iterations: Array.from({ length: i.count }, (_, k) => ({ index: i.first + k })),
+      })),
+    }));
+    expect(missingWork(plan, shardManifests)).toEqual([]);
+    const ok = buildReport({ plan, planResult: 'success', shardsResult: 'success', manifests: shardManifests, exemptions: { exemptions: [], openIssues: [] }, today: '2026-12-15', artifact: '' });
+    expect(ok.exit).toBe(0);
+    expect(ok.summary).toContain('5 file(s), 50 iteration(s) across 4 shard(s)');
+
+    expect(missingWork(plan, shardManifests.slice(1)).some(m => m.includes('test/concurrent-facts-consistency.test.ts'))).toBe(true);
+
+    const failHigh = failure({ file: 'test/concurrent-facts-consistency.test.ts', iteration: 8, seed: 306786 });
+    const failLow = failure({ file: 'test/concurrent-facts-consistency.test.ts', iteration: 2, seed: 306780 });
+    const outOfOrder = [
+      { ...shardManifests[2]!, failures: [failHigh] },
+      { ...shardManifests[0]!, failures: [failLow] },
+      shardManifests[1]!,
+      shardManifests[3]!,
+    ];
+    const failed = buildReport({ plan, planResult: 'success', shardsResult: 'success', manifests: outOfOrder, exemptions: { exemptions: [], openIssues: [] }, today: '2026-12-15', artifact: '' });
+    expect(failed.exit).toBe(1);
+    expect(failed.errors[0]).toContain('failed 2 of 10 iterations (first: iteration 2)');
+  });
+
+  test('a single slow file splits across parallel shards while a single fast unit file stays on one shard', () => {
+    const slowRepo = repo({ 'test/a.test.ts': "test('a', () => {});\n" });
+    const slowHead = commit(slowRepo.root, { 'test/concurrent-facts-consistency.test.ts': "test('s', () => {});\n" });
+    const slowPlan = isPlan(planGate(
+      slowRepo.root,
+      { event: 'pull_request', baseSha: slowRepo.base, headSha: slowHead },
+      { ...weights(), unit: new Map([['test/concurrent-facts-consistency.test.ts', 75_656]]) },
+    ));
+    expect(slowPlan.shards).toHaveLength(4);
+    expect(slowPlan.shards.every(s => s.items.length === 1 && s.items[0]!.count <= 3)).toBe(true);
+    expect(slowPlan.shards.flatMap(s => s.items).reduce((n, i) => n + i.count, 0)).toBe(10);
+
+    const fastRepo = repo({ 'test/a.test.ts': "test('a', () => {});\n" });
+    const fastHead = commit(fastRepo.root, { 'test/fast.test.ts': "test('f', () => {});\n" });
+    const fastPlan = isPlan(planGate(
+      fastRepo.root,
+      { event: 'pull_request', baseSha: fastRepo.base, headSha: fastHead },
+      { ...weights(), unit: new Map([['test/fast.test.ts', 1_000]]) },
+    ));
+    expect(fastPlan.shards).toHaveLength(1);
+    expect(fastPlan.shards[0]!.items).toHaveLength(1);
+    expect(fastPlan.shards[0]!.items[0]!.count).toBe(10);
+  });
+
+  test('multi-file mixed plans stay balanced, within GATE_MAX_SHARDS, and cover every iteration exactly once', () => {
+    const { root, base } = repo({ 'test/base.test.ts': "test('b', () => {});\n" });
+    const files = Array.from({ length: 20 }, (_, i) => `test/m${String(i).padStart(2, '0')}.test.ts`);
+    const head = commit(root, Object.fromEntries(files.map(f => [f, "test('m', () => {});\n"])));
+    const unit = new Map(files.map((f, i) => [f, i < 6 ? 70_000 : 2_000] as [string, number]));
+    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit }));
+    expect(plan.shards.length).toBeGreaterThanOrEqual(4);
+    expect(plan.shards.length).toBeLessThanOrEqual(GATE_MAX_SHARDS);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(plan.shards.every(s => s.estimateMs <= 12 * 60_000)).toBe(true);
+    for (const s of plan.shards) {
+      const seenFiles = new Set<string>();
+      for (const item of s.items) {
+        expect(seenFiles.has(item.file)).toBe(false);
+        seenFiles.add(item.file);
+      }
+    }
+    for (const f of files.slice(0, 6)) {
+      const chunks = plan.shards.flatMap(s => s.items).filter(i => i.file === f);
+      expect(chunks.every(c => c.count <= 3)).toBe(true);
+    }
+    const maxEst = Math.max(...plan.shards.map(s => s.estimateMs));
+    const minEst = Math.min(...plan.shards.map(s => s.estimateMs));
+    expect(maxEst - minEst).toBeLessThan(3 * 60_000);
+    expect(plan.shards.flatMap(s => s.items).reduce((n, i) => n + i.count, 0)).toBe(200);
+  });
+
+  test('falls back from split 12m to unsplit 12m when splitting crosses GATE_MAX_SHARDS but unsplit 12m fits', () => {
+    const { root, base } = repo({ 'test/base.test.ts': "test('b', () => {});\n" });
+    const files = Array.from({ length: 86 }, (_, i) => `test/f${String(i).padStart(3, '0')}.test.ts`);
+    const head = commit(root, Object.fromEntries(files.map(f => [f, "test('f', () => {});\n"])));
+    // 86 files × 130_000 ms/iter: split 12m needs 258 shards (> 256), while unsplit 12m fits in 172 shards <= 256.
+    const unit = new Map(files.map(f => [f, 130_000] as [string, number]));
+    const plan = isPlan(planGate(root, { event: 'pull_request', baseSha: base, headSha: head }, { ...weights(), unit }));
+    expect(plan.budgetMs).toBe(12 * 60_000);
+    expect(plan.shards.length).toBeLessThanOrEqual(GATE_MAX_SHARDS);
+    // gstack-timing-ok: a planned estimate from the weights map, not elapsed time
+    expect(plan.shards.every(s => s.estimateMs <= 12 * 60_000)).toBe(true);
+    expect(plan.shards.flatMap(s => s.items).reduce((n, i) => n + i.count, 0)).toBe(860);
+  });
+
 });
 
 describe('docs anchors', () => {
