@@ -55,6 +55,7 @@ import { applySlotEnds } from '../search/slot-ends.ts';
 import { overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { ENTITY_CARD_COLUMNS_SQL } from '../engine-sql/c1-entity-card-rows.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 
 const EDGE_CAP = 10;
 const OPEN_THREADS_CAP = 3;
@@ -303,7 +304,7 @@ export interface EntityLookupScope {
 export async function entityLookupScope(engine: BrainEngine, sourceId: string, remote: boolean): Promise<EntityLookupScope> {
   const { resolveExcludePrivatePages } = await import('../search/private-visibility.ts');
   const excludePrivate = await resolveExcludePrivatePages(engine, remote ? undefined : false);
-  const policy = await readMentionPolicy(engine).catch(() => undefined);
+  const policy = await readMentionPolicy(engine).catch(failOpen(undefined));
   const pack = await loadSourcePack(engine, sourceId);
   return { excludePrivate, entityTypes: new Set(policy ? linkableTypesFor(pack, policy) : []), policy, pack };
 }
@@ -515,7 +516,7 @@ export async function buildEntityCard(
     const textMentions = await readTextMentions(engine, sources, trimmed, { remote: opts.remote, excludePrivate: scope.excludePrivate, omitQuarantined: opts.omitQuarantined });
     return {
       found: false, suggestions: selected.suggestions,
-      coverage: await readMentionCoverage(engine, [...sources]).catch(() => undefined),
+      coverage: await readMentionCoverage(engine, [...sources]).catch(failOpen(undefined)),
       ...(textMentions?.total || textMentions?.unread ? { text_mentions: textMentions } : {}),
       ...ambiguous,
       ...withheldFlag,
@@ -578,7 +579,8 @@ async function cardReferences(engine: BrainEngine, sourceId: string, row: CardPa
         ...(last ? { cursor: encodeCursor(last) } : {}) }, ...(opts.surfaceCeiling === 'verbs' ? { requires_surface: 'starter' as const } : {}) } };
     });
     return { referenced_by_count: total, referenced_by, coverage };
-  } catch {
+  } catch (e) {
+    rethrowCapabilityMissing(e);
     opts.emitNotice?.(referencesUnavailableNotice('read_failed'));
     return { references_unavailable: 'read_failed' };
   }
@@ -611,7 +613,7 @@ async function assembleCard(
   const worldOnly = worldOnlyFacts(remote);
   const visibility = worldOnly ? (['world'] as ('private' | 'world')[]) : undefined;
   // Facts saved about this entity may sit under a sibling page or the bare subject slug (siblings.ts).
-  const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(() => [pageSlug]);
+  const factSlugs = await factEntitySlugs(engine, sourceId, pageSlug, { excludePrivate }).catch(failOpen([pageSlug]));
   const inboundPrivacy = (excludePrivate
     ? ` AND ${privatePagesFilterForCaller('f')} AND ${privateLinkOriginFilterForCaller('l')}`
     : '') + ` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL${remote ? ' AND lo.source_id = $2' : ''}))`;
@@ -637,7 +639,7 @@ async function assembleCard(
   let endedFacts = 0;
   const [aka, outLinks, inEdges, backlinkCount, timeline, facts, activeFactCount] = await Promise.all([
     readAka(engine, sourceId, pageSlug),
-    engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(() => []),
+    engine.getLinks(pageSlug, { ...(remote ? { sourceIds: [sourceId] } : { sourceId }), excludePrivate, temporal: { status: 'all' } }).catch(failOpen([] as Link[])),
     engine
       .executeRaw<{ from_slug: string; link_type: string; context: string | null }>(
         `SELECT f.slug AS from_slug, l.link_type, l.context${TEMPORAL_LINK_SELECT_SQL}
@@ -651,7 +653,7 @@ async function assembleCard(
         [pageSlug, sourceId],
       )
       .then(rs => rs.map(r => annotateTemporalRow(r)))
-      .catch(() => [] as Array<{ from_slug: string; link_type: string; context: string | null } & TemporalAnnotation>),
+      .catch(failOpen([] as Array<{ from_slug: string; link_type: string; context: string | null } & TemporalAnnotation>)),
     engine
       .executeRaw<{ n: string | number }>(
         `SELECT COUNT(*) AS n
@@ -663,8 +665,8 @@ async function assembleCard(
         [pageSlug, sourceId],
       )
       .then(rs => Number(rs[0]?.n ?? 0))
-      .catch(() => 0),
-    engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility }).catch(() => []),
+      .catch(err => { rethrowCapabilityRefusal(err); return 0; }),
+    engine.getTimeline(pageSlug, { limit: 5, sourceId, excludePrivate, eligibility }).catch(failOpen([] as Awaited<ReturnType<BrainEngine['getTimeline']>>)),
     Promise.all(factSlugs.map(slug => engine.listFactsByEntity(sourceId, slug, {
       activeOnly: true,
       limit: FACT_FETCH_CAP,
@@ -680,7 +682,7 @@ async function assembleCard(
         endedFacts = rows.length - current.length;
         return current;
       })
-      .catch(() => [] as FactRow[]),
+      .catch(failOpen([] as FactRow[])),
     // Exact active-fact count: the payload fetch above is capped at
     // FACT_FETCH_CAP, so facts.length silently reports the cap for bigger
     // entities. Same predicate as the fetch (active + source + caller
@@ -696,7 +698,7 @@ async function assembleCard(
         [sourceId, factSlugs],
       )
       .then(rs => Number(rs[0]?.n ?? 0))
-      .catch(() => null),
+      .catch(failOpen(null)),
   ]);
 
   // Live relationships first so ended ones never push a current edge past the cap.
@@ -721,7 +723,7 @@ async function assembleCard(
   ].slice(0, EDGE_CAP);
   const summary = safeSynopsis(row, { keepVisibility: remote ? ['world'] : ['private', 'world'] });
   const relationshipNote = await loadRelationshipNotes(engine, [{ slug: pageSlug, source_id: sourceId, summary }], { excludePrivate })
-    .then(m => m.get(relationshipNoteKey(sourceId, pageSlug))).catch(() => undefined);
+    .then(m => m.get(relationshipNoteKey(sourceId, pageSlug))).catch(failOpen(undefined));
 
   // Open threads (best-effort v1): open-loop rows first (v0.47 — richest:
   // direction, due, loop_id), then active commitment facts NOT already
@@ -775,7 +777,8 @@ async function assembleCard(
       });
       if (openThreads.length >= OPEN_THREADS_CAP) break;
     }
-  } catch {
+  } catch (e) {
+    rethrowCapabilityMissing(e);
     /* pre-v144 brains have no open_loops table — facts path below covers it */
   }
   const pageTrust = typeof engine.readPageTrustRows === 'function'
@@ -852,7 +855,15 @@ export async function readAka(engine: BrainEngine, sourceId: string, slug: strin
       [sourceId, slug],
     )
     .then(rs => rs.map(r => r.alias_norm))
-    .catch(() => [] as string[]);
+    .catch(failOpen([] as string[]));
+}
+
+/**
+ * A fail-open fallback for one card read that still lets a capability refusal through: an engine that cannot serve
+ * a read refuses the whole card, never answers with that part empty (a wrong answer).
+ */
+function failOpen<T>(fallback: T): (e: unknown) => T {
+  return (e) => { rethrowCapabilityMissing(e); return fallback; };
 }
 
 function factTime(f: FactRow): number {
