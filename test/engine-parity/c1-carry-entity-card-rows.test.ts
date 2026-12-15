@@ -15,7 +15,7 @@
  *  - Why existing coverage misses it: the carry copy of entity-reads.test.ts has no readEntityCardRows case, and the
  *    entity verb tests run on PGLite only.
  *  - Seam: none. Real engines; pages, links, aliases and facts come from typed members. Times and latency are replaced
- *    by markers before the compare.
+ *    by markers before the compare, and fact ids are renumbered in order of first appearance (see stable()).
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -59,7 +59,7 @@ async function seed(engine: BrainEngine, backend: Parameters<typeof createSource
 }
 
 /**
- * The card seed: a person page with an inbound link, an alias and a fact; a private person page; and the note that
+ * The card seed: a person page with an inbound link, an alias and two facts; a private person page; and the note that
  * links to the first page.
  */
 async function cardSeed(engine: BrainEngine) {
@@ -70,8 +70,11 @@ async function cardSeed(engine: BrainEngine) {
   await engine.putPage('notes/harbor-meeting', page('note', 'Harbor meeting', 'Met Alice Example at the harbor.'), { sourceId: 'default' });
   await engine.addLink('notes/harbor-meeting', 'people/alice-example', 'Met Alice at the harbor', 'mentions_person', 'manual');
   await engine.setPageAliases('people/alice-example', 'default', ['ally example']);
-  await maintenanceTransaction(engine, tx => tx.insertFacts([{ fact: 'Alice Example runs the harbor desk', entity_slug: 'people/alice-example',
-    kind: 'fact', visibility: 'world', source: 'test' }] as never, { source_id: 'default' }), { tier: 'operator_curated', origin: { channel: 'test:fixture' } });
+  // Two facts, so the renumbered fact ids carry an order a swapped or duplicated id breaks.
+  await maintenanceTransaction(engine, tx => tx.insertFacts([
+    { fact: 'Alice Example runs the harbor desk', entity_slug: 'people/alice-example', kind: 'fact', visibility: 'world', source: 'test' },
+    { fact: 'Alice Example keeps the tide tables', entity_slug: 'people/alice-example', kind: 'fact', visibility: 'world', source: 'test' },
+  ] as never, { source_id: 'default' }), { tier: 'operator_curated', origin: { channel: 'test:fixture' } });
 }
 
 const remote: DispatchOpts = { remote: true, takesHoldersAllowList: ['world'], sourceId: 'default' };
@@ -129,13 +132,22 @@ async function call(engine: BrainEngine, name: string, params: Record<string, un
 }
 
 /**
- * The verb answer with its times, latency and fact ids replaced by markers: they differ run to run, not engine to
- * engine (a Postgres arm's fact id sequence carries over from the cases before it).
+ * The verb answer with its times and latency replaced by markers (they differ run to run, not engine to engine), and
+ * each fact id renumbered in order of first appearance within the answer (fact id #1, #2, ...): a Postgres arm's fact
+ * id sequence carries over from the cases before it, so the raw number is harness state, but each id must still point
+ * to the same fact on every arm, and a swapped, duplicated or retyped id fails the compare.
  */
 function stable(value: unknown): unknown {
+  const factIds = new Map<string, number>();
+  const factId = (v: unknown) => {
+    if (v === null || v === undefined) return v;
+    const key = `${typeof v}:${String(v)}`;
+    if (!factIds.has(key)) factIds.set(key, factIds.size + 1);
+    return `<fact id #${factIds.get(key)}${typeof v === 'number' ? '' : ` (${typeof v})`}>`;
+  };
   return JSON.parse(JSON.stringify(value, function (this: Record<string, unknown>, key: string, v: unknown) {
     if (key === 'latency_ms') return 'ms';
-    if (key === 'fact_id' || (key === 'id' && typeof this.fact === 'string')) return '<fact id>';
+    if (key === 'fact_id' || (key === 'id' && typeof this.fact === 'string')) return factId(v);
     return typeof v === 'string' ? v.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z/g, '<time>') : v;
   }));
 }
@@ -156,7 +168,7 @@ describe('C1 carry: the entity card candidates and the verbs that read them', ()
       expect(Object.values(out).map(r => r.isError)).toEqual([false, false, false, false]);
       const card = out.byName.body.card as Record<string, unknown>;
       expect({ found: out.byName.body.found, slug: (card.entity as { slug: string }).slug, aka: card.aka, backlinks: card.backlink_count,
-        facts: card.active_fact_count }).toEqual({ found: true, slug: 'people/alice-example', aka: ['ally example'], backlinks: 1, facts: 1 });
+        facts: card.active_fact_count }).toEqual({ found: true, slug: 'people/alice-example', aka: ['ally example'], backlinks: 1, facts: 2 });
       expect(out.bySlug.body.card).toEqual(card);
       expect(out.unknown.body.found).toBe(false);
       // #4352: an untrusted caller never resolves a private page into a card; the local caller does.
