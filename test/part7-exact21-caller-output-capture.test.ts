@@ -172,15 +172,16 @@ test('recordFactWithdrawal reaches expireFactsByWithdrawal with the master argum
     transaction: async (fn: (tx: unknown) => Promise<unknown>) => {
       const executeRaw = async (text: string) => {
         if (!silence(text)) throw new Error(`unexpected raw read: ${text.slice(0, 60)}`);
-        if (text.includes('AS fact_hash')) return [row];
-        if (text.includes('FOR UPDATE')) return [row];
-        if (text.includes('FROM fact_withdrawals')) return [{ '?column?': 1 }];
         return [];
       };
       return fn({
         readTransactionSettings: async () => ['', '', '', '', ''],
         applyTransactionSettings: async () => {},
         executeRaw,
+        // The claim read, the covering-withdrawal probe and the ledger insert are typed members (facts/withdrawal.ts).
+        readFactWithdrawalClaim: async () => row,
+        hasCoveringFactWithdrawal: async () => true,
+        insertFactWithdrawal: async () => false,
         // The withdrawal stream read is a member now; it runs its engine-sql statement over this executeRaw.
         listWithdrawalSlugs: (sourceId: string, visibility: string, factHash: string, subject: string) =>
           listWithdrawalSlugs(executeRaw as never, sourceId, visibility, factHash, subject),
