@@ -20,7 +20,7 @@ const GNOSIS_FUNCTIONS = [
   'gnosis_track_readers',
 ] as const;
 
-const PRE_GNOSIS_VERSION = String(v352.version - 2);
+const PRE_GNOSIS_VERSION = String(v352.version - 1);
 
 export async function openColdPglite(): Promise<{ engine: BrainEngine; close: () => Promise<void> }> {
   const engine = new PGLiteEngine();

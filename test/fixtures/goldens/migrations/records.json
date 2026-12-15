@@ -1,12 +1,11 @@
 {
   "golden": {
-    "count": 346,
+    "count": 347,
     "gaps": [
       17,
       18,
       19,
-      100,
-      351
+      100
     ],
     "helpers": {
       "ACTIVATION_SERVED_REVISION": "4ae2affe24656313c50011f09ed465dd8a9bc48b6d5af255ff39a06070d82e66",
@@ -5787,6 +5786,19 @@
       {
         "handler": "absent",
         "idempotent": true,
+        "name": "conversation_publication_clock",
+        "sql": {
+          "length": 414,
+          "sha256": "83510e4827d403d254401ce3fecf75681a2f8606b54ef40cef526dc079488534"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 351
+      },
+      {
+        "handler": "absent",
+        "idempotent": true,
         "name": "gnosis_private_store",
         "sql": {
           "length": 13755,
@@ -6144,6 +6156,7 @@
       348,
       349,
       350,
+      351,
       352
     ]
   },

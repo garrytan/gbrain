@@ -11,7 +11,7 @@ import { v352 } from '../../src/core/schema-migrations/v352-gnosis-private-store
 import { digest, sha256 } from '../../src/core/persistence/digest.ts';
 import { profile } from '../../src/core/gnosis/records.ts';
 
-const PRE_GNOSIS_VERSION = String(v352.version - 2);
+const PRE_GNOSIS_VERSION = String(v352.version - 1);
 const GNOSIS_FUNCTIONS = [
   'gnosis_fence_classic',
   'gnosis_refuse_rewrite',
@@ -57,7 +57,7 @@ export async function scopedWriterAndIsolationProof(admin: BrainEngine, database
   const writerPass = `pw_${randomUUID().replaceAll('-', '')}`;
   const rlsProbeRole = `gnosis_rls_probe_${tag}`;
 
-  // Start cleanly at pre-gnosis baseline (v350) so we test before and after v352.
+  // Start cleanly at pre-gnosis baseline (v351) so we test before and after v352.
   await admin.transaction(async tx => {
     await tx.runMigration(v352.version, GNOSIS_PRIVATE_ROLLBACK_SQL);
     await tx.executeRaw(`UPDATE config SET value=$1 WHERE key='version'`, [PRE_GNOSIS_VERSION]);
@@ -133,7 +133,7 @@ export async function scopedWriterAndIsolationProof(admin: BrainEngine, database
   };
 
   try {
-    // Phase 1: Before v352 migration (baseline v350).
+    // Phase 1: Before v352 migration (baseline v351).
     await exerciseClassicEdit('before-v352', 'Alpha edited before v352', null);
 
     // Phase 2: Apply real v352 migration; zero private rows exist yet.

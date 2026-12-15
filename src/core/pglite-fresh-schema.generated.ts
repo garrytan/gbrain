@@ -2632,6 +2632,13 @@ CREATE TABLE public."conversation_parser_llm_cache" (
   created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
+CREATE TABLE public."conversation_publication_clock" (
+  page_id integer NOT NULL,
+  seq bigint NOT NULL
+);
+
+ALTER TABLE public."conversation_publication_clock" ENABLE ROW LEVEL SECURITY;
+
 CREATE TABLE public."core_edit_notices" (
   id bigint DEFAULT nextval('core_edit_notices_id_seq'::regclass) NOT NULL,
   source_id text NOT NULL,
@@ -5771,6 +5778,10 @@ ALTER TABLE public.conversation_parser_llm_cache ADD CONSTRAINT conversation_par
 
 ALTER TABLE public.conversation_parser_llm_cache ADD CONSTRAINT conversation_parser_llm_cache_pkey PRIMARY KEY (content_sha256, model_id, call_shape);
 
+ALTER TABLE public.conversation_publication_clock ADD CONSTRAINT conversation_publication_clock_pkey PRIMARY KEY (page_id);
+
+ALTER TABLE public.conversation_publication_clock ADD CONSTRAINT conversation_publication_clock_seq_check CHECK ((seq > 0));
+
 ALTER TABLE public.core_edit_notices ADD CONSTRAINT core_edit_notices_pkey PRIMARY KEY (id);
 
 ALTER TABLE public.decide_calibrations ADD CONSTRAINT decide_calibrations_pkey PRIMARY KEY (id);
@@ -7430,6 +7441,8 @@ ALTER TABLE public.code_edges_symbol ADD CONSTRAINT code_edges_symbol_from_chunk
 ALTER TABLE public.code_edges_symbol ADD CONSTRAINT code_edges_symbol_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
 ALTER TABLE public.content_chunks ADD CONSTRAINT content_chunks_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
+
+ALTER TABLE public.conversation_publication_clock ADD CONSTRAINT conversation_publication_clock_page_id_fkey FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE;
 
 ALTER TABLE public.derivation_inputs ADD CONSTRAINT derivation_inputs_source_id_fkey FOREIGN KEY (source_id) REFERENCES sources(id) ON DELETE CASCADE;
 
