@@ -73,7 +73,7 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 ## EMBER-c1-151 rulings (real part 8 merge items)
 - facts-recall.ts (the S2 defect above) is a scratch-merge artifact, not a part 8 finding. Real-merge item: the base sort order is master's, COLLATE "C" on the SELECT DISTINCT columns and in ORDER BY (from https://github.com/garrytan/gbrain/pull/11797, 35247fd397; part 8 3014436d18 :152, master fd183a15de :54). Keep carry's includeEnded. This overrides carry 5289aead78's collation for that query ("database's sort order again, as before").
 - MCP get mask: effective_date, ingested_at, knowledge_revision, text_projection_revision differ between PGLite A and B on every get call (leg-get and 3 get_page calls), except CLI get_page ingested_at, which is null on A, B and Rust. No field is equal on A and B and different on Rust, so no named byte difference.
-- Master moved after fd183a15de: 3a346bd513 (v0.60.851.0 release, https://github.com/garrytan/gbrain/pull/11862), then 39e0f8d379 (long-prompt pricing tiers, https://github.com/garrytan/gbrain/pull/11588). Not merged into carry or the handoff.
+- Master moved after fd183a15de: 3a346bd513 (v0.60.851.0 release, https://github.com/garrytan/gbrain/pull/11862), then 39e0f8d379 (long-prompt pricing tiers, https://github.com/garrytan/gbrain/pull/11588). Master head is now 9646263d7e (replaces 39e0f8d379; EMBER-c1-154). At 2026-12-15 00:30 PST origin/master was one commit later, b843c22206 (https://github.com/garrytan/gbrain/pull/11864), which does not touch withdrawal.ts or confirming-reads.ts. Not merged into carry or the handoff.
 - Ask b table (read-only): the serving code for all 4 stops is on rust-engine/main 31dafce26a (and the dead-end part9-9.1-9.4 2116e58b24), first added 2026-11-18..23 in 4e4f533ed7, 86f7e1905c, 6998ccdaf2, 03999ee7b4, d4e27c5fb8; it is on no branch of the master line (master, part 8, part 9 85e94d0649, carry, journal). The rust/ side of each stop is already on carry, part 8, part 9 and journal: each fix is TS only.
 
 ## EMBER-c1-152 row 4 merge note (carry red c15ab94ddb, fix 5b5c5174bc; base part 8 3014436d18)
@@ -110,3 +110,15 @@ Worktrees /var/tmp/c1/hwt, wt-trial, wt-gates, wt-p8, /code/c1-scratch (a3ff2539
 - Registries: Rule409 C1_CARRY_ALLOWED, postgres-engine-sql-cases.ts out-of-scope:c1-fence-row-trust, goldens (exports runtime/types, rls-scope-inventory, sql-text _classification), coverage.ts c1_carry_fence_row_trust.
 - `git merge-tree bbd84298c9 3014436d18`: the same 110 conflict lines as 5b5c5174bc. There is no new conflict.
 - Gates on bbd84298c9 (tree b709a9586a), /var/tmp/c1/d/final/: all rc=0. Census 2808/5 (the known 5). +2 Rust page-purge cases run separately: 2/0. Rule409 absence 2/0, reachable pg17 2/0, pg16 2/0.
+
+### Row 1 addendum (EMBER-c1-154)
+- owner-ipc/confirming-reads.ts:287: bbd84298c9 adds 'listFenceRowTrust' to OWNER_IPC_LOCAL_ONLY_READS. This file is one of the 25 carry + journal conflict files. The hand merge must keep the entry.
+- Carry keeps it local-only, which matches main. Main lists it in owner-ipc/typed-member-classes.ts:116 (OWNER_IPC_TYPED_READS), and main's OWNER_IPC_LOCAL_ONLY_READS spreads OWNER_IPC_TYPED_READS. So on both, the member is a forwarded read (a rerun cannot repeat a write) that a remote owner-IPC caller may not send (fail-closed; only routes.ts OWNER_IPC_REMOTE_READS reach remote callers). At the main merge, take main's typed-member-classes.ts home and drop the inline carry entry.
+- Row1b (689c14564d) privacy line for Garry's C1 privacy list: "Rust content-flag, unverified-extraction and adjacency-boost reads under a member caller apply the caller page policy (callerReaders), as main does, instead of refusing; hybrid search no longer silently drops content-flag warnings, the unverified-stub quarantine or adjacency boosts on Rust MCP."
+
+## Row 2b (accepted by EMBER-c1-154, after row 2)
+- Recall with a query on Rust ranks facts by relevance and reports facts_degraded, as PGLite does. Carry ops/facts.ts:438 still gates question ranking on `!lacksRawSql(ctx.engine)`; main ops/facts.ts:436 has no such gate. Red test first. DECISION past ~120 source lines or if rust/ is needed.
+
+## Part 8 / master merge must-do (journal handler relay, ~12:00 AM PST Dec 15)
+- (a) Master is now 9646263d7e. It carries https://github.com/garrytan/gbrain/pull/11493 (fd183a15de), which rewrote the SQL in carry's part of facts/withdrawal.ts (about :205-250; +32/-22 in that file). Master + journal now conflict there. At the next master merge, carry's members must carry the #11493 SQL.
+- (b) Carry + journal a0b3f66058 conflict in 25 files, including owner-ipc/confirming-reads.ts. These need hand merges for the merged-tree census run.
