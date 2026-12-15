@@ -530,21 +530,23 @@ export async function claimGroupFollowers(engine: BrainEngine, head: WriteReques
     await declarePersistenceProtocol(tx);
     // #5984 G6: only the group's candidate prefix is locked. Locking every next row also held a foreground write's row
     // (the first non-member) for the claim's round trips, so its recovery record and reads waited on the lane.
-    const next = await tx.executeRaw<{ id: string; state: string; grp: string | null; recovering: boolean; claim_phase: unknown }>(`WITH next AS (
+    const next = await tx.executeRaw<{ id: string; state: string; grp: string | null; recovering: boolean; claim_phase: unknown; blocked_reason: string | null }>(`WITH next AS (
         SELECT id,sequence,state,${GROUP_KEY_SQL} AS grp,recovery IS NOT NULL AS recovering,NOT ${BACKOFF_ELAPSED('persistence_requests')} AS backoff,transient_interruptions>0 AS charged FROM persistence_requests
         WHERE worktree_id=$1::uuid AND sequence>$2 AND (state IN ('queued','running','recovering') OR recovery IS NOT NULL OR ${RELEASED_DEFERRED('persistence_requests')}) ORDER BY sequence LIMIT $3),
       -- v261: a member still in its transient backoff ends the group's prefix like a non-member, and so does one already
       -- charged a transient interruption: it publishes alone, so a batch that overruns only as a whole is not retried as one.
       bound AS (SELECT min(sequence) AS sequence FROM next WHERE grp IS DISTINCT FROM $4 OR state<>'queued' OR recovering OR backoff OR charged)
-      SELECT r.id,r.state,${GROUP_KEY_SQL} AS grp,r.recovery IS NOT NULL AS recovering,r.claim_phase
+      SELECT r.id,r.state,${GROUP_KEY_SQL} AS grp,r.recovery IS NOT NULL AS recovering,r.claim_phase,r.blocked_reason
       FROM persistence_requests r WHERE r.id IN (SELECT id FROM next WHERE sequence<COALESCE((SELECT sequence FROM bound),9223372036854775807))
       ORDER BY r.sequence FOR UPDATE OF r`, [head.worktree_id, head.sequence, max, group]);
     const members: string[] = [];
     const previous = new Map<string, unknown>();
+    const previousBlocked = new Map<string, string | null>();
     for (const row of next) {
       if (row.grp !== group || row.state !== 'queued' || row.recovering) break;
       members.push(row.id);
       previous.set(row.id, row.claim_phase);
+      previousBlocked.set(row.id, row.blocked_reason);
     }
     if (!members.length) return [];
     const tokens = members.map(() => randomUUID());
@@ -555,7 +557,7 @@ export async function claimGroupFollowers(engine: BrainEngine, head: WriteReques
       claim_expires_at=now()+($3::double precision*interval '1 millisecond'),updated_at=now(),blocked_reason=NULL,
       claim_phase=jsonb_build_object('token',t.token::text,'owner',$4::text::jsonb,'claimed_at',to_jsonb(now()))
       FROM unnest($1::uuid[],$2::uuid[]) AS t(id,token) WHERE r.id=t.id AND r.state='queued' RETURNING r.*`, [members, tokens, leaseMs, JSON.stringify(claimOwner())])
-      .then(rows => rows.sort((a, b) => Number(BigInt(a.sequence) - BigInt(b.sequence))).map(row => ({ ...row, previous_claim_phase: previous.get(row.id) })));
+      .then(rows => rows.sort((a, b) => Number(BigInt(a.sequence) - BigInt(b.sequence))).map(row => ({ ...row, previous_claim_phase: previous.get(row.id), previous_blocked_reason: previousBlocked.get(row.id) ?? null })));
   });
 }
 
@@ -893,7 +895,7 @@ export async function claimNextWrite(engine: BrainEngine, hostId: string, leaseM
         AND earlier.state='queued' AND ${SYNC_KIND('earlier')}) AS passed_sync,
         CASE WHEN ${SYNC_KIND('persistence_requests')} THEN (SELECT max(sequence) FROM persistence_requests)::text END AS seen_sequence`,
     [row.id, token, leaseMs, claimPhaseStamp(startClaimPhase(), token)]);
-    return claimed ? { ...claimed, previous_claim_phase: row.claim_phase } : null;
+    return claimed ? { ...claimed, previous_claim_phase: row.claim_phase, previous_blocked_reason: row.blocked_reason } : null;
   }, { pipelineFirst: isPersistenceDeclaration });
 }
 /**
@@ -934,7 +936,7 @@ export async function claimNextLaneHead(engine: BrainEngine, hostId: string, wor
       execution_token=$2::uuid,claim_expires_at=now()+($3::double precision*interval '1 millisecond'),
       updated_at=now(),blocked_reason=NULL,claim_phase=$4::text::jsonb WHERE id=$1::uuid RETURNING *,(SELECT max(sequence) FROM persistence_requests)::text AS seen_sequence`,
     [row.id, token, leaseMs, claimPhaseStamp(startClaimPhase(), token)]);
-    return claimed ? { ...claimed, previous_claim_phase: row.claim_phase } : claimed;
+    return claimed ? { ...claimed, previous_claim_phase: row.claim_phase, previous_blocked_reason: row.blocked_reason } : claimed;
   });
 }
 /** `phase` (claim-phase.ts `claimPhaseStamp`, #6176) records the claim's current phase with the renewal. */

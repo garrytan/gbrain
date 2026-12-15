@@ -62,7 +62,7 @@ import { isUnboundSourcePage } from './unbound-source.ts';
 import { slugPathFile } from './unbound-pages.ts';
 import { isOriginTwinPage } from './origin-twins.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
-import { materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
+import { abortSegmentedStaging, materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
 import { isStagingBodyRef, prepareStagedUpload } from './page-upload.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import { overlayCanonicalBodies } from '../page-state/snapshot.ts';
@@ -1184,11 +1184,9 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   const observedRevision = snapshot?.revision ?? null;
   const activePack = pack?.manifest;
   const replacesTombstone = snapshot?.page.deleted_at != null && (row.operation === 'put_page' || row.operation === 'capture');
-  if (row.operation === 'put_page' && snapshot && !snapshot.page.deleted_at && typeof p.content === 'string'
+  if (row.operation === 'put_page' && snapshot && !snapshot.page.deleted_at && typeof p.content === 'string' && !preparedIntent && row.authority.remote
     && `${snapshot.page.compiled_truth}\n${snapshot.page.timeline ?? ''}`.trim()) {
-    const incoming = parseMarkdown(p.content, row.slug, { activePack });
-    if (!preparedIntent && row.authority.remote) assertLargePageReplacement(row.slug, row.source_id, p, snapshot, incoming);
-    if (p.allow_empty !== true) assertNonEmptyPageBody(row.operation, row.slug, snapshot.page.compiled_truth, false, incoming.compiled_truth, snapshot.page.timeline, incoming.timeline);
+    assertLargePageReplacement(row.slug, row.source_id, p, snapshot, parseMarkdown(p.content, row.slug, { activePack }));
   }
   if (row.operation === 'delete_page') return prepareDeletePageMutation(engine, row, snapshot, { activePack, clock, allowMissingFile: options.allowMissingFile, skipHoldCleanup: options.skipHoldCleanup });
   // #6188: a trusted local fence repair's receipt (admission refuses it from every other caller) rides the outcome and the file's commit.
@@ -1324,6 +1322,10 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
   if (ready.observedRevision !== observedRevision) throw pageRefusal('revision_conflict', 'The page changed during import preparation.', row,
     `Page ${row.slug} was written by another request while this one was being prepared, so it published nothing. Read the current page and revision, then submit the intended change against it.`,
     pageFix(row.source_id, row.slug));
+  if (!targetDeleted && snapshot && !snapshot.page.deleted_at && p.allow_empty !== true && row.operation !== 'restore_page' && row.operation !== 'revert_version') {
+    try { assertNonEmptyPageBody(row.operation, row.slug, snapshot.page.compiled_truth, false, ready.parsedPage.compiled_truth, snapshot.page.timeline, ready.parsedPage.timeline); }
+    catch (err) { await abortSegmentedStaging(engine, ready.segmented?.prepared); throw err; }
+  }
   if (ready.slug !== row.slug) {
     await authorizeWrite(engine, row.authority, row.operation, ready.slug);
     const duplicate = await engine.readPageSnapshot(ready.slug, { ...source, excludePrivate: row.authority.remote });
@@ -1338,8 +1340,6 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
     },
       apply: async () => ({ status: 'duplicate', slug: duplicate.page.slug, duplicate_revision: duplicate.revision }) };
   }
-  if (!targetDeleted && snapshot && !snapshot.page.deleted_at && p.allow_empty !== true && row.operation !== 'restore_page' && row.operation !== 'revert_version')
-    assertNonEmptyPageBody(row.operation, row.slug, snapshot.page.compiled_truth, false, ready.parsedPage.compiled_truth, snapshot.page.timeline, ready.parsedPage.timeline);
   const tags = versionTags ?? [...new Set([...(snapshot?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const renderedPage: Page = { ...(snapshot?.page ?? { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage };
   const rendered = serializePageToMarkdown(renderedPage, tags);

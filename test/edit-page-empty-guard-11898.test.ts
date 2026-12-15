@@ -21,6 +21,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
+import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../src/core/takes-fence.ts';
+import { mapStoreError } from '../src/core/rust-engine/store-errors.ts';
 import { operations } from '../src/core/operations.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
@@ -268,6 +270,116 @@ for (const backend of testBackends()) {
       });
       expect(nonEmptyOverwrite.status).toBe('created_or_updated');
       expect(readFileSync(filePath, 'utf8')).toContain('Replacement non-empty body.');
+
+      // Gap-scanning branch in assertSegmentedTruthNonEmpty (gaps.length > 0):
+      // Seed a >1 MiB segmented page whose blocks are separated by untouched blank-line gaps.
+      const gapSlug = 'conversations/segmented-gap-scan';
+      const chunkText = '**Alice Example:** Segmented gap scan prose line with padding text.\n'.repeat(240).trimEnd();
+      const gapBody = Array.from({ length: 65 }, (_, i) => i === 0 ? `${chunkText}\nUnique Survivor Line` : chunkText).join('\n\n');
+      const gapRev = await seedManagedPage(brain, gapSlug, `---\ntitle: Segmented Gaps\ntype: conversation\n---\n\n${gapBody}\n`);
+      const [gapRow] = await brain.engine.executeRaw<{ body_storage: string }>(`SELECT body_storage FROM pages WHERE source_id='default' AND slug=$1`, [gapSlug]);
+      expect(gapRow?.body_storage).toBe('segmented');
+      const gapFile = join(brain.root, `${gapSlug}.md`);
+      const gapFileBefore = readFileSync(gapFile, 'utf8');
+
+      // Deleting all prose chunks + survivor leaves only untouched '\n\n' gaps -> manifest scan refuses with invalid_params
+      await expect(submitPageMutation(brain.ctx, {
+        operation: 'edit_page',
+        params: {
+          slug: gapSlug,
+          request_id: randomUUID(),
+          expected_revision: gapRev,
+          edits: [
+            { old_text: chunkText, new_text: '', expect_matches: 65 },
+            { old_text: 'Unique Survivor Line', new_text: '', expect_matches: 1 },
+          ],
+        },
+      })).rejects.toMatchObject({ code: 'invalid_params' });
+      expect(readFileSync(gapFile, 'utf8')).toBe(gapFileBefore);
+
+      // Deleting only chunkText leaves 'Unique Survivor Line' in an untouched gap -> commits cleanly
+      const gapCommit = await submitPageMutation(brain.ctx, {
+        operation: 'edit_page',
+        params: {
+          slug: gapSlug,
+          request_id: randomUUID(),
+          expected_revision: gapRev,
+          edits: [{ old_text: chunkText, new_text: '', expect_matches: 65 }],
+        },
+      });
+      expect(gapCommit.status).toBe('created_or_updated');
+      expect(readFileSync(gapFile, 'utf8')).toContain('Unique Survivor Line');
+    }, openOpts()), 60_000);
+
+    test('remote put_page preserves hidden-only compiled_truth fences and never shadows timeline_rows_would_be_removed', () => managedBrain(async brain => {
+      // 1. Page whose compiled_truth holds ONLY a protected takes fence + a ## Timeline section.
+      const hiddenSlug = 'notes/hidden-takes-only';
+      const takesFence = `${TAKES_FENCE_BEGIN}\n| # | claim | kind | who | weight | since | source |\n|---|-------|------|-----|--------|-------|--------|\n| 1 | private engineering hunch | hunch | brain | 0.8 | 2026-10-01 | test |\n${TAKES_FENCE_END}`;
+      const initial = [
+        '---',
+        'title: Hidden Takes Only',
+        'type: note',
+        '---',
+        '',
+        takesFence,
+        '',
+        '---',
+        '',
+        '## Timeline',
+        '',
+        '- **2026-10-01** Initial milestone',
+        '',
+      ].join('\n');
+      const rev = await seedManagedPage(brain, hiddenSlug, initial);
+      const remoteCtx = { ...brain.ctx, remote: true };
+      const remoteUpdated = [
+        '---',
+        'title: Hidden Takes Only',
+        'type: note',
+        '---',
+        '',
+        '---',
+        '',
+        '## Timeline',
+        '',
+        '- **2026-10-01** Initial milestone',
+        '- **2026-10-02** Follow-up milestone',
+        '',
+      ].join('\n');
+      const ok = await submitPageMutation(remoteCtx, {
+        operation: 'put_page',
+        params: { slug: hiddenSlug, request_id: randomUUID(), expected_revision: rev, content: remoteUpdated },
+      });
+      expect(ok.status).toBe('created_or_updated');
+      const afterPage = await brain.engine.getPage(hiddenSlug, { sourceId: 'default' });
+      expect(afterPage?.compiled_truth).toContain('private engineering hunch');
+      expect(afterPage?.timeline).toContain('Follow-up milestone');
+
+      // 2. Remote put_page omitting ## Timeline on a blank-truth page returns timeline_rows_would_be_removed, not invalid_params
+      const tlOnlySlug = 'notes/blank-truth-timeline';
+      const tlInitial = [
+        '---',
+        'title: Timeline Only',
+        'type: note',
+        '---',
+        '',
+        '---',
+        '',
+        '## Timeline',
+        '',
+        '- **2026-10-01** | markdown — Durable entry',
+        '',
+      ].join('\n');
+      const tlRev = await seedManagedPage(brain, tlOnlySlug, tlInitial);
+      await expect(submitPageMutation(remoteCtx, {
+        operation: 'put_page',
+        params: {
+          slug: tlOnlySlug,
+          request_id: randomUUID(),
+          expected_revision: tlRev,
+          content: '---\ntitle: Timeline Only\ntype: note\n---\n\n',
+        },
+      })).rejects.toMatchObject({ code: 'timeline_rows_would_be_removed' });
     }, openOpts()), 60_000);
 
     test('engine putPage backstop throws OperationError(invalid_params), never bare Error', () => managedBrain(async brain => {
@@ -282,6 +394,14 @@ for (const backend of testBackends()) {
       expect(err).toBeInstanceOf(OperationError);
       expect((err as OperationError).code).toBe('invalid_params');
       expect((err as Error).message).toMatch(/refusing to overwrite non-empty page/);
+
+      // RustEngine mapStoreError parity for empty_overwrite
+      const rustMapped = mapStoreError(
+        Object.assign(new Error("putPage: refusing to overwrite non-empty page 'notes/backstop-check'"), { code: 'empty_overwrite' }),
+        { member: 'putPage', slug: 'notes/backstop-check', sourceId: 'default' },
+      );
+      expect(rustMapped).toBeInstanceOf(OperationError);
+      expect((rustMapped as OperationError).code).toBe('invalid_params');
     }, openOpts()), 60_000);
 
     test('persistence_terminal_failures settles a failed edit_page once a later content write commits (not on add_tag or failed retry)', () => managedBrain(async brain => {

@@ -179,6 +179,8 @@ export interface WriteRequest {
   next_attempt_at?: Date | string | null;
   /** #6278: on a row the claim statements return: the stamp the previous claim left (its last recorded step). Never stored. */
   previous_claim_phase?: unknown;
+  /** #11880: on a row the claim statements return: the blocked_reason cleared by this claim (e.g. 'database_contention'). Never stored. */
+  previous_blocked_reason?: string | null;
   created_at: Date | string;
   updated_at: Date | string;
   completed_at: Date | string | null;

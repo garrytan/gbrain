@@ -439,7 +439,12 @@ export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRe
   const held = failure.code === 'source_changed' ? await holdForImport(engine, row, effectiveError) : null;
   if (held) return held;
   if (mayReprepare(row, failure) || transientDatabaseFailure(effectiveError)) {
-    await releaseUnpublishedClaim(engine, row, transientDatabaseFailure(effectiveError) ? 'database_contention' : 'revision_changed_repreparing');
+    const contention = transientDatabaseFailure(effectiveError);
+    await releaseUnpublishedClaim(engine, row, contention ? 'database_contention' : 'revision_changed_repreparing');
+    const code = String((effectiveError as { code?: unknown } | null)?.code ?? '');
+    if (contention && (code === '40P01' || code === '55P03')) {
+      await new Promise(resolve => setTimeout(resolve, 25 + Math.floor(Math.random() * 75)));
+    }
     return (await getWriteRequestById(engine, row.id))!;
   }
   return engine.transaction(tx => completeWrite(tx, row, failureState(failure.code), {}, failure));
@@ -723,7 +728,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
         { fix: ownerStatusFix(row.source_id) });
       // A page target's visibility is checked below, once its page is locked.
       await authorizeStoredRequest(tx, row, true, { pageVisibility: skill });
-      const deferCounters = !recovery && !prepared.prePageLockValidate && prepared.deferCounterLock === true;
+      const deferCounters = !recovery && !prepared.prePageLockValidate && prepared.deferCounterLock === true && row.previous_blocked_reason !== 'database_contention';
       let current = await acquirePublicationClaim(tx, row, recovery, deferCounters);
       await prepared.prePageLockValidate?.(tx);
       let snapshot: PageSnapshot | null = null;

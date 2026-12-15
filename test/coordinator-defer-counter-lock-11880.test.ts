@@ -17,7 +17,9 @@ import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { publishMutation, type PreparedMutation } from '../src/core/persistence/coordinator.ts';
-import { admitWrite, claimNextWrite, getWriteRequestById, LOCK_COUNTERS_SQL } from '../src/core/persistence/journal.ts';
+import { admitWrite, claimNextWrite, getWriteRequestById, releaseUnpublishedClaim } from '../src/core/persistence/journal.ts';
+import { prepareManagedFactsMutation } from '../src/core/persistence/facts-prepare.ts';
+import { preparePageMutation } from '../src/core/persistence/page-prepare.ts';
 import { cancelWriteRequest } from '../src/core/persistence/control.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { submissionAuthority } from '../src/core/persistence/authority.ts';
@@ -107,7 +109,7 @@ async function admitConversationFactsRequest(brain: ManagedBrain, factText: stri
     operation: 'submit_job',
     sourceId: 'default',
     sourceIncarnation: source!.incarnation,
-    worktreeId: binding?.worktree_id ?? null,
+    worktreeId: null,
     topologyGeneration: binding?.topology_generation,
     ownerEpoch: binding?.owner_epoch,
     slug: CONVERSATION_FACTS_ANCHOR,
@@ -143,13 +145,15 @@ for (const backend of testBackends()) {
         },
       };
 
-      const rawOrig = brain.engine.executeRaw.bind(brain.engine);
-      const txOrig = brain.engine.transaction.bind(brain.engine);
+      installLockOrderTrace();
+      const beforeReport = lockOrderReport();
+      const beforeTransactions = beforeReport.transactions;
+      const beforeViolations = beforeReport.violations.length;
       const traceEngine = new Proxy(brain.engine, {
         get(target, prop, receiver) {
           if (prop === 'transaction' || prop === 'transactionDirect') {
             return (fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) =>
-              (prop === 'transaction' ? txOrig : target.transactionDirect.bind(target))(async tx => {
+              (prop === 'transaction' ? target.transaction : target.transactionDirect).call(target, async tx => {
                 const txRaw = tx.executeRaw.bind(tx);
                 const txLockCounters = tx.lockPersistenceCounters.bind(tx);
                 const txLockRequest = tx.lockWriteRequest.bind(tx);
@@ -187,13 +191,10 @@ for (const backend of testBackends()) {
                 return fn(txProxy);
               }, opts as never);
           }
-          if (prop === 'executeRaw') return rawOrig;
           return Reflect.get(target, prop, receiver);
         },
       });
 
-      installLockOrderTrace();
-      const beforeViolations = lockOrderReport().violations.length;
       const done = await publishMutation(traceEngine, claimed, instrumented, localHostId());
       expect(done.state).toBe('committed');
       expect((done.outcome as { committed?: number })?.committed).toBe(1);
@@ -209,6 +210,7 @@ for (const backend of testBackends()) {
       expect(events.filter(e => e === 'lock:request').length).toBe(1);
 
       const report = lockOrderReport();
+      expect(report.transactions).toBeGreaterThan(beforeTransactions);
       expect(report.violations.slice(beforeViolations)).toEqual([]);
       expect(report.publication_row_lock_statements_max).toBeLessThanOrEqual(1);
 
@@ -217,6 +219,188 @@ for (const backend of testBackends()) {
         [CONV_SLUG],
       );
       expect(stored.map(r => r.fact)).toContain('Owner Example sends the budget summary Friday');
+    }, openOpts()), 60_000);
+
+    test('deferCounterLock guard clauses: recovery, prePageLockValidate, pre-lost claim, contention fallback, and facts-prepare file vs DB-only', () => managedBrain(async brain => {
+      const makeTraceEngine = (events: string[]) => new Proxy(brain.engine, {
+        get(target, prop, receiver) {
+          if (prop === 'transaction' || prop === 'transactionDirect') {
+            return (fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) =>
+              (prop === 'transaction' ? target.transaction : target.transactionDirect).call(target, async tx => {
+                const txRaw = tx.executeRaw.bind(tx);
+                const txLockCounters = tx.lockPersistenceCounters.bind(tx);
+                const txLockRequest = tx.lockWriteRequest.bind(tx);
+                const txProxy = new Proxy(tx, {
+                  get(t, p, r) {
+                    if (p === 'lockPersistenceCounters') return (keys: string[]) => { events.push('lock:counters'); return txLockCounters(keys); };
+                    if (p === 'lockWriteRequest') return (id: string) => { events.push('lock:request'); return txLockRequest(id); };
+                    if (p === 'executeRaw') return (sql: string, params?: unknown[], o?: unknown) => {
+                      if (sql.includes('FROM persistence_counters') && /FOR UPDATE/i.test(sql)) events.push('lock:counters');
+                      if (sql.includes('persistence_requests') && (/FOR UPDATE/i.test(sql) || /publication_started=true/i.test(sql))) events.push('lock:request');
+                      return txRaw(sql, params, o as never);
+                    };
+                    return Reflect.get(t, p, r);
+                  },
+                });
+                return fn(txProxy);
+              }, opts as never);
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+      await seedConversationPage(brain);
+
+      // 1. prePageLockValidate forces early counter lock even when deferCounterLock is true
+      {
+        const { claimed, prepared } = await admitConversationFactsRequest(brain, 'Guard test prePageLockValidate');
+        const events: string[] = [];
+        const origApply = prepared.apply;
+        const done = await publishMutation(makeTraceEngine(events), claimed, {
+          ...prepared,
+          deferCounterLock: true,
+          prePageLockValidate: async () => { events.push('prePageLockValidate'); },
+          apply: async (tx, preimage) => { events.push('apply'); return origApply(tx, preimage); },
+        }, localHostId());
+        expect(done.state).toBe('committed');
+        expect(events.indexOf('lock:counters')).toBeLessThan(events.indexOf('prePageLockValidate'));
+        expect(events.indexOf('lock:request')).toBeLessThan(events.indexOf('apply'));
+      }
+
+      // 2. File-backed publication (recovery present) keeps early counter lock before publication_started/apply
+      {
+        const [source] = await brain.engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', ['default']);
+        const binding = await getWorktreeBinding(brain.engine, 'default');
+        const slug = 'notes/file-backed-guard';
+        const content = '---\ntitle: File Guard\ntype: note\n---\n\nBody text.\n';
+        const authority = await submissionAuthority(brain.ctx, 'put_page', 'default', source!.incarnation, slug);
+        await admitWrite(brain.engine, {
+          principal: authority.principal,
+          operation: 'put_page',
+          sourceId: 'default',
+          sourceIncarnation: source!.incarnation,
+          worktreeId: binding?.worktree_id ?? null,
+          topologyGeneration: binding?.topology_generation,
+          ownerEpoch: binding?.owner_epoch,
+          slug,
+          pageId: null,
+          requestId: randomUUID(),
+          callerIntent: { slug, content },
+          intent: { slug, content },
+          authority,
+        });
+        const claimed = await claimNextWrite(brain.engine, localHostId());
+        expect(claimed).not.toBeNull();
+        const prepared = await preparePageMutation(brain.engine, claimed!, brain.ctx.config);
+        expect(prepared.file).toBeDefined();
+        const events: string[] = [];
+        const origApply = prepared.apply;
+        const done = await publishMutation(makeTraceEngine(events), claimed!, {
+          ...prepared,
+          deferCounterLock: true,
+          apply: async (tx, preimage) => { events.push('apply'); return origApply(tx, preimage); },
+        }, localHostId());
+        expect(done.state).toBe('committed');
+        expect(events.indexOf('lock:counters')).toBeLessThan(events.indexOf('apply'));
+        expect(events.indexOf('lock:request')).toBeLessThan(events.indexOf('apply'));
+      }
+
+      // 3. Pre-lost claim (cancelled before publishMutation) fast-fails before apply executes
+      {
+        const { claimed, prepared, authority } = await admitConversationFactsRequest(brain, 'Pre-lost claim must not apply');
+        await cancelWriteRequest(brain.engine, authority.principal, claimed.request_id);
+        let applied = false;
+        const done = await publishMutation(brain.engine, claimed, {
+          ...prepared,
+          apply: async (tx, preimage) => { applied = true; return prepared.apply(tx, preimage); },
+        }, localHostId());
+        expect(applied).toBe(false);
+        expect(done.state).toBe('cancelled');
+      }
+
+      // 4. Contention retry (previous_blocked_reason === 'database_contention') falls back to canonical lock order
+      {
+        const { claimed, prepared } = await admitConversationFactsRequest(brain, 'Contention retry canonical lock order');
+        await releaseUnpublishedClaim(brain.engine, claimed, 'database_contention');
+        const reclaimed = await claimNextWrite(brain.engine, localHostId());
+        expect(reclaimed?.id).toBe(claimed.id);
+        expect(reclaimed?.previous_blocked_reason).toBe('database_contention');
+        const events: string[] = [];
+        const origApply = prepared.apply;
+        const done = await publishMutation(makeTraceEngine(events), reclaimed!, {
+          ...prepared,
+          apply: async (tx, preimage) => { events.push('apply'); return origApply(tx, preimage); },
+        }, localHostId());
+        expect(done.state).toBe('committed');
+        expect(events.indexOf('lock:counters')).toBeLessThan(events.indexOf('apply'));
+        expect(events.indexOf('lock:request')).toBeLessThan(events.indexOf('apply'));
+      }
+
+      // 5. prepareManagedFactsMutation sets deferCounterLock=true for managed_facts_complete and DB-only entity writes,
+      //    and deferCounterLock=false when an entity write produces a file target.
+      {
+        const [source] = await brain.engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', ['default']);
+        const binding = await getWorktreeBinding(brain.engine, 'default');
+        const completeAuth = await submissionAuthority(brain.ctx, 'extract_facts', 'default', source!.incarnation, CONV_SLUG);
+        const convSnap = await brain.engine.readPageSnapshot(CONV_SLUG, { sourceId: 'default' });
+        const completeRow = await admitWrite(brain.engine, {
+          principal: completeAuth.principal,
+          operation: 'extract_facts',
+          sourceId: 'default',
+          sourceIncarnation: source!.incarnation,
+          worktreeId: binding?.worktree_id ?? null,
+          topologyGeneration: binding?.topology_generation,
+          ownerEpoch: binding?.owner_epoch,
+          slug: CONV_SLUG,
+          pageId: convSnap!.page.id,
+          requestId: randomUUID(),
+          callerIntent: { kind: 'managed_facts_complete', slug: CONV_SLUG, batchKey: 'test-batch', inputDigest: 'test-digest', entity_requests: [] },
+          intent: { kind: 'managed_facts_complete', slug: CONV_SLUG, batchKey: 'test-batch', inputDigest: 'test-digest', entity_requests: [] },
+          authority: completeAuth,
+        });
+        const claimedComplete = await claimNextWrite(brain.engine, localHostId());
+        const prepComplete = await prepareManagedFactsMutation(brain.engine, claimedComplete!, brain.ctx.config);
+        expect(prepComplete.deferCounterLock).toBe(true);
+        await publishMutation(brain.engine, claimedComplete!, prepComplete, localHostId());
+
+        // Entity page with file target -> deferCounterLock must be false
+        await submitPageMutation(brain.ctx, {
+          operation: 'put_page',
+          params: { slug: 'people/alice-example', request_id: randomUUID(), content: '---\ntitle: Alice Example\ntype: person\n---\n\nAlice leads engineering.\n' },
+        });
+        const entitySnap = await brain.engine.readPageSnapshot('people/alice-example', { sourceId: 'default' });
+        const entityAuth = await submissionAuthority(brain.ctx, 'extract_facts', 'default', source!.incarnation, 'people/alice-example');
+        const factIntent = {
+          kind: 'managed_facts_entity',
+          slug: 'people/alice-example',
+          expected_revision: entitySnap!.revision,
+          facts: [{ fact: 'Alice Example speaks at the summit', kind: 'fact', visibility: 'world', entity_slug: 'people/alice-example', source: 'cli:extract', confidence: 0.9 }],
+        };
+        await admitWrite(brain.engine, {
+          principal: entityAuth.principal,
+          operation: 'extract_facts',
+          sourceId: 'default',
+          sourceIncarnation: source!.incarnation,
+          worktreeId: binding?.worktree_id ?? null,
+          topologyGeneration: binding?.topology_generation,
+          ownerEpoch: binding?.owner_epoch,
+          slug: 'people/alice-example',
+          pageId: entitySnap!.page.id,
+          requestId: randomUUID(),
+          callerIntent: factIntent,
+          intent: factIntent,
+          authority: entityAuth,
+        });
+        const claimedEntity = await claimNextWrite(brain.engine, localHostId());
+        const prepFileEntity = await prepareManagedFactsMutation(brain.engine, claimedEntity!, brain.ctx.config);
+        expect(prepFileEntity.file).toBeDefined();
+        expect(prepFileEntity.deferCounterLock).toBe(false);
+        const prepDbOnlyEntity = await prepareManagedFactsMutation(brain.engine, { ...claimedEntity!, worktree_id: null, authority: { ...claimedEntity!.authority, databaseOnlyReason: 'disabled_by_config' } }, brain.ctx.config);
+        expect(prepDbOnlyEntity.file).toBeUndefined();
+        expect(prepDbOnlyEntity.deferCounterLock).toBe(true);
+        expect(completeRow.id).toBeTruthy();
+        await publishMutation(brain.engine, claimedEntity!, prepFileEntity, localHostId());
+      }
     }, openOpts()), 60_000);
 
     if (backend === 'postgres') {
@@ -324,6 +508,92 @@ for (const backend of testBackends()) {
           [CONV_SLUG, 'Cancelled fact must never persist'],
         );
         expect(facts).toEqual([]);
+      }, openOpts()), 60_000);
+
+      test('Postgres: deferred writer and concurrent canonical writer on the exact same slug converge cleanly without livelock', () => managedBrain(async brain => {
+        await seedConversationPage(brain);
+        const { claimed: deferredClaimed, prepared: deferredPrepared } = await admitConversationFactsRequest(brain, 'Same-slug contention convergence fact');
+
+        // Admit a worktree-bound canonical writer targeting the exact same CONV_SLUG
+        const [source] = await brain.engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', ['default']);
+        const binding = await getWorktreeBinding(brain.engine, 'default');
+        const snap = await brain.engine.readPageSnapshot(CONV_SLUG, { sourceId: 'default' });
+        const canonicalAuth = await submissionAuthority(brain.ctx, 'add_tag', 'default', source!.incarnation, CONV_SLUG);
+        await admitWrite(brain.engine, {
+          principal: canonicalAuth.principal,
+          operation: 'add_tag',
+          sourceId: 'default',
+          sourceIncarnation: source!.incarnation,
+          worktreeId: binding?.worktree_id ?? null,
+          topologyGeneration: binding?.topology_generation,
+          ownerEpoch: binding?.owner_epoch,
+          slug: CONV_SLUG,
+          pageId: snap!.page.id,
+          requestId: randomUUID(),
+          callerIntent: { slug: CONV_SLUG, tag: 'contention-check' },
+          intent: { slug: CONV_SLUG, tag: 'contention-check' },
+          authority: canonicalAuth,
+        });
+        const canonicalClaimed = await claimNextWrite(brain.engine, localHostId());
+        expect(canonicalClaimed).not.toBeNull();
+        expect(canonicalClaimed!.id).not.toBe(deferredClaimed.id);
+
+        let deferredInApply!: () => void;
+        const enteredApply = new Promise<void>(resolve => { deferredInApply = resolve; });
+        let releaseDeferred!: () => void;
+        const holdDeferred = new Promise<void>(resolve => { releaseDeferred = resolve; });
+
+        const canonicalPrep = (): PreparedMutation => ({
+          observedRevision: snap!.revision,
+          apply: async tx => {
+            await tx.addTag(CONV_SLUG, 'contention-check', { sourceId: 'default' });
+            return { status: 'added', slug: CONV_SLUG, tag: 'contention-check' };
+          },
+        });
+
+        const deferredPub = publishMutation(brain.engine, deferredClaimed, {
+          ...deferredPrepared,
+          apply: async (tx, preimage) => {
+            const out = await deferredPrepared.apply(tx, preimage);
+            deferredInApply();
+            await holdDeferred;
+            return out;
+          },
+        }, localHostId());
+
+        await enteredApply;
+        // Start canonical writer while deferred holds page_write_guards(CONV_SLUG):
+        // canonical acquires persistence_counters['brain'] then waits on page_write_guards(CONV_SLUG).
+        const canonicalPub = publishMutation(brain.engine, canonicalClaimed!, canonicalPrep(), localHostId());
+        await Bun.sleep(100);
+        releaseDeferred();
+
+        let [dRes, cRes] = await Promise.all([deferredPub, canonicalPub]);
+
+        // Re-claim any released contention retry through claimNextWrite (exercises previous_blocked_reason fallback)
+        for (let attempt = 0; attempt < 4 && (dRes.state !== 'committed' || cRes.state !== 'committed'); attempt++) {
+          const next = await claimNextWrite(brain.engine, localHostId());
+          if (!next) break;
+          if (next.id === deferredClaimed.id) {
+            expect(next.previous_blocked_reason).toBe('database_contention');
+            const freshSnap = await brain.engine.readPageSnapshot(CONV_SLUG, { sourceId: 'default' });
+            const freshPrep = await prepareConversationFactsPublication(brain.engine, next, brain.ctx.config);
+            dRes = await publishMutation(brain.engine, next, freshPrep, localHostId());
+            expect(freshSnap).not.toBeNull();
+          } else if (next.id === canonicalClaimed!.id) {
+            const freshSnap = await brain.engine.readPageSnapshot(CONV_SLUG, { sourceId: 'default' });
+            cRes = await publishMutation(brain.engine, next, {
+              observedRevision: freshSnap!.revision,
+              apply: async tx => {
+                await tx.addTag(CONV_SLUG, 'contention-check', { sourceId: 'default' });
+                return { status: 'added', slug: CONV_SLUG, tag: 'contention-check' };
+              },
+            }, localHostId());
+          }
+        }
+
+        expect(dRes.state).toBe('committed');
+        expect(cRes.state).toBe('committed');
       }, openOpts()), 60_000);
     }
   });

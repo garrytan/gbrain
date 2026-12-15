@@ -9,7 +9,8 @@
  *  - `origin_claimed` is `page_identity_changed` with detail `origin_already_claimed`, PGLite's origin-guard refusal.
  *  - `read_only_transaction` is Postgres's refusal of a write in a READ ONLY transaction: code `25006`
  *    (`read_only_sql_transaction`), message `cannot execute <member> in a read-only transaction`.
- *  - Every other code stays on the original error, which already carries it (`invalid_slug`, `empty_overwrite`, ...).
+ *  - `empty_overwrite` is `OperationError('invalid_params', ...)`, matching PGLite/Postgres `putPage`.
+ *  - Every other code stays on the original error, which already carries it (`invalid_slug`, ...).
  */
 import { opError } from '../ops/contract.ts';
 import { originAlreadyClaimed } from '../persistence/origin-guard.ts';
@@ -72,6 +73,9 @@ export function mapStoreError(error: unknown, ctx: StoreErrorContext): unknown {
       return originClaimed(error);
     case 'read_only_transaction':
       return Object.assign(new Error(`cannot execute ${ctx.member} in a read-only transaction`), { code: READ_ONLY_SQLSTATE });
+    case 'empty_overwrite':
+      return opError('invalid_params', detail,
+        'Keep non-empty body content, pass { allowEmptyOverwrite: true } to intentionally clear it, or use deletePage to remove it.');
     case 'unmodeled_input':
       if (ctx.member === 'listEffectRecoveries') return capabilityMissing('persistence_journal', ctx.member);
       return error;
