@@ -1,0 +1,2 @@
+Error [unavailable]: This brain's engine does not support executeRaw yet (it needs the raw_sql capability), so nothing ran.
+Fix: Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.

@@ -1,0 +1,15 @@
+{
+  "error": "not_found",
+  "code": "not_found",
+  "message": "No fact with id \"999999999\".",
+  "suggestion": "Ids come from remember/recall. Recall the entity first to find the right fact.",
+  "protocol_version": 1,
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "not_found"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}

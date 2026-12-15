@@ -1,0 +1,68 @@
+{
+  "id": "2",
+  "reason": "conformance cleanup",
+  "expired": true,
+  "persistence": {
+    "mode": "database"
+  },
+  "write_through": {
+    "skipped": "no_repo_configured",
+    "written": false
+  },
+  "protocol_version": 1,
+  "outcome": {
+    "id": "2",
+    "reason": "conformance cleanup",
+    "expired": true,
+    "persistence": {
+      "mode": "database"
+    },
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "protocol_version": 1
+  },
+  "request_id": "2d150148-e908-4c1b-92ea-3fc505a73c43",
+  "state": "committed",
+  "retry_after_ms": null,
+  "created_at": "2026-12-15T05:18:33.711Z",
+  "updated_at": "2026-12-15T05:18:33.840Z",
+  "write_request": {
+    "id": "2",
+    "reason": "conformance cleanup",
+    "expired": true,
+    "persistence": {
+      "mode": "database"
+    },
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "protocol_version": 1,
+    "outcome": {
+      "id": "2",
+      "reason": "conformance cleanup",
+      "expired": true,
+      "persistence": {
+        "mode": "database"
+      },
+      "write_through": {
+        "skipped": "no_repo_configured",
+        "written": false
+      },
+      "protocol_version": 1
+    },
+    "request_id": "2d150148-e908-4c1b-92ea-3fc505a73c43",
+    "state": "committed",
+    "retry_after_ms": null,
+    "created_at": "2026-12-15T05:18:33.711Z",
+    "updated_at": "2026-12-15T05:18:33.840Z"
+  },
+  "similar_active": {
+    "state": "not_checked_no_embedding",
+    "candidates": [],
+    "semantic_review": "off",
+    "next": "The withdrawn fact has no embedding, so close rewordings could not be checked; recall the entity and ask the user if any remaining fact restates it. Overnight semantic review is off, so nothing else will catch rewordings: ask the user before forgetting more."
+  }
+}

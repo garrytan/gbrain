@@ -1,0 +1,58 @@
+### leg init
+ member executeRaw
+    src/core/rust-engine.ts:913:136)
+    src/core/mcp-usage.ts:138:29)
+    src/core/facts/writeback-audience.ts:79:25)
+    src/core/transcripts/archive-default.ts:51:39)
+ member executeRaw
+    src/core/rust-engine.ts:913:136)
+    src/core/mcp-usage.ts:138:29)
+    src/core/facts/writeback-audience.ts:79:25)
+    src/core/onboard/writeback-nudge.ts:65:28)
+    src/commands/init-first-run.ts:324:56)
+    src/commands/init-rust.ts:91:157)
+### leg fact1
+ member executeRaw
+    src/core/rust-engine.ts:913:136)
+    src/core/facts/cross-entity-duplicate.ts:184:36)
+    src/core/persistence/memory-mutations.ts:384:53)
+ member executeRaw
+    src/core/rust-engine.ts:913:136)
+    src/core/page-body/projection.ts:235:29)
+    src/core/persistence/consumer.ts:122:9)
+ member executeRaw
+    src/core/rust-engine.ts:913:136)
+    src/core/page-body/projection.ts:235:29)
+    src/core/persistence/consumer.ts:122:9)
+### leg fact2
+ member executeRaw
+    src/core/rust-engine.ts:913:136)
+    src/core/facts/cross-entity-duplicate.ts:184:36)
+    src/core/persistence/memory-mutations.ts:384:53)
+### leg private
+ member executeRaw
+    src/core/rust-engine.ts:913:136)
+    src/core/facts/cross-entity-duplicate.ts:184:36)
+    src/core/persistence/memory-mutations.ts:384:53)
+### leg forget1
+ member readWithdrawalDiscovery
+    src/core/rust-engine.ts:913:136)
+    src/core/facts/withdrawal-discovery.ts:95:44)
+    src/core/facts/withdrawal.ts:85:42)
+    src/core/persistence/memory-mutations.ts:542:22)
+    src/core/persistence/verb-errors.ts:281:22)
+    src/core/verbs.ts:564:23)
+    src/core/operation-load.ts:157:26)
+    src/commands/recall.ts:1395:25)
+### leg forget2
+ member readWithdrawalDiscovery
+    src/core/rust-engine.ts:913:136)
+    src/core/facts/withdrawal-discovery.ts:95:44)
+    src/core/facts/withdrawal.ts:85:42)
+    src/core/persistence/memory-mutations.ts:542:22)
+    src/core/persistence/verb-errors.ts:281:22)
+    src/core/verbs.ts:564:23)
+    src/core/operation-load.ts:157:26)
+    src/commands/recall.ts:1395:25)
+### leg forget-unknown
+### leg remember-again

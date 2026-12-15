@@ -1,0 +1,40 @@
+{
+  "error": "unavailable",
+  "code": "unavailable",
+  "message": "The write did not commit: it ended with storage_error, and nothing was saved.",
+  "suggestion": "Resolve the reported write failure before starting a corrected attempt. Submit any corrected write with a new request_id. Reusing this request_id returns the same outcome.",
+  "detail": "storage_error",
+  "protocol_version": 1,
+  "write_request": {
+    "request_id": "b17dca38-0811-45a1-a368-3e962b367a68",
+    "state": "failed",
+    "retry_after_ms": null,
+    "outcome": {},
+    "created_at": "2026-12-15T05:25:47.289Z",
+    "updated_at": "2026-12-15T05:25:47.330Z"
+  },
+  "write_error": "storage_error",
+  "fix": {
+    "argv": [
+      "gbrain",
+      "doctor",
+      "--json",
+      "--brain",
+      "host"
+    ],
+    "command": "gbrain doctor --json --brain host",
+    "consent": [],
+    "actor": "agent",
+    "next": "run",
+    "why": "Doctor reports what is missing or failing on the brain host.",
+    "requires_exclusive": false
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "unavailable"
+  ],
+  "class": "unavailable",
+  "retryable": false,
+  "contract_version": 1
+}

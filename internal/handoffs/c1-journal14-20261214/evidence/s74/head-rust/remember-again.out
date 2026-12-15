@@ -1,0 +1,83 @@
+{
+  "id": "2",
+  "status": "duplicate",
+  "entity_slug": "people/conformance-m1",
+  "persistence": {
+    "mode": "database"
+  },
+  "status_text": "already knew this — kept fact #2",
+  "valid_until": "2027-01-14T05:18:38.613Z",
+  "write_through": {
+    "skipped": "no_repo_configured",
+    "written": false
+  },
+  "degraded_dedup": true,
+  "protocol_version": 1,
+  "outcome": {
+    "id": "2",
+    "status": "duplicate",
+    "entity_slug": "people/conformance-m1",
+    "persistence": {
+      "mode": "database"
+    },
+    "status_text": "already knew this — kept fact #2",
+    "valid_until": "2027-01-14T05:18:38.613Z",
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "degraded_dedup": true,
+    "protocol_version": 1
+  },
+  "request_id": "144a78c8-6929-4851-9bc4-1c0ae7e4f5d9",
+  "state": "committed",
+  "retry_after_ms": null,
+  "created_at": "2026-12-15T05:18:41.255Z",
+  "updated_at": "2026-12-15T05:18:41.279Z",
+  "write_request": {
+    "id": "2",
+    "status": "duplicate",
+    "entity_slug": "people/conformance-m1",
+    "persistence": {
+      "mode": "database"
+    },
+    "status_text": "already knew this — kept fact #2",
+    "valid_until": "2027-01-14T05:18:38.613Z",
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "degraded_dedup": true,
+    "protocol_version": 1,
+    "outcome": {
+      "id": "2",
+      "status": "duplicate",
+      "entity_slug": "people/conformance-m1",
+      "persistence": {
+        "mode": "database"
+      },
+      "status_text": "already knew this — kept fact #2",
+      "valid_until": "2027-01-14T05:18:38.613Z",
+      "write_through": {
+        "skipped": "no_repo_configured",
+        "written": false
+      },
+      "degraded_dedup": true,
+      "protocol_version": 1
+    },
+    "request_id": "144a78c8-6929-4851-9bc4-1c0ae7e4f5d9",
+    "state": "committed",
+    "retry_after_ms": null,
+    "created_at": "2026-12-15T05:18:41.255Z",
+    "updated_at": "2026-12-15T05:18:41.279Z"
+  },
+  "visibility": "world",
+  "notices": [
+    {
+      "code": "degraded_dedup",
+      "kind": "info",
+      "why": "No embedding provider is configured, so remember detects only exact duplicates; a near-duplicate phrasing of an existing fact inserts a second fact. Recall first when unsure whether a fact is already saved.",
+      "contract_version": 1
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+{
+  "error": "unavailable",
+  "code": "unavailable",
+  "message": "This brain's engine does not support readWithdrawalDiscovery yet (it needs the raw_sql capability), so nothing ran.",
+  "suggestion": "Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine supports it.",
+  "protocol_version": 1,
+  "reason": "raw_sql",
+  "fix": {
+    "argv": [
+      "gbrain",
+      "doctor",
+      "--json",
+      "--brain",
+      "host"
+    ],
+    "command": "gbrain doctor --json --brain host",
+    "consent": [],
+    "actor": "agent",
+    "next": "run",
+    "why": "Doctor reports what is missing or failing on the brain host.",
+    "requires_exclusive": false
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "unavailable"
+  ],
+  "class": "unavailable",
+  "retryable": false,
+  "contract_version": 1
+}

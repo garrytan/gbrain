@@ -1,4 +1,11 @@
-# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j)
+# HANDOFF: EMBER-journal-14, Rust journal write lane 14 (step 9 readiness record and steps 10a to 10g', 10c, 10e, 10h/10i, 10j; 10k research)
+
+-74 update (research only, no journal code): -73 ACCEPTED 882832852e. Steps renumbered: 10k = CLI forget (DECISION -74
+first), 10l = canonical-projections.ts:794 resolveTakes -> tx.writeFenceTakeResolutions (trunk :756). Today CLI
+`gbrain forget` on a fresh Rust brain refuses at facts/withdrawal.ts:78 planFactWithdrawal. A scratch prototype (removed)
+shows that the in-ruling swaps alone move the stop to withdrawal-discovery.ts:95, and that CLI forget matches PGLite on
+Rust only after 6 more pieces. See "Step 10k research (DECISION -74)". `vorflux/c1-journal` is unchanged at 882832852e.
+Stops: unchanged.
 
 -73 update: `vorflux/c1-journal` is now at `882832852e` (tree c6c32fdede), one FF commit on 9fa17d0198. Step 10j swaps
 canonical-projections.ts:785 (was :785-788) to trunk 31dafce26a:750 byte for byte, so the grade clear in publication goes
@@ -126,7 +133,7 @@ resolutions below at combine time, and build the held-read pair only if the lead
 | 98bb1091ce | -69 condition 1: a client later bound to an empty prefix list gets permission_denied from authorizeFactsBackstop, test only | accepted -71 |
 | 7cda7f327f | -72: A + :694 typed reads (readSourceWriteRow x2, hasFenceAbsentHold, matchTakeRows); Rust keep-edit stop pinned | accepted -72 |
 | 9fa17d0198 | -72: take-match pin expects the collision pre-check through matchTakeRows, test only | accepted -72 |
-| 882832852e | 10j: canonical-projections.ts:785 grade clear through clearChangedTakeResolutions (trunk :750); graded take claim-edit test | reported (CHECKPOINT -73) |
+| 882832852e | 10j: canonical-projections.ts:785 grade clear through clearChangedTakeResolutions (trunk :750); graded take claim-edit test | accepted -73 |
 
 ## Gate
 
@@ -270,6 +277,11 @@ All moves sit inside the single evidence-epoch reset of -24.
 - Step 10c: on Rust, a metadata-only rewrite of an eligible page queues facts extraction as PGLite and Postgres do,
   instead of refusing at the backstop's raw extraction reads. The SQL text is unchanged.
 - The PRIVACY FLAG (10c) line above, verbatim.
+- Named limit (-73, carry ruling EMBER-c1-148), verbatim: "After the bake-off: Rust put/edit/append/capture of an
+  existing page refuses at trust/page-write.ts:315 (raw `SELECT trust_tier`, recordAgentPageLowering from
+  page-prepare.ts:1397/:979/:1438, page-append.ts:511, prepared-maintenance.ts:739); next raw read :318 (pending
+  lower_page). Fix = readStoredPageTier (on carry) + new member pendingTrustProposalsFor, byte copies from rust-engine/main
+  31dafce26a. Not a C1 verb; fails closed."
 
 ## Named limits and output differences (-42 to -55; lanes 12 and 13 carry forward)
 
@@ -322,6 +334,17 @@ Earlier lists: ../c1-journal12-20261214/HANDOFF.md and ../c1-journal13-20261214/
     graph-signals.ts:349 swallows it (meta.errored, failureWriter.log), so remote Rust search loses the graph boost with
     no error. getBacklinkCounts may share it. Fix order: callerReaders in rankingScope first, then the rethrow. The new
     search cases pass `graph_signals: false` for this reason (named in the test header).
+17. Step 10j (-73 NAMED LIMIT): on journal Rust a page edit cannot reach the claim-edit grade clear. It stops first at
+    createVersion preimage (import-file.ts:762, carry) or at write-gate-store.ts:85 (carry c4b823a2d5). Create is the
+    Rust proof; take-resolution-writes-direct.test.ts proves the member clears. Recheck the edit path in the merged-tree
+    run.
+18. After the bake-off (-73, carry ruling EMBER-c1-148), verbatim: "After the bake-off: Rust put/edit/append/capture of
+    an existing page refuses at trust/page-write.ts:315 (raw `SELECT trust_tier`, recordAgentPageLowering from
+    page-prepare.ts:1397/:979/:1438, page-append.ts:511, prepared-maintenance.ts:739); next raw read :318 (pending
+    lower_page). Fix = readStoredPageTier (on carry) + new member pendingTrustProposalsFor, byte copies from
+    rust-engine/main 31dafce26a. Not a C1 verb; fails closed." Do not start it before the bake-off.
+19. Step 10k (until it closes): CLI `gbrain forget` on Rust refuses (unavailable, raw_sql) at facts/withdrawal.ts:78.
+    "forget unknown id" already matches PGLite on Rust (not_found, since -72 :521).
 
 ## Named gaps
 
@@ -516,6 +539,12 @@ members. Carry moved on to 3151f916ec after this ask; the same command there als
 - test/engine-parity/c1-carry-world-slot-rows.test.ts is shared with carry (last carry change 020dc68f93, already in
   carry; carry has no diff since). Step 10b A replaced its last case on journal, so the merge should take journal's side
   cleanly; confirm in the merged-tree run.
+- CARRY RELAY (-73) for the merged-tree run: carry 3c(a) readPageIndexingState is served (carry 72c251d68d); carry 3d
+  readPageEmbeddingBudget with members/content.ts:113 'pages' -> 'embeddings' (carry 61aaa0029c); carry handoff
+  591c14b9c2.
+- -73 C: carry owns write-gate-store.ts:85, page-body/projection.ts:235, readPageTrustRows (stamp.ts) and mcp-usage.ts:138
+  readClientOpUsage. The merged-tree run rechecks tag, put, get and init.
+- 10k: the merged-tree run checks CLI remember and CLI forget (expire, forget again, unknown id, remember again).
 
 ## B1 source-line count (step 9 item 3)
 
@@ -1096,6 +1125,77 @@ fence, `tag projects/example follow-up`, `tags`, `get`.
     readClientOpUsageRows serves it.
   - The stack came from a scratch worktree with one probe line in refuse (`tag-rust-stack/instrument.diff`), removed.
 
+## Step 10k research (DECISION -74; no journal code)
+
+Ruling (EMBER-journal-4-73 B): research CLI forget first, send DECISION -74, build nothing before the ruling. The ban lift
+covers only planFactWithdrawal (journal :77-88), the withdrawal writer (`recordFactWithdrawal`, journal :97-196) and
+isFactWithdrawn. withdrawal.ts :198-238 (with :222) stays carry's; :89-97 listWithdrawalSlugs is not re-edited.
+
+Probe (`evidence/runners/forget-probe.sh`, fresh no-repo brain, journal addon d938fc48, head 882832852e): init; remember
+fact1, fact2 (`--ttl 30d`) and a private commitment; forget fact2 with a reason; forget it again; forget id 999999999;
+remember the forgotten claim again.
+
+| Leg | PGLite | Rust today |
+|---|---|---|
+| forget (expire) | 0, `expired: true` | 1, unavailable raw_sql at withdrawal.ts:78 |
+| forget again | 0, `expired: false` | 1, same stop |
+| forget unknown id | 1, not_found | 1, not_found (same; the -72 :521 swap) |
+| remember again | 2, invalid_params fact_withdrawn | 0, `duplicate` (the fact was never withdrawn) |
+
+Rust stack (`evidence/s74/head-rust/stacks.txt`): refuse rust-engine.ts:913 <- planFactWithdrawal withdrawal.ts:78 <-
+memory-mutations.ts:542 <- verb-errors.ts:281 <- verbs.ts:564 <- operation-load.ts:157 <- commands/recall.ts:1395.
+
+Scratch prototype (worktree removed; diff `evidence/s74/scratch-proto6.diff`, NOT for commit). Each step moved the stop:
+1. In-lift swaps only (planFactWithdrawal and the writer to readFactWithdrawalClaim, hasCoveringFactWithdrawal,
+   lockSourceRow, readFactWithdrawalClaim lock, insertFactWithdrawal, applyDecideReviewQueue; withdrawal.ts +12/-19 with
+   the probe line): stop moves to withdrawal-discovery.ts:95 readWithdrawalDiscovery (members.ts:403 'raw_sql').
+2. Serve readWithdrawalDiscovery (trunk store member, class flip) and copy trunk facts/withdrawal-discovery.ts: needs
+   listWithdrawalChunks, absent on journal.
+3. Serve listSegmentedPages, invalidateWithdrawnPages, listWithdrawalChunks, deleteChunksForPages; swap the writer's page
+   block and insertWithdrawalEffects: stop moves to memory-mutations.ts:547 fileBacked (B; trunk hasLiveFileBackedPage).
+4. Bypass :547 (scratch only): stop moves to people/purge.ts:39 dropWithdrawnLabels (withdrawal.ts:142); trunk skips it
+   on Rust (isRustEngineKind).
+5. Trunk skip copied: forget without a reason commits; forget with a reason fails at forget-prepare.ts:196 (the reason
+   UPDATE, raw; context.ts:38 withTrustKeep). The write rolls back (storage_error, nothing saved).
+6. Per-id appendFactForgetReason (scratch): Rust forget1 0 `expired: true`, forget2 0 `expired: false`, unknown id 1
+   not_found, remember again 2 fact_withdrawn, as PGLite. One output difference stays: `similar_active` is missing on
+   Rust (similar-active.ts:52 raw, swallowed by memory-mutations.ts:620 `catch { return response; }`); PGLite gives
+   `not_checked_no_embedding`.
+
+Served state on journal Rust (`evidence/s74/served.txt`):
+- Served: readFactWithdrawalClaim, hasCoveringFactWithdrawal, lockSourceRow, insertFactWithdrawal,
+  applyDecideReviewQueue, insertWithdrawalEffects, expireFactsByWithdrawal, listWithdrawalSlugs, isFactWithdrawn.
+- Refused as raw_sql (native exists in the addon): readWithdrawalDiscovery, listSegmentedPages,
+  invalidateWithdrawnPages.
+- Not a BrainEngine member on journal (native exists): listWithdrawalChunks, deleteChunksForPages,
+  appendFactForgetReason (native takes one id), hasLiveFileBackedPage, listSimilarActiveFacts.
+- Write map: invalidateWithdrawnPages is in WRITE_MAP (:127); lockSourceRow, insertFactWithdrawal,
+  insertWithdrawalEffects, expireFactsByWithdrawal are UNMAPPED; applyDecideReviewQueue is in WRITE_MAP (:232).
+  deleteChunksForPages and appendFactForgetReason are absent; trunk lists both in UNMAPPED_WRITE_MEMBERS (:396, :383).
+
+Parity facts:
+- readFactWithdrawalClaim SQL (engine-sql/memory-mutation-reads.ts:127-132) equals trunk :159-164 and journal's raw
+  :78-80. The lock read adds `NOT outcomeMarker` and selects fact_hash and expired; planFactWithdrawal already excluded
+  outcome markers, so the effect is the same. The Rust store member drops `lock`, as trunk does (the store serializes
+  writes).
+- hasCoveringFactWithdrawal adds `gbrain_fact_fingerprint($5)`; $3 is that fingerprint, so the effect is the same.
+- insertFactWithdrawal has journal's :144-145 SQL and returns `inserted.length > 0`.
+- isFactWithdrawn: served on 3 engines; arg order (sourceId, visibility, claim, entitySlug, memberPage) matches SQL,
+  store member and napi. Direct tests pass on 3 arms (`evidence/s74/withdrawal-*-direct.txt`). No edit.
+- Journal has no gbrain_fact_fingerprint_v2; trunk CLAIM_KEYS_SQL uses it, so engine-sql/withdrawal-discovery.ts cannot be
+  copied byte for byte. Trunk adds COLLATE "C" to SAMPLE_SLUGS and SPLIT_FENCE_SLOTS.
+- Journal-only behavior to keep: `commitMeta.expiredIds` and `bumpWithdrawalVersion` on `res.withdrawn || expiredCount
+  > 0`; the reason annotation covers every expired id (trunk annotates `id` only).
+
+PRIVACY: a local CLI forget passes worldOnly false, memberPage null, remoteFloor false and is served; under remoteFloor
+the journal (and carry) Rust store member refuses by name ("a remote provenance floor not yet ported to this slice"),
+where trunk serves it (storeRemoteFloor); a remote forget refuses earlier at REMOTE_FLOOR / :500 anyway, so no row leaks.
+
+10l overlap: canonical-projections.ts only; no forget file imports it. Shared file: engine-raw-sql-baseline.tsv.
+
+Merge note: shared file facts/withdrawal.ts. Journal hunks :77-88 and :97-196; carry owns :198-238 (with :222);
+:89-97 untouched on both.
+
 ## Losses
 
 - -73: the -72 `sent` filter missed raw statements returned as tail calls to pipelined(): JSC elides the arrow's frame,
@@ -1175,6 +1275,9 @@ fence, `tag projects/example follow-up`, `tags`, `get`.
   facts/conversation-publication.ts raw baseline 15 -> 17; facts/forget.ts 2 -> 3 (executeRaw at :127, :199, :225).
   These are likely new Rust stops on remember, extract-conversation-facts and forget. Not merged. At the next master
   merge (only when the lead asks), name or cover each one and report the owner per file on master, carry and journal.
+- Master-merge list, named limit (-73): `forget --purge` is not a C1 verb case; it is not ported or tested on Rust here.
+- Master-merge note (10k): facts/withdrawal.ts has 13 executeRaw on journal and 15 on master, so a master merge does not
+  fix the forget stop.
 - Part 8 PR 11810 is CLOSED without merge (bake-off GBRA-108). The merged-tree base is vorflux/part8-preserve-760e06551d
   = 3014436d18 (224f458531 + master 83014ab14e merge + the doc-totals fix). The merged-tree run is a LOCAL PROOF ONLY
   until the bake-off result. Part 8 relays and the 3 hand steps stay dormant.

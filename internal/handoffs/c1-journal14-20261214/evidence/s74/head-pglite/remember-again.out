@@ -1,0 +1,21 @@
+{
+  "error": "invalid_params",
+  "code": "invalid_params",
+  "message": "fact_withdrawn: this exact claim was explicitly forgotten in this source and visibility.",
+  "suggestion": "A forgotten claim stays withdrawn, and remembering the same text again is refused; a claim forgotten without an entity is withdrawn for every entity. If it is still true, remember it in new words. To link a fact saved without an entity, do not forget it: remember it with entity and replaces set to its fact id.",
+  "docs": "https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#invalid_params",
+  "protocol_version": 1,
+  "withdrawn": {
+    "at": "2026-12-15T05:18:33.820Z",
+    "subject": "people/conformance-m1",
+    "visibility": "world"
+  },
+  "docs_cmd": [
+    "gbrain",
+    "errors",
+    "invalid_params"
+  ],
+  "class": "caller",
+  "retryable": false,
+  "contract_version": 1
+}

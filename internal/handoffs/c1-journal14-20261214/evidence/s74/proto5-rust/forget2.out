@@ -1,0 +1,62 @@
+{
+  "id": "2",
+  "reason": null,
+  "expired": true,
+  "persistence": {
+    "mode": "database"
+  },
+  "write_through": {
+    "skipped": "no_repo_configured",
+    "written": false
+  },
+  "protocol_version": 1,
+  "outcome": {
+    "id": "2",
+    "reason": null,
+    "expired": true,
+    "persistence": {
+      "mode": "database"
+    },
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "protocol_version": 1
+  },
+  "request_id": "b56949d0-3329-43b7-90da-1efe7c404d18",
+  "state": "committed",
+  "retry_after_ms": null,
+  "created_at": "2026-12-15T05:25:47.871Z",
+  "updated_at": "2026-12-15T05:25:47.897Z",
+  "write_request": {
+    "id": "2",
+    "reason": null,
+    "expired": true,
+    "persistence": {
+      "mode": "database"
+    },
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "protocol_version": 1,
+    "outcome": {
+      "id": "2",
+      "reason": null,
+      "expired": true,
+      "persistence": {
+        "mode": "database"
+      },
+      "write_through": {
+        "skipped": "no_repo_configured",
+        "written": false
+      },
+      "protocol_version": 1
+    },
+    "request_id": "b56949d0-3329-43b7-90da-1efe7c404d18",
+    "state": "committed",
+    "retry_after_ms": null,
+    "created_at": "2026-12-15T05:25:47.871Z",
+    "updated_at": "2026-12-15T05:25:47.897Z"
+  }
+}

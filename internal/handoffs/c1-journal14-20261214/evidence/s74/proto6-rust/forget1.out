@@ -1,0 +1,62 @@
+{
+  "id": "2",
+  "reason": "conformance cleanup",
+  "expired": true,
+  "persistence": {
+    "mode": "database"
+  },
+  "write_through": {
+    "skipped": "no_repo_configured",
+    "written": false
+  },
+  "protocol_version": 1,
+  "outcome": {
+    "id": "2",
+    "reason": "conformance cleanup",
+    "expired": true,
+    "persistence": {
+      "mode": "database"
+    },
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "protocol_version": 1
+  },
+  "request_id": "ff3e998f-496f-44ac-9549-ef0ca6e0be9a",
+  "state": "committed",
+  "retry_after_ms": null,
+  "created_at": "2026-12-15T05:26:26.580Z",
+  "updated_at": "2026-12-15T05:26:26.607Z",
+  "write_request": {
+    "id": "2",
+    "reason": "conformance cleanup",
+    "expired": true,
+    "persistence": {
+      "mode": "database"
+    },
+    "write_through": {
+      "skipped": "no_repo_configured",
+      "written": false
+    },
+    "protocol_version": 1,
+    "outcome": {
+      "id": "2",
+      "reason": "conformance cleanup",
+      "expired": true,
+      "persistence": {
+        "mode": "database"
+      },
+      "write_through": {
+        "skipped": "no_repo_configured",
+        "written": false
+      },
+      "protocol_version": 1
+    },
+    "request_id": "ff3e998f-496f-44ac-9549-ef0ca6e0be9a",
+    "state": "committed",
+    "retry_after_ms": null,
+    "created_at": "2026-12-15T05:26:26.580Z",
+    "updated_at": "2026-12-15T05:26:26.607Z"
+  }
+}

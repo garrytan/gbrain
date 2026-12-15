@@ -1,0 +1,9 @@
+init rc=0
+fact1 rc=0
+fact2 rc=0
+private rc=0
+fact2=2
+forget1 rc=0
+forget2 rc=0
+forget-unknown rc=1
+remember-again rc=2
